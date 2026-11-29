@@ -4,6 +4,16 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server and `quire-cli serve` start from a cache and read only the notes changed since the last start. The first sync of a large vault is much faster, and a sync pass with nothing to send no longer reads every note. Agents' searches rank only the notes they may see, every list an agent can ask for comes in pages, and a link clicked in the app opens outside Quire only when it is a web or mail address.
+
+**Upgrading:**
+- Update every Quire that syncs a vault on a device at the same time (the app, `quire-cli`, `quire-cli serve`). Sync keeps its record in a new format, and when an older Quire syncs the same vault on that device too, sync says so.
+- Going back to Quire 0.13 on a device restarts sync there: notes changed on that device since its last 0.14 sync are kept as copies beside the synced version.
+- The sync server and the devices can be updated in any order: 0.13 and 0.14 sync with each other.
+- The nine agent tool names from Quire 0.8 are gone. An agent setup, prompt or script that calls them must move to the tools in the table under *Removed*.
+- The first start after updating reads every note once, as before; later starts use the new cache.
+- In the app, agents now search the app's own index: when Settings → AI uses an embeddings endpoint for meaning search, an agent's search query is sent to that endpoint too.
+
 ### Security
 - **Links:** a link clicked in the desktop app (in a note's preview, a PDF or a canvas) opens outside Quire only when it is a web or mail address; a `file:`, network-share or other app's link is not opened, and a notice says so.
 - **Web capture:** a captured page's links and images keep their target only when it is a web or mail address (or, for an image, a `data:` image); others, such as `javascript:`, are dropped and their text kept, however the target is written, and in pages served as Markdown too.
@@ -18,9 +28,20 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **`quire-cli sync once --verify`** reads every note again in that pass, to catch a change that kept a file's size and modification time.
 
 ### Changed
-- **Meaning search:** saving a note no longer rebuilds the meaning model. Only that note's passages are updated, in a few milliseconds where it took seconds on a large vault. The model is refitted in the background when a tenth of the passages have changed, or after ten idle minutes once it is six hours old. It also takes less memory.
+- **Faster start:** Quire, `quire-cli mcp`, `quire-cli serve` and one-shot commands such as `quire-cli search` open a large vault much faster, reading only the notes changed since the last start (an agent's connection to 10,000 notes is ready in about a second). Search by meaning joins a moment later, and until then an agent's `search` and `ask` say their results are by keyword only.
+- **Meaning search:** saving a note no longer rebuilds the meaning model; only that note's passages are updated, in a few milliseconds where it took seconds on a large vault. The model is refitted in the background (when a tenth of the passages have changed, or after ten idle minutes once it is six hours old), and it takes less memory.
+- **Agents:** the agent panel and the MCP server inside the app search the app's own index of the vault instead of building another one: they are ready at once, and on a vault of 10,000 notes each uses about 300 MB less memory.
 - **Agents:** an agent that may not see every note searches by keyword only for now; search by meaning for such agents returns in a later 0.14 update.
 - **Agents:** when few notes have every word of an agent's search, notes with the rarer of its words now follow, marked `match: "partial"`; a question in plain words used to find nothing by keyword.
+- **Agents:** `list`, `tags`, `properties`, `tasks`, `links` and `vault_info` no longer read every note's file to decide what an agent may see, and neither does an agent's connection; at 50,000 notes they answer in under a tenth of a second where they took close to one.
+- **Agents:** every list an agent can ask for (`list`, `tasks`, `tags`, `properties`, `recent_activity`, `history`, `proposals`, `links`, `outline`, `query_view`, `diff`) now takes a size cap (`max_tokens`) besides its limit, gives a cursor to continue, and says how many rows there are (`total`) and when it was cut (`truncated`). `tasks` and `query_view` return at most 500 rows a page (was 1,000), `tags` and `properties` list by name, and `proposals` by when each was made (was: last changed).
+- **Agents:** the same idea has the same parameter name in every tool: `section` (was `heading` in `edit_section`, `under_heading` in `append`), `limit` (was `k` in `ask`, `max_rows` in `query_view`), `tags`, `folder`, `where`, `since` and `until` (flat in `search`, no longer under `filters`), `from_version` and `to_version` in `diff`, `actor` in `proposals` (was `mine`). The old spellings still work.
+- **Agents:** a time such as `since: "7"` with no unit is now refused with a message (it meant 1970), as are ten digits (Unix seconds) and a time too far back to count. Times are RFC 3339, YYYY-MM-DD (a UTC day; in `until`, the whole day), `30m`, `24h`, `7d`, `2w`, or Unix milliseconds; `view` also takes `lines` as `"10-40"`.
+- **Views:** a view over many notes is faster (`query_view` at 50,000 notes grouped by a property: about half the time), and a sorted one about twice as fast again.
+- **Sync:** a sync pass with nothing to send no longer reads every note; it reads only notes whose file changed, and once a day reads every note again to catch a change that kept a file's size and time.
+- **Sync:** the first sync of a large vault is much faster: notes go to a Quire 0.14 sync server many at a time, a sync folder or S3/WebDAV writes its log once per batch instead of once per note, and a vault of many thousand notes goes up in parts of 5,000, each kept if the next is cut off. `quire-cli sync once` shows how many notes it has sent.
+- **Sync server:** takes up to 1,000 changes in one request. Quire 0.13 devices and servers keep syncing with 0.14 ones one change at a time, and behind a proxy with a smaller request limit Quire sends smaller batches ([self-hosting](docs/self-hosting.md#3-put-https-in-front)).
+- **Sync:** each device keeps its record of what sync did in a new format, written only when something changed, instead of rewriting a copy of every note after each pass; the first sync after updating moves it over once (going back to 0.13: see *Upgrading* above).
 - **Shortcuts:** six default shortcuts that the system keeps for itself, so they never worked on that platform, now have another key there; other platforms and any shortcut you changed stay as they were.
   - Next tab: Ctrl+Tab → ⌘⌥→ (macOS)
   - Previous tab: Ctrl+Shift+Tab → ⌘⌥← (macOS)
@@ -28,21 +49,10 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
   - Find and replace in note: Ctrl+H → ⌘R (macOS)
   - Add cursor above: Ctrl+Alt+↑ → Alt+Shift+↑ (Linux)
   - Add cursor below: Ctrl+Alt+↓ → Alt+Shift+↓ (Linux)
-- **Dates and times** use a maintained library (jiff) instead of chrono, which was marked unmaintained. Date patterns in templates (`{{date:%A %-d %B}}`), periodic-note names and the date display setting give exactly the text they gave before, and dates already in notes, history and sync read the same. Two edges move: a date past the year 9999 (a `{{date+9000y}}` placeholder, a `+10000-…` date) is no longer understood, and a leap second (`23:59:60`) reads as the last instant of `23:59:59`.
-- **Agents:** `list`, `tags`, `properties`, `tasks`, `links` and `vault_info` no longer read every note's file to decide what an agent may see, and neither does an agent's connection; at 50,000 notes they answer in under a tenth of a second where they took close to one.
-- **Agents:** every list an agent can ask for (`list`, `tasks`, `tags`, `properties`, `recent_activity`, `history`, `proposals`, `links`, `outline`, `query_view`, `diff`) now takes a size cap (`max_tokens`) besides its limit, gives a cursor to continue, and says how many rows there are (`total`) and when it was cut (`truncated`); before, `tasks` stopped at its limit without saying so. `tasks` and `query_view` return at most 500 rows a page (was 1,000); `tags` and `properties` now list by name, and `proposals` by when each was made (was: last changed).
-- **Views:** a view over many notes is faster (`query_view` at 50,000 notes grouped by a property: about half the time), and a sorted one about twice as fast again: each row's sort value is worked out once instead of in every comparison.
-- **Agents:** the same idea has the same parameter name in every tool: `section` (was `heading` in `edit_section`, `under_heading` in `append`), `limit` (was `k` in `ask`, `max_rows` in `query_view`), `tags`, `folder`, `where`, `since` and `until` (flat in `search`, no longer under `filters`), `from_version` and `to_version` in `diff`, `actor` in `proposals` (was `mine`). The old spellings still work.
-- **Agents:** a time such as `since: "7"` with no unit is now refused with a message (it meant 1970), as are ten digits (Unix seconds) and a time too far back to count. Times are RFC 3339, YYYY-MM-DD (a UTC day; in `until`, the whole day), `30m`, `24h`, `7d`, `2w`, or Unix milliseconds; `view` also takes `lines` as `"10-40"`.
-- **Faster start:** Quire, `quire-cli mcp`, `quire-cli serve` and one-shot commands such as `quire-cli search` open a large vault much faster, reading only the notes changed since the last start (an agent's connection to 10,000 notes is ready in about a second). Search by meaning joins a moment later, and until then an agent's `search` and `ask` say their results are by keyword only.
-- **Agents:** the agent panel and the MCP server inside the app search the app's own index of the vault instead of building another one: they are ready at once, and on a vault of 10,000 notes each uses about 300 MB less memory.
-- **Sync:** a sync pass with nothing to send no longer reads every note; it reads only notes whose file changed, and once a day reads every note again to catch a change that kept a file's size and time.
-- **Sync:** the first sync of a large vault is much faster: notes go to a Quire 0.14 sync server many at a time, a sync folder or S3/WebDAV writes its log once per batch instead of once per note, and a vault of many thousand notes goes up in parts of 5,000, each kept if the next is cut off. `quire-cli sync once` shows how many notes it has sent.
-- **Sync server:** takes up to 1,000 changes in one request; Quire 0.13 devices and servers keep syncing with 0.14 ones one change at a time, and behind a proxy with a smaller request limit Quire sends smaller batches.
-- **Sync:** each device keeps its record of what sync did in a new format, written only when something changed, instead of rewriting a copy of every note after each pass; the first sync after updating moves it over once. Going back to Quire 0.13 starts sync afresh on that device (notes changed there are kept as copies), and sync says so when an older Quire also syncs the same vault on the device.
+- **Dates and times** use a maintained library (jiff) instead of chrono: date patterns in templates (`{{date:%A %-d %B}}`), periodic-note names and the date display setting give exactly the text they gave before, and dates already in notes, history and sync read the same. Two edges move: a date past the year 9999 (a `{{date+9000y}}` placeholder, a `+10000-…` date) is no longer understood, and a leap second (`23:59:60`) reads as the last instant of `23:59:59`.
 
 ### Removed
-- **Agents:** the nine tool names from Quire 0.8 (`search_notes`, `read_note`, `list_notes`, `backlinks`, `ask_notes`, `list_tags`, `create_note`, `append_to_note`, `replace_in_note`) no longer exist. An agent setup, prompt or script that calls them must move to the tools below: a call to an old name now gets an error that names the tool to use instead (over MCP and in the agent panel) (an agent that lists tools first, as most do, needs no change).
+- **Agents:** the nine tool names from Quire 0.8 (`search_notes`, `read_note`, `list_notes`, `backlinks`, `ask_notes`, `list_tags`, `create_note`, `append_to_note`, `replace_in_note`) no longer exist, and a call to one gets an error that names the tool to use instead (over MCP and in the agent panel). An agent that lists the tools first, as most do, needs no change; a setup, prompt or script that names them moves to these:
 
   | 0.8 name | Use instead |
   |---|---|
@@ -59,19 +69,17 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
   What differs between each pair is in [docs/agents.md](docs/agents.md#removed-tool-names).
 
 ### Fixed
-- **On-device AI:** `quire-cli ai download` turns a model on only once it is downloaded and verified, so a failed download leaves your settings as they were.
-- **Daily and periodic notes:** a note-name format that can't name a date (one with `%H`, say) no longer crashes Quire; the note is named `YYYY-MM-DD` instead.
+- **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.
 - **Links:** when two notes' paths differ only by letter case or accents, or two notes share an alias, a link by that path or alias now always goes to the same note (the one whose path sorts first); it could change from one start to the next.
 - **Agents:** a second edit to a note on which the agent already has a pending suggestion (two `append` calls, say) no longer puts the first edit in the suggestion twice.
 - **Agents:** after the person rejects one note's change in an agent's suggestion that still waits for its other notes, the agent can edit that note again (it got "changed since you read it" every time), and `view` with `include_pending` shows the note instead of the rejected text.
-- **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.
+- **Ask:** a note that had just been added is no longer missed when the question uses other words than the note.
 - **Large notes:** a note with a very long line of `[`, thousands of lines starting `[[`, or several megabytes of text with a lot of code and highlights no longer takes seconds to save, index or preview. The text that comes out is unchanged.
-- **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
-- **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server); its text is kept as plain text. A `~` in captured text is now escaped, so it no longer turns into strikethrough.
-- **Sync server:** a device the server refuses (removed, too old, a wrong token, or a body too large) now gets the server's answer even while it sends a large batch; it saw a cut connection instead and kept retrying with smaller batches.
-- **Web capture:** text such as `[text](x)` on a captured page stays text instead of becoming a link, and a very deeply nested page, or one that leaves many bold or italic tags open, is captured in moments instead of seconds. When a page's text is kept as plain text, table cells stay apart, and `&` and list or heading marks at a line's start are escaped.
-- **Ask:** Ask could miss a note that had just been added, when the question used other words than the note.
+- **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server), and a deeply nested page, or one that leaves many bold or italic tags open, is captured in moments instead of seconds. Text such as `[text](x)` or a `~` stays text instead of becoming a link or strikethrough, and when a page's text is kept as plain text, table cells stay apart and `&` and list or heading marks at a line's start are escaped.
 - **Bases:** a formula whose date or duration arithmetic goes out of range (a date plus `"300000000 years"`, say) now shows an error; it gave a wrong date, or left the date unchanged.
+- **Daily and periodic notes:** a note-name format that can't name a date (one with `%H`, say) no longer crashes Quire; the note is named `YYYY-MM-DD` instead.
+- **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
+- **On-device AI:** `quire-cli ai download` turns a model on only once it is downloaded and verified, so a failed download leaves your settings as they were.
 
 ## [0.13.3] - 2026-11-19
 
