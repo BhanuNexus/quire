@@ -157,6 +157,14 @@ Rough monthly costs for **one device with the app open 8 hours a day** and 50 ch
 
 Several devices multiply the listing count. A device with the app closed costs nothing; `quire-cli sync watch --poll 5m` lists every 5 minutes instead of every minute.
 
+## Which notes a pass reads
+
+This holds for every kind of sync (a folder, S3, WebDAV or a server). Since 0.14 a pass reads only the notes whose file changed (a new size or modification time) since the last pass, so a pass with nothing to send is quick even on a large vault. Once a day, sync reads every note again, to catch a change that kept its file's size and time: in a pass after one with nothing to do, or in any pass once two days have gone by. `quire-cli sync once <vault> --verify` reads every note again in that pass, without waiting.
+
+## Going back to Quire 0.13
+
+Quire 0.14 keeps each device's record of what sync did in a new format, and moves the 0.13 record over at its first sync. Going back to 0.13 on a device restarts sync there: 0.13 finds no record, starts afresh and adopts the notes already on the device, and a note changed there since the last 0.14 sync is kept beside the synced version as a copy. Update every Quire that syncs a vault on one device together (the app, `quire-cli`, `quire-cli serve`): when an older one syncs the same vault there too, sync says so.
+
 ## Moving a vault from one place to another
 
 `quire-cli sync move ~/vault --s3 … --recovery-key-file F` (or `--webdav`, `--folder`, `--server`) runs one last pass where the vault syncs now, then makes a new sync vault in the new place from this device's notes, with a new passphrase and recovery key. The old setup is removed only once the new vault exists, so a move that fails leaves sync as it was. If changes made on this device haven't been uploaded to the old S3 or WebDAV storage yet, the move stops and says so; `--force` moves anyway (the changes are in your notes and go to the new place, but devices still on the old place won't get them). On each other device, run its last sync, then `quire-cli sync join` the new vault (or Settings → Sync → Stop syncing, then Join): notes already there are recognised, not copied. History stays in the old place until you delete it.

@@ -114,6 +114,14 @@ sync.example.com {
 
 Check it: `curl https://sync.example.com/health` prints `ok`.
 
+**Request size.** Quire 0.14 sends notes to the server in batches of up to 4 MiB a request (the server takes up to 8 MiB a batch), and an attachment near the 10 MB limit goes alone, in a request of up to about 28 MB (the server takes up to 32 MiB). Caddy sets no limit on request size. nginx refuses requests over 1 MB unless told otherwise: Quire then sends smaller batches, down to one note a request, so a first sync takes longer, and an attachment over the limit can't be sent. In nginx's `server` block for the sync server, allow what the server allows:
+
+```nginx
+client_max_body_size 32m;
+```
+
+`8m` is enough for batches, not for large attachments. Another proxy with its own limit (a tunnel, a load balancer) needs the same.
+
 ## 4. Connect Quire
 
 On the first device: **Settings → Sync**, enter the server address and token, choose **Start a new sync vault** and pick a passphrase. Quire shows a recovery key once; keep it somewhere safe.
@@ -132,6 +140,10 @@ On every other device: open the folder you want to sync (an empty one is fine), 
 The status bar shows *Synced*, *Syncing…*, *Offline* or *Sync needs attention*; click it to open Settings → Sync.
 
 **Device tokens (0.13).** The server's token is only for setting devices up: at its first sync, each 0.13 device trades it for a token of its own and keeps only that. Removing a device (Settings → Sync → *Devices and sync format*) makes the server refuse its token, and the other devices get a new vault key. A vault in the 0.13 sync format (new vaults, or after *Upgrade sync format…*) takes device tokens only, and tells Quire 0.12 and older to update. If a removed device might know the server's own token (it was set up with Quire 0.12, or the token is written down somewhere), change `QUIRE_SYNC_TOKEN`: devices with their own tokens don't need it, only new devices joining.
+
+## Updating
+
+Update the server and the devices in any order: Quire 0.13 and 0.14 sync with each other, and the 0.14 server keeps the 0.13 database format. A 0.14 device asks the server whether it takes batches and sends a 0.13 server one change a request; a 0.14 server still takes single changes from 0.13 devices. A device going back from 0.14 to 0.13 restarts sync on that device ([sync-backends.md](sync-backends.md#going-back-to-quire-013)).
 
 ## Backups
 
