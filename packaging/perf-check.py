@@ -122,6 +122,150 @@ SYNC_BUDGETS = {
     "folder_first_sync_fsyncs": (None, None, "", "same: fsync and fdatasync calls (with strace)"),
 }
 
+# docs/design/0.14-index-startup.md §2 (step I3), on a `quire-cli bench vault` of
+# `--index-notes` notes: metric -> (budget at 10k notes, at 50k notes, unit, what
+# it is). None: no budget. Report only until wave 4 enforces them.
+INDEX_BUDGETS = {
+    "warm_keyword_ms": (500, 2000, "ms", "Warm start to keyword search complete (nothing changed)"),
+    "warm_complete_ms": (1000, 4000, "ms", "Warm start to texts and backlinks complete"),
+    "warm_files_opened": (0, 0, "", "Warm start: vault files opened (exact)"),
+    "warm_peak_mb": (None, None, "MB", "Warm start: peak memory (`quire-cli index`)"),
+    "cold_keyword_ms": (2300, 10500, "ms", "Cold start (no cache) to keyword search complete"),
+    "cold_complete_ms": (None, None, "ms", "Cold start to backlinks complete"),
+    "cold_files_opened": (None, None, "", "Cold start: vault files opened (exact)"),
+    "cold_peak_mb": (200, 800, "MB", "Index peak memory, keyword (cold start)"),
+    "cache_write_ms": (1000, 5000, "ms", "Writing the cache after a cold start"),
+    "cache_flushes": (None, None, "", "same: flushes (exact)"),
+    "cache_mb": (None, None, "MB", "Index cache on disk (budget: 1.2 x the vault)"),
+    "mcp_warm_start_ms": (1000, 3000, "ms", "MCP stdio start to full note count (warm)"),
+    "mcp_cold_start_ms": (None, None, "ms", "MCP stdio start to full note count (no cache)"),
+}
+
+
+def du(path):
+    """Bytes of the files under `path`."""
+    total = 0
+    for d, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(d, f))
+            except OSError:
+                pass
+    return total
+
+
+def mcp_start(cli, vault, env):
+    """`quire-cli mcp <vault>`: ms from the start of the process to the
+    handshake's full note count ("(N notes)"), and that count."""
+    init = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "perf", "version": "1"}},
+    }
+    start = time.monotonic()
+    p = subprocess.Popen([cli, "mcp", vault], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        p.stdin.write(json.dumps(init) + "\n")
+        p.stdin.flush()
+        line = p.stdout.readline()
+        ms = (time.monotonic() - start) * 1000
+    finally:
+        # End of input: the server exits cleanly (and writes the cache when it is the writer).
+        p.stdin.close()
+        p.wait(timeout=120)
+    text = json.loads(line)["result"]["instructions"]
+    count = int(text.split(" notes)")[0].rsplit("(", 1)[1])
+    return ms, count
+
+
+def index_suite(a):
+    """docs/design/0.14-index-startup.md §2 rows: metric -> values."""
+    res = {}
+    n = a.index_notes
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ)
+        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+            env[k] = os.path.join(tmp, k.lower())
+        env["HOME"] = tmp
+        vault = os.path.join(tmp, "vault")
+        subprocess.run([a.cli, "bench", "vault", vault, str(n)], check=True, capture_output=True)
+        # An hour old: files written within 2 s of a scan are hashed again by the next one.
+        old = time.time() - 3600
+        for d, _, files in os.walk(vault):
+            for f in files:
+                os.utime(os.path.join(d, f), (old, old))
+        vault_bytes = du(vault)
+        expected = n + 1  # and Big.md
+
+        def timings():
+            m = Measured([a.cli, "index", vault, "--timings", "--json"], env)
+            rows = [json.loads(x) for x in m.stdout.splitlines() if x.startswith("{")]
+            if not rows:
+                raise RuntimeError(f"`index --timings --json` printed no timings:\n{m.stdout[-2000:]}")
+            return rows[-1]
+
+        def clear():
+            Measured([a.cli, "cache", "clear", vault], env)
+
+        # Warm the page cache once.
+        clear()
+        timings()
+        for _ in range(a.runs):
+            clear()
+            t = timings()
+            res.setdefault("cold_keyword_ms", []).append(t["keyword_ms"])
+            res.setdefault("cold_complete_ms", []).append(t["total_ms"])
+            res.setdefault("cold_files_opened", []).append(t["files_opened"])
+            res.setdefault("cold_peak_mb", []).append(t["peak_mb"])
+            res.setdefault("cache_write_ms", []).append(t["write_ms"])
+            res.setdefault("cache_flushes", []).append(t["flushes"])
+        res["cache_mb"] = [du(os.path.join(vault, ".quire", "cache", "index")) / 1e6]
+        for _ in range(a.runs):
+            t = timings()
+            if t["notes"] != expected:
+                raise RuntimeError(f"a warm start indexed {t['notes']} notes, not {expected}")
+            res.setdefault("warm_keyword_ms", []).append(t["keyword_ms"])
+            res.setdefault("warm_complete_ms", []).append(t["total_ms"])
+            res.setdefault("warm_files_opened", []).append(t["files_opened"])
+            res.setdefault("warm_peak_mb", []).append(t["peak_mb"])
+        for _ in range(a.runs):
+            ms, count = mcp_start(a.cli, vault, env)
+            if count != expected:
+                raise RuntimeError(f"MCP started with {count} notes, not {expected}")
+            res.setdefault("mcp_warm_start_ms", []).append(ms)
+        for _ in range(max(1, a.runs // 2)):
+            clear()
+            ms, count = mcp_start(a.cli, vault, env)
+            if count != expected:
+                raise RuntimeError(f"MCP started with {count} notes, not {expected}")
+            res.setdefault("mcp_cold_start_ms", []).append(ms)
+    res["vault_mb"] = [vault_bytes / 1e6]
+    return res
+
+
+def index_report(a, res):
+    """The index table (report only: wave 4 enforces it)."""
+    col = 0 if a.index_notes <= 10000 else 1
+    med = {k: statistics.median(v) for k, v in res.items() if v}
+    table = [
+        f"| Measure ({a.index_notes:,} notes, {med.get('vault_mb', 0):.0f} MB) | Budget | Median | |",
+        "|---|---:|---:|---|",
+    ]
+    for key, (b10, b50, unit, label) in INDEX_BUDGETS.items():
+        if key not in med:
+            table.append(f"| {label} | | not measured | |")
+            continue
+        v = med[key]
+        budget = (b10, b50)[col]
+        if key == "cache_mb":
+            budget = round(1.2 * med.get("vault_mb", 0), 1)
+        shown = "" if budget is None else f"{budget} {unit}".strip()
+        verdict = "report only" if budget is None or v <= budget else "over (report only)"
+        table.append(f"| {label} | {shown} | {v:,.2f} {unit} | {verdict} |")
+    return "\n".join(table), med
+
+
 # Absolute regression guards for measures whose design budget is relative
 # (startup is "0.8 + 20 ms": the 10k-note cost is checked above, this caps
 # the whole).
@@ -399,6 +543,7 @@ def main():
     ap.add_argument("--sync-notes", type=int, default=10000)
     ap.add_argument("--sync-direct", action="store_true", help="no counting proxy (no request count)")
     ap.add_argument("--sync-without", default="", help="leave out: join, migration, folder (comma-separated)")
+    ap.add_argument("--index-notes", type=int, default=0, help="adds the index startup rows on a vault of this many notes")
     a = ap.parse_args()
 
     results = {}
@@ -488,11 +633,23 @@ def main():
         if sync_table:
             print()
             print(sync_table)
+    index_table = None
+    if a.index_notes:
+        # Report only (wave 4 enforces): a run that fails is said, not failed.
+        try:
+            index_table, index_med = index_report(a, index_suite(a))
+            med.update({("index-start", k): v for k, v in index_med.items()})
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
+            index_table = f"The index startup rows could not be measured: {e}"
+        print()
+        print(index_table)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(f"## Speed budgets (design §9), median, fails above budget x {MARGIN}\n\n{report}\n")
             if sync_table:
                 f.write(f"\n## Sync (docs/design/0.14-sync-speed.md §2), report only but the request count\n\n{sync_table}\n")
+            if index_table:
+                f.write(f"\n## Index startup (docs/design/0.14-index-startup.md §2), report only\n\n{index_table}\n")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump({f"{k[0]}.{k[1]}": v for k, v in med.items()}, f, indent=2)

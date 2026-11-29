@@ -381,7 +381,7 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1600x1000x24"
           python3 packaging/perf-check.py --cli target/perf/quire-cli --app target/perf/quire
-          --server target/perf/quire-sync-server --runs 5 --app-runs 5 --json perf.json
+          --server target/perf/quire-sync-server --index-notes 10000 --runs 5 --app-runs 5 --json perf.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
