@@ -634,7 +634,7 @@ const MAX_ARTICLE_AMPERSANDS: usize = 50_000;
 /// Keep the article of `html` (from `url`) as Markdown.
 ///
 /// Runs on a thread of its own with an 8 MiB stack, whatever the caller's
-/// stack, and waits for it at most [`EXTRACT_TIME`]: a page that takes
+/// stack, and waits for it at most 10 seconds: a page that takes
 /// longer (or a thread that can't start, or fails) is kept as plain text,
 /// read on the calling thread in bounded time. A worker given up on keeps
 /// running until its step ends (seconds at most), and its result is dropped.
