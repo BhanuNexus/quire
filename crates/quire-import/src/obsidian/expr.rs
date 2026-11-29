@@ -433,7 +433,13 @@ const OUT_OF_RANGE: &str = "the result is out of range";
 /// `"7d"`, `"1 week"`, `"2h 30m"` as milliseconds; months and years count
 /// as 30 and 365 days. `None` when it isn't one, or doesn't fit.
 fn parse_duration(s: &str) -> Option<i64> {
-    let mut total = 0i64;
+    duration_of(s)?.ok()
+}
+
+/// [`parse_duration`], telling the two apart: `None` when `s` isn't a
+/// duration, [`OUT_OF_RANGE`] when it is one too large to hold.
+fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
+    let mut total = Some(0i64);
     let mut rest = s.trim();
     let mut any = false;
     while !rest.is_empty() {
@@ -462,13 +468,10 @@ fn parse_duration(s: &str) -> Option<i64> {
         };
         let part = n * ms;
         // `as` would saturate a part too large for i64 (and the sum could still overflow).
-        if !part.is_finite() || part >= i64::MAX as f64 {
-            return None;
-        }
-        total = total.checked_add(sign * part as i64)?;
+        total = total.and_then(|t| (part.is_finite() && part < i64::MAX as f64).then(|| t.checked_add(sign * part as i64)).flatten());
         any = true;
     }
-    any.then_some(total)
+    any.then_some(total.ok_or(OUT_OF_RANGE))
 }
 
 /// Add a duration to a date. Whole months and years move by the calendar.
@@ -901,7 +904,10 @@ impl Eval<'_> {
             }
             "duration" => {
                 let a = v.first().ok_or("duration() needs text like \"7d\"")?;
-                parse_duration(&a.show()).map(Val::Dur).ok_or_else(|| format!("“{}” isn't a duration", a.show()))
+                match duration_of(&a.show()) {
+                    Some(ms) => Ok(Val::Dur(ms?)),
+                    None => Err(format!("“{}” isn't a duration", a.show())),
+                }
             }
             "number" => {
                 let a = v.first().cloned().unwrap_or(Val::Null);
@@ -964,7 +970,10 @@ fn field(v: &Val, f: &str) -> Result<Val, Error> {
 fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Result<Val, Error>> {
     let (ms, text) = match r {
         Val::Dur(ms) => (*ms, None),
-        Val::Str(s) => (parse_duration(s)?, Some(s.as_str())),
+        Val::Str(s) => match duration_of(s)? {
+            Ok(ms) => (ms, Some(s.as_str())),
+            Err(e) => return Some(Err(e.into())),
+        },
         _ => return None,
     };
     let text = text.map(|s| if neg { format!("-{s}") } else { s.to_string() });
@@ -1360,6 +1369,14 @@ mod tests {
             assert!(got.starts_with("error:"), "{src} gave {got}");
         };
         err("due-'8111111111111111111111110066h'");
+        // A duration too large to hold is out of range, not "not a duration".
+        for src in [
+            "due-'8111111111111111111111110066h'",
+            "due + '9000000000000000000ms 9000000000000000000ms'",
+            "duration('99999999999999999999d')",
+        ] {
+            assert!(run(src).contains(OUT_OF_RANGE), "{src} gave {}", run(src));
+        }
         err("due + '300000000 years'");
         err("due + '100000000 years'");
         err("due - '300000000 months'");
