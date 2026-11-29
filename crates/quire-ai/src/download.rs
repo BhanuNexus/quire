@@ -266,12 +266,67 @@ pub fn mirrored(url: &str, mirror: &str) -> String {
 pub struct Downloader {
     agent: ureq::Agent,
     mirror: String,
+    /// How long one request may take in all: [`time_allowed`].
+    min_rate: u64,
+    grace: Duration,
+}
+
+/// The slowest average a download may keep up (bytes a second), and the time
+/// every request gets on top: a server that trickles a byte now and then
+/// (never quiet for `per_read`) is given up on too. What arrived is kept, so
+/// Download resumes from there.
+const MIN_RATE: u64 = 32 * 1024;
+const GRACE: Duration = Duration::from_mins(10);
+
+/// Redirects followed for a server on this computer ([`Downloader::call`]).
+const LOCAL_REDIRECTS: usize = 10;
+
+/// Where a redirect from `from` to `location` goes: an absolute address, or a
+/// path on the same server. `None` for anything else.
+fn redirect_target(from: &str, location: &str) -> Option<String> {
+    let lower = location.get(..8).unwrap_or(location).to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(location.to_string());
+    }
+    if !location.starts_with('/') || location.starts_with("//") {
+        return None;
+    }
+    let (scheme, rest) = from.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    Some(format!("{scheme}://{authority}{location}"))
+}
+
+/// `url` is plain http to this computer: the one place a model download may
+/// use http ([`Downloader::get`]).
+fn local_http(url: &str) -> bool {
+    let Some(rest) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(i) if authority[i + 1..].is_empty() || authority[i + 1..].starts_with(':') => &authority[..=i],
+            _ => return false,
+        }
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    host == "127.0.0.1" || host == "[::1]" || host.eq_ignore_ascii_case("localhost")
+}
+
+/// The total time a request for `bytes` more may take.
+fn time_allowed(bytes: u64, min_rate: u64, grace: Duration) -> Duration {
+    grace.saturating_add(Duration::from_secs(bytes / min_rate.max(1)))
 }
 
 impl Downloader {
     pub fn new(mirror: &str) -> Self {
-        // No limit for the whole download (models are large); a server that
-        // goes quiet is given up on. Mirrors may redirect to a CDN.
+        // The whole request is limited by the file's size ([`time_allowed`]);
+        // a server that goes quiet is given up on sooner. Mirrors may
+        // redirect to a CDN, over https only ([`Self::get`]).
         let timeouts = Timeouts {
             connect: Some(Duration::from_secs(20)),
             reply: Some(Duration::from_mins(1)),
@@ -279,7 +334,43 @@ impl Downloader {
             total: None,
         };
         let agent = quire_base::net::agent("models", timeouts, Redirects::Follow(10));
-        Self { agent, mirror: mirror.to_string() }
+        Self { agent, mirror: mirror.to_string(), min_rate: MIN_RATE, grace: GRACE }
+    }
+
+    /// A GET of `url`, https only: the first request and every redirect
+    /// (ureq checks each hop), so a mirror or a redirect can't move a model
+    /// download into the clear. The pinned hash already protects the bytes;
+    /// this keeps what is fetched private too. The one exception is a server
+    /// on this computer (`127.0.0.1`, `[::1]`, `localhost`), which the tests
+    /// start: ureq follows none of its redirects, [`Self::call`] does, each
+    /// through here again, so a hop away from this computer must be https.
+    fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        let req = self.agent.get(url);
+        if local_http(url) { req.config().max_redirects(0).build() } else { req.config().https_only(true).build() }
+    }
+
+    /// The reply to a GET of `url` from byte `have` on, and the address that
+    /// gave it (after the redirects of a server on this computer).
+    fn call(&self, url: &str, have: u64) -> Result<(ureq::http::Response<ureq::Body>, String), DownloadError> {
+        let mut url = url.to_string();
+        for _ in 0..=LOCAL_REDIRECTS {
+            let mut req = self.get(&url);
+            if have > 0 {
+                req = req.header("range", &format!("bytes={have}-"));
+            }
+            let resp = req.call().map_err(|e| match e {
+                ureq::Error::RequireHttpsOnly(to) => {
+                    DownloadError::Http(format!("{} isn't https: models download over https only", host_of(&to)))
+                }
+                e => DownloadError::Http(e.to_string()),
+            })?;
+            if !(local_http(&url) && resp.status().is_redirection()) {
+                return Ok((resp, url));
+            }
+            let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            url = redirect_target(&url, to).ok_or_else(|| DownloadError::Http(format!("a redirect from {} to {to:?}", host_of(&url))))?;
+        }
+        Err(DownloadError::Http(format!("too many redirects from {}", host_of(&url))))
     }
 
     /// Download every file of `entry` that isn't installed yet, then record
@@ -370,11 +461,8 @@ impl Downloader {
             return Ok(());
         }
         let url = mirrored(&f.url, &self.mirror);
-        let mut req = self.agent.get(&url);
-        if have > 0 {
-            req = req.header("range", &format!("bytes={have}-"));
-        }
-        let resp = req.call().map_err(|e| DownloadError::Http(e.to_string()))?;
+        let deadline = Instant::now() + time_allowed(f.size - have, self.min_rate, self.grace);
+        let (resp, url) = self.call(&url, have)?;
         let status = resp.status().as_u16();
         #[expect(
             clippy::disallowed_methods,
@@ -419,6 +507,10 @@ impl Downloader {
             out.write_all(&buf[..n])?;
             have += n as u64;
             progress(have);
+            if have < f.size && Instant::now() > deadline {
+                out.flush()?;
+                return Err(DownloadError::Http(format!("{} is too slow; what arrived is kept", host_of(&url))));
+            }
         }
         out.sync_all()?;
         if have < f.size {
@@ -634,6 +726,114 @@ mod tests {
             "https://models.example.org/BAAI/bge-small-en-v1.5/resolve/abc/model.safetensors"
         );
         assert_eq!(host_of(u), "huggingface.co");
+    }
+
+    /// Model downloads are https
+    /// only, redirects included (ureq checks `https_only` on every hop it
+    /// follows); only a server on this computer may use http.
+    #[test]
+    fn model_downloads_are_https_only_except_on_this_computer() {
+        for url in ["http://127.0.0.1:8080/m", "http://localhost/m", "HTTP://LOCALHOST:1/m", "http://[::1]:9/m"] {
+            assert!(local_http(url), "{url}");
+        }
+        for url in [
+            "https://huggingface.co/x",
+            "http://mirror.lan/x",
+            "http://127.0.0.1.example.org/x",
+            "http://localhost.example.org/x",
+            "http://127.0.0.1@evil.example/x",
+            "http://[::1].evil/x",
+            "http",
+        ] {
+            assert!(!local_http(url), "{url}");
+        }
+        // An http mirror elsewhere is refused before anything connects, with a
+        // plain reason (`.invalid` never resolves; nothing is contacted).
+        let d = Downloader::new("http://models.invalid");
+        let dir = tempfile::tempdir().unwrap();
+        let f = CatalogFile { name: "m".into(), url: "https://huggingface.co/a/b/resolve/c/m".into(), sha256: "a".repeat(64), size: 10 };
+        let err = d.stream_to(&dir.path().join("m.part"), &f, &Control::new(), &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("https only"), "{err}");
+        // The same rule refuses a redirect from https to http: ureq applies it
+        // to each hop, as here to the first.
+        let err = d.get("http://example.invalid/x").call().unwrap_err();
+        assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "{err}");
+    }
+
+    /// A server on this computer may redirect within this computer over
+    /// http, but a redirect away from it must be https: one to plain http
+    /// elsewhere is refused before anything connects.
+    #[test]
+    fn a_local_servers_redirect_away_must_be_https() {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::Builder::new()
+            .name("quire-test-redirect".into())
+            .spawn(move || {
+                for reply in [
+                    "HTTP/1.1 302 Found\r\nlocation: /moved\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+                    "HTTP/1.1 302 Found\r\nlocation: http://models.invalid/m\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+                ] {
+                    let (mut s, _) = listener.accept().unwrap();
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut line = String::new();
+                    while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                        line.clear();
+                    }
+                    s.write_all(reply.as_bytes()).unwrap();
+                }
+            })
+            .unwrap();
+        let d = Downloader::new("");
+        let err = d.call(&format!("http://127.0.0.1:{port}/m"), 0).unwrap_err();
+        server.join().unwrap();
+        assert!(err.to_string().contains("models.invalid isn't https"), "{err}");
+        assert_eq!(redirect_target("http://127.0.0.1:8/a/b", "/c?d"), Some("http://127.0.0.1:8/c?d".into()));
+        assert_eq!(redirect_target("http://127.0.0.1:8/a", "HTTPS://x/y"), Some("HTTPS://x/y".into()));
+        assert_eq!(redirect_target("http://127.0.0.1:8/a", "//evil/x"), None);
+        assert_eq!(redirect_target("http://127.0.0.1:8/a", "rel"), None);
+    }
+
+    /// A server that trickles bytes (never quiet long enough for
+    /// the per-read limit) is given up on once the request has taken longer
+    /// than its size allows; what arrived is kept for the next try.
+    #[test]
+    fn a_trickling_server_is_given_up_on_and_the_part_is_kept() {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::Builder::new()
+            .name("quire-test-trickle".into())
+            .spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n").unwrap();
+                for _ in 0..20 {
+                    if s.write_all(b"x").and_then(|()| s.flush()).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+            .unwrap();
+        let mut d = Downloader::new("");
+        // Nothing allowed beyond the bytes at 1 MB/s: 1,000 bytes may take 0 s.
+        d.min_rate = 1 << 20;
+        d.grace = Duration::ZERO;
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("m.part");
+        let f = CatalogFile { name: "m".into(), url: format!("http://127.0.0.1:{port}/m"), sha256: "a".repeat(64), size: 1000 };
+        let err = d.stream_to(&part, &f, &Control::new(), &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("too slow"), "{err}");
+        let kept = std::fs::metadata(&part).unwrap().len();
+        assert!((1..1000).contains(&kept), "kept {kept} bytes");
+        server.join().unwrap();
+        assert_eq!(time_allowed(1 << 30, MIN_RATE, GRACE), GRACE + Duration::from_secs(32 * 1024));
     }
 
     #[test]

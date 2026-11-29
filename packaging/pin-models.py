@@ -13,7 +13,7 @@ For every file of every model:
 
 The model's `revision` becomes the commit of its first file's repository.
 A language model (`purpose = "llm"`) from a repository that isn't Qwen's
-own is pinned only with a passing reference check of the same file:
+own (its `repo` and the owner in every file's URL must be `Qwen`) is pinned only with a passing reference check of the same file:
 packaging/model-checks/<id>.toml with its `gguf_sha256` and `passed = true`,
 written by packaging/check-model-reference.py (docs/design/0.14-local-ai.md
 section 3.3); `--check` fails without one.
@@ -30,6 +30,8 @@ REQUIRE_MODEL_PINS in .github/workflows/release.yml.
     python3 packaging/pin-models.py --check --warn   # list them, warn, exit 0
     python3 packaging/pin-models.py --check --allow-unpinned qwen3-1.7b-q4km,whisper-base
                                                      # these rows may stay unpinned
+    python3 packaging/pin-models.py --only ocrs,qwen3.5-4b-q4km
+                                                     # pin only these rows
 
 A language model whose GGUF has no passing reference check is left unpinned,
 all its files, with the reason printed; the others are pinned (so a release
@@ -125,9 +127,25 @@ def pinned(f):
     return len(f.get("sha256", "")) == 64 and f.get("size", 0) > 0
 
 
+def url_owner(url):
+    """The owner of a Hugging Face URL (`Qwen` in `https://huggingface.co/Qwen/…`), or None."""
+    m = HF.match(url)
+    return m["repo"].split("/", 1)[0] if m else None
+
+
 def needs_reference(m):
-    """A third-party language model: its file must pass the reference check."""
-    return m.get("purpose") == "llm" and not m.get("repo", "").startswith("Qwen/")
+    """A third-party language model: its file must pass the reference check.
+
+    Only a row whose `repo` is Qwen's and whose every file is downloaded from
+    a Qwen repository on Hugging Face is Qwen's own: the URL is what is
+    downloaded, so a row naming a Qwen repo but pointing a file at another
+    owner (or another host) needs the check like any third-party model.
+    """
+    if m.get("purpose") != "llm":
+        return False
+    if not m.get("repo", "").startswith("Qwen/"):
+        return True
+    return any(url_owner(f.get("url", "")) != "Qwen" for f in m.get("files", []))
 
 
 def reference_problem(m, sha):
@@ -159,15 +177,20 @@ def gguf(m):
     return next((f for f in m.get("files", []) if f["name"].endswith(".gguf")), None)
 
 
-def allowed_unpinned(argv):
-    """The ids after `--allow-unpinned` (comma-separated; the flag may repeat)."""
+def id_list(argv, flag):
+    """The ids after `flag` (comma-separated; the flag may repeat)."""
     out = set()
     for i, a in enumerate(argv):
-        if a == "--allow-unpinned" and i + 1 < len(argv):
+        if a == flag and i + 1 < len(argv):
             out |= {x.strip() for x in argv[i + 1].split(",") if x.strip()}
-        elif a.startswith("--allow-unpinned="):
+        elif a.startswith(flag + "="):
             out |= {x.strip() for x in a.split("=", 1)[1].split(",") if x.strip()}
     return out
+
+
+def allowed_unpinned(argv):
+    """The ids after `--allow-unpinned`."""
+    return id_list(argv, "--allow-unpinned")
 
 
 def main():
@@ -176,6 +199,14 @@ def main():
     text = CATALOG.read_text(encoding="utf-8")
     catalog = tomllib.loads(text)
     todo = [(m, f) for m in catalog.get("model", []) for f in m.get("files", []) if "--all" in args or not pinned(f)]
+    only = id_list(sys.argv[1:], "--only")
+    if "--check" in args and any(a == "--only" or a.startswith("--only=") for a in sys.argv[1:]):
+        sys.exit("--only pins chosen rows; it can't be used with --check (use --allow-unpinned)")
+    if only:
+        unknown = only - {m["id"] for m in catalog.get("model", [])}
+        if unknown:
+            sys.exit(f"--only: no row called {', '.join(sorted(unknown))}")
+        todo = [(m, f) for m, f in todo if m["id"] in only]
     if "--check" in args:
         for m, f in todo:
             print(f"unpinned{' (allowed)' if m['id'] in allowed else ''}: {m['id']} / {f['name']}")
