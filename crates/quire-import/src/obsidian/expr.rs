@@ -1402,6 +1402,9 @@ mod tests {
         assert_eq!(scaled(i64::MIN as f64), Some(i64::MIN));
         assert_eq!(parse_duration("1d 2h"), Some(93_600_000));
         assert_eq!(parse_duration("1e300y"), None);
+        // 2^63 ms is one past the largest duration (i64::MAX as f64 rounds up to it).
+        assert_eq!(parse_duration("9223372036854775808ms"), None);
+        assert_eq!(parse_duration("9223372036854774784ms"), Some(9_223_372_036_854_774_784));
     }
 
     #[test]

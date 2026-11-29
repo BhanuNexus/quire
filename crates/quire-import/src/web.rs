@@ -1477,6 +1477,179 @@ mod tests {
         assert_eq!(markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000), Ok(6));
     }
 
+    /// The deepest element (`html` is 1) and the number of elements of the
+    /// tree the converter parses.
+    fn real_counts(html: &str) -> (usize, usize) {
+        let tree = converter().html_to_tree(html).expect("parses");
+        let (mut deepest, mut elements) = (0, 0);
+        let mut stack = vec![(tree.root(), 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            let here = depth + usize::from(node.node_type() == htmd::node::NodeType::Element);
+            if node.node_type() == htmd::node::NodeType::Element {
+                elements += 1;
+                deepest = deepest.max(here);
+            }
+            let mut child = node.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push((c, here));
+            }
+        }
+        (deepest, elements)
+    }
+
+    /// The counting sink follows every way the parser moves nodes: depth and
+    /// element count equal the real tree's, page by page.
+    #[test]
+    fn the_counted_parse_matches_the_real_tree() {
+        let pages = [
+            // Adoption agency: formatting elements closed across blocks, nodes
+            // moved under clones (`reparent_children`, `remove_from_parent`).
+            "<b>1<p>2<i>3</b>4<div>5</i>6</div></p>".to_string(),
+            "<a><b><i><div><p>x</a>y</i>z</b>".repeat(30),
+            "<b><p><span><em>deep</em></span>x</b>".to_string(),
+            "<p><b>a<div><div><div>b</p>c</b>d".to_string(),
+            // Foster parenting: content in a table goes before it
+            // (`append_based_on_parent_node`, `append_before_sibling`).
+            format!("<div><table>{}x</table></div>", "<span>".repeat(30)),
+            "<table><tr><b><td>x<i></table>".repeat(10),
+            "<table>text<tr><td>cell</table>".to_string(),
+            // `</p>` with no `p` open makes an empty one.
+            "</p></p><div></p>x</div>".to_string(),
+            // MathML: HTML inside `annotation-xml` with an HTML encoding; without
+            // one, a `div` breaks out of the math.
+            format!("<math><annotation-xml encoding=\"text/html\">{}x</annotation-xml></math>", "<div>".repeat(20)),
+            format!("<math><annotation-xml>{}x</annotation-xml></math>", "<div>".repeat(20)),
+            format!("<math><annotation-xml encoding=\"application/xhtml+xml\">{}x", "<p><b>".repeat(10)),
+        ];
+        for html in &pages {
+            assert_eq!(markup::counts(html), real_counts(html), "{html}");
+        }
+        // A comment is a node of its own, never the document.
+        assert_eq!(markup::counts("<!--x--><p>y</p>"), (3, 4));
+        assert_eq!(markup::counts("<p>a<!--x--></p><?pi?>"), (4, 4), "a comment in p is one deeper than p");
+        // `<frameset>` takes the body out of the document: the detached body
+        // and its spans count from 0, one less than if it stayed.
+        assert_eq!(markup::counts(&format!("{}<frameset>", "<span>".repeat(10))), (11, 14));
+    }
+
+    /// Each limit of the check, at and one past it.
+    #[test]
+    fn the_cost_limits_hold_exactly() {
+        // Depth: html and body, then 254 divs is 256.
+        let divs = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
+        assert_eq!(markup::measure(&divs(254), 256, usize::MAX).err(), None);
+        assert_eq!(markup::measure(&divs(255), 256, usize::MAX).err(), Some(markup::Costly::Deep));
+        // Elements: html, head, body and 100 paragraphs.
+        let paras = "<p></p>".repeat(100);
+        assert_eq!(markup::counts(&paras).1, 103);
+        assert_eq!(markup::measure(&paras, usize::MAX, 103).err(), None);
+        assert_eq!(markup::measure(&paras, usize::MAX, 102).err(), Some(markup::Costly::Large));
+        // Elements per byte: the empty page makes 3 elements from 0 bytes,
+        // allowed while 3 <= 0 + limit / 10.
+        assert_eq!(markup::measure("", usize::MAX, 30).err(), None);
+        assert_eq!(markup::measure("", usize::MAX, 29).err(), Some(markup::Costly::Large));
+        assert_eq!(markup::measure("", usize::MAX, 25).err(), Some(markup::Costly::Large));
+        // Pieces: about 4 KiB each, never splitting a character.
+        let html = format!("{}é{}", "a".repeat(4095), "b".repeat(10));
+        let pieces = markup::pieces(&html);
+        assert_eq!(pieces.iter().map(|p| p.len()).collect::<Vec<_>>(), [4097, 10]);
+        assert_eq!(pieces.concat(), html);
+        assert_eq!(markup::pieces(&"a".repeat(8192)).iter().map(|p| p.len()).collect::<Vec<_>>(), [4096, 4096]);
+        assert!(markup::pieces("").is_empty());
+    }
+
+    /// When the article step keeps no text (only a picture), the whole body
+    /// is kept instead; pages too large or too full of entities for it skip
+    /// it, at the exact limits.
+    #[test]
+    fn the_article_step_is_used_only_when_it_helps() {
+        let url = HttpUrl::parse("https://e.com/a/b").unwrap();
+        let picture = "<html><head><title>T</title></head><body><article><img src='a.png'></article></body></html>";
+        let a = extract_here(picture, &url);
+        assert!(a.whole_page && a.markdown.contains("a.png"), "{a:?}");
+        let article = "<article><h1>Ropes</h1><p>Ropes make undo cheap, because unchanged subtrees are shared between versions of a text, and an edit copies only a path.</p><p>So an editor keeps every version it needs for undo at little cost, and saves stay quick.</p></article>";
+        let page = |pad: usize| {
+            let filler = "<!--".to_string() + &"x".repeat(pad) + "-->";
+            format!("<html><head><title>T</title></head><body><nav>Menu text</nav>{filler}{article}</body></html>")
+        };
+        let at = |len: usize| page(len - page(0).len());
+        assert!(!extract_here(&at(2 * 1024 * 1024), &url).whole_page, "at 2 MiB: the article step runs");
+        assert!(extract_here(&at(2 * 1024 * 1024 + 1), &url).whole_page, "one byte over: skipped");
+        // Entity characters in the parse's text.
+        let entities = |n: usize| format!("<html><body><nav>Menu text</nav>{article}<div>{}</div></body></html>", "&amp;".repeat(n));
+        assert!(!extract_here(&entities(50_000), &url).whole_page);
+        assert!(extract_here(&entities(50_001), &url).whole_page);
+    }
+
+    /// A page served as plain text is kept in a code block; one served as
+    /// Markdown is kept as Markdown, links made absolute (a server on
+    /// loopback this test starts).
+    #[test]
+    fn text_pages_are_kept_by_their_type() {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let (ct, body) = if first.contains("/plain") { ("text/plain", "[x](y) ``` z") } else { ("text/markdown", "[x](y)") };
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let opts = FetchOptions { allow_private: true, proxy: None, ..FetchOptions::default() };
+        let plain = capture(&format!("http://127.0.0.1:{port}/plain"), &opts).unwrap();
+        assert_eq!(plain.article.markdown, "```text\n[x](y) ʼʼʼ z\n```\n");
+        let md = capture(&format!("http://127.0.0.1:{port}/notes/md"), &opts).unwrap();
+        assert_eq!(md.article.markdown, format!("[x](http://127.0.0.1:{port}/notes/y)"));
+        server.join().unwrap();
+    }
+
+    /// Exact link scan results where brackets nest or an image mark is escaped.
+    #[test]
+    fn link_scan_edges() {
+        assert_eq!(link_targets("![a [b] c](x)"), [(11, 12, true)]);
+        assert_eq!(link_targets("[a [b] c](x)"), [(10, 11, false)]);
+        assert_eq!(link_targets("\\![a](b)"), [(6, 7, false)], "an escaped ! makes a link, not an image");
+        assert!(safe_target("data: image/png;base64,x", true), "spaces in a data image are ignored as a browser ignores them");
+        assert!(!safe_target("data: text/html,x", true));
+    }
+
+    /// The plain-text reading switches the tokenizer as the parser does:
+    /// raw text, RCDATA, PLAINTEXT, and CDATA only inside SVG or `MathML`.
+    #[test]
+    fn the_text_reading_switches_like_the_parser() {
+        assert_eq!(scanned_text("<title>a<b>c</b></title>"), "a\\<b\\>c\\</b\\>");
+        assert_eq!(scanned_text("<plaintext><b>x</b>"), "\\<b\\>x\\</b\\>");
+        // A void element in SKIP_TAGS skips nothing after it.
+        assert_eq!(scanned_text("<p>a<input>b</p>"), "\n\nab");
+        // `<script/>` is not empty in HTML: its text is a script's.
+        assert_eq!(scanned_text("<script/>LEAK</script><p>after</p>"), "\n\nafter");
+        // Inside SVG, `<script/>` is empty and nothing is raw text.
+        assert_eq!(scanned_text("<svg><script/></svg><p>after</p>"), "\n\nafter");
+        assert_eq!(scanned_text("<svg><xmp></svg><p>after</p>"), "\n\nafter");
+        // A self-closed element of SKIP_TAGS inside MathML is empty too.
+        assert_eq!(scanned_text("<math><select/>a</math>b"), "ab");
+        // `<math/>` is empty: an `xmp` after it is raw text again.
+        assert_eq!(scanned_text("<math/><xmp><b>x</b></xmp>"), "\\<b\\>x\\</b\\>");
+        // CDATA inside MathML is text; outside it is a comment.
+        assert_eq!(scanned_text("<math><mi><![CDATA[a > b]]></mi></math>"), "a \\> b");
+        assert_eq!(scanned_text("<p><![CDATA[hidden]]>shown</p>"), "\n\nshown");
+    }
+
     /// A page nested deeper than the limit skips the article step: the
     /// whole body is kept, at once.
     #[test]

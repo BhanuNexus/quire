@@ -387,7 +387,10 @@ fn pages_slow_to_parse_return_in_bounded_time() {
 /// the conversion has its own stack.
 #[test]
 fn the_deepest_markup_converted_needs_no_large_caller_stack() {
-    let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", "<span>".repeat(250), "</span>".repeat(250));
-    let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
-    assert!(a.markdown.contains('x'), "{}", a.markdown);
+    for tag in ["span", "code"] {
+        // html, body and 252 nested: within the depth limit, so converted.
+        let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", format!("<{tag}>").repeat(252), format!("</{tag}>").repeat(252));
+        let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
+        assert!(a.markdown.contains('x'), "{tag}: {}", &a.markdown[..a.markdown.len().min(200)]);
+    }
 }

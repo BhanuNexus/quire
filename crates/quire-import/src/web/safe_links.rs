@@ -251,6 +251,44 @@ mod tests {
         assert_eq!(drop_unsafe_links("[**b** ![i](https://e.com/i.png)](javascript:x)"), "**b** ![i](https://e.com/i.png)");
     }
 
+    /// The readings are each renderer's options, flag for flag: a reading
+    /// that loses a flag can miss a link that renderer shows.
+    #[test]
+    fn the_readings_are_the_renderers_options() {
+        let quire = Options::ENABLE_TABLES
+            .union(Options::ENABLE_FOOTNOTES)
+            .union(Options::ENABLE_STRIKETHROUGH)
+            .union(Options::ENABLE_TASKLISTS)
+            .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS)
+            .union(Options::ENABLE_MATH);
+        let lite = Options::ENABLE_TABLES
+            .union(Options::ENABLE_TASKLISTS)
+            .union(Options::ENABLE_STRIKETHROUGH)
+            .union(Options::ENABLE_FOOTNOTES)
+            .union(Options::ENABLE_DEFINITION_LIST);
+        assert_eq!(
+            readings(),
+            [
+                Options::empty(),
+                quire.union(Options::ENABLE_GFM),
+                lite.union(Options::ENABLE_MATH),
+                lite,
+                quire.union(Options::ENABLE_WIKILINKS),
+                Options::all(),
+            ]
+        );
+    }
+
+    /// Edits are made in order; one overlapping an earlier one, or not on a
+    /// character boundary, waits.
+    #[test]
+    fn edits_apply_in_order_and_skip_overlaps() {
+        assert_eq!(apply("abcdef", vec![(2, 5, "X"), (1, 4, "")]), "aef");
+        assert_eq!(apply("abcdef", vec![(1, 2, "B"), (4, 4, "!")]), "aBcd!ef");
+        assert_eq!(apply("é", vec![(1, 2, "")]), "é", "inside a character");
+        assert_eq!(apply("éa", vec![(0, 1, "")]), "éa", "ending inside a character");
+    }
+
     #[test]
     fn escaping_leaves_no_link() {
         let md = "[a](javascript:1) \\[b] \\\\[c](javascript:2) <javascript:3>";

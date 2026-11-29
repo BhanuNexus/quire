@@ -238,6 +238,20 @@ impl TreeSink for Counter {
     }
 }
 
+/// The counted parse of all of `html`: the deepest node (the document is
+/// 0, `html` 1) and the number of elements.
+#[cfg(test)]
+pub(super) fn counts(html: &str) -> (usize, usize) {
+    let c = html5ever::parse_document(Counter::new(), parse_opts()).one(html);
+    (c.final_depth(), c.elements.get())
+}
+
+/// `html` in the pieces the check feeds the parser.
+#[cfg(test)]
+pub(super) fn pieces(html: &str) -> Vec<&str> {
+    chunks(html).collect()
+}
+
 /// Whether parsing `html` would nest elements deeper than `depth` (the
 /// document's `html` and `body` count), or make more than `elements`
 /// elements, or more than one per byte of the page past the first
@@ -341,7 +355,8 @@ impl TokenSink for TextSink {
             Token::TagToken(tag) => {
                 t.flush();
                 let name: &str = &tag.name;
-                let void = VOID.contains(&name) || (t.foreign > 0 && tag.self_closing);
+                // `<x/>` is empty in SVG and MathML, and for `svg` and `math` themselves.
+                let void = VOID.contains(&name) || (tag.self_closing && (t.foreign > 0 || matches!(name, "svg" | "math")));
                 match tag.kind {
                     TagKind::StartTag => {
                         if matches!(name, "svg" | "math") && !void {
