@@ -421,6 +421,36 @@ not json"#;
         assert_eq!(one["k_2"].last_rating, Rating::Good);
     }
 
+    /// Review logs as 0.13 writes them replay to the same card state and the
+    /// same due dates: the scheduler is Quire's own (the `fsrs` crate is only
+    /// the oracle below), so a new `fsrs` release must not move these.
+    #[test]
+    fn a_0_13_review_log_schedules_the_same() {
+        let phone = r#"{"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1767225600000,"rating":3,"elapsed_days":0.0,"device":"d_phone"}
+{"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1767484800000,"rating":3,"elapsed_days":3.0,"device":"d_phone"}
+{"v":1,"card":"k_77c1","note":"Biology/Cells.md","at":1767484800000,"rating":1,"elapsed_days":0.0,"device":"d_phone"}
+{"v":1,"card":"k_77c1","note":"Biology/Cells.md","at":1767485400000,"rating":2,"elapsed_days":0.0,"device":"d_phone"}
+{"v":1,"card":"cell-wall","note":"Biology/Cells.md","at":1768089600000,"device":"d_phone","from":"k_3f2a"}"#;
+        let laptop = r#"{"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1768089600000,"rating":1,"elapsed_days":7.0,"device":"d_laptop"}
+{"v":1,"card":"k_77c1","note":"Biology/Cells.md","at":1767571200000,"rating":3,"elapsed_days":1.0,"device":"d_laptop","app":"0.13.3"}
+{"v":1,"card":"cell-wall","note":"Biology/Cells.md","at":1769299200000,"rating":3,"elapsed_days":14.0,"device":"d_laptop"}
+{"v":1,"card":"k_77c1","note":"Biology/Cells.md","at":1772323200000,"rating":4,"elapsed_days":34.0,"device":"d_laptop"}"#;
+        let state = replay(&merge_logs(vec![parse_log(phone), parse_log(laptop)]));
+        let mut got: Vec<_> =
+            state.iter().map(|(k, s)| (k.clone(), s.memory.stability, s.memory.difficulty, s.due, s.reviews, s.lapses)).collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        // Computed by 0.13.3: (card, stability, difficulty, due, reviews, lapses).
+        let want = [
+            ("cell-wall", 10.811_505_094_558_683, 7.380_074_263_507_19, 1_770_163_200_000, 4, 1),
+            ("k_77c1", 7.581_581_696_786_107, 6.772_365_417_380_021, 1_773_100_800_000, 4, 0),
+        ];
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!((g.0.as_str(), g.3, g.4, g.5), (w.0, w.3, w.4, w.5));
+            assert!((g.1 - w.1).abs() <= 1e-9 * w.1 && (g.2 - w.2).abs() <= 1e-9 * w.2, "{g:?} vs {w:?}");
+        }
+    }
+
     /// The oracle: the `fsrs` crate (dev-dependency) agrees on 10,000 histories.
     #[test]
     fn matches_fsrs_crate() {
