@@ -80,7 +80,7 @@ pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, p
                 let length = length_label(ui, &path);
                 ui.label(RichText::new(format!("{name}{length}")).size(12.0).color(pal.muted));
                 if ui.small_button("Open in system player").on_hover_text("Play it in the app your system uses for audio").clicked() {
-                    crate::links_out::open_own(ui.ctx(), format!("file://{}", path.display()));
+                    crate::links_out::open_own_path(ui.ctx(), &path);
                 }
             });
         });

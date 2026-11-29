@@ -149,7 +149,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
             && ui.button("Open themes folder").clicked()
         {
             let _ = std::fs::create_dir_all(&dir);
-            crate::links_out::open_own(ui.ctx(), format!("file://{}", dir.display()));
+            crate::links_out::open_own_path(ui.ctx(), &dir);
         }
         if ui.button("Reload").on_hover_text("Read the theme files again").clicked() {
             st.rows = None;

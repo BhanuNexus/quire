@@ -20,6 +20,8 @@ weak-kdf = ["quire-vault/weak-kdf"]
 bench-hooks = []
 
 [dependencies]
+# Links opened outside Quire are parsed as the system opener parses them.
+url = "2.5"
 quire-base = { workspace = true, features = ["net"] }
 quire-text.workspace = true
 quire-markdown.workspace = true

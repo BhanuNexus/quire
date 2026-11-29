@@ -3,20 +3,29 @@
 //! Every request to open a link with the system passes here.
 //!
 //! Once a frame (`QuireApp::ui`): the preview's links, a PDF's, a canvas card's. Only
-//! web and mail addresses go out ([`quire_app::outside_links::may_open`]);
+//! web and mail addresses go out, as their parsed URL
+//! ([`quire_app::outside_links::openable`]);
 //! files and folders Quire itself chose (the vault folder, a theme folder,
 //! an attachment in the system viewer) go out through [`open_own`]. Any
 //! other link is not opened, and a notice says so.
 
-use quire_app::outside_links::may_open;
+use quire_app::outside_links::{file_url, openable};
 
 /// Where this frame's own file and folder links are kept.
 fn own_id() -> egui::Id {
     egui::Id::unique("quire-own-links")
 }
 
-/// Open a file or folder Quire chose (not a link from a note) with the system.
-pub(crate) fn open_own(ctx: &egui::Context, url: String) {
+/// Open a file or folder Quire chose (not a link from a note) with the
+/// system; nothing for a path that isn't absolute.
+pub(crate) fn open_own_path(ctx: &egui::Context, path: &std::path::Path) {
+    if let Some(url) = file_url(path) {
+        open_own(ctx, url);
+    }
+}
+
+/// Open a URL Quire made itself (not a link from a note) with the system.
+fn open_own(ctx: &egui::Context, url: String) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(own_id()).push(url.clone()));
     ctx.open_url(egui::OpenUrl::new_tab(url));
 }
@@ -31,10 +40,15 @@ pub(crate) fn filter(ctx: &egui::Context) -> Vec<String> {
 /// [`filter`] on a frame's commands.
 fn keep_openable(commands: &mut Vec<egui::OutputCommand>, own: &[String]) -> Vec<String> {
     let mut refused = Vec::new();
-    commands.retain(|c| match c {
-        egui::OutputCommand::OpenUrl(u) if !own.contains(&u.url) && !may_open(&u.url) => {
-            refused.push(u.url.clone());
-            false
+    commands.retain_mut(|c| match c {
+        egui::OutputCommand::OpenUrl(u) if !own.contains(&u.url) => {
+            if let Some(parsed) = openable(&u.url) {
+                u.url = parsed;
+                true
+            } else {
+                refused.push(u.url.clone());
+                false
+            }
         }
         _ => true,
     });
@@ -52,11 +66,17 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
-            for u in ["https://example.org", "file:///C:/Windows/System32/calc.exe", "smb://evil/share", "mailto:a@b.example"] {
+            for u in [
+                "https://example.org",
+                "file:///C:/Windows/System32/calc.exe",
+                "smb://evil/share",
+                "mailto:a@b.example",
+                "ht\u{a0}tps://x.org",
+            ] {
                 ctx.open_url(egui::OpenUrl::new_tab(u));
             }
             open_own(ctx, "file:///home/me/Vault".into());
-            assert_eq!(filter(ctx), ["file:///C:/Windows/System32/calc.exe", "smb://evil/share"]);
+            assert_eq!(filter(ctx), ["file:///C:/Windows/System32/calc.exe", "smb://evil/share", "ht\u{a0}tps://x.org"]);
         });
         out.textures_delta.clear();
         let opened: Vec<&str> = out
@@ -68,7 +88,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(opened, ["https://example.org", "mailto:a@b.example", "file:///home/me/Vault"]);
+        // The parsed form goes out.
+        assert_eq!(opened, ["https://example.org/", "mailto:a@b.example", "file:///home/me/Vault"]);
         // The own list lasts one frame: the same folder from a note is refused next time.
         let mut cmds = vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("file:///home/me/Vault"))];
         assert_eq!(keep_openable(&mut cmds, &[]), ["file:///home/me/Vault"]);

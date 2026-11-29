@@ -555,7 +555,7 @@ impl PdfSurface {
                 if let Some(abs) = ws.vault().and_then(|v| v.storage().absolute(&self.path))
                     && ui.button("In the system viewer").clicked()
                 {
-                    crate::links_out::open_own(ui.ctx(), format!("file://{}", abs.display()));
+                    crate::links_out::open_own_path(ui.ctx(), &abs);
                     ui.close();
                 }
             });
