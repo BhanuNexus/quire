@@ -68,8 +68,36 @@ fn active_content_never_reaches_the_note() {
     assert!(!md.contains("onerror") && !md.contains("onclick"), "{md}");
     // A plain `javascript:` link loses its target.
     assert!(md.contains("Links: click me,"), "{md}");
+    // No link, image or autolink target is a script or a `data:` page, in any case or spacing.
+    for target in targets(&md) {
+        let bare: String = target.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '<').collect::<String>().to_lowercase();
+        for bad in ["javascript:", "vbscript:", "data:text"] {
+            assert!(!bare.starts_with(bad), "{target:?} in {md}");
+        }
+    }
     // The article's own text and the safe link stay.
     assert!(md.contains("None of it should reach the note") && md.contains("(https://safe.example/ok)"), "{md}");
+}
+
+/// Every link and image target, `[t](target)`, and every autolink, `<target>`.
+fn targets(md: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, _) in md.match_indices("](") {
+        let rest = &md[i + 2..];
+        out.push(rest[..rest.find([')', '\n']).unwrap_or(rest.len())].to_string());
+    }
+    for (i, _) in md.match_indices('<') {
+        let escaped = md[..i].chars().rev().take_while(|&c| c == '\\').count() % 2 == 1;
+        let rest = &md[i + 1..];
+        if let Some(end) = rest.find(['>', '<', ' ', '\n'])
+            && !escaped
+            && rest[end..].starts_with('>')
+            && rest[..end].contains(':')
+        {
+            out.push(rest[..end].to_string());
+        }
+    }
+    out
 }
 
 /// Malformed and deep markup returns, without a panic, in bounded time:

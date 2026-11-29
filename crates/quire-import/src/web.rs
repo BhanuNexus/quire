@@ -783,15 +783,56 @@ fn target_url(t: &str) -> &str {
 /// with whitespace or control characters anywhere in it ignored, as
 /// browsers ignore them.
 fn safe_target(url: &str, image: bool) -> bool {
-    let bare: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(16).collect::<String>().to_ascii_lowercase();
-    if bare.starts_with("data:") {
-        return image && bare.starts_with("data:image/");
+    // Up to the first `/`, `?` or `#`: where a scheme's `:` would be.
+    let head: String = url
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .take_while(|c| !matches!(c, '/' | '?' | '#'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let Some((scheme, _)) = head.split_once(':') else { return true };
+    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        // Not a scheme (`a b:c`, `:x`): a relative path.
+        return true;
     }
-    !(bare.starts_with("javascript:") || bare.starts_with("vbscript:"))
+    match scheme {
+        "http" | "https" | "mailto" => true,
+        "data" => {
+            image && {
+                let bare: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(11).collect();
+                bare.eq_ignore_ascii_case("data:image/")
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Autolinks `<scheme:…>` whose target isn't [`safe_target`]: the byte
+/// range of each `<`, to be escaped so the text stays and no link is made.
+fn unsafe_autolinks(md: &str) -> Vec<usize> {
+    let b = md.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = md[i..].find('<') {
+        let at = i + off;
+        i = at + 1;
+        if escaped(b, at) {
+            continue;
+        }
+        let Some(len) = md[i..].find(['>', '<', ' ', '\n']) else { break };
+        if b.get(i + len) == Some(&b'>') && md[i..i + len].contains(':') && !safe_target(&md[i..i + len], false) {
+            out.push(at);
+        }
+    }
+    out
 }
 
 /// Make every link and image target absolute, and drop each link and
-/// image whose target isn't [`safe_target`], keeping its text.
+/// image whose target isn't [`safe_target`] (a scheme other than http,
+/// https and mailto, or `data:` but for an image), keeping its text; such
+/// an autolink `<javascript:…>` becomes text.
 fn absolutize(md: &str, base: &HttpUrl) -> String {
     // (from, to, replacement), not overlapping: a link inside another's text
     // (an image in a link) is edited inside it.
@@ -813,6 +854,9 @@ fn absolutize(md: &str, base: &HttpUrl) -> String {
         if abs != url {
             edits.push((s, e, target.replacen(url, &abs, 1)));
         }
+    }
+    for at in unsafe_autolinks(md) {
+        edits.push((at, at, "\\".into()));
     }
     edits.sort_by_key(|x| x.0);
     let mut out = String::with_capacity(md.len());
@@ -927,8 +971,12 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
         "text/plain" | "text/markdown" | "text/x-markdown" => {
             let text = decode(&page.bytes, &page.content_type);
             let title = page.url.rest.rsplit('/').find(|s| !s.is_empty()).map_or_else(|| page.url.site(), str::to_string);
-            let markdown =
-                if mime == "text/plain" { format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ")) } else { text };
+            let markdown = if mime == "text/plain" {
+                format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ"))
+            } else {
+                // Markdown as served: its links pass the same check as a page's.
+                absolutize(&text, &page.url)
+            };
             Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
         }
         other => return Err(WebError::NotAPage(other.to_string())),
@@ -1165,11 +1213,21 @@ mod tests {
             "data:text/html;base64,PHNjcmlwdD4=",
             "DATA:text/html,x",
             "javascript:alert(1) \"title\"",
+            "file:///etc/passwd",
+            "FTP://files.example/x",
+            "about:blank",
         ] {
             assert_eq!(absolutize(&format!("a [click]({target}) b"), &base), "a click b", "{target:?}");
             assert_eq!(absolutize(&format!("![pic]({target})"), &base), "pic", "{target:?}");
         }
         assert_eq!(absolutize("![p](data:image/png;base64,iVBOR)", &base), "![p](data:image/png;base64,iVBOR)");
+        assert_eq!(absolutize("[mail](mailto:a@b.example) [rel](c/d:e)", &base), "[mail](mailto:a@b.example) [rel](https://e.com/a/c/d:e)");
+        // An autolink to a script is text; one to the web stays.
+        assert_eq!(
+            absolutize("<javascript:alert(1)> <JavaScript:x> <https://x.org/>", &base),
+            "\\<javascript:alert(1)> \\<JavaScript:x> <https://x.org/>"
+        );
+        assert_eq!(absolutize("\\<javascript:x>", &base), "\\<javascript:x>", "already text");
         assert_eq!(absolutize("[p](data:image/png;base64,iVBOR)", &base), "p", "a link to data: is dropped, even an image's");
         // An image inside a dropped link stays, made absolute.
         assert_eq!(absolutize("[![p](x.png)](javascript:go())", &base), "![p](https://e.com/a/x.png)");
