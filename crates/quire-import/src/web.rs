@@ -963,6 +963,31 @@ mod tests {
         assert_eq!(embed_images("[link](https://x/a.png)", &names), "[link](https://x/a.png)", "links stay links");
     }
 
+    /// The plain-text fallback's spacing, exactly: one space where the page
+    /// has whitespace between words or nodes, none where it has none, and a
+    /// blank line before each block.
+    #[test]
+    fn plain_text_keeps_the_spacing_of_the_page() {
+        let text = |html: &str| plain_text(&converter().html_to_tree(html).expect("parses"));
+        // Adjacent text nodes stay joined.
+        assert_eq!(text("<b>a</b><i>b</i>"), "ab");
+        // Space at the start of a node, after a word.
+        assert_eq!(text("<b>a</b> b"), "a b");
+        // Space at the end of a node, before a word.
+        assert_eq!(text("<b>a </b><i>b</i>"), "a b");
+        // Both, and a node of whitespace only: still one space.
+        assert_eq!(text("<b>a </b> <i> b</i>"), "a b");
+        assert_eq!(text("<b>a</b>   <i>b</i>"), "a b");
+        // Runs of whitespace inside a node become one space; none is added before the first word.
+        assert_eq!(text("one  two\n three"), "one two three");
+        // A single trailing space is kept.
+        assert_eq!(text("<b>end </b>"), "end ");
+        // A block right at the start, and space after a block boundary is dropped.
+        assert_eq!(text("<p>x</p><p> y</p>"), "\n\nx\n\ny");
+        // Markdown's characters are escaped.
+        assert_eq!(text("<b>*a* [b]</b>"), "\\*a\\* \\[b\\]");
+    }
+
     #[test]
     fn deep_markup_becomes_plain_text_without_overflowing() {
         // On a test thread's 2 MiB stack: the converter alone overflows at
