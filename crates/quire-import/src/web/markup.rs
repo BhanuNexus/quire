@@ -67,6 +67,9 @@ struct Node {
 struct Counter {
     nodes: RefCell<Vec<Node>>,
     elements: Cell<usize>,
+    /// Characters a serialiser writes back as entities: `&`, `<`, `>` and
+    /// no-break spaces in text, `&`, `"` and no-break spaces in attributes.
+    entities: Cell<usize>,
     deepest: Cell<usize>,
 }
 
@@ -77,7 +80,7 @@ fn no_name() -> QualName {
 impl Counter {
     fn new() -> Self {
         let doc = Node { name: no_name(), parent: None, children: Vec::new(), depth: 0, annotation_html: false, template_contents: None };
-        Self { nodes: RefCell::new(vec![doc]), elements: Cell::new(0), deepest: Cell::new(0) }
+        Self { nodes: RefCell::new(vec![doc]), elements: Cell::new(0), entities: Cell::new(0), deepest: Cell::new(0) }
     }
 
     fn add(&self, name: QualName, annotation_html: bool) -> usize {
@@ -131,6 +134,13 @@ impl Counter {
     }
 }
 
+impl Counter {
+    fn count_text(&self, t: &str) {
+        let escaped = t.chars().filter(|c| matches!(c, '&' | '<' | '>' | '\u{a0}')).count();
+        self.entities.set(self.entities.get() + escaped);
+    }
+}
+
 impl TreeSink for Counter {
     type Handle = usize;
     type Output = Self;
@@ -150,8 +160,10 @@ impl TreeSink for Counter {
         Ref::map(self.nodes.borrow(), |n| &n[*target].name)
     }
 
-    fn create_element(&self, name: QualName, _attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
         self.elements.set(self.elements.get() + 1);
+        let escaped: usize = attrs.iter().map(|a| a.value.chars().filter(|c| matches!(c, '&' | '"' | '\u{a0}')).count()).sum();
+        self.entities.set(self.entities.get() + escaped);
         let id = self.add(name, flags.mathml_annotation_xml_integration_point);
         if flags.template {
             let contents = self.add(no_name(), false);
@@ -170,8 +182,9 @@ impl TreeSink for Counter {
     }
 
     fn append(&self, parent: &usize, child: NodeOrText<usize>) {
-        if let NodeOrText::AppendNode(c) = child {
-            self.place(*parent, c);
+        match child {
+            NodeOrText::AppendNode(c) => self.place(*parent, c),
+            NodeOrText::AppendText(t) => self.count_text(&t),
         }
     }
 
@@ -197,8 +210,10 @@ impl TreeSink for Counter {
 
     fn append_before_sibling(&self, sibling: &usize, new_node: NodeOrText<usize>) {
         let parent = self.nodes.borrow()[*sibling].parent;
-        if let (Some(p), NodeOrText::AppendNode(c)) = (parent, new_node) {
-            self.place(p, c);
+        match (parent, new_node) {
+            (Some(p), NodeOrText::AppendNode(c)) => self.place(p, c),
+            (_, NodeOrText::AppendText(t)) => self.count_text(&t),
+            (None, NodeOrText::AppendNode(_)) => {}
         }
     }
 
@@ -227,7 +242,18 @@ impl TreeSink for Counter {
 /// document's `html` and `body` count), or make more than `elements`
 /// elements, or more than one per byte of the page past the first
 /// `elements / 10`.
+#[cfg(test)]
 pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly> {
+    measure(html, depth, elements).err()
+}
+
+/// Whether parsing `html` would nest elements deeper than `depth` (the
+/// document's `html` and `body` count), or make more than `elements`
+/// elements, or more than one per byte of the page past the first
+/// `elements / 10`; and for a page that isn't, how many characters of its parse
+/// a serialiser writes back as entities (Readability's time grows with
+/// their square in one text).
+pub(super) fn measure(html: &str, depth: usize, elements: usize) -> Result<usize, Costly> {
     let verdict = |c: &Counter, fed: usize| {
         let made = c.elements.get();
         if c.deepest.get() > depth {
@@ -245,14 +271,17 @@ pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly
         parser.process(StrTendril::from_slice(chunk));
         fed += chunk.len();
         if let Some(v) = verdict(&parser.tokenizer.sink.sink, fed) {
-            return Some(v);
+            return Err(v);
         }
         if started.elapsed() > BUDGET {
-            return Some(Costly::Slow);
+            return Err(Costly::Slow);
         }
     }
     let counter = parser.finish();
-    verdict(&counter, fed).or_else(|| (counter.final_depth() > depth).then_some(Costly::Deep))
+    match verdict(&counter, fed).or_else(|| (counter.final_depth() > depth).then_some(Costly::Deep)) {
+        Some(v) => Err(v),
+        None => Ok(counter.entities.get()),
+    }
 }
 
 /// `html` in pieces of about [`CHUNK`] bytes, cut at character boundaries.
@@ -357,15 +386,20 @@ impl TokenSink for TextSink {
 
 /// `html`'s text as escaped plain text, without the parser: no element of
 /// [`SKIP_TAGS`](super::SKIP_TAGS), a blank line between blocks. Read for
-/// at most [`TEXT_BUDGET`]: the text up to then.
-pub(super) fn text(html: &str) -> String {
+/// at most [`TEXT_BUDGET`]: the text up to then, and whether that is all.
+pub(super) fn text(html: &str) -> (String, bool) {
+    text_within(html, TEXT_BUDGET)
+}
+
+/// [`text`], read for at most `budget`.
+pub(super) fn text_within(html: &str, budget: std::time::Duration) -> (String, bool) {
     let tok = Tokenizer::new(TextSink(RefCell::new(Text::default())), TokenizerOpts::default());
     let input = BufferQueue::default();
     let started = std::time::Instant::now();
     let mut whole = true;
     for chunk in chunks(html) {
         input.push_back(StrTendril::from_slice(chunk));
-        if !matches!(tok.feed(&input), TokenizerResult::Done) || started.elapsed() > TEXT_BUDGET {
+        if !matches!(tok.feed(&input), TokenizerResult::Done) || started.elapsed() > budget {
             whole = false;
             break;
         }
@@ -375,5 +409,5 @@ pub(super) fn text(html: &str) -> String {
     }
     let mut t = tok.sink.0.into_inner();
     t.flush();
-    t.out
+    (t.out, whole)
 }

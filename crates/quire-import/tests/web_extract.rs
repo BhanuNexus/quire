@@ -373,7 +373,9 @@ fn pages_slow_to_parse_return_in_bounded_time() {
     attrs.push_str(">end</div></body></html>");
     let ends = format!("<html><body><p>Start.</p>{}{}end</body></html>", "<span>".repeat(250), "</x>".repeat(2_000_000));
     let amps = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a&b ".repeat(800_000));
-    for (name, html) in [("attributes", attrs), ("ignored end tags", ends), ("entities", amps)] {
+    // Under 2 MiB, so only the count of entity characters keeps it from Readability.
+    let nbsp = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a\u{a0}b ".repeat(400_000));
+    for (name, html) in [("attributes", attrs), ("ignored end tags", ends), ("entities", amps), ("no-break spaces", nbsp)] {
         let t = Instant::now();
         let a = extract(&html, &base());
         assert!(t.elapsed() < Duration::from_secs(15), "{name}: {:?}", t.elapsed());

@@ -609,9 +609,13 @@ const MAX_ELEMENTS: usize = 200_000;
 
 /// `html`'s text as escaped plain text, from its tokens (no parser, no
 /// tree): for pages the parser can't take in bounded time or memory.
+#[cfg(test)]
 fn scanned_text(html: &str) -> String {
-    markup::text(html)
+    markup::text(html).0
 }
+
+/// What ends plain text read only in part (the reading took too long).
+const NOT_ALL_READ: &str = "(The rest of this page wasn't captured: it took too long to read.)";
 
 /// The stack the conversion runs on: the parser and the converter recurse
 /// once per element level, and a debug build needs about 1.25 MiB at
@@ -626,31 +630,80 @@ const EXTRACT_TIME: Duration = Duration::from_secs(10);
 /// grows faster than the page; the converter takes the whole body.
 const MAX_ARTICLE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Pages with more `&` than this skip the article step too: Readability's
-/// time grows with the square of the entities in a text (3.2 MB of
-/// `a&b ` took 36 s).
-const MAX_ARTICLE_AMPERSANDS: usize = 50_000;
+/// Pages whose parse has more characters a serialiser writes back as
+/// entities (`&`, `<`, `>`, no-break spaces, quotes in attributes) than
+/// this skip the article step too: Readability's time grows with the
+/// square of them in a text (3.2 MB of `a&b ` took 36 s, 2 MB of
+/// no-break spaces 60 s).
+const MAX_ARTICLE_ENTITIES: usize = 50_000;
+
+/// Extraction workers given up on (still running past the time limit)
+/// beyond which a capture doesn't start another: its page is kept as plain
+/// text at once, so slow pages can't pile up threads.
+const MAX_ABANDONED: usize = 2;
+
+/// Workers given up on and still running.
+static ABANDONED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Keep the article of `html` (from `url`) as Markdown.
 ///
 /// Runs on a thread of its own with an 8 MiB stack, whatever the caller's
 /// stack, and waits for it at most 10 seconds: a page that takes
 /// longer (or a thread that can't start, or fails) is kept as plain text,
-/// read on the calling thread in bounded time. A worker given up on keeps
-/// running until its step ends (seconds at most), and its result is dropped.
+/// read on the calling thread in bounded time. A worker given up on can't
+/// be stopped: it runs until the step it is in ends, which for a hostile
+/// page can be long, and its result is dropped. While two such workers
+/// run, a capture keeps its page as plain text without starting another.
 pub fn extract(html: &str, url: &HttpUrl) -> Article {
-    extract_within(html, url, EXTRACT_TIME)
+    extract_within(html, url, EXTRACT_TIME, extract_here, &ABANDONED)
 }
 
-/// [`extract`], waiting at most `limit`.
-fn extract_within(html: &str, url: &HttpUrl, limit: Duration) -> Article {
+/// [`extract`]: `work` on a worker, waited for at most `limit`, with
+/// `abandoned` counting workers given up on.
+fn extract_within(
+    html: &str,
+    url: &HttpUrl,
+    limit: Duration,
+    work: fn(&str, &HttpUrl) -> Article,
+    abandoned: &'static std::sync::atomic::AtomicUsize,
+) -> Article {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    const RUNNING: u8 = 0;
+    const DONE: u8 = 1;
+    const GIVEN_UP: u8 = 2;
+    if abandoned.load(Ordering::SeqCst) >= MAX_ABANDONED {
+        return whole_page_as_text(html, url);
+    }
+    let state = std::sync::Arc::new(AtomicU8::new(RUNNING));
     let (tx, rx) = std::sync::mpsc::channel();
-    let (page, at) = (html.to_string(), url.clone());
+    let (page, at, seen) = (html.to_string(), url.clone(), std::sync::Arc::clone(&state));
     let spawned = std::thread::Builder::new().name("quire-web-extract".into()).stack_size(EXTRACT_STACK).spawn(move || {
+        /// Marks the work done, also when it panics; a worker given up on
+        /// stops counting.
+        struct Finish(std::sync::Arc<AtomicU8>, &'static std::sync::atomic::AtomicUsize);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                if self.0.swap(DONE, Ordering::SeqCst) == GIVEN_UP {
+                    self.1.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        }
+        let _finish = Finish(seen, abandoned);
         // The caller may have stopped waiting: then nobody wants the article.
-        tx.send(extract_here(&page, &at)).ok()
+        tx.send(work(&page, &at)).ok()
     });
-    spawned.ok().and_then(|_| rx.recv_timeout(limit).ok()).unwrap_or_else(|| whole_page_as_text(html, url))
+    if spawned.is_err() {
+        return whole_page_as_text(html, url);
+    }
+    if let Ok(a) = rx.recv_timeout(limit) {
+        return a;
+    }
+    // Count the worker as given up on, unless it finished meanwhile.
+    abandoned.fetch_add(1, Ordering::SeqCst);
+    if state.compare_exchange(RUNNING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        abandoned.fetch_sub(1, Ordering::SeqCst);
+    }
+    whole_page_as_text(html, url)
 }
 
 /// The body of `html`, or all of it without a `<body>`.
@@ -662,18 +715,31 @@ fn body_of(html: &str) -> &str {
 
 /// The whole body as plain text, from a scan: no parser runs.
 fn whole_page_as_text(html: &str, url: &HttpUrl) -> Article {
-    let markdown = absolutize(&tidy(&scanned_text(body_of(html))), url);
+    plain_page(html, url, markup::text(body_of(html)))
+}
+
+/// A page as the plain `text` read from it (and whether that is all of it):
+/// text read only in part ends with [`NOT_ALL_READ`].
+fn plain_page(html: &str, url: &HttpUrl, (text, all): (String, bool)) -> Article {
+    let mut markdown = absolutize(&tidy(&text), url);
+    if !all {
+        if !markdown.is_empty() {
+            markdown.push('\n');
+        }
+        markdown.push_str(NOT_ALL_READ);
+        markdown.push('\n');
+    }
     let title = title_tag(html).filter(|t| !t.trim().is_empty()).map_or_else(|| url.site(), |t| clean_title(&t, None, &url.site()));
     Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
 }
 
 /// [`extract`] on the calling thread.
 fn extract_here(html: &str, url: &HttpUrl) -> Article {
-    if markup::costly(html, MAX_NESTING, MAX_ELEMENTS).is_some() {
+    let Ok(entities) = markup::measure(html, MAX_NESTING, MAX_ELEMENTS) else {
         return whole_page_as_text(html, url);
-    }
+    };
     let page_url = url.as_string();
-    let reasonable = html.len() <= MAX_ARTICLE_BYTES && html.bytes().filter(|&b| b == b'&').count() <= MAX_ARTICLE_AMPERSANDS;
+    let reasonable = html.len() <= MAX_ARTICLE_BYTES && entities <= MAX_ARTICLE_ENTITIES;
     let parsed = if reasonable {
         dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok()
     } else {
@@ -1354,15 +1420,61 @@ mod tests {
     /// on the calling thread.
     #[test]
     fn a_page_not_extracted_in_time_is_kept_as_text() {
+        static GIVEN_UP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let html =
             format!("<html><head><title>T</title></head><body><p>First <b>words</b>.</p>{}</body></html>", "<p>more</p>".repeat(20_000));
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let t = Instant::now();
-        let a = extract_within(&html, &url, Duration::ZERO);
+        let a = extract_within(&html, &url, Duration::ZERO, extract_here, &GIVEN_UP);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(a.whole_page && a.markdown.starts_with("First words."), "{}", &a.markdown[..40]);
-        let a = extract_within(&html, &url, Duration::from_mins(1));
+        let a = extract_within(&html, &url, Duration::from_mins(1), extract_here, &GIVEN_UP);
         assert!(a.markdown.contains("**words**"), "in time: converted");
+    }
+
+    /// While two workers given up on still run, a capture keeps its page as
+    /// plain text at once, without starting another; once they end, the
+    /// next capture runs as usual.
+    #[test]
+    fn workers_given_up_on_are_capped() {
+        static GIVEN_UP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn slow(_: &str, url: &HttpUrl) -> Article {
+            std::thread::sleep(Duration::from_millis(1500));
+            extract_markdown("slow", url)
+        }
+        fn fast(_: &str, url: &HttpUrl) -> Article {
+            extract_markdown("from the worker", url)
+        }
+        let url = HttpUrl::parse("https://e.com/a/b").unwrap();
+        let html = "<html><body><p>Page text.</p></body></html>";
+        for _ in 0..2 {
+            assert!(extract_within(html, &url, Duration::ZERO, slow, &GIVEN_UP).markdown.contains("Page text."));
+        }
+        assert_eq!(GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let t = Instant::now();
+        let a = extract_within(html, &url, Duration::from_mins(1), fast, &GIVEN_UP);
+        assert!(t.elapsed() < Duration::from_millis(500) && a.markdown.contains("Page text."), "{a:?}");
+        // The slow ones end, and stop counting.
+        let t = Instant::now();
+        while GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(extract_within(html, &url, Duration::from_mins(1), fast, &GIVEN_UP).markdown, "from the worker");
+    }
+
+    /// Plain text read only in part says so at its end.
+    #[test]
+    fn text_read_in_part_says_so() {
+        let url = HttpUrl::parse("https://e.com/a/b").unwrap();
+        let html = "<p>word</p>".repeat(2_000);
+        let (text, all) = markup::text_within(&html, Duration::ZERO);
+        assert!(!all && text.contains("word") && text.len() < 2_000 * 6);
+        let a = plain_page(&html, &url, (text, all));
+        assert!(a.markdown.ends_with(&format!("\n\n{NOT_ALL_READ}\n")), "{}", a.markdown);
+        let a = plain_page(&html, &url, markup::text(&html));
+        assert!(!a.markdown.contains(NOT_ALL_READ));
+        // Characters written back as entities are counted from the parse.
+        assert_eq!(markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000), Ok(6));
     }
 
     /// A page nested deeper than the limit skips the article step: the
