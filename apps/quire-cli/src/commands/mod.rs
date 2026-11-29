@@ -8,6 +8,7 @@
 mod agent;
 mod ai;
 mod bench;
+mod cache;
 mod capture;
 #[cfg(feature = "eval")]
 mod eval;
@@ -30,7 +31,7 @@ mod tasks;
 
 use std::time::Instant;
 
-use quire_app::index::{Index, IndexService};
+use quire_app::index::{CacheWrites, Index, IndexService};
 use quire_app::vault::{NotePath, Vault};
 
 /// One subcommand.
@@ -48,6 +49,7 @@ pub(crate) struct CliCommand {
 pub(crate) fn all() -> Vec<&'static CliCommand> {
     let tables: &[&[CliCommand]] = &[
         search::COMMANDS,
+        cache::COMMANDS,
         notes::COMMANDS,
         capture::COMMANDS,
         tasks::COMMANDS,
@@ -126,8 +128,22 @@ pub(crate) fn usage() -> String {
         s.push('\n');
     }
     s.push_str("  quire-cli <command> --help                  that command's usage (put -- before text that starts with a dash)\n");
+    s.push_str("  quire-cli <command> … --no-cache            neither read nor write the index's startup cache\n");
     s.push_str("  quire-cli --version                         print the version");
     s
+}
+
+/// `--no-cache`, anywhere before a `--`: neither read nor write the index's
+/// startup cache. Set once by `main`.
+static NO_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_no_cache() {
+    NO_CACHE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--no-cache` was given.
+pub(crate) fn no_cache() -> bool {
+    NO_CACHE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set when a failure is a mistake in how the command was typed (exit code 2).
@@ -224,11 +240,26 @@ pub(crate) fn unknown_command(name: &str) -> String {
     usage_error(format!("quire-cli: unknown command “{name}”.{hint} Run `quire-cli --help` to see the commands."))
 }
 
+/// The vault at `vault`, indexed, and the ms it took. Through the index's
+/// startup cache unless `--no-cache` was given: only notes changed since
+/// the cache was written are read. A one-shot command writes the cache (on
+/// exit) only when it was missing or more than 5 % of the notes had changed
+/// (`docs/design/0.14-index-startup.md` §3.6).
 pub(crate) fn load(vault: &str) -> Result<(Vault, IndexService, f64), String> {
+    load_with(vault, !no_cache())
+}
+
+/// [`load`], through the startup cache or not.
+pub(crate) fn load_with(vault: &str, cache: bool) -> Result<(Vault, IndexService, f64), String> {
     let v = open_vault(vault)?;
     let t = Instant::now();
     let svc = IndexService::spawn();
-    svc.load(v.clone());
+    if cache {
+        svc.set_cache_writes(CacheWrites::WhenStale);
+        svc.load_cached(v.clone(), quire_app::vault::changes::Manifest::open(&v));
+    } else {
+        svc.load(v.clone());
+    }
     svc.flush();
     Ok((v, svc, t.elapsed().as_secs_f64() * 1000.0))
 }

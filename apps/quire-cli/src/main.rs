@@ -42,6 +42,14 @@ fn run(args: &[String]) -> Result<(), String> {
             // part (`commands::options`), so after it every word is text for
             // every command.
             let mut rest = args.to_vec();
+            // `--no-cache` before any `--` is for every command that indexes.
+            let end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+            if rest.iter().take(end).skip(1).any(|a| a == "--no-cache") {
+                commands::set_no_cache();
+                let tail = rest.split_off(end);
+                rest.retain(|a| a != "--no-cache");
+                rest.extend(tail);
+            }
             if let Some(i) = rest.iter().skip(1).position(|a| a == "--") {
                 rest.remove(i + 1);
                 commands::set_literal_from(i + 1);

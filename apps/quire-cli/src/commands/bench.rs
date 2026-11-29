@@ -33,7 +33,7 @@ use quire_app::vault::{MemFs, NotePath, Storage, Vault};
 use quire_mcp::{Conn, Reply, Server, ServerConfig};
 use serde_json::{Value, json};
 
-use super::{CliCommand, load};
+use super::{CliCommand, load_with};
 
 pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     name: "bench",
@@ -151,7 +151,8 @@ fn bench(size_mb: f64) {
             v.write(&NotePath::new(format!("Note {i}.md")), &synthetic(4096, i as u64)).expect("write");
         }
     });
-    let (_, svc, ms) = load(dir.to_str().unwrap_or(".")).expect("load");
+    // A cold build every time: the startup cache would make it a warm one.
+    let (_, svc, ms) = load_with(dir.to_str().unwrap_or("."), false).expect("load");
     println!("{:<44} {:>9.2} ms", format!("index: parse + index {notes} notes"), ms);
     let ix = svc.read();
     time("search: \"rope undo\" (BM25, AND)", || ix.search("rope undo", 20).len());
@@ -260,7 +261,8 @@ fn index_suite(runs: usize) {
     }
     let mut v = Vec::new();
     for _ in 0..runs {
-        if let Ok((_, svc, t)) = load(dir.0.to_str().unwrap_or(".")) {
+        // Cold every run, as the budget is for a build (not the startup cache).
+        if let Ok((_, svc, t)) = load_with(dir.0.to_str().unwrap_or("."), false) {
             v.push(t);
             drop(svc);
         }
