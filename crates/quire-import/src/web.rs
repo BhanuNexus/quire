@@ -17,11 +17,11 @@
 //! 2. The charset comes from `Content-Type`, a byte-order mark or `<meta>`.
 //! 3. A Readability port (`dom_smoothie`) keeps the article (title, byline,
 //!    published time, content), falling back to `<body>`.
-//!    A page whose elements nest more than 256 deep, or that leaves more
-//!    than 64 formatting elements open, is kept as plain text without being
-//!    parsed (the parser's and Readability's time grow steeply with both);
-//!    html5ever's tokenizer reads it, so the check sees the tags the parser
-//!    would see.
+//!    A page whose elements nest more than 256 deep, or whose parse makes
+//!    more than 200,000 elements or far more elements than it has bytes
+//!    (formatting elements re-opened block after block), is kept as plain
+//!    text: html5ever's tree builder, with the options the real parse uses,
+//!    counts it first without building a document.
 //! 4. `htmd` converts it to Markdown; links and images are made absolute,
 //!    and a link or image to anything but http, https and mailto (and a
 //!    `data:image/…` image) is dropped, keeping its text, judged by the
@@ -465,6 +465,8 @@ fn converter() -> htmd::HtmlToMarkdown {
             ..htmd::options::Options::default()
         })
         .skip_tags(SKIP_TAGS.to_vec())
+        // As `dom_smoothie` parses, and the cost check counts ([`markup::parse_opts`]).
+        .scripting_enabled(false)
         .build()
 }
 
@@ -596,12 +598,12 @@ fn push_text(out: &mut String, text: &str) {
     }
 }
 
-/// More formatting elements left open than this, and a page is kept as
-/// plain text without being parsed: each later block would get a copy of
-/// every one (250 left open and 20,000 paragraphs took seconds and tens of
-/// megabytes, growing to gigabytes within the page size limit). Real
-/// pages leave a few open at most.
-const MAX_OPEN_FORMATTING: usize = 64;
+/// More elements than this in the parse (or more than one per byte of the
+/// page past a tenth of it), and a page is kept as plain text: formatting
+/// elements left open are copied into every later block (250 left open and
+/// 20,000 paragraphs made five million, taking seconds and growing to
+/// gigabytes within the page size limit). Real pages make far fewer.
+const MAX_ELEMENTS: usize = 200_000;
 
 /// `html`'s text as escaped plain text, from its tokens (no parser, no
 /// tree): for pages the parser can't take in bounded time or memory.
@@ -645,7 +647,7 @@ fn whole_page_as_text(html: &str, url: &HttpUrl) -> Article {
 
 /// [`extract`] on the calling thread.
 fn extract_here(html: &str, url: &HttpUrl) -> Article {
-    if markup::costly(html, MAX_NESTING, MAX_OPEN_FORMATTING).is_some() {
+    if markup::costly(html, MAX_NESTING, MAX_ELEMENTS).is_some() {
         return whole_page_as_text(html, url);
     }
     let page_url = url.as_string();
@@ -1282,39 +1284,43 @@ mod tests {
         assert!(a.markdown.contains("\\[text\\](x)"), "{}", a.markdown);
     }
 
-    /// The guard counts elements as the parser nests them: not void tags,
-    /// comments or the text of a script, `<p>`, `<li>` and table cells
-    /// closed by the next one, implied table rows counted.
+    /// The guard measures the parse itself: depth counts `html` and `body`,
+    /// void elements, comments and a script's text don't nest, `p`, `li`
+    /// and cells close as the parser closes them.
     #[test]
-    fn nesting_is_measured_from_the_tokens() {
+    fn the_cost_check_measures_the_parse() {
         let deep = |html: &str, limit: usize| markup::costly(html, limit, usize::MAX) == Some(markup::Costly::Deep);
         let divs = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
-        assert!(!deep(&divs(256), 256));
-        assert!(deep(&divs(257), 256));
+        assert!(!deep(&divs(254), 256));
+        assert!(deep(&divs(255), 256));
         assert!(deep(&divs(10_000), 256));
         let flat = format!("{}{}", "<p>a</p><br><img src=x><hr/><!-- <div><div> -->".repeat(5_000), "<div>");
-        assert!(!deep(&flat, 2));
+        assert!(!deep(&flat, 3));
         let script = format!("<script>{}</script><div>", "<div>".repeat(500));
-        assert!(!deep(&script, 2));
-        assert!(deep("<div><DIV><section>", 2), "any case");
-        // Old-style pages that leave `p`, `li`, `dd` and cells open stay shallow.
+        assert!(!deep(&script, 3));
+        assert!(deep("<div><DIV><section>", 4), "any case");
         let unclosed = "<p>a<p>b<ul><li>c<li>d</ul><dl><dt>e<dd>f<dt>g</dl><table><tr><td>h<td>i<tr><td>j</table>".repeat(500);
         assert!(!deep(&unclosed, 8), "unclosed");
         // `<div/>` is not empty in HTML; `<svg/>` is.
         assert!(deep(&"<div/>".repeat(300), 256));
         assert!(!deep(&"<svg/>".repeat(300), 256));
-        // A bare table implies `tbody` and `tr` around a cell.
-        assert!(deep("<table><td>", 3));
-        assert!(!deep("<table><td>", 4));
-        // An end tag the parser ignores (no such element open, or one past a
-        // special element) closes nothing.
-        assert!(deep(&format!("{}{}", "<div>".repeat(300), "</span>".repeat(300)), 256));
-        assert!(deep(&"<b><div></b>".repeat(200), 256));
-        // Formatting elements: closed ones don't count.
-        let open = |html: &str| markup::costly(html, usize::MAX, 64) == Some(markup::Costly::Formatting);
-        assert!(open(&"<b>".repeat(65)));
-        assert!(!open(&"<b>x</b>".repeat(1_000)));
-        assert!(!open(&"<b>".repeat(64)));
+        // A bare table implies `tbody` and `tr` around a cell: html, body, table, tbody, tr, td.
+        assert!(deep("<table><td>", 5));
+        assert!(!deep("<table><td>", 6));
+        // With scripting off, `noscript` holds elements.
+        assert!(deep(&format!("<noscript>{}", "<div>".repeat(1_000)), 256));
+        // Elements: too many, or many more than bytes.
+        let large = |html: &str, most: usize| markup::costly(html, usize::MAX, most) == Some(markup::Costly::Large);
+        assert!(large(&"<i></i>".repeat(2_000), 1_000));
+        assert!(!large(&"<i></i>".repeat(2_000), 10_000));
+        let mut reopened = String::from("<p>");
+        for i in 0..250 {
+            let _ = write!(reopened, "<b id={i}>");
+        }
+        reopened.push_str("</p>");
+        reopened.push_str(&"<p>x</p>".repeat(2_000));
+        assert!(large(&reopened, 200_000), "each paragraph re-opens 250 elements");
+        assert!(!large(&"<p><b>x</p>".repeat(65), 200_000));
     }
 
     /// A page nested deeper than the limit skips the article step: the

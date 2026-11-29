@@ -15,12 +15,14 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 /// the result again.
 const PASSES: usize = 4;
 
-/// How the Markdown is read: plain `CommonMark`, and with what Quire's note
-/// renderer turns on (`quire_markdown`'s parser options). A link either
-/// reading finds is checked.
-fn readings() -> [Options; 2] {
+/// How the Markdown is read: as each of Quire's renderers reads it, and as
+/// plain `CommonMark` and with every extension. A link any reading finds is
+/// checked: the same text can be a link to one and not to another (a
+/// table cell, a definition list, front matter).
+pub(super) fn readings() -> [Options; 5] {
     [
         Options::empty(),
+        // `quire_markdown` (the web app, HTML export).
         Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
@@ -28,6 +30,22 @@ fn readings() -> [Options; 2] {
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_MATH
             | Options::ENABLE_GFM,
+        // The desktop preview (`egui_commonmark`'s parser options, with math).
+        Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_DEFINITION_LIST
+            | Options::ENABLE_MATH,
+        // PDF export (`quire-typeset`).
+        Options::ENABLE_TABLES
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+            | Options::ENABLE_MATH
+            | Options::ENABLE_WIKILINKS,
+        Options::all(),
     ]
 }
 
@@ -77,7 +95,8 @@ fn unsafe_spans(md: &str, opts: Options, edits: &mut Vec<Edit>) {
     for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::Link { link_type, dest_url, .. }) => {
-                let unsafe_target = !super::safe_target(&dest_url, false);
+                // A wikilink names a note, which Quire opens itself.
+                let unsafe_target = !matches!(link_type, LinkType::WikiLink { .. }) && !super::safe_target(&dest_url, false);
                 if unsafe_target && matches!(link_type, LinkType::Autolink | LinkType::Email) {
                     // `<javascript:…>` as text.
                     edits.push((range.start, range.start, "\\"));
@@ -211,6 +230,16 @@ mod tests {
         // A data link (not an image) and a data image used as a link go; a data image stays.
         assert_eq!(drop_unsafe_links("[p](data:image/png;base64,iVBOR)"), "p");
         assert_eq!(drop_unsafe_links("![p](data:image/png;base64,iVBOR)"), "![p](data:image/png;base64,iVBOR)");
+        // A link only some renderers see: in a definition list's body, and in
+        // a table that front matter hides from others.
+        for md in [
+            "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
+            "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
+        ] {
+            let got = drop_unsafe_links(md);
+            assert_no_script(&got);
+            assert!(!got.contains("](file:") && !got.contains("](smb:"), "{got}");
+        }
         // Markup in the text stays, an image inside a dropped link too.
         assert_eq!(drop_unsafe_links("[**b** ![i](https://e.com/i.png)](javascript:x)"), "**b** ![i](https://e.com/i.png)");
     }

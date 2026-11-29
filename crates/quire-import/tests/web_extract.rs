@@ -86,7 +86,20 @@ fn active_content_never_reaches_the_note() {
 fn parsed_destinations(md: &str) -> Vec<String> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
     let mut out = Vec::new();
-    for opts in [Options::empty(), Options::all()] {
+    // The readings the capture checks (`web/safe_links.rs`): CommonMark, each renderer's, and all.
+    let quire = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_MATH;
+    let preview = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_MATH;
+    for opts in [Options::empty(), quire | Options::ENABLE_GFM, preview, quire | Options::ENABLE_WIKILINKS, Options::all()] {
         let parser = Parser::new_ext(md, opts);
         out.extend(parser.reference_definitions().iter().map(|(_, d)| d.dest.to_string()));
         for event in parser {
@@ -147,6 +160,24 @@ fn links_are_checked_as_the_renderer_reads_them() {
     assert!(a.markdown.contains("\\<javascript:alert('LEAK-7')>") && !a.markdown.contains("[r1]:"), "{}", a.markdown);
 }
 
+/// A captured page's links as the desktop preview shows them, in the note
+/// Quire saves (front matter first): a link only one renderer sees (in a
+/// definition list, in a table that front matter hides from another) is
+/// dropped too.
+#[test]
+fn links_only_one_renderer_sees_are_dropped() {
+    for served in [
+        "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
+        "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
+    ] {
+        let got = extract_markdown(served, &base()).markdown;
+        assert_renders_no_script(&got);
+        let note = format!("---\nsource: https://e.com\n---\n# T\n\n{got}");
+        let preview = quire_markdown::render::for_preview(&note, &|_| None);
+        assert_renders_no_script(&preview);
+    }
+}
+
 /// Every link and image target, `[t](target)`, and every autolink, `<target>`.
 fn targets(md: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -201,10 +232,11 @@ fn malformed_and_deep_markup_returns() {
 /// paragraph would re-open every one) and elements nested 10,000 deep.
 #[test]
 fn costly_markup_is_kept_as_text_in_bounded_time() {
-    let mut open = String::from("<html><head><title>Open</title></head><body>");
+    let mut open = String::from("<html><head><title>Open</title></head><body><p>");
     for i in 0..250 {
         write!(open, "<b id=\"b{i}\">").unwrap();
     }
+    open.push_str("</p>");
     for i in 0..20_000 {
         write!(open, "<p>para {i}</p>").unwrap();
     }
@@ -225,14 +257,17 @@ fn costly_markup_is_kept_as_text_in_bounded_time() {
 /// a costly page: a stray quote in an unquoted attribute, the comment
 /// `<!-->`, end tags inside raw-text elements (`xmp`, `iframe`, `noembed`,
 /// `noframes`, `noscript`) and inside SVG CDATA, `<div/>` (not empty in
-/// HTML), and end tags the parser ignores. Each is kept as plain text, quickly.
+/// HTML), and end tags the parser ignores. Each returns quickly; a page
+/// nested 10,000 deep is kept as plain text (but with `noscript`, whose
+/// `</div>` closes a `div` with scripting off: then it is shallow).
 #[test]
 fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
     let formatting = |prefix: &str, each: &str| {
-        let mut html = format!("<html><head><title>Open</title></head><body>{prefix}");
+        let mut html = format!("<html><head><title>Open</title></head><body>{prefix}<p>");
         for i in 0..250 {
             write!(html, "<b id=b{i}>{each}").unwrap();
         }
+        html.push_str("</p>");
         for i in 0..20_000 {
             write!(html, "<p>para {i}</p>").unwrap();
         }
@@ -266,8 +301,53 @@ fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
         let t = Instant::now();
         let a = extract(html, &base());
         assert!(t.elapsed() < Duration::from_secs(5), "{name}: {:?}", t.elapsed());
-        assert!(a.whole_page && a.markdown.contains(last), "{name}: {}", &a.markdown[a.markdown.len().saturating_sub(200)..]);
-        assert!(!a.markdown.contains("**"), "{name}: kept as plain text");
+        assert!(a.markdown.contains(last), "{name}: {}", &a.markdown[a.markdown.len().saturating_sub(200)..]);
+        if name.ends_with("nested") && !name.starts_with("noscript") || name.starts_with("self-closing") {
+            assert!(a.whole_page && !a.markdown.contains("**"), "{name}: kept as plain text");
+        }
+    }
+}
+
+/// Shapes the tree builder turns costly that a tag count misses, each kept
+/// as plain text quickly: `noscript` (elements, with scripting off) around
+/// deep nesting, `</form>` leaving its children open (each pass removes the
+/// form from deep in the stack), and `template` or `table` nesting.
+#[test]
+fn shapes_only_the_tree_builder_sees_are_kept_as_text_quickly() {
+    let article = "<article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>";
+    let pages = [
+        ("noscript", format!("<html><body>{article}<noscript>{}hidden</noscript></article></body></html>", "<div>".repeat(100_000))),
+        ("form", format!("<html><body>{article}{}deep text</article></body></html>", "<form><div></form>".repeat(8_500))),
+        ("template", format!("<html><body>{article}{}deep text</article></body></html>", "<template><div>".repeat(5_000))),
+        ("table", format!("<html><body>{article}{}deep text</article></body></html>", "<table><tr><td>".repeat(5_000))),
+    ];
+    for (name, html) in &pages {
+        let t = Instant::now();
+        let a = std::thread::Builder::new().stack_size(256 * 1024).spawn({
+            let html = html.clone();
+            move || extract(&html, &base())
+        });
+        let a = a.unwrap().join().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(5), "{name}: {:?}", t.elapsed());
+        let last = if matches!(*name, "noscript" | "template") { "the article of this page" } else { "deep text" };
+        assert!(a.whole_page && a.markdown.contains(last), "{name}: {}", &a.markdown[..a.markdown.len().min(300)]);
+    }
+}
+
+/// Ordinary markup the parser handles cheaply stays Markdown: anchors left
+/// open (each new `a` closes the last) and bold left open in paragraphs.
+#[test]
+fn cheap_unclosed_markup_stays_markdown() {
+    let article = "<article><h1>Title</h1><p>A long enough paragraph for the extractor to keep it as the article of this page, with <em>marker</em> words.</p>";
+    let mut anchors = format!("<html><body>{article}");
+    for i in 0..100 {
+        write!(anchors, "<a name=\"s{i}\">Section {i} text<p>Body {i}.</p>").unwrap();
+    }
+    anchors.push_str("</article></body></html>");
+    let bold = format!("<html><body>{article}{}</article></body></html>", "<p><b>x</p>".repeat(65));
+    for (name, html) in [("anchors", anchors), ("bold", bold)] {
+        let a = extract(&html, &base());
+        assert!(a.markdown.contains("_marker_") || a.markdown.contains("*marker*"), "{name}: kept as plain text: {}", a.markdown);
     }
 }
 
