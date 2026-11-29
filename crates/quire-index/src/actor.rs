@@ -304,8 +304,19 @@ impl Scoped<'_> {
     }
 }
 
+/// Index services spawned in this process.
+static SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
 impl IndexService {
+    /// How many index services this process has spawned (each holds a whole
+    /// index of a vault: the desktop shares one between the workspace, the
+    /// agent panel and the in-app MCP server).
+    pub fn spawned() -> usize {
+        SPAWNED.load(Ordering::Relaxed)
+    }
+
     pub fn spawn() -> Self {
+        SPAWNED.fetch_add(1, Ordering::Relaxed);
         let index = Arc::new(RwLock::new(Index::new()));
         let shared = Arc::new(Shared::default());
         let semantic: SharedSemantic = Arc::new(RwLock::new(None));

@@ -887,12 +887,12 @@ fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
     let want = cold(&v);
     let writer = service(&v);
     writer.flush_cache();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
     let churn = {
-        let stop = std::sync::Arc::clone(&stop);
+        let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut rounds = 0;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) || rounds < 3 {
+            while !stop.load(Ordering::Relaxed) || rounds < 3 {
                 writer.purge_cache();
                 writer.flush_cache();
                 rounds += 1;
@@ -900,15 +900,13 @@ fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
             (writer, rounds)
         })
     };
-    let mut read = Vec::new();
     for _ in 0..12 {
         let reader = service(&v);
         assert_eq!(view(&reader.read()), want, "a reader during a rewrite");
-        read.push(reader.notes_read());
         reader.flush_cache();
         assert_eq!(reader.cache_writes(), (0, 0), "a reader never writes");
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    stop.store(true, Ordering::Relaxed);
     let (writer, rounds) = churn.join().expect("writer");
     assert!(rounds >= 3, "the writer rewrote the cache while the readers loaded");
     writer.flush_cache();

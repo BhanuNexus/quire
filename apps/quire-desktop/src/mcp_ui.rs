@@ -15,9 +15,9 @@ use std::sync::mpsc;
 use egui::{RichText, TextEdit};
 use quire_app::Workspace;
 use quire_app::agent::{Actor, AgentStore, SubmitOutcome, SystemClock};
-use quire_app::mcp_state::{ConsentPrompt, McpHost};
+use quire_app::mcp_state::{ConsentPrompt, HostVault, McpHost};
 use quire_app::settings::McpHttpSettings;
-use quire_app::vault::NotePath;
+use quire_app::vault::{NotePath, VaultWatcher};
 use quire_app::workspace::NoticeLevel;
 use quire_mcp::consent::ConsentStore;
 use quire_mcp::http::{HttpConfig, HttpServer};
@@ -99,23 +99,34 @@ impl McpHost for Host {
     }
 }
 
-fn start_host(s: &McpHttpSettings, root: &std::path::Path) -> Result<Box<dyn McpHost>, String> {
+fn start_host(s: &McpHttpSettings, v: HostVault) -> Result<Box<dyn McpHost>, String> {
     let bind: IpAddr = s.bind.trim().parse().map_err(|_| format!("“{}” isn't an IP address", s.bind))?;
     let mut cfg = HttpConfig::local(s.port).ok_or("no config folder on this system")?;
     cfg.bind = bind;
     cfg.public_url.clone_from(&s.public_url);
     let consent = cfg.consent.clone();
-    // Over HTTP, what a client may do depends on its token's scopes.
-    let srv = Server::open_with(
-        &root.to_string_lossy(),
+    // Over HTTP, what a client may do depends on its token's scopes. The
+    // workspace's index, not a second one: each client searches it through
+    // its own view.
+    quire_mcp::require_folder(&v.root)?;
+    let watcher = VaultWatcher::start(&v.root.canonicalize().map_err(|e| e.to_string())?).ok();
+    // Without the keys of folders unlocked in the app: over HTTP a locked
+    // folder stays locked, as for `quire-cli serve`.
+    let vault = v.vault.without_keys();
+    let state_dir = quire_mcp::instructions::state_dir(&vault);
+    let srv = Server::with_shared_index(
+        vault,
+        watcher,
         // The built-in prompts and the person's AI for `ask` in model mode.
         ServerConfig {
             allow_write: true,
             prompts: quire_assistant::prompts::mcp_defs(),
             chat: quire_app::ai::chat_model(&quire_app::Settings::load()),
+            state_dir,
             ..ServerConfig::default()
         },
-    )?;
+        v.index,
+    );
     let http = HttpServer::start(srv, cfg)?;
     Ok(Box::new(Host { url: http.urls().resource.clone(), _http: http, consent }))
 }

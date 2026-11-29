@@ -12,6 +12,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use quire_agent::{Actor, AgentStore, Mode, Via};
 use quire_app::index::IndexService;
@@ -133,10 +134,13 @@ pub fn panel_actor(provider: &str, label: &str, model: Option<&str>, device: &st
 // ------------------------------------------------------------------ tools
 
 /// The vault, an index of it, the agent store and the tool registry, for
-/// the panel's thread. Opening it indexes the vault (do it off the UI thread).
+/// the panel's thread.
+///
+/// [`Self::open`] indexes the vault (do it off the UI thread); the desktop
+/// uses [`Self::with_index`] and the workspace's index.
 pub struct ToolHost {
     vault: Vault,
-    index: IndexService,
+    index: Arc<IndexService>,
     agent: AgentStore,
     served: ServedCache,
     registry: ToolRegistry,
@@ -149,6 +153,13 @@ impl ToolHost {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush();
+        Self::with_index(vault, root, agent, Arc::new(index))
+    }
+
+    /// Over an index of `vault` that someone else keeps (the desktop
+    /// workspace's): nothing is indexed again. The tools still read it
+    /// through each caller's view (`docs/design/0.14-agent-index.md`).
+    pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
         Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher }
     }
@@ -162,7 +173,7 @@ impl ToolHost {
     }
 
     /// The index the tools search (tests turn its meaning search off).
-    pub const fn index(&self) -> &IndexService {
+    pub fn index(&self) -> &IndexService {
         &self.index
     }
 

@@ -150,7 +150,8 @@ pub enum Reply {
 
 pub(crate) struct Core {
     vault: Vault,
-    index: IndexService,
+    /// Its own, or the desktop workspace's (shared: [`Server::with_shared_index`]).
+    index: Arc<IndexService>,
     watcher: Mutex<Option<VaultWatcher>>,
     registry: ToolRegistry,
     pub(crate) served: ServedCache,
@@ -211,7 +212,7 @@ impl Server {
             index.load(vault.clone());
         }
         index.flush();
-        Ok(Self::with_index(vault, watcher, config, index))
+        Ok(Self::with_index(vault, watcher, config, Arc::new(index), true))
     }
 
     /// A server over any vault (tests use an in-memory one).
@@ -225,10 +226,18 @@ impl Server {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush_semantic();
-        Self::with_index(vault, watcher, config, index)
+        Self::with_index(vault, watcher, config, Arc::new(index), true)
     }
 
-    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: IndexService) -> Self {
+    /// A server over the desktop workspace's vault and index (the in-app
+    /// HTTP server): nothing is indexed again, and the workspace reads the
+    /// vault's PDFs into that index itself. Each caller still searches
+    /// through its own view of the index (`docs/design/0.14-agent-index.md`).
+    pub fn with_shared_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>) -> Self {
+        Self::with_index(vault, watcher, config, index, false)
+    }
+
+    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, own_pdfs: bool) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
         let core = Core {
@@ -248,7 +257,9 @@ impl Server {
         };
         let s = Self { core: Arc::new(core) };
         s.core.policy_changed();
-        s.index_pdfs();
+        if own_pdfs {
+            s.index_pdfs();
+        }
         s
     }
 

@@ -48,8 +48,16 @@ pub trait McpHost: Send {
     fn url(&self) -> String;
 }
 
-/// Starts the HTTP server for a vault folder with these settings.
-pub type HostFactory = fn(&McpHttpSettings, &std::path::Path) -> Result<Box<dyn McpHost>, String>;
+/// What the HTTP server serves: the workspace's vault, its folder and the
+/// workspace's index (shared, not loaded again).
+pub struct HostVault {
+    pub root: std::path::PathBuf,
+    pub vault: quire_vault::Vault,
+    pub index: std::sync::Arc<quire_index::IndexService>,
+}
+
+/// Starts the HTTP server for a vault with these settings.
+pub type HostFactory = fn(&McpHttpSettings, HostVault) -> Result<Box<dyn McpHost>, String>;
 
 static FACTORY: OnceLock<HostFactory> = OnceLock::new();
 
@@ -109,14 +117,16 @@ impl McpState {
 /// Time-driven work; return true to repaint.
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let want = ws.settings.mcp_http.enabled.then(|| ws.vault_root().map(std::path::Path::to_path_buf)).flatten();
+    let (vault, index) = (ws.vault.clone(), ws.shared_index());
     let st = &mut ws.features.mcp;
     let mut changed = false;
     match (want, FACTORY.get()) {
-        (Some(root), Some(factory)) => {
+        (Some(root), Some(factory)) if vault.is_some() => {
             let key = (ws.settings.mcp_http.clone(), root.clone());
             if st.started_with.as_ref() != Some(&key) {
                 st.host = None;
-                match factory(&ws.settings.mcp_http, &root) {
+                let Some(vault) = vault else { return changed };
+                match factory(&ws.settings.mcp_http, HostVault { root, vault, index }) {
                     Ok(h) => {
                         st.host = Some(h);
                         st.error = None;
@@ -230,7 +240,7 @@ mod tests {
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "matches the HostFactory signature")]
-    fn fake(_s: &McpHttpSettings, _root: &std::path::Path) -> Result<Box<dyn McpHost>, String> {
+    fn fake(_s: &McpHttpSettings, _v: HostVault) -> Result<Box<dyn McpHost>, String> {
         Ok(Box::new(Fake(vec![ConsentPrompt {
             id: "r1".into(),
             client_name: "App".into(),
