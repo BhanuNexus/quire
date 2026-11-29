@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 The Quire contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Web capture's HTML to Markdown (`web::extract`) on saved pages: golden
+//! files (`tests/fixtures/web/<page>.md`, `QUIRE_BLESS=1` re-records them),
+//! active content that must never reach a note, and hostile markup that must
+//! not panic. A change of the HTML parser or converter (htmd) shows here as a
+//! diff to read, page by page.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::tests_outside_test_module,
+    clippy::disallowed_methods,
+    reason = "an integration test: its tests sit at the top level, and it unwraps or panics to fail the test; it reads and blesses fixtures with std directly"
+)]
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use quire_import::web::{Article, HttpUrl, extract};
+
+const PAGES: [&str; 8] = ["article", "table", "lists", "code", "footnotes", "no-article", "entities", "hostile"];
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web")
+}
+
+fn base() -> HttpUrl {
+    HttpUrl::parse("https://blog.example.com/posts/2026/ropes.html").unwrap()
+}
+
+fn page(name: &str) -> Article {
+    extract(&std::fs::read_to_string(dir().join(format!("{name}.html"))).unwrap(), &base())
+}
+
+fn render(a: &Article) -> String {
+    format!(
+        "title: {}\nbyline: {}\nsite: {}\nwhole page: {}\n---\n{}",
+        a.title,
+        a.byline.as_deref().unwrap_or("-"),
+        a.site_name.as_deref().unwrap_or("-"),
+        a.whole_page,
+        a.markdown
+    )
+}
+
+#[test]
+fn saved_pages_convert_as_recorded() {
+    let bless = std::env::var_os("QUIRE_BLESS").is_some();
+    let mut changed = Vec::new();
+    for name in PAGES {
+        let got = render(&page(name));
+        let golden = dir().join(format!("{name}.md"));
+        if bless {
+            std::fs::write(&golden, &got).unwrap();
+        } else if std::fs::read_to_string(&golden).unwrap_or_default() != got {
+            changed.push(format!("--- {name}.md now reads:\n{got}"));
+        }
+    }
+    assert!(changed.is_empty(), "converted pages changed (QUIRE_BLESS=1 to re-record, after reading each diff):\n{}", changed.join("\n"));
+}
+
+/// No text of script, style, iframe, form, svg, template and the like, and
+/// no event handler, reaches the note.
+#[test]
+fn active_content_never_reaches_the_note() {
+    let md = page("hostile").markdown;
+    assert!(!md.contains("LEAK"), "{md}");
+    assert!(!md.contains("onerror") && !md.contains("onclick"), "{md}");
+    // A plain `javascript:` link loses its target.
+    assert!(md.contains("Links: click me,"), "{md}");
+    // The article's own text and the safe link stay.
+    assert!(md.contains("None of it should reach the note") && md.contains("(https://safe.example/ok)"), "{md}");
+}
+
+/// Malformed and deep markup returns, without a panic, in bounded time.
+#[test]
+fn malformed_and_deep_markup_returns() {
+    let deep = format!(
+        "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>{}deep text{}</article></body></html>",
+        "<div>".repeat(2_000),
+        "</div>".repeat(2_000)
+    );
+    let lists = format!(
+        "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>{}x{}</article></body></html>",
+        "<ul><li>item text ".repeat(300),
+        "</li></ul>".repeat(300)
+    );
+    let unclosed =
+        "<html><body><article><p>Unclosed <b>bold <i>italic <a href=\"/x\">link <table><tr><td>cell <ul><li>item <pre><code>code"
+            .repeat(200);
+    let garbage = "<<<>>></p></div><p <a href=\"\"\"><img src=><!-- <!-- --><![CDATA[ x ]]></body></html><body>after</body>";
+    for (name, html) in [("deep", deep.as_str()), ("lists", lists.as_str()), ("unclosed", unclosed.as_str()), ("garbage", garbage)] {
+        // On a thread of Rust's default stack (2 MiB), the smallest a capture runs on.
+        let html = html.to_string();
+        let t = Instant::now();
+        let a = std::thread::spawn(move || extract(&html, &base())).join();
+        assert!(a.is_ok(), "{name}: panicked");
+        assert!(t.elapsed() < Duration::from_secs(30), "{name}: {:?}", t.elapsed());
+    }
+}

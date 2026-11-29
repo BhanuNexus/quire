@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ropes and Gap Buffers | Example Blog</title>
+<meta property="og:site_name" content="Example Blog"><meta name="author" content="Ada Byron"></head>
+<body><nav><a href="/">Home</a> <a href="/about">About</a></nav>
+<main><article>
+<h1>Ropes and Gap Buffers</h1>
+<p class="byline">By Ada Byron</p>
+<p>An editor keeps its text in a structure that makes <em>inserting</em> and <strong>deleting</strong> cheap. Two are common: the <a href="/wiki/rope">rope</a> and the <a href="../gap-buffer.html" title="Gap buffer">gap buffer</a>. This post compares them on the operations an editor does every keystroke.</p>
+<h2>The rope</h2>
+<p>A rope is a balanced tree of short strings. Splitting and joining are logarithmic, so an insert in the middle of a 100&nbsp;MB file costs about as much as one at the end. Your config lives in ~/.config/editor and the old one in ~/.editorrc; a~b~c is not strikethrough, and neither is ~~this~~ when written in text.</p>
+<p><img src="img/rope.png" alt="A rope of six leaves"></p>
+<blockquote><p>A rope never copies the whole text.</p><p>Except when you ask it to.</p></blockquote>
+<h2>The gap buffer</h2>
+<p>A gap buffer is one array with a hole at the cursor. Typing fills the hole; moving the cursor moves the hole. It is <del>always</del> usually faster for local edits, and <s>never</s> sometimes slower for jumps.</p>
+<h3>When to pick which</h3>
+<p>Pick the rope for big files and many cursors; pick the gap buffer for small files and one cursor. See <a href="https://other.example.org/notes#gap">these notes</a> and <a href="#the-rope">the rope section</a> for more.</p>
+<hr>
+<p>Thanks to <a href="mailto:editor@example.com">the editor</a> for comments.</p>
+</article></main>
+<footer><p>© 2026 Example Blog</p></footer></body></html>

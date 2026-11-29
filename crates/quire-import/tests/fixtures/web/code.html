@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><title>Fences inside fences</title></head><body><article>
+<h1>Fences inside fences</h1>
+<p>Writing about Markdown in Markdown means code blocks that contain code fences. Here is how a renderer has to handle them, with a few examples that break naive converters in different ways.</p>
+<pre><code class="language-markdown">Some text.
+
+```rust
+fn main() {}
+```
+
+~~~
+tilde fence
+~~~
+</code></pre>
+<p>Inline code with backticks: <code>let s = `x`;</code> and with tildes: <code>~~not struck~~</code>.</p>
+<pre><code class="language-rust">fn split(node: &amp;Node, at: usize) -&gt; (Node, Node) {
+    // keeps   trailing spaces   
+    if at &lt; node.len() { todo!() }
+}
+</code></pre>
+<pre>preformatted without code
+    indented line</pre>
+<p>A shell example: <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it.</p>
+</article></body></html>
