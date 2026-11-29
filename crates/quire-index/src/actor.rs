@@ -1248,7 +1248,10 @@ fn blind_among(sem: &Sem, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -
     cur.blind_to(&fresh)
 }
 
-/// A passage text's hash, for [`Sem::fit_set`].
+/// A passage text's hash, for [`Sem::fit_set`]. `DefaultHasher` with its
+/// fixed keys is not collision-resistant against crafted text; that is
+/// fine here, as a collision only decides whether a passage counts toward
+/// an early refit.
 fn text_hash(text: &str) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::hash::DefaultHasher::new();
