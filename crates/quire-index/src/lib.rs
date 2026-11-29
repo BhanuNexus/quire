@@ -34,7 +34,7 @@ mod terms;
 pub mod tokenize;
 pub mod views;
 
-pub use actor::{CacheWrites, EmbedderSetup, IndexMsg, IndexService, IndexStatus, LoadReport, Scoped};
+pub use actor::{CacheWrites, EmbedderSetup, IndexMsg, IndexService, IndexStatus, LoadReport, Scoped, vault_folder};
 pub use attach::{AttachmentKind, AttachmentText, TextSource};
 pub use fulltext::{DocId, FullText, Query, SearchHit};
 pub use fuzzy::QuickOpenHit;

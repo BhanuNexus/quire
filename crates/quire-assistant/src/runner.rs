@@ -145,6 +145,9 @@ pub struct ToolHost {
     served: ServedCache,
     registry: ToolRegistry,
     watcher: Option<VaultWatcher>,
+    /// With a shared index: the vault folder it must hold for a tool to run
+    /// (after a vault switch it holds another vault's notes).
+    bound: Option<std::path::PathBuf>,
 }
 
 impl ToolHost {
@@ -153,7 +156,9 @@ impl ToolHost {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush();
-        Self::with_index(vault, root, agent, Arc::new(index))
+        let mut host = Self::with_index(vault, root, agent, Arc::new(index));
+        host.bound = None;
+        host
     }
 
     /// Over an index of `vault` that someone else keeps (the desktop
@@ -161,7 +166,8 @@ impl ToolHost {
     /// through each caller's view (`docs/design/0.14-agent-index.md`).
     pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
-        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher }
+        let bound = Some(quire_app::index::vault_folder(&vault).unwrap_or_default());
+        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher, bound }
     }
 
     pub const fn vault(&self) -> &Vault {
@@ -180,6 +186,10 @@ impl ToolHost {
     /// Take in edits made since the last call (the editor, other agents).
     pub fn refresh(&self) {
         let Some(w) = &self.watcher else { return };
+        // A shared index holding another vault takes nothing from this vault's watcher.
+        if self.bound.as_ref().is_some_and(|r| self.index.bound_to(r).is_none()) {
+            return;
+        }
         let events: Vec<VaultEvent> = w.events.try_iter().collect();
         if events.is_empty() {
             return;
@@ -231,12 +241,27 @@ impl ToolHost {
         if matches!(tool.spec().access, Access::Network | Access::Ask) {
             return ToolOutput::error("denied_by_policy", "this tool isn't available in the agent panel");
         }
+        // A shared index must hold this vault before the call and still after it.
+        let epoch = match &self.bound {
+            Some(root) => match self.index.bound_to(root) {
+                Some(e) => Some(e),
+                None => return ToolOutput::error("vault_switching", VAULT_SWITCHING),
+            },
+            None => None,
+        };
         self.refresh();
         let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true);
         let ext = CallExt::basic(&self.served, true);
-        tool.call_with(&cx, &ext, args)
+        let out = tool.call_with(&cx, &ext, args);
+        if epoch.is_some_and(|e| !self.index.still_bound(e)) {
+            return ToolOutput::error("vault_switching", VAULT_SWITCHING);
+        }
+        out
     }
 }
+
+/// What a tool answers in the agent panel while Quire switches vaults.
+const VAULT_SWITCHING: &str = "Quire switched to another vault during this conversation; start a new one to use that vault's notes.";
 
 // ------------------------------------------------------------------ summaries
 

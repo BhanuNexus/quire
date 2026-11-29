@@ -204,3 +204,92 @@ fn a_server_starting_while_the_app_rewrites_the_cache_answers_as_a_cold_one() {
     assert_eq!(warm.index().notes_read(), 0);
     assert_eq!(answers(&warm), want);
 }
+
+/// The in-app MCP server shares the workspace's index. When the workspace
+/// switches vaults, a session connected for vault A never gets a note of
+/// vault B, not while the switch happens nor after it: it gets
+/// `vault_switching` until a server bound to B takes over, which answers
+/// from B with B's rules.
+#[test]
+fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a_root, b_root) = (tmp.path().join("a"), tmp.path().join("b"));
+    for (root, word) in [(&a_root, "alphazq"), (&b_root, "betazq")] {
+        for i in 0..20 {
+            put(root, &format!("F{}/N{i}.md", i % 3), &format!("# Note {i}\n\nrope undo {word} budget [[N{}]]\n", (i + 1) % 20));
+        }
+    }
+    let open = |root: &Path| quire_app::secure_state::open_vault(root).unwrap();
+    let (a, b) = (open(&a_root), open(&b_root));
+    let index = std::sync::Arc::new(IndexService::spawn());
+    index.load_cached(a.clone(), Manifest::open(&a));
+    index.flush();
+    let state = tmp.path().join("state");
+    let srv = Server::with_shared_index(a.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
+    let first = call(&srv, "search", &json!({"query": "rope undo"})).to_string();
+    assert!(first.contains("alphazq"), "A's session answers from A: {first}");
+
+    // Switch back and forth while the A session keeps calling.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switcher = {
+        let (index, stop) = (std::sync::Arc::clone(&index), std::sync::Arc::clone(&stop));
+        let b = b.clone();
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) || rounds < 4 {
+                for v in [&b, &a] {
+                    index.detach();
+                    index.load_cached(v.clone(), Manifest::open(v));
+                    index.flush();
+                }
+                rounds += 1;
+            }
+        })
+    };
+    let calls = [
+        ("search", json!({"query": "rope undo budget"})),
+        ("list", json!({})),
+        ("view", json!({"path": "F1/N1.md"})),
+        ("ask", json!({"question": "what about rope undo?"})),
+        ("vault_info", json!({})),
+    ];
+    let (mut answered, mut refused) = (0, 0);
+    for round in 0..60 {
+        let (name, args) = &calls[round % calls.len()];
+        let mut out = Vec::new();
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
+        srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
+        let reply = String::from_utf8(out).unwrap();
+        assert!(!reply.contains("betazq"), "vault B reached vault A's session through {name}: {reply}");
+        if reply.contains("vault_switching") { refused += 1 } else { answered += 1 }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    switcher.join().unwrap();
+    assert!(refused > 0 && answered > 0, "the session ran across switches ({answered} answered, {refused} refused)");
+
+    // The workspace ends on B: A's session is refused, its handshake too.
+    index.detach();
+    index.load_cached(b.clone(), Manifest::open(&b));
+    index.flush();
+    let r = call_raw(&srv, "search", &json!({"query": "rope undo"}));
+    assert_eq!(r["result"]["structuredContent"]["error"], "vault_switching", "{r}");
+    assert!(!r.to_string().contains("betazq"));
+    let init = json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}});
+    let mut out = Vec::new();
+    srv.serve(std::io::Cursor::new(init.to_string()), &mut out).unwrap();
+    let init = String::from_utf8(out).unwrap();
+    assert!(init.contains(quire_mcp::server::VAULT_SWITCHING) && !init.contains("20 notes"), "{init}");
+    // The host started again for B answers from B, and nothing of A.
+    let rebound = Server::with_shared_index(b.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
+    let got = call(&rebound, "search", &json!({"query": "rope undo"})).to_string();
+    assert!(got.contains("betazq") && !got.contains("alphazq"), "{got}");
+}
+
+fn call_raw(srv: &Server, name: &str, args: &Value) -> Value {
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
+    let mut out = Vec::new();
+    srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
+    serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap()
+}

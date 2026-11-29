@@ -128,6 +128,25 @@ struct Shared {
     /// Cache flushes that wrote something, and the bytes they wrote.
     flushes: AtomicU64,
     written: AtomicU64,
+    /// The vault the index holds (its folder), and how many times that
+    /// changed ([`IndexService::bound_to`]).
+    binding: Mutex<(u64, Option<std::path::PathBuf>)>,
+}
+
+/// The folder of `vault`, as [`IndexService::bound_to`] compares it (`None`
+/// for a vault with no place on disk).
+pub fn vault_folder(vault: &Vault) -> Option<std::path::PathBuf> {
+    vault.storage().absolute(&NotePath::new(""))
+}
+
+/// Say which vault the index holds: `None` before anything of a load or a
+/// detach is installed, and the vault's folder once its notes are in place.
+/// Each call counts as a change, so a holder that saw this vault and the
+/// same count before and after reading read only this vault's notes.
+fn bind(shared: &Shared, root: Option<std::path::PathBuf>) {
+    let mut b = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    b.0 += 1;
+    b.1 = root;
 }
 
 /// When a process that loads through the startup cache writes it
@@ -512,6 +531,22 @@ impl IndexService {
     /// Delete the startup cache now (a folder was locked).
     pub fn purge_cache(&self) {
         self.send(IndexMsg::PurgeCache);
+    }
+
+    /// Whether the index holds the vault at `root` now: the count of vault
+    /// changes if so ([`vault_folder`] gives `root`). For a holder that
+    /// shares this service and is bound to one vault (the in-app MCP
+    /// server, the agent panel): check before reading, and after, that the
+    /// count is the same ([`Self::still_bound`]); if not, another vault's
+    /// notes may have been read, and nothing read may be answered.
+    pub fn bound_to(&self, root: &std::path::Path) -> Option<u64> {
+        let b = self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (b.1.as_deref() == Some(root)).then_some(b.0)
+    }
+
+    /// Whether no vault change happened since [`Self::bound_to`] gave `epoch`.
+    pub fn still_bound(&self, epoch: u64) -> bool {
+        self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 == epoch
     }
 
     /// How this process writes the startup cache. Set before loading.
@@ -1055,9 +1090,13 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
         let mut rescanned = false;
         // When the load in this batch started (its report's clock).
         let mut load_started: Option<std::time::Instant> = None;
+        // The vault a `Load` in this batch holds once its index is installed.
+        let mut bind_after: Option<Option<std::path::PathBuf>> = None;
         for msg in batch {
             match msg {
                 IndexMsg::Load(vault) => {
+                    bind(shared, None);
+                    bind_after = Some(vault_folder(&vault));
                     detached = false;
                     cached = None;
                     loaded = Some(vault.clone());
@@ -1076,6 +1115,8 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     prepared.clear();
                 }
                 IndexMsg::LoadCached { vault, manifest } => {
+                    bind(shared, None);
+                    bind_after = None;
                     detached = false;
                     reload = None;
                     // A vault loaded: the meaning index is built again (Fable's review of I2a, B1).
@@ -1086,6 +1127,8 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     load_started = Some(started);
                     let cfg = link_config.take().unwrap_or_else(|| crate::relations::LinkConfig::load(&vault));
                     let (mut c, mut parse, texts) = load_cached(&vault, manifest, cfg, index, shared);
+                    // Its notes are in place: the index holds this vault now.
+                    bind(shared, vault_folder(&vault));
                     let installed = ms_since(started);
                     let nothing_to_parse = parse.is_empty();
                     // Phase 2: the texts, while keyword search already answers.
@@ -1125,6 +1168,8 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                 IndexMsg::Upsert { .. } | IndexMsg::Remove(_) | IndexMsg::UpsertAttachment(_) | IndexMsg::RemoveAttachment(_)
                     if detached => {}
                 IndexMsg::Detach => {
+                    bind(shared, None);
+                    bind_after = None;
                     detached = true;
                     // Dropped, not flushed: the store lets go of the lock and
                     // writes nothing more under the last vault.
@@ -1300,6 +1345,10 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                 r.total_ms = ms_since(t);
                 r.notes = shared.notes.load(Ordering::Relaxed);
             }
+        }
+        if let Some(Some(root)) = bind_after {
+            // A `Load`'s index is installed: the index holds that vault now.
+            bind(shared, Some(root));
         }
         shared.busy.store(false, Ordering::Relaxed);
         shared.version.fetch_add(1, Ordering::Release);

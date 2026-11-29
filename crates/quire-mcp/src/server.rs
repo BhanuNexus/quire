@@ -168,7 +168,14 @@ pub(crate) struct Core {
     /// The start-up pass that reads every PDF's text (search says how far
     /// it got while it runs).
     pub(crate) pdf_indexing: Arc<PdfIndexing>,
+    /// With a shared index: this server's vault folder. The index may hold
+    /// another vault after a vault switch; then nothing is answered
+    /// ([`VAULT_SWITCHING`]) until the host is started again for that vault.
+    bound: Option<PathBuf>,
 }
+
+/// The answer while the shared index holds another vault than this server's.
+pub const VAULT_SWITCHING: &str = "Quire is switching to another vault, so this connection has nothing to answer from. Connect again when Quire has the vault open: its MCP server restarts for that vault.";
 
 /// The MCP server for one vault. Cheap to clone.
 #[derive(Clone)]
@@ -240,6 +247,9 @@ impl Server {
     fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, own_pdfs: bool) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
+        // A shared index answers only while it holds this vault; one with no
+        // place on disk can't be checked, so it never answers.
+        let bound = (!own_pdfs).then(|| quire_app::index::vault_folder(&vault).unwrap_or_default());
         let core = Core {
             served: ServedCache::new(vault.clone()),
             vault,
@@ -254,6 +264,7 @@ impl Server {
             policy_hash: Mutex::new(None),
             stdio_clients: Mutex::new(HashMap::new()),
             pdf_indexing: Arc::default(),
+            bound,
         };
         let s = Self { core: Arc::new(core) };
         s.core.policy_changed();
@@ -442,6 +453,10 @@ impl Core {
 
     /// Bring the index up to date with `events`, as they came from the watcher.
     fn take_events(&self, events: Vec<VaultEvent>) {
+        // A shared index holding another vault takes nothing from this vault's watcher.
+        if self.bound.as_ref().is_some_and(|r| self.index.bound_to(r).is_none()) {
+            return;
+        }
         let mut changed = false;
         let mut list_changed: Vec<String> = Vec::new();
         let now = Instant::now();
@@ -659,7 +674,31 @@ impl Core {
         })
     }
 
+    /// [`Self::handle_bound`] for a server on its own index; with a shared
+    /// one, only while the index holds this server's vault from before the
+    /// request to after it.
     fn handle(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
+        let Some(root) = &self.bound else { return self.handle_bound(msg, conn, cancel) };
+        let id = msg.get("id").cloned();
+        let epoch = self.index.bound_to(root);
+        let reply = if epoch.is_some() { self.handle_bound(msg, conn, cancel) } else { Reply::None };
+        if epoch.is_some_and(|e| self.index.still_bound(e)) {
+            return reply;
+        }
+        // Another vault's notes may have been read: none of it leaves.
+        let Some(id) = id else { return Reply::None };
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let era = (method == "tools/call").then(|| Self::era(method, &params, conn).ok()).flatten();
+        Reply::Response(match era {
+            Some(era) => {
+                json!({"jsonrpc": "2.0", "id": id, "result": tool_result(&era, ToolOutput::error("vault_switching", VAULT_SWITCHING))})
+            }
+            None => rpc_error(id, protocol::error(code::INTERNAL, VAULT_SWITCHING)),
+        })
+    }
+
+    fn handle_bound(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
         let Some(obj) = msg.as_object() else {
             return Reply::Response(rpc_error(Value::Null, protocol::error(code::INVALID_REQUEST, "not a JSON-RPC message")));
         };

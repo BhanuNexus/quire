@@ -179,3 +179,38 @@ fn measure_memory_of_a_shared_index() {
         with_own - with_shared
     );
 }
+
+/// The agent panel's host on the workspace's index: after a vault switch a
+/// conversation started on vault A gets `vault_switching`, never B's notes;
+/// a host for B answers from B.
+#[test]
+fn the_panel_never_answers_from_another_vaults_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a_root, b_root) = (dir.path().join("a"), dir.path().join("b"));
+    for (root, word) in [(&a_root, "alphazq"), (&b_root, "betazq")] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("N.md"), format!("# N\n\nrope undo {word}\n")).unwrap();
+    }
+    let mut ws = Workspace::new(Settings::default());
+    ws.open_vault(&a_root).unwrap();
+    ws.index().flush();
+    let a = ws.vault().cloned().unwrap();
+    let actor = quire_assistant::runner::panel_actor("test", "Agent panel", None, "d_shared");
+    let cancel = quire_app::intel::chat::CancelFlag::new();
+    let agent = AgentStore::open(&a, device(), FixedClock::new(NOW_MS));
+    quire_assistant::runner::grant(&agent, &actor, quire_assistant::runner::Capability::Full);
+    let host = ToolHost::with_index(a, None, agent, ws.shared_index());
+    let text = |o: &quire_mcp::tools::ToolOutput| format!("{o:?}");
+    let got = text(&host.call(&actor, "search", &json!({"query": "rope undo"}), &cancel));
+    assert!(got.contains("alphazq"), "{got}");
+    ws.open_vault(&b_root).unwrap();
+    ws.index().flush();
+    let got = text(&host.call(&actor, "search", &json!({"query": "rope undo"}), &cancel));
+    assert!(got.contains("vault_switching") && !got.contains("betazq"), "{got}");
+    let b = ws.vault().cloned().unwrap();
+    let agent = AgentStore::open(&b, device(), FixedClock::new(NOW_MS));
+    quire_assistant::runner::grant(&agent, &actor, quire_assistant::runner::Capability::Full);
+    let host = ToolHost::with_index(b, None, agent, ws.shared_index());
+    let got = text(&host.call(&actor, "search", &json!({"query": "rope undo"}), &cancel));
+    assert!(got.contains("betazq") && !got.contains("alphazq"), "{got}");
+}
