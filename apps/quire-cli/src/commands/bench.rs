@@ -178,7 +178,7 @@ impl Vocabulary {
         const ONSETS: &[&str] =
             &["b", "br", "c", "ch", "d", "f", "g", "gr", "h", "k", "l", "m", "n", "p", "pl", "r", "s", "st", "t", "tr", "v", "w", "z"];
         const VOWELS: &[&str] = &["a", "e", "i", "o", "u", "ai", "ea", "ou"];
-        const CODAS: &[&str] = &["", "n", "r", "s", "t", "l", "nd", "st", "ck"];
+        const CODAS: &[&str] = &["", "n", "r", "s", "t", "l", "nt", "st", "ck"];
         const CYR: &[&str] = &["ка", "ро", "ми", "на", "те", "ли", "до", "за", "пе", "ст", "вы", "го"];
         const KANA: &[&str] = &["か", "き", "の", "し", "た", "に", "ま", "る", "こ", "と", "日", "本", "語", "書"];
         let mut rng = Rng::new(0x5eed_a7e5);
