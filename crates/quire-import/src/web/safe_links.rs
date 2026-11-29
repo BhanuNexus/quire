@@ -19,7 +19,7 @@ const PASSES: usize = 4;
 /// plain `CommonMark` and with every extension. A link any reading finds is
 /// checked: the same text can be a link to one and not to another (a
 /// table cell, a definition list, front matter).
-pub(super) fn readings() -> [Options; 5] {
+pub(super) fn readings() -> [Options; 6] {
     [
         Options::empty(),
         // `quire_markdown` (the web app, HTML export).
@@ -37,6 +37,12 @@ pub(super) fn readings() -> [Options; 5] {
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_DEFINITION_LIST
             | Options::ENABLE_MATH,
+        // The Lite edition's preview: the same without math.
+        Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_DEFINITION_LIST,
         // PDF export (`quire-typeset`).
         Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
@@ -235,6 +241,7 @@ mod tests {
         for md in [
             "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
             "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
+            "| h | h |\n|---|---|\n| `a | $`[x](smb://evil/share)`$ |\n",
         ] {
             let got = drop_unsafe_links(md);
             assert_no_script(&got);

@@ -21,7 +21,9 @@
 //!    more than 200,000 elements or far more elements than it has bytes
 //!    (formatting elements re-opened block after block), is kept as plain
 //!    text: html5ever's tree builder, with the options the real parse uses,
-//!    counts it first without building a document.
+//!    counts it first without building a document (for at most a second).
+//!    Pages over 2 MiB or with more than 50,000 `&` skip Readability, and
+//!    the whole step is given 10 s before the page is kept as plain text.
 //! 4. `htmd` converts it to Markdown; links and images are made absolute,
 //!    and a link or image to anything but http, https and mailto (and a
 //!    `data:image/…` image) is dropped, keeping its text, judged by the
@@ -616,19 +618,39 @@ fn scanned_text(html: &str) -> String {
 /// [`MAX_NESTING`] (`<code>` 256 deep), more than a Windows main thread has.
 const EXTRACT_STACK: usize = 8 * 1024 * 1024;
 
+/// Longest [`extract`] waits for the article; then the page is kept as
+/// plain text.
+const EXTRACT_TIME: Duration = Duration::from_secs(10);
+
+/// Pages larger than this skip the article step (Readability), whose time
+/// grows faster than the page; the converter takes the whole body.
+const MAX_ARTICLE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Pages with more `&` than this skip the article step too: Readability's
+/// time grows with the square of the entities in a text (3.2 MB of
+/// `a&b ` took 36 s).
+const MAX_ARTICLE_AMPERSANDS: usize = 50_000;
+
 /// Keep the article of `html` (from `url`) as Markdown.
 ///
-/// Runs on a thread of its own with an 8 MiB stack, whatever
-/// the caller's stack; without a thread, the page is kept as plain text.
+/// Runs on a thread of its own with an 8 MiB stack, whatever the caller's
+/// stack, and waits for it at most [`EXTRACT_TIME`]: a page that takes
+/// longer (or a thread that can't start, or fails) is kept as plain text,
+/// read on the calling thread in bounded time. A worker given up on keeps
+/// running until its step ends (seconds at most), and its result is dropped.
 pub fn extract(html: &str, url: &HttpUrl) -> Article {
-    let run = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("quire-web-extract".into())
-            .stack_size(EXTRACT_STACK)
-            .spawn_scoped(s, || extract_here(html, url))
-            .map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    extract_within(html, url, EXTRACT_TIME)
+}
+
+/// [`extract`], waiting at most `limit`.
+fn extract_within(html: &str, url: &HttpUrl, limit: Duration) -> Article {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (page, at) = (html.to_string(), url.clone());
+    let spawned = std::thread::Builder::new().name("quire-web-extract".into()).stack_size(EXTRACT_STACK).spawn(move || {
+        // The caller may have stopped waiting: then nobody wants the article.
+        tx.send(extract_here(&page, &at)).ok()
     });
-    run.unwrap_or_else(|_| whole_page_as_text(html, url))
+    spawned.ok().and_then(|_| rx.recv_timeout(limit).ok()).unwrap_or_else(|| whole_page_as_text(html, url))
 }
 
 /// The body of `html`, or all of it without a `<body>`.
@@ -651,7 +673,12 @@ fn extract_here(html: &str, url: &HttpUrl) -> Article {
         return whole_page_as_text(html, url);
     }
     let page_url = url.as_string();
-    let parsed = dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok();
+    let reasonable = html.len() <= MAX_ARTICLE_BYTES && html.bytes().filter(|&b| b == b'&').count() <= MAX_ARTICLE_AMPERSANDS;
+    let parsed = if reasonable {
+        dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok()
+    } else {
+        None
+    };
     let (title, byline, published, site_name, content, whole_page) = match parsed {
         Some(a) if a.length > 0 => (a.title, a.byline, a.published_time, a.site_name, a.content.to_string(), false),
         _ => (title_tag(html).unwrap_or_default(), None, None, None, body_of(html).to_string(), true),
@@ -1321,6 +1348,21 @@ mod tests {
         reopened.push_str(&"<p>x</p>".repeat(2_000));
         assert!(large(&reopened, 200_000), "each paragraph re-opens 250 elements");
         assert!(!large(&"<p><b>x</p>".repeat(65), 200_000));
+    }
+
+    /// A page the worker doesn't finish in time is kept as plain text, read
+    /// on the calling thread.
+    #[test]
+    fn a_page_not_extracted_in_time_is_kept_as_text() {
+        let html =
+            format!("<html><head><title>T</title></head><body><p>First <b>words</b>.</p>{}</body></html>", "<p>more</p>".repeat(20_000));
+        let url = HttpUrl::parse("https://e.com/a/b").unwrap();
+        let t = Instant::now();
+        let a = extract_within(&html, &url, Duration::ZERO);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(a.whole_page && a.markdown.starts_with("First words."), "{}", &a.markdown[..40]);
+        let a = extract_within(&html, &url, Duration::from_mins(1));
+        assert!(a.markdown.contains("**words**"), "in time: converted");
     }
 
     /// A page nested deeper than the limit skips the article step: the

@@ -8,10 +8,13 @@
 //! `dom_smoothie` parse with and with the same options, into a sink that
 //! keeps no document: only each node's parent, to measure depth, and a
 //! count of elements. So nesting, re-opened formatting elements, foster
-//! parenting, `template` and the rest come out exactly as in the real
-//! parse. The input is fed a few kilobytes at a time and the parse is
-//! dropped as soon as the page is found costly, so a page whose parse
-//! would grow without bound stops early.
+//! parenting and the rest come out as in the real parse; a `template`'s
+//! contents count one level deeper than its element, which can only make
+//! a page look deeper. The input is fed a few kilobytes at a time and the
+//! parse is dropped as soon as the page is found costly, or once it has
+//! taken [`BUDGET`] (shapes slow in the tokenizer or the tree builder
+//! themselves, such as thousands of attributes on one tag or millions of
+//! ignored end tags deep in the page), so no page holds the check long.
 
 use std::cell::{Cell, Ref, RefCell};
 
@@ -24,6 +27,10 @@ use html5ever::{Attribute, ParseOpts, QualName, TokenizerResult, local_name, ns}
 
 /// Bytes of the page fed to the parser between two looks at the counts.
 const CHUNK: usize = 4096;
+/// Longest the check parses: a page that takes longer is costly.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+/// Longest the plain-text fallback reads: the text up to then is kept.
+const TEXT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Why parsing a page would take too long or too much memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +40,8 @@ pub(super) enum Costly {
     /// The parse makes more elements than the limit, or far more than the
     /// page has bytes (formatting elements re-opened in block after block).
     Large,
+    /// The parse took longer than [`BUDGET`].
+    Slow,
 }
 
 /// The parser options of `dom_smoothie` (through `dom_query`) and of the
@@ -229,21 +238,38 @@ pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly
             None
         }
     };
+    let started = std::time::Instant::now();
     let mut parser = html5ever::parse_document(Counter::new(), parse_opts());
     let mut fed = 0;
-    while fed < html.len() {
-        let mut end = (fed + CHUNK).min(html.len());
-        while !html.is_char_boundary(end) {
-            end += 1;
-        }
-        parser.process(StrTendril::from_slice(&html[fed..end]));
-        fed = end;
+    for chunk in chunks(html) {
+        parser.process(StrTendril::from_slice(chunk));
+        fed += chunk.len();
         if let Some(v) = verdict(&parser.tokenizer.sink.sink, fed) {
             return Some(v);
+        }
+        if started.elapsed() > BUDGET {
+            return Some(Costly::Slow);
         }
     }
     let counter = parser.finish();
     verdict(&counter, fed).or_else(|| (counter.final_depth() > depth).then_some(Costly::Deep))
+}
+
+/// `html` in pieces of about [`CHUNK`] bytes, cut at character boundaries.
+fn chunks(html: &str) -> impl Iterator<Item = &str> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        if at >= html.len() {
+            return None;
+        }
+        let mut end = (at + CHUNK).min(html.len());
+        while !html.is_char_boundary(end) {
+            end += 1;
+        }
+        let piece = &html[at..end];
+        at = end;
+        Some(piece)
+    })
 }
 
 // ------------------------------------------------------------ plain text
@@ -330,12 +356,21 @@ impl TokenSink for TextSink {
 }
 
 /// `html`'s text as escaped plain text, without the parser: no element of
-/// [`SKIP_TAGS`](super::SKIP_TAGS), a blank line between blocks.
+/// [`SKIP_TAGS`](super::SKIP_TAGS), a blank line between blocks. Read for
+/// at most [`TEXT_BUDGET`]: the text up to then.
 pub(super) fn text(html: &str) -> String {
     let tok = Tokenizer::new(TextSink(RefCell::new(Text::default())), TokenizerOpts::default());
     let input = BufferQueue::default();
-    input.push_back(StrTendril::from_slice(html));
-    if matches!(tok.feed(&input), TokenizerResult::Done) {
+    let started = std::time::Instant::now();
+    let mut whole = true;
+    for chunk in chunks(html) {
+        input.push_back(StrTendril::from_slice(chunk));
+        if !matches!(tok.feed(&input), TokenizerResult::Done) || started.elapsed() > TEXT_BUDGET {
+            whole = false;
+            break;
+        }
+    }
+    if whole {
         tok.end();
     }
     let mut t = tok.sink.0.into_inner();

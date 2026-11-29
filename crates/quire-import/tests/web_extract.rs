@@ -99,7 +99,14 @@ fn parsed_destinations(md: &str) -> Vec<String> {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_DEFINITION_LIST
         | Options::ENABLE_MATH;
-    for opts in [Options::empty(), quire | Options::ENABLE_GFM, preview, quire | Options::ENABLE_WIKILINKS, Options::all()] {
+    for opts in [
+        Options::empty(),
+        quire | Options::ENABLE_GFM,
+        preview,
+        preview - Options::ENABLE_MATH,
+        quire | Options::ENABLE_WIKILINKS,
+        Options::all(),
+    ] {
         let parser = Parser::new_ext(md, opts);
         out.extend(parser.reference_definitions().iter().map(|(_, d)| d.dest.to_string()));
         for event in parser {
@@ -169,6 +176,8 @@ fn links_only_one_renderer_sees_are_dropped() {
     for served in [
         "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
         "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
+        // Math hides the link from the full edition's preview, not from Lite's.
+        "| h | h |\n|---|---|\n| `a | $`[x](smb://evil/share)`$ |\n",
     ] {
         let got = extract_markdown(served, &base()).markdown;
         assert_renders_no_script(&got);
@@ -348,6 +357,27 @@ fn cheap_unclosed_markup_stays_markdown() {
     for (name, html) in [("anchors", anchors), ("bold", bold)] {
         let a = extract(&html, &base());
         assert!(a.markdown.contains("_marker_") || a.markdown.contains("*marker*"), "{name}: kept as plain text: {}", a.markdown);
+    }
+}
+
+/// Shapes slow in the tokenizer, the tree builder or Readability, whatever
+/// the nesting: thousands of attributes on one tag, millions of end tags
+/// the parser ignores deep in the page, and text full of entities. Each
+/// returns within the time limit.
+#[test]
+fn pages_slow_to_parse_return_in_bounded_time() {
+    let mut attrs = String::from("<html><body><p>Start.</p><div ");
+    for i in 0..100_000 {
+        write!(attrs, "a{i} ").unwrap();
+    }
+    attrs.push_str(">end</div></body></html>");
+    let ends = format!("<html><body><p>Start.</p>{}{}end</body></html>", "<span>".repeat(250), "</x>".repeat(2_000_000));
+    let amps = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a&b ".repeat(800_000));
+    for (name, html) in [("attributes", attrs), ("ignored end tags", ends), ("entities", amps)] {
+        let t = Instant::now();
+        let a = extract(&html, &base());
+        assert!(t.elapsed() < Duration::from_secs(15), "{name}: {:?}", t.elapsed());
+        assert!(a.markdown.contains("Start."), "{name}");
     }
 }
 
