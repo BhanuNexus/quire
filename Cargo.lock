@@ -5970,6 +5970,7 @@ dependencies = [
  "html5ever",
  "image",
  "md5",
+ "pulldown-cmark",
  "quire-base",
  "quire-markdown",
  "quire-vault",

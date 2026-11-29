@@ -5,7 +5,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Security
-- **Web capture:** a captured page's links and images keep their target only when it is a web or mail address (or, for an image, a `data:` image); others, such as `javascript:`, are dropped and their text kept.
+- **Web capture:** a captured page's links and images keep their target only when it is a web or mail address (or, for an image, a `data:` image); others, such as `javascript:`, are dropped and their text kept, however the target is written, and in pages served as Markdown too.
 - **On-device AI:** text in a note, a tool result or a message can no longer pose as the chat's own markers (`<|im_end|>`, `</tool_response>`) to an on-device model.
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.
 - **Agents:** an agent's `search` and `ask` now rank notes by word statistics from only the notes that agent may see: a word found only in a private zone can no longer bring up one of its visible notes, and search scores no longer shift with hidden notes.

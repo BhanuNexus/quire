@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use quire_import::web::{Article, HttpUrl, extract};
+use quire_import::web::{Article, HttpUrl, extract, extract_markdown};
 
 const PAGES: [&str; 8] = ["article", "table", "lists", "code", "footnotes", "no-article", "entities", "hostile"];
 
@@ -78,6 +78,73 @@ fn active_content_never_reaches_the_note() {
     }
     // The article's own text and the safe link stay.
     assert!(md.contains("None of it should reach the note") && md.contains("(https://safe.example/ok)"), "{md}");
+}
+
+/// Every link, image and reference definition destination of `md`, as the
+/// note renderer (pulldown-cmark) decodes it, read as `CommonMark` and with
+/// the renderer's extensions.
+fn parsed_destinations(md: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    let mut out = Vec::new();
+    for opts in [Options::empty(), Options::all()] {
+        let parser = Parser::new_ext(md, opts);
+        out.extend(parser.reference_definitions().iter().map(|(_, d)| d.dest.to_string()));
+        for event in parser {
+            if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+                out.push(dest_url.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// No destination the renderer would follow is a script or a `data:` page.
+fn assert_renders_no_script(md: &str) {
+    for d in parsed_destinations(md) {
+        let bare: String = d.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>().to_lowercase();
+        assert!(
+            bare.starts_with("https://") || bare.starts_with("http://") || bare.starts_with("mailto:") || bare.starts_with("data:image/"),
+            "{d:?} in {md}"
+        );
+    }
+}
+
+/// Link targets Markdown decodes (entities, `&colon;`, `\:`), link text over
+/// lines or longer than any look-back, reference definitions and autolinks:
+/// in a page, and in a page served as Markdown.
+#[test]
+fn links_are_checked_as_the_renderer_reads_them() {
+    let md = page("hostile").markdown;
+    assert_renders_no_script(&md);
+    for text in ["two", "lines", "entity", "named entity", "escaped colon"] {
+        assert!(md.contains(text), "{text}: {md}");
+    }
+    let long = "word ".repeat(1_000);
+    let html = format!(
+        "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>\
+         <p><a href=\"javascript:alert(1)\">{long}</a> and <a href=\"javascript:alert(2)\">a<br>b<br>c</a>.</p></article></body></html>"
+    );
+    let a = extract(&html, &base());
+    assert_renders_no_script(&a.markdown);
+    assert!(a.markdown.contains("word word") && !a.markdown.to_lowercase().contains("javascript"), "{}", a.markdown);
+
+    let served = std::fs::read_to_string(dir().join("hostile-served.markdown")).unwrap();
+    let a = extract_markdown(&served, &base());
+    assert_renders_no_script(&a.markdown);
+    let rendered = a.markdown.replace(['\\', '\n'], " ");
+    for text in ["entity", "hex", "named", "escaped", "angle", "two lines", "ref one", "r2", "image", "inner"] {
+        assert!(rendered.contains(text), "{text}: {}", a.markdown);
+    }
+    for kept in [
+        "(https://blog.example.com/posts/2026/notes/a.md)",
+        "(https://safe.example/ok)",
+        "(mailto:me@safe.example)",
+        "<https://safe.example/auto>",
+    ] {
+        assert!(a.markdown.contains(kept), "{kept}: {}", a.markdown);
+    }
+    // The autolinks are text now, and the definitions are gone.
+    assert!(a.markdown.contains("\\<javascript:alert('LEAK-7')>") && !a.markdown.contains("[r1]:"), "{}", a.markdown);
 }
 
 /// Every link and image target, `[t](target)`, and every autolink, `<target>`.

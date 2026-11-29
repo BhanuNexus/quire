@@ -23,6 +23,8 @@ dom_smoothie.workspace = true
 # The HTML tokenizer htmd and dom_smoothie parse with: the cost guard reads
 # a page as the parser will.
 html5ever.workspace = true
+# Captured Markdown is checked as the note renderer parses it.
+pulldown-cmark.workspace = true
 encoding_rs.workspace = true
 # Captured images are decoded before they are kept (PNG, JPEG, GIF, WebP).
 image.workspace = true

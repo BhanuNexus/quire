@@ -23,8 +23,9 @@
 //!    html5ever's tokenizer reads it, so the check sees the tags the parser
 //!    would see.
 //! 4. `htmd` converts it to Markdown; links and images are made absolute,
-//!    and a link or image to `javascript:`, `vbscript:` or `data:` (but a
-//!    `data:image/…` image) is dropped, keeping its text.
+//!    and a link or image to anything but http, https and mailto (and a
+//!    `data:image/…` image) is dropped, keeping its text, judged by the
+//!    target a Markdown parser decodes (`safe_links`).
 //! 5. Up to 20 images of at most 5 MB each are downloaded (or decoded from
 //!    `data:` URIs) and deduplicated by SHA-256. Only PNG, JPEG, GIF and
 //!    WebP are kept, and only when they decode; SVG (which can carry
@@ -39,6 +40,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 mod markup;
+mod safe_links;
 
 /// Limits for one capture.
 #[derive(Debug, Clone)]
@@ -855,7 +857,8 @@ fn unsafe_autolinks(md: &str) -> Vec<usize> {
 /// Make every link and image target absolute, and drop each link and
 /// image whose target isn't [`safe_target`] (a scheme other than http,
 /// https and mailto, or `data:` but for an image), keeping its text; such
-/// an autolink `<javascript:…>` becomes text.
+/// an autolink `<javascript:…>` becomes text. The last word is a Markdown
+/// parser's ([`safe_links`]).
 fn absolutize(md: &str, base: &HttpUrl) -> String {
     // (from, to, replacement), not overlapping: a link inside another's text
     // (an image in a link) is edited inside it.
@@ -893,7 +896,9 @@ fn absolutize(md: &str, base: &HttpUrl) -> String {
         last = to;
     }
     out.push_str(&md[last..]);
-    out
+    // Then as the renderer reads it: entities, escapes, long or multi-line
+    // text and reference definitions included.
+    safe_links::drop_unsafe_links(&out)
 }
 
 // ---------------------------------------------------------------- images
