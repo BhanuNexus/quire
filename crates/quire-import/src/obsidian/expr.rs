@@ -1391,6 +1391,17 @@ mod tests {
         assert_eq!(run("due + '1 year'"), "2027-11-20");
         assert_eq!(run(&format!("{span} * 2 - {span}")), run(span));
         assert_eq!(fmt_duration(i64::MIN), "-106751991167d 7h 12m 55s");
+        assert_eq!(fmt_duration(0), "0s");
+        // Years move by the calendar, not by 365 days (2028 is a leap year).
+        assert_eq!(run("date('2027-03-01') + '1 year'"), "2028-03-01");
+        assert_eq!(run(&format!("{span} / 2 * 2")), run(span));
+        assert_eq!((scaled(1.9), scaled(-1.9)), (Some(1), Some(-1)));
+        for x in [f64::NAN, f64::INFINITY, -1e30, 1e30, i64::MAX as f64] {
+            assert_eq!(scaled(x), None, "{x}");
+        }
+        assert_eq!(scaled(i64::MIN as f64), Some(i64::MIN));
+        assert_eq!(parse_duration("1d 2h"), Some(93_600_000));
+        assert_eq!(parse_duration("1e300y"), None);
     }
 
     #[test]

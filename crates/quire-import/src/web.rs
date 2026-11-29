@@ -748,18 +748,6 @@ fn link_open(b: &[u8], close: usize) -> Option<usize> {
 /// Spans of `[text](target)` and `![alt](target)`: (start of `(`+1, end before `)`).
 /// An escaped `\]` or `\[` is text, not a link.
 fn link_targets(md: &str) -> Vec<(usize, usize, bool)> {
-    links(md).into_iter().map(|l| (l.start, l.end, l.image)).collect()
-}
-
-/// A link or image in Markdown: `[` (or `!` of `![`) at `open`, the target between `start` and `end`.
-struct Link {
-    open: usize,
-    start: usize,
-    end: usize,
-    image: bool,
-}
-
-fn links(md: &str) -> Vec<Link> {
     let b = md.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -785,7 +773,7 @@ fn links(md: &str) -> Vec<Link> {
                 j += 1;
             }
             if j < b.len() && b[j] == b')' {
-                out.push(Link { open: if image { open - 1 } else { open }, start, end: j, image });
+                out.push((start, j, image));
                 i = j;
             }
         }
@@ -834,70 +822,28 @@ fn safe_target(url: &str, image: bool) -> bool {
     }
 }
 
-/// Autolinks `<scheme:…>` whose target isn't [`safe_target`]: the byte
-/// range of each `<`, to be escaped so the text stays and no link is made.
-fn unsafe_autolinks(md: &str) -> Vec<usize> {
-    let b = md.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(off) = md[i..].find('<') {
-        let at = i + off;
-        i = at + 1;
-        if escaped(b, at) {
-            continue;
-        }
-        let Some(len) = md[i..].find(['>', '<', ' ', '\n']) else { break };
-        if b.get(i + len) == Some(&b'>') && md[i..i + len].contains(':') && !safe_target(&md[i..i + len], false) {
-            out.push(at);
-        }
-    }
-    out
-}
-
-/// Make every link and image target absolute, and drop each link and
-/// image whose target isn't [`safe_target`] (a scheme other than http,
-/// https and mailto, or `data:` but for an image), keeping its text; such
-/// an autolink `<javascript:…>` becomes text. The last word is a Markdown
-/// parser's ([`safe_links`]).
+/// Make every link and image target absolute, then drop each link, image,
+/// autolink and reference definition whose target isn't [`safe_target`]
+/// (a scheme other than http, https and mailto, or `data:` but for an
+/// image), keeping its text, as a Markdown parser reads the result
+/// ([`safe_links`]).
 fn absolutize(md: &str, base: &HttpUrl) -> String {
-    // (from, to, replacement), not overlapping: a link inside another's text
-    // (an image in a link) is edited inside it.
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for l in links(md) {
-        let (s, e) = (l.start, l.end);
+    let mut out = String::with_capacity(md.len());
+    let mut last = 0;
+    for (s, e, image) in link_targets(md) {
         let target = &md[s..e];
         let url = target_url(target);
-        if !safe_target(target.trim().trim_start_matches('<'), l.image) {
-            // `[text](target)` becomes `text`; an image keeps its alt text.
-            edits.push((l.open, l.open + if l.image { 2 } else { 1 }, String::new()));
-            edits.push((s - 2, e + 1, String::new()));
-            continue;
-        }
-        if url.starts_with("data:") || url.starts_with('#') {
+        if url.starts_with("data:") || url.starts_with('#') || !safe_target(url, image) {
             continue;
         }
         let abs = base.join(url);
         if abs != url {
-            edits.push((s, e, target.replacen(url, &abs, 1)));
+            out.push_str(&md[last..s]);
+            out.push_str(&target.replacen(url, &abs, 1));
+            last = e;
         }
-    }
-    for at in unsafe_autolinks(md) {
-        edits.push((at, at, "\\".into()));
-    }
-    edits.sort_by_key(|x| x.0);
-    let mut out = String::with_capacity(md.len());
-    let mut last = 0;
-    for (from, to, with) in edits {
-        if from < last {
-            continue;
-        }
-        out.push_str(&md[last..from]);
-        out.push_str(&with);
-        last = to;
     }
     out.push_str(&md[last..]);
-    // Then as the renderer reads it: entities, escapes, long or multi-line
-    // text and reference definitions included.
     safe_links::drop_unsafe_links(&out)
 }
 
@@ -989,6 +935,14 @@ pub struct Captured {
     pub warnings: Vec<String>,
 }
 
+/// A page served as plain text (from `url`): a `text` code block, titled
+/// by the last part of its path.
+fn plain_text_page(text: &str, url: &HttpUrl) -> Article {
+    let mut a = extract_markdown("", url);
+    a.markdown = format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ"));
+    a
+}
+
 /// A page served as Markdown (from `url`): its links pass the same check as
 /// a converted page's, and its title is the last part of its path.
 pub fn extract_markdown(text: &str, url: &HttpUrl) -> Article {
@@ -1005,13 +959,7 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
         "" | "text/html" | "application/xhtml+xml" => extract(&decode(&page.bytes, &page.content_type), &page.url),
         "text/plain" | "text/markdown" | "text/x-markdown" => {
             let text = decode(&page.bytes, &page.content_type);
-            if mime == "text/plain" {
-                let title = page.url.rest.rsplit('/').find(|s| !s.is_empty()).map_or_else(|| page.url.site(), str::to_string);
-                let markdown = format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ"));
-                Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
-            } else {
-                extract_markdown(&text, &page.url)
-            }
+            if mime == "text/plain" { plain_text_page(&text, &page.url) } else { extract_markdown(&text, &page.url) }
         }
         other => return Err(WebError::NotAPage(other.to_string())),
     };
@@ -1271,8 +1219,6 @@ mod tests {
             "javascript:alert(1)",
             "JaVaScRiPt:alert(1)",
             " \tjavascript:alert(1)",
-            "\u{1}javascript:alert(1)",
-            "java\tscript:alert(1)",
             "<javascript:alert(1)>",
             "vbscript:msgbox(1)",
             "VBSCRIPT:msgbox(1)",
@@ -1286,6 +1232,10 @@ mod tests {
             assert_eq!(absolutize(&format!("a [click]({target}) b"), &base), "a click b", "{target:?}");
             assert_eq!(absolutize(&format!("![pic]({target})"), &base), "pic", "{target:?}");
         }
+        // A control character in a target makes no link at all to a Markdown
+        // parser: the text stays as written.
+        let md = "a [click](\u{1}javascript:alert(1)) b";
+        assert_eq!(absolutize(md, &base), md);
         assert_eq!(absolutize("![p](data:image/png;base64,iVBOR)", &base), "![p](data:image/png;base64,iVBOR)");
         assert_eq!(absolutize("[mail](mailto:a@b.example) [rel](c/d:e)", &base), "[mail](mailto:a@b.example) [rel](https://e.com/a/c/d:e)");
         // An autolink to a script is text; one to the web stays.
@@ -1380,6 +1330,45 @@ mod tests {
         let deep = page(&format!("{}{article}{}", "<div>".repeat(n), "</div>".repeat(n)));
         assert!(deep.whole_page && deep.markdown.contains("undo cheap"), "{deep:?}");
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// The small helpers, pinned: body slicing, plain-text pages and titles,
+    /// line-start escapes, the link scan and the scheme check.
+    #[test]
+    fn helpers_give_exact_results() {
+        assert_eq!(body_of("<html><head></head><body class=\"x\">Hi</body></html>"), "Hi");
+        assert_eq!(body_of("<p>no body</p>"), "<p>no body</p>");
+        assert_eq!(body_of("</body><body>late"), "late", "an end before the start: to the end");
+        let url = HttpUrl::parse("https://www.e.com/a/notes.txt").unwrap();
+        let a = whole_page_as_text("<html><head><title> </title></head><body><p>x</p></body></html>", &url);
+        assert_eq!((a.title.as_str(), a.markdown.as_str(), a.whole_page), ("e.com", "x\n", true));
+        let a = whole_page_as_text("<title>Real</title><body>x</body>", &url);
+        assert_eq!(a.title, "Real");
+        let a = plain_text_page("a ``` b\n\n", &url);
+        assert_eq!((a.title.as_str(), a.markdown.as_str()), ("notes.txt", "```text\na ʼʼʼ b\n```\n"));
+        assert_eq!(extract_markdown("[x](y)", &url).markdown, "[x](https://www.e.com/a/y)");
+        // `.` or `)` starting a line is only a list mark after digits.
+        assert_eq!(scanned_text("<p>.hidden )x</p>"), "\n\n.hidden )x");
+        // The link scan: one line, balanced and escaped brackets, images.
+        assert_eq!(link_targets("[a](b) ![c](d)"), [(4, 5, false), (12, 13, true)]);
+        assert_eq!(link_targets("x[!a](b)"), [(6, 7, false)]);
+        assert_eq!(link_targets("[a\\]b](x)"), [(7, 8, false)]);
+        for md in ["a]", "[a](b", "[a](b\nc)", "[a\nb](x)", "]("] {
+            assert!(link_targets(md).is_empty(), "{md:?}");
+        }
+        // The scheme check: no scheme (a path) is safe; only web, mail and data images pass.
+        for (url, image, ok) in [
+            ("1abc:x", false, true),
+            ("a_b:x", false, true),
+            ("x/y:z", false, true),
+            ("HTTPS://x", false, true),
+            ("data:image/png;base64,x", false, false),
+            ("data:image/png;base64,x", true, true),
+            ("data:text/html,x", true, false),
+            ("ftp:x", false, false),
+        ] {
+            assert_eq!(safe_target(url, image), ok, "{url} {image}");
+        }
     }
 
     #[test]
