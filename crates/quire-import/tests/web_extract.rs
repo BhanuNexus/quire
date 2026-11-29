@@ -154,11 +154,61 @@ fn costly_markup_is_kept_as_text_in_bounded_time() {
     }
 }
 
+/// Markup the parser reads differently from a naive tag scan does not hide
+/// a costly page: a stray quote in an unquoted attribute, the comment
+/// `<!-->`, end tags inside raw-text elements (`xmp`, `iframe`, `noembed`,
+/// `noframes`, `noscript`) and inside SVG CDATA, `<div/>` (not empty in
+/// HTML), and end tags the parser ignores. Each is kept as plain text, quickly.
+#[test]
+fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
+    let formatting = |prefix: &str, each: &str| {
+        let mut html = format!("<html><head><title>Open</title></head><body>{prefix}");
+        for i in 0..250 {
+            write!(html, "<b id=b{i}>{each}").unwrap();
+        }
+        for i in 0..20_000 {
+            write!(html, "<p>para {i}</p>").unwrap();
+        }
+        html
+    };
+    let nested = |prefix: &str, each: &str| {
+        format!(
+            "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>{prefix}{}deep text</article></body></html>",
+            format!("<div>{each}").repeat(10_000)
+        )
+    };
+    let mut pages = Vec::new();
+    for (name, prefix, each) in [
+        ("stray quote", "<p a=b\">", ""),
+        ("short comment", "<!-->", ""),
+        ("xmp", "", "<xmp></div></b></xmp>"),
+        ("iframe", "", "<iframe></div></b></iframe>"),
+        ("noembed", "", "<noembed></div></b></noembed>"),
+        ("noframes", "", "<noframes></div></b></noframes>"),
+        ("noscript", "", "<noscript></div></b></noscript>"),
+        ("svg cdata", "", "<svg><![CDATA[</div></b></svg>]]></svg>"),
+        ("ignored end tags", "", "</span></i>"),
+    ] {
+        // A comment closed only at the very end would hide everything from a scan that skips to `-->`.
+        let suffix = if name == "short comment" { "<!-- end -->" } else { "" };
+        pages.push((format!("{name}, formatting"), format!("{}{suffix}", formatting(prefix, each)), "para 19999"));
+        pages.push((format!("{name}, nested"), format!("{}{suffix}", nested(prefix, each)), "deep text"));
+    }
+    pages.push(("self-closing div".into(), nested("", "").replace("<div>", "<div/>"), "deep text"));
+    for (name, html, last) in &pages {
+        let t = Instant::now();
+        let a = extract(html, &base());
+        assert!(t.elapsed() < Duration::from_secs(5), "{name}: {:?}", t.elapsed());
+        assert!(a.whole_page && a.markdown.contains(last), "{name}: {}", &a.markdown[a.markdown.len().saturating_sub(200)..]);
+        assert!(!a.markdown.contains("**"), "{name}: kept as plain text");
+    }
+}
+
 /// The deepest markup kept as Markdown converts on a small calling thread:
 /// the conversion has its own stack.
 #[test]
 fn the_deepest_markup_converted_needs_no_large_caller_stack() {
-    let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", "<code>".repeat(250), "</code>".repeat(250));
+    let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", "<span>".repeat(250), "</span>".repeat(250));
     let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
     assert!(a.markdown.contains('x'), "{}", a.markdown);
 }

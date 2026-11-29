@@ -20,6 +20,9 @@ md5 = "0.8"
 # URL capture (`web`, WS-B): fetch, Readability extraction, charset decoding.
 ureq.workspace = true
 dom_smoothie.workspace = true
+# The HTML tokenizer htmd and dom_smoothie parse with: the cost guard reads
+# a page as the parser will.
+html5ever.workspace = true
 encoding_rs.workspace = true
 # Captured images are decoded before they are kept (PNG, JPEG, GIF, WebP).
 image.workspace = true

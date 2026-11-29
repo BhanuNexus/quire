@@ -17,8 +17,11 @@
 //! 2. The charset comes from `Content-Type`, a byte-order mark or `<meta>`.
 //! 3. A Readability port (`dom_smoothie`) keeps the article (title, byline,
 //!    published time, content), falling back to `<body>`.
-//!    A page whose elements nest more than 256 deep skips the Readability
-//!    step (its time grows steeply with depth).
+//!    A page whose elements nest more than 256 deep, or that leaves more
+//!    than 64 formatting elements open, is kept as plain text without being
+//!    parsed (the parser's and Readability's time grow steeply with both);
+//!    html5ever's tokenizer reads it, so the check sees the tags the parser
+//!    would see.
 //! 4. `htmd` converts it to Markdown; links and images are made absolute,
 //!    and a link or image to `javascript:`, `vbscript:` or `data:` (but a
 //!    `data:image/…` image) is dropped, keeping its text.
@@ -34,6 +37,8 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
+
+mod markup;
 
 /// Limits for one capture.
 #[derive(Debug, Clone)]
@@ -461,13 +466,12 @@ fn converter() -> htmd::HtmlToMarkdown {
         .build()
 }
 
-/// Element nesting beyond which a page is kept as plain text and the
-/// article step is skipped. The HTML to Markdown converter recurses once
-/// per level, so a hostile page nested thousands deep would overflow the
-/// stack and abort the process; conversion runs on its own
-/// [`EXTRACT_STACK`] thread, which this depth fits with room to spare in a
-/// debug build. The article step's time grows steeply with depth. Real
-/// pages stay far below this.
+/// Element nesting beyond which a page is kept as plain text, without the
+/// article step or the converter. The converter recurses once per level,
+/// so a hostile page nested thousands deep would overflow the stack and
+/// abort the process; conversion runs on its own [`EXTRACT_STACK`] thread,
+/// which this depth fits with room to spare in a debug build. The article
+/// step's time grows steeply with depth. Real pages stay far below this.
 const MAX_NESTING: usize = 256;
 
 /// `html` as Markdown, or as escaped plain text when it nests too deeply.
@@ -590,125 +594,6 @@ fn push_text(out: &mut String, text: &str) {
     }
 }
 
-/// A piece of HTML found by [`Scan`].
-#[derive(Debug, PartialEq, Eq)]
-enum Token<'a> {
-    Text(&'a str),
-    /// A start tag (name in lower case), and whether it has no end tag (a
-    /// void element, or written `<x/>`).
-    Open(String, bool),
-    Close(String),
-}
-
-/// The tags and text of HTML, by a scan without a tree: comments,
-/// declarations and processing instructions are skipped; the text of
-/// `script`, `style`, `textarea` and `title` is one text token. Linear in
-/// the page's length, whatever its markup.
-struct Scan<'a> {
-    html: &'a str,
-    at: usize,
-    /// Inside this raw-text element: its text comes next.
-    raw: Option<String>,
-}
-
-const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
-const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
-
-impl<'a> Scan<'a> {
-    const fn new(html: &'a str) -> Self {
-        Self { html, at: 0, raw: None }
-    }
-
-    /// Where `</name` starts at or after `from`, in any case.
-    fn close_of(&self, name: &str, from: usize) -> usize {
-        let b = self.html.as_bytes();
-        let n = name.len() + 2;
-        let mut i = from;
-        while let Some(off) = self.html[i..].find("</") {
-            let at = i + off;
-            if b.len() >= at + n && b[at + 2..at + n].eq_ignore_ascii_case(name.as_bytes()) {
-                return at;
-            }
-            i = at + 2;
-        }
-        b.len()
-    }
-
-    /// The end of the tag starting at `from` (after its `>`), quotes respected.
-    fn tag_end(&self, from: usize) -> usize {
-        let mut quote = None;
-        for (i, c) in self.html[from..].char_indices() {
-            match (quote, c) {
-                (None, '"' | '\'') => quote = Some(c),
-                (Some(q), c) if c == q => quote = None,
-                (None, '>') => return from + i + 1,
-                _ => {}
-            }
-        }
-        self.html.len()
-    }
-}
-
-impl<'a> Iterator for Scan<'a> {
-    type Item = Token<'a>;
-
-    fn next(&mut self) -> Option<Token<'a>> {
-        let (html, b) = (self.html, self.html.as_bytes());
-        loop {
-            if let Some(name) = self.raw.take() {
-                let end = self.close_of(&name, self.at);
-                let text = &html[self.at..end];
-                self.at = end;
-                if !text.is_empty() {
-                    return Some(Token::Text(text));
-                }
-            }
-            if self.at >= b.len() {
-                return None;
-            }
-            let rest = &html[self.at..];
-            if !rest.starts_with('<') {
-                let end = rest.find('<').map_or(b.len(), |i| self.at + i);
-                let text = &html[self.at..end];
-                self.at = end;
-                return Some(Token::Text(text));
-            }
-            if let Some(comment) = rest.strip_prefix("<!--") {
-                self.at = comment.find("-->").map_or(b.len(), |i| self.at + 4 + i + 3);
-                continue;
-            }
-            if rest.starts_with("<!") || rest.starts_with("<?") {
-                self.at = rest.find('>').map_or(b.len(), |i| self.at + i + 1);
-                continue;
-            }
-            let closing = rest.starts_with("</");
-            let name_at = self.at + if closing { 2 } else { 1 };
-            let name: String =
-                html[name_at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>().to_ascii_lowercase();
-            if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                // A `<` that starts no tag is text.
-                self.at += 1;
-                return Some(Token::Text("<"));
-            }
-            let end = self.tag_end(name_at);
-            let self_closing = html[..end].trim_end_matches('>').ends_with('/');
-            self.at = end;
-            if closing {
-                return Some(Token::Close(name));
-            }
-            if RAW.contains(&name.as_str()) && !self_closing {
-                self.raw = Some(name.clone());
-            }
-            let empty = self_closing || VOID.contains(&name.as_str());
-            return Some(Token::Open(name, empty));
-        }
-    }
-}
-
-/// Elements the HTML parser keeps open across paragraphs, re-opening each
-/// still-open one in every later block (the "active formatting elements").
-const FORMATTING: [&str; 14] = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
-
 /// More formatting elements left open than this, and a page is kept as
 /// plain text without being parsed: each later block would get a copy of
 /// every one (250 left open and 20,000 paragraphs took seconds and tens of
@@ -716,119 +601,10 @@ const FORMATTING: [&str; 14] = ["a", "b", "big", "code", "em", "font", "i", "nob
 /// pages leave a few open at most.
 const MAX_OPEN_FORMATTING: usize = 64;
 
-/// Whether more than `limit` formatting elements are open at some point.
-fn leaves_formatting_open(html: &str, limit: usize) -> bool {
-    let mut open = [0usize; FORMATTING.len()];
-    for t in Scan::new(html) {
-        match t {
-            Token::Open(name, false) => {
-                if let Some(i) = FORMATTING.iter().position(|f| *f == name) {
-                    open[i] += 1;
-                    if open.iter().sum::<usize>() > limit {
-                        return true;
-                    }
-                }
-            }
-            Token::Close(name) => {
-                if let Some(i) = FORMATTING.iter().position(|f| *f == name) {
-                    open[i] = open[i].saturating_sub(1);
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// `html`'s text as escaped plain text, from a scan (no parser, no tree):
-/// for pages the parser can't take in bounded time or memory.
+/// `html`'s text as escaped plain text, from its tokens (no parser, no
+/// tree): for pages the parser can't take in bounded time or memory.
 fn scanned_text(html: &str) -> String {
-    let mut out = String::new();
-    // Inside an element of [`SKIP_TAGS`]: its name and how deep.
-    let mut skip: Option<(String, usize)> = None;
-    for t in Scan::new(html) {
-        match (&mut skip, t) {
-            (Some((name, depth)), Token::Open(n, false)) if *name == n => *depth += 1,
-            (Some((name, depth)), Token::Close(n)) if *name == n => {
-                *depth -= 1;
-                if *depth == 0 {
-                    skip = None;
-                }
-            }
-            (Some(_), _) | (None, Token::Close(_)) => {}
-            (None, Token::Open(n, empty)) => {
-                if SKIP_TAGS.contains(&n.as_str()) {
-                    if !empty {
-                        skip = Some((n, 1));
-                    }
-                } else {
-                    open_tag(&mut out, &n);
-                }
-            }
-            (None, Token::Text(text)) => push_text(&mut out, &decode_entities(text)),
-        }
-    }
-    out
-}
-
-/// The common character references: `&amp;`, `&lt;`, `&gt;`, `&quot;`,
-/// `&apos;`, `&nbsp;` and numeric ones; others stay as written.
-fn decode_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = rest[1..].find(';').filter(|&e| e <= 10).map(|e| e + 1);
-        let decoded = end.and_then(|e| {
-            let name = &rest[1..e];
-            match name {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some('\u{a0}'),
-                _ => {
-                    let n = name.strip_prefix('#')?;
-                    let v = match n.strip_prefix(['x', 'X']) {
-                        Some(h) => u32::from_str_radix(h, 16).ok()?,
-                        None => n.parse().ok()?,
-                    };
-                    Some(char::from_u32(v).filter(|c| *c != '\0').unwrap_or('\u{fffd}'))
-                }
-            }
-        });
-        if let (Some(c), Some(e)) = (decoded, end) {
-            out.push(c);
-            rest = &rest[e + 1..];
-        } else {
-            out.push('&');
-            rest = &rest[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Whether `html`'s elements nest deeper than `limit`, by a [`Scan`] (no
-/// tree is built): void elements, `<x/>`, comments and the text of
-/// `script`, `style`, `textarea` and `title` don't count.
-fn nests_deeper_than(html: &str, limit: usize) -> bool {
-    let mut depth = 0usize;
-    for t in Scan::new(html) {
-        match t {
-            Token::Open(_, false) => {
-                depth += 1;
-                if depth > limit {
-                    return true;
-                }
-            }
-            Token::Close(name) if !VOID.contains(&name.as_str()) => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    false
+    markup::text(html)
 }
 
 /// The stack the conversion runs on: the parser and the converter recurse
@@ -867,15 +643,11 @@ fn whole_page_as_text(html: &str, url: &HttpUrl) -> Article {
 
 /// [`extract`] on the calling thread.
 fn extract_here(html: &str, url: &HttpUrl) -> Article {
-    if leaves_formatting_open(html, MAX_OPEN_FORMATTING) {
+    if markup::costly(html, MAX_NESTING, MAX_OPEN_FORMATTING).is_some() {
         return whole_page_as_text(html, url);
     }
     let page_url = url.as_string();
-    let parsed = if nests_deeper_than(html, MAX_NESTING) {
-        None
-    } else {
-        dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok()
-    };
+    let parsed = dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok();
     let (title, byline, published, site_name, content, whole_page) = match parsed {
         Some(a) if a.length > 0 => (a.title, a.byline, a.published_time, a.site_name, a.content.to_string(), false),
         _ => (title_tag(html).unwrap_or_default(), None, None, None, body_of(html).to_string(), true),
@@ -1212,6 +984,13 @@ pub struct Captured {
     pub warnings: Vec<String>,
 }
 
+/// A page served as Markdown (from `url`): its links pass the same check as
+/// a converted page's, and its title is the last part of its path.
+pub fn extract_markdown(text: &str, url: &HttpUrl) -> Article {
+    let title = url.rest.rsplit('/').find(|s| !s.is_empty()).map_or_else(|| url.site(), str::to_string);
+    Article { title, byline: None, published: None, site_name: None, markdown: absolutize(text, url), whole_page: true }
+}
+
 /// Fetch `url` and everything it shows, within `opts`.
 pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
     let page = fetch(url, opts, opts.max_page_bytes)?;
@@ -1221,14 +1000,13 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
         "" | "text/html" | "application/xhtml+xml" => extract(&decode(&page.bytes, &page.content_type), &page.url),
         "text/plain" | "text/markdown" | "text/x-markdown" => {
             let text = decode(&page.bytes, &page.content_type);
-            let title = page.url.rest.rsplit('/').find(|s| !s.is_empty()).map_or_else(|| page.url.site(), str::to_string);
-            let markdown = if mime == "text/plain" {
-                format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ"))
+            if mime == "text/plain" {
+                let title = page.url.rest.rsplit('/').find(|s| !s.is_empty()).map_or_else(|| page.url.site(), str::to_string);
+                let markdown = format!("```text\n{}\n```\n", text.trim_end().replace("```", "ʼʼʼ"));
+                Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
             } else {
-                // Markdown as served: its links pass the same check as a page's.
-                absolutize(&text, &page.url)
-            };
-            Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
+                extract_markdown(&text, &page.url)
+            }
         }
         other => return Err(WebError::NotAPage(other.to_string())),
     };
@@ -1436,31 +1214,19 @@ mod tests {
         }
     }
 
-    /// The scan finds tags and text, skips comments and declarations, takes
-    /// a raw element's text whole, and gives scripts nothing in plain text.
+    /// The plain text of a page read by its tokens: comments, declarations
+    /// and the text of scripts and other skipped elements are not text,
+    /// entities are decoded (and escaped again), quotes are read as the
+    /// parser reads them.
     #[test]
-    fn the_scan_reads_tags_and_text() {
-        let toks: Vec<Token<'_>> =
-            Scan::new("<!DOCTYPE html><P class='a>b'>x<br/><!-- <b> --><script>if (a<b) {}</script><IMG src=y>< 3</p>").collect();
+    fn scanned_text_reads_the_tokens() {
         assert_eq!(
-            toks,
-            [
-                Token::Open("p".into(), false),
-                Token::Text("x"),
-                Token::Open("br".into(), true),
-                Token::Open("script".into(), false),
-                Token::Text("if (a<b) {}"),
-                Token::Close("script".into()),
-                Token::Open("img".into(), true),
-                Token::Text("<"),
-                Token::Text(" 3"),
-                Token::Close("p".into()),
-            ]
+            scanned_text("<!DOCTYPE html><P class='a>b'>x<br/><!-- <b> --><script>if (a<b) {}</script><IMG src=y>< 3</p>"),
+            "\n\nx\n\n\\< 3"
         );
         assert_eq!(scanned_text("<p>keep<script>LEAK</script><svg><svg>LEAK</svg>LEAK</svg> this &lt;b&gt;</p>"), "\n\nkeep this \\<b\\>");
-        assert!(leaves_formatting_open(&"<b>".repeat(65), 64));
-        assert!(!leaves_formatting_open(&"<b>x</b>".repeat(1_000), 64));
-        assert!(!leaves_formatting_open(&"<b>".repeat(64), 64));
+        assert_eq!(scanned_text("<p a=b\">one</p><!-->two<!-- x -->"), "\n\nonetwo");
+        assert_eq!(scanned_text("<xmp><b>raw</b></xmp><noscript>LEAK</noscript>"), "\\<b\\>raw\\</b\\>");
     }
 
     #[test]
@@ -1561,19 +1327,39 @@ mod tests {
         assert!(a.markdown.contains("\\[text\\](x)"), "{}", a.markdown);
     }
 
-    /// The nesting scan counts elements, not void tags, comments or the
-    /// text of a script.
+    /// The guard counts elements as the parser nests them: not void tags,
+    /// comments or the text of a script, `<p>`, `<li>` and table cells
+    /// closed by the next one, implied table rows counted.
     #[test]
-    fn nesting_is_measured_by_a_tag_scan() {
-        let deep = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
-        assert!(!nests_deeper_than(&deep(256), 256));
-        assert!(nests_deeper_than(&deep(257), 256));
-        assert!(nests_deeper_than(&deep(10_000), 256));
+    fn nesting_is_measured_from_the_tokens() {
+        let deep = |html: &str, limit: usize| markup::costly(html, limit, usize::MAX) == Some(markup::Costly::Deep);
+        let divs = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
+        assert!(!deep(&divs(256), 256));
+        assert!(deep(&divs(257), 256));
+        assert!(deep(&divs(10_000), 256));
         let flat = format!("{}{}", "<p>a</p><br><img src=x><hr/><!-- <div><div> -->".repeat(5_000), "<div>");
-        assert!(!nests_deeper_than(&flat, 2));
+        assert!(!deep(&flat, 2));
         let script = format!("<script>{}</script><div>", "<div>".repeat(500));
-        assert!(!nests_deeper_than(&script, 2));
-        assert!(nests_deeper_than("<div><DIV><section>", 2), "any case");
+        assert!(!deep(&script, 2));
+        assert!(deep("<div><DIV><section>", 2), "any case");
+        // Old-style pages that leave `p`, `li`, `dd` and cells open stay shallow.
+        let unclosed = "<p>a<p>b<ul><li>c<li>d</ul><dl><dt>e<dd>f<dt>g</dl><table><tr><td>h<td>i<tr><td>j</table>".repeat(500);
+        assert!(!deep(&unclosed, 8), "unclosed");
+        // `<div/>` is not empty in HTML; `<svg/>` is.
+        assert!(deep(&"<div/>".repeat(300), 256));
+        assert!(!deep(&"<svg/>".repeat(300), 256));
+        // A bare table implies `tbody` and `tr` around a cell.
+        assert!(deep("<table><td>", 3));
+        assert!(!deep("<table><td>", 4));
+        // An end tag the parser ignores (no such element open, or one past a
+        // special element) closes nothing.
+        assert!(deep(&format!("{}{}", "<div>".repeat(300), "</span>".repeat(300)), 256));
+        assert!(deep(&"<b><div></b>".repeat(200), 256));
+        // Formatting elements: closed ones don't count.
+        let open = |html: &str| markup::costly(html, usize::MAX, 64) == Some(markup::Costly::Formatting);
+        assert!(open(&"<b>".repeat(65)));
+        assert!(!open(&"<b>x</b>".repeat(1_000)));
+        assert!(!open(&"<b>".repeat(64)));
     }
 
     /// A page nested deeper than the limit skips the article step: the

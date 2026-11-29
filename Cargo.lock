@@ -5967,6 +5967,7 @@ dependencies = [
  "dom_smoothie",
  "encoding_rs",
  "htmd",
+ "html5ever",
  "image",
  "md5",
  "quire-base",
