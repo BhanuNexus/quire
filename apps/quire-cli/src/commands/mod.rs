@@ -151,7 +151,12 @@ fn value_flags() -> std::collections::HashSet<String> {
         let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_start_matches('[')).collect();
         for pair in words.windows(2) {
             let (flag, next) = (pair[0], pair[1]);
-            if flag.starts_with("--") && !flag.ends_with(']') && !next.starts_with('-') && !next.starts_with('[') {
+            // A value is written as a placeholder (`N`, `KEY`, `<vault>`, `30d`,
+            // `real|words`, `notes:read`); prose after a flag in a help text
+            // (`--read-only   no edits …`) is not one.
+            let placeholder =
+                next.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '<') || next.contains(['|', ':']);
+            if flag.starts_with("--") && !flag.ends_with(']') && placeholder {
                 out.insert(flag.trim_end_matches(',').to_string());
             }
         }
@@ -318,6 +323,9 @@ mod tests {
         assert!(value_flags().contains("--client"), "{:?}", value_flags());
         assert_eq!(take_no_cache(&v(&["mcp", "/v", "--client", "--no-cache"])), v(&["mcp", "/v", "--client", "--no-cache"]));
         assert_eq!(take_no_cache(&v(&["capture", "/v", "--", "--no-cache"])), v(&["capture", "/v", "--", "--no-cache"]));
+        // Boolean flags followed by prose in `serve`'s help are not value flags.
+        assert!(!value_flags().contains("--read-only") && !value_flags().contains("--allow-private-urls"), "{:?}", value_flags());
+        assert_eq!(take_no_cache(&v(&["serve", "/v", "--read-only", "--no-cache"])), v(&["serve", "/v", "--read-only"]));
         assert!(no_cache());
     }
 
