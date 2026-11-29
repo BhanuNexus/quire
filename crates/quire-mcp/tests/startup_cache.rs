@@ -293,3 +293,33 @@ fn call_raw(srv: &Server, name: &str, args: &Value) -> Value {
     srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
     serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap()
 }
+
+/// Until the meaning model is built, `search` and `ask` say their results
+/// are by keyword only (`meaning: "loading"`); once it is, they don't.
+#[test]
+fn search_says_when_meaning_is_still_loading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 30);
+    let srv = Server::open_with(root.to_str().unwrap(), config(&tmp.path().join("state"), true)).unwrap();
+    for name in ["search", "ask"] {
+        let args = if name == "search" { json!({"query": "rope undo"}) } else { json!({"question": "why is undo cheap?"}) };
+        let before = srv.index().meaning_loading();
+        let r = call_raw(&srv, name, &args);
+        let after = srv.index().meaning_loading();
+        let flagged = r["result"]["structuredContent"]["meaning"] == "loading";
+        if before && after {
+            assert!(flagged, "{name} while loading: {r}");
+            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("still loading"));
+        } else if !before && !after {
+            assert!(!flagged, "{name}: {r}");
+        }
+    }
+    srv.index().flush_semantic();
+    assert!(!srv.index().meaning_loading());
+    for name in ["search", "ask"] {
+        let args = if name == "search" { json!({"query": "rope undo"}) } else { json!({"question": "why is undo cheap?"}) };
+        let r = call_raw(&srv, name, &args);
+        assert!(r["result"]["structuredContent"].get("meaning").is_none(), "{name} once meaning is ready: {r}");
+    }
+}

@@ -11,7 +11,7 @@ pub(super) fn register() -> Box<dyn Tool> {
     tool(
         "search",
         "Search notes",
-        "Find the sections of notes that match a query, by keywords and meaning. Each hit names the note, the heading and the line range, so you can `view` just that part: view {path, lines}. Supports \"phrases\", #tags and -exclusions in the query. Example: {\"query\": \"rope undo\", \"folder\": \"Projects/\", \"tags\": [\"cs\"]}. Results are bounded by max_tokens; pass next_cursor back as cursor for more.",
+        "Find the sections of notes that match a query, by keywords and meaning. Each hit names the note, the heading and the line range, so you can `view` just that part: view {path, lines}. Supports \"phrases\", #tags and -exclusions in the query. Example: {\"query\": \"rope undo\", \"folder\": \"Projects/\", \"tags\": [\"cs\"]}. Results are bounded by max_tokens; pass next_cursor back as cursor for more. Just after the server starts, `meaning: \"loading\"` says meaning search isn't ready yet and the hits are by keyword only.",
         schema!({"type": "object", "properties": {
                 "query": {"type": "string", "description": "What to look for."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
@@ -31,7 +31,8 @@ pub(super) fn register() -> Box<dyn Tool> {
                     "last_actor": {"type": "string"}, "trust": {"type": "string", "enum": ["trusted", "untrusted"]}}}},
                 "next_cursor": {"type": ["string", "null"]}, "truncated": {"type": "boolean"},
                 "indexing": {"type": "object", "description": "Present while PDFs are still being read: PDF pages may be missing.",
-                    "properties": {"done": {"type": "integer"}, "total": {"type": "integer"}}}}, "required": ["hits"]}),
+                    "properties": {"done": {"type": "integer"}, "total": {"type": "integer"}}},
+                "meaning": {"type": "string", "enum": ["loading"], "description": "Present while meaning search is still loading: the hits are by keyword only."}}, "required": ["hits"]}),
         r,
         Access::Read,
         search,
@@ -128,6 +129,14 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         let of = if total == 0 { String::new() } else { format!(" ({done} of {total} read)") };
         write!(text, "\n(Quire is still reading the vault's PDFs{of}: PDF pages may be missing. Search again in a moment.)")
             .expect("a String takes any text");
+    }
+    if cx.index.meaning_loading() {
+        st["meaning"] = json!("loading");
+        write!(
+            text,
+            "\n(Meaning search is still loading: these are keyword results only. Search again in a moment for results by meaning too.)"
+        )
+        .expect("a String takes any text");
     }
     ToolOutput::ok(text, st).with_links(links)
 }

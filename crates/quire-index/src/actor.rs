@@ -549,6 +549,14 @@ impl IndexService {
         self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 == epoch
     }
 
+    /// Meaning search isn't ready yet: a vault is indexed but its meaning
+    /// model hasn't been built (search answers by keyword meanwhile).
+    pub fn meaning_loading(&self) -> bool {
+        !self.meaning_off.load(Ordering::Relaxed)
+            && self.semantic.read().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
+            && self.note_count() > 0
+    }
+
     /// How this process writes the startup cache. Set before loading.
     pub fn set_cache_writes(&self, w: CacheWrites) {
         self.shared.one_shot.store(w == CacheWrites::WhenStale, Ordering::Relaxed);
