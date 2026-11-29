@@ -9,7 +9,10 @@
 #     lines", once it has run clean for two weeks (the owner's call: branch
 #     protection).
 #   * Weekly: all of quire-markdown (about 4,000 mutants, hours when run one after
-#     another), in shards that run side by side. Results are artifacts.
+#     another), in 16 shards that run side by side, each one mutant at a time
+#     (-j1) under an 8 GiB address-space limit, so a mutant that loops while it
+#     allocates fails its test (caught) instead of taking the runner's memory.
+#     Results are artifacts.
 #
 # Settings: .cargo/mutants.toml.
 name: Mutants
@@ -101,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,16 +118,19 @@ jobs:
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: cargo-mutants@27.1.0
-      - name: All of quire-markdown, one eighth
+      - name: All of quire-markdown, one sixteenth
         env:
           SHARD: ${{ matrix.shard }}
         # Exit status 2 (missed mutants) is the result, not a failure of the job:
         # the lists are in the artifact and the summary. 1 and 4 are real errors.
+        # The address-space limit (KiB) holds for rustc and the tests alike: well above
+        # what either needs, well below the runner's 16 GB.
         run: |
+          ulimit -v 8388608
           status=0
-          cargo mutants --no-shuffle -vV -j2 -p quire-markdown --shard "$SHARD/8" || status=$?
+          cargo mutants --no-shuffle -vV -j1 -p quire-markdown --shard "$SHARD/16" || status=$?
           {
-            echo "## quire-markdown mutants, shard $SHARD/8 (exit $status)"
+            echo "## quire-markdown mutants, shard $SHARD/16 (exit $status)"
             for f in missed timeout; do
               if [ -s "mutants.out/$f.txt" ]; then
                 echo "### $f ($(wc -l < "mutants.out/$f.txt"))"; echo '```'; cat "mutants.out/$f.txt"; echo '```'
