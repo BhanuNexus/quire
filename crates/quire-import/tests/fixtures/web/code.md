@@ -29,4 +29,4 @@ fn split(node: &Node, at: usize) -> (Node, Node) {
 preformatted without code
     indented line
 
-A shell example: Ctrl+C stops it.
+A shell example: Ctrl\+C stops it.

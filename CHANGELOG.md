@@ -60,6 +60,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Agents:** after the person rejects one note's change in an agent's suggestion that still waits for its other notes, the agent can edit that note again (it got "changed since you read it" every time), and `view` with `include_pending` shows the note instead of the rejected text.
 - **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.
 - **Large notes:** a note with a very long line of `[`, thousands of lines starting `[[`, or several megabytes of text with a lot of code and highlights no longer takes seconds to save, index or preview. The text that comes out is unchanged.
+- **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server); its text is kept as plain text. A `~` in captured text is now escaped, so it no longer turns into strikethrough.
 
 ## [0.13.3] - 2026-11-19
 

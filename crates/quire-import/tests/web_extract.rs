@@ -72,7 +72,8 @@ fn active_content_never_reaches_the_note() {
     assert!(md.contains("None of it should reach the note") && md.contains("(https://safe.example/ok)"), "{md}");
 }
 
-/// Malformed and deep markup returns, without a panic, in bounded time.
+/// Malformed and deep markup returns, without a panic, in bounded time:
+/// a page nested deeper than the converter can follow is kept as plain text.
 #[test]
 fn malformed_and_deep_markup_returns() {
     let deep = format!(
@@ -82,8 +83,8 @@ fn malformed_and_deep_markup_returns() {
     );
     let lists = format!(
         "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>{}x{}</article></body></html>",
-        "<ul><li>item text ".repeat(300),
-        "</li></ul>".repeat(300)
+        "<ul><li>item text ".repeat(2_000),
+        "</li></ul>".repeat(2_000)
     );
     let unclosed =
         "<html><body><article><p>Unclosed <b>bold <i>italic <a href=\"/x\">link <table><tr><td>cell <ul><li>item <pre><code>code"

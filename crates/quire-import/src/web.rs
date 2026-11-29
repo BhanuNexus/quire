@@ -440,6 +440,10 @@ pub struct Article {
     pub whole_page: bool,
 }
 
+/// Elements whose content never reaches the note.
+const SKIP_TAGS: [&str; 13] =
+    ["script", "style", "noscript", "iframe", "object", "embed", "form", "button", "input", "select", "textarea", "svg", "template"];
+
 fn converter() -> htmd::HtmlToMarkdown {
     htmd::HtmlToMarkdown::builder()
         .options(htmd::options::Options {
@@ -449,10 +453,114 @@ fn converter() -> htmd::HtmlToMarkdown {
             hr_style: htmd::options::HrStyle::Dashes,
             ..htmd::options::Options::default()
         })
-        .skip_tags(vec![
-            "script", "style", "noscript", "iframe", "object", "embed", "form", "button", "input", "select", "textarea", "svg", "template",
-        ])
+        .skip_tags(SKIP_TAGS.to_vec())
         .build()
+}
+
+/// Element nesting beyond which a page is kept as plain text. The HTML to
+/// Markdown converter recurses once per level, so a hostile page nested
+/// thousands deep would overflow the stack and abort the process: htmd 0.6
+/// manages about 500 nested lists or 1,200 nested `div`s on a 2 MiB stack,
+/// and Windows gives a main thread 1 MiB. Real pages stay far below this.
+const MAX_NESTING: usize = 256;
+
+/// `html` as Markdown, or as escaped plain text when it nests too deeply.
+fn to_markdown(html: &str) -> String {
+    let conv = converter();
+    let Ok(tree) = conv.html_to_tree(html) else { return String::new() };
+    if nesting(&tree) <= MAX_NESTING { conv.convert(&tree).unwrap_or_default() } else { plain_text(&tree) }
+}
+
+/// The deepest element nesting of `tree` (without recursion).
+fn nesting(tree: &htmd::node::Tree) -> usize {
+    let mut deepest = 0;
+    let mut stack = vec![(tree.root(), 0usize)];
+    while let Some((node, depth)) = stack.pop() {
+        deepest = deepest.max(depth);
+        let next = depth + usize::from(node.node_type() == htmd::node::NodeType::Element);
+        let mut child = node.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push((c, next));
+        }
+    }
+    deepest
+}
+
+/// `node`'s children onto `stack`, so that they pop in document order.
+fn push_children<'a>(stack: &mut Vec<htmd::node::Node<'a>>, node: &htmd::node::Node<'a>) {
+    let mut child = node.last_child();
+    while let Some(c) = child {
+        child = c.prev_sibling();
+        stack.push(c);
+    }
+}
+
+/// The text of `tree` (without recursion): no element of [`SKIP_TAGS`], a
+/// blank line between blocks, Markdown's characters escaped.
+fn plain_text(tree: &htmd::node::Tree) -> String {
+    const BLOCKS: [&str; 22] = [
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "figure",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "li",
+        "p",
+        "pre",
+        "tr",
+    ];
+    let mut out = String::new();
+    let mut stack = vec![tree.root()];
+    while let Some(node) = stack.pop() {
+        match node.node_type() {
+            htmd::node::NodeType::Text => {
+                let text = node.text().map(|t| t.to_string()).unwrap_or_default();
+                if text.starts_with(char::is_whitespace) && !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                }
+                for (i, word) in text.split_whitespace().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    for c in word.chars() {
+                        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|') {
+                            out.push('\\');
+                        }
+                        out.push(c);
+                    }
+                }
+                if text.ends_with(char::is_whitespace) && !text.trim().is_empty() {
+                    out.push(' ');
+                }
+            }
+            htmd::node::NodeType::Element => {
+                let tag = node.tag_name().unwrap_or_default();
+                if SKIP_TAGS.contains(&tag) {
+                    continue;
+                }
+                if BLOCKS.contains(&tag) {
+                    out.push_str("\n\n");
+                }
+                push_children(&mut stack, &node);
+            }
+            _ => push_children(&mut stack, &node),
+        }
+    }
+    out
 }
 
 /// Keep the article of `html` (from `url`) as Markdown.
@@ -469,7 +577,7 @@ pub fn extract(html: &str, url: &HttpUrl) -> Article {
             (title_tag(html).unwrap_or_default(), None, None, None, body.to_string(), true)
         }
     };
-    let md = converter().convert(&content).unwrap_or_default();
+    let md = to_markdown(&content);
     let markdown = absolutize(&tidy(&md), url);
     let title = if title.trim().is_empty() { url.site() } else { clean_title(&collapse_ws(&title), site_name.as_deref(), &url.site()) };
     Article { title, byline: byline.map(|b| collapse_ws(&b)), published, site_name, markdown, whole_page }
@@ -853,6 +961,29 @@ mod tests {
         let names = std::collections::HashMap::from([("https://x/a.png".to_string(), "a.png".to_string())]);
         assert_eq!(embed_images("x ![A cat](https://x/a.png \"t\") y ![](https://x/a.png)", &names), "x ![[a.png|A cat]] y ![[a.png]]");
         assert_eq!(embed_images("[link](https://x/a.png)", &names), "[link](https://x/a.png)", "links stay links");
+    }
+
+    #[test]
+    fn deep_markup_becomes_plain_text_without_overflowing() {
+        // On a test thread's 2 MiB stack: the converter alone overflows at
+        // about 1,200 nested `div`s and 500 nested lists.
+        for (open, close) in [("<div>", "</div>"), ("<ul><li>a ", "</li></ul>"), ("<blockquote><b>", "</b></blockquote>")] {
+            let html = format!(
+                "<p>Top *text*</p>{}<script>LEAK</script><style>LEAK</style>deep [text] here{}<p>after</p>",
+                open.repeat(10_000),
+                close.repeat(10_000)
+            );
+            let md = to_markdown(&html);
+            assert!(
+                md.contains("Top \\*text\\*") && md.contains("deep \\[text\\] here") && md.contains("after"),
+                "{}",
+                &md[..md.len().min(300)]
+            );
+            assert!(!md.contains("LEAK"));
+        }
+        // Up to the limit, the converter runs as before.
+        let html = format!("{}**{}", "<div>".repeat(MAX_NESTING - 3), "</div>".repeat(MAX_NESTING - 3));
+        assert_eq!(to_markdown(&format!("<p><b>bold</b></p>{html}")).trim(), "**bold**\n\n\\*\\*");
     }
 
     #[test]

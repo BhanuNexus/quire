@@ -9,7 +9,7 @@ An editor keeps its text in a structure that makes *inserting* and **deleting** 
 
 ## The rope
 
-A rope is a balanced tree of short strings. Splitting and joining are logarithmic, so an insert in the middle of a 100 MB file costs about as much as one at the end. Your config lives in ~/.config/editor and the old one in ~/.editorrc; a~b~c is not strikethrough, and neither is ~~this~~ when written in text.
+A rope is a balanced tree of short strings. Splitting and joining are logarithmic, so an insert in the middle of a 100 MB file costs about as much as one at the end. Your config lives in \~/.config/editor and the old one in \~/.editorrc; a\~b\~c is not strikethrough, and neither is \~\~this\~\~ when written in text.
 
 ![A rope of six leaves](https://blog.example.com/posts/2026/img/rope.png)
 
