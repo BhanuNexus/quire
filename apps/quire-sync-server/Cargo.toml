@@ -18,6 +18,8 @@ quire-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum = "0.8"
+# To relay a request body (its `Frame`), so the unread rest of a refused one is read.
+http-body = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 subtle = "2"

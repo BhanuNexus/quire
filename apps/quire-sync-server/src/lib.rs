@@ -39,9 +39,12 @@
 pub mod store;
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -71,6 +74,11 @@ pub const MAX_BATCH: usize = 1000;
 pub const MAX_PAGE: u32 = 1000;
 /// Longest a `wait` call is held open.
 pub const MAX_WAIT: Duration = Duration::from_secs(55);
+/// Most of a request body the server reads and drops after answering
+/// without it (a refusal), and how long it waits for it: see
+/// [`read_the_rest`].
+const DRAIN_MAX: usize = MAX_BODY;
+const DRAIN_TIME: Duration = Duration::from_secs(30);
 
 pub struct AppState {
     store: Store,
@@ -128,7 +136,82 @@ fn app_with(state: Arc<AppState>, batches: bool) -> Router {
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_protocol))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_token))
         .route("/info", if batches { get(info) } else { get(info_0_13) });
-    Router::new().route("/health", get(|| async { "ok" })).nest("/v1", api).layer(DefaultBodyLimit::max(MAX_BODY)).with_state(state)
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .nest("/v1", api)
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn(read_the_rest))
+        .with_state(state)
+}
+
+/// A request body as the handler reads it: relayed by [`read_the_rest`].
+struct Relay(tokio::sync::mpsc::Receiver<Result<http_body::Frame<Bytes>, axum::Error>>);
+
+impl HttpBody for Relay {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// Read the part of a request body that its answer did not need.
+///
+/// A refusal (a wrong token, an old client, a body over the limit) is
+/// answered before the body is read. Closing a connection with bytes
+/// unread makes the system reset it (macOS at once, Linux once the client
+/// writes again), and a client that sends its whole body before it reads,
+/// as `ureq` does, then sees a cut connection instead of the answer: a
+/// removed device pushing a large batch was told "connection cut", not
+/// "this device was removed". So the handler gets the body through a
+/// relay; once it lets go, the rest is read and dropped, up to
+/// [`DRAIN_MAX`] bytes and [`DRAIN_TIME`], while the answer is sent.
+async fn read_the_rest(req: Request, next: Next) -> Response {
+    let (parts, mut body) = req.into_parts();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut tx = Some(tx);
+        let mut deadline = None;
+        let mut dropped = 0usize;
+        loop {
+            let next = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+            let frame = match (&tx, deadline) {
+                (Some(t), _) => tokio::select! {
+                    f = next => f,
+                    () = t.closed() => {
+                        tx = None;
+                        deadline = Some(tokio::time::Instant::now() + DRAIN_TIME);
+                        continue;
+                    }
+                },
+                (None, Some(at)) => match tokio::time::timeout_at(at, next).await {
+                    Ok(f) => f,
+                    Err(_) => return,
+                },
+                (None, None) => return,
+            };
+            let Some(frame) = frame else { return };
+            let frame = match &tx {
+                Some(t) => match t.send(frame).await {
+                    Ok(()) => continue,
+                    Err(unread) => {
+                        tx = None;
+                        deadline = Some(tokio::time::Instant::now() + DRAIN_TIME);
+                        unread.0
+                    }
+                },
+                None => frame,
+            };
+            // A broken body has nothing more to read.
+            let Ok(frame) = frame else { return };
+            dropped += frame.data_ref().map_or(0, Bytes::len);
+            if dropped > DRAIN_MAX {
+                return;
+            }
+        }
+    });
+    next.run(Request::from_parts(parts, Body::new(Relay(rx)))).await
 }
 
 fn routes_0_8() -> Router<Arc<AppState>> {

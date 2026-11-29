@@ -474,6 +474,34 @@ fn a_bad_batch_is_refused_whole_and_stores_nothing() {
     assert_eq!(reply.latest, 1);
 }
 
+/// A request refused before the server reads its body (a wrong token, an
+/// old client, too large) still gets its answer, however large the body: the
+/// server reads the rest before it closes, so the client, which sends the
+/// whole body before it reads, is not reset (as macOS does when a socket
+/// closes with bytes unread). Without that, a removed device pushing a big
+/// batch saw a cut connection instead of "This device was removed".
+#[test]
+fn a_large_body_refused_unread_still_gets_its_answer() {
+    let (base, _, st) = serve(true);
+    let (space, _) = space(&base);
+    let path = format!("/v1/spaces/{space}/revisions/batch");
+    let big = format!("{{\"revisions\":[], \"pad\":\"{}\"}}", "x".repeat(6 * 1024 * 1024));
+    let json = ("Content-Type", "application/json");
+    // A wrong token: refused before the body.
+    let (status, body) = raw(&base, "POST", &path, &[("Authorization", "Bearer not-the-token-at-all-xxxxxxxx"), json], &big);
+    assert_eq!(status, 401, "{body}");
+    // Over the batch limit: refused part way through the body.
+    let huge = format!("{{\"revisions\":[], \"pad\":\"{}\"}}", "x".repeat(12 * 1024 * 1024));
+    let auth = format!("Bearer {TOKEN}");
+    let (status, _) = raw(&base, "POST", &path, &[("Authorization", &auth), ("Quire-Sync-Protocol", "3"), json], &huge);
+    assert_eq!(status, 413);
+    // A client older than the space's minimum.
+    st.store().raise_min_protocol(&space, 3).unwrap();
+    let (status, _) = raw(&base, "POST", &path, &[("Authorization", &auth), ("Quire-Sync-Protocol", "2"), json], &big);
+    assert_eq!(status, 426);
+    assert_eq!(st.store().latest(&space).unwrap(), 0);
+}
+
 #[test]
 fn info_names_the_batch_feature_and_keeps_the_protocol() {
     let (base, _, _) = serve(true);
