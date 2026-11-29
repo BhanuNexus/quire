@@ -132,6 +132,40 @@ fn the_refit_rule() {
     assert!(!s.due(10_000, now + 5 * hour), "idle, but the fit is younger than 6 hours");
     s.since_fit(0);
     assert!(!s.due(10_000, later), "idle and old, but nothing changed");
+    // A passage the model knows too few words of: a refit once ten fit times have passed.
+    let mut s = crate::actor::refit_probe(now);
+    s.since_fit(1);
+    s.blind(1, std::time::Duration::from_secs(20));
+    assert!(!s.due(10_000, now + std::time::Duration::from_secs(199)));
+    assert!(s.due(10_000, now + std::time::Duration::from_secs(200)), "ten times a 20 s fit");
+    s.blind(1, std::time::Duration::from_millis(5));
+    assert!(s.due(10_000, now), "a fit under 100 ms: at once");
+    s.blind(0, std::time::Duration::from_millis(5));
+    assert!(!s.due(10_000, now), "nothing blind");
+}
+
+/// A note on a new subject (the model knows few of its words) is refitted
+/// in soon; one in the vault's own words stays folded in.
+#[test]
+fn a_note_the_model_is_blind_to_brings_a_refit() {
+    let svc = IndexService::spawn();
+    let topics = [
+        "Tomatoes and beans grow in the sunny garden bed.",
+        "Sourdough bread needs a slow rise and a hot oven.",
+        "The bike chain and gears need oil.",
+    ];
+    let notes: Vec<(String, String)> = (0..30).map(|i| (format!("Note {i}.md"), format!("# Note {i}\n\n{}\n", topics[i % 3]))).collect();
+    let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    svc.load(Vault::in_memory(&refs));
+    svc.flush_semantic();
+    let fits = svc.semantic_fits();
+    svc.upsert(NotePath::new("Note 99.md"), "# Note 99\n\nBeans and tomatoes in the sunny garden bed.\n".into());
+    svc.flush_semantic();
+    assert_eq!(svc.semantic_fits(), fits, "known words: folded in");
+    svc.upsert(NotePath::new("Launch.md"), "# Launch\n\nThe launch moved to Friday because the venue was free.\n".into());
+    svc.flush_semantic();
+    assert_eq!(svc.semantic_fits(), fits + 1, "a new subject: refitted");
+    assert!(svc.semantic().expect("built").fitted().iter().any(|p| p.as_str() == "Launch.md"));
 }
 
 /// Recall@10 of topic queries over passages, relevant = the topic's notes:

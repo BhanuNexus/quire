@@ -42,6 +42,13 @@ const REFIT_MIN: usize = 8;
 const REFIT_IDLE: std::time::Duration = std::time::Duration::from_mins(10);
 /// and the fit is older than this.
 const REFIT_AGE: std::time::Duration = std::time::Duration::from_hours(6);
+/// A refit for passages the model is blind to ([`Sem::blind`]) waits until
+/// this many times the last fit's duration has passed since it, so such
+/// refits take at most about a tenth of the time (a few minutes apart in a
+/// large vault) ...
+const BLIND_REFIT_GAP: u32 = 10;
+/// ... unless the last fit took less than this: then at once.
+const BLIND_REFIT_CHEAP: std::time::Duration = std::time::Duration::from_millis(100);
 /// How often the semantic worker looks at the idle rule.
 const REFIT_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1185,7 +1192,14 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
 struct Sem {
     /// Passages added or changed since the last fit.
     since_fit: usize,
+    /// Of those, the ones folded in with a model that knew fewer than half
+    /// of their words (a note on a new subject): their meaning is next to
+    /// nothing until a refit, so a question in other words than theirs
+    /// can't find them.
+    blind: usize,
     fitted_at: std::time::Instant,
+    /// How long the last fit took.
+    fit_took: std::time::Duration,
     last_change: std::time::Instant,
     /// The embedder in use and its cache (`None`: the built-in LSA).
     embedder: Option<(Arc<dyn crate::semantic::Embedder>, crate::semantic::VectorCache)>,
@@ -1194,14 +1208,16 @@ struct Sem {
 impl Sem {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        Self { since_fit: 0, fitted_at: now, last_change: now, embedder: None }
+        Self { since_fit: 0, blind: 0, fitted_at: now, fit_took: std::time::Duration::ZERO, last_change: now, embedder: None }
     }
 
     /// Whether the refit rule says to refit (`docs/design/0.14-index-startup.md` §3.3).
     fn refit_due(&self, live: usize, now: std::time::Instant) -> bool {
         self.since_fit > 0
             && (self.since_fit >= (live * REFIT_SHARE / 100).max(REFIT_MIN)
-                || (now.duration_since(self.last_change) >= REFIT_IDLE && now.duration_since(self.fitted_at) >= REFIT_AGE))
+                || (now.duration_since(self.last_change) >= REFIT_IDLE && now.duration_since(self.fitted_at) >= REFIT_AGE)
+                || (self.blind > 0
+                    && (self.fit_took < BLIND_REFIT_CHEAP || now.duration_since(self.fitted_at) >= self.fit_took * BLIND_REFIT_GAP)))
     }
 }
 
@@ -1221,6 +1237,10 @@ pub(crate) fn refit_probe(now: std::time::Instant) -> RefitProbe {
 impl RefitProbe {
     pub(crate) fn since_fit(&mut self, n: usize) {
         self.0.since_fit = n;
+    }
+    pub(crate) fn blind(&mut self, n: usize, fit_took: std::time::Duration) {
+        self.0.blind = n;
+        self.0.fit_took = fit_took;
     }
     pub(crate) fn changed_at(&mut self, t: std::time::Instant) {
         self.0.last_change = t;
@@ -1255,6 +1275,7 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
     // short read lock, instead of from a copy of every note made first.
     let paths = index.read().unwrap_or_else(std::sync::PoisonError::into_inner).paths();
     let chunks = chunks_of(index, &paths);
+    let started = std::time::Instant::now();
     if rebuild {
         let setup = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).setup.clone();
         sem.embedder = setup.map(|s| s());
@@ -1274,7 +1295,9 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
         None => SemanticIndex::fit_lsa(chunks),
     };
     sem.since_fit = 0;
+    sem.blind = 0;
     sem.fitted_at = std::time::Instant::now();
+    sem.fit_took = sem.fitted_at.duration_since(started);
     built
 }
 
@@ -1291,12 +1314,14 @@ fn update(
     let gone: Vec<NotePath> = changed.iter().chain(removed).cloned().collect();
     let chunks = chunks_of(index, changed);
     let added = chunks.len();
+    let blind = cur.blind_to(&chunks);
     let cache = sem.embedder.as_mut().map(|(_, c)| c);
     let (mut next, _) = cur.updated(&gone, chunks, cache)?;
     if let Some(compact) = next.compacted() {
         next = compact;
     }
     sem.since_fit += added;
+    sem.blind += blind;
     sem.last_change = std::time::Instant::now();
     Ok(next)
 }

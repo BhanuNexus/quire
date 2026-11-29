@@ -730,9 +730,10 @@ mod tests {
     }
 
     /// A note that arrives after the meaning model was fitted (by sync, say)
-    /// is folded into that model until the refit rule refits; `ask`
-    /// answers from it then, through the view an agent uses. Before the
-    /// index has the note, it abstains.
+    /// on a subject the model has no words for brings a refit, so `ask`
+    /// answers a question about it in other words too, through the view an
+    /// agent uses; an unrelated question still abstains. Before the index
+    /// has the note, it abstains.
     #[test]
     fn a_note_folded_in_before_a_refit_still_answers() {
         let svc = quire_index::IndexService::spawn();
@@ -754,14 +755,21 @@ mod tests {
         }
         svc.upsert(NotePath::new("Work/Launch.md"), "# Launch\n\nThe launch moved to Friday because the venue was free.\n".into());
         svc.flush_semantic();
-        assert_eq!(svc.semantic_fits(), 1, "folded in, not refitted");
+        assert_eq!(svc.semantic_fits(), 2, "the model knew too few of the note's words: refitted");
         let sc = svc.scoped([2; 32], vis());
         let sem = sc.semantic().expect("the view hides nothing: it has the model");
-        assert!(!sem.fitted().iter().any(|p| p.as_str() == "Work/Launch.md"), "the model predates the note");
         let sources = retrieve_in(&sc, q, 6);
         let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by its words");
         assert!(launch.coverage >= COVERAGE_MIN, "{launch:?}");
         assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
+        // In other words: few of the question's words are in the note, its meaning finds it.
+        let other = "Which day did the venue become free for the opening?";
+        let sources = retrieve_in(&sc, other, 6);
+        let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by meaning");
+        assert!(launch.coverage < COVERAGE_MIN, "{launch:?}");
+        assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
+        let unrelated = retrieve_in(&sc, "Which colour is the delivery van?", 6);
+        assert!(should_abstain(&unrelated, Some(sem)), "{unrelated:?}");
     }
 
     #[test]

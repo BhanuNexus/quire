@@ -469,6 +469,16 @@ impl SemanticIndex {
         Ok(ix)
     }
 
+    /// How many of `chunks` the built-in LSA would fold in knowing fewer
+    /// than half of their words ([`Lsa::is_blind_to`]); 0 for another
+    /// embedder, which is not fitted on the vault.
+    pub(crate) fn blind_to(&self, chunks: &[Chunk]) -> usize {
+        match &self.model {
+            Model::Lsa(l) => chunks.iter().filter(|c| l.is_blind_to(&c.text)).count(),
+            Model::Other(_) => 0,
+        }
+    }
+
     /// This index with the rows of the notes `gone` dropped and `added`
     /// embedded with the current model and appended (folded in: an LSA model
     /// stays as fitted), and the ids of the new rows. Copies only the blocks
@@ -1023,6 +1033,18 @@ impl Lsa {
 
     pub fn dims(&self) -> usize {
         self.dims
+    }
+
+    /// Whether this model knows fewer than half of `text`'s words (by
+    /// count): folded in, such a passage's vector stands on the few words
+    /// it knows, or on none.
+    pub(crate) fn is_blind_to(&self, text: &str) -> bool {
+        let (mut known, mut all) = (0usize, 0usize);
+        for tok in content_tokens(text) {
+            all += 1;
+            known += usize::from(self.vocab.contains_key(&tok));
+        }
+        known * 2 < all
     }
 
     /// A passage's row vector with this model, unit length: folding in (the
