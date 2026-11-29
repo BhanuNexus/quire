@@ -119,21 +119,13 @@ read. On Windows Quire reads it through PowerShell
 (`Get-CimInstance Win32_ComputerSystem`), then `wmic`, without unsafe code.
 The catalog's `min_ram_gb`: Small 6, Balanced 8, Better 16.
 
-## Qwen 3.5 (0.14): memory and speed
+## Qwen 3.5 (0.14)
 
-Not measured yet. The record is taken on GitHub's hosted 4-core Linux runner
-(`docs/design/0.14-local-ai.md` §3.6): run the **Qwen 3.5 record** workflow
-(`.github/workflows/qwen35-record.yml`) with `check = speed` for `4b` and for
-`9b`, and copy its table here with the CPU, cores and memory line it prints.
-It runs `spike <dir> qwen35 4b|9b`: random weights in the released shapes,
-`Q4_K` with `Q6_K` for `attn_v`, `ssm_out`, `ffn_down` (and 9B's `output`);
-prompts of 256, 1,024 and 2,000 tokens read in chunks of 256, then 16
-written tokens; RSS and peak RSS after each. The memory the caches add, from
-the shapes (`Hparams::cache_bytes`, tested): 64 KiB of attention cache per
-token of context (512 MiB at 8,192), 48 MiB of DeltaNet state and 2.25 MiB
-of convolution inputs whatever the length, and as much again for the
-prompt-reuse snapshot. The same table is repeated with the pinned files once
-they pass their reference check (`packaging/model-checks/`).
+The catalog has rows for Qwen 3.5 4B and 9B, but they are not pinned: this
+build doesn't offer them, and nothing downloads for them. The on-device pack
+offers OCR. Writing, the agent panel and Ask use the AI provider set up in
+Settings → AI (an OpenAI-compatible server such as Ollama or LM Studio, or a
+hosted provider). The engine can still read these files, as below.
 
 **Which Qwen 3.5 files load.** `general.architecture = "qwen35"`, the tensor
 names llama.cpp's converter writes (the DeltaNet input projections separate

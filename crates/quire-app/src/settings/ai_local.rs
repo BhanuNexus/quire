@@ -8,7 +8,8 @@
 //! capability (`llm`, `ocr`, `embeddings`) works only when `pack` is set (the
 //! person turned the pack on, or ran `quire-cli ai download`), or behind the
 //! older `experimental` switch or `QUIRE_EXPERIMENTAL_ON_DEVICE=1`. Keys set
-//! under 0.9–0.13 stay inert until then. Voice transcription on this computer
+//! under 0.9–0.13 stay inert until then, and are cleared when `pack` is first
+//! stored (with the variable set too). Voice transcription on this computer
 //! still needs `experimental`.
 //!
 //! Every field defaults to off or unchanged; keys this
@@ -100,8 +101,12 @@ impl AiLocalSettings {
     /// first, so only what was picked runs: `llm`, `ocr` and `embeddings` are
     /// exactly the picks and an old `llm_model` is cleared. When it was on
     /// already, the picks are added to what is on.
+    ///
+    /// "Off" here is the stored keys: [`EXPERIMENTAL_ENV`] turns on-device AI
+    /// on for one process but never made the 0.13 keys the person's choice,
+    /// so they are cleared with it set too.
     pub fn turn_pack_on(&mut self, picks: &[PackPick<'_>]) {
-        if !self.pack_on() {
+        if !self.pack && !self.experimental {
             self.llm = false;
             self.ocr = false;
             self.embeddings = false;
@@ -181,6 +186,36 @@ mod tests {
         assert!(text.contains("pack = true"));
         let back: AiLocalSettings = toml::from_str(&text).unwrap();
         assert!(back.pack);
+    }
+
+    /// The stale 0.13 keys are cleared on the stored `pack` transition, also
+    /// in a process with [`EXPERIMENTAL_ENV`] set. Run without the variable, the test
+    /// checks that path and then runs itself again in a child process with
+    /// it set, so both paths are checked on every run.
+    #[test]
+    fn the_pack_clears_0_13_keys_whatever_the_env_switch() {
+        let mut a = old();
+        a.turn_pack_on(&[PackPick::Ocr]);
+        assert!(a.pack && a.ocr && !a.llm && !a.embeddings && a.llm_model.is_empty(), "{a:?}");
+        let mut a = old();
+        a.turn_pack_on(&[]);
+        assert!(a.pack && !a.llm && !a.embeddings && a.llm_model.is_empty(), "{a:?}");
+        // The stored experimental switch made them live: kept.
+        let mut a = AiLocalSettings { experimental: true, ..old() };
+        a.turn_pack_on(&[]);
+        assert!(a.llm && a.embeddings && a.llm_model == "qwen3-1.7b-q4km");
+        if env_on() {
+            assert!(old().on_device(), "the child runs with the switch");
+            return;
+        }
+        assert!(std::env::var_os(EXPERIMENTAL_ENV).is_none(), "{EXPERIMENTAL_ENV} set to something other than 1");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "settings::ai_local::tests::the_pack_clears_0_13_keys_whatever_the_env_switch", "--test-threads=1"])
+            .env(EXPERIMENTAL_ENV, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// A 0.13 file with capabilities ticked long ago (experimental off).

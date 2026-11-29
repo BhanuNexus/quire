@@ -42,8 +42,11 @@ pub struct Prompt {
     specials: Vec<(usize, usize)>,
 }
 
-/// Tags that open or close a block, as text: broken inside content.
-const STRUCTURE_TAGS: [&str; 12] = [
+/// Tags that open or close a block, as text: broken inside content. The
+/// last six are Qwen's other non-special added tokens (fill-in-the-middle and
+/// repository markers): the tokenizer matches them inside content too, so
+/// content can't spell them either.
+const STRUCTURE_TAGS: [&str; 18] = [
     "<tool_call>",
     "</tool_call>",
     "<tool_response>",
@@ -56,29 +59,81 @@ const STRUCTURE_TAGS: [&str; 12] = [
     "</function>",
     "<parameter=",
     "</parameter>",
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+    "<|fim_pad|>",
+    "<|repo_name|>",
+    "<|file_sep|>",
 ];
 
-/// A structure tag as [`Prompt::content`] breaks it: `<`, a zero-width space,
-/// then the rest of the tag.
-fn escaped(tag: &str) -> String {
-    format!("<\u{200B}{}", &tag[1..])
+const ZWSP: char = '\u{200B}';
+
+/// If a structure tag starts at byte `at` of `s` once the zero-width spaces
+/// right after its `<` are skipped: the byte range of those spaces.
+///
+/// The escaping works on these runs: [`Prompt::content`] adds one zero-width
+/// space to every run (an empty run included) and [`unescape_content`] takes
+/// one away from every non-empty run. Neither adds or removes a `<` or
+/// changes what follows a run, so they find the same places and undo each
+/// other exactly: any text, including text that already holds `<`, zero-width
+/// spaces and a tag, round-trips byte for byte.
+fn escape_run(s: &str, at: usize) -> Option<(usize, usize)> {
+    let start = at + 1;
+    let rest = s.get(start..)?;
+    let end = start + rest.len() - rest.trim_start_matches(ZWSP).len();
+    let after = &s[end..];
+    STRUCTURE_TAGS.iter().any(|t| after.starts_with(&t[1..])).then_some((start, end))
+}
+
+/// Adds one zero-width space to every run [`escape_run`] finds.
+fn escape_content(s: &str, out: &mut String) {
+    let mut done = 0;
+    for (at, _) in s.match_indices('<') {
+        if let Some((start, _)) = escape_run(s, at) {
+            out.push_str(&s[done..start]);
+            out.push(ZWSP);
+            done = start;
+        }
+    }
+    out.push_str(&s[done..]);
 }
 
 /// Undoes the escaping of structure tags in what the local model writes.
 ///
-/// A structure tag broken with a zero-width space becomes the tag again, so a note's `<think>`
-/// that the model copies into an edit matches the note and is written back as
-/// it was (`docs/design/0.14-local-ai.md`, "As built"). Other zero-width
-/// spaces stay.
+/// Every structure tag in content had one zero-width space added after its
+/// `<` (more than one if the text already had some there); one is taken away
+/// again, so a note's `<think>` that the model copies into an edit matches
+/// the note and is written back as it was, and so does a note's own
+/// `<`, zero-width space, `think>` (`docs/design/0.14-local-ai.md`, "As
+/// built"). Other zero-width spaces stay.
 pub fn unescape_content(s: &str) -> std::borrow::Cow<'_, str> {
-    if !s.contains("<\u{200B}") {
+    if !s.contains(ZWSP) {
         return std::borrow::Cow::Borrowed(s);
     }
-    let mut out = s.to_string();
-    for tag in STRUCTURE_TAGS {
-        out = out.replace(&escaped(tag), tag);
+    let mut out = String::with_capacity(s.len());
+    let mut done = 0;
+    for (at, _) in s.match_indices('<') {
+        if let Some((start, end)) = escape_run(s, at)
+            && end > start
+        {
+            out.push_str(&s[done..start]);
+            done = start + ZWSP.len_utf8();
+        }
     }
+    if done == 0 {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    out.push_str(&s[done..]);
     std::borrow::Cow::Owned(out)
+}
+
+/// The length of the longest suffix of `s` that may still become an escaped
+/// structure tag: a `<`, zero-width spaces, then a proper start of a tag.
+fn escaped_tag_suffix(s: &str) -> usize {
+    let Some(at) = s.rfind('<') else { return 0 };
+    let tail = s[at + 1..].trim_start_matches(ZWSP);
+    if STRUCTURE_TAGS.iter().any(|t| t[1..].starts_with(tail) && t.len() - 1 > tail.len()) { s.len() - at } else { 0 }
 }
 
 /// [`unescape_content`] on every string of a tool call's arguments.
@@ -113,15 +168,10 @@ impl Prompt {
     }
 
     /// Text that came from a person, a note, a tool or the model: structure
-    /// tags in it are broken with a zero-width space after the `<`.
+    /// tags in it are broken with a zero-width space after the `<` (one more
+    /// where the text already has some there, see [`escape_run`]).
     fn content(&mut self, s: &str) {
-        let mut rest = s;
-        while let Some(at) = STRUCTURE_TAGS.iter().filter_map(|t| rest.find(t)).min() {
-            self.text.push_str(&rest[..=at]);
-            self.text.push('\u{200B}');
-            rest = &rest[at + 1..];
-        }
-        self.text.push_str(rest);
+        escape_content(s, &mut self.text);
     }
 
     /// Plain text as a prompt of its own (no structure tags are broken: a
@@ -627,12 +677,8 @@ impl ReplyParser {
             }
             // Hold back what could start a tag, or a structure tag broken by the
             // prompt's escaping (so it is undone whole in `emit_text`).
-            let keep = TAGS
-                .iter()
-                .map(|t| longest_prefix_suffix(&self.pending, t))
-                .chain(STRUCTURE_TAGS.iter().map(|t| longest_prefix_suffix(&self.pending, &escaped(t))))
-                .max()
-                .unwrap_or(0);
+            let keep =
+                TAGS.iter().map(|t| longest_prefix_suffix(&self.pending, t)).chain([escaped_tag_suffix(&self.pending)]).max().unwrap_or(0);
             let text: String = self.pending.drain(..self.pending.len() - keep).collect();
             self.emit_text(&text, &mut out);
             return out;
@@ -834,6 +880,102 @@ mod tests {
         }
         // A zero-width space that isn't the escaping stays.
         assert_eq!(unescape_content("a\u{200B}b <\u{200B}x>"), "a\u{200B}b <\u{200B}x>");
+    }
+
+    fn escape(s: &str) -> String {
+        let mut p = Prompt::default();
+        p.content(s);
+        p.text().to_string()
+    }
+
+    /// A note's own `<`, zero-width space, tag (the escaped form, typed or
+    /// pasted by a person) is not turned into a real tag when the model
+    /// writes it back.
+    #[test]
+    fn escaping_round_trips_text_that_already_looks_escaped() {
+        let z = '\u{200B}';
+        for (text, shown) in [
+            ("<think>".to_string(), format!("<{z}think>")),
+            (format!("<{z}think>"), format!("<{z}{z}think>")),
+            (format!("<{z}{z}/tool_call>"), format!("<{z}{z}{z}/tool_call>")),
+            ("<<think>".to_string(), format!("<<{z}think>")),
+            (format!("<{z}<function=x>"), format!("<{z}<{z}function=x>")),
+            (format!("<{z}"), format!("<{z}")),
+            (format!("a{z}b <{z}x>"), format!("a{z}b <{z}x>")),
+            (format!("{z}<think>{z}"), format!("{z}<{z}think>{z}")),
+        ] {
+            assert_eq!(escape(&text), shown, "{text:?}");
+            assert_eq!(unescape_content(&shown), text, "{text:?}");
+        }
+        // Before this fix the note's own escaped form became a real tag.
+        assert_eq!(unescape_content(&escape(&format!("x <{z}think> y"))), format!("x <{z}think> y"));
+    }
+
+    /// Property: any text mixing tags, partial tags, zero-width spaces and
+    /// ordinary text round-trips byte for byte through the escaping (whole,
+    /// and streamed through the reply parser in pieces), and the escaped form
+    /// never holds a structure tag. Seeded, so the same cases every run.
+    #[test]
+    fn escaping_round_trips_any_text() {
+        const ATOMS: &[&str] = &[
+            "<",
+            "\u{200B}",
+            "|fim_pad|>",
+            "<|file_sep|>",
+            ">",
+            "/",
+            "=",
+            "a",
+            " ",
+            "\n",
+            "é",
+            "think>",
+            "/think>",
+            "tool_call>",
+            "/tool_call>",
+            "tool_response>",
+            "/tool_response>",
+            "tools>",
+            "function=",
+            "/function>",
+            "parameter=",
+            "/parameter>",
+            "thin",
+            "tool_",
+            "<think>",
+            "</tool_call>",
+            "<\u{200B}think>",
+            "<\u{200B}\u{200B}/think>",
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..20_000 {
+            let len = (next() % 12) as usize;
+            let text: String = (0..len).map(|_| ATOMS[(next() % ATOMS.len() as u64) as usize]).collect();
+            let shown = escape(&text);
+            assert!(STRUCTURE_TAGS.iter().all(|t| !shown.contains(t)), "case {case}: {text:?} -> {shown:?}");
+            assert_eq!(unescape_content(&shown), text, "case {case}");
+            // The model echoes it as text, streamed in random pieces.
+            let reply = format!("x{shown}");
+            let chars: Vec<char> = reply.chars().collect();
+            let mut p = ReplyParser::new();
+            let mut got = Vec::new();
+            let mut at = 0;
+            while at < chars.len() {
+                let n = 1 + (next() % 4) as usize;
+                let end = (at + n).min(chars.len());
+                got.extend(p.push(&chars[at..end].iter().collect::<String>()));
+                at = end;
+            }
+            got.extend(p.finish(true));
+            let streamed: String = got.iter().filter_map(|x| if let Piece::Text(t) = x { Some(t.as_str()) } else { None }).collect();
+            assert_eq!(streamed, format!("x{text}"), "case {case}: streamed");
+        }
     }
 
     /// Qwen 3.5's XML calls, streamed three characters at a time, with the
