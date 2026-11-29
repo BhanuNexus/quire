@@ -121,6 +121,73 @@ struct Shared {
     semantic_fits: AtomicU64,
     /// Notes read from disk and parsed by the last load.
     read: AtomicUsize,
+    /// A one-shot process: the cache is written only when it is missing or stale.
+    one_shot: AtomicBool,
+    /// What the last load did and how long each phase took.
+    report: Mutex<LoadReport>,
+    /// Cache flushes that wrote something, and the bytes they wrote.
+    flushes: AtomicU64,
+    written: AtomicU64,
+}
+
+/// When a process that loads through the startup cache writes it
+/// (`docs/design/0.14-index-startup.md` §3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheWrites {
+    /// When quiet, at most every 5 minutes while busy, and on clean exit
+    /// within 2 s: the app, `quire-cli mcp`, `serve`.
+    #[default]
+    Always,
+    /// A one-shot command: only when the cache was missing or more than
+    /// 5 % of the notes had to be parsed, and then on exit without the 2 s
+    /// bound (or at [`IndexService::flush_cache`]).
+    WhenStale,
+}
+
+/// What the last load did, phase by phase (`quire-cli index --timings`).
+/// Times are ms from the start of the load.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadReport {
+    /// Through the startup cache ([`IndexService::load_cached`]).
+    pub cached: bool,
+    /// A usable cache was there.
+    pub cache_found: bool,
+    /// This process will write the cache (by its [`CacheWrites`] rule; only
+    /// if it gets the writer lock).
+    pub writes: bool,
+    /// Notes indexed.
+    pub notes: usize,
+    /// Notes installed from the cache.
+    pub from_cache: usize,
+    /// Notes read from their files and parsed.
+    pub parsed: usize,
+    /// Files the manifest's scan opened to hash.
+    pub hashed: usize,
+    /// The manifest's scan.
+    pub scan_ms: f64,
+    /// Installing cached records (keyword search complete for them).
+    pub install_ms: f64,
+    /// Decoding the cached texts.
+    pub texts_ms: f64,
+    /// Reading and parsing the notes the cache didn't have.
+    pub parse_ms: f64,
+    /// Building the link graph.
+    pub graph_ms: f64,
+    /// Until keyword search was complete for every note.
+    pub keyword_ms: f64,
+    /// Until everything (texts, graph) was in place.
+    pub total_ms: f64,
+}
+
+impl LoadReport {
+    /// Files of the vault the load opened: hashed by the scan, or read to parse.
+    pub fn files_opened(&self) -> usize {
+        self.hashed + self.parsed
+    }
+}
+
+fn ms_since(t: std::time::Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
 
 type SharedSemantic = Arc<RwLock<Option<Arc<SemanticIndex>>>>;
@@ -436,6 +503,22 @@ impl IndexService {
         self.send(IndexMsg::PurgeCache);
     }
 
+    /// How this process writes the startup cache. Set before loading.
+    pub fn set_cache_writes(&self, w: CacheWrites) {
+        self.shared.one_shot.store(w == CacheWrites::WhenStale, Ordering::Relaxed);
+    }
+
+    /// What the last load did and how long each phase took.
+    pub fn load_report(&self) -> LoadReport {
+        self.shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Cache flushes that wrote something in this process, and the bytes
+    /// they wrote.
+    pub fn cache_writes(&self) -> (u64, u64) {
+        (self.shared.flushes.load(Ordering::Relaxed), self.shared.written.load(Ordering::Relaxed))
+    }
+
     /// Write the startup cache now, if this process is its writer, and wait.
     pub fn flush_cache(&self) {
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
@@ -519,11 +602,14 @@ impl IndexService {
 
 impl Drop for IndexService {
     fn drop(&mut self) {
+        // The meaning worker first: nothing reads it any more, and a fit it
+        // would start while the index worker writes the cache only makes
+        // the exit wait.
+        let _ = self.sem_tx.send(SemMsg::Shutdown);
         let _ = self.tx.send(IndexMsg::Shutdown);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
-        let _ = self.sem_tx.send(SemMsg::Shutdown);
         if let Some(w) = self.sem_worker.take() {
             let _ = w.join();
         }
@@ -661,6 +747,8 @@ struct Cached {
     deltas: Receiver<Arc<Delta>>,
     /// `None` for a storage with no place on disk.
     store: Option<Store>,
+    /// Write the cache when due and on exit ([`CacheWrites`]).
+    writes: bool,
 }
 
 /// What the worker waits for next.
@@ -739,8 +827,11 @@ fn delta_work(d: &Delta, loaded: Option<&Vault>, cached: Option<&Cached>, index:
 }
 
 /// Flush the startup cache, at most until `deadline`.
-fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, deadline: Option<std::time::Instant>) {
+fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, shared: &Shared, deadline: Option<std::time::Instant>, asked: bool) {
     let Some(c) = cached else { return };
+    if !asked && !c.writes {
+        return;
+    }
     // The manifest is written on the same schedule (when quiet, at most
     // every 5 minutes, on clean exit): it is what the next start trusts.
     // Both are caches: one that can't be written costs speed at the next
@@ -751,6 +842,8 @@ fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, deadline: Opt
     let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     #[expect(clippy::let_underscore_must_use, reason = "the cache is disposable; a failed flush is retried at the next one")]
     let _ = store.flush(&ix, deadline);
+    shared.flushes.store(store.flushes, Ordering::Relaxed);
+    shared.written.store(store.written, Ordering::Relaxed);
 }
 
 /// Load `vault` through `manifest` and the cache: install every note whose
@@ -771,7 +864,11 @@ fn load_cached(
     // Every load scans: the rows must be as new as the files, whatever was
     // saved since the last scan without telling the manifest (a reload
     // after an import or a vault switch runs long after the first scan).
-    let scanned = manifest.scan().is_ok();
+    let started = std::time::Instant::now();
+    let scan = manifest.scan();
+    let scanned = scan.is_ok();
+    let hashed = scan.as_ref().map_or(0, |d| d.read);
+    let scan_ms = ms_since(started);
     let paths = vault.notes().unwrap_or_default();
     // Only regular files the manifest lists are indexed.
     let notes: Vec<(NotePath, FileHash)> = paths.iter().filter_map(|p| Some((p.clone(), manifest.get(p)?.hash))).collect();
@@ -784,8 +881,8 @@ fn load_cached(
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
     let found = match store.as_mut() {
         Some(s) => s.load(&notes, threads),
-        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect() },
-        None => Found { segments: Vec::new(), parse: paths },
+        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
+        None => Found { segments: Vec::new(), parse: paths, usable: false },
     };
     let hashes: HashMap<&NotePath, FileHash> = notes.iter().map(|(p, h)| (p, *h)).collect();
     let mut ix = Index::new();
@@ -825,7 +922,17 @@ fn load_cached(
     }
     // Keyword search, quick open, tags, tasks and views are complete now.
     shared.version.fetch_add(1, Ordering::Release);
-    (Cached { manifest, deltas, store }, found.parse, texts)
+    let report = LoadReport {
+        cached: true,
+        cache_found: found.usable,
+        from_cache: shared.indexed.load(Ordering::Relaxed),
+        hashed,
+        scan_ms,
+        install_ms: ms_since(started) - scan_ms,
+        ..LoadReport::default()
+    };
+    *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
+    (Cached { manifest, deltas, store, writes: true }, found.parse, texts)
 }
 
 /// Every segment's texts, by note.
@@ -903,7 +1010,7 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             Next::Msg(m) => (vec![*m], Vec::new()),
             Next::Delta(d) => (Vec::new(), delta_work(&d, loaded.as_ref(), cached.as_ref(), index)),
             Next::FlushDue => {
-                flush_cache(cached.as_mut(), index, None);
+                flush_cache(cached.as_mut(), index, shared, None, false);
                 continue;
             }
             Next::Closed => break,
@@ -935,6 +1042,8 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
         let mut link_config: Option<crate::relations::LinkConfig> = None;
         // One scan per batch at most, for a path the manifest doesn't list yet.
         let mut rescanned = false;
+        // When the load in this batch started (its report's clock).
+        let mut load_started: Option<std::time::Instant> = None;
         for msg in batch {
             match msg {
                 IndexMsg::Load(vault) => {
@@ -947,7 +1056,12 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     shared.total.store(paths.len(), Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
                     shared.read.store(paths.len(), Ordering::Relaxed);
+                    let started = std::time::Instant::now();
                     reload = Some(index_in_batches(&vault, &paths, shared));
+                    let parse_ms = ms_since(started);
+                    *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        LoadReport { parsed: paths.len(), parse_ms, keyword_ms: parse_ms, ..LoadReport::default() };
+                    load_started = Some(started);
                     prepared.clear();
                 }
                 IndexMsg::LoadCached { vault, manifest } => {
@@ -957,11 +1071,17 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     loaded_cached = true;
                     prepared.clear();
                     loaded = Some(vault.clone());
+                    let started = std::time::Instant::now();
+                    load_started = Some(started);
                     let cfg = link_config.take().unwrap_or_else(|| crate::relations::LinkConfig::load(&vault));
                     let (mut c, mut parse, texts) = load_cached(&vault, manifest, cfg, index, shared);
+                    let installed = ms_since(started);
+                    let nothing_to_parse = parse.is_empty();
                     // Phase 2: the texts, while keyword search already answers.
                     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
                     let failed = fill_texts(&texts, index, threads);
+                    let filled = ms_since(started);
+                    let all_cached = nothing_to_parse && failed.is_empty();
                     if let Some(s) = c.store.as_mut() {
                         s.forget_rows(&failed);
                     }
@@ -973,6 +1093,20 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     for part in parse.chunks(LOAD_BATCH) {
                         let batch = parse_hashed(&vault, &c.manifest, part, shared);
                         catch_up(index, scopes, c.store.as_mut(), batch);
+                    }
+                    let parsed = ms_since(started);
+                    {
+                        let mut r = shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        r.texts_ms = filled - installed;
+                        r.parse_ms = parsed - filled;
+                        r.parsed = parse.len();
+                        // Keyword search was complete after the install when nothing was left to parse.
+                        r.keyword_ms = if all_cached { installed } else { parsed };
+                        // A one-shot command writes only a missing or stale cache
+                        // (more than 5 % of the notes parsed).
+                        let total = r.from_cache + parse.len();
+                        c.writes = !shared.one_shot.load(Ordering::Relaxed) || !r.cache_found || parse.len() * 20 > total;
+                        r.writes = c.writes && c.store.is_some();
                     }
                     cached = Some(c);
                     rebuild = true;
@@ -1146,8 +1280,15 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             // The graph is built under a read lock (searches and the UI keep working) and
             // installed under a brief write. Only this thread writes, so the records cannot
             // change in between.
+            let started = std::time::Instant::now();
             let graph = read().build_graph();
             write().install_graph(graph);
+            if let Some(t) = load_started {
+                let mut r = shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                r.graph_ms = ms_since(started);
+                r.total_ms = ms_since(t);
+                r.notes = shared.notes.load(Ordering::Relaxed);
+            }
         }
         shared.busy.store(false, Ordering::Relaxed);
         shared.version.fetch_add(1, Ordering::Release);
@@ -1168,9 +1309,11 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             let _ = w.send(());
         }
         if !cache_waiters.is_empty() || shutdown {
-            // On clean exit the flush gets 2 s, then it is given up.
-            let deadline = shutdown.then(|| std::time::Instant::now() + std::time::Duration::from_secs(2));
-            flush_cache(cached.as_mut(), index, deadline);
+            // On clean exit the flush gets 2 s, then it is given up; a
+            // one-shot command that writes at all writes the whole cache.
+            let one_shot = shared.one_shot.load(Ordering::Relaxed);
+            let deadline = (shutdown && !one_shot).then(|| std::time::Instant::now() + std::time::Duration::from_secs(2));
+            flush_cache(cached.as_mut(), index, shared, deadline, !cache_waiters.is_empty());
         }
         for w in cache_waiters {
             let _ = w.send(());

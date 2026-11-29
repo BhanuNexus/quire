@@ -874,3 +874,127 @@ fn a_cached_reload_and_a_vault_switch_rebuild_the_meaning_index() {
     assert_eq!(rows, want, "only the new vault's notes");
     assert!(rows.iter().all(|p| p.as_str().starts_with("Elsewhere/")), "{rows:?}");
 }
+
+/// A reader loads while the writer keeps deleting and rewriting the cache
+/// (the app writing while `quire-cli mcp` starts): every load the reader
+/// makes, whatever state it finds the files in (no index file, an index
+/// naming segments not written yet or already deleted), answers exactly as
+/// a cold load, and the reader writes nothing.
+#[test]
+fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 30);
+    let want = cold(&v);
+    let writer = service(&v);
+    writer.flush_cache();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let churn = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) || rounds < 3 {
+                writer.purge_cache();
+                writer.flush_cache();
+                rounds += 1;
+            }
+            (writer, rounds)
+        })
+    };
+    let mut read = Vec::new();
+    for _ in 0..12 {
+        let reader = service(&v);
+        assert_eq!(view(&reader.read()), want, "a reader during a rewrite");
+        read.push(reader.notes_read());
+        reader.flush_cache();
+        assert_eq!(reader.cache_writes(), (0, 0), "a reader never writes");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (writer, rounds) = churn.join().expect("writer");
+    assert!(rounds >= 3, "the writer rewrote the cache while the readers loaded");
+    writer.flush_cache();
+    drop(writer);
+    let warm = service(&v);
+    assert_eq!(warm.notes_read(), 0, "the writer's last cache is whole");
+    assert_eq!(view(&warm.read()), want);
+}
+
+/// A reader that becomes the writer when the first one quits must not write
+/// rows naming segments that writer deleted after the reader loaded: it
+/// writes those notes again.
+#[test]
+fn a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 8);
+    let a = service(&v);
+    a.flush_cache();
+    let b = service(&v);
+    assert_eq!(b.notes_read(), 0);
+    // The writer rewrites its only segment (a changed note) and deletes the old one.
+    put(dir.path(), "F1/N1.md", &note(1, 7));
+    a.upsert(np("F1/N1.md"), note(1, 7));
+    a.flush();
+    a.flush_cache();
+    drop(a);
+    // The reader sees the same change (its watcher), then takes over.
+    b.upsert(np("F1/N1.md"), note(1, 7));
+    b.flush();
+    b.flush_cache();
+    assert!(b.cache_writes().0 >= 1, "the reader took over");
+    drop(b);
+    let (on_disk, used) = segments(&v);
+    assert_eq!(on_disk, used, "every row names a segment that is there");
+    let c = service(&v);
+    assert_eq!(c.notes_read(), 0, "no dangling row: nothing is parsed again");
+    assert_eq!(view(&c.read()), cold(&v));
+}
+
+fn one_shot(v: &Vault) -> IndexService {
+    let svc = IndexService::spawn();
+    svc.set_cache_writes(CacheWrites::WhenStale);
+    svc.load_cached(v.clone(), Manifest::open(v));
+    svc.flush();
+    svc
+}
+
+/// A one-shot command writes the cache only when it is missing or more than
+/// 5 % of the notes were parsed; the report says what the load did.
+#[test]
+fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 40);
+    let first = one_shot(&v);
+    let r = first.load_report();
+    assert!(r.cached && !r.cache_found && r.writes, "{r:?}");
+    assert_eq!((r.notes, r.from_cache, r.parsed), (40, 0, 40));
+    assert_eq!(r.hashed, 40, "a first scan hashes every file");
+    drop(first);
+    let idx = cache_dir(&v).join("records.idx");
+    let written = std::fs::read(&idx).expect("a one-shot command writes a missing cache");
+    // Nothing changed: read only, and a warm start opens no file.
+    let warm = one_shot(&v);
+    let r = warm.load_report();
+    assert!(r.cache_found && !r.writes, "{r:?}");
+    assert_eq!((r.from_cache, r.parsed, r.files_opened()), (40, 0, 0));
+    assert_eq!(view(&warm.read()), cold(&v));
+    drop(warm);
+    assert_eq!(std::fs::read(&idx).expect("read"), written);
+    // Two of 40 notes changed (5 %): still read only; the stale notes are parsed.
+    for i in [1, 2] {
+        put(dir.path(), &format!("F{}/N{i}.md", i % 3), &note(i, 3));
+    }
+    let few = one_shot(&v);
+    let r = few.load_report();
+    assert_eq!((r.from_cache, r.parsed, r.hashed, r.writes), (38, 2, 2, false), "{r:?}");
+    assert_eq!(view(&few.read()), cold(&v));
+    drop(few);
+    assert_eq!(std::fs::read(&idx).expect("read"), written);
+    // A third (7.5 %): written.
+    put(dir.path(), "F0/N3.md", &note(3, 3));
+    let more = one_shot(&v);
+    assert!(more.load_report().writes);
+    drop(more);
+    assert_ne!(std::fs::read(&idx).expect("read"), written);
+    let warm = one_shot(&v);
+    assert_eq!(warm.load_report().parsed, 0);
+    assert_eq!(view(&warm.read()), cold(&v));
+}

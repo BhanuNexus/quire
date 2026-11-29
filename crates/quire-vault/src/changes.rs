@@ -182,6 +182,9 @@ pub struct Delta {
     /// From [`Manifest::verify`] (no row was trusted) or
     /// [`Manifest::verify_where`] (no row of the files it was given).
     pub verified: bool,
+    /// How many files this scan opened to hash (those whose row it could
+    /// not trust). Zero for a change found by reading.
+    pub read: usize,
 }
 
 impl Delta {
@@ -558,9 +561,11 @@ impl Manifest {
             }
         }
         let listed: HashSet<NotePath> = listing.into_iter().map(|(p, _)| p).filter(|p| !vanished.contains(p)).collect();
+        let opened = read.len() + unread.len();
         let (delta, late) = {
             let mut t = self.write();
-            let delta = t.apply_scan(&listed, read, unread, verified);
+            let mut delta = t.apply_scan(&listed, read, unread, verified);
+            delta.read = opened;
             t.drain(&sh.pending);
             (delta, std::mem::take(&mut t.outbox))
         };
