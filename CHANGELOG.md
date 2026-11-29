@@ -6,11 +6,12 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Security
 - **On-device AI:** text in a note, a tool result or a message can no longer pose as the chat's own markers (`<|im_end|>`, `</tool_response>`) to an on-device model.
+- **On-device AI:** model downloads use https only, mirrors and redirects included, and a download that slows to a trickle stops after a time limit instead of hanging (it resumes where it stopped).
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.
 - **Agents:** an agent's `search` and `ask` now rank notes by word statistics from only the notes that agent may see: a word found only in a private zone can no longer bring up one of its visible notes, and search scores no longer shift with hidden notes.
 
 ### Added
-- **On-device AI:** Settings → AI → "Turn on on-device AI…" sets up Qwen 3.5 for writing and the agent (4B, or 9B with 16 GB of memory) and reading text in images and scanned PDFs, all on this computer. It shows the download size and free space first, and nothing downloads until you confirm.
+- **On-device AI:** Settings → AI → "Turn on on-device AI…" sets up reading text in images and scanned PDFs on this computer. It shows the download size and free space first, and nothing downloads until you confirm.
 - **Agents:** `str_replace` takes `all: true` to replace every occurrence of a text in a note, and says how many it replaced. `list` takes `since` and `until` (notes changed in a time range), and `tasks` takes `folder`.
 - **`quire-cli sync once --verify`** reads every note again in that pass, to catch a change that kept a file's size and modification time.
 
@@ -54,6 +55,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
   What differs between each pair is in [docs/agents.md](docs/agents.md#removed-tool-names).
 
 ### Fixed
+- **On-device AI:** `quire-cli ai download` turns a model on only once it is downloaded and verified, so a failed download leaves your settings as they were; turning on-device AI on clears choices made under 0.13 also when `QUIRE_EXPERIMENTAL_ON_DEVICE=1` is set.
 - **Daily and periodic notes:** a note-name format that can't name a date (one with `%H`, say) no longer crashes Quire; the note is named `YYYY-MM-DD` instead.
 - **Links:** when two notes' paths differ only by letter case or accents, or two notes share an alias, a link by that path or alias now always goes to the same note (the one whose path sorts first); it could change from one start to the next.
 - **Agents:** a second edit to a note on which the agent already has a pending suggestion (two `append` calls, say) no longer puts the first edit in the suggestion twice.
