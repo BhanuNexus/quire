@@ -76,9 +76,9 @@ pub const MAX_PAGE: u32 = 1000;
 pub const MAX_WAIT: Duration = Duration::from_secs(55);
 /// Most of a request body the server reads and drops after answering
 /// without it (a refusal), and how long it waits for it: see
-/// [`read_the_rest`].
-const DRAIN_MAX: usize = MAX_BODY;
-const DRAIN_TIME: Duration = Duration::from_secs(30);
+/// [`read_the_rest`]. A batch, the largest body a client sends, fits.
+const DRAIN_MAX: usize = MAX_BATCH_BODY;
+const DRAIN_TIME: Duration = Duration::from_secs(10);
 
 pub struct AppState {
     store: Store,
@@ -166,9 +166,13 @@ impl HttpBody for Relay {
 /// removed device pushing a large batch was told "connection cut", not
 /// "this device was removed". So the handler gets the body through a
 /// relay; once it lets go, the rest is read and dropped, up to
-/// [`DRAIN_MAX`] bytes and [`DRAIN_TIME`], while the answer is sent.
+/// [`DRAIN_MAX`] bytes and [`DRAIN_TIME`], while the answer is sent. A
+/// request whose body is already at its end (a GET) goes straight on.
 async fn read_the_rest(req: Request, next: Next) -> Response {
     let (parts, mut body) = req.into_parts();
+    if body.is_end_stream() {
+        return next.run(Request::from_parts(parts, body)).await;
+    }
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
         let mut tx = Some(tx);
