@@ -73,7 +73,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 # 0.10.1: note HTML is cleaned to an allow-list for the web app and published sites.
 ammonia = "4.2"
 nucleo-matcher = "0.3"
-notify = "8"
+notify = "9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # 0.14: dates and times (chrono is kept only as the oracle of `quire-base`'s format tests and through `rrule`, a test oracle too).
 jiff = "0.2"
