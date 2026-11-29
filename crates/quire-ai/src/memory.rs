@@ -10,29 +10,6 @@
 /// Room needed beyond a model's `ram_mb`: the app, the index and the system.
 pub const MARGIN_BYTES: u64 = 500 * 1_000_000;
 
-/// How [`check_room`]'s refusal starts: the app offers "Try anyway" on it.
-pub const NOT_ENOUGH: &str = "Not enough free memory for ";
-
-/// The person chose "Try anyway": free memory is not checked again until
-/// the app restarts (a reading that is too low must not make the model
-/// unusable).
-static TRY_ANYWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Load models without the free-memory check for the rest of this run.
-pub fn try_anyway() {
-    TRY_ANYWAY.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether [`try_anyway`] was chosen.
-pub fn trying_anyway() -> bool {
-    TRY_ANYWAY.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// `message` is [`check_room`]'s refusal (where "Try anyway" applies).
-pub fn is_short_of_memory(message: &str) -> bool {
-    message.contains(NOT_ENOUGH)
-}
-
 /// Free memory now, in bytes; `None` where it can't be read cheaply.
 pub fn available_bytes() -> Option<u64> {
     if cfg!(target_os = "linux") {
@@ -81,9 +58,11 @@ pub fn gb(bytes: u64) -> String {
 pub fn check_room(model: &str, ram_mb: u64, free: Option<u64>) -> Result<(), String> {
     let need = ram_mb.saturating_mul(1_000_000);
     match free {
-        Some(f) if f < need.saturating_add(MARGIN_BYTES) => {
-            Err(format!("{NOT_ENOUGH}{model} (needs about {}, {} free). Close some programs and try again.", gb(need), gb(f)))
-        }
+        Some(f) if f < need.saturating_add(MARGIN_BYTES) => Err(format!(
+            "Not enough free memory for {model} (needs about {}, {} free). Close some programs and try again.",
+            gb(need),
+            gb(f)
+        )),
         _ => Ok(()),
     }
 }

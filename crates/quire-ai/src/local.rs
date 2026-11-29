@@ -298,8 +298,6 @@ pub struct LocalChat {
     /// memory before it loads.
     ram_mb: u64,
     free_memory: fn() -> Option<u64>,
-    /// The person chose "Try anyway" ([`crate::memory::try_anyway`]).
-    try_anyway: fn() -> bool,
     files: Option<FileCheck>,
 }
 
@@ -317,7 +315,6 @@ impl LocalChat {
             tier: entry.tier.unwrap_or_default(),
             ram_mb: u64::from(entry.ram_mb),
             free_memory: crate::memory::available_bytes,
-            try_anyway: crate::memory::trying_anyway,
         }
     }
 
@@ -328,21 +325,14 @@ impl LocalChat {
         self
     }
 
-    /// The same with "Try anyway" read by `f` (tests).
-    #[must_use]
-    pub fn with_try_anyway(mut self, f: fn() -> bool) -> Self {
-        self.try_anyway = f;
-        self
-    }
-
     pub const fn tier(&self) -> Tier {
         self.tier
     }
 
-    /// Refuses to load the model when free memory is short, unless the
-    /// person chose "Try anyway"; a loaded model is never refused.
+    /// Refuses to load the model when free memory is short; a loaded model
+    /// is never refused.
     fn room_to_load(&self) -> Result<(), LlmError> {
-        if (self.try_anyway)() || self.engine.snapshot().loaded.iter().any(|m| m.model == self.spec.model) {
+        if self.engine.snapshot().loaded.iter().any(|m| m.model == self.spec.model) {
             return Ok(());
         }
         crate::memory::check_room(&self.name, self.ram_mb, (self.free_memory)()).map_err(LlmError::Request)
