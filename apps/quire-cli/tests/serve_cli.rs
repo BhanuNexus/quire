@@ -259,13 +259,13 @@ fn sync_and_serve_through_a_quire_sync_server() {
         .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
         .collect::<Vec<_>>()
         .join("; ");
-    // The index catches up with the notes sync brought a moment ago.
+    // The note sync brought a moment ago is served (read from the file).
     let mut note = String::new();
     let start = Instant::now();
     while !note.contains("data:image/svg+xml") {
-        assert!(start.elapsed() < Duration::from_mins(2), "timed out waiting for the indexed note: {note}");
+        assert!(start.elapsed() < Duration::from_mins(2), "timed out waiting for the note: {note}");
         let mut res = agent().get(&format!("{base}/n/Work/Launch.md")).header("Cookie", &session).call().unwrap();
-        // Not indexed yet is a 404 for a moment; only the final page must be a 200.
+        // Not written yet is a 404 for a moment; only the final page must be a 200.
         if res.status().as_u16() == 200 {
             note = res.body_mut().read_to_string().unwrap();
         }
@@ -280,6 +280,17 @@ fn sync_and_serve_through_a_quire_sync_server() {
     assert!(note.contains("<footer class=\"foot\"><span class=\"beta\">Beta</span>"), "{note}");
 
     // MCP on the same port: `ask` answers, and abstains with the nearest passages.
+    // The page above reads the file, not the index: the index takes the synced note in when the
+    // file watcher passes it on, a moment later. Wait until a search finds the note.
+    let start = Instant::now();
+    loop {
+        let r = mcp(&base, &token, "tools/call", Some("search"), &json!({"name": "search", "arguments": {"query": "launch"}}));
+        if r["result"]["structuredContent"]["hits"].to_string().contains("Work/Launch.md") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_mins(2), "timed out waiting for the index to take the note in: {r}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let r = mcp(&base, &token, "tools/call", Some("ask"), &json!({"name": "ask", "arguments": {"question": "When is the launch?"}}));
     let out = &r["result"]["structuredContent"];
     assert_eq!(out["abstained"], false, "{r}");

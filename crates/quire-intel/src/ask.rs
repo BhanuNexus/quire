@@ -729,6 +729,41 @@ mod tests {
         }
     }
 
+    /// A note that arrives after the meaning model was fitted (by sync, say)
+    /// is folded into that model until the refit rule refits; `ask`
+    /// answers from it then, through the view an agent uses. Before the
+    /// index has the note, it abstains.
+    #[test]
+    fn a_note_folded_in_before_a_refit_still_answers() {
+        let svc = quire_index::IndexService::spawn();
+        let before: &[(&str, &str)] = &[
+            ("Home/Garden.md", "# Garden\n\nTomatoes go in the sunny bed.\n"),
+            ("Home/Bread.md", "# Bread\n\nSourdough needs a slow rise and a hot oven.\n"),
+            ("Work/Plan.md", "# Plan\n\nDraw the stage, the screens and the doors on one page.\n"),
+        ];
+        svc.load(quire_vault::Vault::in_memory(before));
+        svc.flush_semantic();
+        assert_eq!(svc.semantic_fits(), 1);
+        let q = "When is the launch?";
+        let vis = || quire_index::visible(|_: &NotePath, _: &[String]| true);
+        {
+            let sc = svc.scoped([2; 32], vis());
+            let sources = retrieve_in(&sc, q, 6);
+            assert!(sources.iter().all(|s| !s.path.as_str().contains("Launch")));
+            assert!(should_abstain(&sources, sc.semantic()), "not in the index yet: {sources:?}");
+        }
+        svc.upsert(NotePath::new("Work/Launch.md"), "# Launch\n\nThe launch moved to Friday because the venue was free.\n".into());
+        svc.flush_semantic();
+        assert_eq!(svc.semantic_fits(), 1, "folded in, not refitted");
+        let sc = svc.scoped([2; 32], vis());
+        let sem = sc.semantic().expect("the view hides nothing: it has the model");
+        assert!(!sem.fitted().iter().any(|p| p.as_str() == "Work/Launch.md"), "the model predates the note");
+        let sources = retrieve_in(&sc, q, 6);
+        let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by its words");
+        assert!(launch.coverage >= COVERAGE_MIN, "{launch:?}");
+        assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
+    }
+
     #[test]
     fn retrieves_and_answers_with_citations() {
         let ix = ix();
