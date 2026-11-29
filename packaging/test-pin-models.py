@@ -187,6 +187,8 @@ def pinning():
     expect("--only pins the named rows alone", code == 0 and after.count("sha256") == 1 and 'sha256 = "' + "f" * 64 + '"' in after, err + after)
     code, after, err, _ = pin_run(GOOD, [], pin_args=["--only=nothing-like-it"])
     expect("--only with an unknown row fails", code != 0 and "no row called" in err and "sha256" not in after, err)
+    code, after, err, _ = pin_run(GOOD, [], pin_args=["--check", "--only", "ocrs"])
+    expect("--only with --check is refused", code != 0 and "can't be used with --check" in err and "sha256" not in after, err)
     # A passing record of the resolved file: both are pinned, URLs at their commits.
     code, after, err, checks = pin_run(GOOD, [])
     expect("with a passing record both are pinned", code == 0 and after.count("sha256") == 3 and "resolve/" + "c" * 40 in after, err + after)

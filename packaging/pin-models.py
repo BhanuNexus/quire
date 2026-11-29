@@ -200,7 +200,9 @@ def main():
     catalog = tomllib.loads(text)
     todo = [(m, f) for m in catalog.get("model", []) for f in m.get("files", []) if "--all" in args or not pinned(f)]
     only = id_list(sys.argv[1:], "--only")
-    if only and "--check" not in args:
+    if "--check" in args and any(a == "--only" or a.startswith("--only=") for a in sys.argv[1:]):
+        sys.exit("--only pins chosen rows; it can't be used with --check (use --allow-unpinned)")
+    if only:
         unknown = only - {m["id"] for m in catalog.get("model", [])}
         if unknown:
             sys.exit(f"--only: no row called {', '.join(sorted(unknown))}")
