@@ -21,9 +21,10 @@
 //!    more than 200,000 elements or far more elements than it has bytes
 //!    (formatting elements re-opened block after block), is kept as plain
 //!    text: html5ever's tree builder, with the options the real parse uses,
-//!    counts it first without building a document (for at most a second).
-//!    Pages over 2 MiB or with more than 50,000 `&` skip Readability, and
-//!    the whole step is given 10 s before the page is kept as plain text.
+//!    counts it first without building a document (for at most 1 s plus
+//!    1 s per MiB, up to 4 s). Pages over 2 MiB, or with more than 50,000
+//!    characters written back as entities, skip Readability, and the whole
+//!    step is given 10 s before the page is kept as plain text.
 //! 4. `htmd` converts it to Markdown; links and images are made absolute,
 //!    and a link or image to anything but http, https and mailto (and a
 //!    `data:image/…` image) is dropped, keeping its text, judged by the
@@ -611,7 +612,7 @@ const MAX_ELEMENTS: usize = 200_000;
 /// tree): for pages the parser can't take in bounded time or memory.
 #[cfg(test)]
 fn scanned_text(html: &str) -> String {
-    markup::text(html).0
+    markup::text(html, Duration::MAX).0
 }
 
 /// What ends plain text read only in part (the reading took too long).
@@ -655,16 +656,17 @@ static ABANDONED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 /// page can be long, and its result is dropped. While two such workers
 /// run, a capture keeps its page as plain text without starting another.
 pub fn extract(html: &str, url: &HttpUrl) -> Article {
-    extract_within(html, url, EXTRACT_TIME, extract_here, &ABANDONED)
+    extract_within(html, url, EXTRACT_TIME, markup::Limits::for_page(html.len()), extract_here, &ABANDONED)
 }
 
-/// [`extract`]: `work` on a worker, waited for at most `limit`, with
-/// `abandoned` counting workers given up on.
+/// [`extract`]: `work` on a worker, waited for at most `limit`, reading
+/// within `limits`, with `abandoned` counting workers given up on.
 fn extract_within(
     html: &str,
     url: &HttpUrl,
     limit: Duration,
-    work: fn(&str, &HttpUrl) -> Article,
+    limits: markup::Limits,
+    work: fn(&str, &HttpUrl, markup::Limits) -> Article,
     abandoned: &'static std::sync::atomic::AtomicUsize,
 ) -> Article {
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -672,7 +674,7 @@ fn extract_within(
     const DONE: u8 = 1;
     const GIVEN_UP: u8 = 2;
     if abandoned.load(Ordering::SeqCst) >= MAX_ABANDONED {
-        return whole_page_as_text(html, url);
+        return whole_page_as_text(html, url, limits);
     }
     let state = std::sync::Arc::new(AtomicU8::new(RUNNING));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -690,10 +692,10 @@ fn extract_within(
         }
         let _finish = Finish(seen, abandoned);
         // The caller may have stopped waiting: then nobody wants the article.
-        tx.send(work(&page, &at)).ok()
+        tx.send(work(&page, &at, limits)).ok()
     });
     if spawned.is_err() {
-        return whole_page_as_text(html, url);
+        return whole_page_as_text(html, url, limits);
     }
     if let Ok(a) = rx.recv_timeout(limit) {
         return a;
@@ -703,7 +705,7 @@ fn extract_within(
     if state.compare_exchange(RUNNING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         abandoned.fetch_sub(1, Ordering::SeqCst);
     }
-    whole_page_as_text(html, url)
+    whole_page_as_text(html, url, limits)
 }
 
 /// The body of `html`, or all of it without a `<body>`.
@@ -714,8 +716,8 @@ fn body_of(html: &str) -> &str {
 }
 
 /// The whole body as plain text, from a scan: no parser runs.
-fn whole_page_as_text(html: &str, url: &HttpUrl) -> Article {
-    plain_page(html, url, markup::text(body_of(html)))
+fn whole_page_as_text(html: &str, url: &HttpUrl, limits: markup::Limits) -> Article {
+    plain_page(html, url, markup::text(body_of(html), limits.text))
 }
 
 /// A page as the plain `text` read from it (and whether that is all of it):
@@ -733,10 +735,10 @@ fn plain_page(html: &str, url: &HttpUrl, (text, all): (String, bool)) -> Article
     Article { title, byline: None, published: None, site_name: None, markdown, whole_page: true }
 }
 
-/// [`extract`] on the calling thread.
-fn extract_here(html: &str, url: &HttpUrl) -> Article {
-    let Ok(entities) = markup::measure(html, MAX_NESTING, MAX_ELEMENTS) else {
-        return whole_page_as_text(html, url);
+/// [`extract`] on the calling thread, reading within `limits`.
+fn extract_here(html: &str, url: &HttpUrl, limits: markup::Limits) -> Article {
+    let Ok(entities) = markup::measure(html, MAX_NESTING, MAX_ELEMENTS, limits.count) else {
+        return whole_page_as_text(html, url, limits);
     };
     let page_url = url.as_string();
     let reasonable = html.len() <= MAX_ARTICLE_BYTES && entities <= MAX_ARTICLE_ENTITIES;
@@ -1425,10 +1427,10 @@ mod tests {
             format!("<html><head><title>T</title></head><body><p>First <b>words</b>.</p>{}</body></html>", "<p>more</p>".repeat(20_000));
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let t = Instant::now();
-        let a = extract_within(&html, &url, Duration::ZERO, extract_here, &GIVEN_UP);
+        let a = extract_within(&html, &url, Duration::ZERO, markup::Limits::NONE, extract_here, &GIVEN_UP);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(a.whole_page && a.markdown.starts_with("First words."), "{}", &a.markdown[..40]);
-        let a = extract_within(&html, &url, Duration::from_mins(1), extract_here, &GIVEN_UP);
+        let a = extract_within(&html, &url, Duration::from_mins(1), markup::Limits::NONE, extract_here, &GIVEN_UP);
         assert!(a.markdown.contains("**words**"), "in time: converted");
     }
 
@@ -1438,28 +1440,28 @@ mod tests {
     #[test]
     fn workers_given_up_on_are_capped() {
         static GIVEN_UP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn slow(_: &str, url: &HttpUrl) -> Article {
+        fn slow(_: &str, url: &HttpUrl, _: markup::Limits) -> Article {
             std::thread::sleep(Duration::from_millis(1500));
             extract_markdown("slow", url)
         }
-        fn fast(_: &str, url: &HttpUrl) -> Article {
+        fn fast(_: &str, url: &HttpUrl, _: markup::Limits) -> Article {
             extract_markdown("from the worker", url)
         }
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let html = "<html><body><p>Page text.</p></body></html>";
         for _ in 0..2 {
-            assert!(extract_within(html, &url, Duration::ZERO, slow, &GIVEN_UP).markdown.contains("Page text."));
+            assert!(extract_within(html, &url, Duration::ZERO, markup::Limits::NONE, slow, &GIVEN_UP).markdown.contains("Page text."));
         }
         assert_eq!(GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst), 2);
         let t = Instant::now();
-        let a = extract_within(html, &url, Duration::from_mins(1), fast, &GIVEN_UP);
+        let a = extract_within(html, &url, Duration::from_mins(1), markup::Limits::NONE, fast, &GIVEN_UP);
         assert!(t.elapsed() < Duration::from_millis(500) && a.markdown.contains("Page text."), "{a:?}");
         // The slow ones end, and stop counting.
         let t = Instant::now();
         while GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(extract_within(html, &url, Duration::from_mins(1), fast, &GIVEN_UP).markdown, "from the worker");
+        assert_eq!(extract_within(html, &url, Duration::from_mins(1), markup::Limits::NONE, fast, &GIVEN_UP).markdown, "from the worker");
     }
 
     /// Plain text read only in part says so at its end.
@@ -1467,14 +1469,14 @@ mod tests {
     fn text_read_in_part_says_so() {
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let html = "<p>word</p>".repeat(2_000);
-        let (text, all) = markup::text_within(&html, Duration::ZERO);
+        let (text, all) = markup::text(&html, Duration::ZERO);
         assert!(!all && text.contains("word") && text.len() < 2_000 * 6);
         let a = plain_page(&html, &url, (text, all));
         assert!(a.markdown.ends_with(&format!("\n\n{NOT_ALL_READ}\n")), "{}", a.markdown);
-        let a = plain_page(&html, &url, markup::text(&html));
+        let a = plain_page(&html, &url, markup::text(&html, Duration::MAX));
         assert!(!a.markdown.contains(NOT_ALL_READ));
         // Characters written back as entities are counted from the parse.
-        assert_eq!(markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000), Ok(6));
+        assert_eq!(markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000, Duration::MAX), Ok(6));
     }
 
     /// The deepest element (`html` is 1) and the number of elements of the
@@ -1533,23 +1535,41 @@ mod tests {
         assert_eq!(markup::counts(&format!("{}<frameset>", "<span>".repeat(10))), (11, 14));
     }
 
+    /// The time limits: a check that runs out of time finds the page costly
+    /// (it gives up after the first piece), and the limits grow with the
+    /// page, 1 s per MiB, up to 4 s.
+    #[test]
+    fn the_time_limits_grow_with_the_page() {
+        let page = "<p>word</p>".repeat(2_000);
+        assert_eq!(markup::measure(&page, 256, usize::MAX, Duration::ZERO), Err(markup::Costly::Slow));
+        assert!(markup::measure(&page, 256, usize::MAX, Duration::MAX).is_ok());
+        let secs = |len: usize| {
+            let l = markup::Limits::for_page(len);
+            (l.count.as_secs_f64(), l.text.as_secs_f64())
+        };
+        assert_eq!(secs(0), (1.0, 2.0));
+        assert_eq!(secs(2 * 1024 * 1024), (3.0, 4.0));
+        assert_eq!(secs(1024 * 1024 / 2), (1.5, 2.5));
+        assert_eq!(secs(10 * 1024 * 1024), (4.0, 4.0));
+    }
+
     /// Each limit of the check, at and one past it.
     #[test]
     fn the_cost_limits_hold_exactly() {
         // Depth: html and body, then 254 divs is 256.
         let divs = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
-        assert_eq!(markup::measure(&divs(254), 256, usize::MAX).err(), None);
-        assert_eq!(markup::measure(&divs(255), 256, usize::MAX).err(), Some(markup::Costly::Deep));
+        assert_eq!(markup::measure(&divs(254), 256, usize::MAX, Duration::MAX).err(), None);
+        assert_eq!(markup::measure(&divs(255), 256, usize::MAX, Duration::MAX).err(), Some(markup::Costly::Deep));
         // Elements: html, head, body and 100 paragraphs.
         let paras = "<p></p>".repeat(100);
         assert_eq!(markup::counts(&paras).1, 103);
-        assert_eq!(markup::measure(&paras, usize::MAX, 103).err(), None);
-        assert_eq!(markup::measure(&paras, usize::MAX, 102).err(), Some(markup::Costly::Large));
+        assert_eq!(markup::measure(&paras, usize::MAX, 103, Duration::MAX).err(), None);
+        assert_eq!(markup::measure(&paras, usize::MAX, 102, Duration::MAX).err(), Some(markup::Costly::Large));
         // Elements per byte: the empty page makes 3 elements from 0 bytes,
         // allowed while 3 <= 0 + limit / 10.
-        assert_eq!(markup::measure("", usize::MAX, 30).err(), None);
-        assert_eq!(markup::measure("", usize::MAX, 29).err(), Some(markup::Costly::Large));
-        assert_eq!(markup::measure("", usize::MAX, 25).err(), Some(markup::Costly::Large));
+        assert_eq!(markup::measure("", usize::MAX, 30, Duration::MAX).err(), None);
+        assert_eq!(markup::measure("", usize::MAX, 29, Duration::MAX).err(), Some(markup::Costly::Large));
+        assert_eq!(markup::measure("", usize::MAX, 25, Duration::MAX).err(), Some(markup::Costly::Large));
         // Pieces: about 4 KiB each, never splitting a character.
         let html = format!("{}é{}", "a".repeat(4095), "b".repeat(10));
         let pieces = markup::pieces(&html);
@@ -1566,7 +1586,7 @@ mod tests {
     fn the_article_step_is_used_only_when_it_helps() {
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let picture = "<html><head><title>T</title></head><body><article><img src='a.png'></article></body></html>";
-        let a = extract_here(picture, &url);
+        let a = extract_here(picture, &url, markup::Limits::NONE);
         assert!(a.whole_page && a.markdown.contains("a.png"), "{a:?}");
         let article = "<article><h1>Ropes</h1><p>Ropes make undo cheap, because unchanged subtrees are shared between versions of a text, and an edit copies only a path.</p><p>So an editor keeps every version it needs for undo at little cost, and saves stay quick.</p></article>";
         let page = |pad: usize| {
@@ -1574,12 +1594,12 @@ mod tests {
             format!("<html><head><title>T</title></head><body><nav>Menu text</nav>{filler}{article}</body></html>")
         };
         let at = |len: usize| page(len - page(0).len());
-        assert!(!extract_here(&at(2 * 1024 * 1024), &url).whole_page, "at 2 MiB: the article step runs");
-        assert!(extract_here(&at(2 * 1024 * 1024 + 1), &url).whole_page, "one byte over: skipped");
+        assert!(!extract_here(&at(2 * 1024 * 1024), &url, markup::Limits::NONE).whole_page, "at 2 MiB: the article step runs");
+        assert!(extract_here(&at(2 * 1024 * 1024 + 1), &url, markup::Limits::NONE).whole_page, "one byte over: skipped");
         // Entity characters in the parse's text.
         let entities = |n: usize| format!("<html><body><nav>Menu text</nav>{article}<div>{}</div></body></html>", "&amp;".repeat(n));
-        assert!(!extract_here(&entities(50_000), &url).whole_page);
-        assert!(extract_here(&entities(50_001), &url).whole_page);
+        assert!(!extract_here(&entities(50_000), &url, markup::Limits::NONE).whole_page);
+        assert!(extract_here(&entities(50_001), &url, markup::Limits::NONE).whole_page);
     }
 
     /// A page served as plain text is kept in a code block; one served as
@@ -1673,9 +1693,9 @@ mod tests {
         assert_eq!(body_of("<p>no body</p>"), "<p>no body</p>");
         assert_eq!(body_of("</body><body>late"), "late", "an end before the start: to the end");
         let url = HttpUrl::parse("https://www.e.com/a/notes.txt").unwrap();
-        let a = whole_page_as_text("<html><head><title> </title></head><body><p>x</p></body></html>", &url);
+        let a = whole_page_as_text("<html><head><title> </title></head><body><p>x</p></body></html>", &url, markup::Limits::NONE);
         assert_eq!((a.title.as_str(), a.markdown.as_str(), a.whole_page), ("e.com", "x\n", true));
-        let a = whole_page_as_text("<title>Real</title><body>x</body>", &url);
+        let a = whole_page_as_text("<title>Real</title><body>x</body>", &url, markup::Limits::NONE);
         assert_eq!(a.title, "Real");
         let a = plain_text_page("a ``` b\n\n", &url);
         assert_eq!((a.title.as_str(), a.markdown.as_str()), ("notes.txt", "```text\na ʼʼʼ b\n```\n"));

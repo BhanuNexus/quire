@@ -12,11 +12,12 @@
 //! contents count one level deeper than its element, which can only make
 //! a page look deeper. The input is fed a few kilobytes at a time and the
 //! parse is dropped as soon as the page is found costly, or once it has
-//! taken [`BUDGET`] (shapes slow in the tokenizer or the tree builder
+//! taken its time limit ([`Limits`]; shapes slow in the tokenizer or the tree builder
 //! themselves, such as thousands of attributes on one tag or millions of
 //! ignored end tags deep in the page), so no page holds the check long.
 
 use std::cell::{Cell, Ref, RefCell};
+use std::time::Duration;
 
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink as _};
@@ -27,10 +28,29 @@ use html5ever::{Attribute, ParseOpts, QualName, TokenizerResult, local_name, ns}
 
 /// Bytes of the page fed to the parser between two looks at the counts.
 const CHUNK: usize = 4096;
-/// Longest the check parses: a page that takes longer is costly.
-const BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
-/// Longest the plain-text fallback reads: the text up to then is kept.
-const TEXT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long reading a page may take: the check (a page that takes longer
+/// is costly) and the plain-text reading (the text up to then is kept).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Limits {
+    pub(super) count: Duration,
+    pub(super) text: Duration,
+}
+
+impl Limits {
+    /// For a page of `len` bytes: the check 1 s and the reading 2 s, each
+    /// plus 1 s per MiB, at most 4 s. A 2 MiB page took 0.3 to 0.5 s to
+    /// check in a debug build and 0.1 to 0.2 s in a release build on two
+    /// CPUs, so an ordinary page stays well inside on a slow machine.
+    pub(super) fn for_page(len: usize) -> Self {
+        let per_mib = Duration::from_secs_f64(len as f64 / (1024.0 * 1024.0));
+        let most = Duration::from_secs(4);
+        Self { count: (Duration::from_secs(1) + per_mib).min(most), text: (Duration::from_secs(2) + per_mib).min(most) }
+    }
+
+    /// No time limit, for tests that are not about time.
+    #[cfg(test)]
+    pub(super) const NONE: Self = Self { count: Duration::MAX, text: Duration::MAX };
+}
 
 /// Why parsing a page would take too long or too much memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +60,7 @@ pub(super) enum Costly {
     /// The parse makes more elements than the limit, or far more than the
     /// page has bytes (formatting elements re-opened in block after block).
     Large,
-    /// The parse took longer than [`BUDGET`].
+    /// The parse took longer than its [`Limits::count`].
     Slow,
 }
 
@@ -258,7 +278,7 @@ pub(super) fn pieces(html: &str) -> Vec<&str> {
 /// `elements / 10`.
 #[cfg(test)]
 pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly> {
-    measure(html, depth, elements).err()
+    measure(html, depth, elements, Duration::MAX).err()
 }
 
 /// Whether parsing `html` would nest elements deeper than `depth` (the
@@ -267,7 +287,8 @@ pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly
 /// `elements / 10`; and for a page that isn't, how many characters of its parse
 /// a serialiser writes back as entities (Readability's time grows with
 /// their square in one text).
-pub(super) fn measure(html: &str, depth: usize, elements: usize) -> Result<usize, Costly> {
+/// The check gives up as costly after `time`.
+pub(super) fn measure(html: &str, depth: usize, elements: usize, time: Duration) -> Result<usize, Costly> {
     let verdict = |c: &Counter, fed: usize| {
         let made = c.elements.get();
         if c.deepest.get() > depth {
@@ -287,7 +308,7 @@ pub(super) fn measure(html: &str, depth: usize, elements: usize) -> Result<usize
         if let Some(v) = verdict(&parser.tokenizer.sink.sink, fed) {
             return Err(v);
         }
-        if started.elapsed() > BUDGET {
+        if started.elapsed() > time {
             return Err(Costly::Slow);
         }
     }
@@ -401,13 +422,8 @@ impl TokenSink for TextSink {
 
 /// `html`'s text as escaped plain text, without the parser: no element of
 /// [`SKIP_TAGS`](super::SKIP_TAGS), a blank line between blocks. Read for
-/// at most [`TEXT_BUDGET`]: the text up to then, and whether that is all.
-pub(super) fn text(html: &str) -> (String, bool) {
-    text_within(html, TEXT_BUDGET)
-}
-
-/// [`text`], read for at most `budget`.
-pub(super) fn text_within(html: &str, budget: std::time::Duration) -> (String, bool) {
+/// at most `budget`: the text up to then, and whether that is all.
+pub(super) fn text(html: &str, budget: Duration) -> (String, bool) {
     let tok = Tokenizer::new(TextSink(RefCell::new(Text::default())), TokenizerOpts::default());
     let input = BufferQueue::default();
     let started = std::time::Instant::now();
