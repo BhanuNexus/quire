@@ -1,0 +1,33 @@
+# Temporary, read-only: check where the Flatpak builder image's new digest came from.
+name: Verify Flatpak builder image
+on:
+  push:
+    branches: [verify/flatpak-image]
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/flathub-infra/flatpak-github-actions
+      TAG: freedesktop-26.08
+      NEW: sha256:4af4be9319276c61228212d1c712c8492e8825def18db7bdd5a88af51bb78e60
+      OLD: sha256:6ed6921bb5a9e1a916989971844f159b854b7b225880c381fa34f7a158863039
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: What the tag points to now
+        run: |
+          docker buildx imagetools inspect "$IMAGE:$TAG" | head -20
+      - name: New digest's config (created, labels)
+        run: |
+          docker buildx imagetools inspect "$IMAGE@$NEW" --format '{{json .Image}}' | jq '{created: (.created // (.["linux/amd64"].created)), labels: (.config.Labels // .["linux/amd64"].config.Labels)}' || true
+          docker buildx imagetools inspect "$IMAGE@$NEW" --format '{{json .Provenance}}' | jq -c '.' | head -c 4000 || true
+      - name: Old digest still exists?
+        run: docker buildx imagetools inspect "$IMAGE@$OLD" | head -8 || echo "old digest not found"
+      - name: GitHub build attestation for the new digest
+        run: gh attestation verify "oci://$IMAGE@$NEW" --owner flathub-infra 2>&1 || echo "no verifiable attestation"
+      - name: Upstream builds that could have pushed it
+        run: |
+          gh api "repos/flathub-infra/actions-images/actions/runs?per_page=15" --jq '.workflow_runs[] | "\(.created_at) \(.name) \(.event) \(.head_branch) \(.conclusion) \(.html_url)"'
+          gh api "repos/flathub-infra/actions-images/commits?per_page=8" --jq '.[] | "\(.commit.committer.date) \(.sha[0:10]) \(.author.login // "-") \(.commit.message|split("\n")[0])"'
