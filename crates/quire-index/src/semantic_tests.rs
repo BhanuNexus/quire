@@ -142,6 +142,56 @@ fn the_refit_rule() {
     assert!(s.due(10_000, now), "a fit under 100 ms: at once");
     s.blind(0, std::time::Duration::from_millis(5));
     assert!(!s.due(10_000, now), "nothing blind");
+    // Never within a minute of the last refit that had blind passages.
+    s.blind(1, std::time::Duration::from_millis(5));
+    s.blind_refit_at(now);
+    assert!(!s.due(10_000, now + std::time::Duration::from_secs(59)));
+    assert!(s.due(10_000, now + std::time::Duration::from_mins(1)));
+}
+
+/// A note of words no other passage has stays blind after its refit (with
+/// 40 or more passages a word in one passage only is left out of the
+/// model): saving it again, as it was or edited, brings no second refit.
+#[test]
+fn a_note_still_blind_after_its_refit_brings_no_more() {
+    let svc = IndexService::spawn();
+    let topics = [
+        "Tomatoes and beans grow in the sunny garden bed.",
+        "Sourdough bread needs a slow rise and a hot oven.",
+        "The bike chain and gears need oil.",
+    ];
+    let notes: Vec<(String, String)> = (0..45).map(|i| (format!("Note {i}.md"), format!("# Note {i}\n\n{}\n", topics[i % 3]))).collect();
+    let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    svc.load(Vault::in_memory(&refs));
+    svc.flush_semantic();
+    let fits = svc.semantic_fits();
+    let unique = "# Zyx\n\nQuorlax vintrebbe moskapple fendraxi plumbort.\n";
+    svc.upsert(NotePath::new("Zyx.md"), unique.into());
+    svc.flush_semantic();
+    assert_eq!(svc.semantic_fits(), fits + 1, "the first save refits");
+    svc.upsert(NotePath::new("Zyx.md"), unique.into());
+    svc.flush_semantic();
+    assert_eq!(svc.semantic_fits(), fits + 1, "the same passage, blind at the fit: no refit");
+    svc.upsert(NotePath::new("Zyx.md"), "# Zyx\n\nQuorlax vintrebbe moskapple fendraxi plumbort grelvish.\n".into());
+    svc.flush_semantic();
+    assert_eq!(svc.semantic_fits(), fits + 1, "edited, within a minute: no refit");
+}
+
+/// A passage blind after the fit that saw it doesn't count as blind again;
+/// the same passage edited does.
+#[test]
+fn a_passage_blind_at_its_fit_counts_once() {
+    let topics = ["Tomatoes and beans grow in the sunny garden bed.", "Sourdough bread needs a slow rise and a hot oven."];
+    let unique = |extra: &str| chunk_note(&NotePath::new("Zyx.md"), &format!("# Zyx\n\nQuorlax vintrebbe moskapple{extra}.\n"));
+    let mut chunks: Vec<Chunk> =
+        (0..45).flat_map(|i| chunk_note(&NotePath::new(format!("Note {i}.md")), &format!("# Note {i}\n\n{}\n", topics[i % 2]))).collect();
+    chunks.extend(unique(""));
+    let fit = SemanticIndex::fit_lsa(chunks.clone());
+    let mut s = crate::actor::refit_probe(std::time::Instant::now());
+    assert_eq!(s.blind_among(&fit, &unique("")), 1, "blind after its own fit");
+    s.fitted_on(&chunks);
+    assert_eq!(s.blind_among(&fit, &unique("")), 0, "seen by the fit");
+    assert_eq!(s.blind_among(&fit, &unique(" grelvish")), 1, "edited");
 }
 
 /// A note on a new subject (the model knows few of its words) is refitted

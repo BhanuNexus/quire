@@ -472,7 +472,7 @@ impl SemanticIndex {
     /// How many of `chunks` the built-in LSA would fold in knowing fewer
     /// than half of their words ([`Lsa::is_blind_to`]); 0 for another
     /// embedder, which is not fitted on the vault.
-    pub(crate) fn blind_to(&self, chunks: &[Chunk]) -> usize {
+    pub(crate) fn blind_to(&self, chunks: &[&Chunk]) -> usize {
         match &self.model {
             Model::Lsa(l) => chunks.iter().filter(|c| l.is_blind_to(&c.text)).count(),
             Model::Other(_) => 0,

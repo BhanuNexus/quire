@@ -49,6 +49,11 @@ const REFIT_AGE: std::time::Duration = std::time::Duration::from_hours(6);
 const BLIND_REFIT_GAP: u32 = 10;
 /// ... unless the last fit took less than this: then at once.
 const BLIND_REFIT_CHEAP: std::time::Duration = std::time::Duration::from_millis(100);
+/// And never sooner than this after the last refit that had such passages
+/// to fold in: a refit can leave a passage blind (a word in one passage
+/// only drops out of a model fitted on 40 or more), and saves must not
+/// refit back to back.
+const BLIND_REFIT_FLOOR: std::time::Duration = std::time::Duration::from_mins(1);
 /// How often the semantic worker looks at the idle rule.
 const REFIT_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1197,6 +1202,11 @@ struct Sem {
     /// nothing until a refit, so a question in other words than theirs
     /// can't find them.
     blind: usize,
+    /// Hashes of the passage texts the last fit saw: one of them blind
+    /// after that fit stays blind after another, so it doesn't count.
+    fit_set: std::collections::HashSet<u64>,
+    /// When the last refit with blind passages to fold in was.
+    blind_refit_at: Option<std::time::Instant>,
     fitted_at: std::time::Instant,
     /// How long the last fit took.
     fit_took: std::time::Duration,
@@ -1208,7 +1218,16 @@ struct Sem {
 impl Sem {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        Self { since_fit: 0, blind: 0, fitted_at: now, fit_took: std::time::Duration::ZERO, last_change: now, embedder: None }
+        Self {
+            since_fit: 0,
+            blind: 0,
+            fit_set: std::collections::HashSet::new(),
+            blind_refit_at: None,
+            fitted_at: now,
+            fit_took: std::time::Duration::ZERO,
+            last_change: now,
+            embedder: None,
+        }
     }
 
     /// Whether the refit rule says to refit (`docs/design/0.14-index-startup.md` §3.3).
@@ -1217,8 +1236,24 @@ impl Sem {
             && (self.since_fit >= (live * REFIT_SHARE / 100).max(REFIT_MIN)
                 || (now.duration_since(self.last_change) >= REFIT_IDLE && now.duration_since(self.fitted_at) >= REFIT_AGE)
                 || (self.blind > 0
+                    && self.blind_refit_at.is_none_or(|t| now.duration_since(t) >= BLIND_REFIT_FLOOR)
                     && (self.fit_took < BLIND_REFIT_CHEAP || now.duration_since(self.fitted_at) >= self.fit_took * BLIND_REFIT_GAP)))
     }
+}
+
+/// How many of `chunks` `cur` is blind to, but for those the last fit saw
+/// (unchanged text): a refit won't help them.
+fn blind_among(sem: &Sem, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -> usize {
+    let fresh: Vec<&crate::chunk::Chunk> = chunks.iter().filter(|c| !sem.fit_set.contains(&text_hash(&c.text))).collect();
+    cur.blind_to(&fresh)
+}
+
+/// A passage text's hash, for [`Sem::fit_set`].
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// The refit rule on its own, for tests.
@@ -1241,6 +1276,15 @@ impl RefitProbe {
     pub(crate) fn blind(&mut self, n: usize, fit_took: std::time::Duration) {
         self.0.blind = n;
         self.0.fit_took = fit_took;
+    }
+    pub(crate) fn fitted_on(&mut self, chunks: &[crate::chunk::Chunk]) {
+        self.0.fit_set = chunks.iter().map(|c| text_hash(&c.text)).collect();
+    }
+    pub(crate) fn blind_among(&self, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -> usize {
+        blind_among(&self.0, cur, chunks)
+    }
+    pub(crate) fn blind_refit_at(&mut self, t: std::time::Instant) {
+        self.0.blind_refit_at = Some(t);
     }
     pub(crate) fn changed_at(&mut self, t: std::time::Instant) {
         self.0.last_change = t;
@@ -1275,6 +1319,7 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
     // short read lock, instead of from a copy of every note made first.
     let paths = index.read().unwrap_or_else(std::sync::PoisonError::into_inner).paths();
     let chunks = chunks_of(index, &paths);
+    let fit_set = chunks.iter().map(|c| text_hash(&c.text)).collect();
     let started = std::time::Instant::now();
     if rebuild {
         let setup = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).setup.clone();
@@ -1295,8 +1340,12 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
         None => SemanticIndex::fit_lsa(chunks),
     };
     sem.since_fit = 0;
-    sem.blind = 0;
     sem.fitted_at = std::time::Instant::now();
+    if sem.blind > 0 {
+        sem.blind_refit_at = Some(sem.fitted_at);
+    }
+    sem.blind = 0;
+    sem.fit_set = fit_set;
     sem.fit_took = sem.fitted_at.duration_since(started);
     built
 }
@@ -1314,7 +1363,7 @@ fn update(
     let gone: Vec<NotePath> = changed.iter().chain(removed).cloned().collect();
     let chunks = chunks_of(index, changed);
     let added = chunks.len();
-    let blind = cur.blind_to(&chunks);
+    let blind = blind_among(sem, cur, &chunks);
     let cache = sem.embedder.as_mut().map(|(_, c)| c);
     let (mut next, _) = cur.updated(&gone, chunks, cache)?;
     if let Some(compact) = next.compacted() {
