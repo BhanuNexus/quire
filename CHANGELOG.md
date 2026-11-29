@@ -5,6 +5,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Security
+- **Links:** a link clicked in the desktop app (in a note's preview, a PDF or a canvas) opens outside Quire only when it is a web or mail address; a `file:`, network-share or other app's link is not opened, and a notice says so.
 - **Web capture:** a captured page's links and images keep their target only when it is a web or mail address (or, for an image, a `data:` image); others, such as `javascript:`, are dropped and their text kept, however the target is written, and in pages served as Markdown too.
 - **On-device AI:** model downloads use https only, mirrors and redirects included, and a download that slows to a trickle stops after a time limit instead of hanging (it resumes where it stopped).
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.

@@ -181,7 +181,7 @@ fn apply_note_action(ctx: &egui::Context, ws: &mut Workspace, path: &NotePath, a
         }
         NoteAction::Reveal => {
             if let Some(dir) = ws.vault_root().map(|r| r.join(path.folder())) {
-                ctx.open_url(egui::OpenUrl::new_tab(format!("file://{}", dir.display())));
+                crate::links_out::open_own(ctx, format!("file://{}", dir.display()));
             }
         }
         NoteAction::Rename | NoteAction::Move | NoteAction::History | NoteAction::Trash => {

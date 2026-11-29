@@ -86,7 +86,7 @@ impl Surface for SystemViewer {
             if let Some(abs) = ws.vault().and_then(|v| v.storage().absolute(&self.path))
                 && ui.button("Open in system viewer").clicked()
             {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file://{}", abs.display())));
+                crate::links_out::open_own(ui.ctx(), format!("file://{}", abs.display()));
             }
         });
         PanelOut::default()

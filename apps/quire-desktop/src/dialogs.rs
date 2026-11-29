@@ -1672,7 +1672,9 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
                     String::new()
                 };
                 ui.label(RichText::new(format!("Published {} pages and {} files{more}.", r.pages, r.files)).color(pal.accent));
-                ui.hyperlink_to("Open the site", format!("file://{}", index.display()));
+                if ui.link("Open the site").clicked() {
+                    crate::links_out::open_own(ui.ctx(), format!("file://{}", index.display()));
+                }
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(e).color(pal.danger).size(12.5));

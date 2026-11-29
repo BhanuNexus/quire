@@ -40,6 +40,7 @@ mod import_ui;
 mod inbox_ui;
 #[cfg(test)]
 mod layout_check;
+mod links_out;
 // 0.12: typed links, trail, hierarchy.
 mod links_ui;
 mod lint_ui;

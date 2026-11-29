@@ -863,6 +863,10 @@ impl eframe::App for QuireApp {
             self.open_file(&NotePath::new(note));
         }
         self.ui_inner(ui, frame);
+        // Links leave Quire only for the web and mail (and Quire's own folders).
+        for url in crate::links_out::filter(ui.ctx()) {
+            self.ws.notify(NoticeLevel::Info, quire_app::outside_links::refused_notice(&url));
+        }
         // 0.12: pictures of folders locked again leave memory.
         crate::locked_media::sweep(ui.ctx(), &self.ws);
         self.ask_before_losing_locked_edits(ui.ctx());
