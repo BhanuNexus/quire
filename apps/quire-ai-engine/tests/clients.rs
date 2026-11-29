@@ -140,6 +140,12 @@ fn short_memory_and_a_stopped_engine_give_clear_messages() {
     let err = short.chat(&ChatRequest::simple("", "hello", 20), &CancelFlag::new(), &mut |_| {}).unwrap_err().to_string();
     assert!(err.contains("Not enough free memory for Qwen 3.5 4B (needs about 3.3 GB, 1.0 GB free)"), "{err}");
     assert!(engine.snapshot().loaded.is_empty(), "nothing was loaded");
+    assert!(quire_ai::memory::is_short_of_memory(&err), "the app offers Try anyway on it");
+    // "Try anyway": the person's choice loads it all the same.
+    let anyway =
+        LocalChat::new(engine_with(&[], None), entry, &setup(tmp.path())).with_free_memory(|| Some(1_000_000_000)).with_try_anyway(|| true);
+    let (text, _) = quire_intel::chat::chat_text(&anyway, &ChatRequest::simple("", "anyway", 50), &CancelFlag::new()).unwrap();
+    assert_eq!(text, "You said: anyway");
     let roomy = LocalChat::new(engine, entry, &setup(tmp.path())).with_free_memory(|| Some(64_000_000_000));
     let (text, _) = quire_intel::chat::chat_text(&roomy, &ChatRequest::simple("", "hello there", 50), &CancelFlag::new()).unwrap();
     assert_eq!(text, "You said: hello there");

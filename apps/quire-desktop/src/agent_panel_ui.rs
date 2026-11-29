@@ -41,6 +41,11 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
+/// "Try anyway" on the free-memory refusal.
+const TRY_ANYWAY_HINT: &str = "Load the on-device model even though free memory looks short. \
+     Other programs may slow down, or the system may stop the model.";
+const TRY_ANYWAY_DONE: &str = "Free memory won't be checked again until Quire restarts. Send your message again to load the model. \
+     If memory runs out, other programs may slow down or the system may stop the model.";
 /// What the run's thread sends.
 enum Msg {
     Run(RunEvent),
@@ -358,6 +363,7 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
     }
     let mut open: Option<NotePath> = None;
     let mut review: Option<String> = None;
+    let mut try_anyway = false;
     let running = p.running.is_some();
     let n = p.conv.items.len();
     for (i, item) in p.conv.items.iter().enumerate() {
@@ -441,8 +447,17 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
                 ui.add(
                     egui::Label::new(RichText::new(text).size(12.0).italics().color(if *error { pal.danger } else { pal.muted })).wrap(),
                 );
+                // The free-memory check refused the on-device model: the
+                // person may load it anyway, knowing the risk.
+                if *error && i + 1 == n && !running && quire_ai::memory::is_short_of_memory(text) && !quire_ai::memory::trying_anyway() {
+                    try_anyway |= ui.small_button("Try anyway").on_hover_text(TRY_ANYWAY_HINT).clicked();
+                }
             }
         }
+    }
+    if try_anyway {
+        quire_ai::memory::try_anyway();
+        p.conv.items.push(Item::Notice { text: TRY_ANYWAY_DONE.into(), error: false });
     }
     // Shown while the model reads; no estimate of the wait (the owner's decision).
     if let Some((done, total)) = p.reading.filter(|_| p.running.is_some()) {
