@@ -3,7 +3,7 @@ byline: -
 site: -
 whole page: false
 ---
-Markdown gives meaning to many characters, so a converter has to escape them when a page uses them as plain text: \*stars\*, \_underscores\_, \[brackets\](https://blog.example.com/posts/2026/not a link), # not a heading, 1. not a list, \<b>not bold\</b>, and a backslash \\ on its own.
+Markdown gives meaning to many characters, so a converter has to escape them when a page uses them as plain text: \*stars\*, \_underscores\_, \[brackets\](not a link), # not a heading, 1. not a list, \<b>not bold\</b>, and a backslash \\ on its own.
 
 Unicode stays as it is: naïve café, 東京, emoji 🙂, a non-breaking space and an em dash — here.
 A line break,

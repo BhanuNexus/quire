@@ -17,7 +17,11 @@
 //! 2. The charset comes from `Content-Type`, a byte-order mark or `<meta>`.
 //! 3. A Readability port (`dom_smoothie`) keeps the article (title, byline,
 //!    published time, content), falling back to `<body>`.
-//! 4. `htmd` converts it to Markdown; links and images are made absolute.
+//!    A page whose elements nest more than 256 deep skips the Readability
+//!    step (its time grows steeply with depth).
+//! 4. `htmd` converts it to Markdown; links and images are made absolute,
+//!    and a link or image to `javascript:`, `vbscript:` or `data:` (but a
+//!    `data:image/…` image) is dropped, keeping its text.
 //! 5. Up to 20 images of at most 5 MB each are downloaded (or decoded from
 //!    `data:` URIs) and deduplicated by SHA-256. Only PNG, JPEG, GIF and
 //!    WebP are kept, and only when they decode; SVG (which can carry
@@ -563,12 +567,60 @@ fn plain_text(tree: &htmd::node::Tree) -> String {
     out
 }
 
+/// Whether `html`'s elements nest deeper than `limit`, by a scan of its
+/// tags (no tree is built): void elements, `/>`, comments, declarations and
+/// the text of `script`, `style`, `textarea` and `title` don't count.
+fn nests_deeper_than(html: &str, limit: usize) -> bool {
+    const VOID: [&str; 14] =
+        ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+    const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
+    let lower = html.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let (mut depth, mut i) = (0usize, 0usize);
+    while let Some(off) = lower[i..].find('<') {
+        let at = i + off;
+        let rest = &lower[at..];
+        if rest.starts_with("<!--") {
+            i = rest.find("-->").map_or(b.len(), |e| at + e + 3);
+            continue;
+        }
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[1..end];
+        i = at + end + 1;
+        if let Some(name) = tag.strip_prefix('/') {
+            let name = name.trim();
+            if !VOID.contains(&name) {
+                depth = depth.saturating_sub(1);
+            }
+            continue;
+        }
+        let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if name.is_empty() || tag.ends_with('/') || VOID.contains(&name.as_str()) {
+            continue;
+        }
+        if RAW.contains(&name.as_str()) {
+            // Its text is not markup: on to its closing tag.
+            i = lower[i..].find(&format!("</{name}")).map_or(b.len(), |e| i + e);
+            continue;
+        }
+        depth += 1;
+        if depth > limit {
+            return true;
+        }
+    }
+    false
+}
+
 /// Keep the article of `html` (from `url`) as Markdown.
 pub fn extract(html: &str, url: &HttpUrl) -> Article {
     let page_url = url.as_string();
-    let parsed = dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse());
+    let parsed = if nests_deeper_than(html, MAX_NESTING) {
+        None
+    } else {
+        dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok()
+    };
     let (title, byline, published, site_name, content, whole_page) = match parsed {
-        Ok(a) if a.length > 0 => (a.title, a.byline, a.published_time, a.site_name, a.content.to_string(), false),
+        Some(a) if a.length > 0 => (a.title, a.byline, a.published_time, a.site_name, a.content.to_string(), false),
         _ => {
             let body = html
                 .find("<body")
@@ -636,14 +688,64 @@ fn tidy(md: &str) -> String {
     out
 }
 
+/// Whether the byte at `i` is escaped (an odd number of `\` before it).
+fn escaped(b: &[u8], i: usize) -> bool {
+    b[..i].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
+}
+
+/// Longest link text looked back over for its `[`.
+const MAX_LINK_TEXT: usize = 4096;
+
+/// Where the link text that ends at the `]` at `close` starts: its `[`
+/// (unescaped, brackets inside balanced, on the same line and at most
+/// [`MAX_LINK_TEXT`] bytes back), if any.
+fn link_open(b: &[u8], close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut j = close;
+    let floor = close.saturating_sub(MAX_LINK_TEXT);
+    while j > floor {
+        j -= 1;
+        match b[j] {
+            b'\n' => return None,
+            b']' if !escaped(b, j) => depth += 1,
+            b'[' if !escaped(b, j) => {
+                if depth == 0 {
+                    return Some(j);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Spans of `[text](target)` and `![alt](target)`: (start of `(`+1, end before `)`).
+/// An escaped `\]` or `\[` is text, not a link.
 fn link_targets(md: &str) -> Vec<(usize, usize, bool)> {
+    links(md).into_iter().map(|l| (l.start, l.end, l.image)).collect()
+}
+
+/// A link or image in Markdown: `[` (or `!` of `![`) at `open`, the target between `start` and `end`.
+struct Link {
+    open: usize,
+    start: usize,
+    end: usize,
+    image: bool,
+}
+
+fn links(md: &str) -> Vec<Link> {
     let b = md.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i + 1 < b.len() {
-        if b[i] == b']' && b[i + 1] == b'(' {
-            let image = md[..i].rfind('[').is_some_and(|o| o > 0 && b[o - 1] == b'!');
+        if b[i] == b']' && b[i + 1] == b'(' && !escaped(b, i) {
+            let found = link_open(b, i);
+            let Some(open) = found else {
+                i += 1;
+                continue;
+            };
+            let image = open > 0 && b[open - 1] == b'!' && !escaped(b, open - 1);
             let start = i + 2;
             let mut depth = 0;
             let mut j = start;
@@ -658,7 +760,7 @@ fn link_targets(md: &str) -> Vec<(usize, usize, bool)> {
                 j += 1;
             }
             if j < b.len() && b[j] == b')' {
-                out.push((start, j, image));
+                out.push(Link { open: if image { open - 1 } else { open }, start, end: j, image });
                 i = j;
             }
         }
@@ -676,22 +778,52 @@ fn target_url(t: &str) -> &str {
     t.split_whitespace().next().unwrap_or(t)
 }
 
-/// Make every link and image target absolute.
+/// Whether a link or image may point at `url`: not `javascript:`,
+/// `vbscript:` or `data:` (but a `data:image/…` image), in any case, and
+/// with whitespace or control characters anywhere in it ignored, as
+/// browsers ignore them.
+fn safe_target(url: &str, image: bool) -> bool {
+    let bare: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(16).collect::<String>().to_ascii_lowercase();
+    if bare.starts_with("data:") {
+        return image && bare.starts_with("data:image/");
+    }
+    !(bare.starts_with("javascript:") || bare.starts_with("vbscript:"))
+}
+
+/// Make every link and image target absolute, and drop each link and
+/// image whose target isn't [`safe_target`], keeping its text.
 fn absolutize(md: &str, base: &HttpUrl) -> String {
-    let mut out = String::with_capacity(md.len());
-    let mut last = 0;
-    for (s, e, _) in link_targets(md) {
+    // (from, to, replacement), not overlapping: a link inside another's text
+    // (an image in a link) is edited inside it.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for l in links(md) {
+        let (s, e) = (l.start, l.end);
         let target = &md[s..e];
         let url = target_url(target);
+        if !safe_target(target.trim().trim_start_matches('<'), l.image) {
+            // `[text](target)` becomes `text`; an image keeps its alt text.
+            edits.push((l.open, l.open + if l.image { 2 } else { 1 }, String::new()));
+            edits.push((s - 2, e + 1, String::new()));
+            continue;
+        }
         if url.starts_with("data:") || url.starts_with('#') {
             continue;
         }
         let abs = base.join(url);
         if abs != url {
-            out.push_str(&md[last..s]);
-            out.push_str(&target.replacen(url, &abs, 1));
-            last = e;
+            edits.push((s, e, target.replacen(url, &abs, 1)));
         }
+    }
+    edits.sort_by_key(|x| x.0);
+    let mut out = String::with_capacity(md.len());
+    let mut last = 0;
+    for (from, to, with) in edits {
+        if from < last {
+            continue;
+        }
+        out.push_str(&md[last..from]);
+        out.push_str(&with);
+        last = to;
     }
     out.push_str(&md[last..]);
     out
@@ -1009,6 +1141,101 @@ mod tests {
         // Up to the limit, the converter runs as before.
         let html = format!("{}**{}", "<div>".repeat(MAX_NESTING - 3), "</div>".repeat(MAX_NESTING - 3));
         assert_eq!(to_markdown(&format!("<p><b>bold</b></p>{html}")).trim(), "**bold**\n\n\\*\\*");
+    }
+
+    fn page(body: &str) -> Article {
+        extract(&format!("<html><head><title>T</title></head><body>{body}</body></html>"), &HttpUrl::parse("https://e.com/a/b").unwrap())
+    }
+
+    /// A link or image to script or other `data:` is dropped, its text kept,
+    /// whatever its case and whatever whitespace or control characters it
+    /// carries; a `data:image/…` image and ordinary links stay.
+    #[test]
+    fn script_and_data_targets_are_dropped_keeping_the_text() {
+        let base = HttpUrl::parse("https://e.com/a/b").unwrap();
+        for target in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            " \tjavascript:alert(1)",
+            "\u{1}javascript:alert(1)",
+            "java\tscript:alert(1)",
+            "<javascript:alert(1)>",
+            "vbscript:msgbox(1)",
+            "VBSCRIPT:msgbox(1)",
+            "data:text/html;base64,PHNjcmlwdD4=",
+            "DATA:text/html,x",
+            "javascript:alert(1) \"title\"",
+        ] {
+            assert_eq!(absolutize(&format!("a [click]({target}) b"), &base), "a click b", "{target:?}");
+            assert_eq!(absolutize(&format!("![pic]({target})"), &base), "pic", "{target:?}");
+        }
+        assert_eq!(absolutize("![p](data:image/png;base64,iVBOR)", &base), "![p](data:image/png;base64,iVBOR)");
+        assert_eq!(absolutize("[p](data:image/png;base64,iVBOR)", &base), "p", "a link to data: is dropped, even an image's");
+        // An image inside a dropped link stays, made absolute.
+        assert_eq!(absolutize("[![p](x.png)](javascript:go())", &base), "![p](https://e.com/a/x.png)");
+        assert_eq!(absolutize("[ok](/x) [js](javascript:x) [also](y)", &base), "[ok](https://e.com/x) js [also](https://e.com/a/y)");
+        // Through the whole capture: nothing of the scripts reaches the note.
+        let a = page(
+            "<p>Read <a href=\"javascript:alert(1)\">this</a>, <a href=\" JavaScript:alert(2)\">that</a>, \
+             <a href=\"&#1;javascript:alert(3)\">more</a>, <a href=\"vbscript:x\">old</a> and \
+             <a href=\"data:text/html,&lt;script&gt;\">data</a>, or <a href=\"/ok\">fine</a>.</p>\
+             <p><img src=\"javascript:alert(4)\" alt=\"pic\"></p>",
+        );
+        // Every link left is to the web (`&#1;javascript:` is no scheme to a browser either: a
+        // relative path, made absolute).
+        for (s, e, _) in link_targets(&a.markdown) {
+            assert!(target_url(&a.markdown[s..e]).starts_with("https://e.com/"), "{}", a.markdown);
+        }
+        let md = a.markdown.to_lowercase();
+        assert!(!md.contains("(javascript:") && !md.contains("vbscript:") && !md.contains("data:"), "{}", a.markdown);
+        for word in ["this", "that", "more", "old", "data", "[fine](https://e.com/ok)"] {
+            assert!(a.markdown.contains(word), "{word}: {}", a.markdown);
+        }
+    }
+
+    /// Escaped brackets are text: `\[text\](x)` stays as written.
+    #[test]
+    fn escaped_brackets_are_not_links() {
+        let base = HttpUrl::parse("https://e.com/a/b").unwrap();
+        for md in ["\\[text\\](x)", "\\[text](x)", "[a\\](x)", "\\[t\\](javascript:x)"] {
+            assert_eq!(absolutize(md, &base), md);
+            assert!(link_targets(md).is_empty(), "{md}");
+        }
+        // An escaped backslash before the bracket: a link again.
+        assert_eq!(absolutize("\\\\[t](x)", &base), "\\\\[t](https://e.com/a/x)");
+        // From a page: the text "[text](x)" stays text.
+        let a = page("<p>Write [text](x) for a link.</p>");
+        assert!(a.markdown.contains("\\[text\\](x)"), "{}", a.markdown);
+    }
+
+    /// The nesting scan counts elements, not void tags, comments or the
+    /// text of a script.
+    #[test]
+    fn nesting_is_measured_by_a_tag_scan() {
+        let deep = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
+        assert!(!nests_deeper_than(&deep(256), 256));
+        assert!(nests_deeper_than(&deep(257), 256));
+        assert!(nests_deeper_than(&deep(10_000), 256));
+        let flat = format!("{}{}", "<p>a</p><br><img src=x><hr/><!-- <div><div> -->".repeat(5_000), "<div>");
+        assert!(!nests_deeper_than(&flat, 2));
+        let script = format!("<script>{}</script><div>", "<div>".repeat(500));
+        assert!(!nests_deeper_than(&script, 2));
+        assert!(nests_deeper_than("<div><DIV><section>", 2), "any case");
+    }
+
+    /// A page nested deeper than the limit skips the article step: the
+    /// whole body is kept, at once.
+    #[test]
+    fn deeply_nested_pages_skip_the_article_step() {
+        let article = "<article><h1>Ropes</h1><p>Ropes make undo cheap. ".repeat(3) + "</p></article>";
+        let shallow = page(&format!("<div><nav>menu</nav>{article}</div>"));
+        assert!(!shallow.whole_page && shallow.markdown.contains("undo cheap"), "{shallow:?}");
+        // Deeper than the limit: the article step is skipped (it took about 30 s at this depth).
+        let n = 10_000;
+        let t = Instant::now();
+        let deep = page(&format!("{}{article}{}", "<div>".repeat(n), "</div>".repeat(n)));
+        assert!(deep.whole_page && deep.markdown.contains("undo cheap"), "{deep:?}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
 
     #[test]

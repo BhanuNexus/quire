@@ -5,6 +5,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Security
+- **Web capture:** a captured page's links and images that point at `javascript:`, `vbscript:` or `data:` (other than a `data:` image) are dropped, keeping their text.
 - **On-device AI:** text in a note, a tool result or a message can no longer pose as the chat's own markers (`<|im_end|>`, `</tool_response>`) to an on-device model.
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.
 - **Agents:** an agent's `search` and `ask` now rank notes by word statistics from only the notes that agent may see: a word found only in a private zone can no longer bring up one of its visible notes, and search scores no longer shift with hidden notes.
@@ -64,6 +65,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
 - **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server); its text is kept as plain text. A `~` in captured text is now escaped, so it no longer turns into strikethrough.
 - **Sync server:** a device the server refuses (removed, too old, a wrong token, or a body too large) now gets the server's answer even while it sends a large batch; it saw a cut connection instead and kept retrying with smaller batches.
+- **Web capture:** text such as `[text](x)` on a captured page stays text instead of becoming a link, and a very deeply nested page is captured in moments instead of seconds.
 - **Ask:** Ask could miss a note that had just been added, when the question used other words than the note.
 - **Bases:** a formula whose date or duration arithmetic goes out of range (a date plus `"300000000 years"`, say) now shows an error; it gave a wrong date, or left the date unchanged.
 
