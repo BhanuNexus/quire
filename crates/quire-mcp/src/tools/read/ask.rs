@@ -11,7 +11,7 @@ pub(super) fn register() -> Box<dyn Tool> {
     tool(
         "ask",
         "Ask the notes",
-        "Answer a question from the notes with citations to exact passages (each citation names the note, lines and quoted text). It abstains when the notes don't answer it, listing the nearest passages. mode \"extractive\" (default) quotes the best passages; mode \"model\" writes an answer with the person's own AI provider, if they allowed it. Example: {\"question\": \"Why is undo cheap with ropes?\"}.",
+        "Answer a question from the notes with citations to exact passages (each citation names the note, lines and quoted text). It abstains when the notes don't answer it, listing the nearest passages. mode \"extractive\" (default) quotes the best passages; mode \"model\" writes an answer with the person's own AI provider, if they allowed it. Just after the server starts, `meaning: \"loading\"` says it found passages by keyword only. Example: {\"question\": \"Why is undo cheap with ropes?\"}.",
         schema!({"type": "object", "properties": {
                 "question": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6, "description": "How many passages to answer from."},
@@ -21,7 +21,8 @@ pub(super) fn register() -> Box<dyn Tool> {
                 "answer": {"type": "string"}, "abstained": {"type": "boolean"},
                 "citations": {"type": "array", "items": {"type": "object"}}, "by": {"type": "string"},
                 "nearest": {"type": "array", "items": {"type": "object"}, "description": "When it abstains: up to 3 passages that came closest, with anchors (none of them answers)."},
-                "truncated": {"type": "boolean"}},
+                "truncated": {"type": "boolean"},
+                "meaning": {"type": "string", "enum": ["loading"], "description": "Present while meaning search is still loading: passages were found by keyword only."}},
                 "required": ["answer", "abstained", "citations"]}),
         r,
         Access::Read,
@@ -45,6 +46,8 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     // view's (none when it hides a note), for retrieval, the answer and abstaining alike.
     let ix = cx.index.scoped(vis.fingerprint(), vis.predicate());
     let sem = ix.semantic();
+    // Said from the view this call read, at the moment it took it.
+    let meaning_loading = ix.meaning_loading();
     let mut sources = retrieve_in(&ix, &q, k);
     // A second guard, as `search` has: whatever the index returns, nothing the full check (links
     // followed) hides is quoted. At most `k` (20) sources; numbered again from 1 after it.
@@ -154,6 +157,10 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let mut out = json!({"answer": answer, "abstained": abstained, "citations": citations, "by": by, "truncated": truncated});
     if abstained {
         out["nearest"] = nearest.into();
+    }
+    if meaning_loading {
+        out["meaning"] = json!("loading");
+        text.push_str("\n(Meaning search is still loading: passages were found by keyword only.)");
     }
     ToolOutput::ok(text, out).with_links(links)
 }

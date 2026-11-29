@@ -929,6 +929,8 @@ impl AgentPanelUi {
         };
         let (Some(vault), Some(agent)) = (ws.vault().cloned(), ws.agent_store().cloned()) else { return };
         let root = ws.vault_root().map(PathBuf::from);
+        // The workspace's index: the panel's tools search it through their own view.
+        let index = ws.shared_index();
         let device = ws.device().id.clone();
         // 0.11: the context goes through the same policy check as every
         // agent path (revoke, AI off, allow lists, deny zones, locked folders).
@@ -1011,7 +1013,7 @@ impl AgentPanelUi {
                     match slot.as_ref() {
                         Some((k, h)) if *k == key => Some(Arc::clone(h)),
                         _ => {
-                            let h = Arc::new(ToolHost::open(vault, root.as_deref(), agent.clone()));
+                            let h = Arc::new(ToolHost::with_index(vault, root.as_deref(), agent.clone(), index));
                             *slot = Some((key, Arc::clone(&h)));
                             Some(h)
                         }

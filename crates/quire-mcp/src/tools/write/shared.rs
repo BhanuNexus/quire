@@ -134,10 +134,10 @@ pub(super) fn submit(
                     match cx.vault.read_regular(p) {
                         Ok(Some(t)) => {
                             ext.served.store(&t);
-                            cx.index.upsert(p.clone(), t);
+                            cx.upsert(p.clone(), t);
                         }
                         // A link is not a note: never read through it.
-                        Ok(None) => cx.index.remove(p.clone()),
+                        Ok(None) => cx.remove(p.clone()),
                         Err(_) => {}
                     }
                 }
@@ -161,9 +161,9 @@ pub(super) fn apply_approved(cx: &ToolCx<'_>, path: &NotePath, mut cs: ChangeSet
             if let SubmitOutcome::Applied { versions } = &out {
                 for (p, _) in versions {
                     match cx.vault.read_regular(p) {
-                        Ok(Some(t)) => cx.index.upsert(p.clone(), t),
+                        Ok(Some(t)) => cx.upsert(p.clone(), t),
                         // A link is not a note: never read through it.
-                        Ok(None) => cx.index.remove(p.clone()),
+                        Ok(None) => cx.remove(p.clone()),
                         Err(_) => {}
                     }
                 }

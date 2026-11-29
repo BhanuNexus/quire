@@ -319,6 +319,8 @@ pub(crate) struct Found {
     pub(crate) segments: Vec<Segment>,
     /// Notes to read and parse.
     pub(crate) parse: Vec<NotePath>,
+    /// A usable `records.idx` was there.
+    pub(crate) usable: bool,
 }
 
 /// The cache of one vault, as the index worker keeps it.
@@ -343,6 +345,14 @@ pub(crate) struct Store {
     /// Segments holding a copy of a note whose row was dropped (damage):
     /// written again at the next flush, without that copy.
     rewrite: BTreeSet<u64>,
+    /// The rows were checked against the segments on disk since this
+    /// process became the writer.
+    rows_checked: bool,
+    /// How long the cache waits for quiet before a flush.
+    quiet: Duration,
+    /// Flushes that wrote something, and the bytes they wrote.
+    pub(crate) flushes: u64,
+    pub(crate) written: u64,
 }
 
 impl Store {
@@ -363,6 +373,10 @@ impl Store {
             removal: None,
             kept_newer: false,
             rewrite: BTreeSet::new(),
+            rows_checked: false,
+            quiet: Duration::from_secs(30),
+            flushes: 0,
+            written: 0,
         })
     }
 
@@ -397,13 +411,13 @@ impl Store {
             if !newer_format(&index_file) && self.writer() {
                 self.purge();
             }
-            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect() };
+            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
         };
         if any_locked(&self.vault, rows.keys()) {
             // A folder was locked while no process here could purge (by
             // 0.13, or with Quire closed): nothing of it is read.
             self.purge();
-            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect() };
+            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
         }
         let mut wanted: BTreeMap<u64, Vec<(u32, NotePath)>> = BTreeMap::new();
         let mut parse = Vec::new();
@@ -437,7 +451,7 @@ impl Store {
             self.removal.get_or_insert_with(Instant::now);
             self.touch();
         }
-        Found { segments, parse }
+        Found { segments, parse, usable: true }
     }
 
     /// The note `p` is indexed with text of `hash`.
@@ -504,10 +518,15 @@ impl Store {
         if self.kept_newer {
             return None;
         }
-        let last = self.last_change? + Duration::from_secs(30);
+        let last = self.last_change? + self.quiet;
         let first = self.first_change? + Duration::from_mins(5);
         let due = last.min(first);
         Some(self.removal.map_or(due, |r| due.min(r + Duration::from_mins(1))))
+    }
+
+    /// Wait `quiet` without changes before a flush instead of 30 s (tests).
+    pub(crate) const fn set_quiet(&mut self, quiet: Duration) {
+        self.quiet = quiet;
     }
 
     /// Whether this process holds the writer lock (taking it if free).
@@ -531,9 +550,9 @@ impl Store {
 
     /// Write the cache for what `ix` holds now (see the module docs).
     /// `Ok(false)`: another process writes, or the cache is a newer
-    /// build's; nothing was written. Gives up before replacing
-    /// `records.idx` once `deadline` passed (what it wrote is then
-    /// unreferenced and deleted by the next flush).
+    /// build's, and nothing was written; or `deadline` passed while
+    /// segments were written: `records.idx` then holds what was written,
+    /// and the rest stays to write at the next flush.
     pub(crate) fn flush(&mut self, ix: &Index, deadline: Option<Instant>) -> std::io::Result<bool> {
         let done = self.try_flush(ix, deadline);
         if !matches!(done, Ok(true)) {
@@ -551,6 +570,13 @@ impl Store {
     fn try_flush(&mut self, ix: &Index, deadline: Option<Instant>) -> std::io::Result<bool> {
         if self.kept_newer || !self.writer() {
             return Ok(false);
+        }
+        if !self.rows_checked {
+            // Rows read while another process wrote (this one was a reader
+            // then) may name segments that writer has deleted since: those
+            // notes are written again rather than left as dangling rows.
+            self.rows_checked = true;
+            self.drop_rows_without_segment();
         }
         // A newer build's `records.idx` is left alone (P3), so no segment is
         // written either: nothing would ever reference it.
@@ -582,7 +608,8 @@ impl Store {
             return Ok(true);
         }
         let mut rows = kept;
-        for part in write.chunks(SEGMENT_NOTES) {
+        let mut parts = write.chunks(SEGMENT_NOTES);
+        for part in parts.by_ref() {
             let entries: Vec<Entry<'_>> = part.iter().filter_map(|p| entry(ix, p)).collect();
             if entries.is_empty() {
                 continue;
@@ -606,20 +633,28 @@ impl Store {
                 rows.insert(e.rec.path.clone(), Row { hash, segment: id, slot: u32::try_from(slot).unwrap_or(u32::MAX), modified });
             }
             if deadline.is_some_and(|d| Instant::now() > d) {
-                return Ok(false);
+                // Out of time: the index file below keeps what was written
+                // (the rest is written at the next flush, or parsed at the next start).
+                break;
             }
         }
+        let left: BTreeSet<NotePath> = parts.flatten().cloned().collect();
         let paths: Vec<&NotePath> = rows.keys().collect();
         if !self.checked_put(&self.dir.join(INDEX_FILE), Kind::RECORDS_INDEX, &encode_index(&rows), &paths)? {
             return Ok(false);
         }
         let live: BTreeSet<u64> = rows.values().map(|r| r.segment).collect();
         self.rows = rows;
-        self.dirty.clear();
+        self.flushes += 1;
         self.rewrite.clear();
-        (self.first_change, self.last_change, self.removal) = (None, None, None);
+        self.removal = None;
         self.delete_unreferenced(&live);
-        Ok(true)
+        let done = left.is_empty();
+        self.dirty = left;
+        if done {
+            (self.first_change, self.last_change) = (None, None);
+        }
+        Ok(done)
     }
 
     /// Write one file, with the locked-folder check just before and just
@@ -630,6 +665,7 @@ impl Store {
             self.purge();
             return Ok(false);
         }
+        self.written = self.written.saturating_add(u64::try_from(body.len()).unwrap_or(u64::MAX));
         match put(file, kind, body)? {
             cache::Written::KeptNewer => {
                 self.kept_newer = true;
@@ -646,6 +682,22 @@ impl Store {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Drop every row whose segment file is gone; its note is written again.
+    fn drop_rows_without_segment(&mut self) {
+        let ids: BTreeSet<u64> = self.rows.values().map(|r| r.segment).collect();
+        let gone: BTreeSet<u64> = ids.into_iter().filter(|id| !self.dir.join(segment_name(*id)).exists()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let lost: Vec<NotePath> = self.rows.iter().filter(|(_, r)| gone.contains(&r.segment)).map(|(p, _)| p.clone()).collect();
+        for p in lost {
+            self.rows.remove(&p);
+            if self.current.contains_key(&p) {
+                self.dirty.insert(p);
+            }
+        }
     }
 
     fn delete_unreferenced(&self, live: &BTreeSet<u64>) {

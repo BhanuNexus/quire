@@ -16,6 +16,11 @@ mod commands;
 use std::process::ExitCode;
 
 fn run(args: &[String]) -> Result<(), String> {
+    // `--no-cache` before the command name: `quire-cli --no-cache search …`.
+    if args.first().is_some_and(|a| a == "--no-cache") {
+        commands::set_no_cache();
+        return run(&args[1..]);
+    }
     match commands::arg(args, 0)? {
         "--version" | "-V" | "version" => {
             println!("quire-cli {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "typeset") { "" } else { " (Lite)" });
@@ -41,7 +46,7 @@ fn run(args: &[String]) -> Result<(), String> {
             // an argument itself; commands read flags only from the options
             // part (`commands::options`), so after it every word is text for
             // every command.
-            let mut rest = args.to_vec();
+            let mut rest = commands::take_no_cache(args);
             if let Some(i) = rest.iter().skip(1).position(|a| a == "--") {
                 rest.remove(i + 1);
                 commands::set_literal_from(i + 1);

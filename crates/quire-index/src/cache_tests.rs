@@ -874,3 +874,324 @@ fn a_cached_reload_and_a_vault_switch_rebuild_the_meaning_index() {
     assert_eq!(rows, want, "only the new vault's notes");
     assert!(rows.iter().all(|p| p.as_str().starts_with("Elsewhere/")), "{rows:?}");
 }
+
+/// A reader loads while the writer keeps deleting and rewriting the cache
+/// (the app writing while `quire-cli mcp` starts): every load the reader
+/// makes, whatever state it finds the files in (no index file, an index
+/// naming segments not written yet or already deleted), answers exactly as
+/// a cold load, and the reader writes nothing.
+#[test]
+fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 30);
+    let want = cold(&v);
+    let writer = service(&v);
+    writer.flush_cache();
+    let stop = Arc::new(AtomicBool::new(false));
+    let churn = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(Ordering::Relaxed) || rounds < 3 {
+                writer.purge_cache();
+                writer.flush_cache();
+                rounds += 1;
+            }
+            (writer, rounds)
+        })
+    };
+    for _ in 0..12 {
+        let reader = service(&v);
+        assert_eq!(view(&reader.read()), want, "a reader during a rewrite");
+        reader.flush_cache();
+        assert_eq!(reader.cache_writes(), (0, 0), "a reader never writes");
+    }
+    stop.store(true, Ordering::Relaxed);
+    let (writer, rounds) = churn.join().expect("writer");
+    assert!(rounds >= 3, "the writer rewrote the cache while the readers loaded");
+    writer.flush_cache();
+    drop(writer);
+    let warm = service(&v);
+    assert_eq!(warm.notes_read(), 0, "the writer's last cache is whole");
+    assert_eq!(view(&warm.read()), want);
+}
+
+/// A reader that becomes the writer when the first one quits must not write
+/// rows naming segments that writer deleted after the reader loaded: it
+/// writes those notes again.
+#[test]
+fn a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 8);
+    let a = service(&v);
+    a.flush_cache();
+    let b = service(&v);
+    assert_eq!(b.notes_read(), 0);
+    // The writer rewrites its only segment (a changed note) and deletes the old one.
+    put(dir.path(), "F1/N1.md", &note(1, 7));
+    a.upsert(np("F1/N1.md"), note(1, 7));
+    a.flush();
+    a.flush_cache();
+    drop(a);
+    // The reader sees the same change (its watcher), then takes over.
+    b.upsert(np("F1/N1.md"), note(1, 7));
+    b.flush();
+    b.flush_cache();
+    assert!(b.cache_writes().0 >= 1, "the reader took over");
+    drop(b);
+    let (on_disk, used) = segments(&v);
+    assert_eq!(on_disk, used, "every row names a segment that is there");
+    let c = service(&v);
+    assert_eq!(c.notes_read(), 0, "no dangling row: nothing is parsed again");
+    assert_eq!(view(&c.read()), cold(&v));
+}
+
+fn one_shot(v: &Vault) -> IndexService {
+    let svc = IndexService::spawn();
+    svc.set_cache_writes(CacheWrites::WhenStale);
+    svc.load_cached(v.clone(), Manifest::open(v));
+    svc.flush();
+    svc
+}
+
+/// A one-shot command writes the cache only when it is missing or more than
+/// 5 % of the notes were parsed; the report says what the load did.
+#[test]
+fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 40);
+    let first = one_shot(&v);
+    let r = first.load_report();
+    assert!(r.cached && !r.cache_found && r.writes, "{r:?}");
+    assert_eq!((r.notes, r.from_cache, r.parsed), (40, 0, 40));
+    assert_eq!(r.hashed, 40, "a first scan hashes every file");
+    drop(first);
+    let idx = cache_dir(&v).join("records.idx");
+    let written = std::fs::read(&idx).expect("a one-shot command writes a missing cache");
+    // Nothing changed: read only, and a warm start opens no file.
+    let warm = one_shot(&v);
+    let r = warm.load_report();
+    assert!(r.cache_found && !r.writes, "{r:?}");
+    assert_eq!((r.from_cache, r.parsed, r.files_opened()), (40, 0, 0));
+    assert_eq!(view(&warm.read()), cold(&v));
+    drop(warm);
+    assert_eq!(std::fs::read(&idx).expect("read"), written);
+    // Two of 40 notes changed (5 %): still read only; the stale notes are parsed.
+    for i in [1, 2] {
+        put(dir.path(), &format!("F{}/N{i}.md", i % 3), &note(i, 3));
+    }
+    let few = one_shot(&v);
+    let r = few.load_report();
+    assert_eq!((r.from_cache, r.parsed, r.hashed, r.writes), (38, 2, 2, false), "{r:?}");
+    assert_eq!(view(&few.read()), cold(&v));
+    drop(few);
+    assert_eq!(std::fs::read(&idx).expect("read"), written);
+    // A third (7.5 %): written.
+    put(dir.path(), "F0/N3.md", &note(3, 3));
+    let more = one_shot(&v);
+    assert!(more.load_report().writes);
+    drop(more);
+    assert_ne!(std::fs::read(&idx).expect("read"), written);
+    let warm = one_shot(&v);
+    assert_eq!(warm.load_report().parsed, 0);
+    assert_eq!(view(&warm.read()), cold(&v));
+}
+
+/// A flush out of time (on exit) keeps what it wrote: the index file names
+/// the segments written so far, and the next flush writes the rest.
+#[test]
+fn a_flush_out_of_time_keeps_what_it_wrote() {
+    let dir = tempfile::tempdir().expect("temp");
+    let n = st::SEGMENT_NOTES + 88;
+    let v = vault_of(dir.path(), n);
+    let svc = IndexService::spawn();
+    svc.load(v.clone());
+    svc.flush();
+    let m = Manifest::open(&v);
+    m.scan().expect("scan");
+    let mut store = Store::open(&v).expect("on disk");
+    let ix = svc.read();
+    for p in ix.paths() {
+        store.note(&p, m.get(&p).expect("listed").hash, 0);
+    }
+    let rows = |v: &Vault| {
+        cache::read(&cache_dir(v).join("records.idx"), Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION)
+            .and_then(|b| st::decode_index(&b))
+            .map_or(0, |r| r.len())
+    };
+    // A deadline already past: one segment, then the index file.
+    assert!(!store.flush(&ix, Some(std::time::Instant::now())).expect("io"), "not all written");
+    assert_eq!(rows(&v), st::SEGMENT_NOTES);
+    let (on_disk, used) = segments(&v);
+    assert_eq!(on_disk, used);
+    assert!(store.flush(&ix, None).expect("io"));
+    assert_eq!(rows(&v), n);
+    drop(ix);
+    drop(store);
+    drop(svc);
+    let warm = service(&v);
+    assert_eq!(warm.notes_read(), 0);
+    assert_eq!(view(&warm.read()), cold(&v));
+}
+
+/// Vault A's notes in `F*/`, vault B's in `G/`: distinct paths, so a fit set
+/// says which vault it was made from.
+fn two_vaults(dir: &Path) -> (Vault, Vault) {
+    let a = vault_of(&dir.join("a"), 12);
+    for i in 0..12 {
+        put(&dir.join("b"), &format!("G/B{i}.md"), &format!("# B {i}\n\nrope undo betazq word{i} [[B{}]]\n", (i + 1) % 12));
+    }
+    (a, Vault::open_local(dir.join("b")).expect("vault"))
+}
+
+/// A switch drops the last vault's meaning model at once, and a fit of it
+/// still running when the switch came is never published: the next vault
+/// is searched by keyword until its own model is built, which holds only
+/// its notes.
+#[test]
+fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (a, b) = two_vaults(dir.path());
+    let svc = service(&a);
+    svc.flush_semantic();
+    assert!(svc.semantic().expect("A's model").fitted().iter().all(|p| p.as_str().starts_with('F')));
+    // Hold A's next fit until the switch is done.
+    let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(1);
+    let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
+    let first = Arc::new(AtomicBool::new(true));
+    svc.set_fit_hook(Some(Arc::new(move || {
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = started_tx.send(());
+            let _ = go_rx.recv();
+        }
+    })));
+    // A reload of A: its fit starts and waits.
+    svc.load_cached(a.clone(), Manifest::open(&a));
+    svc.flush();
+    started_rx.recv().expect("A's fit started");
+    svc.detach();
+    svc.load_cached(b.clone(), Manifest::open(&b));
+    svc.flush();
+    assert!(svc.semantic().is_none(), "no model of A serves B");
+    assert!(svc.meaning_loading(), "B is searched by keyword meanwhile");
+    go_tx.send(()).expect("release");
+    svc.flush_semantic();
+    let model = svc.semantic().expect("B's model");
+    assert!(!model.fitted().is_empty() && model.fitted().iter().all(|p| p.as_str().starts_with("G/")), "{:?}", model.fitted());
+    let ix = svc.read();
+    assert!(ix.paths().iter().all(|p| p.as_str().starts_with("G/")));
+}
+
+/// An update sent by a holder bound to vault A (a tool's write, a watcher
+/// event) whose turn comes after the index switched to B is dropped, even
+/// when the switch and the update are in one batch; one bound to B applies.
+#[test]
+fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (a, b) = two_vaults(dir.path());
+    let svc = service(&a);
+    let epoch_a = svc.bound_to(&vault_folder(&a).expect("on disk")).expect("holds A");
+    // The forced interleaving: the update is queued after the switch.
+    svc.detach();
+    svc.load_cached(b.clone(), Manifest::open(&b));
+    svc.upsert_bound(np("G/B0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.remove_bound(np("G/B1.md"), Some(epoch_a));
+    svc.upsert_bound(np("F0/N0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.flush();
+    {
+        let ix = svc.read();
+        assert!(ix.source(&np("G/B0.md")).is_some_and(|s| !s.contains(MARKER)), "B's note keeps B's text");
+        assert!(ix.get(&np("G/B1.md")).is_some(), "B's note stays");
+        assert!(ix.get(&np("F0/N0.md")).is_none(), "A's note doesn't enter B's index");
+        assert!(ix.search(MARKER, 5).is_empty());
+    }
+    let epoch_b = svc.bound_to(&vault_folder(&b).expect("on disk")).expect("holds B");
+    assert!(svc.bound_to(&vault_folder(&a).expect("on disk")).is_none());
+    put(&dir.path().join("b"), "G/B0.md", &format!("# B 0 {MARKER}\n"));
+    svc.upsert_bound(np("G/B0.md"), format!("# B 0 {MARKER}\n"), Some(epoch_b));
+    svc.flush();
+    assert_eq!(svc.read().search(MARKER, 5).len(), 1, "an update bound to B applies");
+}
+
+/// A one-shot load that doesn't write the cache (few notes changed) must not
+/// wake for a flush it will never make: before, the first due time fired
+/// again and again, a busy loop until the process ended.
+#[test]
+fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 40);
+    drop(service(&v));
+    put(dir.path(), "F1/N1.md", &note(1, 5));
+    let svc = IndexService::spawn();
+    svc.set_cache_quiet(Duration::from_millis(20));
+    svc.set_cache_writes(CacheWrites::WhenStale);
+    svc.load_cached(v.clone(), Manifest::open(&v));
+    svc.flush();
+    let r = svc.load_report();
+    assert!(r.parsed == 1 && !r.writes, "{r:?}");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(svc.flush_wakeups(), 0, "no wake-up for a flush this process won't make");
+    // A writer with the same short wait wakes for its flush, once or so, and not again.
+    let w = IndexService::spawn();
+    w.set_cache_quiet(Duration::from_millis(20));
+    w.load_cached(v.clone(), Manifest::open(&v));
+    w.flush();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!((1..=3).contains(&w.flush_wakeups()), "{}", w.flush_wakeups());
+}
+
+/// An update with the text the index holds already (a watcher's creation
+/// event delivered after the load read the file, as `FSEvents` on macOS does)
+/// changes nothing: the note keeps the file's time, as a load from the
+/// cache gives it. A new text is an update and takes the update's time.
+#[test]
+fn an_update_with_the_same_text_keeps_the_notes_time() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 6);
+    let p = np("F1/N4.md");
+    let svc = IndexService::spawn();
+    svc.load(v.clone());
+    svc.flush();
+    let at_load = svc.read().modified(&p).expect("a time");
+    let version = svc.version();
+    svc.upsert(p.clone(), note(4, 0));
+    svc.flush();
+    assert_eq!(svc.read().modified(&p), Some(at_load), "the same text: the file's time stays");
+    assert_eq!(view(&svc.read()), cold(&v));
+    assert!(svc.version() > version);
+    // Through the cache as well.
+    drop(svc);
+    let warm = service(&v);
+    let cached = warm.read().modified(&p);
+    warm.upsert(p.clone(), note(4, 0));
+    warm.flush();
+    assert_eq!(warm.read().modified(&p), cached);
+    // A real change, written now, takes the file's new time.
+    std::fs::write(dir.path().join("F1/N4.md"), note(4, 9)).expect("write");
+    warm.upsert(p.clone(), note(4, 9));
+    warm.flush();
+    assert!(warm.read().modified(&p).expect("a time") > at_load + 30 * 60 * 1000);
+    assert_eq!(view(&warm.read()), cold(&v));
+}
+
+/// A note rewritten with the same text (or touched) gets the file's new
+/// time without being indexed again: what a cold load reports.
+#[test]
+fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 6);
+    let p = np("F2/N5.md");
+    let svc = service(&v);
+    let before = svc.read().modified(&p).expect("a time");
+    let f = dir.path().join("F2/N5.md");
+    let newer = SystemTime::now() - Duration::from_mins(5);
+    std::fs::write(&f, note(5, 0)).expect("write");
+    std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(newer)).expect("time");
+    let version = svc.version();
+    svc.upsert(p.clone(), note(5, 0));
+    svc.flush();
+    let now = svc.read().modified(&p).expect("a time");
+    assert!(now > before, "the file's newer time");
+    assert_eq!(view(&svc.read()), cold(&v), "as a cold load reports it");
+    assert!(svc.version() > version);
+}

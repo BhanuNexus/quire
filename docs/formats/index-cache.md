@@ -104,7 +104,12 @@ Every field of `NoteRecord` and of `quire_markdown`'s `Heading`, `Link`,
   can take over.
 * **Flushes.** When the index has been quiet for 30 s, at most every 5
   minutes while it stays busy, within 60 s of removing a note, and on clean
-  exit (given up after 2 s). A flush writes the changed notes into new
+  exit (stopped after 2 s: `records.idx` then names the segments written so
+  far, and the rest is written at the next flush or parsed at the next
+  start). A one-shot `quire-cli` command writes only when the cache was
+  missing or more than 5 % of the notes had to be parsed, and then on exit
+  without the 2 s bound. `quire-cli mcp` and `serve` read and write it like
+  the app. A flush writes the changed notes into new
   segments, writes again without them every segment that held a removed
   or replaced note, replaces `records.idx`, then deletes every segment
   `records.idx` does not reference. Above 256 segments it writes them all

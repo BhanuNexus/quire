@@ -12,6 +12,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use quire_agent::{Actor, AgentStore, Mode, Via};
 use quire_app::index::IndexService;
@@ -133,14 +134,20 @@ pub fn panel_actor(provider: &str, label: &str, model: Option<&str>, device: &st
 // ------------------------------------------------------------------ tools
 
 /// The vault, an index of it, the agent store and the tool registry, for
-/// the panel's thread. Opening it indexes the vault (do it off the UI thread).
+/// the panel's thread.
+///
+/// [`Self::open`] indexes the vault (do it off the UI thread); the desktop
+/// uses [`Self::with_index`] and the workspace's index.
 pub struct ToolHost {
     vault: Vault,
-    index: IndexService,
+    index: Arc<IndexService>,
     agent: AgentStore,
     served: ServedCache,
     registry: ToolRegistry,
     watcher: Option<VaultWatcher>,
+    /// With a shared index: the vault folder it must hold for a tool to run
+    /// (after a vault switch it holds another vault's notes).
+    bound: Option<std::path::PathBuf>,
 }
 
 impl ToolHost {
@@ -149,8 +156,27 @@ impl ToolHost {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush();
+        let mut host = Self::with_index(vault, root, agent, Arc::new(index));
+        host.bound = None;
+        host
+    }
+
+    /// Over an index of `vault` that someone else keeps (the desktop
+    /// workspace's): nothing is indexed again.
+    ///
+    /// The index follows the workspace from vault to vault, so it is used only
+    /// while it holds this one: before each tool call the index must hold `vault`
+    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
+    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
+    /// the answer is a `vault_switching` error and nothing read is given out.
+    /// Updates this host sends carry that count and are dropped if the index
+    /// holds another vault by their turn; watcher events are ignored while it
+    /// does. Each caller still reads through its own view of the index (keyed
+    /// by its visibility), never the whole index.
+    pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
-        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher }
+        let bound = Some(quire_app::index::vault_folder(&vault).unwrap_or_default());
+        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher, bound }
     }
 
     pub const fn vault(&self) -> &Vault {
@@ -162,13 +188,21 @@ impl ToolHost {
     }
 
     /// The index the tools search (tests turn its meaning search off).
-    pub const fn index(&self) -> &IndexService {
+    pub fn index(&self) -> &IndexService {
         &self.index
     }
 
     /// Take in edits made since the last call (the editor, other agents).
     pub fn refresh(&self) {
         let Some(w) = &self.watcher else { return };
+        // A shared index holding another vault takes nothing from this vault's watcher.
+        let epoch = match &self.bound {
+            Some(r) => match self.index.bound_to(r) {
+                Some(e) => Some(e),
+                None => return,
+            },
+            None => None,
+        };
         let events: Vec<VaultEvent> = w.events.try_iter().collect();
         if events.is_empty() {
             return;
@@ -177,12 +211,12 @@ impl ToolHost {
             // A change to a link (or below a linked folder) is a removal: never read through it.
             match ev.regular(&self.vault) {
                 VaultEvent::Changed(p) => match self.vault.read_regular(&p) {
-                    Ok(Some(src)) => self.index.upsert(p, src),
+                    Ok(Some(src)) => self.index.upsert_bound(p, src, epoch),
                     // Swapped for a link between the event and the read: gone.
-                    Ok(None) => self.index.remove(p),
+                    Ok(None) => self.index.remove_bound(p, epoch),
                     Err(_) => {}
                 },
-                VaultEvent::Removed(p) => self.index.remove(p),
+                VaultEvent::Removed(p) => self.index.remove_bound(p, epoch),
                 VaultEvent::AttachmentChanged(_) | VaultEvent::AttachmentRemoved(_) => {}
             }
         }
@@ -220,12 +254,31 @@ impl ToolHost {
         if matches!(tool.spec().access, Access::Network | Access::Ask) {
             return ToolOutput::error("denied_by_policy", "this tool isn't available in the agent panel");
         }
+        // A shared index must hold this vault before the call and still after it.
+        let epoch = match &self.bound {
+            Some(root) => match self.index.bound_to(root) {
+                Some(e) => Some(e),
+                None if !self.index.has_held_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
+                None => return ToolOutput::error("vault_switching", VAULT_SWITCHING),
+            },
+            None => None,
+        };
         self.refresh();
-        let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true);
+        let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true).with_epoch(epoch);
         let ext = CallExt::basic(&self.served, true);
-        tool.call_with(&cx, &ext, args)
+        let out = tool.call_with(&cx, &ext, args);
+        if epoch.is_some_and(|e| !self.index.still_bound(e)) {
+            return ToolOutput::error("vault_switching", VAULT_SWITCHING);
+        }
+        out
     }
 }
+
+/// What a tool answers in the agent panel while Quire opens the vault.
+const VAULT_OPENING: &str = "Quire is still opening the vault; try again in a moment.";
+
+/// What a tool answers in the agent panel while Quire switches vaults.
+const VAULT_SWITCHING: &str = "Quire switched to another vault during this conversation; start a new one to use that vault's notes.";
 
 // ------------------------------------------------------------------ summaries
 

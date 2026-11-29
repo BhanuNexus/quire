@@ -152,7 +152,9 @@ pub struct Workspace {
     vault_root: Option<PathBuf>,
     /// 0.12: a file opened on its own, outside any vault (`open_single_file`).
     single_file: Option<PathBuf>,
-    pub(crate) index: IndexService,
+    /// Shared with the agent panel and the in-app MCP server, which search
+    /// through it instead of indexing the vault again.
+    pub(crate) index: Arc<IndexService>,
     /// The vault's manifest, which the index loads through (with its
     /// startup cache) once the deferred start runs.
     manifest: Option<quire_vault::changes::Manifest>,
@@ -209,7 +211,7 @@ impl Workspace {
             vault: None,
             vault_root: None,
             single_file: None,
-            index: IndexService::spawn(),
+            index: Arc::new(IndexService::spawn()),
             manifest: None,
             verify: crate::manifest_verify::VerifyState::default(),
             watcher: None,
@@ -330,6 +332,13 @@ impl Workspace {
 
     pub fn index(&self) -> &IndexService {
         &self.index
+    }
+
+    /// The index service itself, for the agent panel and the in-app MCP
+    /// server: one index per process. It follows this workspace's vault
+    /// (a vault switch empties it and loads the new one).
+    pub fn shared_index(&self) -> Arc<IndexService> {
+        Arc::clone(&self.index)
     }
 
     pub fn open_vault(&mut self, root: &Path) -> Result<(), String> {

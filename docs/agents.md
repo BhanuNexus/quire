@@ -61,6 +61,10 @@ server listens on `127.0.0.1:7311` and every request needs a token:
   notes:read,notes:propose [--expires 30d]`, or Settings → Connections.
   `token list` and `token revoke N` manage them.
 
+The server inside the app and the agent panel search the app's own index of
+the vault, so when Settings → AI uses an embeddings endpoint for meaning
+search, agents' searches send their query text to that endpoint too.
+
 Quire terminates no TLS. For access from another computer, put an HTTPS
 reverse proxy or tunnel in front and set the public URL. Requests whose
 `Origin` isn't the public URL's, or whose `Host` isn't Quire's address,

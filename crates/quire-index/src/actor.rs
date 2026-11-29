@@ -110,6 +110,14 @@ pub enum IndexMsg {
     Detach,
     /// Write the startup cache now (if this process is its writer), then reply.
     FlushCache(Sender<()>),
+    /// `msg` (an `Upsert` or a `Remove`), only if the index still holds the
+    /// vault it held at `epoch` ([`IndexService::bound_to`]) when the
+    /// message's turn comes: a change made in one vault never reaches the
+    /// index of the next one.
+    Bound {
+        epoch: u64,
+        msg: Box<Self>,
+    },
     Shutdown,
 }
 
@@ -133,6 +141,106 @@ struct Shared {
     semantic_fits: AtomicU64,
     /// Notes read from disk and parsed by the last load.
     read: AtomicUsize,
+    /// A one-shot process: the cache is written only when it is missing or stale.
+    one_shot: AtomicBool,
+    /// What the last load did and how long each phase took.
+    report: Mutex<LoadReport>,
+    /// Cache flushes that wrote something, and the bytes they wrote.
+    flushes: AtomicU64,
+    written: AtomicU64,
+    /// Tests: how long the cache waits for quiet before a flush (0: 30 s),
+    /// and how often the worker woke for a flush.
+    quiet_ms: AtomicU64,
+    flush_wakeups: AtomicU64,
+    /// A vault's notes have been in place at least once.
+    held_once: AtomicBool,
+    /// The vault the index holds (its folder), and how many times that
+    /// changed ([`IndexService::bound_to`]).
+    binding: Mutex<(u64, Option<std::path::PathBuf>)>,
+}
+
+/// The folder of `vault`, as [`IndexService::bound_to`] compares it (`None`
+/// for a vault with no place on disk).
+pub fn vault_folder(vault: &Vault) -> Option<std::path::PathBuf> {
+    vault.storage().absolute(&NotePath::new(""))
+}
+
+/// The vault folder the index holds now.
+fn holds(shared: &Shared) -> Option<std::path::PathBuf> {
+    shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1.clone()
+}
+
+/// Say which vault the index holds: `None` before anything of a load or a
+/// detach is installed, and the vault's folder once its notes are in place.
+/// Each call counts as a change, so a holder that saw this vault and the
+/// same count before and after reading read only this vault's notes.
+fn bind(shared: &Shared, root: Option<std::path::PathBuf>) {
+    let mut b = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    b.0 += 1;
+    if root.is_some() {
+        shared.held_once.store(true, Ordering::Release);
+    }
+    b.1 = root;
+}
+
+/// When a process that loads through the startup cache writes it
+/// (`docs/design/0.14-index-startup.md` §3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheWrites {
+    /// When quiet, at most every 5 minutes while busy, and on clean exit
+    /// within 2 s: the app, `quire-cli mcp`, `serve`.
+    #[default]
+    Always,
+    /// A one-shot command: only when the cache was missing or more than
+    /// 5 % of the notes had to be parsed, and then on exit without the 2 s
+    /// bound (or at [`IndexService::flush_cache`]).
+    WhenStale,
+}
+
+/// What the last load did, phase by phase (`quire-cli index --timings`).
+/// Times are ms from the start of the load.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadReport {
+    /// Through the startup cache ([`IndexService::load_cached`]).
+    pub cached: bool,
+    /// A usable cache was there.
+    pub cache_found: bool,
+    /// This process will write the cache (by its [`CacheWrites`] rule; only
+    /// if it gets the writer lock).
+    pub writes: bool,
+    /// Notes indexed.
+    pub notes: usize,
+    /// Notes installed from the cache.
+    pub from_cache: usize,
+    /// Notes read from their files and parsed.
+    pub parsed: usize,
+    /// Files the manifest's scan opened to hash.
+    pub hashed: usize,
+    /// The manifest's scan.
+    pub scan_ms: f64,
+    /// Installing cached records (keyword search complete for them).
+    pub install_ms: f64,
+    /// Decoding the cached texts.
+    pub texts_ms: f64,
+    /// Reading and parsing the notes the cache didn't have.
+    pub parse_ms: f64,
+    /// Building the link graph.
+    pub graph_ms: f64,
+    /// Until keyword search was complete for every note.
+    pub keyword_ms: f64,
+    /// Until everything (texts, graph) was in place.
+    pub total_ms: f64,
+}
+
+impl LoadReport {
+    /// Files of the vault the load opened: hashed by the scan, or read to parse.
+    pub fn files_opened(&self) -> usize {
+        self.hashed + self.parsed
+    }
+}
+
+fn ms_since(t: std::time::Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
 
 type SharedSemantic = Arc<RwLock<Option<Arc<SemanticIndex>>>>;
@@ -182,6 +290,8 @@ pub struct Scoped<'a> {
     scope: Arc<Scope>,
     /// The meaning model, only if the view may use it.
     semantic: Option<Arc<SemanticIndex>>,
+    /// No meaning model was built yet when the view was taken.
+    loading: bool,
 }
 
 impl Scoped<'_> {
@@ -190,6 +300,13 @@ impl Scoped<'_> {
     /// it was fitted on is one the view may read (`docs/design/0.14-agent-index.md` §3.11).
     pub fn semantic(&self) -> Option<&SemanticIndex> {
         self.semantic.as_deref()
+    }
+
+    /// This view's search is by keyword only because the meaning model isn't
+    /// built yet, and it would get one: it hides no note. (A view that hides
+    /// notes has no meaning search for now, loading or not.)
+    pub fn meaning_loading(&self) -> bool {
+        self.loading && self.semantic.is_none() && self.scope.hides_nothing()
     }
 
     /// How searches count through this view.
@@ -249,8 +366,19 @@ impl Scoped<'_> {
     }
 }
 
+/// Index services spawned in this process.
+static SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
 impl IndexService {
+    /// How many index services this process has spawned (each holds a whole
+    /// index of a vault: the desktop shares one between the workspace, the
+    /// agent panel and the in-app MCP server).
+    pub fn spawned() -> usize {
+        SPAWNED.load(Ordering::Relaxed)
+    }
+
     pub fn spawn() -> Self {
+        SPAWNED.fetch_add(1, Ordering::Relaxed);
         let index = Arc::new(RwLock::new(Index::new()));
         let shared = Arc::new(Shared::default());
         let semantic: SharedSemantic = Arc::new(RwLock::new(None));
@@ -263,11 +391,12 @@ impl IndexService {
             let shared = Arc::clone(&shared);
             let sem_tx = sem_tx.clone();
             let scopes = Arc::clone(&scopes);
+            let semantic = Arc::clone(&semantic);
             std::thread::Builder::new()
                 .name("quire-index".into())
                 .spawn(move || {
                     crate::background::lower_priority();
-                    run(&rx, &index, &shared, &sem_tx, &scopes);
+                    run(&rx, &index, &shared, &sem_tx, &scopes, &semantic);
                 })
                 .expect("spawn index worker")
         };
@@ -380,7 +509,9 @@ impl IndexService {
         // The meaning model only if every note it was fitted on is one this view may read. Under
         // the index's read lock: the worker can't change the notes or the fit set meanwhile.
         // A tainted model (fitted while a folder now locked was open) serves no view (B2).
-        let semantic = self.semantic().filter(|m| !m.is_tainted()).filter(|m| {
+        let current = self.semantic();
+        let loading = current.is_none() && !self.meaning_off.load(Ordering::Relaxed) && !ix.is_empty();
+        let semantic = current.filter(|m| !m.is_tainted()).filter(|m| {
             let mut reg = lock();
             if !reg.fit.as_ref().is_some_and(|f| f.is_for(m, &ix)) {
                 // A model from before a load: what it was fitted on, against this build.
@@ -388,7 +519,7 @@ impl IndexService {
             }
             reg.fit.as_ref().is_some_and(|f| scope.may_use(f))
         });
-        Scoped { ix, scope, semantic }
+        Scoped { ix, scope, semantic, loading }
     }
 
     /// How many views are kept (at most [`crate::MAX_SCOPES`]).
@@ -448,6 +579,64 @@ impl IndexService {
         self.send(IndexMsg::PurgeCache);
     }
 
+    /// Whether the index holds the vault at `root` now: the count of vault
+    /// changes if so ([`vault_folder`] gives `root`). For a holder that
+    /// shares this service and is bound to one vault (the in-app MCP
+    /// server, the agent panel): check before reading, and after, that the
+    /// count is the same ([`Self::still_bound`]); if not, another vault's
+    /// notes may have been read, and nothing read may be answered.
+    pub fn bound_to(&self, root: &std::path::Path) -> Option<u64> {
+        let b = self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (b.1.as_deref() == Some(root)).then_some(b.0)
+    }
+
+    /// Whether the index has held a vault at some point (false only until
+    /// the first vault's notes are in place: Quire is still opening it).
+    pub fn has_held_a_vault(&self) -> bool {
+        self.shared.held_once.load(Ordering::Acquire)
+    }
+
+    /// Whether no vault change happened since [`Self::bound_to`] gave `epoch`.
+    pub fn still_bound(&self, epoch: u64) -> bool {
+        self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 == epoch
+    }
+
+    /// Meaning search isn't ready yet: a vault is indexed but its meaning
+    /// model hasn't been built (search answers by keyword meanwhile).
+    pub fn meaning_loading(&self) -> bool {
+        !self.meaning_off.load(Ordering::Relaxed)
+            && self.semantic.read().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
+            && self.note_count() > 0
+    }
+
+    /// Tests: flush the cache after `quiet` without changes instead of 30 s
+    /// (set before loading), and how often the worker woke for a flush.
+    #[cfg(test)]
+    pub(crate) fn set_cache_quiet(&self, quiet: std::time::Duration) {
+        self.shared.quiet_ms.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_wakeups(&self) -> u64 {
+        self.shared.flush_wakeups.load(Ordering::Relaxed)
+    }
+
+    /// How this process writes the startup cache. Set before loading.
+    pub fn set_cache_writes(&self, w: CacheWrites) {
+        self.shared.one_shot.store(w == CacheWrites::WhenStale, Ordering::Relaxed);
+    }
+
+    /// What the last load did and how long each phase took.
+    pub fn load_report(&self) -> LoadReport {
+        self.shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Cache flushes that wrote something in this process, and the bytes
+    /// they wrote.
+    pub fn cache_writes(&self) -> (u64, u64) {
+        (self.shared.flushes.load(Ordering::Relaxed), self.shared.written.load(Ordering::Relaxed))
+    }
+
     /// Write the startup cache now, if this process is its writer, and wait.
     pub fn flush_cache(&self) {
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
@@ -457,6 +646,26 @@ impl IndexService {
 
     pub fn remove(&self, path: NotePath) {
         self.send(IndexMsg::Remove(path));
+    }
+
+    /// [`Self::upsert`] for a holder bound to one vault: applied only if
+    /// the index still holds the vault it held at `epoch` (from
+    /// [`Self::bound_to`]); `None` applies it whatever the index holds.
+    pub fn upsert_bound(&self, path: NotePath, source: String, epoch: Option<u64>) {
+        let msg = IndexMsg::Upsert { path, source, hash: None };
+        self.send(match epoch {
+            Some(epoch) => IndexMsg::Bound { epoch, msg: Box::new(msg) },
+            None => msg,
+        });
+    }
+
+    /// [`Self::remove`] for a holder bound to one vault (see [`Self::upsert_bound`]).
+    pub fn remove_bound(&self, path: NotePath, epoch: Option<u64>) {
+        let msg = IndexMsg::Remove(path);
+        self.send(match epoch {
+            Some(epoch) => IndexMsg::Bound { epoch, msg: Box::new(msg) },
+            None => msg,
+        });
     }
 
     /// Store the extracted text of a PDF or image (replacing older text).
@@ -531,11 +740,14 @@ impl IndexService {
 
 impl Drop for IndexService {
     fn drop(&mut self) {
+        // The meaning worker first: nothing reads it any more, and a fit it
+        // would start while the index worker writes the cache only makes
+        // the exit wait.
+        let _ = self.sem_tx.send(SemMsg::Shutdown);
         let _ = self.tx.send(IndexMsg::Shutdown);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
-        let _ = self.sem_tx.send(SemMsg::Shutdown);
         if let Some(w) = self.sem_worker.take() {
             let _ = w.join();
         }
@@ -662,6 +874,8 @@ enum Prepared {
     /// A note, with the manifest hash of its text when known.
     Note(Box<Parsed>, Option<FileHash>),
     Remove(NotePath),
+    /// A note's text is unchanged but its file has another time.
+    Touch(NotePath, i64),
     Attachment(crate::attach::AttachmentText),
     RemoveAttachment(NotePath),
 }
@@ -673,6 +887,8 @@ struct Cached {
     deltas: Receiver<Arc<Delta>>,
     /// `None` for a storage with no place on disk.
     store: Option<Store>,
+    /// Write the cache when due and on exit ([`CacheWrites`]).
+    writes: bool,
 }
 
 /// What the worker waits for next.
@@ -691,7 +907,10 @@ fn next(rx: &Receiver<IndexMsg>, cached: Option<&Cached>) -> Next {
     }
     let never = crossbeam_channel::never();
     let deltas = cached.map_or(&never, |c| &c.deltas);
-    let timer = cached.and_then(|c| c.store.as_ref()?.due()).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+    // Only a process that writes the cache waits for a flush: one that
+    // doesn't would wake at once again and again, as nothing resets the time.
+    let timer =
+        cached.filter(|c| c.writes).and_then(|c| c.store.as_ref()?.due()).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
     crossbeam_channel::select! {
         recv(rx) -> m => m.map_or(Next::Closed, |m| Next::Msg(Box::new(m))),
         recv(deltas) -> d => d.map_or(Next::FlushDue, Next::Delta),
@@ -751,8 +970,11 @@ fn delta_work(d: &Delta, loaded: Option<&Vault>, cached: Option<&Cached>, index:
 }
 
 /// Flush the startup cache, at most until `deadline`.
-fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, deadline: Option<std::time::Instant>) {
+fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, shared: &Shared, deadline: Option<std::time::Instant>, asked: bool) {
     let Some(c) = cached else { return };
+    if !asked && !c.writes {
+        return;
+    }
     // The manifest is written on the same schedule (when quiet, at most
     // every 5 minutes, on clean exit): it is what the next start trusts.
     // Both are caches: one that can't be written costs speed at the next
@@ -763,6 +985,8 @@ fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, deadline: Opt
     let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     #[expect(clippy::let_underscore_must_use, reason = "the cache is disposable; a failed flush is retried at the next one")]
     let _ = store.flush(&ix, deadline);
+    shared.flushes.store(store.flushes, Ordering::Relaxed);
+    shared.written.store(store.written, Ordering::Relaxed);
 }
 
 /// Load `vault` through `manifest` and the cache: install every note whose
@@ -783,7 +1007,11 @@ fn load_cached(
     // Every load scans: the rows must be as new as the files, whatever was
     // saved since the last scan without telling the manifest (a reload
     // after an import or a vault switch runs long after the first scan).
-    let scanned = manifest.scan().is_ok();
+    let started = std::time::Instant::now();
+    let scan = manifest.scan();
+    let scanned = scan.is_ok();
+    let hashed = scan.as_ref().map_or(0, |d| d.read);
+    let scan_ms = ms_since(started);
     let paths = vault.notes().unwrap_or_default();
     // Only regular files the manifest lists are indexed.
     let notes: Vec<(NotePath, FileHash)> = paths.iter().filter_map(|p| Some((p.clone(), manifest.get(p)?.hash))).collect();
@@ -791,13 +1019,16 @@ fn load_cached(
     // written in this load (its rows would all look dead), and every note
     // is read from its file.
     let mut store = if scanned { Store::open(vault) } else { None };
+    if let (Some(s), ms @ 1..) = (store.as_mut(), shared.quiet_ms.load(Ordering::Relaxed)) {
+        s.set_quiet(std::time::Duration::from_millis(ms));
+    }
     shared.total.store(if scanned { notes.len() } else { paths.len() }, Ordering::Relaxed);
     shared.indexed.store(0, Ordering::Relaxed);
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
     let found = match store.as_mut() {
         Some(s) => s.load(&notes, threads),
-        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect() },
-        None => Found { segments: Vec::new(), parse: paths },
+        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
+        None => Found { segments: Vec::new(), parse: paths, usable: false },
     };
     let hashes: HashMap<&NotePath, FileHash> = notes.iter().map(|(p, h)| (p, *h)).collect();
     let mut ix = Index::new();
@@ -837,7 +1068,17 @@ fn load_cached(
     }
     // Keyword search, quick open, tags, tasks and views are complete now.
     shared.version.fetch_add(1, Ordering::Release);
-    (Cached { manifest, deltas, store }, found.parse, texts)
+    let report = LoadReport {
+        cached: true,
+        cache_found: found.usable,
+        from_cache: shared.indexed.load(Ordering::Relaxed),
+        hashed,
+        scan_ms,
+        install_ms: ms_since(started) - scan_ms,
+        ..LoadReport::default()
+    };
+    *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
+    (Cached { manifest, deltas, store, writes: true }, found.parse, texts)
 }
 
 /// Every segment's texts, by note.
@@ -901,7 +1142,23 @@ fn fill_texts(texts: &Pending, index: &RwLock<Index>, threads: usize) -> Vec<Not
 }
 
 #[expect(clippy::too_many_lines, reason = "one loop over the worker's messages; each arm is short")]
-fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: &Sender<SemMsg>, scopes: &Mutex<Scopes>) {
+fn run(
+    rx: &Receiver<IndexMsg>,
+    index: &RwLock<Index>,
+    shared: &Shared,
+    sem_tx: &Sender<SemMsg>,
+    scopes: &Mutex<Scopes>,
+    semantic: &SharedSemantic,
+) {
+    // A load or a detach: the index holds no vault from now on, and the
+    // meaning model of the last one goes at once (no other vault is ranked
+    // with it; search is by keyword until the new vault's model is built).
+    let unbind = || {
+        bind(shared, None);
+        *semantic.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        scopes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fit = None;
+        shared.semantic_version.fetch_add(1, Ordering::Release);
+    };
     let read = || index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let write = || index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     // The vault last loaded: a note in one of its locked folders (0.11) is
@@ -915,7 +1172,8 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             Next::Msg(m) => (vec![*m], Vec::new()),
             Next::Delta(d) => (Vec::new(), delta_work(&d, loaded.as_ref(), cached.as_ref(), index)),
             Next::FlushDue => {
-                flush_cache(cached.as_mut(), index, None);
+                shared.flush_wakeups.fetch_add(1, Ordering::Relaxed);
+                flush_cache(cached.as_mut(), index, shared, None, false);
                 continue;
             }
             Next::Closed => break,
@@ -938,6 +1196,15 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
         let mut sem_taint = false;
         let mut loaded_cached = false;
         let mut prepared: Vec<Prepared> = from_scan;
+        // Notes something in this batch changes or removes so far.
+        let mut in_batch: std::collections::HashSet<NotePath> = prepared
+            .iter()
+            .filter_map(|it| match it {
+                Prepared::Note(n, _) => Some(n.0.path.clone()),
+                Prepared::Remove(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
         // A whole new index (a load or a detach), built before the write lock.
         let mut reload: Option<Index> = None;
         let mut shutdown = false;
@@ -947,9 +1214,22 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
         let mut link_config: Option<crate::relations::LinkConfig> = None;
         // One scan per batch at most, for a path the manifest doesn't list yet.
         let mut rescanned = false;
-        for msg in batch {
+        // When the load in this batch started (its report's clock).
+        let mut load_started: Option<std::time::Instant> = None;
+        // The vault a `Load` in this batch holds once its index is installed.
+        let mut bind_after: Option<Option<std::path::PathBuf>> = None;
+        let mut batch: std::collections::VecDeque<IndexMsg> = batch.into();
+        while let Some(msg) = batch.pop_front() {
             match msg {
                 IndexMsg::Load(vault) => {
+                    // Another vault: unbound (and its meaning model gone) until it is installed.
+                    // The same one again (a reload) stays bound, with its model.
+                    let folder = vault_folder(&vault);
+                    let switch = holds(shared) != folder;
+                    if switch {
+                        unbind();
+                    }
+                    bind_after = switch.then_some(folder);
                     detached = false;
                     cached = None;
                     loaded = Some(vault.clone());
@@ -959,21 +1239,44 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     shared.total.store(paths.len(), Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
                     shared.read.store(paths.len(), Ordering::Relaxed);
+                    let started = std::time::Instant::now();
                     reload = Some(index_in_batches(&vault, &paths, shared));
+                    let parse_ms = ms_since(started);
+                    *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        LoadReport { parsed: paths.len(), parse_ms, keyword_ms: parse_ms, ..LoadReport::default() };
+                    load_started = Some(started);
                     prepared.clear();
+                    in_batch.clear();
                 }
                 IndexMsg::LoadCached { vault, manifest } => {
+                    let folder = vault_folder(&vault);
+                    let switch = holds(shared) != folder;
+                    if switch {
+                        unbind();
+                    }
+                    bind_after = None;
                     detached = false;
                     reload = None;
                     // A vault loaded: the meaning index is built again (Fable's review of I2a, B1).
                     loaded_cached = true;
                     prepared.clear();
+                    in_batch.clear();
                     loaded = Some(vault.clone());
+                    let started = std::time::Instant::now();
+                    load_started = Some(started);
                     let cfg = link_config.take().unwrap_or_else(|| crate::relations::LinkConfig::load(&vault));
                     let (mut c, mut parse, texts) = load_cached(&vault, manifest, cfg, index, shared);
+                    // Its notes are in place: the index holds this vault now.
+                    if switch {
+                        bind(shared, folder);
+                    }
+                    let installed = ms_since(started);
+                    let nothing_to_parse = parse.is_empty();
                     // Phase 2: the texts, while keyword search already answers.
                     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
                     let failed = fill_texts(&texts, index, threads);
+                    let filled = ms_since(started);
+                    let all_cached = nothing_to_parse && failed.is_empty();
                     if let Some(s) = c.store.as_mut() {
                         s.forget_rows(&failed);
                     }
@@ -986,18 +1289,35 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                         let batch = parse_hashed(&vault, &c.manifest, part, shared);
                         catch_up(index, scopes, c.store.as_mut(), batch);
                     }
+                    let parsed = ms_since(started);
+                    {
+                        let mut r = shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        r.texts_ms = filled - installed;
+                        r.parse_ms = parsed - filled;
+                        r.parsed = parse.len();
+                        // Keyword search was complete after the install when nothing was left to parse.
+                        r.keyword_ms = if all_cached { installed } else { parsed };
+                        // A one-shot command writes only a missing or stale cache
+                        // (more than 5 % of the notes parsed).
+                        let total = r.from_cache + parse.len();
+                        c.writes = !shared.one_shot.load(Ordering::Relaxed) || !r.cache_found || parse.len() * 20 > total;
+                        r.writes = c.writes && c.store.is_some();
+                    }
                     cached = Some(c);
                     rebuild = true;
                 }
                 IndexMsg::Upsert { .. } | IndexMsg::Remove(_) | IndexMsg::UpsertAttachment(_) | IndexMsg::RemoveAttachment(_)
                     if detached => {}
                 IndexMsg::Detach => {
+                    unbind();
+                    bind_after = None;
                     detached = true;
                     // Dropped, not flushed: the store lets go of the lock and
                     // writes nothing more under the last vault.
                     cached = None;
                     loaded = None;
                     prepared.clear();
+                    in_batch.clear();
                     shared.total.store(0, Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
                     // An empty index in place of the last vault's.
@@ -1007,6 +1327,7 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     if loaded.as_ref().is_some_and(|v| v.locked_folder(&path).is_some()) {
                         // A note moved into a locked folder: the model may hold its text.
                         sem_taint = true;
+                        in_batch.insert(path.clone());
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
@@ -1021,12 +1342,35 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                             c.manifest.scan().is_err() || !c.manifest.has(&path)
                         })
                     {
+                        in_batch.insert(path.clone());
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
-                    prepared.push(Prepared::Note(Box::new((NoteRecord::from_source(path, &source), source, now_ms())), hash));
+                    // The text the index holds already (a watcher event for a file that didn't
+                    // change, such as a creation event delivered after the load read it): no
+                    // update, so the note keeps its time. Not when something earlier in this
+                    // batch changes the note or loads the vault.
+                    // A note's time is its file's (as a load and a scan give it), now only when
+                    // the file can't say.
+                    let file_time = loaded.as_ref().map(|v| file_ms(v, &path)).filter(|m| *m > 0);
+                    let earlier = !in_batch.insert(path.clone());
+                    if reload.is_none() && !loaded_cached && !earlier && read().source(&path) == Some(source.as_str()) {
+                        // The same text with another file time (touched, or rewritten as it was):
+                        // the time follows the file, the note isn't indexed again.
+                        if let Some(m) = file_time
+                            && read().modified(&path) != Some(m)
+                        {
+                            prepared.push(Prepared::Touch(path, m));
+                        }
+                        continue;
+                    }
+                    prepared.push(Prepared::Note(
+                        Box::new((NoteRecord::from_source(path, &source), source, file_time.unwrap_or_else(now_ms))),
+                        hash,
+                    ));
                 }
                 IndexMsg::Remove(path) => {
+                    in_batch.insert(path.clone());
                     prepared.push(Prepared::Remove(path));
                 }
                 // Attachment text isn't in the semantic index yet: no rebuild.
@@ -1048,6 +1392,13 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     sem_taint = true;
                 }
                 IndexMsg::FlushCache(reply) => cache_waiters.push(reply),
+                IndexMsg::Bound { epoch, msg } => {
+                    // Its turn: after every load and detach sent before it.
+                    let now = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                    if now == epoch {
+                        batch.push_front(*msg);
+                    }
+                }
                 IndexMsg::Shutdown => shutdown = true,
             }
         }
@@ -1127,6 +1478,14 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                         pages_changed = true;
                         ix.upsert_attachment(text);
                     }
+                    Prepared::Touch(path, modified) => {
+                        ix.set_modified(&path, modified);
+                        if let Some(s) = store.as_deref_mut()
+                            && let Some(hash) = s.hash_of(&path)
+                        {
+                            s.note(&path, hash, modified);
+                        }
+                    }
                     Prepared::RemoveAttachment(path) => {
                         pages_changed = true;
                         ix.remove_attachment(&path);
@@ -1158,8 +1517,19 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             // The graph is built under a read lock (searches and the UI keep working) and
             // installed under a brief write. Only this thread writes, so the records cannot
             // change in between.
+            let started = std::time::Instant::now();
             let graph = read().build_graph();
             write().install_graph(graph);
+            if let Some(t) = load_started {
+                let mut r = shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                r.graph_ms = ms_since(started);
+                r.total_ms = ms_since(t);
+                r.notes = shared.notes.load(Ordering::Relaxed);
+            }
+        }
+        if let Some(Some(root)) = bind_after {
+            // A `Load`'s index is installed: the index holds that vault now.
+            bind(shared, Some(root));
         }
         shared.busy.store(false, Ordering::Relaxed);
         shared.version.fetch_add(1, Ordering::Release);
@@ -1180,9 +1550,11 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
             let _ = w.send(());
         }
         if !cache_waiters.is_empty() || shutdown {
-            // On clean exit the flush gets 2 s, then it is given up.
-            let deadline = shutdown.then(|| std::time::Instant::now() + std::time::Duration::from_secs(2));
-            flush_cache(cached.as_mut(), index, deadline);
+            // On clean exit the flush gets 2 s, then it is given up; a
+            // one-shot command that writes at all writes the whole cache.
+            let one_shot = shared.one_shot.load(Ordering::Relaxed);
+            let deadline = (shutdown && !one_shot).then(|| std::time::Instant::now() + std::time::Duration::from_secs(2));
+            flush_cache(cached.as_mut(), index, shared, deadline, !cache_waiters.is_empty());
         }
         for w in cache_waiters {
             let _ = w.send(());
@@ -1389,9 +1761,15 @@ fn run_semantic(
     let mut sem = Sem::new();
     let current = || out.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     // Publish `next`: with its fit set when it is a fit (a per-note update shares the fit's).
-    let publish = |next: SemanticIndex, fit: bool| {
+    // Only if the index still holds the vault it held when the work began
+    // (`epoch`): a model of the last vault is never published for the next.
+    let publish = |next: SemanticIndex, fit: bool, epoch: u64| {
         let next = Arc::new(next);
         {
+            let bound = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if bound.0 != epoch {
+                return;
+            }
             // The model and what it was fitted on, together, while the worker can't change the notes.
             let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             let set = fit.then(|| FitSet::of(&next, &ix));
@@ -1465,21 +1843,22 @@ fn run_semantic(
         }
         let (changed, removed): (Vec<NotePath>, Vec<NotePath>) = (changed.into_iter().collect(), removed.into_iter().collect());
         shared.semantic_busy.store(true, Ordering::Relaxed);
+        let epoch = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
         let cur = current();
         if rebuild || cur.is_none() && (refit || !changed.is_empty() || !removed.is_empty()) {
             let built = build_full(index, cfg, &mut sem, true);
-            publish(built, true);
+            publish(built, true, epoch);
         } else if let Some(cur) = cur {
             let mut cur = cur;
             if taint && !cur.is_tainted() {
                 let t = cur.tainted();
-                publish(t, false);
+                publish(t, false, epoch);
                 cur = current().unwrap_or(cur);
             }
             if !changed.is_empty() || !removed.is_empty() {
                 match update(index, &cur, &mut sem, &changed, &removed) {
                     Ok(next) => {
-                        publish(next, false);
+                        publish(next, false, epoch);
                         cur = current().unwrap_or(cur);
                     }
                     Err(e) => {
@@ -1487,7 +1866,7 @@ fn run_semantic(
                         cfg.write().unwrap_or_else(std::sync::PoisonError::into_inner).last_error = Some(e);
                         sem.embedder = None;
                         let built = build_full(index, cfg, &mut sem, false);
-                        publish(built, true);
+                        publish(built, true, epoch);
                         cur = current().unwrap_or(cur);
                     }
                 }
@@ -1495,7 +1874,7 @@ fn run_semantic(
             // Asked for, or due by the rule (only the built-in LSA is fitted on the vault).
             if refit || cur.is_lsa() && sem.refit_due(cur.len(), std::time::Instant::now()) {
                 let built = build_full(index, cfg, &mut sem, false);
-                publish(built, true);
+                publish(built, true, epoch);
             }
         }
         shared.semantic_busy.store(false, Ordering::Relaxed);

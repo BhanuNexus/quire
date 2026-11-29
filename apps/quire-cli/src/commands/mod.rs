@@ -8,6 +8,7 @@
 mod agent;
 mod ai;
 mod bench;
+mod cache;
 mod capture;
 #[cfg(feature = "eval")]
 mod eval;
@@ -30,7 +31,7 @@ mod tasks;
 
 use std::time::Instant;
 
-use quire_app::index::{Index, IndexService};
+use quire_app::index::{CacheWrites, Index, IndexService};
 use quire_app::vault::{NotePath, Vault};
 
 /// One subcommand.
@@ -48,6 +49,7 @@ pub(crate) struct CliCommand {
 pub(crate) fn all() -> Vec<&'static CliCommand> {
     let tables: &[&[CliCommand]] = &[
         search::COMMANDS,
+        cache::COMMANDS,
         notes::COMMANDS,
         capture::COMMANDS,
         tasks::COMMANDS,
@@ -126,8 +128,63 @@ pub(crate) fn usage() -> String {
         s.push('\n');
     }
     s.push_str("  quire-cli <command> --help                  that command's usage (put -- before text that starts with a dash)\n");
+    s.push_str("  quire-cli [--no-cache] <command> …          neither read nor write the index's startup cache (also after the command)\n");
     s.push_str("  quire-cli --version                         print the version");
     s
+}
+
+/// `--no-cache`, anywhere before a `--`: neither read nor write the index's
+/// startup cache. Set once by `main`.
+static NO_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_no_cache() {
+    NO_CACHE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The flags of every command that take a value (`--port N`), from the
+/// usage texts: a word after one of them is its value, never a flag.
+fn value_flags() -> std::collections::HashSet<String> {
+    let mut texts: Vec<&str> = all().iter().map(|c| c.usage).collect();
+    texts.push(serve::HELP);
+    let mut out = std::collections::HashSet::new();
+    for text in texts {
+        let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_start_matches('[')).collect();
+        for pair in words.windows(2) {
+            let (flag, next) = (pair[0], pair[1]);
+            // A value is written as a placeholder (`N`, `KEY`, `<vault>`, `30d`,
+            // `real|words`, `notes:read`); prose after a flag in a help text
+            // (`--read-only   no edits …`) is not one.
+            let placeholder =
+                next.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '<') || next.contains(['|', ':']);
+            if flag.starts_with("--") && !flag.ends_with(']') && placeholder {
+                out.insert(flag.trim_end_matches(',').to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The arguments without `--no-cache` (marked as given), where it is a word
+/// of its own before any `--` and not the value of a flag (`capture <vault>
+/// --text --no-cache` captures the text "--no-cache").
+pub(crate) fn take_no_cache(args: &[String]) -> Vec<String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let values = value_flags();
+    let mut out = Vec::with_capacity(args.len());
+    for (i, a) in args.iter().enumerate() {
+        let after_value_flag = i > 0 && args.get(i - 1).is_some_and(|p| values.contains(p.as_str()));
+        if i > 0 && i < end && a == "--no-cache" && !after_value_flag {
+            set_no_cache();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+/// Whether `--no-cache` was given.
+pub(crate) fn no_cache() -> bool {
+    NO_CACHE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set when a failure is a mistake in how the command was typed (exit code 2).
@@ -224,11 +281,26 @@ pub(crate) fn unknown_command(name: &str) -> String {
     usage_error(format!("quire-cli: unknown command “{name}”.{hint} Run `quire-cli --help` to see the commands."))
 }
 
+/// The vault at `vault`, indexed, and the ms it took. Through the index's
+/// startup cache unless `--no-cache` was given: only notes changed since
+/// the cache was written are read. A one-shot command writes the cache (on
+/// exit) only when it was missing or more than 5 % of the notes had changed
+/// (`docs/design/0.14-index-startup.md` §3.6).
 pub(crate) fn load(vault: &str) -> Result<(Vault, IndexService, f64), String> {
+    load_with(vault, !no_cache())
+}
+
+/// [`load`], through the startup cache or not.
+pub(crate) fn load_with(vault: &str, cache: bool) -> Result<(Vault, IndexService, f64), String> {
     let v = open_vault(vault)?;
     let t = Instant::now();
     let svc = IndexService::spawn();
-    svc.load(v.clone());
+    if cache {
+        svc.set_cache_writes(CacheWrites::WhenStale);
+        svc.load_cached(v.clone(), quire_app::vault::changes::Manifest::open(&v));
+    } else {
+        svc.load(v.clone());
+    }
     svc.flush();
     Ok((v, svc, t.elapsed().as_secs_f64() * 1000.0))
 }
@@ -242,6 +314,20 @@ pub(crate) fn find_note(ix: &Index, name: &str) -> Result<NotePath, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_cache_is_taken_where_it_is_a_word_of_its_own() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(take_no_cache(&v(&["search", "/v", "--no-cache", "rope"])), v(&["search", "/v", "rope"]));
+        // The value of a flag that takes one, and words after `--`, stay.
+        assert!(value_flags().contains("--client"), "{:?}", value_flags());
+        assert_eq!(take_no_cache(&v(&["mcp", "/v", "--client", "--no-cache"])), v(&["mcp", "/v", "--client", "--no-cache"]));
+        assert_eq!(take_no_cache(&v(&["capture", "/v", "--", "--no-cache"])), v(&["capture", "/v", "--", "--no-cache"]));
+        // Boolean flags followed by prose in `serve`'s help are not value flags.
+        assert!(!value_flags().contains("--read-only") && !value_flags().contains("--allow-private-urls"), "{:?}", value_flags());
+        assert_eq!(take_no_cache(&v(&["serve", "/v", "--read-only", "--no-cache"])), v(&["serve", "/v", "--read-only"]));
+        assert!(no_cache());
+    }
 
     #[test]
     fn a_missing_argument_is_one_line_and_an_unknown_command_gets_a_hint() {

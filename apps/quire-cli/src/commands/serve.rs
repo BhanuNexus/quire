@@ -139,6 +139,7 @@ fn serve(vault: &Path, args: &[String]) -> Result<(), String> {
             allow_private_urls: has(args, "--allow-private-urls"),
             prompts: quire_assistant::prompts::mcp_defs(),
             chat: quire_app::ai::chat_model(&super::load_settings()),
+            index_cache: !super::no_cache(),
             ..ServerConfig::default()
         },
     )?;

@@ -62,6 +62,9 @@ pub struct ServerConfig {
     pub state_dir: Option<PathBuf>,
     pub device: Option<DeviceInfo>,
     pub clock: Arc<dyn Clock>,
+    /// [`Server::open_with`] loads the index through its startup cache
+    /// (`docs/design/0.14-index-startup.md` §3.6); `false`: `--no-cache`.
+    pub index_cache: bool,
 }
 
 impl Default for ServerConfig {
@@ -76,6 +79,7 @@ impl Default for ServerConfig {
             state_dir: None,
             device: None,
             clock: Arc::new(SystemClock),
+            index_cache: true,
         }
     }
 }
@@ -146,7 +150,8 @@ pub enum Reply {
 
 pub(crate) struct Core {
     vault: Vault,
-    index: IndexService,
+    /// Its own, or the desktop workspace's (shared: [`Server::with_shared_index`]).
+    index: Arc<IndexService>,
     watcher: Mutex<Option<VaultWatcher>>,
     registry: ToolRegistry,
     pub(crate) served: ServedCache,
@@ -163,7 +168,17 @@ pub(crate) struct Core {
     /// The start-up pass that reads every PDF's text (search says how far
     /// it got while it runs).
     pub(crate) pdf_indexing: Arc<PdfIndexing>,
+    /// With a shared index: this server's vault folder. The index may hold
+    /// another vault after a vault switch; then nothing is answered
+    /// ([`VAULT_SWITCHING`]) until the host is started again for that vault.
+    bound: Option<PathBuf>,
 }
+
+/// The answer while the shared index holds no vault yet (Quire is opening one).
+pub const VAULT_OPENING: &str = "Quire is still opening the vault, so there is nothing to answer from yet. Try again in a moment.";
+
+/// The answer while the shared index holds another vault than this server's.
+pub const VAULT_SWITCHING: &str = "Quire is switching to another vault, so this connection has nothing to answer from. Connect again when Quire has the vault open: its MCP server restarts for that vault.";
 
 /// The MCP server for one vault. Cheap to clone.
 #[derive(Clone)]
@@ -196,7 +211,18 @@ impl Server {
         if config.state_dir.is_none() {
             config.state_dir = instructions::state_dir(&vault);
         }
-        Ok(Self::with_config(vault, watcher, config))
+        // The vault on disk: through the startup cache the app writes (only
+        // the notes changed since are read), and ready once keyword search
+        // and links are complete. The meaning model is fitted in the
+        // background, as in the app; until then search answers by keyword.
+        let index = IndexService::spawn();
+        if config.index_cache {
+            index.load_cached(vault.clone(), quire_app::vault::changes::Manifest::open(&vault));
+        } else {
+            index.load(vault.clone());
+        }
+        index.flush();
+        Ok(Self::with_index(vault, watcher, config, Arc::new(index), true))
     }
 
     /// A server over any vault (tests use an in-memory one).
@@ -204,12 +230,38 @@ impl Server {
         Self::with_config(vault, watcher, ServerConfig { allow_write, ..ServerConfig::default() })
     }
 
+    /// A server over any vault, indexed afresh with its meaning model fitted
+    /// before it answers (tests, benches).
     pub fn with_config(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig) -> Self {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush_semantic();
+        Self::with_index(vault, watcher, config, Arc::new(index), true)
+    }
+
+    /// A server over the desktop workspace's vault and index (the in-app
+    /// HTTP server): nothing is indexed again, and the workspace reads the
+    /// vault's PDFs into that index itself.
+    ///
+    /// The index follows the workspace from vault to vault, so it is used only
+    /// while it holds this one: before each request the index must hold `vault`
+    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
+    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
+    /// the answer is a `vault_switching` error and nothing read is given out.
+    /// Updates this server sends carry that count and are dropped if the index
+    /// holds another vault by their turn; watcher events are ignored while it
+    /// does. Each caller still reads through its own view of the index (keyed
+    /// by its visibility), never the whole index.
+    pub fn with_shared_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>) -> Self {
+        Self::with_index(vault, watcher, config, index, false)
+    }
+
+    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, own_pdfs: bool) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
+        // A shared index answers only while it holds this vault; one with no
+        // place on disk can't be checked, so it never answers.
+        let bound = (!own_pdfs).then(|| quire_app::index::vault_folder(&vault).unwrap_or_default());
         let core = Core {
             served: ServedCache::new(vault.clone()),
             vault,
@@ -224,10 +276,13 @@ impl Server {
             policy_hash: Mutex::new(None),
             stdio_clients: Mutex::new(HashMap::new()),
             pdf_indexing: Arc::default(),
+            bound,
         };
         let s = Self { core: Arc::new(core) };
         s.core.policy_changed();
-        s.index_pdfs();
+        if own_pdfs {
+            s.index_pdfs();
+        }
         s
     }
 
@@ -410,6 +465,14 @@ impl Core {
 
     /// Bring the index up to date with `events`, as they came from the watcher.
     fn take_events(&self, events: Vec<VaultEvent>) {
+        // A shared index holding another vault takes nothing from this vault's watcher.
+        let epoch = match &self.bound {
+            Some(r) => match self.index.bound_to(r) {
+                Some(e) => Some(e),
+                None => return,
+            },
+            None => None,
+        };
         let mut changed = false;
         let mut list_changed: Vec<String> = Vec::new();
         let now = Instant::now();
@@ -423,11 +486,11 @@ impl Core {
                             if self.index.read().get(&p).is_none() {
                                 list_changed.push(resources::uri_for_path(&p));
                             }
-                            self.index.upsert(p.clone(), src);
+                            self.index.upsert_bound(p.clone(), src, epoch);
                         }
                         // Swapped for a link between the event and the read: gone.
                         Ok(None) => {
-                            self.index.remove(p.clone());
+                            self.index.remove_bound(p.clone(), epoch);
                             list_changed.push(resources::uri_for_path(&p));
                         }
                         Err(_) => {}
@@ -435,12 +498,15 @@ impl Core {
                     self.note_changed(&p, now);
                 }
                 VaultEvent::Removed(p) => {
-                    self.index.remove(p.clone());
+                    self.index.remove_bound(p.clone(), epoch);
                     list_changed.push(resources::uri_for_path(&p));
                     self.note_changed(&p, now);
                 }
                 VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-                    quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
+                    // A shared index gets PDF text from the workspace, which reads its own vault's.
+                    if self.bound.is_none() {
+                        quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
+                    }
                     self.subs.changed(&resources::uri_for_path(&p), now);
                 }
             }
@@ -627,7 +693,31 @@ impl Core {
         })
     }
 
+    /// [`Self::handle_bound`] for a server on its own index; with a shared
+    /// one, only while the index holds this server's vault from before the
+    /// request to after it.
     fn handle(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
+        let Some(root) = &self.bound else { return self.handle_bound(msg, conn, cancel) };
+        let id = msg.get("id").cloned();
+        let epoch = self.index.bound_to(root);
+        let reply = if epoch.is_some() { self.handle_bound(msg, conn, cancel) } else { Reply::None };
+        if epoch.is_some_and(|e| self.index.still_bound(e)) {
+            return reply;
+        }
+        // Another vault's notes may have been read: none of it leaves.
+        let Some(id) = id else { return Reply::None };
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let era = (method == "tools/call").then(|| Self::era(method, &params, conn).ok()).flatten();
+        let (code_name, message) =
+            if self.index.has_held_a_vault() { ("vault_switching", VAULT_SWITCHING) } else { ("vault_opening", VAULT_OPENING) };
+        Reply::Response(match era {
+            Some(era) => json!({"jsonrpc": "2.0", "id": id, "result": tool_result(&era, ToolOutput::error(code_name, message))}),
+            None => rpc_error(id, protocol::error(code::INTERNAL, message)),
+        })
+    }
+
+    fn handle_bound(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
         let Some(obj) = msg.as_object() else {
             return Reply::Response(rpc_error(Value::Null, protocol::error(code::INVALID_REQUEST, "not a JSON-RPC message")));
         };
@@ -861,7 +951,10 @@ impl Core {
         let cap = self.cap(conn);
         let store = self.store(&actor, cap);
         let grant = self.grant(conn);
-        let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write);
+        // With a shared index: the binding this call began under (one that
+        // can never hold if the index holds another vault already).
+        let epoch = self.bound.as_ref().map(|r| self.index.bound_to(r).unwrap_or(u64::MAX));
+        let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write).with_epoch(epoch);
         let ext = CallExt {
             served: &self.served,
             grant,
