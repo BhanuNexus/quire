@@ -454,7 +454,10 @@ not json"#;
     /// The oracle: the `fsrs` crate (dev-dependency) agrees on 10,000 histories.
     #[test]
     fn matches_fsrs_crate() {
-        let fsrs = fsrs::FSRS::new(&[]).expect("default parameters");
+        // FSRS-6 by its 21 parameters: since fsrs 7, `FSRS::new(&[])` means FSRS-7.
+        let w: Vec<f32> = DEFAULT_W.iter().map(|&x| x as f32).collect();
+        assert_eq!(w, fsrs::FSRS6_DEFAULT_PARAMETERS, "Quire's parameters are FSRS-6's defaults");
+        let fsrs = fsrs::FSRS::new(&w).expect("FSRS-6 parameters");
         let mut seed = 0x853c_49e6_748f_ea9b_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
