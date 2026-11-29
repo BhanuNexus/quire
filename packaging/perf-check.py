@@ -189,7 +189,7 @@ def index_suite(a):
             env[k] = os.path.join(tmp, k.lower())
         env["HOME"] = tmp
         vault = os.path.join(tmp, "vault")
-        subprocess.run([a.cli, "bench", "vault", vault, str(n)], check=True, capture_output=True)
+        subprocess.run([a.cli, "bench", "vault", vault, str(n), "--profile", a.index_profile], check=True, capture_output=True)
         # An hour old: files written within 2 s of a scan are hashed again by the next one.
         old = time.time() - 3600
         for d, _, files in os.walk(vault):
@@ -249,7 +249,7 @@ def index_report(a, res):
     col = 0 if a.index_notes <= 10000 else 1
     med = {k: statistics.median(v) for k, v in res.items() if v}
     table = [
-        f"| Measure ({a.index_notes:,} notes, {med.get('vault_mb', 0):.0f} MB) | Budget | Median | |",
+        f"| Measure ({a.index_notes:,} notes, `{a.index_profile}` vault, {med.get('vault_mb', 0):.0f} MB) | Budget | Median | |",
         "|---|---:|---:|---|",
     ]
     for key, (b10, b50, unit, label) in INDEX_BUDGETS.items():
@@ -408,7 +408,8 @@ def sync_suite(a):
 
         def vault(name):
             path = os.path.join(tmp, name)
-            subprocess.run([a.cli, "bench", "vault", path, str(n)], check=True, capture_output=True)
+            # The 18-word vault these rows' budgets were set on.
+            subprocess.run([a.cli, "bench", "vault", path, str(n), "--profile", "words"], check=True, capture_output=True)
             # An hour old, as a vault being set up is: files written within
             # 2 s of a scan are hashed again by the next one.
             old = time.time() - 3600
@@ -544,6 +545,7 @@ def main():
     ap.add_argument("--sync-direct", action="store_true", help="no counting proxy (no request count)")
     ap.add_argument("--sync-without", default="", help="leave out: join, migration, folder (comma-separated)")
     ap.add_argument("--index-notes", type=int, default=0, help="adds the index startup rows on a vault of this many notes")
+    ap.add_argument("--index-profile", default="real", help="`quire-cli bench vault --profile` for the index rows: real or words")
     a = ap.parse_args()
 
     results = {}
@@ -560,7 +562,7 @@ def main():
             vault = os.path.join(tmp, "vault")
             empty = os.path.join(tmp, "empty")
             os.makedirs(empty)
-            subprocess.run([a.cli, "bench", "vault", vault, "10000"], check=True, capture_output=True)
+            subprocess.run([a.cli, "bench", "vault", vault, "10000", "--profile", "words"], check=True, capture_output=True)
             env = dict(os.environ)
             env["XDG_CONFIG_HOME"] = os.path.join(tmp, "config")
             env["XDG_DATA_HOME"] = os.path.join(tmp, "data")

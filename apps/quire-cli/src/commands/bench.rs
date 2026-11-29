@@ -7,8 +7,13 @@
 //!   the `docs/design/0.9.md` §9 measures as JSON lines `{"suite", "metric", "value"}` (ms), each
 //!   the median of `N` runs, for the CI `perf` job
 //!   (`packaging/perf-check.py`, docs/design/0.10-perf.md).
-//! * `bench vault <dir> [notes]`: write a synthetic vault for the desktop
-//!   and sync runs (`notes` notes of ~4 KB and `Big.md` of 100 KB).
+//! * `bench vault <dir> [notes] [--profile real|words]`: write a synthetic
+//!   vault (`notes` notes and `Big.md` of 100 KB) for the desktop, sync and
+//!   index runs. `real` (the default): words drawn from a Zipf distribution
+//!   over a vocabulary of about 60,000 words, note sizes log-normal around
+//!   4 KB (a tail to 1 MB), links mostly to a few popular notes, front matter,
+//!   some code and some notes in other scripts. `words`: every note ~4 KB of
+//!   18 words, the vault the numbers before 0.14 were measured on.
 //! * `bench sync-013 <vault>` (built with `--features bench-hooks`): write
 //!   the vault's sync record as Quire 0.13 kept it, so the next pass
 //!   migrates it (the perf job's migration row,
@@ -39,7 +44,8 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     name: "bench",
     rank: 18,
     usage: "  quire-cli bench     [size_mb]               performance check on synthetic data
-  quire-cli bench     --suite NAME[,NAME] [--runs N]   design §9 measures as JSON lines (CI)",
+  quire-cli bench     --suite NAME[,NAME] [--runs N]   design §9 measures as JSON lines (CI)
+  quire-cli bench     vault <dir> [notes] [--profile real|words]   write a synthetic vault (default: 10000 notes, real)",
     run,
 }];
 
@@ -49,9 +55,14 @@ const SUITES: &[&str] = &["index", "search", "sections", "semantic", "mcp", "pdf
 fn run(args: &[String]) -> Result<(), String> {
     let flag = |name: &str| super::flag_value(args, name);
     if args.get(1).map(String::as_str) == Some("vault") {
-        let dir = args.get(2).ok_or("bench vault <dir> [notes]")?;
+        let dir = args.get(2).ok_or("bench vault <dir> [notes] [--profile real|words]")?;
         let notes = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10_000);
-        return write_vault(std::path::Path::new(dir), notes);
+        let real = match flag("--profile").unwrap_or("real") {
+            "real" => true,
+            "words" => false,
+            other => return Err(format!("bench vault: no profile “{other}” (real or words)")),
+        };
+        return write_vault(std::path::Path::new(dir), notes, real);
     }
     if args.get(1).map(String::as_str) == Some("sync-013") {
         let vault = args.get(2).ok_or("bench sync-013 <vault>")?;
@@ -102,6 +113,183 @@ fn synthetic(bytes: usize, seed: u64) -> String {
                     s.push(' ');
                 }
                 s.push_str("*emphasis* end.\n");
+            }
+        }
+    }
+    s
+}
+
+/// A seeded xorshift generator (the benches must be the same on every run).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// Uniform in [0, 1).
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+
+    /// Standard normal (Box-Muller).
+    fn normal(&mut self) -> f64 {
+        let u = self.unit().max(1e-12);
+        let v = self.unit();
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    }
+}
+
+/// Common English words first (the head of a real vault's distribution), then
+/// made-up words from syllables, then words in other scripts; drawn with a
+/// Zipf distribution (exponent 1.07), so a vault's distinct words grow with
+/// its size as a real one's do.
+struct Vocabulary {
+    latin: Vec<String>,
+    other: Vec<String>,
+    /// Cumulative Zipf weights over `latin`.
+    cumulative: Vec<f64>,
+}
+
+const COMMON: &[&str] = &[
+    "the", "of", "and", "to", "a", "in", "is", "it", "that", "for", "on", "was", "with", "as", "be", "this", "at", "by", "not", "or",
+    "from", "but", "are", "have", "an", "they", "which", "one", "you", "were", "all", "we", "can", "there", "their", "more", "if", "about",
+    "when", "time", "would", "what", "so", "some", "how", "like", "work", "make", "use", "need", "should", "project", "meeting", "idea",
+    "data", "plan", "notes", "team", "week", "review", "draft", "question", "design", "research", "book", "read", "write", "build", "test",
+    "change", "problem", "people", "system", "model", "paper", "source", "result", "goal", "today", "next", "rope", "editor", "tree",
+    "buffer", "undo", "markdown", "note", "link", "search", "index", "quick", "fast", "local", "graph", "tag", "plain", "file", "sync",
+];
+
+impl Vocabulary {
+    const SIZE: usize = 60_000;
+
+    fn new() -> Self {
+        const ONSETS: &[&str] =
+            &["b", "br", "c", "ch", "d", "f", "g", "gr", "h", "k", "l", "m", "n", "p", "pl", "r", "s", "st", "t", "tr", "v", "w", "z"];
+        const VOWELS: &[&str] = &["a", "e", "i", "o", "u", "ai", "ea", "ou"];
+        const CODAS: &[&str] = &["", "n", "r", "s", "t", "l", "nd", "st", "ck"];
+        const CYR: &[&str] = &["ка", "ро", "ми", "на", "те", "ли", "до", "за", "пе", "ст", "вы", "го"];
+        const KANA: &[&str] = &["か", "き", "の", "し", "た", "に", "ま", "る", "こ", "と", "日", "本", "語", "書"];
+        let mut rng = Rng::new(0x5eed_a7e5);
+        let mut seen: std::collections::HashSet<String> = COMMON.iter().map(|w| (*w).to_string()).collect();
+        let mut latin: Vec<String> = COMMON.iter().map(|w| (*w).to_string()).collect();
+        while latin.len() < Self::SIZE {
+            let syllables = 1 + rng.below(4);
+            let mut w = String::new();
+            for _ in 0..syllables {
+                w.push_str(ONSETS[rng.below(ONSETS.len())]);
+                w.push_str(VOWELS[rng.below(VOWELS.len())]);
+                w.push_str(CODAS[rng.below(CODAS.len())]);
+            }
+            if seen.insert(w.clone()) {
+                latin.push(w);
+            }
+        }
+        // Cyrillic and Japanese words for the notes in other scripts.
+        let mut other = Vec::new();
+        for i in 0..4_000 {
+            let set = if i % 2 == 0 { CYR } else { KANA };
+            let w: String = (0..2 + rng.below(3)).map(|_| set[rng.below(set.len())]).collect();
+            other.push(w);
+        }
+        let mut cumulative = Vec::with_capacity(latin.len());
+        let mut total = 0.0;
+        for rank in 1..=latin.len() {
+            total += 1.0 / (rank as f64).powf(1.07);
+            cumulative.push(total);
+        }
+        Self { latin, other, cumulative }
+    }
+
+    fn word(&self, rng: &mut Rng) -> &str {
+        let total = self.cumulative.last().copied().unwrap_or(1.0);
+        let x = rng.unit() * total;
+        let i = self.cumulative.partition_point(|c| *c < x).min(self.latin.len() - 1);
+        &self.latin[i]
+    }
+
+    fn other_word(&self, rng: &mut Rng) -> &str {
+        // Zipf-like over the other scripts' words too: low indexes more often.
+        let i = ((rng.unit().powi(3)) * self.other.len() as f64) as usize;
+        &self.other[i.min(self.other.len() - 1)]
+    }
+}
+
+/// Note `i` of a `notes`-note vault of the `real` profile.
+fn realistic(vocab: &Vocabulary, i: usize, notes: usize) -> String {
+    let mut rng = Rng::new(0xbe9c_0000 + i as u64);
+    // Log-normal size: median 2.25 KB, mean about 4 KB, at most 1 MB.
+    let bytes = (2250.0 * (1.1 * rng.normal()).exp()).clamp(120.0, 1_048_576.0) as usize;
+    let foreign = rng.below(100) < 7;
+    // Links mostly go to a few popular notes (a power law over note numbers).
+    let target = |rng: &mut Rng| (rng.unit().powi(3) * notes as f64) as usize;
+    let mut s = String::with_capacity(bytes + 512);
+    if rng.below(100) < 35 {
+        let _ = writeln!(s, "---");
+        let _ = writeln!(s, "tags: [area/{}, {}]", rng.below(12), vocab.word(&mut rng));
+        let _ = writeln!(s, "status: {}", ["draft", "active", "done", "someday"][rng.below(4)]);
+        if rng.below(4) == 0 {
+            let _ = writeln!(s, "aliases: [{} {}]", vocab.word(&mut rng), i);
+        }
+        let _ = writeln!(s, "created: 2025-{:02}-{:02}", 1 + rng.below(12), 1 + rng.below(28));
+        let _ = writeln!(s, "---");
+    }
+    let _ = writeln!(s, "# {} {}\n", vocab.word(&mut rng), vocab.word(&mut rng));
+    let mut line = 0;
+    while s.len() < bytes {
+        line += 1;
+        match rng.below(40) {
+            0 | 1 => {
+                let _ = write!(s, "\n## {} {}\n\n", vocab.word(&mut rng), vocab.word(&mut rng));
+            }
+            2 => {
+                let _ = writeln!(
+                    s,
+                    "- [{}] {} {} {} 📅 2026-{:02}-{:02}",
+                    if rng.below(3) == 0 { "x" } else { " " },
+                    vocab.word(&mut rng),
+                    vocab.word(&mut rng),
+                    vocab.word(&mut rng),
+                    1 + rng.below(12),
+                    1 + rng.below(28)
+                );
+            }
+            3 if line > 3 => {
+                let _ = writeln!(s, "\n```rust\nfn {}(x: u32) -> u32 {{\n    x + {}\n}}\n```\n", vocab.word(&mut rng), rng.below(100));
+            }
+            4..=6 => {
+                let _ = writeln!(s, "See [[Note {}]] and [[Note {}|{}]].", target(&mut rng), target(&mut rng), vocab.word(&mut rng));
+            }
+            _ => {
+                let words = 6 + rng.below(18);
+                for k in 0..words {
+                    let w = if foreign && rng.below(3) != 0 { vocab.other_word(&mut rng) } else { vocab.word(&mut rng) };
+                    if k == 0 {
+                        let mut c = w.chars();
+                        if let Some(f) = c.next() {
+                            s.extend(f.to_uppercase());
+                            s.push_str(c.as_str());
+                        }
+                    } else {
+                        s.push_str(w);
+                    }
+                    s.push(if k + 1 == words { '.' } else { ' ' });
+                }
+                if rng.below(8) == 0 {
+                    let _ = write!(s, " #topic/{}", (rng.unit().powi(2) * 200.0) as usize);
+                }
+                s.push('\n');
             }
         }
     }
@@ -232,10 +420,18 @@ fn write_notes(dir: &std::path::Path, notes: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// `bench vault`: the desktop runs' vault.
-fn write_vault(dir: &std::path::Path, notes: usize) -> Result<(), String> {
+/// `bench vault`: the desktop, sync and index runs' vault.
+fn write_vault(dir: &std::path::Path, notes: usize, real: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    write_notes(dir, notes)?;
+    if real {
+        let v = Vault::open_local(dir).map_err(|e| e.to_string())?;
+        let vocab = Vocabulary::new();
+        for i in 0..notes {
+            v.write(&NotePath::new(format!("Folder {}/Note {i}.md", i % 50)), &realistic(&vocab, i, notes)).map_err(|e| e.to_string())?;
+        }
+    } else {
+        write_notes(dir, notes)?;
+    }
     let big = synthetic(100 * 1024, 99);
     std::fs::write(dir.join("Big.md"), big).map_err(|e| e.to_string())?;
     println!("Wrote {notes} notes and Big.md (100 KB) to {}", dir.display());
