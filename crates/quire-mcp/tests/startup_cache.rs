@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 The Quire contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `quire-cli mcp` and `serve` load through the index's startup cache
+//! (`docs/design/0.14-index-startup.md` §3.6): a warm start answers every tool
+//! exactly as a cold one; a cache left stale by edits made while nothing ran
+//! is corrected; and a server starting while the app (the cache's writer)
+//! deletes and rewrites the cache still answers as a cold start.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::tests_outside_test_module,
+    clippy::disallowed_methods,
+    reason = "an integration test: its tests sit at the top level, and its helpers unwrap or panic to fail the test; it builds fixtures with std directly"
+)]
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use quire_agent::{DeviceInfo, FixedClock};
+use quire_app::index::IndexService;
+use quire_app::vault::changes::Manifest;
+use quire_mcp::{Server, ServerConfig};
+use serde_json::{Value, json};
+
+const NOW_MS: i64 = 1_793_577_600_000;
+
+/// An hour ago: older than the manifest's racy window, so a scan trusts the
+/// file's size and time.
+fn put(root: &Path, p: &str, text: &str) {
+    let f = root.join(p);
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, text).unwrap();
+    let past = SystemTime::now() - Duration::from_hours(1);
+    std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(past)).unwrap();
+}
+
+fn note(i: usize, variant: usize) -> String {
+    let mut s = String::new();
+    if i.is_multiple_of(3) {
+        let _ = writeln!(s, "---\naliases: [Alias {i}]\nstatus: draft{}\ntags: [proj/{}]\n---", i % 2, i % 4);
+    }
+    let _ = writeln!(
+        s,
+        "# Note {i}\n\nrope tree editor word{variant} undo buffer and [[N{}]] and [[Alias {}]] #topic/{}",
+        (i + 1) % 20,
+        (i + 3) % 20,
+        i % 2
+    );
+    let _ = writeln!(s, "- [ ] task {i} 📅 2026-12-0{}\n- [x] done {variant}", 1 + i % 9);
+    let _ = writeln!(s, "\n## Part\n\nsee [[Missing {}]] and [[N{}#Part]]; ropes share subtrees so undo is cheap.", i % 5, (i + 7) % 20);
+    s
+}
+
+fn vault(root: &Path, n: usize) {
+    for i in 0..n {
+        put(root, &format!("F{}/N{i}.md", i % 3), &note(i, 0));
+    }
+}
+
+fn config(state: &Path, cache: bool) -> ServerConfig {
+    ServerConfig {
+        device: Some(DeviceInfo { id: "d_cache".into(), name: "t".into() }),
+        state_dir: Some(state.to_path_buf()),
+        clock: FixedClock::new(NOW_MS),
+        index_cache: cache,
+        ..ServerConfig::default()
+    }
+}
+
+fn open(root: &Path, cache: bool) -> Server {
+    let srv = Server::open_with(root.to_str().unwrap(), config(&root.parent().unwrap().join("state"), cache)).unwrap();
+    // Meaning search too: compared once its model is fitted.
+    srv.index().flush_semantic();
+    srv
+}
+
+fn call(srv: &Server, name: &str, args: &Value) -> Value {
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
+    let mut out = Vec::new();
+    srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
+    let mut reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+    assert!(reply["result"]["isError"] != json!(true), "{name}: {reply}");
+    reply["result"].take()
+}
+
+/// Every read tool's answer on this vault, as one text.
+fn answers(srv: &Server) -> String {
+    let calls = [
+        ("search", json!({"query": "rope undo"})),
+        ("search", json!({"query": "word3"})),
+        ("search", json!({"query": "subtrees cheap", "limit": 50})),
+        ("search", json!({"query": "#topic/1"})),
+        ("ask", json!({"question": "why is undo cheap with ropes?"})),
+        ("list", json!({})),
+        ("tags", json!({})),
+        ("properties", json!({})),
+        ("tasks", json!({})),
+        ("links", json!({"path": "F1/N1.md"})),
+        ("links", json!({"path": "F0/N3.md"})),
+        ("view", json!({"path": "F2/N2.md"})),
+        ("vault_info", json!({})),
+        ("query_view", json!({"spec": "group: status"})),
+    ];
+    let mut out = String::new();
+    for (name, args) in calls {
+        let _ = writeln!(out, "{name} {args}: {}", call(srv, name, &args));
+    }
+    out
+}
+
+/// The answers of a server that reads every note (no cache).
+fn cold(root: &Path) -> String {
+    answers(&open(root, false))
+}
+
+fn index_dir(root: &Path) -> std::path::PathBuf {
+    root.join(".quire/cache/index")
+}
+
+#[test]
+fn a_warm_start_answers_every_tool_as_a_cold_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 30);
+    let want = cold(&root);
+    assert!(!index_dir(&root).join("records.idx").exists(), "--no-cache writes no cache");
+    // The first start through the cache reads every note and writes the cache on exit.
+    let first = open(&root, true);
+    assert_eq!(first.index().notes_read(), 30);
+    assert_eq!(answers(&first), want);
+    drop(first);
+    assert!(index_dir(&root).join("records.idx").exists(), "the server wrote the cache on exit");
+    let warm = open(&root, true);
+    assert_eq!(warm.index().notes_read(), 0, "a warm start opens no note");
+    assert_eq!(warm.index().load_report().files_opened(), 0);
+    assert_eq!(answers(&warm), want);
+}
+
+/// Edits made while nothing ran (one kept its size and time, so only the
+/// manifest's verify pass could see it; here the next scan sees the others):
+/// the server's warm start reads just the changed notes and answers as a cold one.
+#[test]
+fn a_stale_cache_is_detected_and_corrected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 30);
+    drop(open(&root, true));
+    put(&root, "F1/N4.md", &note(4, 9));
+    put(&root, "F2/N5.md", &note(5, 9).replace("rope", "string"));
+    put(&root, "F0/N30.md", &note(30, 1));
+    std::fs::remove_file(root.join("F0/N6.md")).unwrap();
+    let want = cold(&root);
+    let srv = open(&root, true);
+    assert_eq!(srv.index().notes_read(), 3, "only the changed and new notes are read");
+    assert_eq!(answers(&srv), want);
+    drop(srv);
+    // The server wrote the corrected cache: the next start reads nothing.
+    let next = open(&root, true);
+    assert_eq!(next.index().notes_read(), 0);
+    assert_eq!(answers(&next), want);
+}
+
+/// The app holds the writer lock and keeps deleting and rewriting the cache
+/// while `mcp` servers start: each answers as a cold start (a segment or index
+/// file that is missing or half there only costs parses) and none writes.
+#[test]
+fn a_server_starting_while_the_app_rewrites_the_cache_answers_as_a_cold_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 30);
+    let want = cold(&root);
+    let app = IndexService::spawn();
+    let v = quire_app::secure_state::open_vault(&root).unwrap();
+    app.load_cached(v.clone(), Manifest::open(&v));
+    app.flush();
+    app.flush_cache();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let churn = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) || rounds < 3 {
+                app.purge_cache();
+                app.flush_cache();
+                rounds += 1;
+            }
+            (app, rounds)
+        })
+    };
+    for _ in 0..4 {
+        let srv = open(&root, true);
+        assert_eq!(answers(&srv), want);
+        srv.index().flush_cache();
+        assert_eq!(srv.index().cache_writes(), (0, 0), "the app writes; the server only reads");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (app, rounds) = churn.join().unwrap();
+    assert!(rounds >= 3);
+    app.flush_cache();
+    drop(app);
+    let warm = open(&root, true);
+    assert_eq!(warm.index().notes_read(), 0);
+    assert_eq!(answers(&warm), want);
+}

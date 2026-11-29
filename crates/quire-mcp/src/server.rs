@@ -62,6 +62,9 @@ pub struct ServerConfig {
     pub state_dir: Option<PathBuf>,
     pub device: Option<DeviceInfo>,
     pub clock: Arc<dyn Clock>,
+    /// [`Server::open_with`] loads the index through its startup cache
+    /// (`docs/design/0.14-index-startup.md` §3.6); `false`: `--no-cache`.
+    pub index_cache: bool,
 }
 
 impl Default for ServerConfig {
@@ -76,6 +79,7 @@ impl Default for ServerConfig {
             state_dir: None,
             device: None,
             clock: Arc::new(SystemClock),
+            index_cache: true,
         }
     }
 }
@@ -196,7 +200,18 @@ impl Server {
         if config.state_dir.is_none() {
             config.state_dir = instructions::state_dir(&vault);
         }
-        Ok(Self::with_config(vault, watcher, config))
+        // The vault on disk: through the startup cache the app writes (only
+        // the notes changed since are read), and ready once keyword search
+        // and links are complete. The meaning model is fitted in the
+        // background, as in the app; until then search answers by keyword.
+        let index = IndexService::spawn();
+        if config.index_cache {
+            index.load_cached(vault.clone(), quire_app::vault::changes::Manifest::open(&vault));
+        } else {
+            index.load(vault.clone());
+        }
+        index.flush();
+        Ok(Self::with_index(vault, watcher, config, index))
     }
 
     /// A server over any vault (tests use an in-memory one).
@@ -204,10 +219,16 @@ impl Server {
         Self::with_config(vault, watcher, ServerConfig { allow_write, ..ServerConfig::default() })
     }
 
+    /// A server over any vault, indexed afresh with its meaning model fitted
+    /// before it answers (tests, benches).
     pub fn with_config(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig) -> Self {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush_semantic();
+        Self::with_index(vault, watcher, config, index)
+    }
+
+    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: IndexService) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
         let core = Core {
