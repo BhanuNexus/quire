@@ -1139,3 +1139,35 @@ fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
     std::thread::sleep(Duration::from_millis(400));
     assert!((1..=3).contains(&w.flush_wakeups()), "{}", w.flush_wakeups());
 }
+
+/// An update with the text the index holds already (a watcher's creation
+/// event delivered after the load read the file, as `FSEvents` on macOS does)
+/// changes nothing: the note keeps the file's time, as a load from the
+/// cache gives it. A new text is an update and takes the update's time.
+#[test]
+fn an_update_with_the_same_text_keeps_the_notes_time() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 6);
+    let p = np("F1/N4.md");
+    let svc = IndexService::spawn();
+    svc.load(v.clone());
+    svc.flush();
+    let at_load = svc.read().modified(&p).expect("a time");
+    let version = svc.version();
+    svc.upsert(p.clone(), note(4, 0));
+    svc.flush();
+    assert_eq!(svc.read().modified(&p), Some(at_load), "the same text: the file's time stays");
+    assert_eq!(view(&svc.read()), cold(&v));
+    assert!(svc.version() > version);
+    // Through the cache as well.
+    drop(svc);
+    let warm = service(&v);
+    let cached = warm.read().modified(&p);
+    warm.upsert(p.clone(), note(4, 0));
+    warm.flush();
+    assert_eq!(warm.read().modified(&p), cached);
+    // A real change takes the update's time.
+    warm.upsert(p.clone(), note(4, 9));
+    warm.flush();
+    assert!(warm.read().modified(&p).expect("a time") > at_load + 30 * 60 * 1000);
+}

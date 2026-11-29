@@ -1313,6 +1313,16 @@ fn run(
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
+                    // The text the index holds already (a watcher event for a file that didn't
+                    // change, such as a creation event delivered after the load read it): no
+                    // update, so the note keeps its time. Not when something earlier in this
+                    // batch changes the note or loads the vault.
+                    let earlier = prepared.iter().any(|it| {
+                        matches!(it, Prepared::Note(n, _) if n.0.path == path) || matches!(it, Prepared::Remove(p) if *p == path)
+                    });
+                    if reload.is_none() && !loaded_cached && !earlier && read().source(&path) == Some(source.as_str()) {
+                        continue;
+                    }
                     prepared.push(Prepared::Note(Box::new((NoteRecord::from_source(path, &source), source, now_ms())), hash));
                 }
                 IndexMsg::Remove(path) => {

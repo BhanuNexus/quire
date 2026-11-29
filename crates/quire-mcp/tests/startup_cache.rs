@@ -366,3 +366,24 @@ fn a_server_on_a_shared_index_writes_no_pdf_text() {
     index.flush();
     assert!(index.read().attachment(&p).is_some());
 }
+
+/// What failed on macOS: `FSEvents` delivers creation events for files written
+/// just before the server started, after the load read them. Such an event
+/// for a file that didn't change must not give its note a new time (the
+/// cached start gives the file's).
+#[test]
+fn a_late_watcher_event_for_an_unchanged_note_keeps_its_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 30);
+    let want = cold(&root);
+    let srv = open(&root, false);
+    srv.vault_events(
+        ["F0/N27.md", "F1/N28.md", "F2/N29.md"]
+            .iter()
+            .map(|p| quire_app::vault::VaultEvent::Changed(quire_app::vault::NotePath::new(*p)))
+            .collect(),
+    );
+    srv.index().flush();
+    assert_eq!(answers(&srv), want);
+}
