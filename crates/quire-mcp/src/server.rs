@@ -174,6 +174,9 @@ pub(crate) struct Core {
     bound: Option<PathBuf>,
 }
 
+/// The answer while the shared index holds no vault yet (Quire is opening one).
+pub const VAULT_OPENING: &str = "Quire is still opening the vault, so there is nothing to answer from yet. Try again in a moment.";
+
 /// The answer while the shared index holds another vault than this server's.
 pub const VAULT_SWITCHING: &str = "Quire is switching to another vault, so this connection has nothing to answer from. Connect again when Quire has the vault open: its MCP server restarts for that vault.";
 
@@ -238,8 +241,17 @@ impl Server {
 
     /// A server over the desktop workspace's vault and index (the in-app
     /// HTTP server): nothing is indexed again, and the workspace reads the
-    /// vault's PDFs into that index itself. Each caller still searches
-    /// through its own view of the index (`docs/design/0.14-agent-index.md`).
+    /// vault's PDFs into that index itself.
+    ///
+    /// The index follows the workspace from vault to vault, so it is used only
+    /// while it holds this one: before each request the index must hold `vault`
+    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
+    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
+    /// the answer is a `vault_switching` error and nothing read is given out.
+    /// Updates this server sends carry that count and are dropped if the index
+    /// holds another vault by their turn; watcher events are ignored while it
+    /// does. Each caller still reads through its own view of the index (keyed
+    /// by its visibility), never the whole index.
     pub fn with_shared_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>) -> Self {
         Self::with_index(vault, watcher, config, index, false)
     }
@@ -491,7 +503,10 @@ impl Core {
                     self.note_changed(&p, now);
                 }
                 VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-                    quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
+                    // A shared index gets PDF text from the workspace, which reads its own vault's.
+                    if self.bound.is_none() {
+                        quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
+                    }
                     self.subs.changed(&resources::uri_for_path(&p), now);
                 }
             }
@@ -694,11 +709,11 @@ impl Core {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let era = (method == "tools/call").then(|| Self::era(method, &params, conn).ok()).flatten();
+        let (code_name, message) =
+            if self.index.holds_a_vault() { ("vault_switching", VAULT_SWITCHING) } else { ("vault_opening", VAULT_OPENING) };
         Reply::Response(match era {
-            Some(era) => {
-                json!({"jsonrpc": "2.0", "id": id, "result": tool_result(&era, ToolOutput::error("vault_switching", VAULT_SWITCHING))})
-            }
-            None => rpc_error(id, protocol::error(code::INTERNAL, VAULT_SWITCHING)),
+            Some(era) => json!({"jsonrpc": "2.0", "id": id, "result": tool_result(&era, ToolOutput::error(code_name, message))}),
+            None => rpc_error(id, protocol::error(code::INTERNAL, message)),
         })
     }
 

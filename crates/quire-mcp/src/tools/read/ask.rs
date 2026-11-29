@@ -46,6 +46,8 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     // view's (none when it hides a note), for retrieval, the answer and abstaining alike.
     let ix = cx.index.scoped(vis.fingerprint(), vis.predicate());
     let sem = ix.semantic();
+    // Said from the view this call read, at the moment it took it.
+    let meaning_loading = ix.meaning_loading();
     let mut sources = retrieve_in(&ix, &q, k);
     // A second guard, as `search` has: whatever the index returns, nothing the full check (links
     // followed) hides is quoted. At most `k` (20) sources; numbered again from 1 after it.
@@ -156,7 +158,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     if abstained {
         out["nearest"] = nearest.into();
     }
-    if cx.index.meaning_loading() {
+    if meaning_loading {
         out["meaning"] = json!("loading");
         text.push_str("\n(Meaning search is still loading: passages were found by keyword only.)");
     }

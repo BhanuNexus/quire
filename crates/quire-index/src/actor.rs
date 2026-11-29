@@ -136,6 +136,10 @@ struct Shared {
     /// Cache flushes that wrote something, and the bytes they wrote.
     flushes: AtomicU64,
     written: AtomicU64,
+    /// Tests: how long the cache waits for quiet before a flush (0: 30 s),
+    /// and how often the worker woke for a flush.
+    quiet_ms: AtomicU64,
+    flush_wakeups: AtomicU64,
     /// The vault the index holds (its folder), and how many times that
     /// changed ([`IndexService::bound_to`]).
     binding: Mutex<(u64, Option<std::path::PathBuf>)>,
@@ -269,6 +273,8 @@ pub struct Scoped<'a> {
     scope: Arc<Scope>,
     /// The meaning model, only if the view may use it.
     semantic: Option<Arc<SemanticIndex>>,
+    /// No meaning model was built yet when the view was taken.
+    loading: bool,
 }
 
 impl Scoped<'_> {
@@ -277,6 +283,13 @@ impl Scoped<'_> {
     /// it was fitted on is one the view may read (`docs/design/0.14-agent-index.md` §3.11).
     pub fn semantic(&self) -> Option<&SemanticIndex> {
         self.semantic.as_deref()
+    }
+
+    /// This view's search is by keyword only because the meaning model isn't
+    /// built yet, and it would get one: it hides no note. (A view that hides
+    /// notes has no meaning search for now, loading or not.)
+    pub fn meaning_loading(&self) -> bool {
+        self.loading && self.semantic.is_none() && self.scope.hides_nothing()
     }
 
     /// How searches count through this view.
@@ -479,7 +492,9 @@ impl IndexService {
         // The meaning model only if every note it was fitted on is one this view may read. Under
         // the index's read lock: the worker can't change the notes or the fit set meanwhile.
         // A tainted model (fitted while a folder now locked was open) serves no view (B2).
-        let semantic = self.semantic().filter(|m| !m.is_tainted()).filter(|m| {
+        let current = self.semantic();
+        let loading = current.is_none() && !self.meaning_off.load(Ordering::Relaxed) && !ix.is_empty();
+        let semantic = current.filter(|m| !m.is_tainted()).filter(|m| {
             let mut reg = lock();
             if !reg.fit.as_ref().is_some_and(|f| f.is_for(m, &ix)) {
                 // A model from before a load: what it was fitted on, against this build.
@@ -487,7 +502,7 @@ impl IndexService {
             }
             reg.fit.as_ref().is_some_and(|f| scope.may_use(f))
         });
-        Scoped { ix, scope, semantic }
+        Scoped { ix, scope, semantic, loading }
     }
 
     /// How many views are kept (at most [`crate::MAX_SCOPES`]).
@@ -558,6 +573,12 @@ impl IndexService {
         (b.1.as_deref() == Some(root)).then_some(b.0)
     }
 
+    /// Whether the index holds a vault now (not while one is being opened,
+    /// or between a detach and the next load).
+    pub fn holds_a_vault(&self) -> bool {
+        holds(&self.shared).is_some()
+    }
+
     /// Whether no vault change happened since [`Self::bound_to`] gave `epoch`.
     pub fn still_bound(&self, epoch: u64) -> bool {
         self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 == epoch
@@ -569,6 +590,18 @@ impl IndexService {
         !self.meaning_off.load(Ordering::Relaxed)
             && self.semantic.read().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
             && self.note_count() > 0
+    }
+
+    /// Tests: flush the cache after `quiet` without changes instead of 30 s
+    /// (set before loading), and how often the worker woke for a flush.
+    #[cfg(test)]
+    pub(crate) fn set_cache_quiet(&self, quiet: std::time::Duration) {
+        self.shared.quiet_ms.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_wakeups(&self) -> u64 {
+        self.shared.flush_wakeups.load(Ordering::Relaxed)
     }
 
     /// How this process writes the startup cache. Set before loading.
@@ -855,7 +888,10 @@ fn next(rx: &Receiver<IndexMsg>, cached: Option<&Cached>) -> Next {
     }
     let never = crossbeam_channel::never();
     let deltas = cached.map_or(&never, |c| &c.deltas);
-    let timer = cached.and_then(|c| c.store.as_ref()?.due()).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+    // Only a process that writes the cache waits for a flush: one that
+    // doesn't would wake at once again and again, as nothing resets the time.
+    let timer =
+        cached.filter(|c| c.writes).and_then(|c| c.store.as_ref()?.due()).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
     crossbeam_channel::select! {
         recv(rx) -> m => m.map_or(Next::Closed, |m| Next::Msg(Box::new(m))),
         recv(deltas) -> d => d.map_or(Next::FlushDue, Next::Delta),
@@ -964,6 +1000,9 @@ fn load_cached(
     // written in this load (its rows would all look dead), and every note
     // is read from its file.
     let mut store = if scanned { Store::open(vault) } else { None };
+    if let (Some(s), ms @ 1..) = (store.as_mut(), shared.quiet_ms.load(Ordering::Relaxed)) {
+        s.set_quiet(std::time::Duration::from_millis(ms));
+    }
     shared.total.store(if scanned { notes.len() } else { paths.len() }, Ordering::Relaxed);
     shared.indexed.store(0, Ordering::Relaxed);
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
@@ -1114,6 +1153,7 @@ fn run(
             Next::Msg(m) => (vec![*m], Vec::new()),
             Next::Delta(d) => (Vec::new(), delta_work(&d, loaded.as_ref(), cached.as_ref(), index)),
             Next::FlushDue => {
+                shared.flush_wakeups.fetch_add(1, Ordering::Relaxed);
                 flush_cache(cached.as_mut(), index, shared, None, false);
                 continue;
             }

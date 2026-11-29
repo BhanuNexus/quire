@@ -348,6 +348,8 @@ pub(crate) struct Store {
     /// The rows were checked against the segments on disk since this
     /// process became the writer.
     rows_checked: bool,
+    /// How long the cache waits for quiet before a flush.
+    quiet: Duration,
     /// Flushes that wrote something, and the bytes they wrote.
     pub(crate) flushes: u64,
     pub(crate) written: u64,
@@ -372,6 +374,7 @@ impl Store {
             kept_newer: false,
             rewrite: BTreeSet::new(),
             rows_checked: false,
+            quiet: Duration::from_secs(30),
             flushes: 0,
             written: 0,
         })
@@ -515,10 +518,15 @@ impl Store {
         if self.kept_newer {
             return None;
         }
-        let last = self.last_change? + Duration::from_secs(30);
+        let last = self.last_change? + self.quiet;
         let first = self.first_change? + Duration::from_mins(5);
         let due = last.min(first);
         Some(self.removal.map_or(due, |r| due.min(r + Duration::from_mins(1))))
+    }
+
+    /// Wait `quiet` without changes before a flush instead of 30 s (tests).
+    pub(crate) const fn set_quiet(&mut self, quiet: Duration) {
+        self.quiet = quiet;
     }
 
     /// Whether this process holds the writer lock (taking it if free).

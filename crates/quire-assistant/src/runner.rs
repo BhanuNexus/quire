@@ -162,8 +162,17 @@ impl ToolHost {
     }
 
     /// Over an index of `vault` that someone else keeps (the desktop
-    /// workspace's): nothing is indexed again. The tools still read it
-    /// through each caller's view (`docs/design/0.14-agent-index.md`).
+    /// workspace's): nothing is indexed again.
+    ///
+    /// The index follows the workspace from vault to vault, so it is used only
+    /// while it holds this one: before each tool call the index must hold `vault`
+    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
+    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
+    /// the answer is a `vault_switching` error and nothing read is given out.
+    /// Updates this host sends carry that count and are dropped if the index
+    /// holds another vault by their turn; watcher events are ignored while it
+    /// does. Each caller still reads through its own view of the index (keyed
+    /// by its visibility), never the whole index.
     pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
         let bound = Some(quire_app::index::vault_folder(&vault).unwrap_or_default());
@@ -249,6 +258,7 @@ impl ToolHost {
         let epoch = match &self.bound {
             Some(root) => match self.index.bound_to(root) {
                 Some(e) => Some(e),
+                None if !self.index.holds_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
                 None => return ToolOutput::error("vault_switching", VAULT_SWITCHING),
             },
             None => None,
@@ -263,6 +273,9 @@ impl ToolHost {
         out
     }
 }
+
+/// What a tool answers in the agent panel while Quire opens the vault.
+const VAULT_OPENING: &str = "Quire is still opening the vault; try again in a moment.";
 
 /// What a tool answers in the agent panel while Quire switches vaults.
 const VAULT_SWITCHING: &str = "Quire switched to another vault during this conversation; start a new one to use that vault's notes.";

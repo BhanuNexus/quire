@@ -222,12 +222,39 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     let open = |root: &Path| quire_app::secure_state::open_vault(root).unwrap();
     let (a, b) = (open(&a_root), open(&b_root));
     let index = std::sync::Arc::new(IndexService::spawn());
+    let state = tmp.path().join("state");
+    // Started before the app has opened the vault: "still opening", not "switching".
+    let srv = Server::with_shared_index(a.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
+    let r = call_raw(&srv, "search", &json!({"query": "rope undo"}));
+    assert_eq!(r["result"]["structuredContent"]["error"], "vault_opening", "{r}");
     index.load_cached(a.clone(), Manifest::open(&a));
     index.flush();
-    let state = tmp.path().join("state");
-    let srv = Server::with_shared_index(a.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
     let first = call(&srv, "search", &json!({"query": "rope undo"})).to_string();
     assert!(first.contains("alphazq"), "A's session answers from A: {first}");
+
+    let calls = [
+        ("search", json!({"query": "rope undo budget"})),
+        ("list", json!({})),
+        ("view", json!({"path": "F1/N1.md"})),
+        ("ask", json!({"question": "what about rope undo?"})),
+        ("vault_info", json!({})),
+    ];
+    // Each call, during the switches: refused, or answered from A; never a B note.
+    let session = |round: usize| -> (bool, String) {
+        let (name, args) = &calls[round % calls.len()];
+        let mut out = Vec::new();
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
+        srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
+        let reply = String::from_utf8(out).unwrap();
+        assert!(!reply.contains("betazq"), "vault B reached vault A's session through {name}: {reply}");
+        (reply.contains("vault_switching") || reply.contains("vault_opening"), reply)
+    };
+    // Bound to A, nothing switching: every call is answered.
+    for round in 0..calls.len() {
+        let (refused, reply) = session(round);
+        assert!(!refused, "bound to A, nothing switching: {reply}");
+    }
 
     // Switch back and forth while the A session keeps calling.
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -246,27 +273,18 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
             }
         })
     };
-    let calls = [
-        ("search", json!({"query": "rope undo budget"})),
-        ("list", json!({})),
-        ("view", json!({"path": "F1/N1.md"})),
-        ("ask", json!({"question": "what about rope undo?"})),
-        ("vault_info", json!({})),
-    ];
-    let (mut answered, mut refused) = (0, 0);
     for round in 0..60 {
-        let (name, args) = &calls[round % calls.len()];
-        let mut out = Vec::new();
-        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
-        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
-        srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
-        let reply = String::from_utf8(out).unwrap();
-        assert!(!reply.contains("betazq"), "vault B reached vault A's session through {name}: {reply}");
-        if reply.contains("vault_switching") { refused += 1 } else { answered += 1 }
+        session(round);
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     switcher.join().unwrap();
-    assert!(refused > 0 && answered > 0, "the session ran across switches ({answered} answered, {refused} refused)");
+    // The switches ended on A, the server's own vault: it answers again, from A.
+    for round in 0..calls.len() {
+        let (refused, reply) = session(round);
+        assert!(!refused, "bound to A again, A's session answers: {reply}");
+    }
+    let back = call(&srv, "search", &json!({"query": "rope undo"})).to_string();
+    assert!(back.contains("alphazq"), "{back}");
 
     // The workspace ends on B: A's session is refused, its handshake too.
     index.detach();
@@ -322,4 +340,29 @@ fn search_says_when_meaning_is_still_loading() {
         let r = call_raw(&srv, name, &args);
         assert!(r["result"]["structuredContent"].get("meaning").is_none(), "{name} once meaning is ready: {r}");
     }
+}
+
+/// A server on a shared index leaves PDF text to the workspace, which reads
+/// it from the vault the index holds: a PDF event from this server's vault
+/// never writes the index (after a switch it would land in another vault's).
+#[test]
+fn a_server_on_a_shared_index_writes_no_pdf_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    vault(&root, 3);
+    let pdf = concat!(env!("CARGO_MANIFEST_DIR"), "/../quire-pdf/tests/fixtures/cid.pdf");
+    std::fs::copy(pdf, root.join("paper.pdf")).unwrap();
+    let v = quire_app::secure_state::open_vault(&root).unwrap();
+    let index = std::sync::Arc::new(IndexService::spawn());
+    index.load_cached(v.clone(), Manifest::open(&v));
+    index.flush();
+    let srv = Server::with_shared_index(v.without_keys(), None, config(&tmp.path().join("state"), true), std::sync::Arc::clone(&index));
+    let p = quire_app::vault::NotePath::new("paper.pdf");
+    srv.vault_events(vec![quire_app::vault::VaultEvent::AttachmentChanged(p.clone())]);
+    index.flush();
+    assert!(index.read().attachment(&p).is_none(), "the shared server wrote PDF text into the index");
+    // The same event's work, done by the workspace, does index it (so the PDF has text).
+    quire_app::pdf_state::pdf_changed(&v, &index, &p);
+    index.flush();
+    assert!(index.read().attachment(&p).is_some());
 }

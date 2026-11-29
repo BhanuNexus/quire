@@ -1112,3 +1112,30 @@ fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
     svc.flush();
     assert_eq!(svc.read().search(MARKER, 5).len(), 1, "an update bound to B applies");
 }
+
+/// A one-shot load that doesn't write the cache (few notes changed) must not
+/// wake for a flush it will never make: before, the first due time fired
+/// again and again, a busy loop until the process ended.
+#[test]
+fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 40);
+    drop(service(&v));
+    put(dir.path(), "F1/N1.md", &note(1, 5));
+    let svc = IndexService::spawn();
+    svc.set_cache_quiet(Duration::from_millis(20));
+    svc.set_cache_writes(CacheWrites::WhenStale);
+    svc.load_cached(v.clone(), Manifest::open(&v));
+    svc.flush();
+    let r = svc.load_report();
+    assert!(r.parsed == 1 && !r.writes, "{r:?}");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(svc.flush_wakeups(), 0, "no wake-up for a flush this process won't make");
+    // A writer with the same short wait wakes for its flush, once or so, and not again.
+    let w = IndexService::spawn();
+    w.set_cache_quiet(Duration::from_millis(20));
+    w.load_cached(v.clone(), Manifest::open(&v));
+    w.flush();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!((1..=3).contains(&w.flush_wakeups()), "{}", w.flush_wakeups());
+}

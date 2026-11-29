@@ -83,6 +83,8 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     // has no meaning search.
     let vis = cx.visibility();
     let ix = cx.index.scoped(vis.fingerprint(), vis.predicate());
+    // Said from the view this call searched, at the moment it took it.
+    let meaning_loading = ix.meaning_loading();
     let mut hits = ix.search_sections(&query, &filters, limit);
     // A second guard: whatever the index returns, nothing hidden leaves.
     hits.retain(|h| visible(cx, &h.path));
@@ -130,7 +132,7 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         write!(text, "\n(Quire is still reading the vault's PDFs{of}: PDF pages may be missing. Search again in a moment.)")
             .expect("a String takes any text");
     }
-    if cx.index.meaning_loading() {
+    if meaning_loading {
         st["meaning"] = json!("loading");
         write!(
             text,

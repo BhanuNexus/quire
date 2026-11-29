@@ -555,3 +555,23 @@ fn a_fresh_view_with_no_removal_since_the_fit_has_meaning() {
     svc.flush();
     assert!(svc.scoped([43; 32], visible(|_: &NotePath, _: &[String]| true)).semantic().is_some());
 }
+
+/// "Meaning search is loading" is said by the view a call reads through,
+/// and only to a view that would get the model: a view that hides notes has
+/// no meaning search at all, so it is never told it is loading.
+#[test]
+fn only_a_view_that_would_get_meaning_is_told_it_is_loading() {
+    let (go, wait) = crossbeam_channel::unbounded::<()>();
+    let svc = IndexService::spawn();
+    svc.set_fit_hook(Some(Arc::new(move || {
+        let _ = wait.recv();
+    })));
+    svc.load(quire_vault::Vault::in_memory(FRESH));
+    svc.flush();
+    // The first fit waits: no model yet.
+    assert!(svc.scoped([60; 32], visible(|_: &NotePath, _: &[String]| true)).meaning_loading());
+    assert!(!svc.scoped([61; 32], no_private()).meaning_loading(), "a restricted view never gets meaning search");
+    go.send(()).unwrap();
+    svc.flush_semantic();
+    assert!(!svc.scoped([60; 32], visible(|_: &NotePath, _: &[String]| true)).meaning_loading());
+}
