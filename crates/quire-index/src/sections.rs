@@ -117,6 +117,17 @@ struct Cand {
     partial: bool,
 }
 
+/// The order of fused hits: a partial keyword hit after every other (even
+/// when meaning adds to its score), then by score, best first, then path
+/// and place.
+fn hit_order(a: &Cand, b: &Cand) -> std::cmp::Ordering {
+    a.partial
+        .cmp(&b.partial)
+        .then_with(|| b.score.total_cmp(&a.score))
+        .then_with(|| a.path.cmp(&b.path))
+        .then(a.range.start.cmp(&b.range.start))
+}
+
 fn folder_ok(path: &NotePath, folder: Option<&str>) -> bool {
     folder.is_none_or(|f| {
         let p = path.as_str().to_lowercase();
@@ -340,7 +351,7 @@ impl Index {
             }
         }
         let mut hits: Vec<Cand> = fused.into_values().collect();
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.path.cmp(&b.path)).then(a.range.start.cmp(&b.range.start)));
+        hits.sort_by(hit_order);
         hits.truncate(limit);
         let terms = q.highlight_terms();
         let mut out: Vec<SectionHit> = hits
@@ -555,6 +566,37 @@ mod tests {
         assert!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)).is_empty());
         // A phrase asks for exact wording: no fallback.
         assert!(s.search_sections("\"cheap rope\" undo versions", &f, 10).is_empty());
+    }
+
+    /// A partial hit that meaning also finds stays below the hits with every
+    /// word, whatever its fused score.
+    #[test]
+    fn a_partial_hit_found_by_meaning_too_stays_below_full_ones() {
+        let cand = |path: &str, score: f32, keyword: bool, partial: bool| Cand {
+            path: NotePath::new(path),
+            heading: None,
+            range: 0..1,
+            score,
+            keyword,
+            partial,
+        };
+        let mut hits = [
+            cand("Partial.md", 1.0 / 62.0 + 0.9 / 61.0, true, true),
+            cand("Meaning.md", 0.5 / 63.0, false, false),
+            cand("Full.md", 1.0 / 61.0, true, false),
+        ];
+        hits.sort_by(hit_order);
+        let order: Vec<&str> = hits.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(order, ["Full.md", "Meaning.md", "Partial.md"]);
+        // Through a search with meaning on: no partial hit before one with every word.
+        let s = svc(&[
+            ROPES[0],
+            ROPES[1],
+            ("Undo.md", "# Undo\n\nUndo is cheap when old versions share their unchanged parts; cheap undo, shared versions.\n"),
+        ]);
+        let hits = s.search_sections("ropes undo cheap versions", &SearchFilters::default(), 10);
+        let first_partial = hits.iter().position(|h| h.partial).unwrap_or(hits.len());
+        assert!(hits[first_partial..].iter().all(|h| h.partial), "{hits:?}");
     }
 
     /// Through an agent's view, the fallback is what an index of only the
