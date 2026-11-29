@@ -9,18 +9,26 @@
 //! an attachment in the system viewer) go out through [`open_own`]. Any
 //! other link is not opened, and a notice says so.
 
-use quire_app::outside_links::{file_url, openable};
+use quire_app::outside_links::{file_url, openable, refused_notice};
 
 /// Where this frame's own file and folder links are kept.
 fn own_id() -> egui::Id {
     egui::Id::unique("quire-own-links")
 }
 
+/// Where this frame's notices about own paths that couldn't be opened wait.
+fn failed_id() -> egui::Id {
+    egui::Id::unique("quire-own-links-failed")
+}
+
 /// Open a file or folder Quire chose (not a link from a note) with the
-/// system; nothing for a path that isn't absolute.
+/// system; a path that isn't absolute is not opened, and a notice says so.
 pub(crate) fn open_own_path(ctx: &egui::Context, path: &std::path::Path) {
-    if let Some(url) = file_url(path) {
-        open_own(ctx, url);
+    match file_url(path) {
+        Some(url) => open_own(ctx, url),
+        None => ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<String>>(failed_id()).push(format!("Couldn't open {}: it isn't a full path.", path.display()));
+        }),
     }
 }
 
@@ -31,10 +39,13 @@ fn open_own(ctx: &egui::Context, url: String) {
 }
 
 /// Drop this frame's requests to open a link that is neither a web or
-/// mail address nor one of Quire's own: the links dropped.
+/// mail address nor one of Quire's own: a notice for each, and for each
+/// own path that couldn't be opened.
 pub(crate) fn filter(ctx: &egui::Context) -> Vec<String> {
     let own: Vec<String> = ctx.data_mut(|d| d.remove_temp::<Vec<String>>(own_id())).unwrap_or_default();
-    ctx.output_mut(|o| keep_openable(&mut o.commands, &own))
+    let mut notices: Vec<String> = ctx.data_mut(|d| d.remove_temp::<Vec<String>>(failed_id())).unwrap_or_default();
+    notices.extend(ctx.output_mut(|o| keep_openable(&mut o.commands, &own)).iter().map(|u| refused_notice(u)));
+    notices
 }
 
 /// [`filter`] on a frame's commands.
@@ -76,7 +87,14 @@ mod tests {
                 ctx.open_url(egui::OpenUrl::new_tab(u));
             }
             open_own(ctx, "file:///home/me/Vault".into());
-            assert_eq!(filter(ctx), ["file:///C:/Windows/System32/calc.exe", "smb://evil/share", "ht\u{a0}tps://x.org"]);
+            open_own_path(ctx, std::path::Path::new("relative/folder"));
+            let want: Vec<String> = ["file:///C:/Windows/System32/calc.exe", "smb://evil/share", "ht\u{a0}tps://x.org"]
+                .iter()
+                .map(|u| refused_notice(u))
+                .collect();
+            let notices = filter(ctx);
+            assert_eq!(notices[0], "Couldn't open relative/folder: it isn't a full path.");
+            assert_eq!(notices[1..], want[..]);
         });
         out.textures_delta.clear();
         let opened: Vec<&str> = out
