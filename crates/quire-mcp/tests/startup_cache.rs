@@ -248,7 +248,9 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
         srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
         let reply = String::from_utf8(out).unwrap();
         assert!(!reply.contains("betazq"), "vault B reached vault A's session through {name}: {reply}");
-        (reply.contains("vault_switching") || reply.contains("vault_opening"), reply)
+        // The index held A before: a refusal says "switching", never "still opening".
+        assert!(!reply.contains("vault_opening"), "{reply}");
+        (reply.contains("vault_switching"), reply)
     };
     // Bound to A, nothing switching: every call is answered.
     for round in 0..calls.len() {
@@ -257,27 +259,33 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     }
 
     // Switch back and forth while the A session keeps calling.
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Four switch rounds (to B and back to A), each step taken only after the
+    // session made a call since the last one: calls interleave with every
+    // step of every switch, whatever the scheduler does.
+    let (called, step) = std::sync::mpsc::channel::<()>();
     let switcher = {
-        let (index, stop) = (std::sync::Arc::clone(&index), std::sync::Arc::clone(&stop));
+        let index = std::sync::Arc::clone(&index);
         let b = b.clone();
         std::thread::spawn(move || {
-            let mut rounds = 0;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) || rounds < 4 {
+            for _ in 0..4 {
                 for v in [&b, &a] {
+                    step.recv().unwrap();
                     index.detach();
+                    step.recv().unwrap();
                     index.load_cached(v.clone(), Manifest::open(v));
                     index.flush();
                 }
-                rounds += 1;
             }
         })
     };
-    for round in 0..60 {
+    let mut round = 0;
+    while !switcher.is_finished() {
         session(round);
+        round += 1;
+        let _ = called.send(());
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     switcher.join().unwrap();
+    assert!(round >= 16, "a call before every step of the four switches ({round})");
     // The switches ended on A, the server's own vault: it answers again, from A.
     for round in 0..calls.len() {
         let (refused, reply) = session(round);

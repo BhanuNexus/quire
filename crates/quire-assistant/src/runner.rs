@@ -258,7 +258,7 @@ impl ToolHost {
         let epoch = match &self.bound {
             Some(root) => match self.index.bound_to(root) {
                 Some(e) => Some(e),
-                None if !self.index.holds_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
+                None if !self.index.has_held_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
                 None => return ToolOutput::error("vault_switching", VAULT_SWITCHING),
             },
             None => None,

@@ -1166,8 +1166,32 @@ fn an_update_with_the_same_text_keeps_the_notes_time() {
     warm.upsert(p.clone(), note(4, 0));
     warm.flush();
     assert_eq!(warm.read().modified(&p), cached);
-    // A real change takes the update's time.
+    // A real change, written now, takes the file's new time.
+    std::fs::write(dir.path().join("F1/N4.md"), note(4, 9)).expect("write");
     warm.upsert(p.clone(), note(4, 9));
     warm.flush();
     assert!(warm.read().modified(&p).expect("a time") > at_load + 30 * 60 * 1000);
+    assert_eq!(view(&warm.read()), cold(&v));
+}
+
+/// A note rewritten with the same text (or touched) gets the file's new
+/// time without being indexed again: what a cold load reports.
+#[test]
+fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
+    let dir = tempfile::tempdir().expect("temp");
+    let v = vault_of(dir.path(), 6);
+    let p = np("F2/N5.md");
+    let svc = service(&v);
+    let before = svc.read().modified(&p).expect("a time");
+    let f = dir.path().join("F2/N5.md");
+    let newer = SystemTime::now() - Duration::from_mins(5);
+    std::fs::write(&f, note(5, 0)).expect("write");
+    std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(newer)).expect("time");
+    let version = svc.version();
+    svc.upsert(p.clone(), note(5, 0));
+    svc.flush();
+    let now = svc.read().modified(&p).expect("a time");
+    assert!(now > before, "the file's newer time");
+    assert_eq!(view(&svc.read()), cold(&v), "as a cold load reports it");
+    assert!(svc.version() > version);
 }

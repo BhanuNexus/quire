@@ -140,6 +140,8 @@ struct Shared {
     /// and how often the worker woke for a flush.
     quiet_ms: AtomicU64,
     flush_wakeups: AtomicU64,
+    /// A vault's notes have been in place at least once.
+    held_once: AtomicBool,
     /// The vault the index holds (its folder), and how many times that
     /// changed ([`IndexService::bound_to`]).
     binding: Mutex<(u64, Option<std::path::PathBuf>)>,
@@ -163,6 +165,9 @@ fn holds(shared: &Shared) -> Option<std::path::PathBuf> {
 fn bind(shared: &Shared, root: Option<std::path::PathBuf>) {
     let mut b = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     b.0 += 1;
+    if root.is_some() {
+        shared.held_once.store(true, Ordering::Release);
+    }
     b.1 = root;
 }
 
@@ -573,10 +578,10 @@ impl IndexService {
         (b.1.as_deref() == Some(root)).then_some(b.0)
     }
 
-    /// Whether the index holds a vault now (not while one is being opened,
-    /// or between a detach and the next load).
-    pub fn holds_a_vault(&self) -> bool {
-        holds(&self.shared).is_some()
+    /// Whether the index has held a vault at some point (false only until
+    /// the first vault's notes are in place: Quire is still opening it).
+    pub fn has_held_a_vault(&self) -> bool {
+        self.shared.held_once.load(Ordering::Acquire)
     }
 
     /// Whether no vault change happened since [`Self::bound_to`] gave `epoch`.
@@ -857,6 +862,8 @@ enum Prepared {
     /// A note, with the manifest hash of its text when known.
     Note(Box<Parsed>, Option<FileHash>),
     Remove(NotePath),
+    /// A note's text is unchanged but its file has another time.
+    Touch(NotePath, i64),
     Attachment(crate::attach::AttachmentText),
     RemoveAttachment(NotePath),
 }
@@ -1177,6 +1184,15 @@ fn run(
         let mut sem_taint = false;
         let mut loaded_cached = false;
         let mut prepared: Vec<Prepared> = from_scan;
+        // Notes something in this batch changes or removes so far.
+        let mut in_batch: std::collections::HashSet<NotePath> = prepared
+            .iter()
+            .filter_map(|it| match it {
+                Prepared::Note(n, _) => Some(n.0.path.clone()),
+                Prepared::Remove(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
         // A whole new index (a load or a detach), built before the write lock.
         let mut reload: Option<Index> = None;
         let mut shutdown = false;
@@ -1218,6 +1234,7 @@ fn run(
                         LoadReport { parsed: paths.len(), parse_ms, keyword_ms: parse_ms, ..LoadReport::default() };
                     load_started = Some(started);
                     prepared.clear();
+                    in_batch.clear();
                 }
                 IndexMsg::LoadCached { vault, manifest } => {
                     let folder = vault_folder(&vault);
@@ -1231,6 +1248,7 @@ fn run(
                     // A vault loaded: the meaning index is built again (Fable's review of I2a, B1).
                     loaded_cached = true;
                     prepared.clear();
+                    in_batch.clear();
                     loaded = Some(vault.clone());
                     let started = std::time::Instant::now();
                     load_started = Some(started);
@@ -1287,6 +1305,7 @@ fn run(
                     cached = None;
                     loaded = None;
                     prepared.clear();
+                    in_batch.clear();
                     shared.total.store(0, Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
                     // An empty index in place of the last vault's.
@@ -1296,6 +1315,7 @@ fn run(
                     if loaded.as_ref().is_some_and(|v| v.locked_folder(&path).is_some()) {
                         // A note moved into a locked folder: the model may hold its text.
                         sem_taint = true;
+                        in_batch.insert(path.clone());
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
@@ -1310,6 +1330,7 @@ fn run(
                             c.manifest.scan().is_err() || !c.manifest.has(&path)
                         })
                     {
+                        in_batch.insert(path.clone());
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
@@ -1317,15 +1338,27 @@ fn run(
                     // change, such as a creation event delivered after the load read it): no
                     // update, so the note keeps its time. Not when something earlier in this
                     // batch changes the note or loads the vault.
-                    let earlier = prepared.iter().any(|it| {
-                        matches!(it, Prepared::Note(n, _) if n.0.path == path) || matches!(it, Prepared::Remove(p) if *p == path)
-                    });
+                    // A note's time is its file's (as a load and a scan give it), now only when
+                    // the file can't say.
+                    let file_time = loaded.as_ref().map(|v| file_ms(v, &path)).filter(|m| *m > 0);
+                    let earlier = !in_batch.insert(path.clone());
                     if reload.is_none() && !loaded_cached && !earlier && read().source(&path) == Some(source.as_str()) {
+                        // The same text with another file time (touched, or rewritten as it was):
+                        // the time follows the file, the note isn't indexed again.
+                        if let Some(m) = file_time
+                            && read().modified(&path) != Some(m)
+                        {
+                            prepared.push(Prepared::Touch(path, m));
+                        }
                         continue;
                     }
-                    prepared.push(Prepared::Note(Box::new((NoteRecord::from_source(path, &source), source, now_ms())), hash));
+                    prepared.push(Prepared::Note(
+                        Box::new((NoteRecord::from_source(path, &source), source, file_time.unwrap_or_else(now_ms))),
+                        hash,
+                    ));
                 }
                 IndexMsg::Remove(path) => {
+                    in_batch.insert(path.clone());
                     prepared.push(Prepared::Remove(path));
                 }
                 // Attachment text isn't in the semantic index yet: no rebuild.
@@ -1432,6 +1465,14 @@ fn run(
                     Prepared::Attachment(text) => {
                         pages_changed = true;
                         ix.upsert_attachment(text);
+                    }
+                    Prepared::Touch(path, modified) => {
+                        ix.set_modified(&path, modified);
+                        if let Some(s) = store.as_deref_mut()
+                            && let Some(hash) = s.hash_of(&path)
+                        {
+                            s.note(&path, hash, modified);
+                        }
                     }
                     Prepared::RemoveAttachment(path) => {
                         pages_changed = true;

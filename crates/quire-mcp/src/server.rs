@@ -710,7 +710,7 @@ impl Core {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let era = (method == "tools/call").then(|| Self::era(method, &params, conn).ok()).flatten();
         let (code_name, message) =
-            if self.index.holds_a_vault() { ("vault_switching", VAULT_SWITCHING) } else { ("vault_opening", VAULT_OPENING) };
+            if self.index.has_held_a_vault() { ("vault_switching", VAULT_SWITCHING) } else { ("vault_opening", VAULT_OPENING) };
         Reply::Response(match era {
             Some(era) => json!({"jsonrpc": "2.0", "id": id, "result": tool_result(&era, ToolOutput::error(code_name, message))}),
             None => rpc_error(id, protocol::error(code::INTERNAL, message)),
