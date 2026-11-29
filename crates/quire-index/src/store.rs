@@ -542,9 +542,9 @@ impl Store {
 
     /// Write the cache for what `ix` holds now (see the module docs).
     /// `Ok(false)`: another process writes, or the cache is a newer
-    /// build's; nothing was written. Gives up before replacing
-    /// `records.idx` once `deadline` passed (what it wrote is then
-    /// unreferenced and deleted by the next flush).
+    /// build's, and nothing was written; or `deadline` passed while
+    /// segments were written: `records.idx` then holds what was written,
+    /// and the rest stays to write at the next flush.
     pub(crate) fn flush(&mut self, ix: &Index, deadline: Option<Instant>) -> std::io::Result<bool> {
         let done = self.try_flush(ix, deadline);
         if !matches!(done, Ok(true)) {
@@ -600,7 +600,8 @@ impl Store {
             return Ok(true);
         }
         let mut rows = kept;
-        for part in write.chunks(SEGMENT_NOTES) {
+        let mut parts = write.chunks(SEGMENT_NOTES);
+        for part in parts.by_ref() {
             let entries: Vec<Entry<'_>> = part.iter().filter_map(|p| entry(ix, p)).collect();
             if entries.is_empty() {
                 continue;
@@ -624,9 +625,12 @@ impl Store {
                 rows.insert(e.rec.path.clone(), Row { hash, segment: id, slot: u32::try_from(slot).unwrap_or(u32::MAX), modified });
             }
             if deadline.is_some_and(|d| Instant::now() > d) {
-                return Ok(false);
+                // Out of time: the index file below keeps what was written
+                // (the rest is written at the next flush, or parsed at the next start).
+                break;
             }
         }
+        let left: BTreeSet<NotePath> = parts.flatten().cloned().collect();
         let paths: Vec<&NotePath> = rows.keys().collect();
         if !self.checked_put(&self.dir.join(INDEX_FILE), Kind::RECORDS_INDEX, &encode_index(&rows), &paths)? {
             return Ok(false);
@@ -634,11 +638,15 @@ impl Store {
         let live: BTreeSet<u64> = rows.values().map(|r| r.segment).collect();
         self.rows = rows;
         self.flushes += 1;
-        self.dirty.clear();
         self.rewrite.clear();
-        (self.first_change, self.last_change, self.removal) = (None, None, None);
+        self.removal = None;
         self.delete_unreferenced(&live);
-        Ok(true)
+        let done = left.is_empty();
+        self.dirty = left;
+        if done {
+            (self.first_change, self.last_change) = (None, None);
+        }
+        Ok(done)
     }
 
     /// Write one file, with the locked-folder check just before and just

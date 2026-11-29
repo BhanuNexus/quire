@@ -998,3 +998,40 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     assert_eq!(warm.load_report().parsed, 0);
     assert_eq!(view(&warm.read()), cold(&v));
 }
+
+/// A flush out of time (on exit) keeps what it wrote: the index file names
+/// the segments written so far, and the next flush writes the rest.
+#[test]
+fn a_flush_out_of_time_keeps_what_it_wrote() {
+    let dir = tempfile::tempdir().expect("temp");
+    let n = st::SEGMENT_NOTES + 88;
+    let v = vault_of(dir.path(), n);
+    let svc = IndexService::spawn();
+    svc.load(v.clone());
+    svc.flush();
+    let m = Manifest::open(&v);
+    m.scan().expect("scan");
+    let mut store = Store::open(&v).expect("on disk");
+    let ix = svc.read();
+    for p in ix.paths() {
+        store.note(&p, m.get(&p).expect("listed").hash, 0);
+    }
+    let rows = |v: &Vault| {
+        cache::read(&cache_dir(v).join("records.idx"), Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION)
+            .and_then(|b| st::decode_index(&b))
+            .map_or(0, |r| r.len())
+    };
+    // A deadline already past: one segment, then the index file.
+    assert!(!store.flush(&ix, Some(std::time::Instant::now())).expect("io"), "not all written");
+    assert_eq!(rows(&v), st::SEGMENT_NOTES);
+    let (on_disk, used) = segments(&v);
+    assert_eq!(on_disk, used);
+    assert!(store.flush(&ix, None).expect("io"));
+    assert_eq!(rows(&v), n);
+    drop(ix);
+    drop(store);
+    drop(svc);
+    let warm = service(&v);
+    assert_eq!(warm.notes_read(), 0);
+    assert_eq!(view(&warm.read()), cold(&v));
+}
