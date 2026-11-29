@@ -10,6 +10,7 @@ import io
 import json
 import os
 import tempfile
+import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,7 +56,7 @@ UOD = "core::result::Result::unwrap_or_default"
 class Ratchet(unittest.TestCase):
     def test_at_the_baseline_passes(self):
         lines = [artifact(), hit(UOD, "crates/a/src/x.rs", 1), hit(UOD, "crates/b/src/y.rs", 2),
-                 hit("chrono::Utc::now", "crates/a/src/x.rs", 9), hit("std::env::var", "apps/c/src/main.rs")]
+                 hit("jiff::Zoned::now", "crates/a/src/x.rs", 9), hit("std::env::var", "apps/c/src/main.rs")]
         status, out, summary = run(lines, BASE)
         self.assertEqual(status, 0, out)
         self.assertIn("at the baseline", out)
@@ -68,11 +69,19 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("**1 more than the baseline**", out)
 
-    def test_all_three_clock_calls_count_together(self):
-        paths = ["std::time::SystemTime::now", "chrono::Utc::now", "chrono::Local::now"]
+    def test_every_clock_call_counts_together(self):
+        paths = rt.RULES["wall_clock"][1]
+        self.assertIn("quire_base::dates::today", paths)
         lines = [artifact()] + [hit(p, "crates/a/src/x.rs", i + 1) for i, p in enumerate(paths)]
-        status, out, _ = run(lines, {**BASE, "wall_clock": 3, "unwrap_or_default": 0, "env_var": 0})
+        status, out, _ = run(lines, {**BASE, "wall_clock": len(paths), "unwrap_or_default": 0, "env_var": 0})
         self.assertEqual(status, 0, out)
+
+    def test_the_rules_and_the_clippy_configuration_name_the_same_paths(self):
+        # A path only clippy.toml names fails the run (exit 2); one only ratchet.py names is never
+        # counted, and the rule goes blind (as chrono's now did once chrono left the build).
+        with open(os.path.join(HERE, "ratchet", "clippy.toml"), "rb") as f:
+            conf = {m["path"] for m in tomllib.load(f)["disallowed-methods"]}
+        self.assertEqual(conf, set(rt.RULE_OF))
 
     def test_below_the_baseline_passes_and_says_to_lower_it(self):
         status, out, _ = run([artifact()], {"unwrap_or_default": 0, "wall_clock": 0, "env_var": 1})

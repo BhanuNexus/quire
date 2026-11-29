@@ -1,7 +1,8 @@
 # Weekly (and on demand): a count of three rules that cannot be at zero yet, which
 # may only go down: `Result::unwrap_or_default` (a failed read becomes empty data,
 # the shape of the 0.13.2 sync mass-delete bug), the wall clock (`SystemTime::now`,
-# `Utc::now`, `Local::now`) and `std::env::var`, in non-test code.
+# jiff's `Zoned::now` and `Timestamp::now`, and `quire_base::dates`' `now_local`,
+# `today`, `now_fmt` and `today_ymd`) and `std::env::var`, in non-test code.
 #
 # Clippy runs with its own configuration (packaging/ratchet/clippy.toml, through
 # CLIPPY_CONF_DIR), so the main clippy.toml and the merge-blocking lint job are not

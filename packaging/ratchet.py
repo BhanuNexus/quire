@@ -34,7 +34,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # are the ones in ratchet/clippy.toml, as clippy prints them in its message.
 RULES = {
     "unwrap_or_default": ("Result::unwrap_or_default (a failed read becomes empty data)", ["core::result::Result::unwrap_or_default"]),
-    "wall_clock": ("wall-clock calls (SystemTime::now, Utc::now, Local::now)", ["std::time::SystemTime::now", "chrono::Utc::now", "chrono::Local::now"]),
+    "wall_clock": (
+        "wall-clock calls (SystemTime::now, jiff's now, quire_base::dates' now_local, today, now_fmt, today_ymd)",
+        [
+            "std::time::SystemTime::now",
+            "jiff::Timestamp::now",
+            "jiff::Zoned::now",
+            "quire_base::dates::now_local",
+            "quire_base::dates::today",
+            "quire_base::dates::now_fmt",
+            "quire_base::dates::today_ymd",
+        ],
+    ),
     "env_var": ("std::env::var", ["std::env::var"]),
 }
 RULE_OF = {path: rule for rule, (_, paths) in RULES.items() for path in paths}

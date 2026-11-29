@@ -10,8 +10,13 @@ disallowed-methods = [
   { path = "core::result::Result::unwrap_or_default", reason = "ratchet: a failed read becomes empty data" },
   # The wall clock: take the time from the caller (P10: an injected clock).
   { path = "std::time::SystemTime::now", reason = "ratchet: wall clock" },
-  { path = "chrono::Utc::now", reason = "ratchet: wall clock" },
-  { path = "chrono::Local::now", reason = "ratchet: wall clock" },
+  { path = "jiff::Timestamp::now", reason = "ratchet: wall clock" },
+  { path = "jiff::Zoned::now", reason = "ratchet: wall clock" },
+  # Quire's own wall-clock helpers (the dates module reads jiff's clock once, in now_local).
+  { path = "quire_base::dates::now_local", reason = "ratchet: wall clock" },
+  { path = "quire_base::dates::today", reason = "ratchet: wall clock" },
+  { path = "quire_base::dates::now_fmt", reason = "ratchet: wall clock" },
+  { path = "quire_base::dates::today_ymd", reason = "ratchet: wall clock" },
   # Configuration read from the environment, anywhere in the code.
   { path = "std::env::var", reason = "ratchet: environment variable" },
 ]
