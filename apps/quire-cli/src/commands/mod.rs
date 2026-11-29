@@ -128,7 +128,7 @@ pub(crate) fn usage() -> String {
         s.push('\n');
     }
     s.push_str("  quire-cli <command> --help                  that command's usage (put -- before text that starts with a dash)\n");
-    s.push_str("  quire-cli <command> … --no-cache            neither read nor write the index's startup cache\n");
+    s.push_str("  quire-cli [--no-cache] <command> …          neither read nor write the index's startup cache (also after the command)\n");
     s.push_str("  quire-cli --version                         print the version");
     s
 }
@@ -139,6 +139,42 @@ static NO_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 pub(crate) fn set_no_cache() {
     NO_CACHE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The flags of every command that take a value (`--port N`), from the
+/// usage texts: a word after one of them is its value, never a flag.
+fn value_flags() -> std::collections::HashSet<String> {
+    let mut texts: Vec<&str> = all().iter().map(|c| c.usage).collect();
+    texts.push(serve::HELP);
+    let mut out = std::collections::HashSet::new();
+    for text in texts {
+        let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_start_matches('[')).collect();
+        for pair in words.windows(2) {
+            let (flag, next) = (pair[0], pair[1]);
+            if flag.starts_with("--") && !flag.ends_with(']') && !next.starts_with('-') && !next.starts_with('[') {
+                out.insert(flag.trim_end_matches(',').to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The arguments without `--no-cache` (marked as given), where it is a word
+/// of its own before any `--` and not the value of a flag (`capture <vault>
+/// --text --no-cache` captures the text "--no-cache").
+pub(crate) fn take_no_cache(args: &[String]) -> Vec<String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let values = value_flags();
+    let mut out = Vec::with_capacity(args.len());
+    for (i, a) in args.iter().enumerate() {
+        let after_value_flag = i > 0 && args.get(i - 1).is_some_and(|p| values.contains(p.as_str()));
+        if i > 0 && i < end && a == "--no-cache" && !after_value_flag {
+            set_no_cache();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    out
 }
 
 /// Whether `--no-cache` was given.
@@ -273,6 +309,17 @@ pub(crate) fn find_note(ix: &Index, name: &str) -> Result<NotePath, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_cache_is_taken_where_it_is_a_word_of_its_own() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(take_no_cache(&v(&["search", "/v", "--no-cache", "rope"])), v(&["search", "/v", "rope"]));
+        // The value of a flag that takes one, and words after `--`, stay.
+        assert!(value_flags().contains("--client"), "{:?}", value_flags());
+        assert_eq!(take_no_cache(&v(&["mcp", "/v", "--client", "--no-cache"])), v(&["mcp", "/v", "--client", "--no-cache"]));
+        assert_eq!(take_no_cache(&v(&["capture", "/v", "--", "--no-cache"])), v(&["capture", "/v", "--", "--no-cache"]));
+        assert!(no_cache());
+    }
 
     #[test]
     fn a_missing_argument_is_one_line_and_an_unknown_command_gets_a_hint() {

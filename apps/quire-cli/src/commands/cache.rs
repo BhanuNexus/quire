@@ -11,7 +11,8 @@ use super::{CliCommand, arg};
 pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     name: "cache",
     rank: 20,
-    usage: "  quire-cli cache     clear <vault>           remove Quire's caches for a vault (your notes don't change; the next start reads every note)",
+    usage: "  quire-cli cache     clear <vault>           remove Quire's caches for a vault (your notes don't change; the next start reads every note)
+                      while Quire or `quire-cli mcp`/`serve` runs on the vault, it may write rows that the next start parses again",
     run,
 }];
 
