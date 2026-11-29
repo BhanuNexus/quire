@@ -28,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 use quire_agent::{Actor, AgentStore, Visibility};
 use quire_app::index::{Index, IndexService};
 use quire_app::intel::chat::{CancelFlag, ChatModel};
-use quire_app::vault::Vault;
+use quire_app::vault::{NotePath, Vault};
 use serde_json::{Value, json};
 
 use crate::mrtr::Sealer;
@@ -165,6 +165,10 @@ pub struct ToolCx<'a> {
     /// Which indexed notes the caller may read, made on first use and kept
     /// for the rest of the call ([`Self::visibility`]).
     visibility: OnceLock<Arc<Visibility>>,
+    /// With an index shared across vaults: the vault binding the call began
+    /// under ([`IndexService::bound_to`]). The call's own index updates
+    /// apply only while it holds ([`Self::upsert`]).
+    epoch: Option<u64>,
 }
 
 impl<'a> ToolCx<'a> {
@@ -176,7 +180,27 @@ impl<'a> ToolCx<'a> {
         cancel: &'a CancelFlag,
         allow_write: bool,
     ) -> Self {
-        Self { vault, index, agent, actor, cancel, allow_write, visibility: OnceLock::new() }
+        Self { vault, index, agent, actor, cancel, allow_write, visibility: OnceLock::new(), epoch: None }
+    }
+
+    /// The vault binding this call began under, for an index shared across
+    /// vaults (the in-app server, the agent panel).
+    #[must_use]
+    pub const fn with_epoch(mut self, epoch: Option<u64>) -> Self {
+        self.epoch = epoch;
+        self
+    }
+
+    /// Index a note this call wrote, unless the index holds another vault by
+    /// the time the update's turn comes (the file went to this call's vault,
+    /// whose next load reads it).
+    pub fn upsert(&self, path: NotePath, source: String) {
+        self.index.upsert_bound(path, source, self.epoch);
+    }
+
+    /// Take a note out of the index (see [`Self::upsert`]).
+    pub fn remove(&self, path: NotePath) {
+        self.index.remove_bound(path, self.epoch);
     }
 
     /// Which indexed notes the caller may read, for this call: the rules of

@@ -187,9 +187,13 @@ impl ToolHost {
     pub fn refresh(&self) {
         let Some(w) = &self.watcher else { return };
         // A shared index holding another vault takes nothing from this vault's watcher.
-        if self.bound.as_ref().is_some_and(|r| self.index.bound_to(r).is_none()) {
-            return;
-        }
+        let epoch = match &self.bound {
+            Some(r) => match self.index.bound_to(r) {
+                Some(e) => Some(e),
+                None => return,
+            },
+            None => None,
+        };
         let events: Vec<VaultEvent> = w.events.try_iter().collect();
         if events.is_empty() {
             return;
@@ -198,12 +202,12 @@ impl ToolHost {
             // A change to a link (or below a linked folder) is a removal: never read through it.
             match ev.regular(&self.vault) {
                 VaultEvent::Changed(p) => match self.vault.read_regular(&p) {
-                    Ok(Some(src)) => self.index.upsert(p, src),
+                    Ok(Some(src)) => self.index.upsert_bound(p, src, epoch),
                     // Swapped for a link between the event and the read: gone.
-                    Ok(None) => self.index.remove(p),
+                    Ok(None) => self.index.remove_bound(p, epoch),
                     Err(_) => {}
                 },
-                VaultEvent::Removed(p) => self.index.remove(p),
+                VaultEvent::Removed(p) => self.index.remove_bound(p, epoch),
                 VaultEvent::AttachmentChanged(_) | VaultEvent::AttachmentRemoved(_) => {}
             }
         }
@@ -250,7 +254,7 @@ impl ToolHost {
             None => None,
         };
         self.refresh();
-        let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true);
+        let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true).with_epoch(epoch);
         let ext = CallExt::basic(&self.served, true);
         let out = tool.call_with(&cx, &ext, args);
         if epoch.is_some_and(|e| !self.index.still_bound(e)) {

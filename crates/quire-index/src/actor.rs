@@ -98,6 +98,14 @@ pub enum IndexMsg {
     Detach,
     /// Write the startup cache now (if this process is its writer), then reply.
     FlushCache(Sender<()>),
+    /// `msg` (an `Upsert` or a `Remove`), only if the index still holds the
+    /// vault it held at `epoch` ([`IndexService::bound_to`]) when the
+    /// message's turn comes: a change made in one vault never reaches the
+    /// index of the next one.
+    Bound {
+        epoch: u64,
+        msg: Box<Self>,
+    },
     Shutdown,
 }
 
@@ -137,6 +145,11 @@ struct Shared {
 /// for a vault with no place on disk).
 pub fn vault_folder(vault: &Vault) -> Option<std::path::PathBuf> {
     vault.storage().absolute(&NotePath::new(""))
+}
+
+/// The vault folder the index holds now.
+fn holds(shared: &Shared) -> Option<std::path::PathBuf> {
+    shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1.clone()
 }
 
 /// Say which vault the index holds: `None` before anything of a load or a
@@ -348,11 +361,12 @@ impl IndexService {
             let shared = Arc::clone(&shared);
             let sem_tx = sem_tx.clone();
             let scopes = Arc::clone(&scopes);
+            let semantic = Arc::clone(&semantic);
             std::thread::Builder::new()
                 .name("quire-index".into())
                 .spawn(move || {
                     crate::background::lower_priority();
-                    run(&rx, &index, &shared, &sem_tx, &scopes);
+                    run(&rx, &index, &shared, &sem_tx, &scopes, &semantic);
                 })
                 .expect("spawn index worker")
         };
@@ -582,6 +596,26 @@ impl IndexService {
 
     pub fn remove(&self, path: NotePath) {
         self.send(IndexMsg::Remove(path));
+    }
+
+    /// [`Self::upsert`] for a holder bound to one vault: applied only if
+    /// the index still holds the vault it held at `epoch` (from
+    /// [`Self::bound_to`]); `None` applies it whatever the index holds.
+    pub fn upsert_bound(&self, path: NotePath, source: String, epoch: Option<u64>) {
+        let msg = IndexMsg::Upsert { path, source, hash: None };
+        self.send(match epoch {
+            Some(epoch) => IndexMsg::Bound { epoch, msg: Box::new(msg) },
+            None => msg,
+        });
+    }
+
+    /// [`Self::remove`] for a holder bound to one vault (see [`Self::upsert_bound`]).
+    pub fn remove_bound(&self, path: NotePath, epoch: Option<u64>) {
+        let msg = IndexMsg::Remove(path);
+        self.send(match epoch {
+            Some(epoch) => IndexMsg::Bound { epoch, msg: Box::new(msg) },
+            None => msg,
+        });
     }
 
     /// Store the extracted text of a PDF or image (replacing older text).
@@ -1050,7 +1084,23 @@ fn fill_texts(texts: &Pending, index: &RwLock<Index>, threads: usize) -> Vec<Not
 }
 
 #[expect(clippy::too_many_lines, reason = "one loop over the worker's messages; each arm is short")]
-fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: &Sender<SemMsg>, scopes: &Mutex<Scopes>) {
+fn run(
+    rx: &Receiver<IndexMsg>,
+    index: &RwLock<Index>,
+    shared: &Shared,
+    sem_tx: &Sender<SemMsg>,
+    scopes: &Mutex<Scopes>,
+    semantic: &SharedSemantic,
+) {
+    // A load or a detach: the index holds no vault from now on, and the
+    // meaning model of the last one goes at once (no other vault is ranked
+    // with it; search is by keyword until the new vault's model is built).
+    let unbind = || {
+        bind(shared, None);
+        *semantic.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        scopes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fit = None;
+        shared.semantic_version.fetch_add(1, Ordering::Release);
+    };
     let read = || index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let write = || index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     // The vault last loaded: a note in one of its locked folders (0.11) is
@@ -1100,11 +1150,18 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
         let mut load_started: Option<std::time::Instant> = None;
         // The vault a `Load` in this batch holds once its index is installed.
         let mut bind_after: Option<Option<std::path::PathBuf>> = None;
-        for msg in batch {
+        let mut batch: std::collections::VecDeque<IndexMsg> = batch.into();
+        while let Some(msg) = batch.pop_front() {
             match msg {
                 IndexMsg::Load(vault) => {
-                    bind(shared, None);
-                    bind_after = Some(vault_folder(&vault));
+                    // Another vault: unbound (and its meaning model gone) until it is installed.
+                    // The same one again (a reload) stays bound, with its model.
+                    let folder = vault_folder(&vault);
+                    let switch = holds(shared) != folder;
+                    if switch {
+                        unbind();
+                    }
+                    bind_after = switch.then_some(folder);
                     detached = false;
                     cached = None;
                     loaded = Some(vault.clone());
@@ -1123,7 +1180,11 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     prepared.clear();
                 }
                 IndexMsg::LoadCached { vault, manifest } => {
-                    bind(shared, None);
+                    let folder = vault_folder(&vault);
+                    let switch = holds(shared) != folder;
+                    if switch {
+                        unbind();
+                    }
                     bind_after = None;
                     detached = false;
                     reload = None;
@@ -1136,7 +1197,9 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     let cfg = link_config.take().unwrap_or_else(|| crate::relations::LinkConfig::load(&vault));
                     let (mut c, mut parse, texts) = load_cached(&vault, manifest, cfg, index, shared);
                     // Its notes are in place: the index holds this vault now.
-                    bind(shared, vault_folder(&vault));
+                    if switch {
+                        bind(shared, folder);
+                    }
                     let installed = ms_since(started);
                     let nothing_to_parse = parse.is_empty();
                     // Phase 2: the texts, while keyword search already answers.
@@ -1176,7 +1239,7 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                 IndexMsg::Upsert { .. } | IndexMsg::Remove(_) | IndexMsg::UpsertAttachment(_) | IndexMsg::RemoveAttachment(_)
                     if detached => {}
                 IndexMsg::Detach => {
-                    bind(shared, None);
+                    unbind();
                     bind_after = None;
                     detached = true;
                     // Dropped, not flushed: the store lets go of the lock and
@@ -1234,6 +1297,13 @@ fn run(rx: &Receiver<IndexMsg>, index: &RwLock<Index>, shared: &Shared, sem_tx: 
                     sem_taint = true;
                 }
                 IndexMsg::FlushCache(reply) => cache_waiters.push(reply),
+                IndexMsg::Bound { epoch, msg } => {
+                    // Its turn: after every load and detach sent before it.
+                    let now = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                    if now == epoch {
+                        batch.push_front(*msg);
+                    }
+                }
                 IndexMsg::Shutdown => shutdown = true,
             }
         }
@@ -1523,9 +1593,15 @@ fn run_semantic(
     let mut sem = Sem::new();
     let current = || out.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     // Publish `next`: with its fit set when it is a fit (a per-note update shares the fit's).
-    let publish = |next: SemanticIndex, fit: bool| {
+    // Only if the index still holds the vault it held when the work began
+    // (`epoch`): a model of the last vault is never published for the next.
+    let publish = |next: SemanticIndex, fit: bool, epoch: u64| {
         let next = Arc::new(next);
         {
+            let bound = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if bound.0 != epoch {
+                return;
+            }
             // The model and what it was fitted on, together, while the worker can't change the notes.
             let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             let set = fit.then(|| FitSet::of(&next, &ix));
@@ -1599,21 +1675,22 @@ fn run_semantic(
         }
         let (changed, removed): (Vec<NotePath>, Vec<NotePath>) = (changed.into_iter().collect(), removed.into_iter().collect());
         shared.semantic_busy.store(true, Ordering::Relaxed);
+        let epoch = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
         let cur = current();
         if rebuild || cur.is_none() && (refit || !changed.is_empty() || !removed.is_empty()) {
             let built = build_full(index, cfg, &mut sem, true);
-            publish(built, true);
+            publish(built, true, epoch);
         } else if let Some(cur) = cur {
             let mut cur = cur;
             if taint && !cur.is_tainted() {
                 let t = cur.tainted();
-                publish(t, false);
+                publish(t, false, epoch);
                 cur = current().unwrap_or(cur);
             }
             if !changed.is_empty() || !removed.is_empty() {
                 match update(index, &cur, &mut sem, &changed, &removed) {
                     Ok(next) => {
-                        publish(next, false);
+                        publish(next, false, epoch);
                         cur = current().unwrap_or(cur);
                     }
                     Err(e) => {
@@ -1621,7 +1698,7 @@ fn run_semantic(
                         cfg.write().unwrap_or_else(std::sync::PoisonError::into_inner).last_error = Some(e);
                         sem.embedder = None;
                         let built = build_full(index, cfg, &mut sem, false);
-                        publish(built, true);
+                        publish(built, true, epoch);
                         cur = current().unwrap_or(cur);
                     }
                 }
@@ -1629,7 +1706,7 @@ fn run_semantic(
             // Asked for, or due by the rule (only the built-in LSA is fitted on the vault).
             if refit || cur.is_lsa() && sem.refit_due(cur.len(), std::time::Instant::now()) {
                 let built = build_full(index, cfg, &mut sem, false);
-                publish(built, true);
+                publish(built, true, epoch);
             }
         }
         shared.semantic_busy.store(false, Ordering::Relaxed);

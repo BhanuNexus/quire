@@ -454,9 +454,13 @@ impl Core {
     /// Bring the index up to date with `events`, as they came from the watcher.
     fn take_events(&self, events: Vec<VaultEvent>) {
         // A shared index holding another vault takes nothing from this vault's watcher.
-        if self.bound.as_ref().is_some_and(|r| self.index.bound_to(r).is_none()) {
-            return;
-        }
+        let epoch = match &self.bound {
+            Some(r) => match self.index.bound_to(r) {
+                Some(e) => Some(e),
+                None => return,
+            },
+            None => None,
+        };
         let mut changed = false;
         let mut list_changed: Vec<String> = Vec::new();
         let now = Instant::now();
@@ -470,11 +474,11 @@ impl Core {
                             if self.index.read().get(&p).is_none() {
                                 list_changed.push(resources::uri_for_path(&p));
                             }
-                            self.index.upsert(p.clone(), src);
+                            self.index.upsert_bound(p.clone(), src, epoch);
                         }
                         // Swapped for a link between the event and the read: gone.
                         Ok(None) => {
-                            self.index.remove(p.clone());
+                            self.index.remove_bound(p.clone(), epoch);
                             list_changed.push(resources::uri_for_path(&p));
                         }
                         Err(_) => {}
@@ -482,7 +486,7 @@ impl Core {
                     self.note_changed(&p, now);
                 }
                 VaultEvent::Removed(p) => {
-                    self.index.remove(p.clone());
+                    self.index.remove_bound(p.clone(), epoch);
                     list_changed.push(resources::uri_for_path(&p));
                     self.note_changed(&p, now);
                 }
@@ -932,7 +936,10 @@ impl Core {
         let cap = self.cap(conn);
         let store = self.store(&actor, cap);
         let grant = self.grant(conn);
-        let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write);
+        // With a shared index: the binding this call began under (one that
+        // can never hold if the index holds another vault already).
+        let epoch = self.bound.as_ref().map(|r| self.index.bound_to(r).unwrap_or(u64::MAX));
+        let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write).with_epoch(epoch);
         let ext = CallExt {
             served: &self.served,
             grant,

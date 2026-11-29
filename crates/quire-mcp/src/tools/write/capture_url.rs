@@ -41,9 +41,9 @@ fn capture_url(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             }
             if let SubmitOutcome::Applied { .. } = &done.outcome {
                 match cx.vault.read_regular(&done.path) {
-                    Ok(Some(t)) => cx.index.upsert(done.path.clone(), t),
+                    Ok(Some(t)) => cx.upsert(done.path.clone(), t),
                     // A link is not a note: never read through it.
-                    Ok(None) => cx.index.remove(done.path.clone()),
+                    Ok(None) => cx.remove(done.path.clone()),
                     Err(_) => {}
                 }
                 cx.index.flush();

@@ -1033,3 +1033,82 @@ fn a_flush_out_of_time_keeps_what_it_wrote() {
     assert_eq!(warm.notes_read(), 0);
     assert_eq!(view(&warm.read()), cold(&v));
 }
+
+/// Vault A's notes in `F*/`, vault B's in `G/`: distinct paths, so a fit set
+/// says which vault it was made from.
+fn two_vaults(dir: &Path) -> (Vault, Vault) {
+    let a = vault_of(&dir.join("a"), 12);
+    for i in 0..12 {
+        put(&dir.join("b"), &format!("G/B{i}.md"), &format!("# B {i}\n\nrope undo betazq word{i} [[B{}]]\n", (i + 1) % 12));
+    }
+    (a, Vault::open_local(dir.join("b")).expect("vault"))
+}
+
+/// A switch drops the last vault's meaning model at once, and a fit of it
+/// still running when the switch came is never published: the next vault
+/// is searched by keyword until its own model is built, which holds only
+/// its notes.
+#[test]
+fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (a, b) = two_vaults(dir.path());
+    let svc = service(&a);
+    svc.flush_semantic();
+    assert!(svc.semantic().expect("A's model").fitted().iter().all(|p| p.as_str().starts_with('F')));
+    // Hold A's next fit until the switch is done.
+    let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(1);
+    let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
+    let first = Arc::new(AtomicBool::new(true));
+    svc.set_fit_hook(Some(Arc::new(move || {
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = started_tx.send(());
+            let _ = go_rx.recv();
+        }
+    })));
+    // A reload of A: its fit starts and waits.
+    svc.load_cached(a.clone(), Manifest::open(&a));
+    svc.flush();
+    started_rx.recv().expect("A's fit started");
+    svc.detach();
+    svc.load_cached(b.clone(), Manifest::open(&b));
+    svc.flush();
+    assert!(svc.semantic().is_none(), "no model of A serves B");
+    assert!(svc.meaning_loading(), "B is searched by keyword meanwhile");
+    go_tx.send(()).expect("release");
+    svc.flush_semantic();
+    let model = svc.semantic().expect("B's model");
+    assert!(!model.fitted().is_empty() && model.fitted().iter().all(|p| p.as_str().starts_with("G/")), "{:?}", model.fitted());
+    let ix = svc.read();
+    assert!(ix.paths().iter().all(|p| p.as_str().starts_with("G/")));
+}
+
+/// An update sent by a holder bound to vault A (a tool's write, a watcher
+/// event) whose turn comes after the index switched to B is dropped, even
+/// when the switch and the update are in one batch; one bound to B applies.
+#[test]
+fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (a, b) = two_vaults(dir.path());
+    let svc = service(&a);
+    let epoch_a = svc.bound_to(&vault_folder(&a).expect("on disk")).expect("holds A");
+    // The forced interleaving: the update is queued after the switch.
+    svc.detach();
+    svc.load_cached(b.clone(), Manifest::open(&b));
+    svc.upsert_bound(np("G/B0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.remove_bound(np("G/B1.md"), Some(epoch_a));
+    svc.upsert_bound(np("F0/N0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.flush();
+    {
+        let ix = svc.read();
+        assert!(ix.source(&np("G/B0.md")).is_some_and(|s| !s.contains(MARKER)), "B's note keeps B's text");
+        assert!(ix.get(&np("G/B1.md")).is_some(), "B's note stays");
+        assert!(ix.get(&np("F0/N0.md")).is_none(), "A's note doesn't enter B's index");
+        assert!(ix.search(MARKER, 5).is_empty());
+    }
+    let epoch_b = svc.bound_to(&vault_folder(&b).expect("on disk")).expect("holds B");
+    assert!(svc.bound_to(&vault_folder(&a).expect("on disk")).is_none());
+    put(&dir.path().join("b"), "G/B0.md", &format!("# B 0 {MARKER}\n"));
+    svc.upsert_bound(np("G/B0.md"), format!("# B 0 {MARKER}\n"), Some(epoch_b));
+    svc.flush();
+    assert_eq!(svc.read().search(MARKER, 5).len(), 1, "an update bound to B applies");
+}
