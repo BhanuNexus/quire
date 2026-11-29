@@ -49,6 +49,35 @@ fn rfc_7748_vector() {
 }
 
 #[test]
+fn rfc_7748_vector_through_device_secrets() {
+    let alice = device("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let bob = device("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    assert_eq!(alice.public(), unhex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+    assert_eq!(bob.public(), unhex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
+    // Both agreements of a box between them: it opens only if each side
+    // derives the RFC's shared secret the same way.
+    let (eph, sealed) = keyring::seal_to(&alice, &bob.public(), b"rfc", b"ctx").unwrap();
+    assert_eq!(keyring::open_from(&bob, &alice.public(), &eph, &sealed, b"ctx").unwrap(), b"rfc");
+}
+
+/// Secrets whose bits clamping changes (all ones; the low three bits and
+/// the top bit set): the public keys 0.13 derived, so clamping still happens
+/// where it did (also checked against Python's `cryptography`).
+#[test]
+fn unclamped_secrets_give_the_0_13_public_keys() {
+    for (hex, public) in [
+        ("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", PUBLIC_ALL_ONES),
+        ("0700000000000000000000000000000000000000000000000000000000000080", PUBLIC_LOW_BITS),
+    ] {
+        assert_eq!(device(hex).public(), unhex32(public), "{hex}");
+        assert_eq!(x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(unhex32(hex))).to_bytes(), unhex32(public));
+    }
+}
+
+const PUBLIC_ALL_ONES: &str = "847c0d2c375234f365e660955187a3735a0f7613d1609d3a6a4d8c53aeaa5a22";
+const PUBLIC_LOW_BITS: &str = "2fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74";
+
+#[test]
 fn a_0_13_device_secret_has_the_same_public_key() {
     assert_eq!(device(SECRET_A).public(), unhex32(PUBLIC_A));
     assert_eq!(device(SECRET_B).public(), unhex32(PUBLIC_B));
@@ -88,9 +117,23 @@ fn low_order_points_are_still_refused() {
     // Agreements with these give a non-contributory (all-zero) secret.
     let b = device(SECRET_B);
     let (eph, sealed) = (unhex32(BOX_EPH), unhex(BOX_SEALED));
-    let mut one = [0u8; 32];
-    one[0] = 1;
-    for point in [[0u8; 32], one, unhex32("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")] {
+    // The small-order points of Curve25519 and their non-canonical forms
+    // (as listed by libsodium and in Bernstein's curve25519 notes).
+    for point in [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "cdeb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+        "4c9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7",
+        "d9ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "daffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "dbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    ] {
+        let point = unhex32(point);
         assert_eq!(keyring::open_from(&b, &point, &eph, &sealed, BOX_CONTEXT), Err(quire_sync::CryptoError::Tampered));
         assert_eq!(keyring::open_from(&b, &unhex32(PUBLIC_A), &point, &sealed, BOX_CONTEXT), Err(quire_sync::CryptoError::Tampered));
     }
