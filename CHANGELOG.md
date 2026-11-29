@@ -65,7 +65,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
 - **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server); its text is kept as plain text. A `~` in captured text is now escaped, so it no longer turns into strikethrough.
 - **Sync server:** a device the server refuses (removed, too old, a wrong token, or a body too large) now gets the server's answer even while it sends a large batch; it saw a cut connection instead and kept retrying with smaller batches.
-- **Web capture:** text such as `[text](x)` on a captured page stays text instead of becoming a link, and a very deeply nested page is captured in moments instead of seconds.
+- **Web capture:** text such as `[text](x)` on a captured page stays text instead of becoming a link, and a very deeply nested page, or one that leaves many bold or italic tags open, is captured in moments instead of seconds. When a page's text is kept as plain text, table cells stay apart, and `&` and list or heading marks at a line's start are escaped.
 - **Ask:** Ask could miss a note that had just been added, when the question used other words than the note.
 - **Bases:** a formula whose date or duration arithmetic goes out of range (a date plus `"300000000 years"`, say) now shows an error; it gave a wrong date, or left the date unchanged.
 

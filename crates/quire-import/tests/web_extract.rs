@@ -13,6 +13,7 @@
     reason = "an integration test: its tests sit at the top level, and it unwraps or panics to fail the test; it reads and blesses fixtures with std directly"
 )]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -119,11 +120,45 @@ fn malformed_and_deep_markup_returns() {
             .repeat(200);
     let garbage = "<<<>>></p></div><p <a href=\"\"\"><img src=><!-- <!-- --><![CDATA[ x ]]></body></html><body>after</body>";
     for (name, html) in [("deep", deep.as_str()), ("lists", lists.as_str()), ("unclosed", unclosed.as_str()), ("garbage", garbage)] {
-        // On a thread of Rust's default stack (2 MiB), the smallest a capture runs on.
+        // On a small stack: `extract` converts on a thread of its own with a stack it chooses.
         let html = html.to_string();
         let t = Instant::now();
-        let a = std::thread::spawn(move || extract(&html, &base())).join();
+        let a = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || extract(&html, &base())).unwrap().join();
         assert!(a.is_ok(), "{name}: panicked");
         assert!(t.elapsed() < Duration::from_secs(30), "{name}: {:?}", t.elapsed());
     }
+}
+
+/// Pages the HTML parser would take seconds and much memory over are kept
+/// as plain text, quickly: formatting elements left open (each later
+/// paragraph would re-open every one) and elements nested 10,000 deep.
+#[test]
+fn costly_markup_is_kept_as_text_in_bounded_time() {
+    let mut open = String::from("<html><head><title>Open</title></head><body>");
+    for i in 0..250 {
+        write!(open, "<b id=\"b{i}\">").unwrap();
+    }
+    for i in 0..20_000 {
+        write!(open, "<p>para {i}</p>").unwrap();
+    }
+    let nested = format!(
+        "<html><body><article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>{}deep text{}</article></body></html>",
+        "<div>".repeat(10_000),
+        "</div>".repeat(10_000)
+    );
+    for (name, html, last) in [("open formatting", open.as_str(), "para 19999"), ("nested", nested.as_str(), "deep text")] {
+        let t = Instant::now();
+        let a = extract(html, &base());
+        assert!(t.elapsed() < Duration::from_secs(5), "{name}: {:?}", t.elapsed());
+        assert!(a.whole_page && a.markdown.contains(last), "{name}: {}", &a.markdown[a.markdown.len().saturating_sub(200)..]);
+    }
+}
+
+/// The deepest markup kept as Markdown converts on a small calling thread:
+/// the conversion has its own stack.
+#[test]
+fn the_deepest_markup_converted_needs_no_large_caller_stack() {
+    let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", "<code>".repeat(250), "</code>".repeat(250));
+    let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
+    assert!(a.markdown.contains('x'), "{}", a.markdown);
 }
