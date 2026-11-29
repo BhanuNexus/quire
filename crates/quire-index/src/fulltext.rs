@@ -491,6 +491,54 @@ impl FullText {
         out
     }
 
+    /// Ranked (document, score) for documents that use SOME of the query's
+    /// words but not all of them: the fallback when [`Self::rank_in`]'s AND
+    /// finds too little. A document counts when the words it uses carry at
+    /// least half of the query's summed IDF (so the rare words matter, and
+    /// one common word is not enough); its score is the BM25 sum of those
+    /// words. Statistics as [`Self::rank_in`]: a view's documents only.
+    /// The prefix, phrases and tags are not used here (the caller keeps
+    /// what they ask for); exclusions are applied.
+    pub(crate) fn rank_any_in(&self, q: &Query, stats: Option<&DocStats>) -> Vec<(DocId, f32)> {
+        let stats = self.stats(stats);
+        let (n, total) = stats.map_or((self.ids.len(), self.total_len), |s| (s.n(), s.total_len()));
+        if n == 0 {
+            return Vec::new();
+        }
+        let avg = (total / n as f64) as f32;
+        let mut acc = Acc::new(self.paths.len());
+        let mut idf_of = vec![0.0f32; self.paths.len()];
+        let mut buf = Vec::new();
+        let (mut groups, mut idf_total) = (0u32, 0.0f32);
+        let mut seen = std::collections::HashSet::new();
+        for term in q.terms.iter().filter(|t| seen.insert(t.as_str())) {
+            groups += 1;
+            let Some(p) = self.live(term) else { continue };
+            Self::members_of(p, stats, &mut buf);
+            if buf.is_empty() {
+                continue;
+            }
+            let idf = idf_n(n, buf.len());
+            idf_total += idf;
+            for &(id, _) in &buf {
+                idf_of[id.index()] += idf;
+            }
+            self.add_term(&buf, &mut acc, avg, idf, None, groups);
+        }
+        let mut out: Vec<(DocId, f32)> = acc
+            .touched
+            .iter()
+            .filter(|id| acc.count[id.index()] < groups && idf_of[id.index()] * 2.0 >= idf_total)
+            .map(|id| (*id, acc.score[id.index()]))
+            .collect();
+        for term in &q.exclude {
+            if let Some(p) = self.live(term) {
+                out.retain(|(id, _)| !p.contains_key(id));
+            }
+        }
+        out
+    }
+
     /// The order of ranked documents: score, best first, then path.
     pub(crate) fn by_rank(&self, a: (DocId, f32), b: (DocId, f32)) -> std::cmp::Ordering {
         b.1.total_cmp(&a.1).then_with(|| self.path_of(a.0).cmp(&self.path_of(b.0)))

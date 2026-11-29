@@ -15,7 +15,8 @@ version, and lets the person undo anything you did.
 1. Call `vault_info`. It lists the zones and what you may do in each, the write
    limits, and the vault's own instructions (`AGENTS.md`, served as resource
    `quire://vault/instructions` once the person approved it). Follow them.
-2. Find before you write: `search` returns sections with line ranges; `view`
+2. Find before you write: `search` returns sections with line ranges (a hit
+   with `match: "partial"` has only some of your words; check it); `view`
    reads a note (or just `{"section": "## Heading"}` or `{"lines": [10, 40]}`).
 3. Start a task with `begin_run` and pass its `run` id to every write, so the
    person can review, accept or undo the task as one.

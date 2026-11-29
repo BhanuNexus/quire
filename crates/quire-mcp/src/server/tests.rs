@@ -122,6 +122,27 @@ fn read_only_session() {
     assert_eq!(sc(&r[8])["error"], "denied_by_policy");
 }
 
+/// `search` marks how each hit matched: every word, some of a longer
+/// query's words (when too few notes have them all), or meaning.
+#[test]
+fn search_marks_partial_keyword_matches() {
+    let (r, _) = session(
+        false,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+            call(2, "search", &json!({"query": "undo"})),
+            call(3, "search", &json!({"query": "why does a rope make undo so cheap?"})),
+        ],
+    );
+    let hits = |v: &Value| sc(v)["hits"].as_array().unwrap().iter().map(|h| (h["path"].clone(), h["match"].clone())).collect::<Vec<_>>();
+    let strict = hits(&r[1]);
+    assert!(strict.first().is_some_and(|(p, m)| p == "Rope Notes.md" && m == "all"), "{strict:?}");
+    let partial = hits(&r[2]);
+    assert!(partial.iter().any(|(p, m)| p == "Rope Notes.md" && m == "partial"), "{partial:?}");
+    assert!(partial.iter().all(|(_, m)| m == "partial" || m == "meaning"), "{partial:?}");
+    assert!(body(&r[2]).contains("(some of the words)"), "{}", body(&r[2]));
+}
+
 #[test]
 fn allow_write_writes_per_policy() {
     let (r, vault) = session(

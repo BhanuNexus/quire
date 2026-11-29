@@ -118,6 +118,8 @@ pub fn scope(index: &IndexService, topic: &Topic) -> Vec<NotePath> {
             index
                 .search_sections(q, &quire_index::SearchFilters::default(), 3 * MAX_NOTES)
                 .into_iter()
+                // A topic is the notes with every word, not those with some.
+                .filter(|h| !h.partial)
                 .map(|h| h.path)
                 .filter(|p| seen.insert(p.clone()))
                 .collect()

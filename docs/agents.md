@@ -144,6 +144,15 @@ the client; reads link the note as a `resource_link`.
   folders, and allowed by the policy both where it is named and where it
   really is. Anything else doesn't exist for agents.
 
+### How a search hit matched
+
+Each `search` hit says how it matched in `match`: `all` (every word of the
+query), `meaning` (by meaning only), or `partial`. When fewer notes than
+`limit` have every word of a query of three or more words (and no
+`"phrase"`), notes with the query's rarer words follow, below the others,
+marked `partial` and in the text "(some of the words)". They are ranked
+from the notes you may see only.
+
 ### Search hits in PDFs
 
 `search` with `kind` `attachments` or `all` also finds pages of PDFs

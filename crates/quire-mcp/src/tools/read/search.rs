@@ -11,7 +11,7 @@ pub(super) fn register() -> Box<dyn Tool> {
     tool(
         "search",
         "Search notes",
-        "Find the sections of notes that match a query, by keywords and meaning. Each hit names the note, the heading and the line range, so you can `view` just that part: view {path, lines}. Supports \"phrases\", #tags and -exclusions in the query. Example: {\"query\": \"rope undo\", \"folder\": \"Projects/\", \"tags\": [\"cs\"]}. Results are bounded by max_tokens; pass next_cursor back as cursor for more.",
+        "Find the sections of notes that match a query, by keywords and meaning. When few notes have every word of a longer query, notes with its rarer words follow, marked `match: \"partial\"`. Each hit names the note, the heading and the line range, so you can `view` just that part: view {path, lines}. Supports \"phrases\", #tags and -exclusions in the query. Example: {\"query\": \"rope undo\", \"folder\": \"Projects/\", \"tags\": [\"cs\"]}. Results are bounded by max_tokens; pass next_cursor back as cursor for more.",
         schema!({"type": "object", "properties": {
                 "query": {"type": "string", "description": "What to look for."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
@@ -27,7 +27,9 @@ pub(super) fn register() -> Box<dyn Tool> {
                 "hits": {"type": "array", "items": {"type": "object", "properties": {
                     "uri": {"type": "string"}, "path": {"type": "string"}, "title": {"type": "string"}, "heading": {"type": ["string", "null"]},
                     "lines": {"type": "array", "items": {"type": "integer"}}, "snippet": {"type": "string"}, "score": {"type": "number"},
-                    "by_meaning": {"type": "boolean"}, "modified": {"type": ["string", "null"]}, "version": {"type": "string"},
+                    "by_meaning": {"type": "boolean"},
+                    "match": {"type": "string", "enum": ["all", "partial", "meaning"], "description": "all: every word of the query; partial: some of its words (ranked below); meaning: by meaning only."},
+                    "modified": {"type": ["string", "null"]}, "version": {"type": "string"},
                     "last_actor": {"type": "string"}, "trust": {"type": "string", "enum": ["trusted", "untrusted"]}}}},
                 "next_cursor": {"type": ["string", "null"]}, "truncated": {"type": "boolean"},
                 "indexing": {"type": "object", "description": "Present while PDFs are still being read: PDF pages may be missing.",
@@ -91,7 +93,13 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         let (untrusted, origin) = trust(cx, &h.path, &src);
         let title = ix.get(&h.path).map(|r| r.title.clone()).unwrap_or_default();
         let sec = h.heading.as_deref().map(|x| format!(" › {x}")).unwrap_or_default();
-        let how = if h.by_meaning { " (by meaning)" } else { "" };
+        let how = if h.by_meaning {
+            " (by meaning)"
+        } else if h.partial {
+            " (some of the words)"
+        } else {
+            ""
+        };
         let snippet = if untrusted { fence_untrusted(&h.path, origin.as_deref(), &h.snippet) } else { h.snippet.clone() };
         let line = if h.page.is_some() {
             // A page of a PDF or an image: "paper.pdf p. 3".
@@ -101,7 +109,8 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         };
         let st = json!({
             "uri": note_uri(&h.path), "path": h.path, "title": title, "heading": h.heading, "lines": [h.lines.0, h.lines.1],
-            "snippet": h.snippet, "score": h.score, "by_meaning": h.by_meaning, "modified": modified_ms(cx, ix.modified(&h.path), &h.path).map(iso),
+            "snippet": h.snippet, "score": h.score, "by_meaning": h.by_meaning,
+            "match": if h.by_meaning { "meaning" } else if h.partial { "partial" } else { "all" }, "modified": modified_ms(cx, ix.modified(&h.path), &h.path).map(iso),
             "version": ContentHash::of(&src), "last_actor": last_actor(cx, &h.path),
             "trust": if untrusted { "untrusted" } else { "trusted" },
         });

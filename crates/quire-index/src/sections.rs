@@ -18,7 +18,7 @@ use quire_vault::NotePath;
 use crate::Keep;
 use crate::actor::IndexService;
 use crate::chunk::parts;
-use crate::fulltext::{Query, snippet};
+use crate::fulltext::{DocId, Query, snippet};
 use crate::index::Index;
 use crate::scope::ScopeRead;
 use crate::semantic::SemanticIndex;
@@ -30,6 +30,10 @@ const RRF_K: f32 = 60.0;
 pub(crate) const MEANING_THRESHOLD: f32 = 0.2;
 /// Notes whose parts are ranked for keywords, per hit asked for (at least 20).
 const KEYWORD_NOTES_PER_HIT: usize = 3;
+/// How many distinct words a query needs before notes with only some of
+/// them are offered ([`Index::keyword_parts`]): with one or two, "some" is
+/// too loose to mean much.
+const FALLBACK_TERMS: usize = 3;
 /// BM25's term-frequency saturation, used for parts too.
 const K1: f32 = 1.2;
 
@@ -83,6 +87,10 @@ pub struct SectionHit {
     pub snippet: String,
     pub score: f32,
     pub by_meaning: bool,
+    /// Found by keywords that match some of the query's words but not all:
+    /// the fallback when too few notes have every word. Ranked below the
+    /// hits that have them all.
+    pub partial: bool,
     /// 1-based page of an attachment hit (`None` for notes).
     pub page: Option<u32>,
 }
@@ -105,6 +113,8 @@ struct Cand {
     range: Range<usize>,
     score: f32,
     keyword: bool,
+    /// Found by some of the query's words, not all ([`Index::keyword_parts`]).
+    partial: bool,
 }
 
 fn folder_ok(path: &NotePath, folder: Option<&str>) -> bool {
@@ -152,6 +162,12 @@ impl Index {
     }
 
     /// Parts of notes matching `query`'s keywords, best first.
+    ///
+    /// Notes with every word come first. When fewer than `limit` notes have
+    /// them all and the query has [`FALLBACK_TERMS`] or more words (and no
+    /// phrase), notes with some of the words follow
+    /// (`FullText::rank_any_in`), marked `partial`: an
+    /// agent's question rarely has a note with every word.
     fn keyword_parts(
         &self,
         q: &Query,
@@ -161,27 +177,45 @@ impl Index {
         scope: ScopeRead<'_>,
     ) -> Vec<Cand> {
         let ft = &self.fulltext;
-        // The best notes in rank order; the filters, `keep` last (it can be costly: an agent's
-        // policy), run on the best only; the others take no places all the same.
-        let notes: Vec<(NotePath, f32)> = crate::fulltext::best(
-            ft.rank_in(q, scope.notes()),
-            (limit * KEYWORD_NOTES_PER_HIT).max(20),
-            |a, b| ft.by_rank(*a, *b),
-            |(id, _)| {
-                let Some(p) = ft.path_of(*id) else { return false };
-                let Some(rec) = self.get(p) else { return false };
-                allowed.is_none_or(|a| a.contains(p))
-                    && q.tags.iter().all(|t| rec.has_tag(t))
-                    && (q.phrases.is_empty() || {
-                        let folded = fold_str(&rec.plain);
-                        q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
-                    })
-                    && keep(p)
-            },
-        )
-        .into_iter()
-        .filter_map(|(id, score)| Some((ft.path_of(id)?.clone(), score)))
-        .collect();
+        let wanted = (limit * KEYWORD_NOTES_PER_HIT).max(20);
+        // The filters, `keep` last (it can be costly: an agent's policy), run on the best only;
+        // the others take no places all the same.
+        let accept = |id: DocId| {
+            let Some(p) = ft.path_of(id) else { return false };
+            let Some(rec) = self.get(p) else { return false };
+            allowed.is_none_or(|a| a.contains(p))
+                && q.tags.iter().all(|t| rec.has_tag(t))
+                && (q.phrases.is_empty() || {
+                    let folded = fold_str(&rec.plain);
+                    q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
+                })
+                && keep(p)
+        };
+        let named =
+            |v: Vec<(DocId, f32)>| v.into_iter().filter_map(|(id, score)| Some((ft.path_of(id)?.clone(), score))).collect::<Vec<_>>();
+        let notes = named(crate::fulltext::best(ft.rank_in(q, scope.notes()), wanted, |a, b| ft.by_rank(*a, *b), |(id, _)| accept(*id)));
+        let found = notes.len();
+        let mut out = self.parts_of(notes, q, scope, false);
+        // The prefix (the last word, when the query doesn't end in a space) is a word here.
+        let words: HashSet<&str> = q.terms.iter().chain(q.prefix.iter()).map(String::as_str).collect();
+        if found < limit && words.len() >= FALLBACK_TERMS && q.phrases.is_empty() {
+            let any = Query { terms: q.terms.iter().chain(q.prefix.iter()).cloned().collect(), prefix: None, ..q.clone() };
+            let had: HashSet<NotePath> = out.iter().map(|c| c.path.clone()).collect();
+            let more = named(crate::fulltext::best(
+                ft.rank_any_in(&any, scope.notes()),
+                wanted,
+                |a, b| ft.by_rank(*a, *b),
+                |(id, _)| accept(*id) && ft.path_of(*id).is_some_and(|p| !had.contains(p)),
+            ));
+            out.extend(self.parts_of(more, &any, scope, true));
+        }
+        out
+    }
+
+    /// The parts of `notes` (ranked, best first) with their keyword scores,
+    /// best first: each part that uses one of the query's words, or a note's
+    /// first part when only its title or tags match.
+    fn parts_of(&self, notes: Vec<(NotePath, f32)>, q: &Query, scope: ScopeRead<'_>, partial: bool) -> Vec<Cand> {
         let top = notes.first().map_or(1.0, |n| n.1.max(1e-6));
         let idf = |t: &str| self.fulltext.term_idf_in(t, scope.notes()).unwrap_or(0.0);
         let weights: Vec<(&str, f32)> = q.terms.iter().map(|t| (t.as_str(), idf(t).max(0.1))).collect();
@@ -209,7 +243,8 @@ impl Index {
                     covered += w * sat(n);
                 }
                 let coverage = if total > 0.0 { covered / total } else { 0.0 };
-                let cand = Cand { path: path.clone(), heading: part.heading, range, score: prior * (0.3 + coverage), keyword: true };
+                let cand =
+                    Cand { path: path.clone(), heading: part.heading, range, score: prior * (0.3 + coverage), keyword: true, partial };
                 if coverage > 0.0 {
                     any = true;
                     out.push(cand);
@@ -320,6 +355,7 @@ impl Index {
                     snippet: snip,
                     score: c.score,
                     by_meaning: !c.keyword,
+                    partial: c.partial,
                     page: None,
                     path: c.path,
                 })
@@ -366,7 +402,14 @@ impl Index {
                     let range = trimmed(src, &c.range);
                     fused.insert(
                         (c.path.clone(), c.range.start),
-                        Cand { path: c.path.clone(), heading: c.heading.as_deref().map(str::to_string), range, score, keyword: false },
+                        Cand {
+                            path: c.path.clone(),
+                            heading: c.heading.as_deref().map(str::to_string),
+                            range,
+                            score,
+                            keyword: false,
+                            partial: false,
+                        },
                     );
                 }
                 None => {}
@@ -419,6 +462,7 @@ impl Index {
                 snippet: snip,
                 score: 0.0,
                 by_meaning: false,
+                partial: false,
                 page: Some(n),
             })
         });
@@ -468,6 +512,74 @@ mod tests {
         svc.load(quire_vault::Vault::in_memory(notes));
         svc.flush_semantic();
         svc
+    }
+
+    const ROPES: &[(&str, &str)] = &[
+        ("Rope Notes.md", "# Rope Notes\n\nRopes make undo cheap because unchanged subtrees are shared between versions.\n"),
+        ("Editors.md", "# Editors\n\nZed and Helix store text in ropes; VS Code uses a piece table.\n"),
+        ("Bread.md", "# Bread\n\nSourdough needs a slow rise and a hot oven.\n"),
+    ];
+
+    fn keyword_hits(hits: &[SectionHit]) -> Vec<(String, bool)> {
+        hits.iter().filter(|h| !h.by_meaning).map(|h| (h.path.to_string(), h.partial)).collect()
+    }
+
+    /// A query whose words are all in a note finds it as before, and while
+    /// that fills `limit`, nothing else; below `limit`, notes with enough of
+    /// the rarer words follow, marked partial (one common word is not enough).
+    #[test]
+    fn notes_with_every_word_come_first_and_unmarked() {
+        let s = svc(ROPES);
+        s.set_meaning(false);
+        let f = SearchFilters::default();
+        assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 1)), [("Rope Notes.md".into(), false)]);
+        // "ropes" alone is in two of three notes: Editors.md has too little of the query.
+        assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 10)), [("Rope Notes.md".into(), false)]);
+        // Two words: no fallback.
+        assert!(s.search_sections("undo oven ", &f, 10).is_empty());
+    }
+
+    /// A question in plain words has no note with every word; the notes
+    /// with its rarer words come back marked partial, best first, and an
+    /// exclusion still holds.
+    #[test]
+    fn a_question_with_no_note_of_every_word_finds_partial_matches() {
+        let s = svc(ROPES);
+        s.set_meaning(false);
+        let f = SearchFilters::default();
+        let q = "why does a rope make undo so cheap?";
+        assert!(s.read().search(q, 10).is_empty(), "no note has every word");
+        let hits = keyword_hits(&s.search_sections(q, &f, 10));
+        assert_eq!(hits.first(), Some(&("Rope Notes.md".into(), true)), "{hits:?}");
+        assert!(hits.iter().all(|(p, partial)| *partial && p != "Bread.md"), "{hits:?}");
+        assert!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)).is_empty());
+        // A phrase asks for exact wording: no fallback.
+        assert!(s.search_sections("\"cheap rope\" undo versions", &f, 10).is_empty());
+    }
+
+    /// Through an agent's view, the fallback is what an index of only the
+    /// view's notes gives: hidden notes neither appear nor move the ranking.
+    #[test]
+    fn partial_matches_through_a_view_ignore_hidden_notes() {
+        let mut all: Vec<(String, String)> = ROPES.iter().map(|(p, t)| ((*p).to_string(), (*t).to_string())).collect();
+        for i in 0..8 {
+            all.push((format!("Private/p{i}.md"), "# Secret\n\nundo undo cheap cheap secretzq\n".into()));
+        }
+        let refs: Vec<(&str, &str)> = all.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let full = svc(&refs);
+        let mine = svc(ROPES);
+        mine.set_meaning(false);
+        let f = SearchFilters::default();
+        let sc = full.scoped([7; 32], crate::scope::visible(|p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/")));
+        assert!(sc.semantic().is_none());
+        let shape = |v: Vec<SectionHit>| -> Vec<String> {
+            v.iter().map(|h| format!("{} {} {} {:?}", h.path, h.partial, h.score.to_bits(), h.lines)).collect()
+        };
+        for q in ["why does a rope make undo so cheap?", "cheap undo secretzq ropes", "ropes undo cheap "] {
+            let got = shape(sc.search_sections(q, &f, 10));
+            assert!(got.iter().all(|h| !h.starts_with("Private/")), "{q}: {got:?}");
+            assert_eq!(got, shape(mine.search_sections(q, &f, 10)), "{q}");
+        }
     }
 
     /// A note the caller may not see (an agent's deny zone) takes no place
