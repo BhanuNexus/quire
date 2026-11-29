@@ -12,7 +12,8 @@
 #     another), in 16 shards that run side by side, each one mutant at a time
 #     (-j1) under an 8 GiB address-space limit, so a mutant that loops while it
 #     allocates fails its test (caught) instead of taking the runner's memory.
-#     Results are artifacts.
+#     Results are artifacts. Run by hand (workflow_dispatch), `shard` picks one
+#     shard (0 to 15) to try a change on, or `all`.
 #
 # Settings: .cargo/mutants.toml.
 name: Mutants
@@ -28,6 +29,12 @@ on:
   schedule:
     - cron: "37 1 * * 6"
   workflow_dispatch:
+    inputs:
+      shard:
+        description: "The weekly shard to run (0 to 15), or all of them"
+        type: choice
+        default: all
+        options: [all, "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
 
 permissions: {}
 
@@ -104,7 +111,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # Every shard, or the one picked when run by hand.
+        shard: ${{ fromJSON((!inputs.shard || inputs.shard == 'all') && '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]' || format('[{0}]', inputs.shard)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
