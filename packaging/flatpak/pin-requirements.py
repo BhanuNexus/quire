@@ -6,7 +6,7 @@
     python3 -I packaging/flatpak/pin-requirements.py > packaging/flatpak/requirements.txt
 
 PINS below is the whole list (the two packages the generator imports and what
-they need, for Python 3.9 and newer). To update: change a version, run this,
+they need, for Python 3.10 and newer). To update: change a version, run this,
 read the diff. update-cargo-sources.sh installs the result with
 `pip install --require-hashes --only-binary=:all:`, so a package whose files
 differ from these hashes (a re-uploaded or tampered release, a dependency
@@ -20,7 +20,7 @@ import urllib.request
 
 PINS = [
     ("aiohappyeyeballs", "2.7.1", None),
-    ("aiohttp", "3.13.0", None),
+    ("aiohttp", "3.14.5", None),
     ("aiosignal", "1.4.0", None),
     ("async-timeout", "5.0.1", 'python_version < "3.11"'),
     ("attrs", "26.1.0", None),
