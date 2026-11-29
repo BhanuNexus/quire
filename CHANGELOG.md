@@ -63,6 +63,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
 - **Web capture:** a page nested thousands of elements deep no longer crashes Quire (the CLI, the app or the MCP server); its text is kept as plain text. A `~` in captured text is now escaped, so it no longer turns into strikethrough.
 - **Sync server:** a device the server refuses (removed, too old, a wrong token, or a body too large) now gets the server's answer even while it sends a large batch; it saw a cut connection instead and kept retrying with smaller batches.
+- **Bases:** a formula whose date or duration arithmetic goes out of range (a date plus `"300000000 years"`, say) now shows an error; it gave a wrong date, or left the date unchanged.
 
 ## [0.13.3] - 2026-11-19
 

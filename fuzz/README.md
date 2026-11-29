@@ -29,6 +29,8 @@ cargo check --manifest-path fuzz/Cargo.toml --locked          # stable: does it 
 
 A crash is saved to `fuzz/artifacts/<target>/`. Reproduce it with
 `cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>`, fix the bug,
-and add the minimised input as a regression test next to the code. CI runs every
-target for a few minutes each week (`.github/workflows/fuzz.yml`) and uploads
-crashes as an artifact.
+add the input as a regression test next to the code, and commit it to
+`fuzz/regressions/<target>/` (the CI run reads that folder as a second corpus, so
+it runs first each week; `fuzz/corpus/` is a cache and stays out of git). CI runs
+every target for a few minutes each week (`.github/workflows/fuzz.yml`) and
+uploads crashes as an artifact.

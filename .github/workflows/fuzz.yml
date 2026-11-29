@@ -53,9 +53,14 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
-        run: >-
-          cargo +nightly fuzz run "$TARGET" --target x86_64-unknown-linux-gnu --
-          "-max_total_time=$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=10
+        # Inputs that once crashed (fuzz/regressions/<target>, kept in git) run first, each
+        # week; new finds go to the cached corpus, the first directory.
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          set -- "fuzz/corpus/$TARGET"
+          if [ -d "fuzz/regressions/$TARGET" ]; then set -- "$@" "fuzz/regressions/$TARGET"; fi
+          cargo +nightly fuzz run "$TARGET" "$@" --target x86_64-unknown-linux-gnu -- \
+            "-max_total_time=$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

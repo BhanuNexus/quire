@@ -424,8 +424,14 @@ fn parse_date(s: &str) -> Option<(DateTime, bool)> {
     (s.len() == 10).then(|| (d.to_datetime(Time::midnight()), false))
 }
 
+/// What date and duration arithmetic says when its result doesn't fit (a
+/// date before year -9999 or after 9999, a duration past `i64`
+/// milliseconds). Without the checks a release build wrapped to a wrong
+/// value, and a debug build panicked.
+const OUT_OF_RANGE: &str = "the result is out of range";
+
 /// `"7d"`, `"1 week"`, `"2h 30m"` as milliseconds; months and years count
-/// as 30 and 365 days.
+/// as 30 and 365 days. `None` when it isn't one, or doesn't fit.
 fn parse_duration(s: &str) -> Option<i64> {
     let mut total = 0i64;
     let mut rest = s.trim();
@@ -454,35 +460,39 @@ fn parse_duration(s: &str) -> Option<i64> {
             "ms" | "millisecond" | "milliseconds" => 1.0,
             _ => return None,
         };
-        total += sign * (n * ms) as i64;
+        let part = n * ms;
+        // `as` would saturate a part too large for i64 (and the sum could still overflow).
+        if !part.is_finite() || part >= i64::MAX as f64 {
+            return None;
+        }
+        total = total.checked_add(sign * part as i64)?;
         any = true;
     }
     any.then_some(total)
 }
 
 /// Add a duration to a date. Whole months and years move by the calendar.
-fn shift(d: DateTime, text: Option<&str>, ms: i64) -> DateTime {
+/// `None` when the date it gives is out of range.
+fn shift(d: DateTime, text: Option<&str>, ms: i64) -> Option<DateTime> {
     if let Some(t) = text {
         let t = t.trim();
         let (sign, body) = t.strip_prefix('-').map_or((1, t), |r| (-1, r.trim_start()));
         let n_len = body.find(|c: char| !c.is_ascii_digit()).unwrap_or(body.len());
         if let Ok(n) = body[..n_len].parse::<i32>() {
             let months = match body[n_len..].trim() {
-                "M" | "month" | "months" => Some(n),
-                "y" | "year" | "years" => Some(n * 12),
+                "M" | "month" | "months" => Some(Some(n)),
+                "y" | "year" | "years" => Some(n.checked_mul(12)),
                 _ => None,
             };
             if let Some(m) = months {
-                let total = i32::from(d.year()) * 12 + i32::from(d.month() - 1) + sign * m;
+                let total = (i32::from(d.year()) * 12 + i32::from(d.month() - 1)).checked_add(sign * m?)?;
                 let (y, mo) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
                 let last = (28..=31).rev().find(|day| dates::ymd_opt(y, mo, *day).is_some()).unwrap_or(28);
-                if let Some(day) = dates::ymd_opt(y, mo, (d.day() as u32).min(last)) {
-                    return day.to_datetime(d.time());
-                }
+                return Some(dates::ymd_opt(y, mo, (d.day() as u32).min(last))?.to_datetime(d.time()));
             }
         }
     }
-    dates::Span::new().try_milliseconds(ms).ok().and_then(|s| d.checked_add(s).ok()).unwrap_or(d)
+    d.checked_add(dates::Span::new().try_milliseconds(ms).ok()?).ok()
 }
 
 impl Val {
@@ -554,7 +564,7 @@ fn fmt_num(n: f64) -> String {
 }
 
 fn fmt_duration(ms: i64) -> String {
-    let (sign, mut ms) = if ms < 0 { ("-", -ms) } else { ("", ms) };
+    let (sign, mut ms) = (if ms < 0 { "-" } else { "" }, ms.unsigned_abs());
     let mut parts = Vec::new();
     for (unit, size) in [("d", 86_400_000), ("h", 3_600_000), ("m", 60_000), ("s", 1000)] {
         if ms >= size {
@@ -778,7 +788,7 @@ impl Eval<'_> {
                 match op {
                     '!' => Ok(Val::Bool(!v.truthy())),
                     _ => match v {
-                        Val::Dur(ms) => Ok(Val::Dur(-ms)),
+                        Val::Dur(ms) => dur(ms.checked_neg()),
                         v => v.num().map(|n| Val::Num(-n)).ok_or_else(|| format!("can't negate a {}", v.type_name())),
                     },
                 }
@@ -949,15 +959,29 @@ fn field(v: &Val, f: &str) -> Result<Val, Error> {
     })
 }
 
-fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Val> {
+/// `d` plus (or, `neg`, minus) the duration `r`: `None` when `r` is no
+/// duration, an error when the date it gives is out of range.
+fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Result<Val, Error>> {
     let (ms, text) = match r {
         Val::Dur(ms) => (*ms, None),
         Val::Str(s) => (parse_duration(s)?, Some(s.as_str())),
         _ => return None,
     };
     let text = text.map(|s| if neg { format!("-{s}") } else { s.to_string() });
-    let moved = shift(d, text.as_deref(), if neg { -ms } else { ms });
-    Some(Val::Date(moved, t || moved.time() != Time::midnight()))
+    let ms = if neg { ms.checked_neg() } else { Some(ms) };
+    let Some(moved) = ms.and_then(|ms| shift(d, text.as_deref(), ms)) else { return Some(Err(OUT_OF_RANGE.into())) };
+    Some(Ok(Val::Date(moved, t || moved.time() != Time::midnight())))
+}
+
+/// A duration of `ms` milliseconds, or the out-of-range error.
+fn dur(ms: Option<i64>) -> Result<Val, Error> {
+    ms.map(Val::Dur).ok_or_else(|| OUT_OF_RANGE.into())
+}
+
+/// `ms` scaled by `x` (a product or a quotient), if it fits.
+fn scaled(x: f64) -> Option<i64> {
+    // i64::MAX as f64 rounds up to 2^63, which doesn't fit.
+    (x.is_finite() && x >= i64::MIN as f64 && x < i64::MAX as f64).then_some(x as i64)
 }
 
 fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
@@ -980,11 +1004,11 @@ fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
     match (l, op, r) {
         (Val::Null, _, _) | (_, _, Val::Null) => Ok(Val::Null),
         (Val::Date(d, t), "+" | "-", r) if !matches!(r, Val::Date(..)) => add_dur(*d, *t, r, op == "-")
-            .ok_or_else(|| format!("can't {} a {} and a date", if op == "+" { "add" } else { "subtract" }, r.type_name())),
+            .unwrap_or_else(|| Err(format!("can't {} a {} and a date", if op == "+" { "add" } else { "subtract" }, r.type_name()))),
         (Val::Date(a, _), "-", Val::Date(b, _)) => Ok(Val::Dur(ms_between(*b, *a))),
-        (Val::Dur(a), "+", Val::Dur(b)) => Ok(Val::Dur(a + b)),
-        (Val::Dur(a), "-", Val::Dur(b)) => Ok(Val::Dur(a - b)),
-        (Val::Dur(a), "*" | "/", Val::Num(n)) => Ok(Val::Dur(if op == "*" { (*a as f64 * n) as i64 } else { (*a as f64 / n) as i64 })),
+        (Val::Dur(a), "+", Val::Dur(b)) => dur(a.checked_add(*b)),
+        (Val::Dur(a), "-", Val::Dur(b)) => dur(a.checked_sub(*b)),
+        (Val::Dur(a), "*" | "/", Val::Num(n)) => dur(scaled(if op == "*" { *a as f64 * n } else { *a as f64 / n })),
         (Val::Str(a), "+", b) => {
             room(a.len().saturating_add(weight(b)))?;
             Ok(Val::Str(format!("{a}{}", b.show())))
@@ -1324,6 +1348,32 @@ mod tests {
             Ok(v) => v.show(),
             Err(e) => format!("error: {e}"),
         }
+    }
+
+    /// Date and duration arithmetic that doesn't fit is an error, not a
+    /// panic (debug) or a wrapped, wrong value (release). The first is the
+    /// input in `fuzz/regressions/obsidian_expr`.
+    #[test]
+    fn date_and_duration_overflow_is_an_error() {
+        let err = |src: &str| {
+            let got = run(src);
+            assert!(got.starts_with("error:"), "{src} gave {got}");
+        };
+        err("due-'8111111111111111111111110066h'");
+        err("due + '300000000 years'");
+        err("due + '100000000 years'");
+        err("due - '300000000 months'");
+        err("due + '9000000000000000000ms 9000000000000000000ms'");
+        err("due + '1e400ms'");
+        let span = "(due - file.ctime)";
+        err(&format!("{span} * 1e30"));
+        err(&format!("{span} / 0"));
+        err(&format!("{span} * 5000000000 + {span} * 5000000000"));
+        err(&format!("-({span} * 5000000000) - {span} * 5000000000"));
+        // In range, as before.
+        assert_eq!(run("due + '1 year'"), "2027-11-20");
+        assert_eq!(run(&format!("{span} * 2 - {span}")), run(span));
+        assert_eq!(fmt_duration(i64::MIN), "-106751991167d 7h 12m 55s");
     }
 
     #[test]
