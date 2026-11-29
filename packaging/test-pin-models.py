@@ -28,9 +28,11 @@ purpose = "llm"
 repo = "{repo}"
 [[model.files]]
 name = "model.gguf"
-url = "https://example.invalid/x.gguf"
+url = "{url}"
 {pin}
 """
+
+QWEN_URL = "https://huggingface.co/Qwen/Qwen3.5-4B/resolve/main/x.gguf"
 
 GOOD = {
     "gguf_sha256": f'"{SHA}"',
@@ -47,7 +49,7 @@ def record(r):
     return top + tables
 
 
-def run(repo="unsloth/Qwen3.5-4B-GGUF", pinned=True, rec=None, version="0.14.0"):
+def run(repo="unsloth/Qwen3.5-4B-GGUF", pinned=True, rec=None, version="0.14.0", url="https://example.invalid/x.gguf"):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "packaging" / "model-checks").mkdir(parents=True)
@@ -57,7 +59,7 @@ def run(repo="unsloth/Qwen3.5-4B-GGUF", pinned=True, rec=None, version="0.14.0")
         (root / "apps" / "quire-ai-engine" / "src").mkdir(parents=True)
         (root / "apps" / "quire-ai-engine" / "src" / "lib.rs").write_text("pub const ENGINE_COMPUTE_VERSION: u32 = 3;\n")
         pin = f'sha256 = "{SHA}"\nsize = 1' if pinned else ""
-        (root / "crates" / "quire-ai" / "src" / "catalog.toml").write_text(ROW.format(repo=repo, pin=pin))
+        (root / "crates" / "quire-ai" / "src" / "catalog.toml").write_text(ROW.format(repo=repo, pin=pin, url=url))
         if rec is not None:
             (root / "packaging" / "model-checks" / "qwen3.5-4b-q4km.toml").write_text(record(rec))
         p = subprocess.run([sys.executable, "-I", str(root / "packaging" / "pin-models.py"), "--check", "--warn"], capture_output=True, text=True)
@@ -79,7 +81,11 @@ def main():
     cases = [
         ("a passing record", dict(rec=GOOD), 0, ""),
         ("no record", dict(), 1, "no reference check"),
-        ("Qwen's own repository needs none", dict(repo="Qwen/Qwen3.5-4B"), 0, ""),
+        ("Qwen's own repository needs none", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL), 0, ""),
+        # The owner in the URL counts, not only `repo`.
+        ("a Qwen repo name with another owner's URL needs one", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL.replace("/Qwen/", "/unsloth/")), 1, "no reference check"),
+        ("a Qwen repo name with a URL on another host needs one", dict(repo="Qwen/Qwen3.5-4B"), 1, "no reference check"),
+        ("…and passes with a record", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL.replace("/Qwen/", "/unsloth/"), rec=GOOD), 0, ""),
         ("an unpinned row needs none", dict(pinned=False), 0, ""),
         ("another file", dict(rec=changed(gguf_sha256=f'"{"b" * 64}"')), 1, "another file"),
         ("a failed record", dict(rec=changed(passed="false")), 1, "failed"),
@@ -132,7 +138,7 @@ RESOLVE = {
 }
 
 
-def pin_run(rec, *argv):
+def pin_run(rec, *argv, pin_args=()):
     """Pins a two-row catalog (Qwen 3.5 4B and OCR) with the URLs resolved by
     RESOLVE instead of Hugging Face; returns (exit, catalog after, stderr)."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +157,7 @@ def pin_run(rec, *argv):
         resolve.write_text(json.dumps(RESOLVE))
         env = {"PIN_MODELS_TEST_RESOLVE": str(resolve), "PATH": os.environ.get("PATH", "")}
         script = str(root / "packaging" / "pin-models.py")
-        p = subprocess.run([sys.executable, "-I", script], capture_output=True, text=True, env=env)
+        p = subprocess.run([sys.executable, "-I", script, *pin_args], capture_output=True, text=True, env=env)
         after = catalog.read_text()
         checks = [
             subprocess.run([sys.executable, "-I", script, "--check", *a], capture_output=True, text=True, env=env).returncode
@@ -176,6 +182,11 @@ def pinning():
     expect("--check fails while it is unpinned", checks[0] == 1)
     expect("--check --allow-unpinned names it: passes (OCR only)", checks[1] == 0)
     expect("--allow-unpinned for another row doesn't cover it", checks[2] == 1)
+    # --only: just the named rows (the local record script pins OCR and what passed).
+    code, after, err, _ = pin_run(GOOD, [], pin_args=["--only", "ocrs"])
+    expect("--only pins the named rows alone", code == 0 and after.count("sha256") == 1 and 'sha256 = "' + "f" * 64 + '"' in after, err + after)
+    code, after, err, _ = pin_run(GOOD, [], pin_args=["--only=nothing-like-it"])
+    expect("--only with an unknown row fails", code != 0 and "no row called" in err and "sha256" not in after, err)
     # A passing record of the resolved file: both are pinned, URLs at their commits.
     code, after, err, checks = pin_run(GOOD, [])
     expect("with a passing record both are pinned", code == 0 and after.count("sha256") == 3 and "resolve/" + "c" * 40 in after, err + after)
