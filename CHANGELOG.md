@@ -20,6 +20,7 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
 - **On-device AI:** model downloads use https only, mirrors and redirects included, and a download that slows to a trickle stops after a time limit instead of hanging (it resumes where it stopped).
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.
 - **Agents:** an agent's `search` and `ask` now rank notes by word statistics from only the notes that agent may see: a word found only in a private zone can no longer bring up one of its visible notes, and search scores no longer shift with hidden notes.
+- **Libraries:** the libraries Quire is built from are updated, among them the ones that clean web pages and read JSON, which had published security fixes.
 
 ### Added
 - **On-device AI:** Settings → AI → "Turn on on-device AI…" sets up reading text in images and scanned PDFs on this computer. It shows the download size and free space first, and nothing downloads until you confirm.
