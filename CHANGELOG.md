@@ -4,6 +4,11 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Changed
+- **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
+
+## [0.14.0] - 2027-01-02
+
 Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server and `quire-cli serve` start from a cache and read only the notes changed since the last start. The first sync of a large vault is much faster, and a sync pass with nothing to send no longer reads every note. Agents' searches rank only the notes they may see, every list an agent can ask for comes in pages, and a link clicked in the app opens outside Quire only when it is a web or mail address.
 
 **Upgrading:**
@@ -17,13 +22,12 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
 ### Security
 - **Links:** a link clicked in the desktop app (in a note's preview, a PDF or a canvas) opens outside Quire only when it is a web or mail address; a `file:`, network-share or other app's link is not opened, and a notice says so.
 - **Web capture:** a captured page's links and images keep their target only when it is a web or mail address (or, for an image, a `data:` image); others, such as `javascript:`, are dropped and their text kept, however the target is written, and in pages served as Markdown too.
+- **Libraries:** updated four with published security advisories: the key exchange used by sync (curve25519-dalek), JSON reading (serde_json), HTML cleaning (ammonia) and the Linux desktop bus (zbus).
 - **On-device AI:** model downloads use https only, mirrors and redirects included, and a download that slows to a trickle stops after a time limit instead of hanging (it resumes where it stopped).
 - **Agents:** the note count in an agent's connection information (the `initialize` and `server/discover` replies) no longer includes notes the agent may not see.
 - **Agents:** an agent's `search` and `ask` now rank notes by word statistics from only the notes that agent may see: a word found only in a private zone can no longer bring up one of its visible notes, and search scores no longer shift with hidden notes.
-- **Libraries:** the libraries Quire is built from are updated, among them the ones that clean web pages and read JSON, which had published security fixes.
 
 ### Added
-- **On-device AI:** Settings → AI → "Turn on on-device AI…" sets up reading text in images and scanned PDFs on this computer. It shows the download size and free space first, and nothing downloads until you confirm.
 - **Agents:** `str_replace` takes `all: true` to replace every occurrence of a text in a note, and says how many it replaced. `list` takes `since` and `until` (notes changed in a time range), and `tasks` takes `folder`.
 - **`quire-cli cache clear <vault>`** removes Quire's caches for a vault (your notes don't change), `quire-cli index <vault> --timings` shows how long each part of loading took and whether the cache was used, and `--no-cache` on any command reads every note without the cache.
 - **`quire-cli sync once --verify`** reads every note again in that pass, to catch a change that kept a file's size and modification time.
@@ -80,7 +84,6 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
 - **Bases:** a formula whose date or duration arithmetic goes out of range (a date plus `"300000000 years"`, say) now shows an error; it gave a wrong date, or left the date unchanged.
 - **Daily and periodic notes:** a note-name format that can't name a date (one with `%H`, say) no longer crashes Quire; the note is named `YYYY-MM-DD` instead.
 - **Quick capture (macOS):** when another app already holds the Quick capture shortcut, Settings now says it is taken; before, it looked set but never fired.
-- **On-device AI:** `quire-cli ai download` turns a model on only once it is downloaded and verified, so a failed download leaves your settings as they were.
 
 ## [0.13.3] - 2026-11-19
 
@@ -718,7 +721,8 @@ Downloads for Windows, macOS (universal) and Linux are attached to the release, 
 ### Added
 - First version: live Markdown styling, wikilinks with rename refactoring, backlinks, related notes, daily notes, templates, command palette, quick open, inline calculator and natural-language dates.
 
-[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.13.3...HEAD
+[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/BhanuNexus/quire/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/BhanuNexus/quire/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/BhanuNexus/quire/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/BhanuNexus/quire/compare/v0.13.0...v0.13.1

@@ -29,7 +29,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.13.3"
+version = "0.14.0"
 edition = "2024"
 # The oldest Rust that builds Quire. It can be older than rust-toolchain.toml: the
 # Flatpak is built with the Rust of the SDK extension (1.100.1 for 26.08), and a
