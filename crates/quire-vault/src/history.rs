@@ -28,8 +28,8 @@ pub struct Snapshot {
     pub file: NotePath,
     /// Unix time in milliseconds.
     pub at_ms: i64,
-    /// Storage path of its provenance file, if it has one (absent means the
-    /// person typing, or a version written before Quire 0.9).
+    /// Storage path of its provenance file, if it has one (absent: the
+    /// person typed it, another program wrote it, or it is from before 0.9).
     pub prov_file: Option<NotePath>,
 }
 

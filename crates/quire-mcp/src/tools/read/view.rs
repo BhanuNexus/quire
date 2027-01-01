@@ -43,7 +43,7 @@ fn view(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(w) => w,
         Err(e) => return e,
     };
-    let (untrusted, origin) = trust(cx, &path, &text);
+    let (untrusted, origin) = trust_of_read(cx, &path, &text);
     let header = format!("# File: {path} (lines {}–{} of {}, version {version})\n", w.first, w.shown_to, w.total);
     let mut out = header;
     if untrusted {
@@ -62,7 +62,7 @@ fn view(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let st = json!({
         "path": path, "version": version, "lines": [w.first, w.shown_to], "total_lines": w.total, "truncated": w.next.is_some(),
         "next_cursor": w.next, "title": title, "properties": props, "trust": if untrusted { "untrusted" } else { "trusted" },
-        "modified": modified(cx, &path), "last_actor": last_actor(cx, &path),
+        "modified": modified(cx, &path), "last_actor": last_actor(cx, &path, &text),
         "pending_proposals": pending.iter().map(|p| json!({"id": p.id, "title": p.title, "actor": p.actor.id})).collect::<Vec<_>>(),
     });
     ToolOutput::ok(out, st).with_links(vec![note_link(&path)])

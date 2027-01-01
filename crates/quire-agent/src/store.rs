@@ -173,7 +173,17 @@ struct Inner {
     tags: Mutex<TagCache>,
     /// The cached part of each actor's visibility, by actor id.
     rules: Mutex<HashMap<String, Arc<Rules>>>,
+    /// Untrusted text each agent was given, by actor id ([`AgentStore::gave_untrusted`]).
+    given: Mutex<HashMap<String, Vec<(String, i64)>>>,
+    /// Who decides on suggestions through this store: the person in the app, unless
+    /// [`AgentStore::decided_from_command_line`] said otherwise.
+    decider: RwLock<Option<Actor>>,
 }
+
+/// How long an agent that was given untrusted text has what it writes marked as based on it.
+const GIVEN_MS: i64 = 12 * 3_600_000;
+/// How many untrusted sources are remembered per agent (the newest).
+const GIVEN_MAX: usize = 16;
 
 /// Agent state of one vault on this device. Cheap to clone.
 #[derive(Clone)]
@@ -194,6 +204,15 @@ pub(crate) struct Planned {
     pub after: Option<String>,
     /// For property changes: what was set and removed (to amend precisely).
     pub props: Option<PropertyOps>,
+}
+
+/// Whether a file's bytes `now` (`None`: no file) are the text `before`, read as `Storage::read` reads it.
+fn holds(now: Option<&[u8]>, before: Option<&str>) -> bool {
+    match (now, before) {
+        (None, None) => true,
+        (Some(b), Some(t)) => String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)) == t,
+        _ => false,
+    }
 }
 
 /// Where a path an agent named really leads ([`AgentStore::resolve`]).
@@ -387,6 +406,8 @@ impl AgentStore {
                 last: RwLock::new(LastActors::default()),
                 tags: Mutex::new(HashMap::new()),
                 rules: Mutex::new(HashMap::new()),
+                given: Mutex::new(HashMap::new()),
+                decider: RwLock::new(None),
             }),
         }
     }
@@ -636,7 +657,108 @@ impl AgentStore {
         }
         let owned = if text.is_none() { self.inner.vault.storage().read(path).ok() } else { None };
         let text = text.or(owned.as_deref());
-        if text.is_some_and(marked_untrusted) { Trust::Untrusted } else { Trust::Trusted }
+        if text.is_some_and(marked_untrusted) || paths.iter().any(|p| self.based_on_untrusted(p)) {
+            Trust::Untrusted
+        } else {
+            Trust::Trusted
+        }
+    }
+
+    /// Whether the text of `path` was based on untrusted content when last written by something
+    /// that knows its sources. These do not clear it: a version without a record (typed, or
+    /// written outside Quire), the person's batches (a tag rename), and a version from another
+    /// device, whose record does not say. An undo counts as the version it brought back.
+    fn based_on_untrusted(&self, path: &NotePath) -> bool {
+        let vault = &self.inner.vault;
+        let history = vault.history(path);
+        let mut older = history.iter();
+        while let Some(snap) = older.next() {
+            let Some(p) = vault.read_provenance(snap) else { continue };
+            let is = |v: Option<&serde_json::Value>, want: &str| v.and_then(serde_json::Value::as_str) == Some(want);
+            let of_actor = |key: &str| p.get("actor").and_then(|a| a.get(key));
+            if is(p.get("trust"), "untrusted") {
+                return true;
+            }
+            if is(p.get("op"), "revert") {
+                let same =
+                    |o: &quire_vault::Snapshot| vault.read_snapshot(o).is_ok_and(|t| is(p.get("hash"), ContentHash::of(&t).as_str()));
+                if let Some(n) = older.as_slice().iter().position(same) {
+                    older = older.as_slice().get(n..).unwrap_or_default().iter();
+                }
+            } else if !(is(of_actor("via"), "sync") || is(of_actor("kind"), "human") && is(p.get("op"), "write")) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Remember that `actor` was given untrusted text from `path`: what it writes in the next
+    /// 12 hours is marked as based on it, so a claim copied into a trusted folder stays
+    /// untrusted for the next agent. Kept in memory: an agent's connection ends with the process.
+    pub fn gave_untrusted(&self, actor: &Actor, path: &NotePath) {
+        let now = self.now_ms();
+        let uri = format!("quire://note/{}", quire_base::enc::percent_encode(path.as_str(), b"/"));
+        let mut given = self.inner.given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let list = given.entry(actor.id.clone()).or_default();
+        list.retain(|(u, at)| *u != uri && now - at < GIVEN_MS);
+        list.push((uri, now));
+        let extra = list.len().saturating_sub(GIVEN_MAX);
+        list.drain(..extra);
+    }
+
+    /// The untrusted text `actor` was given lately, as sources of what it writes. `read: true`
+    /// says that Quire saw the read, not that the agent named the source.
+    fn given_sources(&self, actor: &Actor) -> Vec<SourceRef> {
+        let now = self.now_ms();
+        let given = self.inner.given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let recent = given.get(&actor.id).into_iter().flatten().filter(|(_, at)| now - at < GIVEN_MS);
+        recent
+            .map(|(uri, _)| {
+                let mut s = SourceRef::uri(uri.clone());
+                s.other.insert("read".into(), true.into());
+                s
+            })
+            .collect()
+    }
+
+    /// Suggestions decided through this store were decided by a command, which a person or an
+    /// agent with a shell can run: they are recorded as `human?`, never as the person in the app.
+    pub fn decided_from_command_line(&self) {
+        *self.inner.decider.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Actor::command_line(&self.device().id));
+    }
+
+    /// Who a decision made through this store is recorded as.
+    pub(crate) fn decider(&self) -> Actor {
+        let set = self.inner.decider.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        set.unwrap_or_else(|| Actor::human(&self.device().id))
+    }
+
+    /// Write `text` to `path` only if it still holds `before` (`None`: there is no such file), as
+    /// one step: a save that landed since `before` was read is never overwritten.
+    pub(crate) fn write_over(&self, path: &NotePath, before: Option<&str>, text: &str) -> Result<(), WriteError> {
+        let storage = self.inner.vault.storage();
+        if storage.write_bytes_if(path, &|now| holds(now, before), text.as_bytes())? { Ok(()) } else { Err(self.changed(path, before)) }
+    }
+
+    /// Move `path` to the trash only if it still holds `before`.
+    pub(crate) fn trash_over(&self, path: &NotePath, before: &str) -> Result<(), WriteError> {
+        let storage = self.inner.vault.storage();
+        if storage.trash_if(path, &|now| holds(now, Some(before)))? { Ok(()) } else { Err(self.changed(path, Some(before))) }
+    }
+
+    fn changed(&self, path: &NotePath, before: Option<&str>) -> WriteError {
+        let path = path.clone();
+        let Some(before) = before else { return WriteError::AlreadyExists { path } };
+        match self.inner.vault.storage().read(&path) {
+            Ok(now) => WriteError::VersionConflict {
+                path,
+                expected: ContentHash::of(before),
+                current: ContentHash::of(&now),
+                diff_since: String::new(),
+                merged_preview: None,
+            },
+            Err(e) => e.into(),
+        }
     }
 
     /// The first untrusted source of a change, in words ("raw/paper.md",
@@ -646,7 +768,8 @@ impl AgentStore {
             let uri = s.uri.trim();
             if let Some(rest) = uri.strip_prefix("quire://note/") {
                 let path = NotePath::new(percent_decode(rest));
-                (self.trust_of(&path, None) == Trust::Untrusted).then(|| path.to_string())
+                let read = s.other.get("read").and_then(serde_json::Value::as_bool) == Some(true);
+                (read || self.trust_of(&path, None) == Trust::Untrusted).then(|| path.to_string())
             } else if uri.starts_with("http://") || uri.starts_with("https://") {
                 Some(uri.to_string())
             } else {
@@ -1003,6 +1126,23 @@ impl AgentStore {
             }
         }
         self.check_contracts(actor, &planned)?;
+        // The agent behind the change: what it was given decides what the change is based on,
+        // also when the person approved it in the agent's own app.
+        let writer = cs.accepted_from.as_ref().unwrap_or(actor);
+        if writer.kind == ActorKind::Agent {
+            for p in &planned {
+                // An edit or a move of an untrusted note leaves it untrusted.
+                let path = p.change.path();
+                if p.before.is_some() && self.trust_of(path, p.before.as_deref()) == Trust::Untrusted {
+                    self.gave_untrusted(writer, path);
+                }
+            }
+            for s in self.given_sources(writer) {
+                if !cs.sources.iter().any(|have| have.uri == s.uri) {
+                    cs.sources.push(s);
+                }
+            }
+        }
         let out = if planned.iter().all(|p| p.route == Route::Apply) {
             self.apply(actor, &cs, planned)
         } else {
@@ -1072,13 +1212,15 @@ impl AgentStore {
         let now = self.now_ms();
         let batch = (planned.len() > 1).then(|| BatchId::new(now).to_string());
         let mut versions = Vec::new();
+        // A note saved by someone else right now stops the rest (`write_over`). What was already
+        // written stays, each with its history and ledger entry, so the batch can be undone.
         for p in planned {
             let mut entry = LedgerEntry::new(actor.clone(), Op::Write, now);
             entry.run.clone_from(&cs.run);
             entry.batch.clone_from(&batch);
             match p.change {
                 Change::Create { path, text } => {
-                    vault.storage().write_atomic(&path, &text)?;
+                    self.write_over(&path, None, &text)?;
                     self.keep_version(&path, &text, now, Some(&self.provenance(actor, cs, Op::Create, &text)));
                     entry.op = Op::Create;
                     entry.after = Some(ContentHash::of(&text));
@@ -1094,7 +1236,7 @@ impl AgentStore {
                         // Without that version an undo couldn't bring it back: no write then.
                         vault.snapshot(&path, &before, now - 1, true)?;
                         entry.snap_before = self.newest_snapshot(&path);
-                        vault.storage().write_atomic(&path, &new_text)?;
+                        self.write_over(&path, Some(&before), &new_text)?;
                         self.keep_version(&path, &new_text, now, Some(&self.provenance(actor, cs, Op::Write, &new_text)));
                         entry.snap_after = self.newest_snapshot(&path);
                     }
@@ -1141,7 +1283,7 @@ impl AgentStore {
                     // Without the version from before, an undo couldn't bring it back: no delete then.
                     vault.snapshot(&path, &text, now - 1, true)?;
                     entry.snap_before = self.newest_snapshot(&path);
-                    vault.trash(&path)?;
+                    self.trash_over(&path, &text)?;
                     entry.op = Op::Delete;
                     entry.before = Some(ContentHash::of(&text));
                     entry.path = Some(path);

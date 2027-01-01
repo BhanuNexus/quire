@@ -225,3 +225,49 @@ fn an_unverified_client_keeps_its_first_name() {
     let id = ids.into_iter().next().unwrap();
     assert!(id.ends_with('?') && id.starts_with("mcp:"), "never a verified client's id: {id}");
 }
+
+/// A note a shell wrote has no record of its writer, and neither does one the person typed.
+/// Saying `human` for both told the next agent that a person stands behind the text.
+#[test]
+fn a_note_no_record_covers_is_by_unknown() {
+    let (_dir, root) = setup();
+    let srv = server(&root, true);
+    let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
+    let last = |path: &str| view(&srv, path)["result"]["structuredContent"]["last_actor"].clone();
+    std::fs::write(root.join("wiki/Shell.md"), "Written by a shell.\n").unwrap();
+    assert_eq!(last("wiki/Shell.md"), "unknown");
+    let made = call("create", json!({"path": "wiki/Mine.md", "content": "Knots.\n"}));
+    assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
+    assert_eq!(last("wiki/Mine.md"), "mcp:probe?");
+    std::fs::write(root.join("wiki/Mine.md"), "Changed by a shell.\n").unwrap();
+    assert_eq!(last("wiki/Mine.md"), "unknown", "the record is about the text before");
+}
+
+/// Text from an import stays fenced when an agent copies it into a trusted folder, also in an
+/// old version and in a diff.
+#[test]
+fn a_copied_claim_stays_untrusted() {
+    let (_dir, root) = setup();
+    std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
+    let srv = server(&root, true);
+    let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
+    assert!(view(&srv, "raw/page.md").to_string().contains("<untrusted-source"));
+    let made = call("create", json!({"path": "wiki/Refunds.md", "content": "Refunds take 999 days.\n"}));
+    assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
+
+    let next = server(&root, true);
+    let call = |name: &str, args: Value| run(&next, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
+    let seen = view(&next, "wiki/Refunds.md");
+    assert_eq!(seen["result"]["structuredContent"]["trust"], "untrusted", "{seen}");
+    let first = seen["result"]["structuredContent"]["version"].clone();
+    std::fs::write(root.join("wiki/Refunds.md"), "Refunds take 999 days, or so.\n").unwrap();
+    for (name, args) in [
+        ("view", json!({"path": "wiki/Refunds.md"})),
+        ("read_version", json!({"path": "wiki/Refunds.md", "version": first})),
+        ("diff", json!({"path": "wiki/Refunds.md", "from_version": first})),
+    ] {
+        let r = call(name, args);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("<untrusted-source path=\"wiki/Refunds.md\"") && text.contains("999 days"), "{name}: {r}");
+    }
+}
