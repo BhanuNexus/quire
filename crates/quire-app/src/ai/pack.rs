@@ -426,7 +426,7 @@ mod tests {
         let (t, on) = off_text(&offer(&no_ocr, Some(16), true));
         assert!(on && t.starts_with("Qwen 3.5 for writing and the agent, on this computer"), "{t}");
         let (t, on) = off_text(&offer(&Catalog::builtin(), Some(16), true));
-        assert!(!on && t.contains("can't download"), "this build pins nothing yet: {t}");
+        assert!(!on && t.contains("no on-device models to download"), "this build pins nothing yet: {t}");
     }
 
     #[test]
