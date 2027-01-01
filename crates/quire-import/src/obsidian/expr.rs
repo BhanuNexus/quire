@@ -1408,6 +1408,16 @@ mod tests {
     }
 
     #[test]
+    fn list_string_and_link_calls() {
+        assert_eq!(run("list(status).length"), "1", "one value becomes a list");
+        assert_eq!(run("list(tags).length"), "2", "a list stays as it is");
+        assert_eq!(run("list(missing).length"), "0");
+        assert_eq!(run("string(price) + 1"), "12.51", "text, so + joins");
+        assert_eq!(run("link(\"Rent\")"), "Rent");
+        assert_eq!(run("link(\"Rent\", \"The rent\")"), "The rent", "its display text");
+    }
+
+    #[test]
     fn arithmetic_and_comparisons() {
         assert_eq!(run("price * qty"), "37.5");
         assert_eq!(run("(price + 0.5) / 2 - 1"), "5.5");

@@ -666,6 +666,14 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_became_empty_is_written_closed() {
+        let d = Doc::parse("{\n  \"a\": [\n    1\n  ]\n}\n").unwrap();
+        let mut v = d.value.clone();
+        *v.as_obj_mut().unwrap().get_mut("a").unwrap() = Json::Arr(Vec::new());
+        assert_eq!(d.write_keeping(&v), "{\n  \"a\": []\n}\n");
+    }
+
+    #[test]
     fn numbers_are_javascripts() {
         for (v, s) in [
             (1.0, "1"),
