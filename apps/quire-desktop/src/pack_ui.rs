@@ -111,10 +111,8 @@ impl OverlayView for PackOverlay {
                 ui.add_space(10.0);
                 if self.offer.rows.is_empty() {
                     ui.add(
-                        egui::Label::new(
-                            RichText::new("This build of Quire can't download on-device models. A release build can.").color(pal.text),
-                        )
-                        .wrap(),
+                        egui::Label::new(RichText::new("This version of Quire has no on-device models to download.").color(pal.text))
+                            .wrap(),
                     );
                 }
                 for o in &self.offer.rows {

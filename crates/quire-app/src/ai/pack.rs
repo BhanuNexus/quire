@@ -145,7 +145,7 @@ pub fn off_text(offer: &PackOffer) -> (String, bool) {
             (format!("Text in images and scanned PDFs, read on this computer. Writing on this computer needs 8 GB of memory.{WAIT}"), true)
         }
         (false, true) => (format!("Text in images and scanned PDFs, read on this computer.{WAIT}"), true),
-        (false, false) => ("This build of Quire can't download on-device models. A release build can.".to_string(), false),
+        (false, false) => ("This version of Quire has no on-device models to download.".to_string(), false),
     }
 }
 
