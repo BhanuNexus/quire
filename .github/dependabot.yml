@@ -10,12 +10,13 @@ updates:
     open-pull-requests-limit: 10
     groups:
       egui:
-        patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
+        # vello_cpu and skrifa follow the versions epaint uses (one copy of each).
+        patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor", "vello*", "skrifa"]
       # Heavy rendering and model crates: one reviewed PR each family, so a
       # breaking change in one (pixel or text output, models) does not hold up
       # the small updates, and the small updates do not hide it.
       rendering:
-        patterns: ["resvg", "usvg", "tiny-skia*", "hayro*", "skrifa", "read-fonts", "fontdb", "vello*", "typst*", "krilla*", "mermaid-rs-renderer", "mitex*"]
+        patterns: ["resvg", "usvg", "tiny-skia*", "hayro*", "read-fonts", "fontdb", "typst*", "krilla*", "mermaid-rs-renderer", "mitex*"]
       ocr-models:
         patterns: ["rten*", "ocrs", "candle-*", "tokenizers"]
       minor-and-patch:
@@ -30,6 +31,10 @@ updates:
       - dependency-name: "hayro-interpret"
       - dependency-name: "resvg"
       - dependency-name: "usvg"
+      # candle-core 0.11 links tokenizers 0.23; 1.0 beside it is two copies in the
+      # AI engine. Lift this, and bump both, when candle moves to tokenizers 1.
+      - dependency-name: "tokenizers"
+        update-types: ["version-update:semver-major"]
     labels: ["dependencies"]
   - package-ecosystem: github-actions
     directory: /

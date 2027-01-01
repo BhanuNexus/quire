@@ -140,12 +140,13 @@ hayro-interpret = "0.7"
 # The geometry types of hayro-interpret's `Device` trait (quire-pdf).
 kurbo = "0.13"
 biblatex = "0.12.0"
-agent-client-protocol-schema = "1.15.1"
 half = "2.7.1"
 # Engine sidecar only (apps/quire-ai-engine); the WS-D spike decides whether they are used.
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
+# candle-core 0.11 links tokenizers 0.23, so the engine stays on it: 1.0 beside it is two
+# copies, and 1.0 pulls in benchmark crates. Move both together when candle does.
 tokenizers = { version = "0.23.2", default-features = false }
 ocrs = "0.14"
 # ocrs 0.14 is built on rten 0.28; keep the two on one version (one copy, and ocrs takes rten::Model).
@@ -163,7 +164,6 @@ thread-priority = "3.1"
 # Dev-dependencies only (test oracles and interop clients).
 rrule = "0.14.0"
 fsrs = "7.0.0"
-rmcp = "3.8.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
