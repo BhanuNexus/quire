@@ -1730,7 +1730,7 @@ mod tests {
         let r = run(&parse("from: ./").unwrap(), &ix, "", Some(&here));
         assert_eq!(titles(&r), vec!["Alpha", "Beta", "Gamma"], "relative to the view's note");
         let r = run(&parse("from: ./Sub/").unwrap(), &ix, "", Some(&here));
-        assert!(r.rows.is_empty());
+        assert!(r.rows.is_empty(), "{:?}", r.rows);
         let r = run(&parse("layout: calendar\ndate: due\nlimit: 1\nsort: due").unwrap(), &ix, "", None);
         assert_eq!((r.rows[0].date.as_deref(), r.total), (Some("2026-11-03"), 4));
     }

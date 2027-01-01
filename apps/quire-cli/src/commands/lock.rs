@@ -150,7 +150,7 @@ fn lock_cmd(args: &[String]) -> Result<(), String> {
         })?;
     }
     let report = lock::lock_folder(&vault, &folder, Some(&pass), Kdf::DEFAULT, now_ms()).map_err(|e| {
-        let saved = out.as_ref().map(|o| format!(" The recovery key is in {}.", o.display())).unwrap_or_default();
+        let saved = out.as_ref().map_or_default(|o| format!(" The recovery key is in {}.", o.display()));
         format!("{e}. Run the same command again to finish.{saved}")
     })?;
     // What this device kept that came from the plain notes.

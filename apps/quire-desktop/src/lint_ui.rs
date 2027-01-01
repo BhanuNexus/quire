@@ -387,7 +387,7 @@ impl OverlayView for LintFolderDialog {
                         ui.label("Folder");
                         ui.add(TextEdit::singleline(&mut self.folder).hint_text("the whole vault").desired_width(280.0));
                     });
-                    let top: Vec<String> = ws.vault().map(quire_app::vault::Vault::folders).unwrap_or_default().into_iter().filter(|f| !f.contains('/')).take(8).collect();
+                    let top: Vec<String> = ws.vault().map_or_default(quire_app::vault::Vault::folders).into_iter().filter(|f| !f.contains('/')).take(8).collect();
                     if !top.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             for f in top {

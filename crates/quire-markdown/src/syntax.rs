@@ -325,7 +325,7 @@ mod tests {
     use super::*;
 
     fn style_at(runs: &[StyleRun], pos: usize) -> Style {
-        runs.iter().find(|r| r.range.contains(&pos)).map(|r| r.style).unwrap_or_default()
+        runs.iter().find(|r| r.range.contains(&pos)).map_or_default(|r| r.style)
     }
 
     #[test]

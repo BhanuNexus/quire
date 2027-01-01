@@ -1933,7 +1933,7 @@ mod tests {
         svc.upsert(b.clone(), "---\naliases: [Bee]\n---\n# B".into());
         svc.flush();
         assert_eq!(svc.read().backlinks(&b).len(), 3);
-        assert!(svc.read().graph().unresolved().is_empty());
+        assert_eq!(svc.read().graph().unresolved(), []);
         svc.upsert_attachment(crate::attach::AttachmentText {
             path: NotePath::new("x.pdf"),
             kind: crate::attach::AttachmentKind::Pdf,

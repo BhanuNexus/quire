@@ -147,18 +147,14 @@ pub fn element(v: &Value) -> Option<Element> {
         return None;
     }
     let kind = text(v, "type");
-    let points = v
-        .get("points")
-        .and_then(Value::as_array)
-        .map(|ps| {
-            ps.iter()
-                .filter_map(|p| {
-                    let a = p.as_array()?;
-                    Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let points = v.get("points").and_then(Value::as_array).map_or_default(|ps| {
+        ps.iter()
+            .filter_map(|p| {
+                let a = p.as_array()?;
+                Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
+            })
+            .collect()
+    });
     let arrow = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "none").map(str::to_string);
     Some(Element {
         id: text(v, "id"),

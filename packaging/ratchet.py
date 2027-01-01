@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Rule -> (what it counts, the method paths that count towards it). The paths
 # are the ones in ratchet/clippy.toml, as clippy prints them in its message.
 RULES = {
-    "unwrap_or_default": ("Result::unwrap_or_default (a failed read becomes empty data)", ["core::result::Result::unwrap_or_default"]),
+    "unwrap_or_default": ("Result::unwrap_or_default and map_or_default (a failed read becomes empty data)", ["core::result::Result::unwrap_or_default", "core::result::Result::map_or_default"]),
     "wall_clock": (
         "wall-clock calls (SystemTime::now, jiff's now, quire_base::dates' now_local, today, now_fmt, today_ymd)",
         [

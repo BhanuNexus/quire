@@ -465,8 +465,7 @@ impl Engine {
     }
 
     fn crash_reason(&self) -> String {
-        let tail =
-            lock(&self.shared.proc).as_ref().map(|p| lock(&p.stderr).iter().cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let tail = lock(&self.shared.proc).as_ref().map_or_default(|p| lock(&p.stderr).iter().cloned().collect::<Vec<_>>().join(" "));
         if tail.is_empty() { "it stopped unexpectedly".into() } else { format!("it stopped unexpectedly ({tail})") }
     }
 

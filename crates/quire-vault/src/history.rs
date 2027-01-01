@@ -700,7 +700,7 @@ mod tests {
         let (a, b) = (NotePath::new("A.md"), NotePath::new("B.md"));
         v.snapshot(&a, "x", 1, true).unwrap();
         v.move_history(&a, &b).unwrap();
-        assert!(v.history(&a).is_empty());
+        assert_eq!(v.history(&a), []);
         assert_eq!(v.history(&b).len(), 1);
     }
 }

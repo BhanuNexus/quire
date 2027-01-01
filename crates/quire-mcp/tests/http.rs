@@ -440,11 +440,11 @@ fn oauth_with_a_client_metadata_document_then_search() {
     let loc = r.header("location").unwrap().to_string();
     assert!(loc.starts_with(redirect));
     let q = query(&loc);
-    let param = |k: &str| q.iter().find(|(qk, _)| qk == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    let param = |k: &str| q.iter().find(|(qk, _)| qk == k).map_or_default(|(_, v)| v.clone());
     assert_eq!(param("state"), "xyz");
     assert_eq!(param("iss"), env.base);
     let code = param("code");
-    assert!(!code.is_empty());
+    assert!(!code.is_empty(), "{code:?}");
     assert_ne!(get(&wait_url, &browser).status, 303, "one code per approval");
     // 4. Exchange the code: wrong verifier fails and burns it; a fresh code works.
     let token_url = format!("{}/oauth/token", env.base);

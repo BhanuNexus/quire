@@ -296,7 +296,7 @@ impl Settings {
     /// [`Settings::load`], and what to tell the person when the file couldn't
     /// be read (see [`Settings::load_from_reporting`]).
     pub fn load_reporting() -> (Self, Option<String>) {
-        Self::path().map(|p| Self::load_from_reporting(&p)).unwrap_or_default()
+        Self::path().map_or_default(|p| Self::load_from_reporting(&p))
     }
 
     /// Write the settings, and the sidecar with what Quire 0.8 would drop.
@@ -325,7 +325,6 @@ impl Settings {
 mod compat;
 
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "values round-trip exactly through TOML")]
 mod tests {
     use super::*;
 

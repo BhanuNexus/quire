@@ -352,7 +352,7 @@ pub(crate) fn has_surface(path: &NotePath) -> bool {
 
 /// An editor for a non-Markdown file, by extension.
 pub(crate) fn open_surface(path: &NotePath) -> Option<Box<dyn crate::surfaces::Surface>> {
-    let ext = path.as_str().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = path.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
     match ext.as_str() {
         // ---- Planning: `.base` (Obsidian Bases)
         "base" => Some(Box::new(crate::base_surface::BaseSurface::new(path))),

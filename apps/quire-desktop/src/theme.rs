@@ -268,7 +268,7 @@ pub(crate) fn sync(ctx: &egui::Context, ws: &Workspace) {
         return;
     }
     set_palettes(st.current.as_deref(), &ws.settings.appearance.accent);
-    let fonts = st.current.as_ref().map(|t| t.fonts.clone()).unwrap_or_default();
+    let fonts = st.current.as_ref().map_or_default(|t| t.fonts.clone());
     install_fonts_with(ctx, &fonts);
     refresh_visuals(ctx);
 }
@@ -472,7 +472,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context) -> FontSupport {
     let settings = quire_app::Settings::load();
     let theme = quire_app::themes::load(&settings.appearance.theme_file).ok().flatten();
     set_palettes(theme.as_ref(), &settings.appearance.accent);
-    let fonts = theme.map(|t| t.fonts).unwrap_or_default();
+    let fonts = theme.map_or_default(|t| t.fonts);
     install_fonts_with(ctx, &fonts)
 }
 

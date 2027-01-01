@@ -175,7 +175,7 @@ impl RefactorUi {
             .min_scrolled_height(names_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let names = self.names.as_ref().map(|n| n.2.as_slice()).unwrap_or_default();
+                let names = self.names.as_ref().map_or_default(|n| n.2.as_slice());
                 ui.horizontal_wrapped(|ui| {
                     let mut shown = 0;
                     for (name, n) in names.iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).take(400) {

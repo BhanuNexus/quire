@@ -294,7 +294,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
             }
 
             // Draw: links, then notes, then labels on top.
-            let lit: Vec<usize> = hovered.map(|h| st.graph.neighbours(h).collect()).unwrap_or_default();
+            let lit: Vec<usize> = hovered.map_or_default(|h| st.graph.neighbours(h).collect());
             let focus_i = focus.as_ref().and_then(|f| st.graph.nodes.iter().position(|n| n.path == *f));
             let dim = hovered.is_some();
             // 0.12: the typed link under the pointer (when no note is), for its label.

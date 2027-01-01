@@ -265,7 +265,7 @@ fn a_headless_device_and_the_app_converge() {
     b.nudge();
     wait_both(&mut a, &b, "the marker to reach the app", || va.join("Marker.md").exists());
     assert!(!va.join(".quire/shared/agent").exists() && !vb.join(".quire/shared/agent").exists());
-    assert!(a.agent_store().unwrap().proposals(&quire_agent::ProposalFilter::pending()).is_empty());
+    assert_eq!(a.agent_store().unwrap().proposals(&quire_agent::ProposalFilter::pending()), []);
     let summary = sync_summary_at(&vb).unwrap();
     assert_eq!((summary.config.device_name.as_str(), summary.has_secrets), ("server", true));
     assert!(summary.last.is_some_and(|l| l.state == "synced" || l.state == "syncing"));
@@ -1491,7 +1491,7 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     // The 0.9 device holds the files as they are, and reads none of them.
     let file = format!("agent/proposals/d_server/{id}.json");
     assert_eq!(f.shared(1, &file), f.shared(0, &file));
-    assert!(f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default().is_empty());
+    assert_eq!(f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default(), []);
     // The desktop accepts the first hunk and rejects the second.
     let path = NotePath::new("Launch.md");
     let hunks = desk.review(&id, &path, note).hunks;
@@ -1509,11 +1509,11 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     desk.decide_checked(&id, &path, &[d(&left[0], quire_agent::HunkAction::Rejected)], &now, None).unwrap();
     rounds(&mut f, 3);
     // Resolved on the server, the text there once (it came by note sync).
-    assert!(server.proposals(&quire_agent::ProposalFilter::pending()).is_empty());
+    assert_eq!(server.proposals(&quire_agent::ProposalFilter::pending()), []);
     let resolved = server.archived_proposals().into_iter().find(|p| p.id == id).unwrap();
     assert_eq!(resolved.status, quire_agent::ProposalStatus::PartiallyApplied);
-    for i in 0..3 {
-        let t = f.vaults[i].read(&path).unwrap();
+    for (i, v) in f.vaults.iter().enumerate().take(3) {
+        let t = v.read(&path).unwrap();
         assert_eq!(t.matches("for Friday").count(), 1, "device {i}: {t}");
         assert!(!t.contains("water"), "device {i}: {t}");
     }
@@ -1543,8 +1543,8 @@ fn review_a_0_8_device_never_deletes_shared_vault_settings() {
     a.storage().write_atomic(&NotePath::new(".quire/shared/srs/a.jsonl"), "{\"v\":1}\n").unwrap();
     f.rounds(3);
     // Notes reach every device, 0.8 included; settings reach only 0.9.
-    for i in 0..3 {
-        assert_eq!(f.vaults[i].read(&NotePath::new("Plan.md")).unwrap(), "# Plan\n", "device {i}");
+    for (i, v) in f.vaults.iter().enumerate().take(3) {
+        assert_eq!(v.read(&NotePath::new("Plan.md")).unwrap(), "# Plan\n", "device {i}");
     }
     assert_eq!(f.shared(2, "vault.toml").as_deref(), Some("format = 1\n"));
     assert_eq!(f.shared(2, "srs/a.jsonl").as_deref(), Some("{\"v\":1}\n"));
@@ -1612,7 +1612,7 @@ fn a_stored_selection_with_an_unusable_folder_keeps_the_rest_and_says_so() {
     assert!(!sel.is_everything() && !sel.includes("Plan.md") && !sel.includes("Archive/a.md"));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     // A good selection has no warnings.
-    assert!(Selection::lenient(&s(&["Work"]), &[]).1.is_empty());
+    assert_eq!(Selection::lenient(&s(&["Work"]), &[]).1, Vec::<String>::new());
 }
 
 /// One manifest per vault in the app (`docs/design/0.14-architecture.md` §2):

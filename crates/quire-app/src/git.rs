@@ -587,7 +587,7 @@ pub fn parse_log(out: &str) -> Vec<LogEntry> {
 }
 
 fn run_op(trust: &TrustStore, found: Option<&RepoDirs>, vault: &Path, op: Op, message: &str) -> Done {
-    let prefix = found.map(|r| vault_prefix(r.root(), vault)).unwrap_or_default();
+    let prefix = found.map_or_default(|r| vault_prefix(r.root(), vault));
     let repo = found.map(|dirs| Repo { trust, dirs, prefix: &prefix });
     let need = || repo.as_ref().ok_or_else(|| "not a repository".to_string());
     match op {
@@ -966,7 +966,7 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
     };
     let tooltip = match (&st.last, &st.status) {
         (Some((e, true)), _) => e.clone(),
-        (_, Some(s)) => format!("Branch {}{}", s.branch, s.upstream.as_ref().map(|u| format!(" → {u}")).unwrap_or_default()),
+        (_, Some(s)) => format!("Branch {}{}", s.branch, s.upstream.as_ref().map_or_default(|u| format!(" → {u}"))),
         _ => st.version.clone(),
     };
     out.push(StatusItem { owner: crate::Owner::Editor, text, tooltip, command: Some(crate::Command::GitCommitNow), warn });
@@ -1081,7 +1081,7 @@ mod tests {
         assert_eq!(parse_version("git version 2.39.3 (Apple Git-146)"), Some((2, 39)));
         let p = GitPrefs { auto_commit: true, push_after_commit: true, ..GitPrefs::default() };
         assert_eq!(p.automatic(), ["commit by itself", "push after each commit"]);
-        assert!(GitPrefs::default().automatic().is_empty());
+        assert_eq!(GitPrefs::default().automatic(), Vec::<String>::new());
     }
 
     #[test]
@@ -1117,7 +1117,7 @@ mod tests {
         // Not before the quiet spell is over…
         ws.features.git.last_change = Some(t0);
         ws.tick(t0 + Duration::from_secs(5));
-        assert!(ws.features.git.busy.is_empty());
+        assert!(ws.features.git.busy.is_empty(), "{:?}", ws.features.git.busy);
         // …then one commit.
         wait(&mut ws, t0 + Duration::from_secs(31));
         wait(&mut ws, t0 + Duration::from_secs(31));

@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn tag_in_url_is_ignored() {
-        assert!(names("visit https://x.dev/#anchor now").is_empty());
+        assert_eq!(names("visit https://x.dev/#anchor now"), Vec::<String>::new());
         assert_eq!(names("(#idea), #todo"), vec!["tag:idea", "tag:todo"]);
     }
 

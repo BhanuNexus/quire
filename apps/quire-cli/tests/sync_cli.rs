@@ -144,7 +144,7 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     // Every file there is whole: a full copy of A's, and no temporary files.
     let theirs: std::collections::HashMap<String, Vec<u8>> = files(&a).into_iter().collect();
     let here = files(&b);
-    assert!(!here.is_empty());
+    assert!(!here.is_empty(), "{here:?}");
     for (p, bytes) in &here {
         assert!(!p.rsplit('/').next().unwrap().starts_with(".tmp"), "a temporary file was left: {p}");
         assert_eq!(theirs.get(p), Some(bytes), "{p} is partial or wrong");

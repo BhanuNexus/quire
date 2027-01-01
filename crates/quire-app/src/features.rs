@@ -263,7 +263,7 @@ mod tests {
         let a = ws.decorations(id);
         assert!(Rc::ptr_eq(&a, &ws.decorations(id)));
         assert!(a.is_empty());
-        assert!(ws.status_items().is_empty());
+        assert_eq!(ws.status_items(), []);
         ws.decoration_event(&DecorationEvent { doc: id, action: crate::decor::ActionId { owner: Owner::Agent, id: 1 }, line: 0 });
         assert!(!Rc::ptr_eq(&a, &ws.decorations(id)), "an event refreshes decorations");
     }

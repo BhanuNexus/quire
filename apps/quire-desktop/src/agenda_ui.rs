@@ -297,7 +297,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             }
             for i in &agenda.today {
                 let when = if i.date < today { format!("scheduled {}", relative(i.date, today)) } else { i.when.label().to_string() };
-                let next = i.next.map(|n| format!(" · next {}", relative(n, today))).unwrap_or_default();
+                let next = i.next.map_or_default(|n| format!(" · next {}", relative(n, today)));
                 let detail = format!("{when} · {}{next}", note_name(&i.path));
                 let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
                 if t {
@@ -325,7 +325,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                     ui.label(RichText::new(i.date.render("%A %-d")).size(12.0).color(pal.strong));
                     last = Some(i.date);
                 }
-                let next = i.next.map(|n| format!(" · then {}", relative(n, today))).unwrap_or_default();
+                let next = i.next.map_or_default(|n| format!(" · then {}", relative(n, today)));
                 let detail = format!("{} · {}{next}", i.when.label(), note_name(&i.path));
                 let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
                 if t {

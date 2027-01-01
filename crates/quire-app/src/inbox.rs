@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(groups[0].changes(), 2);
         let only_other = Filters { agent: Some("mcp:other".into()), ..Filters::default() };
         assert_eq!(data.groups(&only_other).len(), 1);
-        assert!(data.findings(&only_other).is_empty());
+        assert_eq!(data.findings(&only_other), []);
         let notes = Filters { folder: Some("notes".into()), ..Filters::default() };
         assert_eq!(data.groups(&notes).len(), 1);
         assert_eq!(data.findings(&all).len(), 1);

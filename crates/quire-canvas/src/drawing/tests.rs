@@ -255,7 +255,7 @@ fn bound_text_and_arrows_follow_their_shapes() {
     // An arrow moved alone lets go too; binding again puts it back on.
     d.translate(&ids(&["arr1"]), 0.0, 300.0, &mut c);
     assert!(d.get("arr1").unwrap().get("endBinding").is_some_and(Json::is_null));
-    assert!(d.get("ell1").unwrap().arr("boundElements").unwrap().is_empty());
+    assert_eq!(d.get("ell1").unwrap().arr("boundElements").unwrap(), []);
     d.bind("arr1", false, "ell1", &mut c);
     assert_eq!(d.get("arr1").unwrap().obj("endBinding").unwrap().str("elementId"), Some("ell1"));
     assert_eq!(d.get("ell1").unwrap().arr("boundElements").unwrap().len(), 1);
@@ -627,7 +627,7 @@ fn paste_respects_the_limits() {
     let (els, files) = from_clipboard(&many).unwrap();
     let mut d = Drawing::new_empty(false);
     assert_eq!(d.paste(els, &files, (0.0, 0.0), &mut cx()), Err(PASTE_TOO_LARGE));
-    assert!(d.state.elements.is_empty());
+    assert!(d.state.elements.is_empty(), "{:?}", d.state.elements);
     assert!(from_clipboard(&" ".repeat(excalidraw::limits::MAX_TEXT + 1)).is_none());
 }
 

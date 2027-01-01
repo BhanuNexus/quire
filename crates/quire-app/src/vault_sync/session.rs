@@ -266,7 +266,7 @@ impl Session {
         let Some(secret) = self.secret.clone() else { return };
         let admin = self.link.admin();
         let lanes = |lane: Option<&(FolderTransport, Engine, VaultStore)>| -> BTreeMap<String, LanePos> {
-            lane.and_then(|(t, _, _)| t.own_end().ok()).map(|p| BTreeMap::from([(folder::SHARED_LANE.to_string(), p)])).unwrap_or_default()
+            lane.and_then(|(t, _, _)| t.own_end().ok()).map_or_default(|p| BTreeMap::from([(folder::SHARED_LANE.to_string(), p)]))
         };
         if !self.refreshed {
             // Once a session (a server before 0.13 has nowhere to put it).
@@ -454,7 +454,7 @@ impl Session {
         // The deletes the last pass held back, if the person said (within
         // the last 15 minutes) they are meant.
         let held = HeldDeletes::load(root);
-        self.engine.allowed_deletes = held.as_ref().map(HeldDeletes::allowed_now).unwrap_or_default();
+        self.engine.allowed_deletes = held.as_ref().map_or_default(HeldDeletes::allowed_now);
         let mut res = self.engine.sync(&mut self.store, self.link.transport(), &today());
         // S3 and WebDAV: upload what the pass pushed (kept here until then).
         if let Link::Remote(t) = &self.link {
@@ -497,7 +497,7 @@ impl Session {
             && res.is_ok()
         {
             // Vault settings deletes held back in this lane are allowed the same way.
-            e.allowed_deletes = held.as_ref().map(HeldDeletes::allowed_now).unwrap_or_default();
+            e.allowed_deletes = held.as_ref().map_or_default(HeldDeletes::allowed_now);
             st.verify_next = verifying;
             let r = begin_pass(st).map_err(quire_sync::SyncError::List).and_then(|()| e.sync(st, &*t, &today()));
             e.allowed_deletes.clear();
@@ -642,7 +642,7 @@ pub(super) fn verify_scope<'a>(tracked: impl Iterator<Item = &'a str>, shares_ma
 pub(super) fn unreadable_status(files: &[(String, String)]) -> String {
     let names: Vec<String> = files.iter().take(3).map(|(p, _)| format!("“{p}”")).collect();
     let more = if files.len() > 3 { format!(" and {} more", files.len() - 3) } else { String::new() };
-    let why = files.first().map(|(_, e)| e.as_str()).unwrap_or_default();
+    let why = files.first().map_or_default(|(_, e)| e.as_str());
     format!(
         "Couldn't read {}{more} ({why}), so {} until Quire can read {}. The rest of the vault synced.",
         names.join(", "),
@@ -726,7 +726,7 @@ impl LastPass {
             detail,
             pulled: report.map_or(0, |r| r.pulled),
             pushed: report.map_or(0, |r| r.pushed),
-            conflicts: report.map(|r| r.conflict_copies.clone()).unwrap_or_default(),
+            conflicts: report.map_or_default(|r| r.conflict_copies.clone()),
             other: serde_json::Map::new(),
         };
         let text = serde_json::to_vec_pretty(&last).map_err(|e| e.to_string())?;

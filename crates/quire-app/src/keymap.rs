@@ -276,7 +276,7 @@ impl Keymap {
 
     /// The first shortcut of `cmd` as the platform writes it, or "".
     pub fn label(&self, cmd: Command, mac: bool) -> String {
-        self.keys_of(cmd).first().map(|k| k.label(mac)).unwrap_or_default()
+        self.keys_of(cmd).first().map_or_default(|k| k.label(mac))
     }
 
     /// What may stop `combo` from working for `action`.
@@ -443,7 +443,7 @@ mod tests {
                 conflicts.retain(|c| !matches!(c, Conflict::Reserved { platform: p, .. } if *p != platform));
                 let got: Vec<String> = conflicts.iter().map(said).collect();
                 let listed = warned.iter().find(|(c, k, _)| c == cmd && *k == combo.spec());
-                let want: Vec<String> = listed.map(|(_, _, w)| vec![(*w).to_string()]).unwrap_or_default();
+                let want: Vec<String> = listed.map_or_default(|(_, _, w)| vec![(*w).to_string()]);
                 if got != want {
                     wrong.push(format!("{at}: {cmd:?} {}: the checker says {got:?}, the table {want:?}", combo.spec()));
                 }

@@ -64,8 +64,7 @@ impl Record {
         serde_json::from_str::<Self>(text)
             .ok()
             .filter(|r| r.format <= FORMAT)
-            .map(|r| r.folders.into_iter().filter(|f| valid_folder(&f.folder)).collect())
-            .unwrap_or_default()
+            .map_or_default(|r| r.folders.into_iter().filter(|f| valid_folder(&f.folder)).collect())
     }
 
     fn text(folders: &[KnownFolder]) -> String {
@@ -181,8 +180,8 @@ impl crate::Vault {
     /// the UI thread) checks them against the disk. Taking too many is safe:
     /// a plain write is refused there for a moment longer.
     pub fn remember_locked_records(&self, local: Option<&Path>) {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map(|t| Record::parse(&t)).unwrap_or_default();
-        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Record::parse(&t)).unwrap_or_default();
+        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
+        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
         {
             let mut st = self.known.0.write().unwrap_or_else(PoisonError::into_inner);
             for k in mine.into_iter().chain(shared) {
@@ -201,16 +200,16 @@ impl crate::Vault {
     /// [`Self::remember_locked_folders`] over a listing of the vault
     /// ([`crate::Storage::list`]) the caller already has.
     pub fn remember_locked_folders_in(&self, local: Option<&Path>, listing: &[NotePath]) -> Vec<String> {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map(|t| Record::parse(&t)).unwrap_or_default();
+        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
         let local = local.map(Path::to_path_buf).or_else(|| self.known.local());
         let local = local.as_deref();
-        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Record::parse(&t)).unwrap_or_default();
+        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
         let on_disk = folders_in(listing);
         let mut all: Vec<KnownFolder> = Vec::new();
         // Key files on disk (not ones being unlocked: only a record can say those were locked).
         for f in on_disk.iter().filter(|f| !f.unlocking) {
             if let Ok((_, kf)) = self.key_file(&f.path) {
-                all.push(KnownFolder { folder: f.path.clone(), id: kf.folder_id.clone(), check: kf.check.clone() });
+                all.push(KnownFolder { folder: f.path.clone(), id: kf.folder_id.clone(), check: kf.check });
             }
         }
         let held = |folder: &str| on_disk.iter().any(|f| f.path == folder);
@@ -277,14 +276,14 @@ impl crate::Vault {
     }
 
     fn save_known_over(&self, before: &[KnownFolder]) {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map(|t| Record::parse(&t)).unwrap_or_default();
+        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
         // Other devices' folders in the vault's record that this one doesn't know yet are kept.
         let now = self.known.folders();
         let mut merged: Vec<KnownFolder> = shared.iter().filter(|s| !before.iter().any(|b| b.folder == s.folder)).cloned().collect();
         merged.retain(|m| !now.iter().any(|n| n.folder == m.folder));
         merged.extend(now);
         merged.sort_by(|a, b| a.folder.cmp(&b.folder));
-        let mine = self.known.local().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Record::parse(&t)).unwrap_or_default();
+        let mine = self.known.local().and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
         self.write_known(&shared, &merged, &mine);
     }
 

@@ -291,7 +291,7 @@ impl Doc {
                 match (raw, before, v) {
                     (Some(t), Some(b), _) if b == v => out.push_str(t),
                     (_, Some(Json::Arr(b)), Json::Arr(a)) if !a.is_empty() => {
-                        let texts = self.raw_items.iter().find(|(rk, _)| rk == k).map(|(_, t)| t.as_slice()).unwrap_or_default();
+                        let texts = self.raw_items.iter().find(|(rk, _)| rk == k).map_or_default(|(_, t)| t.as_slice());
                         self.write_items(&mut out, a, b, texts);
                     }
                     _ => write_value(&mut out, v, &self.indent, 1),

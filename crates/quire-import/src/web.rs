@@ -520,7 +520,7 @@ fn plain_text(tree: &htmd::node::Tree) -> String {
     let mut stack = vec![tree.root()];
     while let Some(node) = stack.pop() {
         match node.node_type() {
-            htmd::node::NodeType::Text => push_text(&mut out, &node.text().map(|t| t.to_string()).unwrap_or_default()),
+            htmd::node::NodeType::Text => push_text(&mut out, &node.text().map_or_default(|t| t.to_string())),
             htmd::node::NodeType::Element => {
                 let tag = node.tag_name().unwrap_or_default();
                 if SKIP_TAGS.contains(&tag) {
@@ -1576,7 +1576,7 @@ mod tests {
         assert_eq!(pieces.iter().map(|p| p.len()).collect::<Vec<_>>(), [4097, 10]);
         assert_eq!(pieces.concat(), html);
         assert_eq!(markup::pieces(&"a".repeat(8192)).iter().map(|p| p.len()).collect::<Vec<_>>(), [4096, 4096]);
-        assert!(markup::pieces("").is_empty());
+        assert_eq!(markup::pieces(""), Vec::<String>::new());
     }
 
     /// When the article step keeps no text (only a picture), the whole body

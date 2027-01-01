@@ -129,7 +129,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !b.len().is_multiple_of(2) {
         return None;
     }
-    b.chunks_exact(2).map(|p| Some(hex_value(p[0])? << 4 | hex_value(p[1])?)).collect()
+    b.as_chunks::<2>().0.iter().map(|p| Some(hex_value(p[0])? << 4 | hex_value(p[1])?)).collect()
 }
 
 /// Lower-case hex SHA-256 of `data`.

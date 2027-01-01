@@ -60,8 +60,7 @@ pub fn template_meta(tpl: &str) -> TemplateMeta {
         name: s("name"),
         applies_to: m
             .get("applies_to")
-            .map(quire_markdown::Value::as_list)
-            .unwrap_or_default()
+            .map_or_default(quire_markdown::Value::as_list)
             .into_iter()
             .map(|f| f.trim().trim_matches('/').to_string())
             .collect(),

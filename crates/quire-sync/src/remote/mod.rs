@@ -1141,7 +1141,7 @@ impl RemoteTransport {
     /// while they keep turning up.
     fn retry_lost(&self, m: &mut Mirror, d: &DeviceId, budget: &mut u64) -> Result<(), TransportError> {
         loop {
-            let nums = m.fetched.get(d).map(|p| p.lost_numbers(RETRY_LOST)).unwrap_or_default();
+            let nums = m.fetched.get(d).map_or_default(|p| p.lost_numbers(RETRY_LOST));
             if nums.is_empty() {
                 return Ok(());
             }
@@ -1264,7 +1264,7 @@ impl RemoteTransport {
             m.uploaded = m.outbox[done - 1].0;
         }
         m.outbox.drain(..done);
-        let meta = (self.folder.generation().map(|(g, _)| g.name()).unwrap_or_default(), self.keyset().map_or(0, |k| k.current()));
+        let meta = (self.folder.generation().map_or_default(|(g, _)| g.name()), self.keyset().map_or(0, |k| k.current()));
         let meta_changed = meta != m.tip_meta && (!meta.0.is_empty() || meta.1 > 0);
         if (m.tip_written != Some(m.uploaded) || meta_changed) && (m.uploaded > 0 || m.tip_written.is_some() || meta_changed) {
             let tip = serde_json::to_vec(&Tip { n: m.uploaded, w: self.nonce.clone(), s: meta.0.clone(), k: meta.1 }).unwrap_or_default();
@@ -1841,7 +1841,7 @@ impl ObjectStore for MemoryObjects {
         }
         // One atomic step: uploads run in parallel, and a separate load and
         // decrement let several through on the last write (and wrapped).
-        let took = self.writes_left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| match left {
+        let took = self.writes_left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| match left {
             0 => None,
             u64::MAX => Some(u64::MAX),
             n => Some(n - 1),
@@ -1955,7 +1955,7 @@ mod tests {
     #[test]
     fn spaces_are_made_once_listed_and_read() {
         let store = MemoryObjects::new();
-        assert!(list_spaces(&store).unwrap().is_empty());
+        assert_eq!(list_spaces(&store).unwrap(), []);
         let s = space(&store);
         let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pass phrase", KdfParams::TEST).unwrap();
         assert!(create_space(&store, &s, &key).is_err(), "never overwritten");
@@ -2148,7 +2148,7 @@ mod tests {
         let dc = DeviceId::random().unwrap();
         store.set_raw(&tip_key(&s, &dc), Some(br#"{"n":1000000000000,"w":"x"}"#.to_vec()));
         let a = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, da, None).unwrap();
-        assert!(a.pull(0).unwrap().is_empty());
+        assert_eq!(a.pull(0).unwrap(), []);
         assert!(a.waiting().is_some());
         let entries: Vec<String> =
             fs::read_dir(a.mirror.join("devices")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();

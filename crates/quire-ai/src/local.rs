@@ -74,7 +74,7 @@ pub fn load_params(entry: &CatalogEntry, kind: ModelKind, setup: &LocalSetup) ->
     LoadParams {
         model: entry.id.clone(),
         path: setup.models_dir.join(&entry.id).to_string_lossy().into_owned(),
-        sha256: entry.files.first().map(|f| f.sha256.clone()).unwrap_or_default(),
+        sha256: entry.files.first().map_or_default(|f| f.sha256.clone()),
         kind,
         ctx: 8192,
         idle_unload_s: setup.idle_unload_s,
@@ -122,7 +122,7 @@ impl F16Cache {
         let rec = 8 + dims * 2;
         while i + rec <= rest.len() {
             let key = u64::from_le_bytes(rest[i..i + 8].try_into().unwrap_or([0; 8]));
-            let v = rest[i + 8..i + rec].chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]])).collect();
+            let v = rest[i + 8..i + rec].as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes([b[0], b[1]])).collect();
             c.map.insert(key, v);
             i += rec;
         }
@@ -260,7 +260,7 @@ fn decode(r: &Value) -> Result<Vec<Vec<f32>>, EngineError> {
     }
     Ok(bytes
         .chunks_exact(dims * 2)
-        .map(|row| row.chunks_exact(2).map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect())
+        .map(|row| row.as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()).collect())
         .collect())
 }
 

@@ -31,7 +31,10 @@ members = [
 [workspace.package]
 version = "0.13.3"
 edition = "2024"
-rust-version = "1.97"
+# The oldest Rust that builds Quire. It can be older than rust-toolchain.toml: the
+# Flatpak is built with the Rust of the SDK extension (1.100.1 for 26.08), and a
+# newer minimum than that stops the release build.
+rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/BhanuNexus/quire"
 homepage = "https://github.com/BhanuNexus/quire"

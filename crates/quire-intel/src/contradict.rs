@@ -252,17 +252,13 @@ pub struct JudgeCache {
 impl JudgeCache {
     pub fn open(vault: Vault, judge: &str) -> Self {
         let file = NotePath::new(format!("{CACHE_DIR}/{judge}.jsonl"));
-        let map = vault
-            .storage()
-            .read(&file)
-            .map(|t| {
-                t.lines()
-                    .filter_map(|l| serde_json::from_str::<Line>(l).ok())
-                    .filter(|l| l.v <= 1)
-                    .map(|l| (pair(&l.a, &l.b), l.judgement))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let map = vault.storage().read(&file).map_or_default(|t| {
+            t.lines()
+                .filter_map(|l| serde_json::from_str::<Line>(l).ok())
+                .filter(|l| l.v <= 1)
+                .map(|l| (pair(&l.a, &l.b), l.judgement))
+                .collect()
+        });
         Self { vault, file, map }
     }
 
@@ -309,7 +305,7 @@ mod tests {
         let c: Vec<&str> = ix.candidates(&me, &[1.0, 0.0], 0.5, &excluded).into_iter().map(|(c, _)| c.id.as_str()).collect();
         assert_eq!(c, ["c_b"], "c_c: other subject; c_d: same passage; c_e: superseded note; c_f: too far");
         ix.remove_note(&NotePath::new("B.md"));
-        assert!(ix.candidates(&me, &[1.0, 0.0], 0.5, &excluded).is_empty());
+        assert_eq!(ix.candidates(&me, &[1.0, 0.0], 0.5, &excluded), []);
         assert_eq!(ix.len(), 5);
         assert!(ix.vector("c_a").is_some());
     }

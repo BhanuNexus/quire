@@ -1889,7 +1889,7 @@ impl FastEditor {
                                 edited |= Self::apply_multi(&mut view, ws, EditKind::Other, |_, s| Some(multi::insert(s, &link)));
                             } else {
                                 let lines: Vec<String> = text.lines().map(str::to_string).collect();
-                                let texts = if all.len() > 1 && lines.len() == all.len() { lines } else { vec![text.clone()] };
+                                let texts = if all.len() > 1 && lines.len() == all.len() { lines } else { vec![text] };
                                 edited |= Self::apply_multi(&mut view, ws, EditKind::Other, |_, s| Some(multi::replace_each(s, &texts)));
                             }
                         }
@@ -2273,7 +2273,7 @@ impl FastEditor {
                 }
                 // Live preview: bullets, checkboxes and rules drawn over hidden syntax.
                 let no_decos: &[Deco] = &[];
-                for d in if collapsed_here { no_decos } else { self.decos.get(&line).map(Vec::as_slice).unwrap_or_default() } {
+                for d in if collapsed_here { no_decos } else { self.decos.get(&line).map_or_default(Vec::as_slice) } {
                     let at = |col: usize| g.pos_from_cursor(CCursor::new(col)).translate(pos.to_vec2());
                     match *d {
                         Deco::Math { col, tex, w, h, baseline } => {

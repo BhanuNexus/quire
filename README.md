@@ -87,7 +87,7 @@ Quire opens a Markdown file outside any vault on its own (`quire notes.md`; a fi
 
 ## Build and run
 
-Builds with Rust 1.97.0, pinned in `rust-toolchain.toml` (rustup installs it automatically).
+Builds with Rust 1.101.0, pinned in `rust-toolchain.toml` (rustup installs it automatically).
 
 ```bash
 cargo run --release -p quire-desktop -- ./sample-vault      # desktop app

@@ -246,5 +246,5 @@ fn every_version_of_a_note_comes_back_from_the_server() {
     assert_eq!(texts, ["one\n", "one\ntwo\n", "one\ntwo\nthree\n"]);
     assert_eq!(h.iter().map(|v| v.device.as_str()).collect::<Vec<_>>(), ["laptop", "phone", "laptop"]);
     assert!(h.iter().all(|v| v.at > 1_700_000_000_000), "each version says when it was written");
-    assert!(b.history(&http, "Missing.md").unwrap().is_empty());
+    assert_eq!(b.history(&http, "Missing.md").unwrap(), []);
 }

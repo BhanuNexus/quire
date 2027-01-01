@@ -259,13 +259,8 @@ async fn dispatch(State(web): State<Arc<Web>>, request: axum::extract::Request) 
     } else {
         HashMap::new()
     };
-    let req = Req {
-        method,
-        path: percent_decode(uri.path()).unwrap_or_default(),
-        query: uri.query().map(parse_query).unwrap_or_default(),
-        form,
-        headers,
-    };
+    let req =
+        Req { method, path: percent_decode(uri.path()).unwrap_or_default(), query: uri.query().map_or_default(parse_query), form, headers };
     let w = Arc::clone(&web);
     let res = tokio::task::spawn_blocking(move || pages::handle(&w, &req))
         .await

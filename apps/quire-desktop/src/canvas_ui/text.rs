@@ -294,7 +294,7 @@ fn card_links(shapes: &[egui::Shape], md: &str, link_color: Color32) -> Vec<Card
             next = k + 1;
             links[k].1.clone()
         } else if text.starts_with("http://") || text.starts_with("https://") {
-            text.clone()
+            text
         } else if let Some(l) = links.get(next) {
             next += 1;
             l.1.clone()

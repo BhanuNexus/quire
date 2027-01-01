@@ -48,7 +48,7 @@ impl Workspace {
 
         // Properties go into the template before expansion, so {{cursor}} stays put.
         let fm = frontmatter::parse(&tpl);
-        let mut tags = fm.as_ref().map(quire_markdown::FrontMatter::tags).unwrap_or_default();
+        let mut tags = fm.as_ref().map_or_default(quire_markdown::FrontMatter::tags);
         if !tags.iter().any(|t| t.eq_ignore_ascii_case("project")) {
             tags.push("project".into());
             tpl = frontmatter::set_field(&tpl, "tags", &Value::List(tags)).apply(&tpl);
@@ -118,7 +118,7 @@ impl Workspace {
 
     /// Folders for pickers (folders that contain notes).
     pub fn folders(&self) -> Vec<String> {
-        self.vault.as_ref().map(quire_vault::Vault::folders).unwrap_or_default()
+        self.vault.as_ref().map_or_default(quire_vault::Vault::folders)
     }
 }
 

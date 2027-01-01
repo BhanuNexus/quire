@@ -132,7 +132,7 @@ fn history_of_a_locked_note_is_encrypted() {
     assert!(v.notes().unwrap().contains(&day), "a plain folder again");
     assert!(fs.trashed().iter().any(|p| p.as_str() == "Journal/Day 1.md.qenc"), "the encrypted files are the backup");
     assert!(fs.trashed().iter().any(|p| p.as_str() == "Journal/quire-lock.unlocking.json"));
-    assert!(v.locked_folders().is_empty());
+    assert_eq!(v.locked_folders(), []);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn moving_notes_in_out_and_within() {
     let r = v.move_note(&np("Plain.md"), "Journal").unwrap();
     assert_eq!(r.new_path, np("Journal/Plain.md"));
     assert!(fs.exists(&np("Journal/Plain.md.qenc")) && !fs.exists(&np("Plain.md")));
-    assert!(fs.trashed().is_empty());
+    assert_eq!(fs.trashed(), []);
     assert!(is_encrypted_name(v.history(&np("Journal/Plain.md"))[0].file.as_str()));
     // Within: the encrypted file is renamed.
     v.rename_note(&np("Journal/Plain.md"), "Renamed").unwrap();
@@ -239,7 +239,7 @@ struct Crash {
 
 impl Crash {
     fn step(&self) -> Result<()> {
-        if self.left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+        if self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
             return Err(VaultError::Io { path: "crash".into(), source: std::io::Error::other("the process stopped here") });
         }
         Ok(())
@@ -320,7 +320,7 @@ fn locking_interrupted_at_any_step_loses_nothing_and_finishes() {
         }
         all_readable(&fs, &files);
         assert_no_marker_in(&fs);
-        assert!(plain_left(&v).is_empty());
+        assert_eq!(plain_left(&v), []);
         assert_eq!(v.history(&day).len(), 1);
         assert!(v.read_snapshot(&v.history(&day)[0]).unwrap().ends_with("v0\n"));
         if done {
@@ -348,7 +348,7 @@ fn unlocking_for_good_interrupted_at_any_step_loses_nothing_and_finishes() {
         if !done {
             unlock_folder_permanently(&v, "Journal", Some(PASS)).unwrap();
         }
-        assert!(v.locked_folders().is_empty());
+        assert_eq!(v.locked_folders(), []);
         for (p, text) in &files {
             assert_eq!(fs.read_bytes(&np(p)).unwrap(), text.as_bytes(), "{p} plain again");
         }
@@ -538,7 +538,7 @@ fn a_planted_unlocking_file_is_not_an_unlock() {
     // Unlocking it for good, as the person asks, still works (and finishes the rename).
     unlock_folder_permanently(&v2, "Journal", Some(PASS)).unwrap();
     assert!(v2.read(&np("Journal/Day 1.md")).unwrap().contains("after the rename"));
-    assert!(reopen(&root, &local).known_locked().folders().is_empty());
+    assert_eq!(reopen(&root, &local).known_locked().folders(), []);
     assert!(scan_for(&root.join("Journal"), &["after the rename"]).len() == 1, "plain again, as asked");
     drop(dir);
 }
@@ -560,7 +560,7 @@ fn a_folder_unlocked_for_good_elsewhere_is_forgotten_but_not_while_anything_is_l
     // A unlocks it for good: B forgets it when it next opens the vault.
     unlock_folder_permanently(&a, "Journal", Some(PASS)).unwrap();
     let b = reopen(&root, &b_local);
-    assert!(b.known_locked().folders().is_empty());
+    assert_eq!(b.known_locked().folders(), []);
     b.write(&np("Journal/Plain now.md"), "x").unwrap();
     drop(dir);
 }
@@ -595,7 +595,7 @@ fn a_plain_file_planted_next_to_an_encrypted_note_never_replaces_it() {
     assert_eq!(kept, [np("Journal/Day 1 (plain copy).md")]);
     assert_eq!(v.read(&kept[0]).unwrap(), "ATTACKER TEXT");
     assert!(!root.join("Journal/Day 1.md").exists() && v.read(&day).unwrap().contains("saved"));
-    assert!(plain_left(&v).is_empty());
+    assert_eq!(plain_left(&v), []);
     drop(dir);
 }
 
@@ -627,7 +627,7 @@ fn an_interrupted_lock_keeps_a_newer_encrypted_edit_from_another_device() {
     let r = lock_folder(&a, "Journal", Some(PASS), Kdf::TEST, 2).unwrap();
     assert!(r.conflicts.is_empty(), "{r:?}");
     assert_eq!(a.read(&day).unwrap(), "# Day 1\nv2 from device B\n");
-    assert!(plain_left(&a).is_empty());
+    assert_eq!(plain_left(&a), []);
     assert_no_marker_in(&fs);
 }
 
@@ -949,7 +949,7 @@ fn a_save_during_locking_is_kept() {
     }));
     lock_folder(&v, "Journal", Some(PASS), Kdf::TEST, 1).unwrap();
     assert_eq!(v.read(&np("Journal/Day 1.md")).unwrap(), "# Day 1\nsaved while locking\n");
-    assert!(plain_left(&v).is_empty());
+    assert_eq!(plain_left(&v), []);
     assert_no_marker_in(&fs);
     // A plain file saved (encrypted) away before the lock reads it is skipped, not an error.
     let (v, _fs) = vault_with(&journal());
@@ -1013,7 +1013,7 @@ fn keep_both_makes_no_copy_of_a_file_identical_to_its_encrypted_one() {
     };
     let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
     v.unlock("Journal", PASS).unwrap();
-    assert!(!plain_left(&v)[0].conflicts.is_empty());
+    assert_ne!(plain_left(&v)[0].conflicts, []);
     let kept = keep_both(&v, "Journal").unwrap();
     assert!(kept.is_empty(), "{kept:?}");
     assert!(!fs.exists(&np("Journal/Day 1.md")));

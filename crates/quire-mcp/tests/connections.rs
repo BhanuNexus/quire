@@ -116,7 +116,7 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
         }
         for (i, note) in notes.iter().enumerate() {
             // A property holding the marker too: views group by it (`query_view`).
-            let tags_line = note.tags.first().map(|t| format!("tags: [{t}]\n")).unwrap_or_default();
+            let tags_line = note.tags.first().map_or_default(|t| format!("tags: [{t}]\n"));
             let fm = format!("---\n{tags_line}owner: {}\n---\n", note.marker);
             let mut inline = String::new();
             for t in note.tags.iter().skip(1) {

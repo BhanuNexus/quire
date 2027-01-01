@@ -42,7 +42,7 @@ fn links_report(ix: &Index, p: &NotePath, only: &HashSet<String>) -> Vec<String>
     let mut out = Vec::new();
     let rel = links_state::relations_of(ix, p);
     for g in &rel.groups {
-        let key = g.hier.map_or_else(|| g.items.first().map(|i| i.field.clone()).unwrap_or_default(), |h| h.key().to_string());
+        let key = g.hier.map_or_else(|| g.items.first().map_or_default(|i| i.field.clone()), |h| h.key().to_string());
         let items: Vec<_> = g.items.iter().filter(|i| keep(&key) || keep(&i.field)).collect();
         if items.is_empty() {
             continue;

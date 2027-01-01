@@ -233,7 +233,7 @@ pub fn extract(src: &str) -> Extracted {
             .join("\n");
     }
     let verbatim = verbatim.finish();
-    let mut tags: Vec<String> = out.front_matter.as_ref().map(FrontMatter::tags).unwrap_or_default();
+    let mut tags: Vec<String> = out.front_matter.as_ref().map_or_default(FrontMatter::tags);
     for inline in scan_with(src, &verbatim) {
         match inline {
             Inline::WikiLink { range, link } => out.links.push(Link {

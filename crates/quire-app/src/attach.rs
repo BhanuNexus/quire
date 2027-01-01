@@ -271,7 +271,7 @@ impl Workspace {
     /// The vault's files that aren't notes (attachments, `.base`, `.canvas`,
     /// `.pdf`), sorted; listed again every few seconds.
     pub fn other_files(&self) -> Vec<NotePath> {
-        let mut v: Vec<NotePath> = self.file_map().map(|m| m.files.values().cloned().collect()).unwrap_or_default();
+        let mut v: Vec<NotePath> = self.file_map().map_or_default(|m| m.files.values().cloned().collect());
         v.sort();
         v.dedup();
         v

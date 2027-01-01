@@ -813,7 +813,7 @@ mod tests {
         let sources = retrieve(&ix, Some(&sem), "why is undo cheap with ropes?", 4);
         let answer = "Undo is cheap because subtrees are shared [1]. Editors like Zed use ropes [3, 1].";
         assert_eq!(markers(answer).iter().map(|m| m.0).collect::<Vec<_>>(), [1, 3, 1]);
-        assert!(markers("[[Rope]] [^1] [x](y) [2](z)").is_empty());
+        assert_eq!(markers("[[Rope]] [^1] [x](y) [2](z)"), []);
         let note = |p: &NotePath| ix.source(p).map(str::to_string);
         let cites = cite_spans(answer, &sources, &note);
         let (n, a) = &cites[0];

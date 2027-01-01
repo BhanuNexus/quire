@@ -112,7 +112,7 @@ fn locking_a_folder_in_the_app_and_using_it() {
     // Out of the vault index; in the in-memory one while unlocked.
     assert_eq!(ws.index().read().paths(), [np("Plain.md")]);
     until(&mut [&mut ws], "the locked index", |w| !w[0].locked_search("first", 5).is_empty());
-    assert!(ws.index().read().search("MARKER", 5).is_empty());
+    assert_eq!(ws.index().read().search("MARKER", 5), []);
     assert_eq!(ws.locked_quick_open("old", 5)[0].path, np("Journal/Old.md"));
     // Editing and saving an open locked note: encrypted on disk, history too.
     let id = ws.open_note(&np("Journal/Day.md")).unwrap();
@@ -130,7 +130,7 @@ fn locking_a_folder_in_the_app_and_using_it() {
     let closed = ws.lock_folder_now("Journal");
     assert_eq!(closed, Some(1));
     assert!(ws.docs().iter().all(|d| d.path.as_ref() != Some(&np("Journal/Day.md"))));
-    assert!(ws.locked_search("second", 5).is_empty());
+    assert_eq!(ws.locked_search("second", 5), []);
     let _ = ws.take_ui_requests();
     assert!(ws.open_note(&np("Journal/Day.md")).is_none());
     assert!(ws.take_ui_requests().contains(&UiRequest::OpenFile(np("Journal/Day.md.qenc"))));
@@ -197,7 +197,7 @@ fn unlocking_for_good_from_the_app() {
     until(&mut [&mut ws], "decrypting", |w| w[0].lock_job().is_none());
     ws.index().flush();
     assert_eq!(std::fs::read_to_string(root.join("Journal/Day.md")).unwrap(), "# Day\nback to plain\n");
-    assert!(ws.locked_folders().is_empty());
+    assert_eq!(ws.locked_folders(), []);
     assert!(ws.index().read().paths().contains(&np("Journal/Day.md")));
 }
 
@@ -280,7 +280,7 @@ fn a_deleted_key_file_keeps_saves_encrypted_and_is_reported() {
     assert!(ws.save(id));
     ws.history.flush();
     assert!(!root.join("Journal/Day.md").exists(), "never plain");
-    assert!(leaks(&root, MARK).is_empty());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
     // Another window on this device: still locked, and says why.
     let mut other = open(&root);
     assert!(notices(&other).contains("key file"), "{}", notices(&other));
@@ -365,7 +365,7 @@ fn unsaved_edits_in_a_locked_folder_survive_locking_and_quitting() {
     ws.shutdown();
     let kept: Vec<String> = v.locked_notes("Journal").into_iter().filter_map(|p| v.read(&p).ok()).collect();
     assert!(kept.iter().any(|t| t.contains("typed before quitting")), "{kept:?}");
-    assert!(leaks(&root, MARK).is_empty());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
 }
 
 /// Data review H4: a note whose folder was locked elsewhere (no key here)
@@ -458,7 +458,7 @@ fn changing_a_folders_key_from_the_app() {
     assert!(ws.unlock_with_recovery_key("Journal", &old_rk, None).is_err());
     ws.unlock_with_recovery_key("Journal", &new_rk, None).unwrap();
     assert!(ws.vault().unwrap().read(&np("Journal/Day.md")).unwrap().contains(MARK));
-    assert!(leaks(&root, MARK).is_empty());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
 }
 
 /// 0.12: while a folder is unlocked its notes are in tasks, the agenda,
@@ -515,8 +515,8 @@ fn unlocked_notes_join_the_features_from_memory_only() {
     // without keys: nothing of the folder is there.
     let main = ws.index().read();
     assert!(main.paths().iter().all(|p| !p.as_str().starts_with("Journal/")));
-    assert!(main.search("MARKER", 5).is_empty());
-    assert!(main.backlinks(&np("Plain.md")).is_empty());
+    assert_eq!(main.search("MARKER", 5), []);
+    assert_eq!(main.backlinks(&np("Plain.md")), []);
     drop(main);
     assert!(ws.vault().unwrap().without_keys().read(&day_p).is_err());
     let store = ws.agent_store().unwrap().clone();
@@ -546,9 +546,9 @@ fn unlocked_notes_join_the_features_from_memory_only() {
     assert!(!ws.has_locked_overlay());
     assert!(ws.with_notes(|n| n.tasks(false)).iter().all(|(p, _)| *p != day_p));
     assert!(ws.agenda().today.iter().chain(&ws.agenda().overdue).all(|i| i.path != day_p.as_str()));
-    assert!(ws.run_view("from: all\nwhere: status = doing", None).as_ref().as_ref().unwrap().rows.is_empty());
+    assert_eq!(ws.run_view("from: all\nwhere: status = doing", None).as_ref().as_ref().unwrap().rows, []);
     assert!(ws.link_graph(&crate::graph::Scope::All { orphans: true }).nodes.iter().all(|n| n.path != day_p));
-    assert!(ws.overlay_backlinks(&np("Plain.md")).is_empty());
+    assert_eq!(ws.overlay_backlinks(&np("Plain.md")), []);
     crate::reminders::tick(&mut ws);
     assert!(ws.features.tasks.reminders.schedule.iter().all(|r| r.path != day_p.as_str()));
 }
@@ -576,9 +576,9 @@ fn reminders_of_locked_notes_fire_only_while_unlocked() {
     ws.snooze_reminder(&r);
     ws.lock_folder_now("Journal");
     crate::reminders::tick(&mut ws);
-    assert!(ws.features.tasks.reminders.fired.is_empty());
-    assert!(ws.features.tasks.reminders.active().is_empty());
-    assert!(leaks(&root, MARK).is_empty());
+    assert!(ws.features.tasks.reminders.fired.is_empty(), "{:?}", ws.features.tasks.reminders.fired);
+    assert_eq!(ws.features.tasks.reminders.active(), Vec::<&quire_plan::reminders::Reminder>::new());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
 }
 
 /// 0.12 review (locked-overlay low): typed links, the hierarchy and the trail read the same
@@ -608,7 +608,7 @@ fn typed_links_and_hierarchy_cross_the_overlay() {
     ws.lock_folder_now("Journal");
     let rel = ws.note_relations();
     assert!(rel.groups.iter().all(|g| g.items.iter().all(|i| !i.path.as_str().starts_with("Journal/"))), "{:?}", rel.groups);
-    assert!(rel.trails.is_empty());
+    assert!(rel.trails.is_empty(), "{:?}", rel.trails);
 }
 
 /// 0.12: pictures in a locked folder show from memory while it is
@@ -857,7 +857,7 @@ fn a_key_change_that_stops_shows_the_new_key_and_how_to_finish() {
     ws.unlock_folder("Journal", "a third passphrase", false).unwrap();
     assert!(ws.vault().unwrap().read(&np("Journal/Day.md")).unwrap().contains(MARK));
     assert!(!ws.vault().unwrap().key_file("Journal").unwrap().1.rotating);
-    assert!(leaks(&root, MARK).is_empty());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
 }
 
 /// Reliability scan item 4: while this process converts a folder, its own
@@ -1017,7 +1017,7 @@ fn a_key_changed_twice_elsewhere_never_seals_with_the_old_key() {
     fresh.keys().set_previous("Journal", None);
     assert_eq!(fresh.read(&np("Journal/New.md")).unwrap(), "written after unlocking again");
     assert!(fresh.read(&np("Journal/Day.md")).unwrap().contains("edited here"));
-    assert!(leaks(&root, MARK).is_empty());
+    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
 }
 
 /// Clearing the caches (a folder locked) keeps the index cache's

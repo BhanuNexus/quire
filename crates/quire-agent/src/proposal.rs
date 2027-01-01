@@ -717,7 +717,7 @@ mod tests {
         // A newer format is neither listed nor overwritten.
         json["format"] = 2.into();
         v.storage().write_bytes_atomic(&path, &serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(store.list().is_empty());
+        assert_eq!(store.list(), []);
         assert!(store.save(&p).is_err());
     }
 

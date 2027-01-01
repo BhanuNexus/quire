@@ -40,7 +40,7 @@ fn group_of(kind: &str) -> (u8, String) {
         "" => (9, "Other pages".into()),
         other => {
             let mut c = other.chars();
-            let title = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+            let title = c.next().map_or_default(|f| f.to_uppercase().collect::<String>() + c.as_str());
             (5, title)
         }
     }

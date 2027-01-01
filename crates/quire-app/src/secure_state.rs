@@ -277,7 +277,7 @@ pub(crate) fn resolve_locked(ws: &Workspace, target: &str) -> Option<NotePath> {
 impl Workspace {
     /// Every locked folder of the vault and whether it is unlocked.
     pub fn locked_folders(&self) -> Vec<LockedFolderState> {
-        self.vault.as_ref().map(Vault::locked_folders).unwrap_or_default()
+        self.vault.as_ref().map_or_default(Vault::locked_folders)
     }
 
     /// The locked folder `path` is in (by plain or stored name).
@@ -409,7 +409,7 @@ impl Workspace {
         }
         for id in &open {
             if self.doc(*id).is_some_and(Document::is_dirty) && !self.keep_unsaved_copy(*id) {
-                let title = self.doc(*id).map(Document::title).unwrap_or_default();
+                let title = self.doc(*id).map_or_default(Document::title);
                 self.notify(NoticeLevel::Warn, format!("{folder}/ stays unlocked: “{title}” has edits that couldn't be saved."));
                 return None;
             }
@@ -474,7 +474,7 @@ impl Workspace {
 
     /// Lock every unlocked folder now. Returns the folders locked.
     pub fn lock_all_now(&mut self) -> Vec<String> {
-        let unlocked = self.vault.as_ref().map(|v| v.keys().unlocked()).unwrap_or_default();
+        let unlocked = self.vault.as_ref().map_or_default(|v| v.keys().unlocked());
         unlocked.into_iter().filter(|f| self.lock_folder_now(f).is_some()).collect()
     }
 
@@ -482,7 +482,7 @@ impl Workspace {
     /// a note that can't be saved isn't locked yet (its edits stay where
     /// they are, and idle locking tries again in a minute).
     fn lock_idle(&mut self) -> Vec<String> {
-        let unlocked = self.vault.as_ref().map(|v| v.keys().unlocked()).unwrap_or_default();
+        let unlocked = self.vault.as_ref().map_or_default(|v| v.keys().unlocked());
         let mut locked = Vec::new();
         for f in unlocked {
             if self.is_lock_waiting(&f) {
@@ -616,7 +616,7 @@ impl Workspace {
             vault.unlock(&folder, p).map_err(|e| unlock_error(&vault, &folder, &e))?;
         }
         self.save_open_notes();
-        let id = vault.key_file(&folder).map(|(_, kf)| kf.folder_id).unwrap_or_default();
+        let id = vault.key_file(&folder).map_or_default(|(_, kf)| kf.folder_id);
         let (tx, rx) = bounded(1);
         let f = folder.clone();
         std::thread::Builder::new()
@@ -740,7 +740,7 @@ impl Workspace {
     /// Whether this computer unlocks `folder` automatically.
     pub fn remembers_folder(&self, folder: &str) -> bool {
         let (Some(root), Some(v)) = (self.vault_root(), &self.vault) else { return false };
-        v.key_file(folder).ok().is_some_and(|(_, kf)| crate::secrets::store().get(&keychain_name(root, &kf.folder_id)).is_some())
+        v.key_file(folder).is_ok_and(|(_, kf)| crate::secrets::store().get(&keychain_name(root, &kf.folder_id)).is_some())
     }
 
     /// Stop unlocking `folder` automatically on this computer.
@@ -763,12 +763,12 @@ impl Workspace {
 
     /// Search the notes of unlocked locked folders (never the vault index).
     pub fn locked_search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        self.features.secure.locked_index.as_ref().map(|ix| ix.search(query, limit)).unwrap_or_default()
+        self.features.secure.locked_index.as_ref().map_or_default(|ix| ix.search(query, limit))
     }
 
     /// Quick open over the notes of unlocked locked folders.
     pub fn locked_quick_open(&self, query: &str, limit: usize) -> Vec<QuickOpenHit> {
-        self.features.secure.locked_index.as_ref().map(|ix| ix.quick_open(query, limit)).unwrap_or_default()
+        self.features.secure.locked_index.as_ref().map_or_default(|ix| ix.quick_open(query, limit))
     }
 
     /// Read the notes of every unlocked folder into the in-memory index (in
@@ -997,7 +997,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
             .collect();
         for i in stuck {
             ws.docs[i].conflict = true;
-            let (title, folder) = (ws.docs[i].title(), ws.docs[i].path.as_ref().map(|p| p.folder().to_string()).unwrap_or_default());
+            let (title, folder) = (ws.docs[i].title(), ws.docs[i].path.as_ref().map_or_default(|p| p.folder().to_string()));
             ws.notify(
                 NoticeLevel::Warn,
                 format!(
@@ -1460,7 +1460,7 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
             warn: false,
         });
     }
-    let unlocked = ws.vault.as_ref().map(|v| v.keys().unlocked()).unwrap_or_default();
+    let unlocked = ws.vault.as_ref().map_or_default(|v| v.keys().unlocked());
     if !unlocked.is_empty() {
         out.push(StatusItem {
             owner: crate::commands::Owner::Secure,

@@ -60,8 +60,7 @@ pub fn read_seen(vault: &Vault) -> Vec<Seen> {
     vault
         .storage()
         .read(&NotePath::new(SEEN_FILE))
-        .map(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= 1).collect())
-        .unwrap_or_default()
+        .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= 1).collect())
 }
 
 /// What changed between two claim sets of a passage or note.

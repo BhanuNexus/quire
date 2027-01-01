@@ -63,8 +63,7 @@ impl Filter {
         let mut uris: Vec<String> = n
             .get("resourceSubscriptions")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default();
+            .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
         uris.dedup();
         uris.truncate(MAX_URIS);
         Self {

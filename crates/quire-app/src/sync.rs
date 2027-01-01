@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(v.read(&t).expect("read"), "# Trip\n- flights (booked)\n- hotel\n- visa\n");
         assert!(!v.exists(&copy), "the copy goes to the trash");
         w.index().flush();
-        assert!(w.conflict_copies().is_empty());
+        assert_eq!(w.conflict_copies(), []);
     }
 
     #[test]

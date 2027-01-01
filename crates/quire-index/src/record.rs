@@ -43,11 +43,11 @@ impl NoteRecord {
         let ex: Extracted = extract(src);
         let name = path.stem().to_string();
         let title = ex.title().map_or_else(|| name.clone(), str::to_string);
-        let aliases = ex.front_matter.as_ref().map(quire_markdown::FrontMatter::aliases).unwrap_or_default();
+        let aliases = ex.front_matter.as_ref().map_or_default(quire_markdown::FrontMatter::aliases);
         // Content terms and search terms in one pass over the words.
         let mut terms: HashMap<String, u32, FastHash> = HashMap::default();
         let search_terms = crate::fulltext::note_terms(&ex.plain, &name, &title, &aliases, &ex.tags, Some(&mut terms));
-        let properties = ex.front_matter.as_ref().map(|f| f.fields.clone()).unwrap_or_default();
+        let properties = ex.front_matter.as_ref().map_or_default(|f| f.fields.clone());
         let mut content: Vec<(String, u32)> = terms.into_iter().collect();
         content.sort_unstable();
         // In term order, not hash order: the same note gives the same record

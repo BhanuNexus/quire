@@ -248,7 +248,7 @@ mod tests {
         let x = "x".repeat(900);
         let big = keyset(&[x.as_str(), "y"], |r| (*r).to_string(), |r| json!(r), &json!({}), "v", 10, 100).unwrap();
         assert_eq!((big.items.len(), big.truncated), (1, true));
-        assert!(page(&[], None, 3).items.is_empty());
+        assert_eq!(page(&[], None, 3).items, Vec::<String>::new());
     }
 
     #[test]

@@ -547,7 +547,7 @@ mod tests {
         // "ropes" alone is in two of three notes: Editors.md has too little of the query.
         assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 10)), [("Rope Notes.md".into(), false)]);
         // Two words: no fallback.
-        assert!(s.search_sections("undo oven ", &f, 10).is_empty());
+        assert_eq!(s.search_sections("undo oven ", &f, 10), []);
     }
 
     /// A question in plain words has no note with every word; the notes
@@ -563,9 +563,9 @@ mod tests {
         let hits = keyword_hits(&s.search_sections(q, &f, 10));
         assert_eq!(hits.first(), Some(&("Rope Notes.md".into(), true)), "{hits:?}");
         assert!(hits.iter().all(|(p, partial)| *partial && p != "Bread.md"), "{hits:?}");
-        assert!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)).is_empty());
+        assert_eq!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)), []);
         // A phrase asks for exact wording: no fallback.
-        assert!(s.search_sections("\"cheap rope\" undo versions", &f, 10).is_empty());
+        assert_eq!(s.search_sections("\"cheap rope\" undo versions", &f, 10), []);
     }
 
     /// A partial hit that meaning also finds stays below the hits with every
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(paths("salary > 10"), ["Ideas.md"]);
         let injected = SearchFilters { where_: Some("salary > 10\nsort: path\nlimit: 1".into()), ..SearchFilters::default() };
         assert!(injected.validate().is_err());
-        assert!(paths("salary > 10\nsort: path\nlimit: 1").is_empty());
+        assert_eq!(paths("salary > 10\nsort: path\nlimit: 1"), Vec::<String>::new());
     }
 
     #[test]
@@ -673,7 +673,7 @@ mod tests {
         assert!(!hits[0].by_meaning);
         let hits = s.search_sections("line counts", &SearchFilters::default(), 5);
         assert_eq!((hits[0].heading.as_deref(), hits[0].lines), (Some("Lines"), (7, 8)));
-        assert!(s.search_sections("", &SearchFilters::default(), 5).is_empty());
+        assert_eq!(s.search_sections("", &SearchFilters::default(), 5), []);
     }
 
     #[test]
@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(paths(&f), ["Projects/Rope.md"]);
         let bad = SearchFilters { where_: Some("status ~~ x".into()), ..Default::default() };
         assert!(bad.validate().is_err());
-        assert!(paths(&bad).is_empty());
+        assert_eq!(paths(&bad), Vec::<String>::new());
         assert!(f.validate().is_ok());
         let p = NotePath::new("Projects/Old.md");
         s.handle().write().unwrap().set_modified(&p, 1_000);
@@ -709,7 +709,7 @@ mod tests {
         let f = SearchFilters { modified_after: Some(2_000), ..Default::default() };
         assert_eq!(paths(&f).len(), 2);
         let f = SearchFilters { kind: SearchKind::Attachments, ..Default::default() };
-        assert!(paths(&f).is_empty());
+        assert_eq!(paths(&f), Vec::<String>::new());
     }
 
     #[test]
@@ -734,10 +734,10 @@ mod tests {
         assert_eq!(hits[0].path.as_str(), "Notes.md", "notes win ties");
         assert!(hits.iter().any(|h| h.page == Some(2)));
         let tagged = SearchFilters { kind: SearchKind::All, tags: vec!["x".into()], ..Default::default() };
-        assert!(s.search_sections("boehm", &tagged, 5).is_empty());
+        assert_eq!(s.search_sections("boehm", &tagged, 5), []);
         s.remove_attachment(NotePath::new("papers/Ropes.pdf"));
         s.flush();
-        assert!(s.search_sections("boehm", &only, 5).is_empty());
+        assert_eq!(s.search_sections("boehm", &only, 5), []);
     }
 
     /// Attachment pages a caller may not see take no places: `keep` applies
@@ -795,7 +795,7 @@ mod tests {
                 let t = std::time::Instant::now();
                 let hits = s.search_sections(q, &SearchFilters::default(), 10);
                 times.push(t.elapsed());
-                assert!(!hits.is_empty());
+                assert!(!hits.is_empty(), "{hits:?}");
             }
         }
         times.sort();

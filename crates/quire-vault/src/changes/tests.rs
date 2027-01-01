@@ -859,7 +859,7 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
     std::fs::write(other.path().join("n1.md"), "different").unwrap();
     let ofs = Arc::new(LocalFs::new(other.path()).unwrap());
     let o = Manifest::open_with_clock(&vault_of(&ofs), later());
-    assert!(o.rows().is_empty());
+    assert_eq!(o.rows(), []);
     o.scan().unwrap();
     assert_eq!(summary(&o), cold(ofs as Arc<dyn Storage>));
 }

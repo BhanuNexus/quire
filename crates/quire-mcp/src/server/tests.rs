@@ -3,8 +3,6 @@
 //! Sessions over stdio: older protocol versions still handshake as 0.8 did
 //! and get what their version defines; modern clients get the 2026-07-28 shapes.
 
-use std::fmt::Write as _;
-
 use quire_agent::{FixedClock, LedgerQuery, Op, ProposalFilter, Provenance};
 use quire_app::vault::NotePath;
 

@@ -832,7 +832,7 @@ impl Eval<'_> {
         Ok(Val::Bool(match name {
             "hasTag" => strs.iter().any(|t| sc.row.has_tag(t.trim_start_matches('#'))),
             "inFolder" => {
-                let folder = sc.row.file("folder").map(|v| v.show()).unwrap_or_default();
+                let folder = sc.row.file("folder").map_or_default(|v| v.show());
                 strs.iter().any(|f| {
                     let f = f.trim_matches('/');
                     f.is_empty() || folder.eq_ignore_ascii_case(f) || folder.to_lowercase().starts_with(&format!("{}/", f.to_lowercase()))
@@ -927,8 +927,8 @@ impl Eval<'_> {
                 Some(Val::Null) | None => Val::List(Vec::new()),
                 Some(x) => Val::List(vec![x]),
             }),
-            "string" => Ok(Val::Str(v.first().map(Val::show).unwrap_or_default())),
-            "link" => Ok(Val::Str(v.get(1).or_else(|| v.first()).map(Val::show).unwrap_or_default())),
+            "string" => Ok(Val::Str(v.first().map_or_default(Val::show))),
+            "link" => Ok(Val::Str(v.get(1).or_else(|| v.first()).map_or_default(Val::show))),
             _ => Err(unsupported(&format!("{name}()"))),
         }
     }
@@ -1075,7 +1075,7 @@ fn order(l: &Val, r: &Val) -> Option<std::cmp::Ordering> {
 }
 
 fn arg_str(args: &[Val], i: usize) -> String {
-    args.get(i).map(Val::show).unwrap_or_default()
+    args.get(i).map_or_default(Val::show)
 }
 
 fn arg_num(args: &[Val], i: usize) -> Option<f64> {
@@ -1119,7 +1119,7 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                     s.split(' ')
                         .map(|w| {
                             let mut c = w.chars();
-                            c.next().map(|f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect::<String>()).unwrap_or_default()
+                            c.next().map_or_default(|f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect::<String>())
                         })
                         .collect::<Vec<_>>()
                         .join(" "),
@@ -1351,7 +1351,7 @@ mod tests {
         let mut formulas = BTreeMap::new();
         formulas.insert("total".to_string(), parse("price * qty"));
         formulas.insert("loop".to_string(), parse("formula.loop + 1"));
-        let clock = Clock { now: infer("2026-11-05 10:00").date().map(|d| d.0).unwrap_or_default() };
+        let clock = Clock { now: infer("2026-11-05 10:00").date().map_or_default(|d| d.0) };
         let ev = Eval { formulas: &formulas, clock };
         match parse(src).and_then(|e| ev.eval(&e, &note())) {
             Ok(v) => v.show(),
@@ -1513,7 +1513,7 @@ mod tests {
     #[test]
     fn summaries_of_a_column() {
         let col = [Val::Num(3.0), Val::Num(5.0), Val::Null, infer("4")];
-        let s = |n: &str| summarize(n, &col).map(|r| r.map(|v| v.show()).unwrap_or_default());
+        let s = |n: &str| summarize(n, &col).map(|r| r.map_or_default(|v| v.show()));
         assert_eq!(s("Sum").as_deref(), Some("12"));
         assert_eq!(s("Average").as_deref(), Some("4"));
         assert_eq!(s("Median").as_deref(), Some("4"));

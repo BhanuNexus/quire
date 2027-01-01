@@ -35,7 +35,7 @@ fn correct_words_pass() {
     for w in ["the", "receive", "definitely", "Necessary", "running", "colors", "it's", "don't", "I'm", "you’re", "wouldn’t"] {
         assert!(s.check(w), "{w} should be correct");
     }
-    assert!(bad("The quick brown fox jumps over the lazy dog, doesn't it?").is_empty());
+    assert_eq!(bad("The quick brown fox jumps over the lazy dog, doesn't it?"), Vec::<String>::new());
 }
 
 #[test]
@@ -97,18 +97,18 @@ fn skips_inline_math() {
 
 #[test]
 fn skips_urls_and_domains() {
-    assert!(bad("Visit https://exmaple.com/pathh?qury=1 or www.foobarr.org today").is_empty());
-    assert!(bad("Mirror at ftp://fles.example.net and gooogle.com/serch.").is_empty());
+    assert_eq!(bad("Visit https://exmaple.com/pathh?qury=1 or www.foobarr.org today"), Vec::<String>::new());
+    assert_eq!(bad("Mirror at ftp://fles.example.net and gooogle.com/serch."), Vec::<String>::new());
 }
 
 #[test]
 fn skips_email_addresses() {
-    assert!(bad("Mail jhon.doe@exmaple.com or <foo@barr.io>").is_empty());
+    assert_eq!(bad("Mail jhon.doe@exmaple.com or <foo@barr.io>"), Vec::<String>::new());
 }
 
 #[test]
 fn wikilink_target_skipped_alias_checked() {
-    assert!(bad("See [[Projcet Notse]] and ![[diagrm.png]]").is_empty());
+    assert_eq!(bad("See [[Projcet Notse]] and ![[diagrm.png]]"), Vec::<String>::new());
     assert_eq!(bad("See [[Projcet Notse|my projetc]]"), ["projetc"]);
     assert_eq!(bad("See [[Projcet#Hedding|the notse]]"), ["notse"]);
 }
@@ -122,45 +122,45 @@ fn markdown_links_check_text_not_url() {
 
 #[test]
 fn skips_html_tags_and_entities() {
-    assert!(bad("<span class=\"hihglight\">fine</span> &nbsp; &mdash; <br/> <!-- a commnt -->").is_empty());
+    assert_eq!(bad("<span class=\"hihglight\">fine</span> &nbsp; &mdash; <br/> <!-- a commnt -->"), Vec::<String>::new());
     // Text between tags is still prose.
     assert_eq!(bad("<b>wrng</b>"), ["wrng"]);
 }
 
 #[test]
 fn skips_tags() {
-    assert!(bad("Filed under #projcet/subtpic and #wrk-in-progess").is_empty());
+    assert_eq!(bad("Filed under #projcet/subtpic and #wrk-in-progess"), Vec::<String>::new());
     assert_eq!(bad("# Heding"), ["Heding"], "a heading is not a tag");
 }
 
 #[test]
 fn skips_mentions() {
-    assert!(bad("Thanks @jhondoe and @mary_smth!").is_empty());
+    assert_eq!(bad("Thanks @jhondoe and @mary_smth!"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_words_with_digits() {
-    assert!(bad("Use abc123 and 2nd and x86ish and v2beta").is_empty());
+    assert_eq!(bad("Use abc123 and 2nd and x86ish and v2beta"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_all_caps() {
-    assert!(bad("The NASAA and WHTEVER APIs").is_empty());
+    assert_eq!(bad("The NASAA and WHTEVER APIs"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_camel_and_pascal_case() {
-    assert!(bad("Call getUsrName on MyWidgt from iPhonne").is_empty());
+    assert_eq!(bad("Call getUsrName on MyWidgt from iPhonne"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_file_names() {
-    assert!(bad("Edit main.rs, READMEE.md and confg.toml in ./srcc/libb or /usr/shre/hunspel").is_empty());
+    assert_eq!(bad("Edit main.rs, READMEE.md and confg.toml in ./srcc/libb or /usr/shre/hunspel"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_snake_case() {
-    assert!(bad("Set max_lne_lenght to ten").is_empty());
+    assert_eq!(bad("Set max_lne_lenght to ten"), Vec::<String>::new());
 }
 
 #[test]
@@ -172,32 +172,32 @@ fn skips_footnote_refs() {
 
 #[test]
 fn skips_block_ids() {
-    assert!(bad("A paragraph ^abc123").is_empty());
-    assert!(bad("A paragraph ^blokid").is_empty());
+    assert_eq!(bad("A paragraph ^abc123"), Vec::<String>::new());
+    assert_eq!(bad("A paragraph ^blokid"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_callout_types() {
     assert_eq!(bad("> [!infoo]- A titel"), ["titel"]);
-    assert!(bad("> [!note] Notes").is_empty());
+    assert_eq!(bad("> [!note] Notes"), Vec::<String>::new());
     assert_eq!(bad("Not a box: [!wrng words]"), ["wrng"]);
 }
 
 #[test]
 fn skips_escapes_and_latex_commands() {
-    assert!(bad("Literal \\*stars\\* and \\textbf outside math").is_empty());
+    assert_eq!(bad("Literal \\*stars\\* and \\textbf outside math"), Vec::<String>::new());
 }
 
 #[test]
 fn skips_single_letters_and_task_boxes() {
-    assert!(bad("- [x] done and - [ ] next, plan b").is_empty());
+    assert_eq!(bad("- [x] done and - [ ] next, plan b"), Vec::<String>::new());
 }
 
 // ------------------------------------------------------------ words
 
 #[test]
 fn apostrophes() {
-    assert!(bad("Don't panic, it's the users' choice and the dog’s bowl.").is_empty());
+    assert_eq!(bad("Don't panic, it's the users' choice and the dog’s bowl."), Vec::<String>::new());
     assert_eq!(bad("It'ss wrng"), ["It'ss", "wrng"]);
     // Curly apostrophes give curly suggestions.
     let s = Speller::english();
@@ -207,20 +207,20 @@ fn apostrophes() {
 
 #[test]
 fn hyphenated_words_check_each_part() {
-    assert!(bad("A well-known, state-of-the-art tool").is_empty());
+    assert_eq!(bad("A well-known, state-of-the-art tool"), Vec::<String>::new());
     assert_eq!(bad("A well-knwon tool"), ["knwon"]);
 }
 
 #[test]
 fn accented_words() {
     // SCOWL's English list strips accents, so accented spellings are folded.
-    assert!(bad("A naïve café résumé with a façade, also cafe\u{301}.").is_empty());
+    assert_eq!(bad("A naïve café résumé with a façade, also cafe\u{301}."), Vec::<String>::new());
     assert_eq!(bad("A naïvee café"), ["naïvee"]);
 }
 
 #[test]
 fn other_scripts_are_not_flagged() {
-    assert!(bad("नमस्ते दुनिया and Привет мир and 你好世界 and Ελληνικά").is_empty());
+    assert_eq!(bad("नमस्ते दुनिया and Привет мир and 你好世界 and Ελληνικά"), Vec::<String>::new());
     assert_eq!(bad("Mixed नमस्ते wrng"), ["wrng"]);
 }
 
@@ -268,10 +268,10 @@ fn indented_code_blocks() {
 fn context_is_reusable_per_line() {
     let s = Speller::english();
     let mut ctx = LineContext::new();
-    assert!(s.misspellings("```", &mut ctx).is_empty());
+    assert_eq!(s.misspellings("```", &mut ctx), []);
     assert!(ctx.in_block());
     let saved = ctx;
-    assert!(s.misspellings("wrng", &mut ctx).is_empty());
+    assert_eq!(s.misspellings("wrng", &mut ctx), []);
     let mut again = saved;
     assert!(s.misspellings("wrng", &mut again).is_empty(), "cached result honours the context");
     assert_eq!(again, ctx);
@@ -345,7 +345,7 @@ fn speller_consults_personal_lists() {
 #[test]
 fn system_dictionaries_never_fail() {
     for d in quire_spell::system_dictionaries() {
-        assert!(!d.lang.is_empty());
+        assert!(!d.lang.is_empty(), "{:?}", d.lang);
     }
     let all = quire_spell::available_dictionaries();
     assert_eq!(all[0].lang, "en_US");
@@ -524,7 +524,7 @@ fn suggestions_are_fast() {
     let mut worst = Duration::ZERO;
     for w in ["recieve", "teh", "definately", "seperate", "accomodate", "wierd", "untill", "becuase", "langauge", "managment"] {
         let start = Instant::now();
-        assert!(!s.suggest(w, 5).is_empty());
+        assert_ne!(s.suggest(w, 5), Vec::<String>::new());
         worst = worst.max(start.elapsed());
     }
     println!("slowest typical suggestion: {worst:?}");

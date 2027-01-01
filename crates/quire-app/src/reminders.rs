@@ -379,13 +379,13 @@ mod tests {
         // Unlocked for the first time: it came due while locked, so it is listed once.
         assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), vec![r.clone()]);
         // Unlocked again: still seen, nothing new.
-        assert!(st.take_new_locked(std::slice::from_ref(&r), now).is_empty());
+        assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), []);
         // The folder locked: what it kept is dropped (as `forget_locked_reminders` does).
         st.locked_seen.clear();
         assert!(st.take_new_locked(std::slice::from_ref(&r), now).is_empty(), "not announced again after lock and unlock");
         // The task's words changed (another key, same note and time): not again.
         let edited = Reminder { text: "call the clinic at noon".into(), offset: 9, ..r.clone() };
-        assert!(st.take_new_locked(&[edited], now).is_empty());
+        assert_eq!(st.take_new_locked(&[edited], now), []);
         // A different time is a new reminder.
         let later = Reminder { at: reminders::parse_at("2026-11-10 10:00").unwrap(), ..r };
         assert_eq!(st.take_new_locked(std::slice::from_ref(&later), now), vec![later]);

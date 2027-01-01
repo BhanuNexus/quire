@@ -279,7 +279,7 @@ fn simulate(seed: u64, fixed: bool) {
         } else {
             let p = names[rng.below(names.len())];
             let w = format!("w{step}");
-            let mut lines: Vec<String> = devs[i].store.files.get(p).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
+            let mut lines: Vec<String> = devs[i].store.files.get(p).map_or_default(|t| t.lines().map(str::to_string).collect());
             let at = rng.below(lines.len() + 1);
             lines.insert(at, w.clone());
             devs[i].store.edit(p, &(lines.join("\n") + "\n"));

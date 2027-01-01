@@ -281,7 +281,7 @@ impl Job for StaleJob {
                     return Step::Idle(wait.min(Duration::from_secs(1)));
                 }
                 self.changed = false;
-                let paths = cx.index.read().map(|ix| ix.paths()).unwrap_or_default();
+                let paths = cx.index.read().map_or_default(|ix| ix.paths());
                 self.phase = Phase::Scoring { paths, found: Vec::new(), prefs: StalePrefs::load(&cx.vault), started: Instant::now() };
                 Step::Continue
             }
@@ -289,35 +289,31 @@ impl Job for StaleJob {
                 if !paths.is_empty() {
                     let take: Vec<NotePath> = paths.drain(..paths.len().min(CHUNK)).filter(|p| !prefs.excluded(p, &cx.vault)).collect();
                     // Copy under the lock (briefly); score outside it.
-                    let facts: Vec<NoteFacts> = cx
-                        .index
-                        .read()
-                        .map(|ix| {
-                            take.iter()
-                                .filter_map(|p| {
-                                    let r = ix.get(p)?;
-                                    let src = ix.source(p)?;
-                                    let links = r
-                                        .links
-                                        .iter()
-                                        .filter(|l| l.is_internal() && !l.target.is_empty())
-                                        .filter_map(|l| {
-                                            let t = ix.resolve(&l.target, Some(p))?;
-                                            (t != *p).then(|| (t.clone(), t.stem().to_string(), ix.modified(&t).unwrap_or(0)))
-                                        })
-                                        .collect();
-                                    Some(NoteFacts {
-                                        path: p.clone(),
-                                        hash: ContentHash::of(src),
-                                        modified: ix.modified(p).unwrap_or(0),
-                                        plain: r.plain.clone(),
-                                        props: r.properties.clone(),
-                                        links,
+                    let facts: Vec<NoteFacts> = cx.index.read().map_or_default(|ix| {
+                        take.iter()
+                            .filter_map(|p| {
+                                let r = ix.get(p)?;
+                                let src = ix.source(p)?;
+                                let links = r
+                                    .links
+                                    .iter()
+                                    .filter(|l| l.is_internal() && !l.target.is_empty())
+                                    .filter_map(|l| {
+                                        let t = ix.resolve(&l.target, Some(p))?;
+                                        (t != *p).then(|| (t.clone(), t.stem().to_string(), ix.modified(&t).unwrap_or(0)))
                                     })
+                                    .collect();
+                                Some(NoteFacts {
+                                    path: p.clone(),
+                                    hash: ContentHash::of(src),
+                                    modified: ix.modified(p).unwrap_or(0),
+                                    plain: r.plain.clone(),
+                                    props: r.properties.clone(),
+                                    links,
                                 })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                            })
+                            .collect()
+                    });
                     let today = dates::today();
                     let now = quire_base::time::now_ms();
                     let source = |t: &NotePath| cx.index.read().ok().and_then(|ix| ix.source(t).map(str::to_string));
@@ -453,7 +449,7 @@ mod tests {
         }
         shared.stale_now.store(true, Ordering::Release);
         while matches!(job.step(&cx), Step::Continue) {}
-        assert!(agent.inbox().stored().is_empty());
+        assert_eq!(agent.inbox().stored(), []);
         assert_eq!(shared.stale.lock().unwrap().flagged, 1, "Old is still stale, just dismissed");
     }
 

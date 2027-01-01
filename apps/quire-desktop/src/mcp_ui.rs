@@ -427,7 +427,7 @@ impl ConsentDialog {
 
 /// One sentence about where agents may write in this vault.
 fn zones_sentence(ws: &Workspace) -> String {
-    let policy = ws.agent_store().map(AgentStore::policy).unwrap_or_default();
+    let policy = ws.agent_store().map_or_default(AgentStore::policy);
     let direct: Vec<String> = policy.zones.iter().filter(|z| z.mode == quire_app::agent::Mode::Direct).map(|z| z.path.clone()).collect();
     let hidden: Vec<String> = policy.zones.iter().filter(|z| z.mode == quire_app::agent::Mode::Deny).map(|z| z.path.clone()).collect();
     let mut s = if direct.is_empty() {

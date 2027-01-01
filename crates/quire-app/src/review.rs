@@ -209,7 +209,7 @@ impl Workspace {
             return false;
         }
         let current = doc.text().to_string();
-        let here = self.agent_store().map(|s| s.device().id.clone()).unwrap_or_default();
+        let here = self.agent_store().map_or_default(|s| s.device().id.clone());
         let hunks = r
             .proposal
             .changes
@@ -456,7 +456,7 @@ impl Workspace {
         for rec in std::mem::take(&mut self.features.agent.accept_undo) {
             let Some(doc) = self.doc(rec.doc) else { continue };
             if restored.is_none() && ContentHash::of(&doc.text()) == rec.before && store.put_back(&rec.prior, rec.updated_after) {
-                restored = Some((rec.prior.id.clone(), doc.path.clone()));
+                restored = Some((rec.prior.id, doc.path.clone()));
                 continue;
             }
             keep.push(rec);
@@ -500,7 +500,7 @@ impl Workspace {
         let mut conflicts = report.conflicts_left;
         for path in &report.left {
             let Some(doc_id) = self.docs.iter().find(|d| d.path.as_ref() == Some(path)).map(|d| d.id) else { continue };
-            let current = self.doc(doc_id).map(|d| d.text().to_string()).unwrap_or_default();
+            let current = self.doc(doc_id).map_or_default(|d| d.text().to_string());
             let hunks = store.review(id, path, &current).hunks;
             conflicts += if accept { hunks.iter().filter(|h| h.conflict).count() } else { 0 };
             let ds: Vec<HunkDecision> = hunks

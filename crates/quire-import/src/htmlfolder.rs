@@ -149,7 +149,7 @@ mod tests {
     fn links_cannot_reach_outside_the_folder() {
         let t = Tree::from_files([("a.html", &b"<p><a href=\"../../etc/passwd\">x</a><img src=\"../../secret.png\"></p>"[..])]);
         let p = plan(&t);
-        assert!(p.files.is_empty());
+        assert!(p.files.is_empty(), "{:?}", p.files);
         assert_eq!(p.notes.len(), 1);
     }
 }

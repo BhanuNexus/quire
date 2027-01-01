@@ -233,7 +233,7 @@ mod tests {
         assert!(!st.mark_used(&id), "not approved yet");
         assert_eq!(st.decide(&id, true, 1).unwrap().state, State::Approved);
         assert!(st.decide(&id, false, 2).is_err(), "decided once");
-        assert!(st.pending(2).is_empty());
+        assert_eq!(st.pending(2), []);
         assert!(st.mark_used(&id));
         assert!(!st.mark_used(&id), "one code per approval");
         let late = st.create("c", "n", "h", "r", &["notes:read"], "r", 0).unwrap();

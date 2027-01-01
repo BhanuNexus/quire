@@ -105,7 +105,7 @@ impl Speller {
         let encoding = if encoding == Encoding::Unsupported { Encoding::Utf8 } else { encoding };
         let aff_text = system::read_dictionary_text(aff, encoding)?;
         let dic_text = system::read_dictionary_text(dic, encoding)?;
-        let lang = aff.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let lang = aff.file_stem().map_or_default(|s| s.to_string_lossy().into_owned());
         Self::from_strings(&lang, &system::force_utf8_set(&aff_text), &dic_text)
     }
 

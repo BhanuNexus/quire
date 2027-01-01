@@ -98,7 +98,7 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             row["text"].as_str().unwrap_or_default(),
             row["path"].as_str().unwrap_or_default(),
             row["line"],
-            row["due"].as_str().map(|d| format!(", due {d}")).unwrap_or_default()
+            row["due"].as_str().map_or_default(|d| format!(", due {d}"))
         )
         .expect("a String takes any text");
     }

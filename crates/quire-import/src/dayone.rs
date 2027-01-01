@@ -149,8 +149,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 .lines()
                 .map(|l| l.trim().trim_start_matches('#').trim())
                 .find(|l| !l.is_empty() && !l.starts_with("![[") && !l.starts_with("[["))
-                .map(|l| shorten(l, 50))
-                .unwrap_or_default();
+                .map_or_default(|l| shorten(l, 50));
             let day = created.map_or_else(|| "undated".to_string(), |c| iso(c).get(..10).unwrap_or_default().to_string());
             let title = sanitize_title(&first);
             let title = if title.is_empty() {

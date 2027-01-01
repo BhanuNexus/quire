@@ -1073,7 +1073,7 @@ fn parse_callout(line: &str) -> Option<(String, String)> {
     let title = rest[close + 1..].trim_start_matches(['+', '-']).trim();
     let title = if title.is_empty() {
         let mut chars = kind.chars();
-        chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        chars.next().map_or_default(|c| c.to_uppercase().chain(chars).collect())
     } else {
         unwiki(title)
     };

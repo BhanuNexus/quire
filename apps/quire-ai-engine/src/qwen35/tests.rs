@@ -480,7 +480,7 @@ fn argmax(v: impl Iterator<Item = f64>) -> usize {
 fn compare(got: &[f32], want: &[Vec<f64>]) -> (f64, usize) {
     let mut worst = 0f64;
     let mut agree = 0;
-    for (row, w) in got.chunks_exact(VOCAB).zip(want) {
+    for (row, w) in got.as_chunks::<VOCAB>().0.iter().zip(want) {
         for (g, w) in row.iter().zip(w) {
             worst = worst.max((f64::from(*g) - w).abs());
         }

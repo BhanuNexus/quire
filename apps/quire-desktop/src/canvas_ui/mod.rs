@@ -772,7 +772,7 @@ impl CanvasSurface {
     fn add_file_card(&mut self, file: &NotePath, at: (f32, f32)) {
         self.checkpoint(&[]);
         let id = self.new_id();
-        let ext = file.as_str().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = file.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
         let (w, h) = match ext.as_str() {
             "md" => (400, 400),
             "pdf" => (400, 520),
@@ -1156,24 +1156,22 @@ impl CanvasSurface {
                 let s = (inner.width() / p.size.x).min(inner.height() / p.size.y).min(self.zoom * 1.5);
                 let r = Rect::from_center_size(inner.center(), p.size * s);
                 painter.image(p.texture.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                true
             }
             crate::typeset_ui::Out::Pending => {
                 painter.text(inner.center(), Align2::CENTER_CENTER, "Drawing the diagram…", FontId::proportional(12.0), pal.muted);
-                true
             }
             crate::typeset_ui::Out::Failed(e) => {
                 painter.text(inner.min, Align2::LEFT_TOP, format!("Diagram error: {e}"), FontId::proportional(12.0), pal.danger);
-                true
             }
         }
+        true
     }
 
     fn paint_file(&mut self, ui: &egui::Ui, painter: &egui::Painter, ws: &Workspace, n: &Node, r: Rect, inner: Rect, pal: &Palette) {
         let z = self.zoom;
         let Some(file) = n.file.clone() else { return };
         let path = NotePath::new(&file);
-        let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = file.rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
         if Self::is_sketch(n) {
             let drawing = match &self.drag {
                 Some(Drag::Ink { node, gesture, .. }) if *node == n.id => Some(gesture.clone()),

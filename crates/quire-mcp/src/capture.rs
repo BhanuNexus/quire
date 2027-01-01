@@ -86,7 +86,7 @@ pub fn note_text(c: &web::Captured, title: &str, markdown: &str, captured: &str)
     let mut fm = format!(
         "---\nsource: {}\ncaptured: {captured}\nsite: {}\n",
         yaml_scalar(&c.url.as_string()),
-        yaml_scalar(a.site_name.as_deref().unwrap_or(&c.url.site()))
+        yaml_scalar(&a.site_name.clone().unwrap_or_else(|| c.url.site()))
     );
     if let Some(b) = &a.byline {
         writeln!(fm, "author: {}", yaml_scalar(b)).expect("a String takes any text");

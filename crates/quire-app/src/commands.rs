@@ -748,7 +748,7 @@ mod tests {
 
     #[test]
     fn the_0_9_keys_are_the_documented_ones() {
-        let label = |c: Command| c.info().keys.first().map(|k| k.label(false)).unwrap_or_default();
+        let label = |c: Command| c.info().keys.first().map_or_default(|k| k.label(false));
         for (c, keys) in [
             (Command::NextHunk, "Alt+]"),
             (Command::PrevHunk, "Alt+["),
@@ -792,7 +792,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for c in COMMANDS {
             assert!(seen.insert(c.command), "{:?} registered twice", c.command);
-            assert!(!c.title.is_empty());
+            assert!(!c.title.is_empty(), "{:?}", c.title);
         }
         assert_eq!(Command::OpenInbox.owner(), Owner::Agent);
         assert_eq!(Command::Bold.owner(), Owner::Core);
