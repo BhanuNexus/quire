@@ -39,7 +39,7 @@ Download from [Releases](https://github.com/BhanuNexus/quire/releases). Each rel
 
 They're the same app working on the same files and settings. Installing one replaces the other, so you can switch either way at any time and your notes, settings and sync carry over. Settings → About says which one you have. Not sure which to take? Take **Quire**.
 
-Sizes are measured on the released Linux x86-64 binary and rounded up. A release fails when a binary is over its budget, which lives in one place: [`packaging/check-size.sh`](packaging/check-size.sh) (76 MiB full, 48 MiB Lite).
+Sizes are measured on the released Linux x86-64 binary and rounded up. A release fails when a binary is over its budget, which lives in one place: [`packaging/check-size.sh`](packaging/check-size.sh) (80 MiB full, 51 MiB Lite).
 
 
 - **Windows 10/11:** `Quire-<version>-windows-x64-setup.exe` (no admin needed), or the portable zip.
