@@ -12,8 +12,8 @@ jobs:
     env:
       IMAGE: ghcr.io/flathub-infra/flatpak-github-actions
       TAG: freedesktop-26.08
-      NEW: sha256:4af4be9319276c61228212d1c712c8492e8825def18db7bdd5a88af51bb78e60
-      OLD: sha256:6ed6921bb5a9e1a916989971844f159b854b7b225880c381fa34f7a158863039
+      NEW: sha256:769eb9674d06c35e088f35176206cd811330be3576a5f1ead44dba7e7adc2e03
+      OLD: sha256:4af4be9319276c61228212d1c712c8492e8825def18db7bdd5a88af51bb78e60
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: What the tag points to now
@@ -22,7 +22,7 @@ jobs:
       - name: New digest's config (created, labels)
         run: |
           docker buildx imagetools inspect "$IMAGE@$NEW" --format '{{json .Image}}' | jq '{created: (.created // (.["linux/amd64"].created)), labels: (.config.Labels // .["linux/amd64"].config.Labels)}' || true
-          docker buildx imagetools inspect "$IMAGE@$NEW" --format '{{json .Provenance}}' | jq -c '.' | head -c 4000 || true
+          docker buildx imagetools inspect "$IMAGE@$NEW" --format '{{json .Provenance}}' | jq -c '[.. | objects | to_entries[] | select(.key | test("^github_(run_id|run_attempt|workflow_ref|repository|sha|ref|event_name|actor|server_url)$|^vcs:(source|revision)$")) | {(.key): .value}] | unique' || true
       - name: Old digest still exists?
         run: docker buildx imagetools inspect "$IMAGE@$OLD" | head -8 || echo "old digest not found"
       - name: GitHub build attestation for the new digest
