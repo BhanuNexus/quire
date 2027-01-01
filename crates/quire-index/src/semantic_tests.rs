@@ -354,7 +354,9 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     assert!(sem.passages().all(|(_, p)| !p.path.as_str().starts_with("Private/")), "its rows went");
     assert!(sem.fitted().iter().any(|p| p.as_str() == "Private/s.md"), "it stays fitted");
     for i in 0..20 {
-        svc.upsert(np(&format!("Day {i}.md")), format!("# Day {i}\nThe automobile engine and the road today, entry {i}."));
+        // Mostly the filler's words: a note on a new subject is refitted at once where a fit
+        // takes under 0.1 s (`refit_due`), so the outcome would depend on the machine's speed.
+        svc.upsert(np(&format!("Day {i}.md")), format!("# Day {i}\nThe automobile engine and the road. {}", WORDS.join(" ")));
         svc.flush_semantic();
         for key in [[1; 32], [2 + u8::try_from(i).unwrap_or(0); 32]] {
             let sc = svc.scoped(key, Arc::clone(&no_private));
