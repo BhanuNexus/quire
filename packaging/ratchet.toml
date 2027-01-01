@@ -11,7 +11,7 @@
 [baseline]
 # Result::unwrap_or_default and map_or_default: a failed read or listing becomes empty data.
 unwrap_or_default = 185
-# SystemTime::now, jiff's Zoned::now and Timestamp::now, quire_base::dates' now_local,
+# SystemTime::now, jiff's ZonedDateTime::now and Timestamp::now, quire_base::dates' now_local,
 # today, now_fmt and today_ymd (Instant::now is not counted).
 wall_clock = 101
 # std::env::var.

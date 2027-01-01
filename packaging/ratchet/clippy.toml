@@ -12,7 +12,7 @@ disallowed-methods = [
   # The wall clock: take the time from the caller (P10: an injected clock).
   { path = "std::time::SystemTime::now", reason = "ratchet: wall clock" },
   { path = "jiff::Timestamp::now", reason = "ratchet: wall clock" },
-  { path = "jiff::Zoned::now", reason = "ratchet: wall clock" },
+  { path = "jiff::ZonedDateTime::now", reason = "ratchet: wall clock" },
   # Quire's own wall-clock helpers (the dates module reads jiff's clock once, in now_local).
   { path = "quire_base::dates::now_local", reason = "ratchet: wall clock" },
   { path = "quire_base::dates::today", reason = "ratchet: wall clock" },

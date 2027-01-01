@@ -39,7 +39,7 @@ RULES = {
         [
             "std::time::SystemTime::now",
             "jiff::Timestamp::now",
-            "jiff::Zoned::now",
+            "jiff::ZonedDateTime::now",
             "quire_base::dates::now_local",
             "quire_base::dates::today",
             "quire_base::dates::now_fmt",
