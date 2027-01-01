@@ -1894,8 +1894,8 @@ impl FastEditor {
                             }
                         }
                         Event::PasteImage(img) => {
-                            let rgba: Vec<u8> = img.pixels.iter().flat_map(Color32::to_srgba_unmultiplied).collect();
-                            edited |= ws.paste_image(img.size[0] as u32, img.size[1] as u32, &rgba).is_some();
+                            let rgba: Vec<u8> = img.pixels().iter().flat_map(Color32::to_srgba_unmultiplied).collect();
+                            edited |= ws.paste_image(img.width() as u32, img.height() as u32, &rgba).is_some();
                         }
                         Event::Key { key, pressed: true, modifiers: m, .. } => {
                             let word = if mac { m.alt } else { m.ctrl };

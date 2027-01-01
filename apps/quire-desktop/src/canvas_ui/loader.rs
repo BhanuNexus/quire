@@ -54,9 +54,8 @@ impl ImageLoader for SketchLoader {
         }
         let sk = quire_canvas::ink::parse_svg(&text).map_err(LoadError::Loading)?;
         let (w, h, rgba) = quire_canvas::ink::rasterize(&sk, SCALE);
-        let mut img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-        img.source_size = egui::Vec2::new(w as f32 / SCALE, h as f32 / SCALE);
-        let img = Arc::new(img);
+        let size = egui::Vec2::new(w as f32 / SCALE, h as f32 / SCALE);
+        let img = Arc::new(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba).with_source_size(size));
         cache.insert(uri.to_string(), (modified, Arc::clone(&img)));
         Ok(ImagePoll::Ready { image: img })
     }
@@ -74,7 +73,7 @@ impl ImageLoader for SketchLoader {
     }
 
     fn byte_size(&self) -> usize {
-        self.cache.lock().map_or(0, |c| c.values().map(|(_, i)| i.pixels.len() * 4).sum())
+        self.cache.lock().map_or(0, |c| c.values().map(|(_, i)| i.pixels().len() * 4).sum())
     }
 }
 
@@ -93,7 +92,7 @@ mod tests {
         let l = SketchLoader::default();
         let ctx = Context::default();
         match l.load(&ctx, &format!("file://{}", sk.display()), SizeHint::default()) {
-            Ok(ImagePoll::Ready { image }) => assert_eq!(image.size, [80, 40]),
+            Ok(ImagePoll::Ready { image }) => assert_eq!(image.resolution(), [80, 40]),
             _ => panic!("a sketch loads"),
         }
         assert!(matches!(l.load(&ctx, &format!("file://{}", other.display()), SizeHint::default()), Err(LoadError::NotSupported)));

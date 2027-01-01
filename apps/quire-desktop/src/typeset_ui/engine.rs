@@ -343,7 +343,7 @@ mod tests {
         let sharp = wait(&mut t, &job, Some(4.0));
         // The same picture in points, with more pixels.
         assert_eq!(sharp.size, base.size);
-        let (bw, sw) = (base.texture.size()[0] as f32, sharp.texture.size()[0] as f32);
+        let (bw, sw) = (base.texture.resolution()[0] as f32, sharp.texture.resolution()[0] as f32);
         assert!(sw > bw * 2.4, "{bw} → {sw}");
         // Many zoom levels of many diagrams: only a few are kept.
         for i in 0..MAX_ZOOMED + 4 {

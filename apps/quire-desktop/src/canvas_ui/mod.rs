@@ -1222,7 +1222,7 @@ impl CanvasSurface {
             "pdf" => {
                 #[cfg(feature = "typeset")]
                 if let Some(t) = self.pdf_thumb(ui.ctx(), &path) {
-                    let s = t.size_vec2();
+                    let s = t.resolution_vec2();
                     let k = (body.width() / s.x).min(body.height() / s.y);
                     let rr = Rect::from_min_size(body.center_top() - Vec2::new(s.x * k / 2.0, 0.0), s * k);
                     painter.image(t.id(), rr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
