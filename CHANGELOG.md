@@ -70,6 +70,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Search:** words written with a hyphen, apostrophe, underscore or full stop inside are found by their parts and as one word (`wifi` finds Wi-Fi, `hébergement` finds l'hébergement), and Japanese, Chinese and Thai words are found as written instead of by single characters. The first start after updating reads every note once.
 - **Search:** a misspelled word (`kubrenetes`), another form of a word (`rotating` for "rotate") or a word split in two (`note book`) finds its note, in every search box and for agents. A question in plain words finds the notes with most of its rarer words instead of nothing.
 - **Search:** a note whose name, alias or heading is what you typed comes first, before notes that only repeat the word, and words found side by side count for more than the same words apart.
+- **Quick open:** when no note name has the letters you typed, the names with the nearest spelling are listed (`bugdet` finds Budget).
 
 ## [0.14.0] - 2027-01-02
 

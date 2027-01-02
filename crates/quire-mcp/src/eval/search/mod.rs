@@ -290,8 +290,13 @@ fn rank_of<'a>(paths: impl Iterator<Item = &'a NotePath>, gold: &str) -> Option<
     seen.iter().position(|path| path.as_str() == gold)
 }
 
-fn quick_open_answers(kind: &str) -> bool {
-    matches!(kind, "title" | "alias" | "short" | "compound" | "typo (title)")
+fn quick_open_answers(query: &Query, gold: &str) -> bool {
+    let compact = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
+    match query.kind.as_str() {
+        "title" | "alias" | "short" | "typo (title)" => true,
+        "compound" => compact(gold).contains(&compact(&query.text)),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,7 +339,7 @@ pub fn measure(suite: &Suite) -> Outcome {
         record("keyword", rank_of(keyword.iter().map(|h| &h.path), gold));
         record("hybrid", rank_of(hybrid.iter().map(|h| &h.path), gold));
         record("sections", rank_of(sections.iter().map(|h| &h.path), gold));
-        if quick_open_answers(&query.kind) {
+        if quick_open_answers(query, gold) {
             record("quick", rank_of(ix.quick_open(&query.text, DEPTH).iter().map(|h| &h.path), gold));
         }
         if let Some(fact) = &query.fact {

@@ -182,10 +182,10 @@ impl Planner<'_> {
 
     fn corrections(&mut self, term: &str) -> Vec<(String, TermId)> {
         let letters: Vec<char> = term.chars().collect();
-        if letters.len() < SHORTEST_MISSPELLED || !letters.iter().all(|c| c.is_alphabetic()) || is_hangul(letters[0]) {
+        let most = edits_allowed(&letters);
+        if most == 0 {
             return Vec::new();
         }
-        let most = if letters.len() < SHORTEST_MISSPELLED_TWICE { 1 } else { 2 };
         let bytes_per_letter = if term.is_ascii() { 1 } else { 4 };
         let sizes = letters.len() - most..=(letters.len() + most) * bytes_per_letter;
         let any_first_letter = letters.len() > SHORTEST_MISSPELLED;
@@ -288,7 +288,20 @@ fn root(word: &str) -> String {
     if word.len() >= 5 { word.strip_suffix('e').unwrap_or(word).to_string() } else { word.to_string() }
 }
 
-fn within_edits(letters: &[char], candidate: &str, most: usize) -> bool {
+pub(crate) fn edits_allowed(letters: &[char]) -> usize {
+    if letters.len() < SHORTEST_MISSPELLED || !letters.iter().all(|c| c.is_alphabetic()) || is_hangul(letters[0]) {
+        0
+    } else if letters.len() < SHORTEST_MISSPELLED_TWICE {
+        1
+    } else {
+        2
+    }
+}
+
+pub(crate) fn within_edits(letters: &[char], candidate: &str, most: usize) -> bool {
+    if candidate.len() + most < letters.len() {
+        return false;
+    }
     let mut other = [' '; 32];
     let mut count = 0;
     for c in candidate.chars() {

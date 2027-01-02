@@ -8,7 +8,7 @@ use quire_vault::NotePath;
 
 use crate::attach::AttachmentText;
 use crate::fulltext::{DocId, FullText, Query, SearchHit, snippet};
-use crate::fuzzy::{QuickOpenHit, quick_open};
+use crate::fuzzy::{QuickOpenHit, misspelled, quick_open};
 use crate::graph::{Backlink, LinkGraph};
 use crate::record::NoteRecord;
 use crate::terms::TermId;
@@ -404,7 +404,8 @@ impl Index {
     }
 
     pub fn quick_open(&self, query: &str, limit: usize) -> Vec<QuickOpenHit> {
-        quick_open(self.records.values(), query, limit)
+        let hits = quick_open(self.records.values(), query, limit);
+        if hits.is_empty() { misspelled(self.records.values(), query, limit) } else { hits }
     }
 
     pub fn backlinks(&self, p: &NotePath) -> &[Backlink] {

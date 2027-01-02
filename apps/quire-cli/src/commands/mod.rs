@@ -269,7 +269,7 @@ pub(crate) fn load_with(vault: &str, cache: StartupCache) -> Result<(Vault, Inde
 
 pub(crate) fn find_note(ix: &Index, name: &str) -> Result<NotePath, String> {
     ix.resolve(name, None)
-        .or_else(|| ix.quick_open(name, 1).into_iter().next().map(|h| h.path))
+        .or_else(|| ix.quick_open(name, 1).into_iter().find(|h| h.score > 0).map(|h| h.path))
         .ok_or_else(|| format!("no note matches “{name}”"))
 }
 
