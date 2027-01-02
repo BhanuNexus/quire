@@ -14,7 +14,7 @@ const fn joins_words(c: char) -> bool {
     matches!(c, '_' | '.' | ':') || is_apostrophe(c)
 }
 
-const fn is_unspaced(c: char) -> bool {
+pub(crate) const fn is_unspaced(c: char) -> bool {
     matches!(c as u32,
         0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF
         | 0x3005..=0x3007 | 0x3041..=0x30FF | 0x31F0..=0x31FF

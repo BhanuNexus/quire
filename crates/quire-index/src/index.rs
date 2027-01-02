@@ -364,23 +364,23 @@ impl Index {
         if q.is_empty() {
             return Vec::new();
         }
-        let terms = q.highlight_terms();
         let ft = &self.fulltext;
-        let shown = crate::fulltext::best(
-            ft.rank_in(&q, stats),
-            limit,
-            |a, b| ft.by_rank(*a, *b),
-            |(id, _)| {
-                let Some(path) = ft.path_of(*id) else { return false };
-                let Some(rec) = self.records.get(path) else { return false };
-                q.tags.iter().all(|t| rec.has_tag(t))
-                    && (q.phrases.is_empty() || {
-                        let folded = crate::tokenize::fold_str(&self.plain_of(rec));
-                        q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
-                    })
-                    && keep(path)
-            },
-        );
+        let plan = ft.plan(&q, stats);
+        let terms = plan.highlights();
+        let mut accept = |(id, _): &(DocId, f32)| {
+            let Some(path) = ft.path_of(*id) else { return false };
+            let Some(rec) = self.records.get(path) else { return false };
+            q.tags.iter().all(|t| rec.has_tag(t))
+                && (q.phrases.is_empty() || {
+                    let folded = crate::tokenize::fold_str(&self.plain_of(rec));
+                    q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
+                })
+                && keep(path)
+        };
+        let mut shown = crate::fulltext::best(ft.rank_all_words(&plan, stats), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
+        if shown.is_empty() && q.phrases.is_empty() && plan.required().count() >= crate::sections::MIN_TERMS_FOR_PARTIAL_MATCHES {
+            shown = crate::fulltext::best(ft.rank_some_words(&plan), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
+        }
         shown
             .into_iter()
             .filter_map(|(id, score)| {

@@ -18,6 +18,7 @@ pub mod joined;
 #[cfg(test)]
 mod measure;
 mod plain;
+mod plan;
 mod record;
 pub mod relations;
 pub mod scope;

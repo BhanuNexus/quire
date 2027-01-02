@@ -88,8 +88,10 @@ fn random_note(rng: &mut Rng) -> String {
 
 fn random_query(rng: &mut Rng) -> String {
     let w = |rng: &mut Rng| WORDS[rng.next(WORDS.len())];
-    match rng.next(7) {
+    match rng.next(9) {
         0 => w(rng).to_string(),
+        6 => format!("{}q ", w(rng)),
+        7 => format!("how does the {} {} {} {}? ", w(rng), w(rng), w(rng), w(rng)),
         1 => format!("{} {}", w(rng), w(rng)),
         2 => w(rng).chars().take(rng.next(3) + 1).collect(),
         3 => format!("\"{} {}\"", w(rng), w(rng)),
@@ -118,7 +120,20 @@ fn a_word_only_in_hidden_notes_changes_nothing_a_view_ranks() {
     let mine = index_of(&visible, &pdfs[..1]);
     let not_private = |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/");
     let v = view(&full, not_private);
-    let queries: Vec<String> = ["shared", "shared words", "words", "secretzq", "sh", "secret", "plan"].map(String::from).to_vec();
+    let queries: Vec<String> = [
+        "shared",
+        "shared words",
+        "words",
+        "secretzq",
+        "sh",
+        "secret",
+        "plan",
+        "secretz ",
+        "sharde words ",
+        "is the secretzq plan shared ",
+    ]
+    .map(String::from)
+    .to_vec();
     assert_eq!(
         everything_told_of_searches(&full, ScopeRead::View(&v), &queries),
         everything_told_of_searches(&mine, ScopeRead::Full, &queries)
@@ -186,7 +201,7 @@ fn keyword_scope_ranks_like_an_index_of_its_notes() {
 fn prefix_completions_count_only_members() {
     let mut all: BTreeMap<NotePath, String> = BTreeMap::new();
     let mut hidden = String::new();
-    for i in 0..crate::fulltext::MAX_PREFIX_COMPLETIONS + 6 {
+    for i in 0..crate::plan::MAX_PREFIX_COMPLETIONS + 6 {
         let _ = write!(hidden, "zz{i:03}a ");
     }
     all.insert(np("Private/H.md"), format!("# H\n\n{hidden}\n"));

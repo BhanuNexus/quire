@@ -179,7 +179,7 @@ Same-layer edges (the only ones allowed; the check reads these lines):
 ### quire-index (actor)
 * `NoteRecord` – derived, rebuildable facts about a note (title, headings, links,
   tags, tasks, term frequencies).
-* `FullText` – inverted index, BM25 ranking, prefix matching, snippet extraction.
+* `FullText` – inverted index, BM25 ranking, prefix matching, snippet extraction. `plan.rs` turns a query into groups of terms first: each word with its completions, other forms, joined pairs and, only when no visible note uses it, near spellings.
 * `fuzzy` – quick‑open over titles/paths (`Index::quick_open`, returning `QuickOpenHit`s).
 * `LinkGraph` – forward links, backlinks, unresolved links, tag counts, orphans.
 * `IndexService` (`actor.rs`) – owns the index on a worker thread; the UI sends

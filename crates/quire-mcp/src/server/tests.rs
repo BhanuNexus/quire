@@ -123,7 +123,7 @@ fn search_marks_partial_keyword_matches() {
         &[
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
             call(2, "search", &json!({"query": "undo"})),
-            call(3, "search", &json!({"query": "why does a rope make undo so cheap?"})),
+            call(3, "search", &json!({"query": "why does a rope make undo so cheap in vim?"})),
         ],
     );
     let hits = |v: &Value| sc(v)["hits"].as_array().unwrap().iter().map(|h| (h["path"].clone(), h["match"].clone())).collect::<Vec<_>>();

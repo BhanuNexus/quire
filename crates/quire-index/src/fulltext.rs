@@ -12,10 +12,8 @@ use crate::terms::{TermId, Terms};
 use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place};
 use crate::words::{Compounds, each_index_token, each_word, query_tokens, split_joined};
 
-const BM25_K1: f32 = 1.2;
-const BM25_B: f32 = 0.75;
-pub(crate) const MAX_PREFIX_COMPLETIONS: usize = 64;
-const LONGER_COMPLETION_FACTOR: f32 = 0.8;
+pub(crate) const BM25_K1: f32 = 1.2;
+pub(crate) const BM25_B: f32 = 0.75;
 const TITLE_WEIGHT: f32 = 3.0;
 const TAG_WEIGHT: f32 = 2.0;
 
@@ -348,7 +346,7 @@ impl FullText {
         idf_n(self.ids.len(), df)
     }
 
-    fn stats<'a>(&self, stats: Option<&'a DocStats>) -> Option<&'a DocStats> {
+    pub(crate) fn stats<'a>(&self, stats: Option<&'a DocStats>) -> Option<&'a DocStats> {
         stats.filter(|s| s.n() != self.ids.len())
     }
 
@@ -363,146 +361,25 @@ impl FullText {
         (df > 0).then(|| idf_n(n, df))
     }
 
-    fn members_of(postings: &Postings, stats: Option<&DocStats>, buf: &mut Vec<(DocId, f32)>) {
-        buf.clear();
+    pub(crate) fn members(&self, term: TermId, stats: Option<&DocStats>, out: &mut Vec<(DocId, f32)>) {
+        out.clear();
+        let Some(postings) = self.postings.get(term.index()) else { return };
         match stats {
-            None => buf.extend_from_slice(&postings.0),
-            Some(s) => buf.extend(postings.0.iter().filter(|(id, _)| s.contains(*id))),
+            None => out.extend_from_slice(&postings.0),
+            Some(s) => out.extend(postings.0.iter().filter(|(id, _)| s.contains(*id))),
         }
     }
 
-    fn add_term(&self, buf: &[(DocId, f32)], acc: &mut Scores, avg: f32, idf: f32, factor: Option<f32>, group: u32) {
-        for &(id, tf) in buf {
-            let dl = self.doc_len.get(id.index()).copied().unwrap_or(1.0);
-            let s = idf * (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avg));
-            acc.add(id, factor.map_or(s, |f| s * f), group);
-        }
+    pub(crate) fn all_terms(&self) -> impl Iterator<Item = (&str, TermId)> {
+        self.terms.iter()
     }
 
-    pub(crate) fn rank_in(&self, q: &Query, stats: Option<&DocStats>) -> Vec<(DocId, f32)> {
-        let stats = self.stats(stats);
-        let (n, total) = stats.map_or((self.ids.len(), self.total_len), |s| (s.n(), s.total_len()));
-        if n == 0 {
-            return Vec::new();
-        }
-        let member = |id: DocId| stats.is_none_or(|s| s.contains(id));
-        let avg = (total / n as f64) as f32;
-        let mut acc = Scores::new(self.paths.len());
-        let mut buf = Vec::new();
-        let mut groups = 0u32;
-        for term in &q.terms {
-            let Some(p) = self.live(term) else { return Vec::new() };
-            Self::members_of(p, stats, &mut buf);
-            if buf.is_empty() {
-                return Vec::new();
-            }
-            groups += 1;
-            self.add_term(&buf, &mut acc, avg, idf_n(n, buf.len()), None, groups);
-        }
-        if let Some(prefix) = &q.prefix {
-            groups += 1;
-            let mut taken = 0;
-            for (term, id) in self.terms.with_prefix(prefix) {
-                if taken == MAX_PREFIX_COMPLETIONS {
-                    break;
-                }
-                Self::members_of(&self.postings[id.index()], stats, &mut buf);
-                if buf.is_empty() {
-                    continue;
-                }
-                taken += 1;
-                let factor = if term == prefix.as_str() { 1.0 } else { LONGER_COMPLETION_FACTOR };
-                self.add_term(&buf, &mut acc, avg, idf_n(n, buf.len()), Some(factor), groups);
-            }
-        }
-        let mut out: Vec<(DocId, f32)> = if groups > 0 {
-            acc.touched.iter().filter(|id| acc.groups_found[id.index()] == groups).map(|id| (*id, acc.score[id.index()])).collect()
-        } else {
-            (0..self.paths.len())
-                .filter_map(|i| u32::try_from(i).ok().map(DocId))
-                .filter(|id| self.paths[id.index()].is_some() && member(*id))
-                .map(|id| (id, 0.0))
-                .collect()
-        };
-        for term in &q.exclude {
-            if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| p.find(*id).is_err());
-            }
-        }
-        out
-    }
-
-    pub(crate) fn rank_any_in(&self, q: &Query, stats: Option<&DocStats>) -> Vec<(DocId, f32)> {
-        let stats = self.stats(stats);
-        let (n, total) = stats.map_or((self.ids.len(), self.total_len), |s| (s.n(), s.total_len()));
-        if n == 0 {
-            return Vec::new();
-        }
-        let avg = (total / n as f64) as f32;
-        let mut acc = Scores::new(self.paths.len());
-        let mut idf_of = vec![0.0f32; self.paths.len()];
-        let mut buf = Vec::new();
-        let (mut groups, mut idf_total) = (0u32, 0.0f32);
-        let mut seen = std::collections::HashSet::new();
-        for term in q.terms.iter().filter(|t| seen.insert(t.as_str())) {
-            groups += 1;
-            let Some(p) = self.live(term) else { continue };
-            Self::members_of(p, stats, &mut buf);
-            if buf.is_empty() {
-                continue;
-            }
-            let idf = idf_n(n, buf.len());
-            idf_total += idf;
-            for &(id, _) in &buf {
-                idf_of[id.index()] += idf;
-            }
-            self.add_term(&buf, &mut acc, avg, idf, None, groups);
-        }
-        let mut out: Vec<(DocId, f32)> = acc
-            .touched
-            .iter()
-            .filter(|id| acc.groups_found[id.index()] < groups && carries_half_the_idf(idf_of[id.index()], idf_total))
-            .map(|id| (*id, acc.score[id.index()]))
-            .collect();
-        for term in &q.exclude {
-            if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| p.find(*id).is_err());
-            }
-        }
-        out
+    pub(crate) fn terms_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, TermId)> + 'a {
+        self.terms.with_prefix(prefix)
     }
 
     pub(crate) fn by_rank(&self, a: (DocId, f32), b: (DocId, f32)) -> std::cmp::Ordering {
         b.1.total_cmp(&a.1).then_with(|| self.path_of(a.0).cmp(&self.path_of(b.0)))
-    }
-}
-
-const fn carries_half_the_idf(matched: f32, all: f32) -> bool {
-    matched * 2.0 >= all
-}
-
-struct Scores {
-    score: Vec<f32>,
-    groups_found: Vec<u32>,
-    last_group: Vec<u32>,
-    touched: Vec<DocId>,
-}
-
-impl Scores {
-    fn new(slots: usize) -> Self {
-        Self { score: vec![0.0; slots], groups_found: vec![0; slots], last_group: vec![0; slots], touched: Vec::new() }
-    }
-
-    fn add(&mut self, id: DocId, s: f32, group: u32) {
-        let i = id.index();
-        self.score[i] += s;
-        if self.last_group[i] != group {
-            if self.last_group[i] == 0 {
-                self.touched.push(id);
-            }
-            self.last_group[i] = group;
-            self.groups_found[i] += 1;
-        }
     }
 }
 
@@ -534,7 +411,7 @@ pub(crate) fn best<T: Copy>(
     out
 }
 
-fn idf_n(n: usize, df: usize) -> f32 {
+pub(crate) fn idf_n(n: usize, df: usize) -> f32 {
     let n = n as f32;
     ((n - df as f32 + 0.5) / (df as f32 + 0.5)).ln_1p()
 }
@@ -566,10 +443,14 @@ pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, V
     }
     let mut hl: Vec<std::ops::Range<usize>> = Vec::new();
     for r in found {
-        if r.start < start || r.end > end || hl.last().is_some_and(|l| r.start < l.end) {
+        if r.start < start || r.end > end {
             continue;
         }
-        hl.push(offset + r.start - start..offset + r.end - start);
+        let shown = offset + r.start - start..offset + r.end - start;
+        match hl.last_mut() {
+            Some(last) if shown.start < last.end => last.end = last.end.max(shown.end),
+            _ => hl.push(shown),
+        }
     }
     (text, hl)
 }

@@ -67,6 +67,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** when there are more vault settings than one pass sends, the next pass follows at once instead of at the next check.
 - **Canvas:** the pointer turns into a hand over a link in a card.
 - **Search:** words written with a hyphen, apostrophe, underscore or full stop inside are found by their parts and as one word (`wifi` finds Wi-Fi, `hébergement` finds l'hébergement), and Japanese, Chinese and Thai words are found as written instead of by single characters.
+- **Search:** words written with a hyphen, apostrophe, underscore or full stop inside are found by their parts and as one word (`wifi` finds Wi-Fi, `hébergement` finds l'hébergement), and Japanese, Chinese and Thai words are found as written instead of by single characters. The first start after updating reads every note once.
+- **Search:** a misspelled word (`kubrenetes`), another form of a word (`rotating` for "rotate") or a word split in two (`note book`) finds its note, in every search box and for agents. A question in plain words finds the notes with most of its rarer words instead of nothing.
 
 ## [0.14.0] - 2027-01-02
 

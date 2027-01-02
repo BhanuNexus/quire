@@ -71,6 +71,10 @@ impl Terms {
         })
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, TermId)> {
+        self.by_id.iter().zip(0..).map(|(term, id)| (&**term, TermId(id)))
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.by_id.len()
     }
