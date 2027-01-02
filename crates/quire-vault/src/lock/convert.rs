@@ -113,6 +113,7 @@ pub fn begin_lock(vault: &Vault, folder: &str, passphrase: Option<&str>, kdf: Kd
             "{folder} (its key file {KEY_FILE} is missing: restore it, or unlock with the recovery key to make a new one)"
         )));
     }
+    vault.check_locked_records_are_readable()?;
     let key_path = NotePath::join(&folder, KEY_FILE);
     if vault.storage().exists(&key_path) {
         #[expect(clippy::let_underscore_must_use, reason = "already locked: its key file keeps it locked; the record only backs that up")]
@@ -271,6 +272,7 @@ fn rehome_all_history(vault: &Vault, folder: &str) -> Result<usize> {
 
 pub fn unlock_folder_permanently(vault: &Vault, folder: &str, passphrase: Option<&str>) -> Result<ConvertReport> {
     let folder = folder.trim().trim_matches('/').to_string();
+    vault.check_locked_records_are_readable()?;
     let (f, kf) = vault.key_file(&folder)?;
     let id = kf.id().map_err(|e| damaged(&f.key_file(), &e))?;
     let key = match (vault.keys().get(&folder), passphrase) {
