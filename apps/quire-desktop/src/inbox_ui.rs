@@ -15,6 +15,7 @@ use quire_app::history_ops::{DiffKind, diff};
 use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::access::Access;
 use crate::design::parts::section_title;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
@@ -99,22 +100,32 @@ fn filters(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette) {
     let data = &ws.features.agent.inbox;
     ui.horizontal_wrapped(|ui| {
         let kind = st.filters.section.map_or("Everything", Section::title);
-        egui::ComboBox::from_id_salt("quire-inbox-kind").selected_text(kind).width(120.0).show_ui(ui, |ui| {
-            ui.selectable_value(&mut st.filters.section, None, "Everything");
-            for s in Section::ALL {
-                ui.selectable_value(&mut st.filters.section, Some(s), s.title());
-            }
-        });
+        egui::ComboBox::from_id_salt("quire-inbox-kind")
+            .selected_text(kind)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut st.filters.section, None, "Everything");
+                for s in Section::ALL {
+                    ui.selectable_value(&mut st.filters.section, Some(s), s.title());
+                }
+            })
+            .response
+            .named("Kind of item");
         let agents = data.agents();
         if !agents.is_empty() {
             let who =
                 st.filters.agent.as_ref().and_then(|a| agents.iter().find(|(id, _)| id == a)).map_or("Any agent", |(_, l)| l.as_str());
-            egui::ComboBox::from_id_salt("quire-inbox-agent").selected_text(who).width(100.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.filters.agent, None, "Any agent");
-                for (id, l) in &agents {
-                    ui.selectable_value(&mut st.filters.agent, Some(id.clone()), l);
-                }
-            });
+            egui::ComboBox::from_id_salt("quire-inbox-agent")
+                .selected_text(who)
+                .width(100.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.filters.agent, None, "Any agent");
+                    for (id, l) in &agents {
+                        ui.selectable_value(&mut st.filters.agent, Some(id.clone()), l);
+                    }
+                })
+                .response
+                .named("Agent");
         }
     });
     ui.horizontal_wrapped(|ui| {

@@ -8,6 +8,7 @@ use quire_app::Workspace;
 use quire_app::meta_refactor::MetaOp;
 use quire_app::vault::NotePath;
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -220,7 +221,9 @@ impl RefactorUi {
                                 ws.features.meta.preview = None;
                             }
                         }
-                    });
+                    })
+                    .response
+                    .named("Value");
             });
         }
         let mut go = false;
@@ -318,7 +321,7 @@ impl RefactorUi {
                         for e in edits.iter().take(1000) {
                             ui.horizontal(|ui| {
                                 let mut on = !self.skip.contains(&e.path);
-                                if ui.checkbox(&mut on, "").changed() {
+                                if ui.checkbox(&mut on, "").named(&format!("Change {}", e.path)).changed() {
                                     if on {
                                         self.skip.remove(&e.path);
                                     } else {
@@ -328,7 +331,7 @@ impl RefactorUi {
                                 let open = self.open.contains(&e.path);
                                 crate::agenda_ui::disclosure(ui, open, pal.faint);
                                 let label = RichText::new(e.path.as_str().trim_end_matches(".md")).color(pal.text);
-                                if ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text("Show the changes").clicked() {
+                                if text_button(ui, egui::Label::new(label), pal).on_hover_text("Show the changes").clicked() {
                                     if open {
                                         self.open.remove(&e.path);
                                     } else {

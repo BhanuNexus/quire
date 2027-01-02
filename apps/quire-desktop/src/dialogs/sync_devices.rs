@@ -5,6 +5,7 @@ use crossbeam_channel::Receiver;
 use egui::{RichText, Ui};
 use quire_app::Workspace;
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, space};
 use crate::theme::Palette;
 
@@ -170,8 +171,10 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
             );
             ui.add(
                 egui::TextEdit::singleline(&mut p.pass).password(true).hint_text("Passphrase (8 characters or more)").desired_width(280.0),
-            );
-            ui.add(egui::TextEdit::singleline(&mut p.pass2).password(true).hint_text("Again").desired_width(280.0));
+            )
+            .named("New passphrase");
+            ui.add(egui::TextEdit::singleline(&mut p.pass2).password(true).hint_text("Again").desired_width(280.0))
+                .named("New passphrase again");
             let ok = p.pass.chars().count() >= 8 && p.pass == p.pass2;
             ui.horizontal(|ui| {
                 if ui.add_enabled(ok && !removing_now, egui::Button::new(RichText::new("Remove").color(pal.danger))).clicked() {

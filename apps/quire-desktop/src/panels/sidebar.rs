@@ -16,9 +16,10 @@ use super::files_tab::{
 use super::note_menu::{NoteAction, apply_note_action};
 use super::{PanelOut, section};
 use crate::bookmarks_ui::BookmarksUi;
+use crate::design::access::{Access, swatch, text_button};
 use crate::design::icon::Icon;
 use crate::design::parts::{Tab, empty_state, icon_button, icon_tabs, panel_title};
-use crate::design::tokens::{font, space};
+use crate::design::tokens::{font, height, space};
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -258,9 +259,7 @@ pub(crate) fn sidebar(
                         .vertical(|ui| {
                             let t = ui
                                 .horizontal_wrapped(|ui| {
-                                    let t = ui.add(
-                                        egui::Label::new(RichText::new(&h.title).strong().color(pal.strong)).sense(egui::Sense::click()),
-                                    );
+                                    let t = text_button(ui, egui::Label::new(RichText::new(&h.title).strong().color(pal.strong)), pal);
                                     if h.by_meaning {
                                         ui.label(RichText::new("≈").color(pal.tag)).on_hover_text("Found by meaning, not exact words");
                                     }
@@ -291,9 +290,10 @@ pub(crate) fn sidebar(
                         .vertical(|ui| {
                             let t = ui
                                 .horizontal_wrapped(|ui| {
-                                    let t = ui.add(
-                                        egui::Label::new(RichText::new(h.path.file_name()).strong().color(pal.strong))
-                                            .sense(egui::Sense::click()),
+                                    let t = text_button(
+                                        ui,
+                                        egui::Label::new(RichText::new(h.path.file_name()).strong().color(pal.strong)),
+                                        pal,
                                     );
                                     if let Some(p) = h.page {
                                         ui.label(RichText::new(format!("p. {p}")).color(pal.muted).size(font::CAPTION));
@@ -346,17 +346,13 @@ pub(crate) fn sidebar(
                         ui.add_space(depth as f32 * 14.0);
                         if has_children {
                             let folded = st.collapsed_tags.contains(tag);
-                            let arrow = ui.add(
-                                egui::Label::new(RichText::new(if folded { "▸" } else { "▾" }).color(pal.muted))
-                                    .sense(egui::Sense::click()),
-                            );
-                            if arrow.on_hover_text(if folded { "Show nested tags" } else { "Hide nested tags" }).clicked()
-                                && !st.collapsed_tags.remove(tag)
-                            {
+                            let (arrow, does) = if folded { (Icon::ChevronRight, "Show") } else { (Icon::ChevronDown, "Hide") };
+                            let name = format!("{does} the tags inside {tag}");
+                            if icon_button(ui, arrow, &name, false, pal).clicked() && !st.collapsed_tags.remove(tag) {
                                 st.collapsed_tags.insert(tag.clone());
                             }
                         } else {
-                            ui.add_space(space::ROOMY);
+                            ui.add_space(height::CONTROL);
                         }
                         let selected = st.open_tag.as_deref() == Some(tag.as_str());
                         let color = ws.features.themes.tag_color(tag).map_or(pal.tag, crate::theme::color);
@@ -368,10 +364,9 @@ pub(crate) fn sidebar(
                             ui.label(RichText::new("Colour").size(font::SMALL).color(pal.muted));
                             ui.horizontal_wrapped(|ui| {
                                 ui.set_max_width(190.0);
-                                for c in crate::theme_ui::TAG_COLORS {
-                                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                                    ui.painter().circle_filled(rect.center(), 7.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
-                                    if resp.clicked() {
+                                for (name, c) in crate::theme_ui::TAG_COLORS {
+                                    let choice = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                                    if swatch(ui, choice, name, choice == color, pal).clicked() {
                                         tag_color = Some((tag.clone(), Some([c[0], c[1], c[2], 255])));
                                         ui.close();
                                     }
@@ -430,7 +425,9 @@ pub(crate) fn sidebar(
                     }
                     let mut done = false;
                     ui.horizontal_wrapped(|ui| {
-                        if ui.checkbox(&mut done, "").on_hover_text("Mark done").changed() && ws.open_note(p).is_some() {
+                        if ui.checkbox(&mut done, "").named(&format!("Done: {}", t.text)).on_hover_text("Mark done").changed()
+                            && ws.open_note(p).is_some()
+                        {
                             ws.jump_to_byte(t.offset);
                             ws.run(Command::ToggleTask);
                             ws.save_all();

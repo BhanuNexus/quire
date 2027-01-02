@@ -9,6 +9,7 @@ use quire_app::geo::{self, Pin};
 use quire_app::index::views::ViewResult;
 use quire_app::vault::NotePath;
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::theme::Palette;
 
@@ -59,6 +60,7 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     let w = ui.available_width().max(200.0);
     let h = (w * 0.55).clamp(220.0, 520.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+    let resp = resp.drawing_surface("Map");
     let mem = key.with("camera");
     let mut cam: Camera = ui
         .data(|d| d.get_temp::<(f64, f64, f64)>(mem))

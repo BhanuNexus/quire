@@ -10,6 +10,7 @@ use quire_canvas::geom::{self, Align};
 use quire_canvas::{Canvas, Edge, Node, NodeKind};
 
 use super::{CanvasSurface, Editing, Snapshot};
+use crate::design::access::Access;
 use crate::design::tokens::{radius, stroke};
 use crate::theme::Palette;
 
@@ -304,7 +305,9 @@ impl CanvasSurface {
         ui.painter().rect_filled(area.expand(4.0), radius::CHIP, pal.raised);
         ui.painter().rect_stroke(area.expand(4.0), radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent), StrokeKind::Outside);
         let te = if multiline { egui::TextEdit::multiline(buf) } else { egui::TextEdit::singleline(buf) };
-        let r = ui.put(area, te.id(id).font(font).frame(egui::Frame::NONE).desired_width(area.width()).text_color(pal.text));
+        let r = ui
+            .put(area, te.id(id).font(font).frame(egui::Frame::NONE).desired_width(area.width()).text_color(pal.text))
+            .named("Text of the card");
         if !r.has_focus() && !r.lost_focus() {
             r.request_focus();
         }

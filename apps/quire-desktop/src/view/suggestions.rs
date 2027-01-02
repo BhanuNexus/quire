@@ -6,6 +6,7 @@ use quire_app::Workspace;
 use quire_app::suggest::Suggestions;
 
 use super::{DocView, FastEditor};
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, stroke};
 use crate::theme::Palette;
 
@@ -72,7 +73,7 @@ impl FastEditor {
                                 pal.muted,
                             );
                         }
-                        if resp.clicked() {
+                        if resp.choice(ui, &item.label, i == pick, pal).clicked() {
                             clicked = Some(i);
                         }
                     }

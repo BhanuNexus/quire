@@ -7,6 +7,7 @@ use egui::{Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use quire_app::Workspace;
 use quire_app::graph::{Graph, Layout, Scope};
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
@@ -178,14 +179,18 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 if !st.graph.types.is_empty() {
                     ui.add_space(space::BASE);
                     let types = st.graph.types.clone();
-                    egui::ComboBox::from_id_salt("quire-graph-edge-filter").selected_text(st.filter.label()).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut st.filter, EdgeFilter::All, "All links");
-                        ui.selectable_value(&mut st.filter, EdgeFilter::Typed, "Typed links");
-                        for t in types {
-                            let label = RichText::new(format!("● {t}")).color(type_color(&st.graph, &t, pal));
-                            ui.selectable_value(&mut st.filter, EdgeFilter::Type(t), label);
-                        }
-                    });
+                    egui::ComboBox::from_id_salt("quire-graph-edge-filter")
+                        .selected_text(st.filter.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut st.filter, EdgeFilter::All, "All links");
+                            ui.selectable_value(&mut st.filter, EdgeFilter::Typed, "Typed links");
+                            for t in types {
+                                let label = RichText::new(format!("● {t}")).color(type_color(&st.graph, &t, pal));
+                                ui.selectable_value(&mut st.filter, EdgeFilter::Type(t), label);
+                            }
+                        })
+                        .response
+                        .named("Links to show");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
@@ -202,6 +207,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
             });
             ui.add_space(space::TIGHT);
             let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+            let resp = resp.drawing_surface("Graph of linked notes");
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, radius::CARD, pal.panel);
             if st.graph.nodes.is_empty() {

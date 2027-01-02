@@ -10,6 +10,7 @@ use quire_canvas::{Edge, Node, NodeKind};
 
 use super::ink::{InkTool, Place};
 use super::{CanvasSurface, Drag, Editing, GRID, MenuTarget, Mode, ink};
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -110,6 +111,7 @@ impl CanvasSurface {
         let mut out = PanelOut::default();
         let avail = ui.available_rect_before_wrap();
         let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
+        let resp = resp.drawing_surface("Canvas");
         let focus_id = resp.id;
         if !self.fitted {
             self.fit(rect);

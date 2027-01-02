@@ -11,6 +11,7 @@ use super::sync_settings::{SyncForm, sync_settings};
 #[cfg(test)]
 use super::sync_settings::{SyncMode, SyncVia};
 use super::{modal, modal_body_height, modal_width};
+use crate::design::access::Access;
 use crate::design::icon::Icon;
 use crate::design::tokens::{font, height, space};
 use crate::theme::Palette;
@@ -185,10 +186,10 @@ fn editor_settings(ui: &mut Ui, ws: &mut Workspace) {
         });
         ui.end_row();
         ui.label("Font size");
-        ui.add(egui::Slider::new(&mut s.font_size, 11.0..=28.0).step_by(1.0));
+        ui.add(egui::Slider::new(&mut s.font_size, 11.0..=28.0).step_by(1.0)).named("Text size");
         ui.end_row();
         ui.label("Line width");
-        ui.add(egui::Slider::new(&mut s.line_width, 50..=160).suffix(" chars"));
+        ui.add(egui::Slider::new(&mut s.line_width, 50..=160).suffix(" chars")).named("Line width");
         ui.end_row();
         ui.label("Editor");
         ui.horizontal(|ui| {
@@ -205,7 +206,7 @@ fn editor_settings(ui: &mut Ui, ws: &mut Workspace) {
         ui.end_row();
         ui.label("Autosave after");
         let mut secs = s.autosave_ms as f32 / 1000.0;
-        if ui.add(egui::Slider::new(&mut secs, 0.3..=10.0).suffix(" s")).changed() {
+        if ui.add(egui::Slider::new(&mut secs, 0.3..=10.0).suffix(" s")).named("Seconds before saving").changed() {
             s.autosave_ms = (secs * 1000.0) as u64;
         }
         ui.end_row();
@@ -221,12 +222,16 @@ fn editor_settings(ui: &mut Ui, ws: &mut Workspace) {
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.spell_check, "Underline misspelled words");
             ui.add_enabled_ui(s.spell_check, |ui| {
-                egui::ComboBox::from_id_salt("spell-lang").selected_text(s.spell_language.replace('_', "-")).show_ui(ui, |ui| {
-                    for lang in crate::spell_ui::languages() {
-                        let label = lang.replace('_', "-");
-                        ui.selectable_value(&mut s.spell_language, lang, label);
-                    }
-                });
+                egui::ComboBox::from_id_salt("spell-lang")
+                    .selected_text(s.spell_language.replace('_', "-"))
+                    .show_ui(ui, |ui| {
+                        for lang in crate::spell_ui::languages() {
+                            let label = lang.replace('_', "-");
+                            ui.selectable_value(&mut s.spell_language, lang, label);
+                        }
+                    })
+                    .response
+                    .named("Language for spelling");
             });
         });
         ui.end_row();

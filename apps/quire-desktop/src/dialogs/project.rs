@@ -5,6 +5,7 @@ use egui::RichText;
 use quire_app::Workspace;
 
 use super::{modal, modal_width};
+use crate::design::access::Access;
 use crate::design::tokens::{font, space};
 use crate::theme::Palette;
 
@@ -33,7 +34,7 @@ pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut W
         ui.add_space(space::SNUG);
         egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Name");
-            let r = ui.add(egui::TextEdit::singleline(&mut st.p.name).hint_text("Website relaunch").desired_width(260.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut st.p.name).hint_text("Website relaunch").desired_width(260.0)).named("Name");
             if !st.focused {
                 r.request_focus();
                 st.focused = true;
@@ -48,10 +49,10 @@ pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut W
             });
             ui.end_row();
             ui.label("Due");
-            ui.add(egui::TextEdit::singleline(&mut st.p.due).hint_text("YYYY-MM-DD (optional)").desired_width(160.0));
+            ui.add(egui::TextEdit::singleline(&mut st.p.due).hint_text("YYYY-MM-DD (optional)").desired_width(160.0)).named("Due");
             ui.end_row();
             ui.label("Owner");
-            ui.add(egui::TextEdit::singleline(&mut st.p.owner).hint_text("optional").desired_width(160.0));
+            ui.add(egui::TextEdit::singleline(&mut st.p.owner).hint_text("optional").desired_width(160.0)).named("Owner");
             ui.end_row();
         });
         if let Some(e) = &st.error {

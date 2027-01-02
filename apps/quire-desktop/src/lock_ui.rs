@@ -6,6 +6,7 @@ use quire_app::vault::NotePath;
 use quire_app::vault::lock;
 use quire_app::{Command, Workspace};
 
+use crate::design::access::{Access, text_button};
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -185,14 +186,16 @@ impl LockDialog {
         if !choices.contains(&self.folder) {
             self.folder.clone_from(&choices[0]);
         }
-        egui::ComboBox::from_id_salt("quire-lock-folder").width(w.min(320.0)).selected_text(format!("{}/", self.folder)).show_ui(
-            ui,
-            |ui| {
+        egui::ComboBox::from_id_salt("quire-lock-folder")
+            .width(w.min(320.0))
+            .selected_text(format!("{}/", self.folder))
+            .show_ui(ui, |ui| {
                 for c in &choices {
                     ui.selectable_value(&mut self.folder, c.clone(), format!("{c}/"));
                 }
-            },
-        );
+            })
+            .response
+            .named("Folder");
     }
 
     fn remember_box(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -295,7 +298,7 @@ impl OverlayView for LockDialog {
             let mut go = false;
             let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str| -> egui::Response {
                 ui.label(label);
-                ui.add(TextEdit::singleline(text).password(true).hint_text(hint).desired_width(w.min(360.0)))
+                ui.add(TextEdit::singleline(text).password(true).hint_text(hint).desired_width(w.min(360.0))).named(label)
             };
             let first = match self.mode {
                 Mode::Lock => {
@@ -307,7 +310,7 @@ impl OverlayView for LockDialog {
                 }
                 Mode::Unlock if self.use_recovery => {
                     ui.label("Recovery key");
-                    let r = ui.add(TextEdit::singleline(&mut self.recovery).hint_text("XXXX-XXXX-…").desired_width(w.min(420.0)));
+                    let r = ui.add(TextEdit::singleline(&mut self.recovery).hint_text("XXXX-XXXX-…").desired_width(w.min(420.0))).named("Recovery key");
                     if self.seen.as_ref().is_some_and(|s| s.key_missing(&self.folder)) {
                         ui.add(
                             egui::Label::new(
@@ -550,7 +553,9 @@ impl Surface for LockedSurface {
             ui.label(RichText::new("Locked").size(font::HEADING).color(pal.strong));
             ui.label(RichText::new(format!("{} is in {folder}/, a locked folder.", plain.stem())).color(pal.muted));
             ui.add_space(space::ROOMY);
-            let r = ui.add(TextEdit::singleline(&mut self.pass).password(true).hint_text("Passphrase").desired_width(260.0));
+            let r = ui
+                .add(TextEdit::singleline(&mut self.pass).password(true).hint_text("Passphrase").desired_width(260.0))
+                .named("Passphrase");
             if !self.focused {
                 r.request_focus();
                 self.focused = true;
@@ -593,8 +598,7 @@ pub(crate) fn search_section(ui: &mut egui::Ui, ws: &Workspace, query: &str, pal
     for h in &hits {
         let r = ui
             .vertical(|ui| {
-                let t = ui
-                    .add(egui::Label::new(RichText::new(format!("🔓 {}", h.title)).strong().color(pal.strong)).sense(egui::Sense::click()));
+                let t = text_button(ui, egui::Label::new(RichText::new(format!("🔓 {}", h.title)).strong().color(pal.strong)), pal);
                 ui.add(egui::Label::new(RichText::new(&h.snippet).color(pal.muted)).wrap());
                 ui.add_space(space::SNUG);
                 t

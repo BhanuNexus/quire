@@ -20,6 +20,7 @@ use super::mouse::figure_source_start;
 use super::selections::all_selections;
 use super::theme_colors::theme_cx;
 use super::{BLINK, BOTTOM_MARGIN, DocView, FastEditor, TOP_MARGIN, a11y, editor_id};
+use crate::design::access::{Access, keep_clicks_from_what_is_below};
 use crate::design::tokens::{radius, stroke};
 use crate::theme::{FontSupport, Palette};
 use crate::view_ui::{self, ViewAction};
@@ -372,6 +373,7 @@ impl FastEditor {
                         let resp = ui
                             .interact(r, Id::unique(("quire-drawing-embed", doc_id.0, line)), Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand)
+                            .pressable(ui, "Edit the drawing", pal)
                             .on_hover_text("Click to edit the drawing");
                         if resp.clicked() {
                             open_drawing = Some(p);
@@ -391,7 +393,7 @@ impl FastEditor {
                     let key = Id::unique(("quire-view", doc_id.0, vb.open_line));
                     let prev_h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(80.0);
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 6.0), Vec2::new(cx.wrap, prev_h));
-                    let _ = ui.interact(r, key.with("cover"), Sense::click());
+                    keep_clicks_from_what_is_below(ui, r, key.with("cover"));
                     let mut child = ui.new_child(
                         UiBuilder::new()
                             .id_salt(key)
@@ -414,7 +416,7 @@ impl FastEditor {
                     let key = Id::unique(("quire-embed-height", doc_id.0, line));
                     let prev_h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(96.0);
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 4.0), Vec2::new(cx.wrap, prev_h));
-                    let _ = ui.interact(r, key.with("cover"), Sense::click());
+                    keep_clicks_from_what_is_below(ui, r, key.with("cover"));
                     new_view_rects.push(r);
                     embeds_drawn.push((line, e.clone(), r));
                     h += prev_h + 12.0;

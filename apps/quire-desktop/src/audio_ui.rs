@@ -6,6 +6,7 @@ use std::path::Path;
 use egui::{Rect, RichText, Stroke, UiBuilder};
 use quire_app::Workspace;
 
+use crate::design::access::keep_clicks_from_what_is_below;
 use crate::design::tokens::{font, inset, radius, stroke};
 use crate::theme::Palette;
 
@@ -48,7 +49,7 @@ pub(crate) fn wav_seconds(bytes: &[u8]) -> Option<f32> {
 
 pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, pal: &Palette, key: egui::Id) -> f32 {
     let path = ws.attachment_path(target);
-    let _ = ui.interact(rect, key.with("cover"), egui::Sense::click());
+    keep_clicks_from_what_is_below(ui, rect, key.with("cover"));
     let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     egui::Frame::NONE
         .fill(pal.bg)

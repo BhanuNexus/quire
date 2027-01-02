@@ -9,6 +9,7 @@ use quire_base::dates;
 use super::about::SOURCE_URL;
 use super::sync_devices::{DevicesPanel, sync_devices};
 use super::sync_storage::{dav_fields, remote_configured, remote_ready, s3_fields, sync_target};
+use crate::design::access::Access;
 use crate::design::parts::{danger_button, disclosure};
 use crate::design::tokens::{font, inset, radius, space};
 use crate::theme::Palette;
@@ -446,10 +447,11 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
             }
             SyncVia::Server => {
                 ui.label("Server");
-                ui.add(egui::TextEdit::singleline(&mut f.server).hint_text("https://sync.example.com").desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.server).hint_text("https://sync.example.com").desired_width(320.0))
+                    .named("Sync server");
                 ui.end_row();
                 ui.label("Server token");
-                ui.add(egui::TextEdit::singleline(&mut f.token).password(true).desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.token).password(true).desired_width(320.0)).named("Server token");
                 ui.end_row();
             }
             SyncVia::S3 => s3_fields(ui, f, pal),
@@ -468,7 +470,7 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
             ui.end_row();
         }
         ui.label("This device");
-        ui.add(egui::TextEdit::singleline(&mut f.device).desired_width(320.0));
+        ui.add(egui::TextEdit::singleline(&mut f.device).desired_width(320.0)).named("This device");
         ui.end_row();
         ui.label("");
         ui.horizontal(|ui| {
@@ -479,10 +481,10 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
         match f.mode {
             SyncMode::Create => {
                 ui.label("Passphrase");
-                ui.add(egui::TextEdit::singleline(&mut f.pass).password(true).desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.pass).password(true).desired_width(320.0)).named("Passphrase");
                 ui.end_row();
                 ui.label("Again");
-                ui.add(egui::TextEdit::singleline(&mut f.pass2).password(true).desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.pass2).password(true).desired_width(320.0)).named("Passphrase again");
                 ui.end_row();
             }
             SyncMode::Join => {
@@ -526,7 +528,8 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
                 });
                 ui.end_row();
                 ui.label("Passphrase");
-                ui.add(egui::TextEdit::singleline(&mut f.secret).password(true).hint_text("or recovery key").desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.secret).password(true).hint_text("or recovery key").desired_width(320.0))
+                    .named("Passphrase or recovery key");
                 ui.end_row();
             }
         }

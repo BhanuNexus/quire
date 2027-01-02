@@ -12,6 +12,7 @@ use quire_app::tasks_state::Action;
 use quire_app::vault::NotePath;
 use quire_app::vault::templates::Prompt;
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -38,21 +39,28 @@ fn fields(ui: &mut Ui, id: Id, column: Option<Column<'_>>, prompts: &[Prompt], a
                     for g in groups {
                         ui.selectable_value(pick, g.clone(), if g.is_empty() { "(none)" } else { g });
                     }
-                });
+                })
+                .response
+                .named(field);
             ui.end_row();
         }
         for p in prompts {
             ui.label(&p.key);
             let a = answers.entry(p.key.clone()).or_insert_with(|| p.default.clone());
             if p.options.is_empty() {
-                let r = ui.add(egui::TextEdit::singleline(a).desired_width(220.0).hint_text(&p.default));
+                let r = ui.add(egui::TextEdit::singleline(a).desired_width(220.0).hint_text(&p.default)).named(&p.key);
                 enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             } else {
-                egui::ComboBox::from_id_salt(id.with(("pick", &p.key))).selected_text(a.clone()).width(220.0).show_ui(ui, |ui| {
-                    for o in &p.options {
-                        ui.selectable_value(a, o.clone(), o);
-                    }
-                });
+                egui::ComboBox::from_id_salt(id.with(("pick", &p.key)))
+                    .selected_text(a.clone())
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for o in &p.options {
+                            ui.selectable_value(a, o.clone(), o);
+                        }
+                    })
+                    .response
+                    .named(&p.key);
             }
             ui.end_row();
         }
