@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `save_answer`, which saves an answer as a note, with its sources.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -76,8 +73,6 @@ fn save_answer(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     submit(cx, ext, a, "save_answer", &path, cs, &diff, &ContentHash::of(""), json!({"path": path}))
 }
 
-/// Footnotes for `save_answer`: each citation as `[[Note#Heading]] — “quote”`
-/// with a `quire:cite` comment, and the sources they name.
 fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(String, Vec<SourceRef>, Vec<String>), ToolOutput> {
     let mut out = String::new();
     let mut sources = Vec::new();
@@ -90,7 +85,6 @@ fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(Stri
         let text = cx.vault.read(&path).unwrap_or_default();
         let quote = s(c, "quote");
         let anchor = match c.get("version").and_then(Value::as_str) {
-            // A full anchor from `ask`: keep it.
             Some(_) => serde_json::from_value::<quire_app::intel::anchor::Anchor>(c.clone()).ok(),
             None => None,
         }

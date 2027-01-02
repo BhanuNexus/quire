@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A symlinked note file made while the server runs is never shown to an agent
-//! (`docs/design/0.14-agent-tools.md` §10). The vault listing skips links; the
-//! watcher reports a link as gone and `VaultEvent::regular` turns a change to one
-//! into a removal, so the index never reads through it, and a note swapped for a
-//! link leaves the index. `Visibility` checks folders, not files, so this is the
-//! rule that keeps a linked file out of every listing.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -25,7 +19,6 @@ use quire_mcp::{Server, ServerConfig, ToolRegistry};
 use serde_json::{Value, json};
 
 const NOW_MS: i64 = 1_793_577_600_000;
-/// A deny zone, and a client that may see only `Notes/`.
 const POLICY: &str = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"Private/\"\nrole = \"private\"\nmode = \"deny\"\n[clients.\"mcp:probe\"]\nallow_folders = [\"Notes/\"]\n";
 
 fn device() -> DeviceInfo {
@@ -68,7 +61,6 @@ fn call(srv: &Server, name: &str, args: &Value) -> Value {
     send(srv, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}}))
 }
 
-/// The note count of the connection text: "(N notes)".
 fn handshake_count(srv: &Server) -> usize {
     let r = send(
         srv,
@@ -78,7 +70,6 @@ fn handshake_count(srv: &Server) -> usize {
     text.split_once(" notes)").and_then(|(a, _)| a.rsplit('(').next()).unwrap().parse().unwrap()
 }
 
-/// Every read tool of the registry, with arguments that make it work on this vault.
 fn every_read_call() -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
     for t in ToolRegistry::standard().all() {
@@ -104,7 +95,6 @@ fn every_read_call() -> Vec<(&'static str, Value)> {
     out
 }
 
-/// What must never reach the agent.
 const HIDDEN: &[&str] = &[
     "privatezq",
     "outsidezq",
@@ -127,8 +117,6 @@ fn leaks(srv: &Server) -> Vec<String> {
     found
 }
 
-/// The vault of these tests: visible notes, a deny zone, a hidden folder and a folder the client
-/// may not see, and a note outside the vault.
 fn make_vault(dir: &Path) -> std::path::PathBuf {
     let root = dir.canonicalize().unwrap().join("vault");
     for (path, text) in [
@@ -146,8 +134,6 @@ fn make_vault(dir: &Path) -> std::path::PathBuf {
     root
 }
 
-/// The links of these tests: into a deny zone, out of the vault, into a hidden folder, to nothing,
-/// into a folder this client may not see; and a listed note swapped for a link.
 fn make_links(root: &Path) -> Vec<NotePath> {
     let link = |target: &Path, name: &str| std::os::unix::fs::symlink(target, root.join(name)).unwrap();
     link(&root.join("Private/diary.md"), "Notes/to-deny.md");
@@ -170,8 +156,6 @@ fn assert_nothing_shown(srv: &Server, links: &[NotePath], count: usize) {
     }
 }
 
-/// Driven without a watcher, in a known order: each link reported as a changed note (the worst a
-/// watcher could say, as for an event about a file that was swapped for a link before it was read).
 #[test]
 fn a_symlinked_note_is_never_shown_whatever_the_events_say() {
     let dir = tempfile::tempdir().unwrap();
@@ -193,12 +177,9 @@ fn a_symlinked_note_is_never_shown_whatever_the_events_say() {
     assert_eq!(handshake_count(&srv), 2, "Notes/a.md and Notes/swap.md");
     let links = make_links(&root);
     srv.vault_events(links.iter().map(|p| VaultEvent::Changed(p.clone())).collect());
-    // The swapped note left; nothing came.
     assert_nothing_shown(&srv, &links, 1);
 }
 
-/// The same with the real watcher, as a smoke test: it waits only for the swapped note to leave
-/// the index (with no assumption about the order of events), then checks nothing is shown.
 #[test]
 fn a_symlinked_note_made_while_the_server_runs_is_never_shown() {
     let dir = tempfile::tempdir().unwrap();
@@ -209,7 +190,6 @@ fn a_symlinked_note_made_while_the_server_runs_is_never_shown() {
     let swap = NotePath::new("Notes/swap.md");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
-        // Each request takes in the watcher's events first.
         let _ = call(&srv, "vault_info", &json!({}));
         if srv.index().read().get(&swap).is_none() {
             break;
@@ -220,9 +200,6 @@ fn a_symlinked_note_made_while_the_server_runs_is_never_shown() {
     assert_nothing_shown(&srv, &links, 1);
 }
 
-/// `ask`'s second guard (as `search` has): a source the call's `Visibility` lets through but the
-/// full check refuses is dropped before the sources are numbered. Here a note path in the index
-/// that is a link into the deny zone on disk (put there directly, as nothing in Quire does now).
 #[test]
 fn ask_drops_a_source_the_full_check_refuses() {
     let dir = tempfile::tempdir().unwrap();
@@ -246,9 +223,6 @@ fn ask_drops_a_source_the_full_check_refuses() {
     assert!(!text.contains("[2]"), "the one source left is [1]: {text}");
 }
 
-/// An agent's write to a note path that is a link: Quire's index never takes the text through the
-/// link. Whether the write replaced the link with a file or left it (no change to make), the index
-/// holds the path only as a regular file.
 #[test]
 fn a_write_to_a_link_never_indexes_through_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -276,7 +250,6 @@ fn a_write_to_a_link_never_indexes_through_it() {
     let srv = Server::with_config(v, None, cfg);
     srv.index().flush();
     for (tool, args) in [
-        // No change to make: the same value again.
         ("set_properties", json!({"path": "Notes/link.md", "set": {"status": "open"}})),
         ("append", json!({"path": "Notes/link.md", "text": "more"})),
     ] {

@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The inline scanners (wikilinks, tags, highlights, citations) and the
-//! verbatim-range finder: they finish, and their ranges are in order, separate
-//! and on character boundaries, for any text.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

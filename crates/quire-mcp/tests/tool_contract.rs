@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The shape of the tool registry that `docs/design/0.14-agent-tools.md` §2 and §3.3 fix, written
-//! before the steps that reach it (the first build step).
-//!
-//! Each test states the target, computes what the registry does today and compares it with a list
-//! of known gaps. A gap the registry still has must be in the list; a gap that is in the list but
-//! gone fails the test too, so the step that removes it also deletes its row. A new tool, or a
-//! change that opens a new gap, fails at once. The tests that pin a number the later steps change
-//! (the tool counts, the size of `tools/list`) pin today's number and keep the target in an
-//! `#[ignore]`d test that names the step which turns it on.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -23,15 +14,11 @@ use quire_mcp::tools::{Access, Grant};
 use quire_mcp::{Server, ServerConfig, ToolRegistry};
 use serde_json::{Value, json};
 
-/// The 0.14 contract of every tool that returns a list or a long text (the table of 3.3): its `limit`
-/// (default, maximum), whether it pages (`cursor` in, `next_cursor` out) and whether it reports a
-/// `total`. `None` for `limit`: no row limit (a text read in lines, or one answer).
 struct Row {
     tool: &'static str,
     limit: Option<(u64, u64)>,
     cursor: bool,
     total: bool,
-    /// Takes `max_tokens` (all but `vault_info`, whose `zones` are capped at 50 instead).
     tokens: bool,
 }
 
@@ -39,7 +26,6 @@ const fn row(tool: &'static str, limit: Option<(u64, u64)>, cursor: bool, total:
     Row { tool, limit, cursor, total, tokens: true }
 }
 
-/// The table of `docs/design/0.14-agent-tools.md` §3.3. Every tool here says `truncated`.
 const TABLE: &[Row] = &[
     row("search", Some((10, 50)), true, false),
     row("ask", Some((6, 20)), false, false),
@@ -59,11 +45,9 @@ const TABLE: &[Row] = &[
     row("view", None, true, false),
     row("read_version", None, true, false),
     row("canvas_read", None, false, false),
-    // `zones` is capped at 50 and says `truncated`; there is no `limit` and no `max_tokens`.
     Row { tool: "vault_info", limit: None, cursor: false, total: false, tokens: false },
 ];
 
-/// Today's gaps against [`TABLE`], each with the step that closes it (`docs/design/0.14-agent-tools.md` §8).
 const BOUNDS_GAPS: &[(&str, &str)] = &[];
 
 fn props(schema: &Value) -> &serde_json::Map<String, Value> {
@@ -71,7 +55,6 @@ fn props(schema: &Value) -> &serde_json::Map<String, Value> {
     schema["properties"].as_object().unwrap_or_else(|| EMPTY.get_or_init(serde_json::Map::new))
 }
 
-/// Every gap of the registry against [`TABLE`], as `tool: what`.
 fn bounds_gaps() -> BTreeSet<String> {
     let registry = ToolRegistry::standard();
     let mut gaps = BTreeSet::new();
@@ -120,22 +103,15 @@ fn bounds_gaps() -> BTreeSet<String> {
     gaps
 }
 
-/// The risk "A tool is unbounded again" (`docs/design/0.14-agent-tools.md` §6): every list tool is in [`TABLE`], takes `limit` with a minimum,
-/// a maximum and a default, takes `max_tokens`, and says `truncated`; a paged tool takes `cursor`
-/// and returns `next_cursor`.
 #[test]
 fn every_list_tool_is_bounded_or_a_known_gap() {
     let registry = ToolRegistry::standard();
-    // A tool that returns an array at the top level, and one with a cursor, must be in the table:
-    // a new one is checked by adding its row.
     for t in registry.all() {
         let spec = t.spec();
         let Some(out) = &spec.output_schema else { continue };
-        // Write tools answer with an outcome, not a list.
         if !matches!(spec.access, Access::Read | Access::Ask) {
             continue;
         }
-        // A list (an array at the top), or anything bounded or paged like one: a long read too.
         let lists = props(out).values().any(|p| p["type"] == "array");
         let input = props(&spec.input_schema);
         let bounded = ["cursor", "limit", "max_tokens", "max_rows", "k"].iter().any(|k| input.contains_key(*k))
@@ -161,11 +137,8 @@ fn every_list_tool_is_bounded_or_a_known_gap() {
     }
 }
 
-// ------------------------------------------------------------------ counts and size
-
 const ERAS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The tools `tools/list` offers a stdio client of `era`, with or without a write grant.
 fn listed(era: &str, write: bool) -> Vec<Value> {
     let srv =
         Server::with_config(Vault::in_memory(&[("A.md", "# A\n")]), None, ServerConfig { allow_write: write, ..ServerConfig::default() });
@@ -185,8 +158,6 @@ fn listed(era: &str, write: bool) -> Vec<Value> {
     reply["result"]["tools"].as_array().unwrap_or_else(|| panic!("{era}: {reply}")).clone()
 }
 
-/// G1: 33 tools to a client with a write grant and 19 to a read-only one, in every era (42 and 25
-/// before 0.14 removed the nine 0.8 tools).
 #[test]
 fn target_tool_counts() {
     for era in ERAS {
@@ -198,7 +169,6 @@ fn target_tool_counts() {
     assert_eq!(registry.offered_for(Grant::READ).count(), 19);
 }
 
-/// Names that clients accept everywhere: `^[a-z][a-z0-9_]{0,63}$` (G2).
 #[test]
 fn tool_names_match_the_portable_pattern() {
     for t in ToolRegistry::standard().all() {
@@ -211,21 +181,15 @@ fn tool_names_match_the_portable_pattern() {
     }
 }
 
-/// The bytes of the `tools` array a write-grant client gets in the newest era.
 fn list_bytes() -> usize {
     Value::Array(listed("2026-07-28", true)).to_string().len()
 }
 
-/// G2: `tools/list` for a write-grant client, measured when the bounds and cursors landed
-/// (`docs/design/0.14-agent-tools.md` §3.3, step 3): 43,327 bytes, of which the nine 0.8 tools took 3,054
-/// (before: 41,315 by the design, 41,264 measured on main at the start of 0.14).
 const BYTES_MEASURED: usize = 43_327;
-/// The nine 0.8 tools' entries in that list, with their commas.
 const BYTES_LEGACY_NINE: usize = 3_054;
 
 const BYTES_BASED_ON: usize = 5 * 290;
 
-/// G2 target: the list measured at step 3 without the nine 0.8 tools, plus 5%.
 #[test]
 fn target_tools_list_size() {
     let budget = (BYTES_MEASURED - BYTES_LEGACY_NINE) * 105 / 100 + BYTES_BASED_ON;
@@ -234,9 +198,6 @@ fn target_tools_list_size() {
     eprintln!("tools/list: {now} bytes (budget {budget})");
 }
 
-// ------------------------------------------------------------------ paging
-
-/// A tools/call on a stdio connection in the newest era.
 fn call(srv: &Server, name: &str, args: &Value) -> Value {
     let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
     let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
@@ -247,12 +208,10 @@ fn call(srv: &Server, name: &str, args: &Value) -> Value {
     reply["result"]["structuredContent"].clone()
 }
 
-/// A note with its own tag, property and task, so each list has a row per note.
 fn row_note(i: usize) -> String {
     format!("---\ntags: [t{i:03}]\np{i:03}: x\n---\n# Note {i}\n\n- [ ] task {i}\n")
 }
 
-/// Every row of a list, following `next_cursor`; `between` runs after the first page.
 fn all_pages(srv: &Server, tool: &str, array: &str, id: &dyn Fn(&Value) -> String, between: &dyn Fn()) -> (Vec<String>, usize) {
     let (mut ids, mut pages, mut cursor) = (Vec::new(), 0, None::<String>);
     loop {
@@ -273,13 +232,8 @@ fn all_pages(srv: &Server, tool: &str, array: &str, id: &dyn Fn(&Value) -> Strin
     }
 }
 
-/// A list tool, its array, a row's id, and the id note `i` gives.
 type ListCase<'a> = (&'a str, &'a str, &'a dyn Fn(&Value) -> String, &'a dyn Fn(usize) -> String);
 
-/// The risk "A tool is unbounded again" (`docs/design/0.14-agent-tools.md` §6): 600 rows, a call
-/// with no arguments, then `next_cursor` to the end: no row repeats or is missing. Again with a
-/// note added before the cursor and one removed after it between pages (keyset: still no repeat
-/// and no gap, and the removed one is gone).
 #[test]
 fn lists_page_to_the_end_without_repeats_or_gaps() {
     let notes: Vec<(String, String)> = (0..600).map(|i| (format!("N/Note {i:03}.md"), row_note(i))).collect();
@@ -301,7 +255,6 @@ fn lists_page_to_the_end_without_repeats_or_gaps() {
             assert!(unique.contains(&expect(i)), "{tool}: {} is missing", expect(i));
         }
 
-        // Between the first and second page: a note that sorts first is added, the last one removed.
         let srv = Server::with_config(Vault::in_memory(&files), None, ServerConfig::default());
         srv.index().flush();
         let change = || {
@@ -319,8 +272,6 @@ fn lists_page_to_the_end_without_repeats_or_gaps() {
     }
 }
 
-/// `neighbors` counts every note within its depth for `total` but shows and links only the first
-/// `limit`: no edge names a note it does not show.
 #[test]
 fn neighbors_counts_all_and_shows_the_first() {
     let notes: Vec<(String, String)> = (0..50).map(|i| (format!("Spoke {i:02}.md"), format!("# Spoke {i}\n\nsee [[Hub]]\n"))).collect();

@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! MCP over Streamable HTTP, end to end on loopback (`docs/design/0.9.md` §4.6, §4.7):
-//! the header validation matrix, Origin and Host checks, authentication,
-//! and a client that completes OAuth with a Client ID Metadata Document,
-//! then calls `search`.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -52,8 +48,6 @@ fn start(public_url: &str) -> Env {
         consent: consent.clone(),
         cimd: cimd::Policy { allow_http_loopback: true },
     };
-    // Every test here runs with other routes on the same port, as
-    // `quire-cli serve` mounts its web app: MCP must behave the same.
     let http = HttpServer::start_with(srv, cfg, |_| quire_mcp::http::Mount {
         router: axum::Router::new().fallback(|| async { "web app" }),
         consent_page: Some("/consent".into()),
@@ -134,7 +128,6 @@ fn requests_are_authenticated_and_validated() {
     let url = format!("{}/mcp", env.base);
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let auth = format!("Bearer {token}");
-    // No token: 401 pointing at the protected-resource metadata.
     let r = post(&url, &[ACCEPT], &modern("tools/list", &json!({})));
     assert_eq!(r.status, 401);
     let www = r.header("www-authenticate").unwrap();
@@ -144,7 +137,6 @@ fn requests_are_authenticated_and_validated() {
         "{www}"
     );
     assert_eq!(post(&url, &[ACCEPT, ("Authorization", "Bearer qmcp_wrong")], "{}").status, 401);
-    // The happy path.
     let r = mcp(&env, &token, "tools/list", None, &json!({}));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["result"]["resultType"], "complete");
@@ -152,7 +144,6 @@ fn requests_are_authenticated_and_validated() {
         r.json()["result"]["tools"].as_array().unwrap().iter().all(|t| t["annotations"]["readOnlyHint"] == true),
         "read scope: read tools"
     );
-    // Header matrix.
     let base_h = |extra: &[(&'static str, &'static str)]| {
         let mut h = vec![ACCEPT, ("Authorization", auth.as_str())];
         h.extend_from_slice(extra);
@@ -170,7 +161,6 @@ fn requests_are_authenticated_and_validated() {
         let r = post(&url, &headers, &call);
         assert_eq!((r.status, r.json()["error"]["code"].clone()), (400, json!(-32020)), "{want}: {}", r.body);
     }
-    // Base64 sentinel names are decoded before comparing.
     let enc = format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode("search"));
     let r = post(
         &url,
@@ -179,24 +169,20 @@ fn requests_are_authenticated_and_validated() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.json()["result"]["structuredContent"]["hits"].as_array().unwrap().iter().any(|h| h["path"] == "Rope Notes.md"));
-    // Accept must list both types.
     let r = post(
         &url,
         &[("Accept", "application/json"), ("Authorization", &auth), ("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/list")],
         &modern("tools/list", &json!({})),
     );
     assert_eq!(r.status, 400);
-    // Unknown method: 404 with a JSON-RPC error; unsupported version: 400.
     let r = mcp(&env, &token, "nope/nope", None, &json!({}));
     assert_eq!((r.status, r.json()["error"]["code"].clone()), (404, json!(-32601)));
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2030-01-01"}}}).to_string();
     let r = post(&url, &base_h(&[("MCP-Protocol-Version", "2030-01-01"), ("Mcp-Method", "tools/list")]), &body);
     assert_eq!((r.status, r.json()["error"]["code"].clone()), (400, json!(-32022)));
-    // Insufficient scope for a write tool: 403 naming the scope.
     let r = mcp(&env, &token, "tools/call", Some("create"), &json!({"name": "create", "arguments": {"path": "wiki/x.md", "content": "x"}}));
     assert_eq!(r.status, 403);
     assert!(r.header("www-authenticate").unwrap().contains("error=\"insufficient_scope\", scope=\"notes:propose\""));
-    // GET and DELETE: 405. Notifications: 202.
     assert_eq!(get(&url, &[("Authorization", &auth)]).status, 405);
     let mut del = agent().delete(&url).header("Authorization", &auth).call().unwrap();
     assert_eq!(del.status().as_u16(), 405);
@@ -207,7 +193,6 @@ fn requests_are_authenticated_and_validated() {
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
     );
     assert_eq!(r.status, 202);
-    // A legacy client: initialize, then plain requests with its version header (no session ids).
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "old", "version": "1"}}});
     let r = post(&url, &base_h(&[]), &init.to_string());
     assert_eq!(r.json()["result"]["protocolVersion"], "2025-06-18");
@@ -218,7 +203,6 @@ fn requests_are_authenticated_and_validated() {
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
     );
     assert!(r.json()["result"].get("resultType").is_none() && r.json()["result"]["tools"][1]["title"] == "Search notes");
-    // A removed 0.8 name says what to call instead, in a legacy era and a modern one, read-only or not.
     let r = post(
         &url,
         &base_h(&[("MCP-Protocol-Version", "2025-06-18")]),
@@ -257,10 +241,8 @@ fn origin_and_host_are_checked() {
     let body = modern("tools/list", &json!({}));
     assert_eq!(post(&url, &h(("Origin", "https://evil.example")), &body).status, 403, "a web page can't call it");
     assert_eq!(post(&url, &h(("Origin", "null")), &body).status, 403);
-    // DNS rebinding: the attacker's name resolves to 127.0.0.1, but Host gives it away.
     assert_eq!(post(&url, &h(("Host", "evil.example:7311")), &body).status, 403);
     assert_eq!(post(&url, &h(("Host", &*Box::leak(format!("localhost:{}", env.http.addr().port()).into_boxed_str()))), &body).status, 200);
-    // Behind a proxy: the public URL's origin and host are accepted.
     let env = start("https://notes.example.com");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let auth = format!("Bearer {token}");
@@ -282,7 +264,6 @@ fn origin_and_host_are_checked() {
     assert_eq!(prm["authorization_servers"][0], "https://notes.example.com");
 }
 
-/// Serve one JSON document (a client's metadata) on loopback.
 fn serve_doc(make: impl Fn(&str) -> String + Send + 'static) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
@@ -312,7 +293,6 @@ fn serve_doc(make: impl Fn(&str) -> String + Send + 'static) -> String {
     base
 }
 
-/// Every byte percent-encoded.
 fn pct(v: &str) -> String {
     v.bytes().fold(String::new(), |mut s, b| {
         let _ = write!(s, "%{b:02X}");
@@ -350,7 +330,6 @@ fn form(url: &str, fields: &[(&str, &str)]) -> Resp {
     post(url, &[("Content-Type", "application/x-www-form-urlencoded")], &body)
 }
 
-/// The `name=value` of the browser cookie an authorize page sets (`HttpOnly`).
 fn browser_cookie(r: &Resp) -> String {
     let set = r.header("set-cookie").unwrap_or_else(|| panic!("no cookie: {:?}", r.headers));
     assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax") && set.contains("Path=/oauth/authorize"), "{set}");
@@ -364,7 +343,6 @@ fn oauth_with_a_client_metadata_document_then_search() {
         json!({"client_id": format!("{me}/client.json"), "client_name": "Test Agent", "redirect_uris": ["http://127.0.0.1:9/callback"], "token_endpoint_auth_method": "none", "logo_uri": "http://127.0.0.1:1/tracker.png"}).to_string()
     });
     let client_id = format!("{doc_base}/client.json");
-    // 1. Unauthenticated call → 401 → protected-resource metadata → AS metadata.
     let r = post(&format!("{}/mcp", env.base), &[ACCEPT], &modern("tools/list", &json!({})));
     let www = r.header("www-authenticate").unwrap().to_string();
     let prm_url = www.split("resource_metadata=\"").nth(1).unwrap().split('"').next().unwrap();
@@ -375,7 +353,6 @@ fn oauth_with_a_client_metadata_document_then_search() {
     assert_eq!(asm["client_id_metadata_document_supported"], true);
     assert_eq!(asm["code_challenge_methods_supported"], json!(["S256"]));
     assert_eq!(asm["authorization_response_iss_parameter_supported"], true);
-    // 2. Authorize with PKCE.
     let verifier = "a".repeat(20) + "-b.c_d~e" + &"f".repeat(30);
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let redirect = "http://127.0.0.1:54321/callback";
@@ -397,7 +374,6 @@ fn oauth_with_a_client_metadata_document_then_search() {
         let qs: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect();
         get(&format!("{}/oauth/authorize?{}", asm["issuer"].as_str().unwrap(), qs.join("&")), &[])
     };
-    // Bad requests first: an unregistered redirect is never followed; others redirect with an error.
     let r = authorize(&[("redirect_uri", "https://evil.example/cb")]);
     assert_eq!(r.status, 400);
     assert!(r.header("location").is_none());
@@ -408,7 +384,6 @@ fn oauth_with_a_client_metadata_document_then_search() {
     assert!(r.header("location").unwrap().contains("error=invalid_target"));
     let r = authorize(&[("scope", "notes:admin")]);
     assert!(r.header("location").unwrap().contains("error=invalid_scope"));
-    // The real request waits for the person.
     let r = authorize(&[]);
     assert_eq!(r.status, 200);
     assert!(r.body.contains("Approve this request in Quire") && r.body.contains("Test Agent") && r.body.contains("127.0.0.1"));
@@ -421,14 +396,11 @@ fn oauth_with_a_client_metadata_document_then_search() {
     let port = doc_base.rsplit(':').next().unwrap();
     assert_eq!((req.client_name.as_str(), req.client_host.as_str()), ("Test Agent", format!("127.0.0.1:{port}").as_str()), "host and port");
     assert!(r.body.contains(req.verify_code()) && !req.verify_code().is_empty(), "the page shows the code Quire shows");
-    // The browser that started the request holds its secret in an HttpOnly cookie.
     let cookie = browser_cookie(&r);
     let browser = [("Cookie", cookie.as_str())];
     let wait_url = format!("{}/oauth/authorize/wait?request={}", env.base, req.id);
     assert_eq!(get(&wait_url, &browser).status, 200, "still waiting");
-    // 3. The person approves (Quire's dialog or `quire-cli mcp approve`).
     env.consent.decide(&req.id, true, quire_app::history_ops::now_ms()).unwrap();
-    // Someone who knows only the request id gets nothing.
     for stolen in [vec![], vec![("Cookie", format!("{}=forged", cookie.split('=').next().unwrap()))]] {
         let h: Vec<(&str, &str)> = stolen.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let r = get(&wait_url, &h);
@@ -446,7 +418,6 @@ fn oauth_with_a_client_metadata_document_then_search() {
     let code = param("code");
     assert!(!code.is_empty(), "{code:?}");
     assert_ne!(get(&wait_url, &browser).status, 303, "one code per approval");
-    // 4. Exchange the code: wrong verifier fails and burns it; a fresh code works.
     let token_url = format!("{}/oauth/token", env.base);
     let bad = form(
         &token_url,
@@ -501,22 +472,18 @@ fn oauth_with_a_client_metadata_document_then_search() {
     let access = t["access_token"].as_str().unwrap().to_string();
     let refresh = t["refresh_token"].as_str().unwrap().to_string();
     assert!(!std::fs::read_to_string(env.tokens.path()).unwrap().contains(&access), "stored hashed");
-    // 5. Call search with the token.
     let r = mcp(&env, &access, "tools/call", Some("search"), &json!({"name": "search", "arguments": {"query": "undo"}}));
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.json()["result"]["structuredContent"]["hits"].as_array().unwrap().iter().any(|h| h["path"] == "Rope Notes.md"));
-    // propose scope: writes become proposals even in direct zones.
     let r =
         mcp(&env, &access, "tools/call", Some("create"), &json!({"name": "create", "arguments": {"path": "wiki/New.md", "content": "x"}}));
     assert_eq!(r.json()["result"]["structuredContent"]["outcome"], "proposed", "{}", r.body);
-    // 6. Refresh rotates; revoking ends the family.
     let r2 = form(&token_url, &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)]);
     assert_eq!(r2.status, 200, "{}", r2.body);
     let access2 = r2.json()["access_token"].as_str().unwrap().to_string();
     assert_eq!(mcp(&env, &access2, "tools/list", None, &json!({})).status, 200);
     assert_eq!(form(&token_url, &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)]).status, 400);
     assert_eq!(mcp(&env, &access2, "tools/list", None, &json!({})).status, 401, "a replayed refresh token revokes the family");
-    // A denied request redirects with access_denied.
     let cookie = browser_cookie(&authorize(&[]));
     let req = env.consent.pending(quire_app::history_ops::now_ms()).remove(0);
     env.consent.decide(&req.id, false, quire_app::history_ops::now_ms()).unwrap();
@@ -585,15 +552,12 @@ fn subscriptions_stream_events() {
     assert!(got.contains("\"io.modelcontextprotocol/subscriptionId\":1"));
 }
 
-/// A revocation that can't be saved is not answered "revoked": the client
-/// would forget a token that still works.
 #[test]
 fn a_revocation_that_cant_be_saved_is_not_reported_done() {
     let env = start("");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let url = format!("{}/oauth/revoke", env.base);
     let works = || env.tokens.authenticate(&token, "", 1).is_some();
-    // The token store can't be locked for writing: a folder stands where its lock file goes.
     let lock = env.tokens.path().parent().unwrap().join("tokens.lock");
     let _ = std::fs::remove_file(&lock);
     std::fs::create_dir_all(&lock).unwrap();

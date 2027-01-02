@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli mcp` and `serve` load through the index's startup cache
-//! (`docs/design/0.14-index-startup.md` §3.6): a warm start answers every tool
-//! exactly as a cold one; a cache left stale by edits made while nothing ran
-//! is corrected; and a server starting while the app (the cache's writer)
-//! deletes and rewrites the cache still answers as a cold start.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -25,8 +20,6 @@ use serde_json::{Value, json};
 
 const NOW_MS: i64 = 1_793_577_600_000;
 
-/// An hour ago: older than the manifest's racy window, so a scan trusts the
-/// file's size and time.
 fn put(root: &Path, p: &str, text: &str) {
     let f = root.join(p);
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -70,7 +63,6 @@ fn config(state: &Path, cache: bool) -> ServerConfig {
 
 fn open(root: &Path, cache: bool) -> Server {
     let srv = Server::open_with(root.to_str().unwrap(), config(&root.parent().unwrap().join("state"), cache)).unwrap();
-    // Meaning search too: compared once its model is fitted.
     srv.index().flush_semantic();
     srv
 }
@@ -85,7 +77,6 @@ fn call(srv: &Server, name: &str, args: &Value) -> Value {
     reply["result"].take()
 }
 
-/// Every read tool's answer on this vault, as one text.
 fn answers(srv: &Server) -> String {
     let calls = [
         ("search", json!({"query": "rope undo"})),
@@ -110,7 +101,6 @@ fn answers(srv: &Server) -> String {
     out
 }
 
-/// The answers of a server that reads every note (no cache).
 fn cold(root: &Path) -> String {
     answers(&open(root, false))
 }
@@ -126,7 +116,6 @@ fn a_warm_start_answers_every_tool_as_a_cold_one() {
     vault(&root, 30);
     let want = cold(&root);
     assert!(!index_dir(&root).join("records.idx").exists(), "--no-cache writes no cache");
-    // The first start through the cache reads every note and writes the cache on exit.
     let first = open(&root, true);
     assert_eq!(first.index().notes_read(), 30);
     assert_eq!(answers(&first), want);
@@ -138,9 +127,6 @@ fn a_warm_start_answers_every_tool_as_a_cold_one() {
     assert_eq!(answers(&warm), want);
 }
 
-/// Edits made while nothing ran (one kept its size and time, so only the
-/// manifest's verify pass could see it; here the next scan sees the others):
-/// the server's warm start reads just the changed notes and answers as a cold one.
 #[test]
 fn a_stale_cache_is_detected_and_corrected() {
     let tmp = tempfile::tempdir().unwrap();
@@ -156,15 +142,11 @@ fn a_stale_cache_is_detected_and_corrected() {
     assert_eq!(srv.index().notes_read(), 3, "only the changed and new notes are read");
     assert_eq!(answers(&srv), want);
     drop(srv);
-    // The server wrote the corrected cache: the next start reads nothing.
     let next = open(&root, true);
     assert_eq!(next.index().notes_read(), 0);
     assert_eq!(answers(&next), want);
 }
 
-/// The app holds the writer lock and keeps deleting and rewriting the cache
-/// while `mcp` servers start: each answers as a cold start (a segment or index
-/// file that is missing or half there only costs parses) and none writes.
 #[test]
 fn a_server_starting_while_the_app_rewrites_the_cache_answers_as_a_cold_one() {
     let tmp = tempfile::tempdir().unwrap();
@@ -205,11 +187,6 @@ fn a_server_starting_while_the_app_rewrites_the_cache_answers_as_a_cold_one() {
     assert_eq!(answers(&warm), want);
 }
 
-/// The in-app MCP server shares the workspace's index. When the workspace
-/// switches vaults, a session connected for vault A never gets a note of
-/// vault B, not while the switch happens nor after it: it gets
-/// `vault_switching` until a server bound to B takes over, which answers
-/// from B with B's rules.
 #[test]
 fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -223,7 +200,6 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     let (a, b) = (open(&a_root), open(&b_root));
     let index = std::sync::Arc::new(IndexService::spawn());
     let state = tmp.path().join("state");
-    // Started before the app has opened the vault: "still opening", not "switching".
     let srv = Server::with_shared_index(a.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
     let r = call_raw(&srv, "search", &json!({"query": "rope undo"}));
     assert_eq!(r["result"]["structuredContent"]["error"], "vault_opening", "{r}");
@@ -239,7 +215,6 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
         ("ask", json!({"question": "what about rope undo?"})),
         ("vault_info", json!({})),
     ];
-    // Each call, during the switches: refused, or answered from A; never a B note.
     let session = |round: usize| -> (bool, String) {
         let (name, args) = &calls[round % calls.len()];
         let mut out = Vec::new();
@@ -248,20 +223,14 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
         srv.serve(std::io::Cursor::new(line.to_string()), &mut out).unwrap();
         let reply = String::from_utf8(out).unwrap();
         assert!(!reply.contains("betazq"), "vault B reached vault A's session through {name}: {reply}");
-        // The index held A before: a refusal says "switching", never "still opening".
         assert!(!reply.contains("vault_opening"), "{reply}");
         (reply.contains("vault_switching"), reply)
     };
-    // Bound to A, nothing switching: every call is answered.
     for round in 0..calls.len() {
         let (refused, reply) = session(round);
         assert!(!refused, "bound to A, nothing switching: {reply}");
     }
 
-    // Switch back and forth while the A session keeps calling.
-    // Four switch rounds (to B and back to A), each step taken only after the
-    // session made a call since the last one: calls interleave with every
-    // step of every switch, whatever the scheduler does.
     let (called, step) = std::sync::mpsc::channel::<()>();
     let switcher = {
         let index = std::sync::Arc::clone(&index);
@@ -286,7 +255,6 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     }
     switcher.join().unwrap();
     assert!(round >= 16, "a call before every step of the four switches ({round})");
-    // The switches ended on A, the server's own vault: it answers again, from A.
     for round in 0..calls.len() {
         let (refused, reply) = session(round);
         assert!(!refused, "bound to A again, A's session answers: {reply}");
@@ -294,7 +262,6 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     let back = call(&srv, "search", &json!({"query": "rope undo"})).to_string();
     assert!(back.contains("alphazq"), "{back}");
 
-    // The workspace ends on B: A's session is refused, its handshake too.
     index.detach();
     index.load_cached(b.clone(), Manifest::open(&b));
     index.flush();
@@ -306,7 +273,6 @@ fn a_session_on_a_shared_index_never_sees_another_vaults_notes() {
     srv.serve(std::io::Cursor::new(init.to_string()), &mut out).unwrap();
     let init = String::from_utf8(out).unwrap();
     assert!(init.contains(quire_mcp::server::VAULT_SWITCHING) && !init.contains("20 notes"), "{init}");
-    // The host started again for B answers from B, and nothing of A.
     let rebound = Server::with_shared_index(b.without_keys(), None, config(&state, true), std::sync::Arc::clone(&index));
     let got = call(&rebound, "search", &json!({"query": "rope undo"})).to_string();
     assert!(got.contains("betazq") && !got.contains("alphazq"), "{got}");
@@ -320,8 +286,6 @@ fn call_raw(srv: &Server, name: &str, args: &Value) -> Value {
     serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap()
 }
 
-/// Until the meaning model is built, `search` and `ask` say their results
-/// are by keyword only (`meaning: "loading"`); once it is, they don't.
 #[test]
 fn search_says_when_meaning_is_still_loading() {
     let tmp = tempfile::tempdir().unwrap();
@@ -350,9 +314,6 @@ fn search_says_when_meaning_is_still_loading() {
     }
 }
 
-/// A server on a shared index leaves PDF text to the workspace, which reads
-/// it from the vault the index holds: a PDF event from this server's vault
-/// never writes the index (after a switch it would land in another vault's).
 #[test]
 fn a_server_on_a_shared_index_writes_no_pdf_text() {
     let tmp = tempfile::tempdir().unwrap();
@@ -369,16 +330,11 @@ fn a_server_on_a_shared_index_writes_no_pdf_text() {
     srv.vault_events(vec![quire_app::vault::VaultEvent::AttachmentChanged(p.clone())]);
     index.flush();
     assert!(index.read().attachment(&p).is_none(), "the shared server wrote PDF text into the index");
-    // The same event's work, done by the workspace, does index it (so the PDF has text).
     quire_app::pdf_state::pdf_changed(&v, &index, &p);
     index.flush();
     assert!(index.read().attachment(&p).is_some());
 }
 
-/// What failed on macOS: `FSEvents` delivers creation events for files written
-/// just before the server started, after the load read them. Such an event
-/// for a file that didn't change must not give its note a new time (the
-/// cached start gives the file's).
 #[test]
 fn a_late_watcher_event_for_an_unchanged_note_keeps_its_time() {
     let tmp = tempfile::tempdir().unwrap();

@@ -1,21 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One parameter name per idea, every old spelling still works (goal G6 and the convention table
-//! of `docs/design/0.14-agent-tools.md` §3.2; the risk "An alias disagrees with its canonical
-//! name"), written before the step that adds the canonical names (the first build step; the
-//! aliases are the fourth).
-//!
-//! The table holds each (old, new) pair of the read tools with two values that give different
-//! results. Three checks per row: the old spelling gives different results for the two values (the
-//! fixture can tell them apart), the canonical spelling gives the same whole result as the old
-//! one, and with both given and different, the canonical one wins. A row that fails today is in
-//! [`NOT_YET`] with the step that fixes it; the test fails if that list is wrong in either
-//! direction.
-//!
-//! The names that need a note with history or a write grant are checked by
-//! [`write_and_history_aliases_agree`]: `diff` (`from`/`to` and `from_version`/`to_version`),
-//! `edit_section` (`heading` and `section`), `append` (`under_heading` and `section`) and
-//! `proposals` (`mine` and `actor`). `revert` takes `actor` as before (no old spelling).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -36,8 +20,6 @@ const NOTES: &[(&str, &str)] = &[
     ("Archive/Old.md", "---\ntags: [old]\nstatus: done\n---\n# Old\n\nshared words, long ago.\n"),
 ];
 
-/// One pair of spellings. `base` is the rest of the arguments; `canon` and `old` are a dotted path
-/// into the arguments and two values each (`filters.folder` is `{"filters": {"folder": …}}`).
 struct Pair {
     tool: &'static str,
     base: Value,
@@ -105,7 +87,6 @@ fn pairs() -> Vec<Pair> {
     ]
 }
 
-/// The rows that do not hold yet, as `tool old->canonical (check)`, and the step that makes them.
 const NOT_YET: &[(&str, &str)] = &[];
 
 fn with(base: &Value, path: &str, value: &Value) -> Value {
@@ -122,7 +103,6 @@ fn with(base: &Value, path: &str, value: &Value) -> Value {
     args
 }
 
-/// Both spellings at once.
 fn with_both(base: &Value, a: (&str, &Value), b: (&str, &Value)) -> Value {
     with(&with(base, a.0, a.1), b.0, b.1)
 }
@@ -147,12 +127,10 @@ fn aliases_agree_with_their_canonical_names_or_are_known_gaps() {
         let [old_a, old_b] =
             [call(&srv, p.tool, &with(&p.base, p.old.0, &p.old.1[0])), call(&srv, p.tool, &with(&p.base, p.old.0, &p.old.1[1]))];
         assert_ne!(old_a, old_b, "{}: the fixture must tell the two values apart", label("fixture"));
-        // The same value through the canonical name gives the same whole result.
         let canon_a = call(&srv, p.tool, &with(&p.base, p.canon.0, &p.canon.1[0]));
         if canon_a != old_a {
             failing.insert(label("same value"));
         }
-        // Both given and different: the canonical one wins.
         let both = call(&srv, p.tool, &with_both(&p.base, (p.canon.0, &p.canon.1[0]), (p.old.0, &p.old.1[1])));
         if both != canon_a || both == old_b {
             failing.insert(label("canonical wins"));
@@ -178,7 +156,6 @@ fn aliases_agree_with_their_canonical_names_or_are_known_gaps() {
     }
 }
 
-/// A server that may write, over a fresh copy of [`NOTES`] (with a `wiki/` note it writes directly).
 fn writer() -> Server {
     let mut notes: Vec<(&str, &str)> = NOTES.to_vec();
     notes.push(("wiki/Log.md", "# Log\n\n## Done\n\n- one\n\n## Next\n\n- two\n"));
@@ -191,11 +168,8 @@ fn text_of(srv: &Server, path: &str) -> String {
     call(srv, "view", &json!({"path": path}))["content"][0]["text"].as_str().unwrap_or_default().to_string()
 }
 
-/// The aliases of write tools, of `diff` and of `proposals`, each on fresh servers: the old and the
-/// canonical spelling give the same note and the same result, and with both the canonical one wins.
 #[test]
 fn write_and_history_aliases_agree() {
-    // edit_section: `heading` → `section`; append: `under_heading` → `section`.
     for (tool, base, canon, old) in [
         ("edit_section", json!({"path": "wiki/Log.md", "content": "- new", "mode": "append"}), "section", "heading"),
         ("append", json!({"path": "wiki/Log.md", "text": "- new"}), "section", "under_heading"),
@@ -211,7 +185,6 @@ fn write_and_history_aliases_agree() {
         assert_eq!(run(&with_both(&base, (canon, &json!("Done")), (old, &json!("Next")))), old_done, "{tool}: {canon} wins");
     }
 
-    // diff: `from`/`to` → `from_version`/`to_version`.
     let srv = writer();
     let v0 = call(&srv, "view", &json!({"path": "wiki/Log.md"}))["structuredContent"]["version"].clone();
     let _ = call(&srv, "append", &json!({"path": "wiki/Log.md", "text": "- three"}));
@@ -223,7 +196,6 @@ fn write_and_history_aliases_agree() {
     let both = call(&srv, "diff", &with(&with(&with(&base, "from_version", &v0), "to_version", &v1), "from", &v1));
     assert_eq!(both, old, "diff: from_version wins");
 
-    // proposals: `mine: false` → `actor: "all"`, `mine: true` → `actor: "me"`.
     let srv = writer();
     let _ = call(&srv, "append", &json!({"path": "Ideas.md", "text": "a suggestion"}));
     let mine = call(&srv, "proposals", &json!({"mine": true}));
@@ -235,7 +207,6 @@ fn write_and_history_aliases_agree() {
     assert_eq!(mine["structuredContent"]["total"], 1, "the fixture has one suggestion: {mine}");
 }
 
-/// `lines` as text (`"2-3"`) is the same range as `[2, 3]`, in the tool.
 #[test]
 fn lines_as_text_or_array() {
     let srv = Server::with_vault(Vault::in_memory(NOTES), None, false);
@@ -245,8 +216,6 @@ fn lines_as_text_or_array() {
     assert_eq!(array["structuredContent"]["lines"], json!([2, 3]));
 }
 
-/// `str_replace` with `all: true` replaces every occurrence and says how many (the successor of the
-/// 0.8 `replace_in_note`); without it, two occurrences are `not_unique` as before.
 #[test]
 fn str_replace_all_replaces_every_occurrence() {
     let srv = writer();
@@ -263,7 +232,6 @@ fn str_replace_all_replaces_every_occurrence() {
     let all = raw(json!({"path": "wiki/Log.md", "old_str": "- ", "new_str": "* ", "all": true}));
     assert_eq!(all["structuredContent"]["outcome"], "applied", "{all}");
     assert_eq!(all["structuredContent"]["replacements"], 2, "{all}");
-    // Every field of the result is in the tool's output schema.
     let registry = quire_mcp::ToolRegistry::standard();
     let schema = registry.get("str_replace").unwrap().spec().output_schema.clone().unwrap();
     for k in all["structuredContent"].as_object().unwrap().keys() {

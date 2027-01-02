@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Front matter: reading it, and editing it, on any text. Synced and shared notes
-//! reach this reader, so it must return, never panic or run away, and an edit must
-//! not change the text outside the field it names (P1).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

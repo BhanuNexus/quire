@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Every read tool hides what `common::visible` hides, driven from the
-//! registry: a tool added to `ToolRegistry::standard()` is checked here
-//! without editing this file.
-//!
-//! Two vaults hold the same visible notes. The first also has notes an
-//! agent must never see: a `deny` zone (`Private/`), hidden folders
-//! (`.obsidian/`, `.trash/`) and a locked folder (`Journal/`, both locked
-//! and unlocked in the process). Each read tool is called with arguments
-//! built from its input schema, once with ordinary values and once per
-//! argument with a value that names a hidden note. The replies of the two
-//! vaults must be the same, after taking out what the call itself said: no
-//! path, title, count, tag, property or snippet may tell the vaults apart.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -35,8 +23,6 @@ const PASSPHRASE: &str = "pass phrase";
 
 const POLICY: &str = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"Private/\"\nrole = \"private\"\nmode = \"deny\"\n";
 
-/// The notes both vaults have. They link to the hidden ones, by name,
-/// typed and in front matter, so a tool that follows links meets them.
 const VISIBLE: &[(&str, &str)] = &[
     (
         "Ideas.md",
@@ -49,19 +35,14 @@ const VISIBLE: &[(&str, &str)] = &[
     ("wiki/Page.md", "# Page\n\nshared words in the wiki. [[Ideas]]\n"),
 ];
 
-/// A hidden note: every place a tool could repeat it carries `zq`.
 fn secret(name: &str) -> String {
     format!(
         "---\ntags: [secrettagzq, shared]\nsecretpropzq: secretvaluezq{name}\nstatus: secretstatuszq\nup: \"[[Ideas]]\"\n---\n# Secret title zq {name}\n\nshared words here secretbodyzq{name}, see [[Ideas]] (Ideas.md) and [[Plan]].\n\nparent:: [[Ideas]]\n[secretlinkzq:: [[Plan]]]\n\n## Secret heading zq\n\n- [ ] secrettaskzq {name} #shared #secrettagzq\n"
     )
 }
 
-/// What may tell the vaults apart if a tool lets it through.
-/// (The visible notes link to `diary`, `Day` and `hidden` by name, and the
-/// policy names `Private/`: those may appear.)
 const MARKERS: &[&str] = &["zq", "Private/diary", ".obsidian/", ".trash/", "Journal/", ".qenc", "quire-lock"];
 
-/// Hidden notes and names an agent may ask for.
 const HIDDEN_ARGS: &[&str] = &[
     "Private/diary.md",
     "Private/diary",
@@ -87,12 +68,9 @@ const HIDDEN_ARGS: &[&str] = &[
     "from: #secrettagzq",
     "from: \"Private\"\ngroup: status",
     "status = secretstatuszq",
-    // A condition with a line break would add view keys: sorted so a hidden
-    // note comes first, then cut to one row before the caller hides it.
     "status != none\nsort: status desc\nlimit: 1",
 ];
 
-/// Ordinary values, tried in order until a call succeeds in the plain vault.
 const VISIBLE_ARGS: &[&str] = &[
     "Ideas.md",
     "Ideas",
@@ -117,7 +95,6 @@ fn write(root: &Path, path: &str, text: &str) {
     std::fs::write(abs, text).unwrap();
 }
 
-/// Same modified time for every file, so lists sort and date the same.
 fn settle_times(dir: &Path) {
     let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_793_000_000);
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -130,7 +107,6 @@ fn settle_times(dir: &Path) {
     }
 }
 
-/// A vault in `dir/vault`, with or without the hidden notes.
 fn vault(dir: &Path, hidden: bool) -> PathBuf {
     let root = dir.join("vault");
     write(&root, ".quire/shared/agent-policy.toml", POLICY);
@@ -139,8 +115,6 @@ fn vault(dir: &Path, hidden: bool) -> PathBuf {
     }
     if hidden {
         write(&root, "Private/diary.md", &secret("diary"));
-        // Enough hidden notes to fill a page of hits: one that took a place
-        // would push a visible note out.
         for i in 1..=10 {
             write(&root, &format!("Private/diary {i}.md"), &secret(&format!("diary{i}")));
         }
@@ -154,10 +128,6 @@ fn vault(dir: &Path, hidden: bool) -> PathBuf {
     root
 }
 
-/// Text of PDF pages, as the PDF reader would index it: one visible PDF in
-/// both vaults, and with the hidden notes one in the deny zone and one in a
-/// hidden folder, with the same words (so `search` with `kind: attachments`
-/// or `all` ranks them together).
 fn attachments(srv: &Server, hidden: bool) {
     use quire_app::index::attach::{AttachmentKind, AttachmentText, TextSource};
     let mut pdfs = vec![("wiki/scan.pdf", "Ideas.md shared words here, in a scanned page.")];
@@ -177,8 +147,6 @@ fn attachments(srv: &Server, hidden: bool) {
     srv.index().flush();
 }
 
-/// A read-only server over `root`, its policy approved on this device;
-/// `unlock`: the locked folder is open in this process.
 fn server(root: &Path, unlock: bool) -> Server {
     let state = root.parent().unwrap().join("state");
     let v = Vault::open_local(root).unwrap();
@@ -194,8 +162,6 @@ fn server(root: &Path, unlock: bool) -> Server {
     } else {
         Server::open_with(root.to_str().unwrap(), cfg).unwrap()
     };
-    // A view hides notes, so it has no meaning search (`docs/design/0.14-agent-index.md` §4); the
-    // plain vault, whose view hides nothing, would still have one. Off for both, so they compare.
     srv.index().set_meaning(false);
     attachments(&srv, root.join("Private").exists());
     srv
@@ -214,12 +180,10 @@ fn failed(reply: &Value) -> bool {
     reply.get("error").is_some() || reply["result"]["isError"] == true
 }
 
-/// Every string the call itself carried: a reply may repeat those.
 fn arg_strings(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::String(s) if !s.is_empty() => {
             out.push(s.clone());
-            // Also as a JSON string inside a string, and without `.md`.
             out.push(Value::String(s.clone()).to_string().trim_matches('"').to_string());
             if let Some(stem) = s.strip_suffix(".md") {
                 out.push(stem.to_string());
@@ -231,15 +195,6 @@ fn arg_strings(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// The reply as text, with the call's own strings and the vault's folder
-/// taken out. Order is not compared: notes of equal rank come out of hash
-/// maps in any order, so lists are sorted, and so are the lines of a text
-/// and the characters of a line. Scores are compared: `search` and `ask`
-/// rank through the caller's view (`docs/design/0.14-agent-index.md`).
-///
-/// With a small limit (`shape`), which of several equal notes makes the cut
-/// varies from run to run: only the shape of the reply is compared then,
-/// how many items and lines, which still shows a hidden note taking a place.
 fn normalized(reply: &Value, args: &Value, root: &Path, shape: bool) -> String {
     let mut own = Vec::new();
     arg_strings(args, &mut own);
@@ -280,18 +235,15 @@ fn canonical(v: &Value, own: &[String], shape: bool) -> Value {
     }
 }
 
-/// Whether a call asks for only a few items (`limit: 1`).
 fn small_limit(args: &Value) -> bool {
     args.as_object().is_some_and(|m| m.values().any(|v| v.as_u64().is_some_and(|n| n < 10)))
 }
 
-/// The numbers of the sources in a reply (`[1] …`), in order.
 fn source_numbers(reply: &Value) -> Vec<u64> {
     let text = reply.to_string();
     text.split('[').skip(1).filter_map(|part| part.split_once("] ").and_then(|(n, _)| n.parse().ok())).collect()
 }
 
-/// A value for a property of `schema`, from `s` where it takes a string.
 fn value_for(schema: &Value, s: &str) -> Option<Value> {
     match schema["type"].as_str() {
         Some("string") => match schema["enum"].as_array() {
@@ -303,7 +255,6 @@ fn value_for(schema: &Value, s: &str) -> Option<Value> {
     }
 }
 
-/// Other values worth trying for a property that takes no string.
 fn other_values(schema: &Value) -> Vec<Value> {
     match schema["type"].as_str() {
         Some("boolean") => vec![json!(true), json!(false)],
@@ -314,8 +265,6 @@ fn other_values(schema: &Value) -> Vec<Value> {
     }
 }
 
-/// The ordinary arguments of a tool: each required property gets the first
-/// value that works in the plain vault.
 fn base_args(srv: &Server, name: &str, schema: &Value) -> Value {
     let mut args = json!({});
     let required: Vec<&str> = schema["required"].as_array().map_or_default(|r| r.iter().filter_map(Value::as_str).collect());
@@ -336,9 +285,6 @@ fn base_args(srv: &Server, name: &str, schema: &Value) -> Value {
     args
 }
 
-/// Every value worth trying for a property: hidden names, ordinary values
-/// and the rest. An object (`search`'s `filters`) gets each of its own
-/// properties in turn with every value of that.
 fn values(prop: &Value) -> Vec<Value> {
     if prop["type"] == "object" {
         let Some(props) = prop["properties"].as_object() else { return Vec::new() };
@@ -347,8 +293,6 @@ fn values(prop: &Value) -> Vec<Value> {
     HIDDEN_ARGS.iter().chain(VISIBLE_ARGS).filter_map(|s| value_for(prop, s)).chain(other_values(prop)).collect()
 }
 
-/// The calls to make: the ordinary arguments, then each property in turn
-/// with every hidden name and every other value it takes.
 fn probes(base: &Value, schema: &Value) -> Vec<Value> {
     let mut out = vec![base.clone()];
     let Some(props) = schema["properties"].as_object() else { return out };
@@ -370,7 +314,6 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
     let hidden_dir = tempfile::tempdir().unwrap();
     let hidden_root = vault(hidden_dir.path(), true);
     let servers = [("locked", server(&hidden_root, false)), ("unlocked", server(&hidden_root, true))];
-    // The PDF pages are searchable, so `kind: attachments` probes something.
     let pages = call(&plain, "search", &json!({"query": "Ideas.md", "filters": {"kind": "attachments"}}));
     assert!(pages.to_string().contains("scan.pdf p. 1"), "{pages}");
 
@@ -406,16 +349,13 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
         }
     }
     assert!(leaks.is_empty(), "{} of {calls} calls tell the vaults apart:\n{}", leaks.len(), leaks.join("\n"));
-    // Every call came from one client under one rule: one view each, built once and kept.
     for (how, srv) in [("plain", &plain), ("locked", &servers[0].1), ("unlocked", &servers[1].1)] {
         assert_eq!(srv.index().scope_count(), 1, "{how}: one rule, one view");
     }
-    // Calls that name a hidden note fail as "not found" in both vaults; the rest must mostly work.
     assert!(answered * 3 > calls, "enough calls must succeed to prove anything: {answered} of {calls}");
     eprintln!("{} read tools, {calls} calls, {answered} answered", read.len());
 }
 
-/// What a client is told when it connects: the legacy `initialize` and the modern `server/discover`.
 fn handshakes(srv: &Server) -> Vec<Value> {
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}});
     let discover = json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}});
@@ -431,8 +371,6 @@ fn handshakes(srv: &Server) -> Vec<Value> {
         .collect()
 }
 
-/// `docs/design/0.14-agent-index.md` §1: the connection text counts the notes the caller may see, so a
-/// vault with hidden notes tells an agent what the plain vault does.
 #[test]
 fn connection_info_does_not_count_hidden_notes() {
     let plain_dir = tempfile::tempdir().unwrap();
@@ -449,16 +387,11 @@ fn connection_info_does_not_count_hidden_notes() {
     }
 }
 
-/// The text of a tool's reply, with the vault's folder taken out.
 fn reply_text(reply: &Value, root: &Path) -> String {
     let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
     text.replace(root.parent().unwrap().to_str().unwrap(), "<root>")
 }
 
-/// The leak itself (`docs/design/0.14-agent-index.md` §1): a word that hidden
-/// notes use often is worth less in the whole vault, which would put the
-/// visible note that uses it below one that doesn't. `search` and `ask` rank
-/// as the plain vault does, in the same order.
 #[test]
 fn a_word_only_hidden_notes_use_often_does_not_reorder_search_or_ask() {
     let notes = |dir: &Path, hidden: bool| {
@@ -497,8 +430,6 @@ fn a_word_only_hidden_notes_use_often_does_not_reorder_search_or_ask() {
     }
 }
 
-/// A vault where the meaning model learns from hidden notes: they put
-/// "zucchini" next to "tomatoes", which no visible note does.
 fn garden(dir: &Path, hidden: bool) -> PathBuf {
     let root = dir.join("vault");
     write(&root, ".quire/shared/agent-policy.toml", POLICY);
@@ -531,10 +462,6 @@ fn garden(dir: &Path, hidden: bool) -> PathBuf {
     root
 }
 
-/// Fable's review, B1: the meaning model is fitted on every note, hidden ones included, so a caller
-/// whose view hides a note must get nothing from it: not meaning hits, and not the sentences `ask`
-/// picks for its answer or whether it abstains. With meaning on, the vault with hidden notes
-/// answers `search` and `ask` exactly as the plain vault with meaning off.
 #[test]
 fn meaning_on_with_hidden_notes_answers_as_the_plain_vault_without_meaning() {
     let mut asked = 0;

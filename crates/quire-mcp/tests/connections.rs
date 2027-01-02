@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.11 security over MCP: a client limited to tags and folders never sees
-//! anything else (a seeded property test over every read tool), locked
-//! folders are invisible, a revoked client is refused, and "AI off" refuses
-//! everyone.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -24,8 +20,6 @@ fn device() -> DeviceInfo {
     DeviceInfo { id: "d_conn".into(), name: "t".into() }
 }
 
-/// A server for `root` whose policy file is approved on this device, for
-/// the stdio client `--client probe` (or unnamed).
 fn server(root: &std::path::Path, client: Option<&str>) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig {
@@ -60,7 +54,6 @@ fn run(srv: &Server, calls: &[(String, Value)]) -> Vec<Value> {
     String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
-/// xorshift64*: deterministic, no dependency.
 struct Rng(u64);
 
 impl Rng {
@@ -87,8 +80,6 @@ struct Note {
     tags: Vec<&'static str>,
 }
 
-/// Whether the client may see a note: under an allowed folder, or with an
-/// allowed tag (a tag `work/q4` counts as `work`; `workshop` doesn't).
 fn expected(n: &Note, tags: Option<&[&str]>, folders: Option<&[&str]>) -> bool {
     let in_folder = folders.is_some_and(|fs| fs.iter().any(|f| n.path.starts_with(&format!("{f}/"))));
     let tagged = tags.is_some_and(|ts| ts.iter().any(|t| n.tags.iter().any(|x| x == t || x.starts_with(&format!("{t}/")))));
@@ -115,7 +106,6 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             notes.push(Note { path, marker: format!("zqx{i}secret"), tags });
         }
         for (i, note) in notes.iter().enumerate() {
-            // A property holding the marker too: views group by it (`query_view`).
             let tags_line = note.tags.first().map_or_default(|t| format!("tags: [{t}]\n"));
             let fm = format!("---\n{tags_line}owner: {}\n---\n", note.marker);
             let mut inline = String::new();
@@ -126,8 +116,6 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             for _ in 0..2 {
                 let _ = write!(links, " [[Note{}]]", rng.below(n));
             }
-            // 0.12: typed links too, inline and in front matter, and a field
-            // named after the marker (a hidden note's field names are hidden).
             let fm = fm.replacen("---\n", &format!("---\nup: \"[[Note{}]]\"\n", rng.below(n)), 1);
             let typed = format!(
                 "parent:: [[Note{}]]\n[supports:: [[Note{}]]] and [{}:: [[Note{}]]]\n",
@@ -157,7 +145,6 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
         std::fs::write(root.join(".quire/shared/agent-policy.toml"), &policy).unwrap();
         let srv = server(&root, Some("probe"));
         let allowed: Vec<bool> = notes.iter().map(|n| expected(n, tags.as_deref(), folders.as_deref())).collect();
-        // Each call, and the note it names (whose path it may echo back in "not found").
         let mut calls = vec![
             call("vault_info", &json!({})),
             call("search", &json!({"query": "shared words"})),
@@ -177,7 +164,6 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
         ];
         let mut named: Vec<Vec<usize>> = vec![Vec::new(); calls.len()];
         for (i, note) in notes.iter().enumerate() {
-            // 0.12: a typed link to another note (that may be hidden) names both.
             let j = rng.below(n);
             calls.push(call("add_link", &json!({"path": note.path, "type": "related", "target": format!("Note{j}")})));
             named.push(vec![i, j]);
@@ -209,7 +195,6 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             }
             assert!(!all.contains(&note.marker), "seed {seed}: the text of {} leaked (policy {policy})", note.path);
             for (r, who) in replies.iter().zip(&named) {
-                // A call that named this note may say "no note at <its path>"; any other mention is a leak.
                 if !who.contains(&n) {
                     let text = r.to_string();
                     assert!(!text.contains(&note.path), "seed {seed}: the path of {} leaked in {text} (policy {policy})", note.path);
@@ -233,7 +218,6 @@ fn locked_folders_are_invisible_to_agents() {
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), "format = 1\ndefault = \"direct\"\n").unwrap();
     let v = Vault::open_local(&root).unwrap();
     lock_folder(&v, "Journal", Some("pass phrase"), Kdf::TEST, 1).unwrap();
-    // Even unlocked in some process: agents get nothing.
     let srv = server(&root, Some("probe"));
     let replies = run(
         &srv,
@@ -249,14 +233,12 @@ fn locked_folders_are_invisible_to_agents() {
             ("resources/list".into(), json!({})),
             call("create", &json!({"path": "Journal/Sneak.md", "content": "x"})),
             call("write", &json!({"path": "Journal/New.md", "text": "plain"})),
-            // 0.12: typed links and the hierarchy don't reach into it either.
             call("links", &json!({"path": "Open.md"})),
             call("hierarchy", &json!({"path": "Open.md"})),
         ],
     );
     let all: String = replies.iter().map(Value::to_string).collect();
     assert!(!all.contains("lockedmarker") && !all.contains("lockedpicture"), "{all}");
-    // Lists, search and links never mention the folder (calls that named a path may echo it in "not found").
     for r in replies.iter().filter(|r| [1, 2, 6, 9, 12, 13].contains(&r["id"].as_u64().unwrap_or(0))) {
         let t = r.to_string();
         assert!(!t.contains("Journal") && !t.contains(".qenc") && !t.contains("quire-lock"), "{t}");
@@ -281,11 +263,9 @@ fn a_revoked_client_is_refused_by_key_and_by_name() {
     assert!(srv.refusal().unwrap().contains("revoked"), "the CLI exits with this at start");
     let r = run(&srv, &[call("view", &json!({"path": "Plan.md"}))]);
     assert!(r[0]["error"]["message"].as_str().unwrap().contains("revoked"), "{r:?}");
-    // Without --client it reports the name "probe": refused the same way.
     let unnamed = server(&root, None);
     let r = run(&unnamed, &[call("view", &json!({"path": "Plan.md"}))]);
     assert!(r[0]["error"]["message"].as_str().unwrap().contains("revoked"), "{r:?}");
-    // Another client is fine.
     let other = server(&root, Some("other"));
     assert!(other.refusal().is_none());
     let r = run(&other, &[call("view", &json!({"path": "Plan.md"}))]);
@@ -305,8 +285,6 @@ fn ai_off_refuses_every_client() {
     assert!(r.iter().all(|x| x["error"]["message"].as_str().is_some_and(|m| m.contains("AI is off"))), "{r:?}");
 }
 
-/// Security review S-M2: a view's groups and total count only the notes the
-/// client may see.
 #[test]
 fn query_view_groups_and_totals_count_only_visible_notes() {
     let dir = tempfile::tempdir().unwrap();
@@ -333,8 +311,6 @@ fn query_view_groups_and_totals_count_only_visible_notes() {
     assert_eq!(r["result"]["structuredContent"]["total"], 1, "{r}");
 }
 
-/// 0.12 typed links: `links`, `hierarchy` and `add_link` see only what the
-/// client may, never walk through a hidden note, and write through review.
 #[test]
 fn typed_links_and_hierarchy_for_a_limited_client() {
     let dir = tempfile::tempdir().unwrap();
@@ -372,7 +348,6 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
         ],
     );
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap()["result"].clone();
-    // The call that names Hidden may say "no note at Hidden.md"; no other reply mentions it.
     let all: String = replies.iter().filter(|r| r["id"] != 8).map(Value::to_string).collect();
     assert!(!all.contains("zqx") && !all.contains("Hidden"), "a hidden note never shows: {all}");
 
@@ -397,7 +372,6 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
     let n = &by_id(5)["structuredContent"]["edges"];
     assert!(n.as_array().unwrap().iter().all(|e| e["type"] == "up"), "{n}");
 
-    // In the agent's zone the link is written; elsewhere it is a suggestion; a hidden target is "not found".
     assert_eq!(by_id(6)["structuredContent"]["outcome"], "applied", "{}", by_id(6));
     assert!(std::fs::read_to_string(root.join("wiki/Calculus.md")).unwrap().contains("related: \"[[Claim]]\"\n"));
     assert_eq!(by_id(7)["structuredContent"]["outcome"], "proposed", "{}", by_id(7));
@@ -406,8 +380,6 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
     assert!(hidden.contains("not_found"), "{hidden}");
 }
 
-/// Two visible notes that share only a hidden parent are not reported as
-/// siblings, and `next`/`previous` don't step through that parent either.
 #[test]
 fn siblings_under_a_hidden_parent_are_not_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -429,11 +401,9 @@ fn siblings_under_a_hidden_parent_are_not_reported() {
     let replies = run(&srv, &[call("hierarchy", &json!({"path": "Apple.md"})), call("hierarchy", &json!({"path": "Cherry.md"}))]);
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap()["result"]["structuredContent"].clone();
     let apple = by_id(1);
-    // Only the explicit `same` link (between two visible notes) is a sibling.
     let sibs: Vec<&str> = apple["siblings"].as_array().unwrap().iter().filter_map(|d| d["path"].as_str()).collect();
     assert_eq!(sibs, ["Date.md"], "{apple}");
     assert!(apple["next"].is_null() && apple["previous"].is_null(), "{apple}");
-    // Under a visible parent, siblings are as before.
     let cherry = by_id(2);
     let sibs: Vec<&str> = cherry["siblings"].as_array().unwrap().iter().filter_map(|d| d["path"].as_str()).collect();
     assert_eq!(sibs, ["Date.md"], "{cherry}");
@@ -441,8 +411,6 @@ fn siblings_under_a_hidden_parent_are_not_reported() {
     assert!(!replies.iter().map(Value::to_string).collect::<String>().contains("zqx"));
 }
 
-/// A server with no watcher: nothing tells it about changes on the disk, as for a lock made by
-/// another process before the watcher's event arrives.
 fn server_without_watcher(root: &std::path::Path) -> Server {
     let state = root.parent().unwrap().join("state");
     let vault = Vault::open_local(root).unwrap();
@@ -456,12 +424,10 @@ fn server_without_watcher(root: &std::path::Path) -> Server {
     srv
 }
 
-/// A note whose tag, property, task and words all carry `marker`.
 fn marked(marker: &str) -> String {
     format!("---\ntags: [{marker}tag]\n{marker}prop: x\n---\n# {marker} title\n\n{marker} words. #shared\n\n- [ ] {marker}task\n")
 }
 
-/// The listing tools, as `docs/design/0.14-agent-tools.md` §6 names them for the lock test.
 fn listings() -> Vec<(String, Value)> {
     vec![
         call("list", &json!({})),
@@ -473,9 +439,6 @@ fn listings() -> Vec<(String, Value)> {
     ]
 }
 
-/// Review B1 (`docs/design/0.14-agent-tools.md` §3.5): a folder another process locks is hidden
-/// from a running server's next call, with no rebuild of its index and no watcher event; a folder
-/// unlocked for good shows again; a nested folder hides alone.
 #[test]
 fn a_folder_locked_by_another_handle_hides_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -497,7 +460,6 @@ fn a_folder_locked_by_another_handle_hides_at_once() {
     }
     assert_eq!(notes(&before), 5);
 
-    // Another handle on the same folder, as another process would hold.
     let other = Vault::open_local(&root).unwrap();
     lock_folder(&other, "Work", Some("pass phrase"), Kdf::TEST, 1).unwrap();
     let locked = run(&srv, &listings());
@@ -520,9 +482,6 @@ fn a_folder_locked_by_another_handle_hides_at_once() {
     assert_eq!(notes(&nested), 4);
 }
 
-/// Review B2 (`docs/design/0.14-agent-tools.md` §3.5): a note reachable only through a symlinked
-/// folder never reaches a listing, even when its path got into the index (the vault walk skips it;
-/// this upserts it directly). Wherever the link leads, into a deny zone or to visible notes.
 #[cfg(unix)]
 #[test]
 fn a_note_below_a_symlinked_folder_is_never_listed() {
@@ -555,8 +514,6 @@ fn a_note_below_a_symlinked_folder_is_never_listed() {
     }
 }
 
-/// `recent_activity` hides an event whose `to` (a rename's new path) the caller may not see, as it
-/// hides one whose `path` it may not see.
 #[test]
 fn recent_activity_hides_a_rename_into_a_hidden_place() {
     let dir = tempfile::tempdir().unwrap();
@@ -585,7 +542,6 @@ fn recent_activity_hides_a_rename_into_a_hidden_place() {
     assert!(!all.contains("movedzq") && !all.contains("Private/"), "a rename into the deny zone leaks: {all}");
 }
 
-/// The connection text counts, for a client with a tag allow list, only the notes with its tags.
 #[test]
 fn a_tag_limited_clients_handshake_counts_its_notes() {
     let dir = tempfile::tempdir().unwrap();

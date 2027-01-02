@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The 0.9.0 security review's reproductions, kept as regression tests:
-//! the path guard on tools and resources (hidden folders, trashed private
-//! notes, links into deny zones and out of the vault), trust labels an
-//! unapproved policy can't lower, subscriptions to private notes, and the
-//! identity of unverified stdio clients.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -24,8 +19,6 @@ fn device() -> DeviceInfo {
     DeviceInfo { id: "d_sec".into(), name: "t".into() }
 }
 
-/// A vault on disk with a `Private/` deny zone (approved on this device), a
-/// trashed private note, and a file outside the vault.
 fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("vault");
@@ -45,7 +38,6 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
 fn server(root: &std::path::Path, allow_write: bool) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig { allow_write, device: Some(device()), state_dir: Some(state.clone()), ..ServerConfig::default() };
-    // The person approved the policy on this device (in the test's own state folder).
     let vault = Vault::open_local(root).unwrap();
     let store = AgentStore::open(&vault, device(), FixedClock::new(1_793_577_600_000));
     store.set_state_dir(Some(state));
@@ -118,7 +110,6 @@ fn what_replaced_the_0_8_tools_respects_deny_zones() {
         let r = call(name, args.clone());
         let t = r.to_string();
         assert!(!t.contains("SECRET") && !t.contains("secrettag"), "{name} {args}: {t}");
-        // Only an error may echo the path the agent asked for.
         assert!(r["result"]["isError"] == true || !t.contains("Private/"), "{name} {args}: {t}");
     }
     let raw = call("view", json!({"path": "raw/page.md"})).to_string();
@@ -143,7 +134,6 @@ fn links_into_deny_zones_and_out_of_the_vault() {
         assert_eq!(r["result"]["isError"], true, "{path}: {r}");
         assert!(!r.to_string().contains("SECRET"), "{path}: {r}");
     }
-    // Writing through the link is refused too.
     let r = run(&srv, &[req(1, "tools/call", &json!({"name": "create", "arguments": {"path": "Public/planted.md", "content": "x"}}))]);
     assert_eq!(r[0]["result"]["isError"], true, "{}", r[0]);
     assert!(!root.join("Private/planted.md").exists());
@@ -161,7 +151,6 @@ fn unapproved_policy_relabels_raw() {
     let (trust, text) = fenced(&srv);
     assert_eq!(trust, "untrusted");
     assert_eq!(text.to_lowercase().matches("</untrusted-source>").count(), 1, "the note can't close its block in capitals: {text}");
-    // A synced policy file calls raw/ the person's notes; nobody approved it here.
     let relabel = PRIVATE_POLICY.replace("role = \"raw\"", "role = \"human\"");
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), relabel).unwrap();
     let srv = server_unapproved(&root);
@@ -170,7 +159,6 @@ fn unapproved_policy_relabels_raw() {
     assert!(text.starts_with("<untrusted-source"), "still fenced: {text}");
 }
 
-/// A server whose state folder holds the earlier approval only.
 fn server_unapproved(root: &std::path::Path) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig { device: Some(device()), state_dir: Some(state), ..ServerConfig::default() };
@@ -220,14 +208,11 @@ fn an_unverified_client_keeps_its_first_name() {
     let vault = Vault::open_local(&root).unwrap();
     let store = AgentStore::open(&vault, device(), FixedClock::new(1_793_577_600_000));
     let ids: std::collections::BTreeSet<String> = store.log(&LedgerQuery::default()).into_iter().map(|e| e.actor.id).collect();
-    // stdio answers two requests at a time, so which name came first varies.
     assert_eq!(ids.len(), 1, "one identity per process: {ids:?}");
     let id = ids.into_iter().next().unwrap();
     assert!(id.ends_with('?') && id.starts_with("mcp:"), "never a verified client's id: {id}");
 }
 
-/// A note a shell wrote has no record of its writer, and neither does one the person typed.
-/// Saying `human` for both told the next agent that a person stands behind the text.
 #[test]
 fn a_note_no_record_covers_is_by_unknown() {
     let (_dir, root) = setup();
@@ -243,8 +228,6 @@ fn a_note_no_record_covers_is_by_unknown() {
     assert_eq!(last("wiki/Mine.md"), "unknown", "the record is about the text before");
 }
 
-/// Text from an import stays fenced when an agent copies it into a trusted folder, also in an
-/// old version and in a diff.
 #[test]
 fn a_copied_claim_stays_untrusted() {
     let (_dir, root) = setup();

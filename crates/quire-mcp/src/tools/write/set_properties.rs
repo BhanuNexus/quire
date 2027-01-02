@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `set_properties`, which sets front-matter properties.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, EXPECTED, EditOp, FmValue, Tool, ToolCx, ToolOutput, Value, edit, json, list, outcome_schema, props, tool,
@@ -41,7 +38,6 @@ fn set_properties(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     edit(cx, ext, a, "set_properties", &EditOp::Properties { set, remove })
 }
 
-/// A JSON value as a front-matter value (`None` for null: remove).
 fn fm_value(v: &Value) -> Option<FmValue> {
     match v {
         Value::Null => None,

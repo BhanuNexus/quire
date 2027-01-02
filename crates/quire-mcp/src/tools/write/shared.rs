@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What several write tools share: the schema pieces, the run id, and the
-//! path that submits a change (asking the client first when it may approve).
 
 use super::{
     Actor, CallExt, Change, ChangeSet, ContentHash, Decision, EditOp, NotePath, OpKind, Route, RunId, StatePayload, SubmitOutcome, ToolCx,
@@ -75,7 +73,6 @@ pub(super) fn run_arg(a: &Value) -> Result<Option<RunId>, ToolOutput> {
     }
 }
 
-/// Whether `cs` would become a proposal for this caller (not applied, not refused).
 pub(super) fn would_propose(cx: &ToolCx<'_>, cs: &ChangeSet) -> bool {
     let route = |p: &NotePath, op| cx.agent.effective_mode(cx.actor, p, op).route(op);
     let routes: Vec<Route> = cs
@@ -91,7 +88,6 @@ pub(super) fn would_propose(cx: &ToolCx<'_>, cs: &ChangeSet) -> bool {
     routes.iter().all(|r| matches!(r, Route::Propose | Route::Apply)) && routes.contains(&Route::Propose)
 }
 
-/// Paths a change set touches.
 pub(super) fn paths(cs: &ChangeSet) -> Vec<&NotePath> {
     cs.changes
         .iter()
@@ -102,9 +98,7 @@ pub(super) fn paths(cs: &ChangeSet) -> Vec<&NotePath> {
         .collect()
 }
 
-/// Submit `cs`, asking the client first when it may approve changes itself.
 #[expect(clippy::too_many_arguments, reason = "the change, how to describe it, and the call it came from")]
-/// `before`/`after` describe the change for the approval form.
 pub(super) fn submit(
     cx: &ToolCx<'_>,
     ext: &CallExt<'_>,
@@ -134,7 +128,6 @@ pub(super) fn submit(
             });
             match sealed {
                 Ok(state) => ToolOutput::InputRequired { requests: mrtr::approval_request(path.as_str(), diff), state },
-                // D2: no state under a zero nonce; nothing is written.
                 Err(e) => ToolOutput::Err {
                     code: "no_randomness",
                     message: format!("Quire can't ask for approval right now ({e}); nothing was written."),
@@ -155,7 +148,6 @@ pub(super) fn submit(
                     }
                 };
                 if payload.base_version != base.as_str() {
-                    // The note changed while the person decided: ask about the new change.
                     return ask_again();
                 }
                 match mrtr::decision(responses) {
@@ -183,7 +175,6 @@ pub(super) fn submit(
                             ext.served.store(&t);
                             cx.upsert(p.clone(), t);
                         }
-                        // A link is not a note: never read through it.
                         Ok(None) => cx.remove(p.clone()),
                         Err(_) => {}
                     }
@@ -196,8 +187,6 @@ pub(super) fn submit(
     }
 }
 
-/// Write a change the person approved in the agent's client:
-/// as the person, with the agent recorded as the source.
 pub(super) fn apply_approved(cx: &ToolCx<'_>, path: &NotePath, mut cs: ChangeSet, extra: Value) -> ToolOutput {
     let mut approver = Actor::human(&cx.agent.device().id);
     approver.via = Via::ClientApproval;
@@ -209,7 +198,6 @@ pub(super) fn apply_approved(cx: &ToolCx<'_>, path: &NotePath, mut cs: ChangeSet
                 for (p, _) in versions {
                     match cx.vault.read_regular(p) {
                         Ok(Some(t)) => cx.upsert(p.clone(), t),
-                        // A link is not a note: never read through it.
                         Ok(None) => cx.remove(p.clone()),
                         Err(_) => {}
                     }
@@ -224,9 +212,6 @@ pub(super) fn apply_approved(cx: &ToolCx<'_>, path: &NotePath, mut cs: ChangeSet
     }
 }
 
-/// Apply `op` to `path` with optimistic concurrency, then submit.
-/// The one path every edit tool takes: read, apply `op`, check the
-/// version, then submit (applied, or a proposal under review).
 pub(crate) fn edit(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value, tool: &str, op: &EditOp) -> ToolOutput {
     let path = match existing(cx, a, "path") {
         Ok(p) => p,
@@ -238,7 +223,6 @@ pub(crate) fn edit(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value, tool: &str, op
     };
     let Ok(current) = cx.vault.read(&path) else { return ToolOutput::error("not_found", format!("Couldn't read {path}.")) };
     let current_v = ContentHash::of(&current);
-    // With a pending suggestion of its own, an agent edits that (it is amended).
     let pending = own_pending(cx, &path);
     let on_pending = pending.is_some();
     let working = pending.unwrap_or_else(|| current.clone());
@@ -296,8 +280,6 @@ pub(crate) fn edit(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value, tool: &str, op
         run,
         sources,
         title: title_for(tool, &path),
-        // Written on top of its pending text: the store replaces that text
-        // instead of merging the edit into it a second time.
         expected: vec![(path.clone(), if on_pending { working_v } else { current_v.clone() })],
         ..ChangeSet::default()
     };
