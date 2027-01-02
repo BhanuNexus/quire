@@ -60,7 +60,7 @@ pub enum PackPick<'a> {
 
 impl AiLocalSettings {
     pub fn turn_pack_on(&mut self, picks: &[PackPick<'_>]) {
-        if !self.pack && !self.experimental {
+        if !self.pack_on() {
             self.llm = false;
             self.ocr = false;
             self.embeddings = false;
@@ -113,14 +113,13 @@ mod tests {
         if std::env::var_os(EXPERIMENTAL_ENV).is_some() {
             return;
         }
-        let old: AiLocalSettings =
-            toml::from_str("experimental = false\nllm = true\nocr = true\nembeddings = true\nllm_model = \"qwen3-1.7b-q4km\"\n").unwrap();
-        assert!(!old.pack && !old.llm_on() && !old.ocr_on() && !old.embeddings_on() && !old.on_device(), "nothing starts");
+        let pack_off = AiLocalSettings { ocr: true, ..ticked_with_the_pack_off() };
+        assert!(!pack_off.llm_on() && !pack_off.ocr_on() && !pack_off.embeddings_on() && !pack_off.on_device(), "nothing starts");
         let ocr_only = AiLocalSettings { pack: true, ocr: true, ..AiLocalSettings::default() };
         assert!(ocr_only.ocr_on() && !ocr_only.llm_on() && !ocr_only.embeddings_on());
         assert!(!ocr_only.on_device(), "voice on this computer still needs the experimental switch");
         let exp = AiLocalSettings { experimental: true, llm: true, ..AiLocalSettings::default() };
-        assert!(exp.llm_on(), "the older switch still works");
+        assert!(exp.llm_on(), "the experimental switch turns them on too");
         assert_eq!(AiLocalSettings::default().llm_model, "", "the pack dialog chooses a model");
         let text = toml::to_string(&AiLocalSettings { pack: true, ..AiLocalSettings::default() }).unwrap();
         assert!(text.contains("pack = true"));
@@ -128,33 +127,8 @@ mod tests {
         assert!(back.pack);
     }
 
-    #[test]
-    fn the_pack_clears_0_13_keys_whatever_the_env_switch() {
-        let mut a = ticked_under_0_13();
-        a.turn_pack_on(&[PackPick::Ocr]);
-        assert!(a.pack && a.ocr && !a.llm && !a.embeddings && a.llm_model.is_empty(), "{a:?}");
-        let mut a = ticked_under_0_13();
-        a.turn_pack_on(&[]);
-        assert!(a.pack && !a.llm && !a.embeddings && a.llm_model.is_empty(), "{a:?}");
-        let mut a = AiLocalSettings { experimental: true, ..ticked_under_0_13() };
-        a.turn_pack_on(&[]);
-        assert!(a.llm && a.embeddings && a.llm_model == "qwen3-1.7b-q4km", "the stored experimental switch made them live");
-        if env_on() {
-            assert!(ticked_under_0_13().on_device(), "the child runs with the switch");
-            return;
-        }
-        assert!(std::env::var_os(EXPERIMENTAL_ENV).is_none(), "{EXPERIMENTAL_ENV} set to something other than 1");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "settings::ai_local::tests::the_pack_clears_0_13_keys_whatever_the_env_switch", "--test-threads=1"])
-            .env(EXPERIMENTAL_ENV, "1")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    fn ticked_under_0_13() -> AiLocalSettings {
-        toml::from_str("experimental = false\nllm = true\nocr = false\nembeddings = true\nllm_model = \"qwen3-1.7b-q4km\"\n").unwrap()
+    fn ticked_with_the_pack_off() -> AiLocalSettings {
+        AiLocalSettings { llm: true, embeddings: true, llm_model: "qwen3-1.7b-q4km".into(), ..AiLocalSettings::default() }
     }
 
     #[test]
@@ -162,12 +136,12 @@ mod tests {
         if std::env::var_os(EXPERIMENTAL_ENV).is_some() {
             return;
         }
-        let mut a = ticked_under_0_13();
+        let mut a = ticked_with_the_pack_off();
         a.turn_pack_on(&[PackPick::Ocr]);
         assert!(a.pack && a.engine && a.ocr_on());
-        assert!(!a.llm_on() && !a.embeddings_on(), "the 0.13 choices stay asleep");
-        assert_eq!(a.llm_model, "", "the old model is not the chosen one");
-        let mut a = ticked_under_0_13();
+        assert!(!a.llm_on() && !a.embeddings_on(), "what was ticked before the pack was turned off stays asleep");
+        assert_eq!(a.llm_model, "", "the earlier model is not the chosen one");
+        let mut a = ticked_with_the_pack_off();
         a.turn_pack_on(&[PackPick::Llm("qwen3.5-4b-q4km")]);
         assert!(a.llm_on() && !a.ocr_on() && !a.embeddings_on());
         assert_eq!(a.llm_model, "qwen3.5-4b-q4km");
@@ -175,10 +149,10 @@ mod tests {
         assert!(a.llm_on() && a.ocr_on() && a.llm_model == "qwen3.5-4b-q4km");
         a.turn_pack_on(&[PackPick::Embed("bge-small-en-v1.5")]);
         assert!(a.embeddings_on() && a.embed_model == "bge-small-en-v1.5");
-        let mut a = AiLocalSettings { experimental: true, ..ticked_under_0_13() };
+        let mut a = AiLocalSettings { experimental: true, ..ticked_with_the_pack_off() };
         a.turn_pack_on(&[PackPick::Ocr]);
         assert!(a.llm_on() && a.embeddings_on() && a.llm_model == "qwen3-1.7b-q4km", "the experimental switch made them live");
-        let mut a = ticked_under_0_13();
+        let mut a = ticked_with_the_pack_off();
         a.turn_pack_on(&[]);
         assert!(a.pack && !a.llm_on() && !a.ocr_on() && !a.embeddings_on());
     }
