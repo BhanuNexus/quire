@@ -13,7 +13,7 @@
 //!
 //! Reviewing and deciding proposals is in `ops.rs`; undoing in `revert.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -22,13 +22,15 @@ use quire_markdown::frontmatter;
 use quire_vault::{ContentHash, NotePath, Vault};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::actor::{Actor, ActorKind, Clock, DeviceInfo, Op, Provenance, SourceRef, Trust};
+use crate::actor::{Actor, ActorKind, Clock, DeviceInfo, Op, Provenance, Trust};
 use crate::approval::{APPROVED_INSTRUCTIONS_FILE, APPROVED_POLICY_FILE, DeviceState, StateDir};
 use crate::change::{Change, ChangeSet, SubmitOutcome, Violation, WriteError};
 use crate::contract::{Contract, parse_all};
 use crate::ids::{BatchId, ProposalId};
 use crate::inbox::InboxStore;
 use crate::ledger::{Ledger, LedgerEntry, LedgerQuery};
+use crate::origin::Basis;
+use crate::origin_store::{Given, OriginCache, Recorded};
 use crate::policy::{Mode, OpKind, POLICY_PATH, Policy, Route, Widening, ZoneRole, hard_rule, rank, stricter_limits, strictest, widenings};
 use crate::proposal::{Proposal, ProposalChange, ProposalFilter, ProposalStatus, ProposalStore, ProposalSummary};
 
@@ -143,14 +145,6 @@ impl PolicyState {
     }
 }
 
-/// Who last wrote each note, from the ledger (`docs/design/0.9.md` §C.1 `last_actor`).
-#[derive(Default)]
-struct LastActors {
-    stamp: Vec<(NotePath, Option<std::time::SystemTime>)>,
-    map: HashMap<NotePath, (Actor, i64)>,
-    imported: HashSet<NotePath>,
-}
-
 /// Tags per note, with the file's modification time when read.
 type TagCache = HashMap<NotePath, (Option<std::time::SystemTime>, Vec<String>)>;
 
@@ -168,22 +162,16 @@ struct Inner {
     state: RwLock<Arc<StateStore>>,
     /// Held while a rate counter file is read and rewritten.
     rate: Mutex<()>,
-    last: RwLock<LastActors>,
     /// Tags per note for allow lists, by modification time (0.11).
     tags: Mutex<TagCache>,
     /// The cached part of each actor's visibility, by actor id.
     rules: Mutex<HashMap<String, Arc<Rules>>>,
-    /// Untrusted text each agent was given, by actor id ([`AgentStore::gave_untrusted`]).
-    given: Mutex<HashMap<String, Vec<(String, i64)>>>,
+    given: Mutex<HashMap<String, Vec<Given>>>,
+    origins: Mutex<OriginCache>,
     /// Who decides on suggestions through this store: the person in the app, unless
     /// [`AgentStore::decided_from_command_line`] said otherwise.
     decider: RwLock<Option<Actor>>,
 }
-
-/// How long an agent that was given untrusted text has what it writes marked as based on it.
-const GIVEN_MS: i64 = 12 * 3_600_000;
-/// How many untrusted sources are remembered per agent (the newest).
-const GIVEN_MAX: usize = 16;
 
 /// Agent state of one vault on this device. Cheap to clone.
 #[derive(Clone)]
@@ -403,10 +391,10 @@ impl AgentStore {
                 caps: RwLock::new(HashMap::new()),
                 state: RwLock::new(Arc::new(state)),
                 rate: Mutex::new(()),
-                last: RwLock::new(LastActors::default()),
                 tags: Mutex::new(HashMap::new()),
                 rules: Mutex::new(HashMap::new()),
                 given: Mutex::new(HashMap::new()),
+                origins: Mutex::new(OriginCache::default()),
                 decider: RwLock::new(None),
             }),
         }
@@ -643,7 +631,7 @@ impl AgentStore {
         let paths = self.resolve(path).map_or_else(|_| vec![path.clone()], |r| vec![r.path, r.real]);
         let raw =
             paths.iter().any(|p| st.active().iter().chain([&&Policy::default()]).any(|pol| pol.role_of(p.as_str()) == Some(ZoneRole::Raw)));
-        if raw || paths.iter().any(|p| self.imported(p)) {
+        if raw {
             return Trust::Untrusted;
         }
         // 0.11: a skill installed from someone else (`quire-cli skill install --from`)
@@ -656,18 +644,35 @@ impl AgentStore {
             return Trust::Untrusted;
         }
         let owned = if text.is_none() { self.inner.vault.storage().read(path).ok() } else { None };
-        let text = text.or(owned.as_deref());
-        if text.is_some_and(marked_untrusted) || paths.iter().any(|p| self.based_on_untrusted(p)) {
-            Trust::Untrusted
-        } else {
-            Trust::Trusted
-        }
+        let text = text.or(owned.as_deref()).unwrap_or_default();
+        let untrusted = |p: &NotePath| match self.logged_trust(p, text) {
+            Some(trust) => !trust.is_trusted(),
+            None => self.created_by_import(p) || self.based_on_untrusted(p),
+        };
+        if marked_untrusted(text) || paths.iter().any(untrusted) { Trust::Untrusted } else { Trust::Trusted }
     }
 
-    /// Whether the text of `path` was based on untrusted content when last written by something
-    /// that knows its sources. These do not clear it: a version without a record (typed, or
-    /// written outside Quire), the person's batches (a tag rename), and a version from another
-    /// device, whose record does not say. An undo counts as the version it brought back.
+    pub(crate) fn given_lock(&self) -> &Mutex<HashMap<String, Vec<Given>>> {
+        &self.inner.given
+    }
+
+    pub(crate) fn origins_lock(&self) -> &Mutex<OriginCache> {
+        &self.inner.origins
+    }
+
+    fn created_by_import(&self, path: &NotePath) -> bool {
+        if self.with_origins(|index| index.was_imported(path)) {
+            return true;
+        }
+        let vault = &self.inner.vault;
+        let oldest = vault.history(path).iter().rev().find_map(|s| vault.read_provenance(s));
+        let kind = oldest.as_ref().and_then(|p| p.get("actor")?.get("kind")?.as_str());
+        kind == Some("import")
+    }
+
+    /// For a note the log knows no statements of: whether its text was based on untrusted content
+    /// when last written by something that knows its sources. These do not clear it: a version
+    /// without a record, the person's batches, and a version from another device.
     fn based_on_untrusted(&self, path: &NotePath) -> bool {
         let vault = &self.inner.vault;
         let history = vault.history(path);
@@ -690,35 +695,6 @@ impl AgentStore {
             }
         }
         false
-    }
-
-    /// Remember that `actor` was given untrusted text from `path`: what it writes in the next
-    /// 12 hours is marked as based on it, so a claim copied into a trusted folder stays
-    /// untrusted for the next agent. Kept in memory: an agent's connection ends with the process.
-    pub fn gave_untrusted(&self, actor: &Actor, path: &NotePath) {
-        let now = self.now_ms();
-        let uri = format!("quire://note/{}", quire_base::enc::percent_encode(path.as_str(), b"/"));
-        let mut given = self.inner.given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let list = given.entry(actor.id.clone()).or_default();
-        list.retain(|(u, at)| *u != uri && now - at < GIVEN_MS);
-        list.push((uri, now));
-        let extra = list.len().saturating_sub(GIVEN_MAX);
-        list.drain(..extra);
-    }
-
-    /// The untrusted text `actor` was given lately, as sources of what it writes. `read: true`
-    /// says that Quire saw the read, not that the agent named the source.
-    fn given_sources(&self, actor: &Actor) -> Vec<SourceRef> {
-        let now = self.now_ms();
-        let given = self.inner.given.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let recent = given.get(&actor.id).into_iter().flatten().filter(|(_, at)| now - at < GIVEN_MS);
-        recent
-            .map(|(uri, _)| {
-                let mut s = SourceRef::uri(uri.clone());
-                s.other.insert("read".into(), true.into());
-                s
-            })
-            .collect()
     }
 
     /// Suggestions decided through this store were decided by a command, which a person or an
@@ -761,71 +737,14 @@ impl AgentStore {
         }
     }
 
-    /// The first untrusted source of a change, in words ("raw/paper.md",
-    /// a URL), if any.
-    pub fn untrusted_source(&self, sources: &[SourceRef]) -> Option<String> {
-        sources.iter().find_map(|s| {
-            let uri = s.uri.trim();
-            if let Some(rest) = uri.strip_prefix("quire://note/") {
-                let path = NotePath::new(percent_decode(rest));
-                let read = s.other.get("read").and_then(serde_json::Value::as_bool) == Some(true);
-                (read || self.trust_of(&path, None) == Trust::Untrusted).then(|| path.to_string())
-            } else if uri.starts_with("http://") || uri.starts_with("https://") {
-                Some(uri.to_string())
-            } else {
-                None
-            }
-        })
-    }
-
     // ------------------------------------------------------------ last actors
-
-    fn refresh_last(&self) {
-        let ledger = self.ledger();
-        let mut stamp = ledger.stamp();
-        stamp.extend(self.shared_log_stamp());
-        if self.inner.last.read().unwrap_or_else(std::sync::PoisonError::into_inner).stamp == stamp && !stamp.is_empty() {
-            return;
-        }
-        let since = self.now_ms() - 90 * 86_400_000;
-        let mut map: HashMap<NotePath, (Actor, i64)> = HashMap::new();
-        let mut imported = HashSet::new();
-        // Every device's changes: an agent on a server wrote this note too.
-        for e in self.log(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }) {
-            let Some(path) = e.path.clone() else { continue };
-            match e.op {
-                Op::Write | Op::Create | Op::Delete | Op::Revert | Op::Accept => {
-                    if e.op == Op::Create && e.actor.kind == ActorKind::Import {
-                        imported.insert(path.clone());
-                    }
-                    map.insert(path, (e.actor, e.at));
-                }
-                Op::Rename => {
-                    if let Some(to) = e.to.clone() {
-                        map.remove(&path);
-                        if imported.remove(&path) {
-                            imported.insert(to.clone());
-                        }
-                        map.insert(to, (e.actor, e.at));
-                    }
-                }
-                Op::Propose | Op::Reject | Op::Read | Op::Batch => {}
-            }
-        }
-        *self.inner.last.write().unwrap_or_else(std::sync::PoisonError::into_inner) = LastActors { stamp, map, imported };
-    }
 
     /// Who last wrote `path` according to the ledger (last 90 days), and
     /// when. Edits the person typed aren't in the ledger: compare with the
     /// file's modification time.
     pub fn last_actor(&self, path: &NotePath) -> Option<(Actor, i64)> {
-        self.refresh_last();
-        self.inner.last.read().unwrap_or_else(std::sync::PoisonError::into_inner).map.get(path).cloned()
-    }
-
-    fn imported(&self, path: &NotePath) -> bool {
-        self.refresh_last();
-        self.inner.last.read().unwrap_or_else(std::sync::PoisonError::into_inner).imported.contains(path)
+        let since = self.now_ms() - 90 * 86_400_000;
+        self.with_origins(|index| index.last_writer(path).filter(|(_, at)| *at >= since).cloned())
     }
 
     // ------------------------------------------------------------ submit
@@ -1128,20 +1047,7 @@ impl AgentStore {
         // The agent behind the change: what it was given decides what the change is based on,
         // also when the person approved it in the agent's own app.
         let writer = cs.accepted_from.as_ref().unwrap_or(actor);
-        if writer.kind == ActorKind::Agent {
-            for p in &planned {
-                // An edit or a move of an untrusted note leaves it untrusted.
-                let path = p.change.path();
-                if p.before.is_some() && self.trust_of(path, p.before.as_deref()) == Trust::Untrusted {
-                    self.gave_untrusted(writer, path);
-                }
-            }
-            for s in self.given_sources(writer) {
-                if !cs.sources.iter().any(|have| have.uri == s.uri) {
-                    cs.sources.push(s);
-                }
-            }
-        }
+        cs.sources = self.sources_of_change(writer, &cs.sources);
         let out = if planned.iter().all(|p| p.route == Route::Apply) {
             self.apply(actor, &cs, planned)
         } else {
@@ -1189,15 +1095,13 @@ impl AgentStore {
         Ledger::new(self.inner.vault.clone(), &self.inner.device.id)
     }
 
-    pub(crate) fn provenance(&self, actor: &Actor, cs: &ChangeSet, op: Op, text: &str) -> serde_json::Value {
+    pub(crate) fn provenance(&self, actor: &Actor, cs: &ChangeSet, op: Op, text: &str, trust: Trust) -> serde_json::Value {
         let op = if cs.accepted_from.is_some() && matches!(op, Op::Write | Op::Create) { Op::Accept } else { op };
         let mut p = Provenance::new(actor.clone(), op, text, self.now_ms());
         p.accepted_from.clone_from(&cs.accepted_from);
         p.run.clone_from(&cs.run);
         p.sources.clone_from(&cs.sources);
-        if self.untrusted_source(&cs.sources).is_some() {
-            p.trust = Trust::Untrusted;
-        }
+        p.trust = trust;
         p.to_json()
     }
 
@@ -1211,6 +1115,8 @@ impl AgentStore {
         let now = self.now_ms();
         let batch = (planned.len() > 1).then(|| BatchId::new(now).to_string());
         let mut versions = Vec::new();
+        let writer = cs.accepted_from.as_ref().unwrap_or(actor);
+        let basis = self.basis(&cs.sources);
         // A note saved by someone else right now stops the rest (`write_over`). What was already
         // written stays, each with its history and ledger entry, so the batch can be undone.
         for p in planned {
@@ -1220,7 +1126,9 @@ impl AgentStore {
             match p.change {
                 Change::Create { path, text } => {
                     self.write_over(&path, None, &text)?;
-                    self.keep_version(&path, &text, now, Some(&self.provenance(actor, cs, Op::Create, &text)));
+                    let Recorded { origin, trust } = self.record_of(writer, &path, None, &text, &basis);
+                    self.keep_version(&path, &text, now, Some(&self.provenance(actor, cs, Op::Create, &text, trust)));
+                    entry.origin = origin;
                     entry.op = Op::Create;
                     entry.after = Some(ContentHash::of(&text));
                     entry.snap_after = self.newest_snapshot(&path);
@@ -1236,7 +1144,9 @@ impl AgentStore {
                         vault.snapshot(&path, &before, now - 1, true)?;
                         entry.snap_before = self.newest_snapshot(&path);
                         self.write_over(&path, Some(&before), &new_text)?;
-                        self.keep_version(&path, &new_text, now, Some(&self.provenance(actor, cs, Op::Write, &new_text)));
+                        let Recorded { origin, trust } = self.record_of(writer, &path, Some(&before), &new_text, &basis);
+                        self.keep_version(&path, &new_text, now, Some(&self.provenance(actor, cs, Op::Write, &new_text, trust)));
+                        entry.origin = origin;
                         entry.snap_after = self.newest_snapshot(&path);
                     }
                     entry.before = Some(ContentHash::of(&before));
@@ -1252,6 +1162,7 @@ impl AgentStore {
                     // right after (from the text read before it), and an undo
                     // needs those.
                     vault.snapshot(&from, &text, now - 1, true)?;
+                    self.log_doubt(&from, &text);
                     let updated = self.rename_file(&from, &to, update_links)?;
                     // Links rewritten in other notes are part of the same batch.
                     let batch = batch.clone().or_else(|| (!updated.is_empty()).then(|| BatchId::new(now).to_string()));
@@ -1263,7 +1174,9 @@ impl AgentStore {
                         // Written already (the rename rewrote its links): kept, or told.
                         self.keep_version(&other, &old_text, now - 1, None);
                         e.snap_before = self.newest_snapshot(&other);
-                        self.keep_version(&other, &new_text, now, Some(&self.provenance(actor, cs, Op::Write, &new_text)));
+                        let Recorded { origin, trust } = self.record_of(writer, &other, Some(&old_text), &new_text, &Basis::default());
+                        self.keep_version(&other, &new_text, now, Some(&self.provenance(actor, cs, Op::Write, &new_text, trust)));
+                        e.origin = origin;
                         e.snap_after = self.newest_snapshot(&other);
                         e.before = Some(ContentHash::of(&old_text));
                         e.after = Some(ContentHash::of(&new_text));
@@ -1565,7 +1478,7 @@ impl AgentStore {
     /// write: a failure never undoes a change, and is told to the person once
     /// (with the history notices, `Vault::take_history_trouble`).
     pub fn record(&self, entry: &LedgerEntry) {
-        if let Err(e) = self.ledger().append(entry) {
+        if let Err(e) = self.append_to_log(entry) {
             self.inner.vault.tell_once(&NotePath::new(crate::ledger::LEDGER_DIR), || {
                 format!(
                     "Quire couldn't record an agent's change in its activity log ({e}). The change was made, but the log \
@@ -1635,7 +1548,7 @@ impl AgentStore {
     /// policy entry asks for it (a revoked client).
     pub fn logs_reads_of(&self, actor: &Actor) -> bool {
         actor.kind == ActorKind::Agent
-            && (self.device_state().log_reads
+            && (self.device_state().read_log
                 || self.policy_state().active().iter().any(|p| p.client(&actor.id).is_some_and(|c| c.log_reads)))
     }
 
@@ -1677,13 +1590,6 @@ impl AgentStore {
         None
     }
 
-    /// Record that `actor` read `path`, if this device logs reads.
-    pub fn record_read(&self, actor: &Actor, path: &NotePath) {
-        if self.logs_reads_of(actor) {
-            self.record(&LedgerEntry::new(actor.clone(), Op::Read, self.now_ms()).path(path));
-        }
-    }
-
     pub fn inbox(&self) -> InboxStore {
         InboxStore::new(self.inner.vault.clone(), Arc::clone(&self.inner.clock))
     }
@@ -1714,6 +1620,7 @@ impl AgentStore {
     /// A `.quire/agent/` folder's notes changed outside this process: forget caches.
     pub fn refresh(&self) {
         *self.inner.policy.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.look_at_the_log_again();
     }
 }
 

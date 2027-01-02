@@ -102,6 +102,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     let state = store.policy_state();
     let mut edit: Option<PolicyEdit> = None;
     let mut after: Option<Later> = None;
+    let mut run = None;
     // The Settings dialog scrolls the tab.
     ui.scope(|ui| {
         ui.set_width(ui.available_width());
@@ -282,11 +283,14 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         instructions(ui, ws, pal, &mut after);
 
         heading(ui, pal, "Activity log");
-        let mut reads = store.device_state().log_reads;
+        let mut reads = store.device_state().read_log;
         let changed = ui.checkbox(&mut reads, "Log which notes agents read").changed();
         ui.label(RichText::new("Kept for 30 days, on this computer only.").size(font::SMALL).color(pal.muted));
+        if ui.button("See what agents have read…").clicked() {
+            run = Some(quire_app::Command::ShowReadLog);
+        }
         if changed {
-            let r = store.update_device_state(|s| s.log_reads = reads);
+            let r = store.update_device_state(|s| s.read_log = reads);
             if let Err(e) = r {
                 st.error = Some(format!("Couldn't save: {e}"));
             }
@@ -312,7 +316,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         f(ws);
         ws.features.agent.reload_inbox_soon();
     }
-    PanelOut::default()
+    PanelOut { run, ..PanelOut::default() }
 }
 
 /// Agents this vault knows: from the policy, the activity log and the inbox.

@@ -597,6 +597,10 @@ impl Workspace {
             return Err(format!("{} changed just now; nothing was written to it", path.stem()));
         }
         self.history.keep_with(&vault, path, text, now, true, Some(prov(text).to_json()));
+        if let Some(agent) = self.agent_store().cloned() {
+            let (note, before, after) = (path.clone(), before.to_string(), text.to_string());
+            self.history.then_log(path, move || agent.typed(&note, &before, &after));
+        }
         self.index.upsert(path.clone(), text.to_string());
         Ok(Some((now - 1, now)))
     }

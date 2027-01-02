@@ -113,6 +113,12 @@ pub enum Command {
     CheckCitations,
     ThinkingTimeline,
     MarkReviewed,
+    CheckSentence,
+    CheckWholeNote,
+    UndoCheck,
+    NextUncheckedSentence,
+    ShowSentenceOrigin,
+    ShowReadLog,
     // On-device AI, agent panel
     ToggleAgentPanel,
     IngestIntoWiki,
@@ -239,7 +245,15 @@ impl Command {
             | Self::LintVault
             | Self::AgentSettings => Owner::Agent,
             Self::CaptureWebPage | Self::ConnectAgent => Owner::Mcp,
-            Self::CheckCitations | Self::ThinkingTimeline | Self::MarkReviewed => Owner::Trust,
+            Self::CheckCitations
+            | Self::ThinkingTimeline
+            | Self::MarkReviewed
+            | Self::CheckSentence
+            | Self::CheckWholeNote
+            | Self::UndoCheck
+            | Self::NextUncheckedSentence
+            | Self::ShowSentenceOrigin
+            | Self::ShowReadLog => Owner::Trust,
             Self::ToggleAgentPanel | Self::IngestIntoWiki | Self::AiSetup | Self::AiPack | Self::ConnectExternalAgent | Self::RecordVoiceNote => {
                 Owner::Assistant
             }
@@ -496,6 +510,12 @@ commands! {
     CheckCitations,   "Assist", "Check citations in this note",   [], true;
     ThinkingTimeline, "Assist", "Thinking timeline…",             [], false;
     MarkReviewed,     "Note",   "Mark note as reviewed",          [], true;
+    CheckSentence,    "Trust",  "I checked this sentence",        [], true;
+    CheckWholeNote,   "Trust",  "I checked everything in this note", [], true;
+    UndoCheck,        "Trust",  "Take back my last check",        [], true;
+    NextUncheckedSentence,"Trust","Next sentence nobody has checked", [], true;
+    ShowSentenceOrigin,"Trust", "Where this sentence comes from", [], true;
+    ShowReadLog,      "Agent",  "What agents have read",          [], false;
     ToggleAgentPanel, "Agent",  "Agent panel",                    [cmd_shift("J")], false;
     IngestIntoWiki,   "Agent",  "Ingest into wiki…",              [], false;
     AiSetup,          "App",    "Set up AI…",                     [], false;

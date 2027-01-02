@@ -1513,6 +1513,7 @@ impl FastEditor {
         let mut open_drawing: Option<quire_app::vault::NotePath> = None;
         // Clicks on feature decorations (handled after drawing).
         let mut decor_clicks: Vec<quire_app::decor::DecorationEvent> = Vec::new();
+        let mut origin_act = None;
         let mut clicked_suggestion: Option<(Suggestions, usize)> = None;
         let mut suggesting = false;
 
@@ -1563,6 +1564,8 @@ impl FastEditor {
                     resp.clone().on_hover_text_at_pointer(tip);
                 } else if let Some(link) = quire_app::link_preview::link_under(text, byte) {
                     crate::link_preview_ui::preview_on_hover(&resp, ws, &link, pal);
+                } else {
+                    crate::sentence_origin_ui::origin_on_hover(&resp, ws, buf.char_to_byte(at), pal);
                 }
             }
             // Screen readers: a multi-line text input named after the note,
@@ -2277,6 +2280,11 @@ impl FastEditor {
                     if crate::decor::struck(&feature_decos, line) {
                         crate::decor::paint_strike(&painter, &g, pos, pal);
                     }
+                    let on_screen = crate::sentence_origin_ui::LineOnScreen { number: line, galley: &g, at: pos, width: cx.wrap };
+                    if let Some(mark) = crate::sentence_origin_ui::mark_line(ui, ws, doc, &on_screen, pal) {
+                        new_view_rects.push(mark.area);
+                        origin_act = mark.act.or_else(|| origin_act.take());
+                    }
                 }
                 // Live preview: bullets, checkboxes and rules drawn over hidden syntax.
                 let no_decos: &[Deco] = &[];
@@ -2687,6 +2695,9 @@ impl FastEditor {
         if let Some(p) = embed_open {
             ws.open_note(&p);
             self.request_focus = true;
+        }
+        if let Some(act) = origin_act.take() {
+            crate::sentence_origin_ui::apply(act, ws);
         }
         for ev in decor_clicks {
             ws.decoration_event(&ev);

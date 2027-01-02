@@ -309,13 +309,12 @@ mod tests {
         let mut ws = Workspace::new(quire_app::Settings::default());
         ws.attach_vault(Vault::in_memory(&[("Plan.md", "# Plan\n#work\n"), ("wiki/Ropes.md", "# Ropes\n")]));
         let store = ws.agent_store().cloned().unwrap();
-        store.update_device_state(|d| d.log_reads = true).unwrap();
         let claude = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d");
         for _ in 0..30 {
-            store.record_read(&claude, &NotePath::new("wiki/Ropes.md"));
+            store.gave(&claude, &NotePath::new("wiki/Ropes.md"), "text\n");
         }
         let cursor = Actor::unverified_agent("mcp:cursor", "Cursor with a long name that wraps", Via::McpStdio, "d");
-        store.record_read(&cursor, &NotePath::new("Plan.md"));
+        store.gave(&cursor, &NotePath::new("Plan.md"), "text\n");
         let list = connections::gather(&store, &[], quire_base::time::now_ms());
         let c = list.iter().find(|c| c.key == "mcp:cursor?").unwrap().clone();
         connections::revoke(&store, &c).unwrap();

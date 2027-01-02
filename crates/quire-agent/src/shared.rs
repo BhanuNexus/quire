@@ -103,8 +103,6 @@ pub const MAX_FILE: usize = 4 * 1024 * 1024;
 pub const MAX_TEXT: usize = 256 * 1024;
 /// Resolved proposals (and their decisions) stay shared this long.
 pub const KEEP_RESOLVED_MS: i64 = 30 * 86_400_000;
-/// Ledger months shared: this one and the two before it.
-const LEDGER_MONTHS: usize = 3;
 /// Texts are carried for changes this recent.
 const TEXT_DAYS: i64 = 35;
 
@@ -260,6 +258,33 @@ impl ImportReport {
     pub const fn changed_anything(&self) -> bool {
         self.added + self.updated + self.decided + self.settled > 0
     }
+}
+
+fn line_to_share(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    if value.get("op").and_then(|o| o.as_str()) == Some("read") {
+        return None;
+    }
+    let names_sources = value.get("sources").is_some();
+    match serde_json::from_value::<LedgerEntry>(value) {
+        Ok(mut entry) if names_sources => {
+            entry.origin.forget_unused_reads();
+            serde_json::to_string(&entry).ok()
+        }
+        _ => Some(line.to_string()),
+    }
+}
+
+fn parts_of_at_most(max: usize, lines: &[String]) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for line in lines.iter().filter(|l| l.len() < max) {
+        match parts.last_mut().filter(|p| p.len() + line.len() < max) {
+            Some(part) => part.push_str(line),
+            None => parts.push(line.clone()),
+        }
+        parts.last_mut().expect("just pushed").push('\n');
+    }
+    parts
 }
 
 /// The ids of devices that published review history, except `me`.
@@ -473,36 +498,19 @@ impl AgentStore {
         n
     }
 
-    /// The ledger of this device without reads, for the last three months,
-    /// each month at most [`MAX_FILE`] (the newest lines kept).
     fn export_ledger(&self, me: &str) -> usize {
         let st = self.vault().storage();
         let folder = format!("{SHARED_LEDGER_DIR}/{me}");
         let mut keep = BTreeSet::new();
         let mut n = 0;
-        for month in recent_months(self.now_ms(), LEDGER_MONTHS) {
-            let Ok(text) = st.read(&NotePath::new(format!("{LEDGER_DIR}/{me}/{month}.jsonl"))) else { continue };
-            let mut lines: Vec<&str> = text
-                .lines()
-                .filter(|l| {
-                    serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v.get("op").and_then(|o| o.as_str()) != Some("read"))
-                })
-                .collect();
-            let mut size: usize = lines.iter().map(|l| l.len() + 1).sum();
-            let mut skip = 0;
-            while size > MAX_FILE && skip < lines.len() {
-                size -= lines[skip].len() + 1;
-                skip += 1;
+        for file in st.list_under(&format!("{LEDGER_DIR}/{me}")).unwrap_or_default() {
+            let Some(month) = file.file_name().strip_suffix(".jsonl") else { continue };
+            let lines = st.read(&file).map_or_default(|text| text.lines().filter_map(line_to_share).collect::<Vec<_>>());
+            for (i, part) in parts_of_at_most(MAX_FILE, &lines).into_iter().enumerate() {
+                let name = if i == 0 { format!("{month}.jsonl") } else { format!("{month}.{}.jsonl", i + 1) };
+                n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), part.as_bytes()));
+                keep.insert(name);
             }
-            lines.drain(..skip);
-            if lines.is_empty() {
-                continue;
-            }
-            let mut out = lines.join("\n");
-            out.push('\n');
-            let name = format!("{month}.jsonl");
-            n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), out.as_bytes()));
-            keep.insert(name);
         }
         self.prune(&folder, &keep);
         n
@@ -531,7 +539,7 @@ impl AgentStore {
         let mut changed: BTreeSet<String> = BTreeSet::new();
         let since = now - TEXT_DAYS * 86_400_000;
         for e in self.ledger().read(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }) {
-            if !matches!(e.op, Op::Write | Op::Create | Op::Delete | Op::Revert | Op::Accept) {
+            if !matches!(e.op, Op::Write | Op::Create | Op::Delete | Op::Revert | Op::Accept | Op::Observe) {
                 continue;
             }
             let Some(path) = e.path.clone() else { continue };

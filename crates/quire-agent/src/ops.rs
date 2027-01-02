@@ -20,10 +20,12 @@
 
 use quire_vault::{ContentHash, NotePath};
 
-use crate::actor::{Op, Provenance};
+use crate::actor::{Actor, Op, Provenance};
 use crate::change::WriteError;
 use crate::ids::ProposalId;
 use crate::ledger::LedgerEntry;
+use crate::origin::OriginRecord;
+use crate::origin_index::{UNDO_JOB, VersionLeft};
 use crate::proposal::{
     ChangeOp, ChangeState, Decided, HunkAction, HunkDecision, Proposal, ProposalChange, ProposalStatus, ProposalStore, Review,
 };
@@ -312,6 +314,7 @@ impl AgentStore {
             e.after = Some(ContentHash::of(&applied.text));
             if op == Op::Accept {
                 (e.snap_before, e.snap_after) = (snap_before, snap_after);
+                e.origin = self.record_of_accepted(&p, path, Some(current), &applied.text);
             }
             self.record(&e);
         }
@@ -467,8 +470,23 @@ impl AgentStore {
         e.run.clone_from(&p.run);
         e.from = Some(p.actor.id.clone());
         e.after = text.map(ContentHash::of);
+        e.origin = text.map_or_default(|t| self.record_of_accepted(p, path, None, t));
         e.snap_after = text.and_then(|_| self.newest_snapshot(path));
         self.record(&e);
+    }
+
+    fn record_of_accepted(&self, p: &Proposal, path: &NotePath, before: Option<&str>, after: &str) -> OriginRecord {
+        let undone_to =
+            p.changes.iter().filter(|_| p.actor.id == UNDO_JOB).find(|c| c.subject() == Some(path)).and_then(|c| c.text.as_deref());
+        if let Some(restored) = undone_to {
+            return self.record_of_return(path, before, after, restored);
+        }
+        let mut origin = self.record_of(&p.actor, path, before, after, &self.basis(&p.sources)).origin;
+        let marked_for_no_source_known = !p.trust.is_trusted() && !origin.rests_on_untrusted();
+        if marked_for_no_source_known {
+            origin.trust = p.trust;
+        }
+        origin
     }
 
     fn supersede(&self, store: &ProposalStore, p: &mut Proposal, i: usize) -> Result<ChangeState, WriteError> {
@@ -526,6 +544,16 @@ impl AgentStore {
                 #[expect(clippy::let_underscore_must_use, reason = "see above")]
                 let _ = store.save(&p);
             }
+        }
+    }
+
+    pub fn log_rename_by_person(&self, from: &NotePath, to: &NotePath) {
+        if let Some(VersionLeft::Text(version)) = self.logged_version(from, i64::MIN) {
+            let mut e = LedgerEntry::new(Actor::human(&self.device().id), Op::Rename, self.now_ms()).path(from);
+            e.to = Some(to.clone());
+            e.before = Some(version.clone());
+            e.after = Some(version);
+            self.record(&e);
         }
     }
 

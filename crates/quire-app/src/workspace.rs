@@ -177,6 +177,7 @@ pub struct Workspace {
     pub(crate) pdf_job: crate::export_pdf::PdfJob,
     /// Version history, written off the UI thread.
     pub(crate) history: crate::history_ops::HistoryWriter,
+    pub(crate) origins: crate::origins::OriginsShown,
     pub find: crate::find_state::FindState,
     pub ask: crate::ask_state::AskState,
     pub(crate) file_cache: crate::attach::FileCache,
@@ -229,6 +230,7 @@ impl Workspace {
             #[cfg(feature = "typeset")]
             pdf_job: None,
             history: crate::history_ops::HistoryWriter::spawn(),
+            origins: crate::origins::OriginsShown::default(),
             find: crate::find_state::FindState::default(),
             ask: crate::ask_state::AskState::default(),
             file_cache: crate::attach::FileCache::default(),
@@ -842,6 +844,10 @@ impl Workspace {
         match written {
             Ok(()) => {
                 self.history.keep_with(vault, &path, &text, now, false, prov);
+                if let (Some(agent), Some(before)) = (self.agent.clone(), &base) {
+                    let (note, before, after) = (path.clone(), before.to_string(), text.to_string());
+                    self.history.then_log(&path, move || agent.typed(&note, &before, &after));
+                }
                 self.docs[i].next_save_provenance = None;
                 self.docs[i].save_retry = None;
                 self.docs[i].mark_saved(&text);
@@ -1029,6 +1035,10 @@ impl Workspace {
                     if !self.docs.iter().any(|d| d.path.as_ref() == Some(&p) && d.matches_disk(&content))
                         && let Some(v) = &self.vault
                     {
+                        if let Some(agent) = self.agent.clone() {
+                            let (note, after) = (p.clone(), content.clone());
+                            self.history.then_log(&p, move || agent.noticed_since_last_version(&note, Some(&after)));
+                        }
                         // Outside edits are versions too.
                         self.history.keep(v, &p, &content, crate::history_ops::now_ms(), true);
                     }
@@ -1042,6 +1052,10 @@ impl Workspace {
                 }
                 VaultEvent::Removed(p) => {
                     if seen.insert(p.clone()) {
+                        if let Some(agent) = self.agent.clone() {
+                            let note = p.clone();
+                            self.history.then_log(&p, move || agent.noticed_since_last_version(&note, None));
+                        }
                         self.index.remove(p);
                     }
                 }
@@ -1723,6 +1737,12 @@ impl Workspace {
             | C::CheckCitations
             | C::ThinkingTimeline
             | C::MarkReviewed
+            | C::CheckSentence
+            | C::CheckWholeNote
+            | C::UndoCheck
+            | C::NextUncheckedSentence
+            | C::ShowSentenceOrigin
+            | C::ShowReadLog
             | C::ToggleAgentPanel
             | C::IngestIntoWiki
             | C::AiSetup

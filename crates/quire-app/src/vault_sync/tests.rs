@@ -1384,6 +1384,36 @@ fn agent_attribution_travels_with_versions() {
 }
 
 #[test]
+fn an_untrusted_note_stays_untrusted_on_the_next_device_whoever_wrote_it_last() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (sent, received) = (Vault::open_local(here.path()).unwrap(), Vault::open_local(there.path()).unwrap());
+    let store = |vault: &Vault| quire_agent::AgentStore::open(vault, crate::device::this_device(), Arc::new(quire_agent::SystemClock));
+    let note = NotePath::new("wiki/A.md");
+    let imported = "Refunds take 999 days to arrive.\n";
+    let change = quire_agent::Change::Create { path: note.clone(), text: imported.into() };
+    store(&sent).submit(&quire_agent::Actor::import("url", "d1"), quire_agent::ChangeSet::one(change)).unwrap();
+    let reworded = "A refund takes 999 days to arrive.\n";
+    sent.write(&note, reworded).unwrap();
+    store(&sent).typed(&note, imported, reworded);
+
+    let actor = VaultStore::new(sent).actor("wiki/A.md").unwrap();
+    assert_eq!((actor.kind.as_str(), actor.trust.as_deref()), ("unknown", Some("untrusted")));
+    let content = quire_sync::Content {
+        path: "wiki/A.md".into(),
+        deleted: false,
+        text: reworded.into(),
+        from: "desktop".into(),
+        at: 1,
+        actor: Some(actor),
+    };
+    let mut vs = VaultStore::new(received.clone());
+    begin_pass(&mut vs).unwrap();
+    vs.incoming(&content);
+    vs.write("wiki/A.md", &format!("{reworded}\nA line of mine.\n")).unwrap();
+    assert_eq!(store(&received).trust_of(&note, None), quire_agent::Trust::Untrusted, "merged with an edit made here");
+}
+
+#[test]
 fn sharing_vault_settings_in_a_folder_opens_a_lane_and_keeps_0_8_in() {
     let vault_dir = tempfile::tempdir().unwrap();
     let sync_dir_root = tempfile::tempdir().unwrap();

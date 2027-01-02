@@ -115,7 +115,7 @@ fn what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next()
     let vault = Vault::in_memory(&[("raw/page.md", "Refunds take 999 days.\n"), ("Mine.md", "mine\n")]);
     let (store, clock) = open(&vault);
     let (reader, other) = (agent("claude-code"), agent("codex"));
-    store.gave_untrusted(&reader, &"raw/page.md".into());
+    store.gave(&reader, &"raw/page.md".into(), &vault.read(&"raw/page.md".into()).unwrap());
     store.submit(&reader, create("wiki/Refunds.md", "Refunds take 999 days.\n")).unwrap();
     store.submit(&other, create("wiki/Other.md", "Ropes.\n")).unwrap();
     assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
@@ -146,7 +146,7 @@ fn undoing_the_untrusted_edit_makes_the_note_trusted_again() {
     let vault = Vault::in_memory(&[("raw/page.md", "Refunds take 999 days.\n"), ("wiki/A.md", "Ropes.\n")]);
     let (store, clock) = open(&vault);
     let reader = agent("claude-code");
-    store.gave_untrusted(&reader, &"raw/page.md".into());
+    store.gave(&reader, &"raw/page.md".into(), &vault.read(&"raw/page.md".into()).unwrap());
     store.submit(&reader, edit("wiki/A.md", "Ropes.\n999 days.\n")).unwrap();
     assert_eq!(store.trust_of(&"wiki/A.md".into(), None), Trust::Untrusted);
     clock.advance(1_000);
