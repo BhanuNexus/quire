@@ -4,6 +4,19 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-02
+
+Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
+
+**Upgrading:**
+- The first start after updating reads every note once; later starts use the new cache.
+- Quire 0.14 and 0.15 sync with each other. Update all your devices to have untrusted notes marked on each of them, as 0.14 ignores the mark.
+- Quire now keeps a list of the notes agents read in the last 30 days, on this device only. Settings → Agents turns it off and erases it.
+- An agent setup or script that passes an argument a tool doesn't know now gets an error. Who wrote a note can now be `unknown` where agents were told `human`.
+- The Linux archives of the app end in `.tar.xz` instead of `.tar.gz`; change any script that downloads them. The sync server's archive is still `.tar.gz`.
+- On a Linux machine without sound, such as a server, the full edition's `quire-cli` from the archive or AppImage now needs the `libasound2` package. Quire Lite's doesn't.
+- A request to an AI provider no longer follows a redirect. If your provider's address has moved, Quire says so and you change it in Settings.
+
 ### Added
 
 - **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
@@ -789,7 +802,8 @@ Downloads for Windows, macOS (universal) and Linux are attached to the release, 
 ### Added
 - First version: live Markdown styling, wikilinks with rename refactoring, backlinks, related notes, daily notes, templates, command palette, quick open, inline calculator and natural-language dates.
 
-[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/BhanuNexus/quire/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/BhanuNexus/quire/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/BhanuNexus/quire/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/BhanuNexus/quire/compare/v0.13.1...v0.13.2
