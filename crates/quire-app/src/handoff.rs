@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel as channel;
-use notify::Watcher as _;
+use notify::{EventKindMask, Watcher as _};
 
 const WAIT: Duration = Duration::from_secs(3);
 const POLL_WITHOUT_WATCHER: Duration = Duration::from_secs(1);
@@ -59,10 +59,11 @@ fn take_waiting_links(dir: &Path) -> Vec<String> {
 }
 
 fn watch(dir: &Path, change_tx: channel::Sender<()>) -> Option<notify::RecommendedWatcher> {
-    let mut watcher = notify::recommended_watcher(move |_| {
+    let arrivals_only = notify::Config::default().with_event_kinds(EventKindMask::CREATE | EventKindMask::MODIFY_NAME);
+    let notify_change = move |_| {
         let _ = change_tx.try_send(());
-    })
-    .ok()?;
+    };
+    let mut watcher = notify::RecommendedWatcher::new(notify_change, arrivals_only).ok()?;
     watcher.watch(dir, notify::RecursiveMode::NonRecursive).ok()?;
     Some(watcher)
 }
@@ -135,5 +136,22 @@ mod tests {
         assert!(!offer_within(tmp.path(), "quire://note/a.md", Duration::from_millis(40)).unwrap());
         assert_eq!(take_waiting_links(tmp.path()), Vec::<String>::new(), "and isn't followed later");
         drop(held);
+    }
+
+    #[test]
+    fn reading_the_folder_does_not_wake_the_receiver_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (change_tx, changed) = channel::bounded(1);
+        let _watcher = watch(tmp.path(), change_tx).unwrap();
+        take_waiting_links(tmp.path());
+        let mut wakes = 0;
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            if changed.recv_timeout(Duration::from_millis(50)).is_ok() {
+                wakes += 1;
+                take_waiting_links(tmp.path());
+            }
+        }
+        assert!(wakes <= 1, "{wakes} wakes in half a second with nothing to do");
     }
 }
