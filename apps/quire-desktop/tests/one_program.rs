@@ -41,7 +41,8 @@ fn reminders_are_installed_for_the_command_line_not_the_window() {
     let vault = tempfile::tempdir().unwrap();
     let out = start_installed("quire-cli", &["remind", vault.path().to_str().unwrap(), "--status"]);
     let plan = text(&out.stdout);
-    assert!(out.status.success() && plan.contains("/quire-cli"), "{plan}{}", text(&out.stderr));
+    let program = plan.lines().find_map(|line| line.trim().strip_prefix("Program: "));
+    assert!(program.is_some_and(|program| program.ends_with("/quire-cli")), "{plan}{}", text(&out.stderr));
 }
 
 #[test]

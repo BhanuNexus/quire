@@ -26,7 +26,9 @@ fn remind(args: &[String]) -> Result<(), String> {
         if flag("--status") {
             let on = remind_bg::installed(backend, &root, &env);
             println!("{} for {}", if on { "Installed" } else { "Not installed" }, root.display());
-            for l in remind_bg::describe(backend, &remind_bg::plan_install(backend, &super::this_command_line()?, &root, &env)?) {
+            let program = super::this_command_line()?;
+            println!("  Program: {}", program.display());
+            for l in remind_bg::describe(backend, &remind_bg::plan_install(backend, &program, &root, &env)?) {
                 println!("  {l}");
             }
             return Ok(());
