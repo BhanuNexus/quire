@@ -323,7 +323,7 @@ impl ClaimsJob {
                         text: c.text.clone(),
                         other: serde_json::Map::new(),
                     };
-                    let _ = timeline::append_seen(&cx.vault, &[ev(a), ev(b)]);
+                    keep_seen(cx, &[ev(a), ev(b)]);
                 }
             }
         }
@@ -353,7 +353,16 @@ impl ClaimsJob {
                 });
             }
         }
-        let _ = timeline::append_seen(&cx.vault, &events);
+        keep_seen(cx, &events);
+    }
+}
+
+/// Add to the record timelines are made from; a failure is told once.
+fn keep_seen(cx: &JobCx, events: &[Seen]) {
+    if let Err(e) = timeline::append_seen(&cx.vault, events) {
+        cx.vault.tell_once(&NotePath::new("timeline"), || {
+            format!("Quire couldn't record when claims in your notes changed, so timelines may miss these changes: {e}.")
+        });
     }
 }
 
