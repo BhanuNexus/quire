@@ -12,6 +12,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 - **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
 - **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
+- **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
+- **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
 
 ### Security
 - **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.

@@ -40,6 +40,10 @@ struct Shown {
 }
 
 impl OriginsShown {
+    pub(crate) const fn is_working(&self) -> bool {
+        self.coming.is_some() || self.checking.is_some()
+    }
+
     fn take_finished(&mut self) {
         let Some((doc, revision, result)) = &self.coming else { return };
         match result.try_recv() {

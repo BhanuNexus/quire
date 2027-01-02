@@ -15,6 +15,7 @@ use crate::overlays::Overlay;
 use crate::theme;
 
 const WINDOW: Vec2 = Vec2::new(1280.0, 820.0);
+const MARK_OF_THE_UNCHECKED_SENTENCE: Pos2 = Pos2::new(962.0, 198.0);
 const LINK_IN_ROPE_NOTES: Pos2 = Pos2::new(540.0, 569.0);
 const SETTLING_FRAMES: usize = 6;
 
@@ -176,6 +177,31 @@ const NOTE_SCENES: &[(&str, &str, Prepare)] = &[
     ("link-preview", "Rope Notes.md", |w| {
         w.frame(vec![Event::PointerMoved(LINK_IN_ROPE_NOTES)]);
     }),
+    ("unchecked-sentences", "Rope Notes.md", |w| {
+        open_a_note_with_unchecked_sentences(w);
+    }),
+    ("unchecked-sentence-origin", "Rope Notes.md", |w| {
+        open_a_note_with_unchecked_sentences(w);
+        w.run(Command::NextUncheckedSentence);
+        w.run(Command::ShowSentenceOrigin);
+    }),
+    ("unchecked-sentence-popup", "Rope Notes.md", |w| {
+        open_a_note_with_unchecked_sentences(w);
+        let press = |pressed| Event::PointerButton {
+            pos: MARK_OF_THE_UNCHECKED_SENTENCE,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        w.frame(vec![Event::PointerMoved(MARK_OF_THE_UNCHECKED_SENTENCE)]);
+        w.frame(vec![press(true)]);
+        w.frame(vec![press(false)]);
+    }),
+    ("checked-sentence", "Rope Notes.md", |w| {
+        open_a_note_with_unchecked_sentences(w);
+        w.run(Command::NextUncheckedSentence);
+        w.run(Command::CheckSentence);
+    }),
     ("welcome-note", "Welcome.md", |_| {}),
     ("roadmap", "Projects/Quire Roadmap.md", |_| {}),
     ("preview", "Rope Notes.md", |w| w.run(Command::TogglePreview)),
@@ -187,6 +213,30 @@ const NOTE_SCENES: &[(&str, &str, Prepare)] = &[
     ("drawing", "Rope Notes.md", |w| w.open_file("Sketch.excalidraw")),
     ("agenda", "Rope Notes.md", |w| w.run(Command::ShowAgenda)),
 ];
+
+const CAPTURED_PAGE: &str = "Ropes split large texts into small pieces. A rope is always slower than a gap buffer for typing.\n";
+const PAGE_BY_THE_PERSON: &str = "# Choosing a text buffer\n\nI want undo that never loses a branch. It must open large files at once.\n\n- Zed and xi both use ropes\n- Emacs uses a gap buffer\n";
+const PAGE_AFTER_THE_AGENT: &str = "# Choosing a text buffer\n\nI want undo that never loses a branch. A rope is always slower than a gap buffer for typing. It must open large files at once.\n\n- Zed and xi both use ropes\n- Emacs uses a gap buffer\n\nRopes split large texts into small pieces.\n\nThis makes them a poor choice for short notes.\n";
+
+fn open_a_note_with_unchecked_sentences(w: &mut Window) {
+    use quire_app::agent::{Actor, Change, ChangeSet, Via};
+    let (captured, note) = (NotePath::new("raw/ropes.md"), NotePath::new("wiki/Text buffers.md"));
+    let ws = w.app.workspace();
+    let vault = ws.vault().expect("the sample vault is open");
+    for (path, text) in [(&captured, CAPTURED_PAGE), (&note, PAGE_BY_THE_PERSON)] {
+        vault.storage().write_atomic(path, text).expect("a note in memory");
+    }
+    let store = ws.agent_store().expect("the vault has one").clone();
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, &store.device().id);
+    store.gave(&agent, &captured, CAPTURED_PAGE);
+    let edit = Change::Edit { path: note.clone(), new_text: PAGE_AFTER_THE_AGENT.into() };
+    store.submit(&agent, ChangeSet::one(edit)).expect("agents may write in wiki");
+    ws.open_note(&note).expect("the agent made it");
+    for _ in 0..SETTLING_FRAMES {
+        w.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
 
 fn note_window(note: &str, prepare: Prepare, scale: f32, dark: bool) -> Window {
     let mut ws = sample_workspace(dark);
