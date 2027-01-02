@@ -11,6 +11,7 @@ use egui::{RichText, Ui};
 use quire_app::Workspace;
 use quire_app::remind_bg::{self, Backend, Env};
 
+use crate::design::tokens::font;
 use crate::theme::Palette;
 
 /// What Settings knows about the job for the open vault.
@@ -100,17 +101,19 @@ pub(crate) fn settings(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
                         "Each reminder shows once, whether Quire or the job shows it. Reminders missed while the computer was off \
                          are still listed when Quire starts. Turning this off removes what was installed.",
                     )
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
                 )
                 .wrap(),
             );
-            ui.label(RichText::new(if st.installed { "Installed:" } else { "Turning it on installs:" }).size(12.0).color(pal.strong));
+            ui.label(
+                RichText::new(if st.installed { "Installed:" } else { "Turning it on installs:" }).size(font::SMALL).color(pal.strong),
+            );
             for l in &st.lines {
-                ui.add(egui::Label::new(RichText::new(l).monospace().size(11.5).color(pal.text)).wrap().selectable(true));
+                ui.add(egui::Label::new(RichText::new(l).monospace().size(font::CAPTION).color(pal.text)).wrap().selectable(true));
             }
             if let Some((m, bad)) = &st.message {
-                ui.add(egui::Label::new(RichText::new(m).size(12.0).color(if *bad { pal.danger } else { pal.accent })).wrap());
+                ui.add(egui::Label::new(RichText::new(m).size(font::SMALL).color(if *bad { pal.danger } else { pal.accent })).wrap());
             }
         });
     });

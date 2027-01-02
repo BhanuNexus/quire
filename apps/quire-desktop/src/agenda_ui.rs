@@ -16,6 +16,7 @@ use quire_app::tasks_state::{Action, PlanWidget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime, Time};
 
+use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -50,7 +51,7 @@ fn priority_mark(ui: &mut Ui, pal: &Palette, p: Option<u8>) {
         Some(_) => ("▼", pal.faint, "lowest priority"),
         None => return,
     };
-    ui.label(RichText::new(glyph).size(10.0).color(color)).on_hover_text(tip);
+    ui.label(RichText::new(glyph).size(font::CAPTION).color(color)).on_hover_text(tip);
 }
 
 /// "today", "tomorrow", "in 3 days", "2 days ago", "Mon 9".
@@ -77,11 +78,11 @@ fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
     let mut toggled = false;
     let mut opened = false;
     ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = space::TIGHT;
         if let Some((ws, path)) = timer.filter(|_| !task.done) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 // Clear of the scroll bar.
-                ui.add_space(10.0);
+                ui.add_space(space::ROOMY);
                 let line = (task.offset != 0).then_some((task.offset, task.text.as_str()));
                 crate::task_ui::timer_button(ui, ws, pal, &NotePath::new(path), line, &task.text);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
@@ -103,11 +104,11 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
         }
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = space::TIGHT;
                 priority_mark(ui, pal, task.priority);
                 if let Some((a, b)) = &task.time_block {
                     let t = if b.is_empty() { a.clone() } else { format!("{a}–{b}") };
-                    ui.label(RichText::new(t).size(12.0).color(pal.accent).monospace());
+                    ui.label(RichText::new(t).size(font::SMALL).color(pal.accent).monospace());
                 }
                 let mut text = RichText::new(&task.text).color(if task.done { pal.muted } else { pal.text });
                 if strike || task.done {
@@ -122,11 +123,12 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
                     *opened = true;
                 }
                 if task.recurrence.is_some() {
-                    ui.label(RichText::new("↻").size(12.0).color(pal.muted)).on_hover_text(task.recurrence.clone().unwrap_or_default());
+                    ui.label(RichText::new("↻").size(font::SMALL).color(pal.muted))
+                        .on_hover_text(task.recurrence.clone().unwrap_or_default());
                 }
             });
             if !detail.is_empty() {
-                ui.label(RichText::new(detail).size(11.0).color(pal.muted));
+                ui.label(RichText::new(detail).size(font::CAPTION).color(pal.muted));
             }
         });
     }
@@ -153,13 +155,13 @@ fn fold_header(
     count: usize,
     color: Option<Color32>,
 ) -> bool {
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     let open = !st.folded.contains(key);
     let r = ui
         .horizontal(|ui| {
             disclosure(ui, open, pal.faint);
-            ui.label(RichText::new(title.to_uppercase()).size(11.0).color(color.unwrap_or(pal.muted)).strong());
-            ui.label(RichText::new(count.to_string()).size(11.0).color(pal.faint));
+            ui.label(RichText::new(title).size(font::SMALL).color(color.unwrap_or(pal.muted)).strong());
+            ui.label(RichText::new(count.to_string()).size(font::CAPTION).color(pal.muted));
         })
         .response
         .interact(Sense::click());
@@ -170,7 +172,7 @@ fn fold_header(
             st.folded.remove(key);
         }
     }
-    ui.add_space(2.0);
+    ui.add_space(space::HAIR);
     open
 }
 
@@ -183,11 +185,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     let agenda = ws.agenda();
     let mut toggle: Option<(NotePath, Task)> = None;
     let mut open: Option<(NotePath, usize)> = None;
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(today.render("%A")).size(15.0).color(pal.strong).strong());
-            ui.label(RichText::new(today.render("%-d %B %Y")).size(12.0).color(pal.muted));
+            ui.label(RichText::new(today.render("%A")).size(font::LEAD).color(pal.strong).strong());
+            ui.label(RichText::new(today.render("%-d %B %Y")).size(font::SMALL).color(pal.muted));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Week").on_hover_text("Open this week's note").clicked() {
@@ -205,7 +207,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     // 0.11: the running timer, and list / board / calendar / time.
     crate::task_ui::timer_strip(ui, ws, pal);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = space::TIGHT;
         crate::task_ui::mode_switch(ui, &mut st.mode);
         if ui
             .small_button("+ Task")
@@ -253,8 +255,8 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         if !reminders.is_empty() && fold_header(ui, st, pal, "reminders", "Reminders", reminders.len(), Some(pal.warn)) {
             for r in &reminders {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new(r.at.render("%H:%M")).size(12.0).color(pal.warn).monospace());
+                    ui.spacing_mut().item_spacing.x = space::SNUG;
+                    ui.label(RichText::new(r.at.render("%H:%M")).size(font::SMALL).color(pal.warn).monospace());
                     let label = ui.add(egui::Label::new(RichText::new(&r.text).color(pal.text)).sense(Sense::click()));
                     if label.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the note at this task").clicked() {
                         open = Some((NotePath::new(&r.path), r.offset));
@@ -262,7 +264,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 });
                 ui.horizontal(|ui| {
                     let when = if r.at.date() == today { String::new() } else { format!("{} · ", r.at.render("%a %-d %b")) };
-                    ui.label(RichText::new(format!("{when}{}", note_name(&r.path))).size(11.0).color(pal.muted));
+                    ui.label(RichText::new(format!("{when}{}", note_name(&r.path))).size(font::CAPTION).color(pal.muted));
                     if ui.small_button("Snooze").on_hover_text("Remind me again in 10 minutes").clicked() {
                         snooze = Some(r.clone());
                     }
@@ -270,7 +272,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                         dismiss = Some(r.clone());
                     }
                 });
-                ui.add_space(2.0);
+                ui.add_space(space::HAIR);
             }
         }
         if let Some(r) = snooze {
@@ -293,7 +295,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         }
         if fold_header(ui, st, pal, "today", "Today", agenda.today.len(), Some(pal.accent)) {
             if agenda.today.is_empty() {
-                ui.label(RichText::new("Nothing planned for today.").size(12.0).color(pal.muted));
+                ui.label(RichText::new("Nothing planned for today.").size(font::SMALL).color(pal.muted));
             }
             for i in &agenda.today {
                 let when = if i.date < today { format!("scheduled {}", relative(i.date, today)) } else { i.when.label().to_string() };
@@ -316,13 +318,13 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         }
         if fold_header(ui, st, pal, "upcoming", "Next 7 days", agenda.upcoming.len(), None) {
             if agenda.upcoming.is_empty() {
-                ui.label(RichText::new("Nothing due this week.").size(12.0).color(pal.muted));
+                ui.label(RichText::new("Nothing due this week.").size(font::SMALL).color(pal.muted));
             }
             let mut last: Option<Date> = None;
             for i in &agenda.upcoming {
                 if last != Some(i.date) {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(i.date.render("%A %-d")).size(12.0).color(pal.strong));
+                    ui.add_space(space::TIGHT);
+                    ui.label(RichText::new(i.date.render("%A %-d")).size(font::SMALL).color(pal.strong));
                     last = Some(i.date);
                 }
                 let next = i.next.map_or_default(|n| format!(" · then {}", relative(n, today)));
@@ -343,10 +345,10 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             open = Some((p, 0));
         }
         if agenda.is_empty() && reminders.is_empty() && task_notes.is_empty() {
-            ui.add_space(12.0);
+            ui.add_space(space::ROOMY);
             ui.label(
                 RichText::new("Tasks with dates show up here. Add one after a task, like [due:: 2026-11-20], [scheduled:: …] or [remind:: 2026-11-20 09:00] (the Tasks plugin's emoji work too), or start a task in a daily note with a time like 14:00 - 15:00.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
             );
         }
@@ -388,8 +390,14 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
     let y_of = |t: Time| rect.top() + pad + ((f32::from(t.hour()) + f32::from(t.minute()) / 60.0) - first as f32) * hour_h;
     for hr in first..=last {
         let y = rect.top() + pad + (hr - first) as f32 * hour_h;
-        painter.text(Pos2::new(rect.left(), y), egui::Align2::LEFT_CENTER, format!("{hr:02}"), egui::FontId::monospace(10.5), pal.faint);
-        painter.line_segment([Pos2::new(rect.left() + label_w, y), Pos2::new(rect.right(), y)], Stroke::new(0.5, pal.border));
+        painter.text(
+            Pos2::new(rect.left(), y),
+            egui::Align2::LEFT_CENTER,
+            format!("{hr:02}"),
+            egui::FontId::monospace(font::CAPTION),
+            pal.faint,
+        );
+        painter.line_segment([Pos2::new(rect.left() + label_w, y), Pos2::new(rect.right(), y)], Stroke::new(stroke::HAIRLINE, pal.border));
     }
     let mut clicked = None;
     // Overlapping blocks share the width.
@@ -414,11 +422,15 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
             Pos2::new(x + lane_w - 2.0, (y_of(b.end) - 1.0).max(y_of(b.start) + 18.0)),
         );
         let fill = if b.task.done { pal.code_bg } else { pal.accent.gamma_multiply(if pal.dark { 0.35 } else { 0.18 }) };
-        painter.rect_filled(r, 4.0, fill);
-        painter.rect_stroke(r, 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+        painter.rect_filled(r, radius::CHIP, fill);
+        painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         let label = format!("{} {}", b.start.render("%H:%M"), b.task.text);
-        let galley =
-            painter.layout(label, egui::FontId::proportional(11.5), if b.task.done { pal.muted } else { pal.text }, r.width() - 8.0);
+        let galley = painter.layout(
+            label,
+            egui::FontId::proportional(font::CAPTION),
+            if b.task.done { pal.muted } else { pal.text },
+            r.width() - 8.0,
+        );
         painter.with_clip_rect(r).galley(Pos2::new(r.left() + 4.0, r.top() + 2.0), galley, pal.text);
         let resp = ui.interact(r, ui.scope_id().with(("quire-block", &b.path, b.task.offset)), Sense::click());
         if resp
@@ -432,7 +444,10 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
     // Now.
     if (first..last).contains(&(now.hour() as u32)) {
         let y = y_of(now);
-        painter.line_segment([Pos2::new(rect.left() + label_w - 4.0, y), Pos2::new(rect.right(), y)], Stroke::new(1.5, pal.danger));
+        painter.line_segment(
+            [Pos2::new(rect.left() + label_w - 4.0, y), Pos2::new(rect.right(), y)],
+            Stroke::new(stroke::REGULAR, pal.danger),
+        );
         painter.circle_filled(Pos2::new(rect.left() + label_w - 4.0, y), 3.0, pal.danger);
     }
     clicked
@@ -454,12 +469,12 @@ pub(crate) fn view(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, 
     let more = if r.total > r.rows.len() { format!(" · showing {}", r.rows.len()) } else { String::new() };
     ui.label(
         RichText::new(format!("{label} · {} {what}{}{more}", r.total, if r.total == 1 { "" } else { "s" }))
-            .size(11.0)
+            .size(font::CAPTION)
             .color(pal.muted)
             .strong(),
     );
     if r.rows.is_empty() {
-        ui.label(RichText::new(if spec.tasks { "No tasks match." } else { "No notes match." }).color(pal.muted).size(12.5));
+        ui.label(RichText::new(if spec.tasks { "No tasks match." } else { "No notes match." }).color(pal.muted).size(font::SMALL));
         return;
     }
     let today = dates::today();
@@ -470,7 +485,7 @@ pub(crate) fn view(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, 
             "Today" => pal.accent,
             _ => pal.strong,
         };
-        ui.label(RichText::new(h).size(12.0).color(color).strong());
+        ui.label(RichText::new(h).size(font::SMALL).color(color).strong());
     };
     let rows = &r.rows[..r.rows.len().min(MAX_ROWS)];
     if !r.groups.is_empty() {
@@ -541,7 +556,7 @@ fn view_row(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, row: &V
                 }
                 bits.extend(extra.iter().map(|s| (*s).to_string()));
                 if !bits.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(bits.join(" · ")).size(12.0).color(pal.muted)).truncate());
+                    ui.add(egui::Label::new(RichText::new(bits.join(" · ")).size(font::SMALL).color(pal.muted)).truncate());
                 }
             });
         }
@@ -573,7 +588,7 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, 
     // The Settings dialog scrolls the tab.
     ui.scope(|ui| {
         ui.set_max_width(ui.available_width());
-        ui.label(RichText::new("TASKS").size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new("TASKS").size(font::CAPTION).color(pal.muted).strong());
         let t = &mut ws.settings.tasks;
         let mut changed = false;
         ui.label("Write task dates as");
@@ -581,13 +596,13 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, 
             changed |= ui.radio_value(&mut t.format, "emoji".to_string(), "emoji, as Obsidian Tasks writes them").changed();
             changed |= ui.radio_value(&mut t.format, "dataview".to_string(), "Dataview fields, like [due:: 2026-12-01]").changed();
         });
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         ui.horizontal_wrapped(|ui| {
             ui.label("A repeating task's next copy goes");
             changed |= ui.radio_value(&mut t.new_occurrence, "above".to_string(), "above it").changed();
             changed |= ui.radio_value(&mut t.new_occurrence, "below".to_string(), "below it").changed();
         });
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         changed |= ui
             .checkbox(&mut t.reminders, "Show reminders as desktop notifications")
             .on_hover_text("Reminders always show in Quire; as notifications while Quire runs, or always with the setting below.")
@@ -596,25 +611,27 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, 
             let _ = ws.settings.save();
         }
         // 0.10: reminders while Quire is closed.
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         crate::remind_ui::settings(ui, ws, pal);
         // 0.11: task notes, statuses and the pomodoro.
-        ui.add_space(12.0);
+        ui.add_space(space::ROOMY);
         crate::task_ui::settings(ui, ws, pal);
-        ui.add_space(12.0);
+        ui.add_space(space::ROOMY);
         crate::calendar_ui::periodic_settings(ui, ws, &mut st.calendar, pal);
-        ui.add_space(12.0);
-        ui.label(RichText::new("OBSIDIAN COMPATIBILITY").size(11.0).color(pal.muted).strong());
+        ui.add_space(space::ROOMY);
+        ui.label(RichText::new("OBSIDIAN COMPATIBILITY").size(font::CAPTION).color(pal.muted).strong());
         ui.add(
-            egui::Label::new(RichText::new("Quire reads these as they are and never runs code from a vault.").size(12.0).color(pal.muted))
-                .wrap(),
+            egui::Label::new(
+                RichText::new("Quire reads these as they are and never runs code from a vault.").size(font::SMALL).color(pal.muted),
+            )
+            .wrap(),
         );
         for (what, ok, not) in quire_import::obsidian::COMPATIBILITY {
-            ui.add_space(4.0);
-            ui.label(RichText::new(*what).size(12.5).color(pal.strong));
-            ui.add(egui::Label::new(RichText::new(*ok).size(11.5).color(pal.text)).wrap());
+            ui.add_space(space::TIGHT);
+            ui.label(RichText::new(*what).size(font::SMALL).color(pal.strong));
+            ui.add(egui::Label::new(RichText::new(*ok).size(font::CAPTION).color(pal.text)).wrap());
             if *not != "—" {
-                ui.add(egui::Label::new(RichText::new(format!("Not supported: {not}")).size(11.5).color(pal.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("Not supported: {not}")).size(font::CAPTION).color(pal.muted)).wrap());
             }
         }
     });

@@ -11,6 +11,7 @@ use quire_app::Workspace;
 use quire_app::markdown::srs::CardKind;
 use quire_app::plan::srs::{Rating, span_label};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -48,7 +49,7 @@ impl ReviewUi {
         } else if !has_card && (enter || space) {
             close = true;
         }
-        egui::Modal::new(egui::Id::unique("quire-review")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-review", pal).show(ctx, |ui| {
             let w = 620.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
@@ -77,22 +78,22 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close |= ui.button("End").on_hover_text("Escape — your answers so far are kept").clicked();
             let left = s.queue.len();
-            ui.label(RichText::new(format!("{} reviewed · {left} to go", s.reviewed)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(format!("{} reviewed · {left} to go", s.reviewed)).size(font::SMALL).color(pal.muted));
         });
     });
     // Progress.
     let done = s.reviewed as f32 / (s.reviewed as f32 + s.queue.len() as f32).max(1.0);
     ui.add(egui::ProgressBar::new(done).desired_height(4.0).fill(pal.accent));
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     let card_h = (screen_h * 0.42).clamp(150.0, 360.0);
     let Some(card) = s.current().cloned() else {
         // Finished.
-        egui::Frame::NONE.fill(pal.panel).corner_radius(8.0).inner_margin(18.0).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.panel).corner_radius(radius::CARD).inner_margin(inset::DIALOG).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(card_h);
             ui.vertical_centered(|ui| {
                 ui.add_space(card_h * 0.25);
-                ui.label(RichText::new("Done for now").size(20.0).color(pal.strong));
+                ui.label(RichText::new("Done for now").size(font::HEADING).color(pal.strong));
                 let again = if s.again > 0 { format!(" ({} answered Again)", s.again) } else { String::new() };
                 ui.label(
                     RichText::new(format!("You reviewed {} card{}{again}.", s.reviewed, if s.reviewed == 1 { "" } else { "s" }))
@@ -100,37 +101,42 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
                 );
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(space::ROOMY);
         ui.vertical_centered(|ui| close |= ui.button(RichText::new("Close").strong()).clicked());
         return close;
     };
     let state = ws.features.srs.states.get(&card.card.id).copied();
-    egui::Frame::NONE.fill(pal.panel).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(18.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.set_min_height(card_h);
-        egui::ScrollArea::vertical().id_salt("quire-review-card").max_height(card_h).auto_shrink([false, true]).show(ui, |ui| {
-            let kind = match card.card.kind {
-                CardKind::Basic | CardKind::MultiLine => "Question",
-                CardKind::Cloze => "Fill in the blank",
-            };
-            ui.label(RichText::new(kind.to_uppercase()).size(10.5).color(pal.faint).strong());
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(&card.card.question).size(17.0).color(pal.strong)).wrap());
-            if s.revealed {
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(RichText::new("ANSWER").size(10.5).color(pal.faint).strong());
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&card.card.answer).size(17.0).color(pal.accent)).wrap());
-                if card.card.kind == CardKind::Cloze {
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(&card.card.context).size(13.0).color(pal.muted)).wrap());
+    egui::Frame::NONE
+        .fill(pal.panel)
+        .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CARD)
+        .inner_margin(inset::DIALOG)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(card_h);
+            egui::ScrollArea::vertical().id_salt("quire-review-card").max_height(card_h).auto_shrink([false, true]).show(ui, |ui| {
+                let kind = match card.card.kind {
+                    CardKind::Basic | CardKind::MultiLine => "Question",
+                    CardKind::Cloze => "Fill in the blank",
+                };
+                ui.label(RichText::new(kind).size(font::SMALL).color(pal.muted).strong());
+                ui.add_space(space::TIGHT);
+                ui.add(egui::Label::new(RichText::new(&card.card.question).size(font::TITLE).color(pal.strong)).wrap());
+                if s.revealed {
+                    ui.add_space(space::ROOMY);
+                    ui.separator();
+                    ui.add_space(space::BASE);
+                    ui.label(RichText::new("ANSWER").size(font::CAPTION).color(pal.muted).strong());
+                    ui.add_space(space::TIGHT);
+                    ui.add(egui::Label::new(RichText::new(&card.card.answer).size(font::TITLE).color(pal.accent)).wrap());
+                    if card.card.kind == CardKind::Cloze {
+                        ui.add_space(space::SNUG);
+                        ui.add(egui::Label::new(RichText::new(&card.card.context).size(font::BODY).color(pal.muted)).wrap());
+                    }
                 }
-            }
+            });
         });
-    });
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal(|ui| {
         let seen = state.map_or_else(
             || "New card".to_string(),
@@ -143,7 +149,7 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
                 )
             },
         );
-        ui.label(RichText::new(format!("{} · {seen}", card.path.as_str().trim_end_matches(".md"))).size(11.5).color(pal.faint));
+        ui.label(RichText::new(format!("{} · {seen}", card.path.as_str().trim_end_matches(".md"))).size(font::CAPTION).color(pal.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Open note").clicked() {
                 let at = card.card.id_at;
@@ -154,7 +160,7 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
             }
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     if s.revealed {
         let preview = ws.srs_preview().unwrap_or_default();
         ui.columns(4, |cols| {
@@ -172,14 +178,14 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
                 }
             }
         });
-        ui.label(RichText::new("1 Again · 2 Hard · 3 Good · 4 Easy").size(11.0).color(pal.faint));
+        ui.label(RichText::new("1 Again · 2 Hard · 3 Good · 4 Easy").size(font::CAPTION).color(pal.muted));
     } else {
         ui.vertical_centered(|ui| {
             if ui.add_sized([220.0, 40.0], egui::Button::new(RichText::new("Show answer").strong())).clicked() {
                 ws.srs_reveal();
             }
         });
-        ui.vertical_centered(|ui| ui.label(RichText::new("Space").size(11.0).color(pal.faint)));
+        ui.vertical_centered(|ui| ui.label(RichText::new("Space").size(font::CAPTION).color(pal.muted)));
     }
     close
 }

@@ -21,6 +21,7 @@ use quire_app::switch_state::linter::{Options, RULES};
 use quire_app::switch_state::{DiffRow, FileLint, LintPlan, diff_rows, fixes_text, lint_options, lint_text};
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -96,7 +97,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     }
     let buf = st.lint.as_mut().expect("just set");
     ui.label(RichText::new("Tidies the Markdown of a note: spacing, headings, lists, front matter. It never touches code, math or HTML, and it changes only whitespace and markup. Saved in this vault (vault.toml, [lint.format]).").color(pal.muted));
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal_wrapped(|ui| {
         if ui.button("Tidy this note").clicked() {
             out.run = Some(quire_app::Command::LintNote);
@@ -105,7 +106,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             out.run = Some(quire_app::Command::LintFolder);
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.checkbox(&mut o.on_save, "Tidy a note when I save it (Save, not autosave)");
     let mut left = false;
     ui.horizontal_wrapped(|ui| {
@@ -118,15 +119,15 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             )
             .lost_focus();
     });
-    ui.label(RichText::new("A note with `lint: false` in its front matter is always left alone.").size(12.0).color(pal.muted));
-    ui.add_space(8.0);
+    ui.label(RichText::new("A note with `lint: false` in its front matter is always left alone.").size(font::SMALL).color(pal.muted));
+    ui.add_space(space::BASE);
     ui.label(RichText::new("Rules").strong());
     let rule_help = |id: &str| RULES.iter().find(|r| r.id == id).map_or("", |r| r.help);
     ui.checkbox(&mut o.heading_increment, "Headings go down one level at a time").on_hover_text(rule_help("headings"));
     ui.horizontal_wrapped(|ui| {
         ui.label("The first heading is at most level");
         ui.add(egui::DragValue::new(&mut o.heading_start).range(0..=6));
-        ui.label(RichText::new("0 for any").size(12.0).color(pal.muted));
+        ui.label(RichText::new("0 for any").size(font::SMALL).color(pal.muted));
     });
     choice(ui, "Underlined headings", &mut o.heading_style, quire_markdown_choices::HEADING_STYLE, &|t| {
         if t == "atx" { "become # headings" } else { "stay as they are" }
@@ -169,7 +170,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
         "crlf" => "all lines CRLF",
         _ => "keep the file's own",
     });
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     ui.label(RichText::new("Front matter").strong());
     ui.checkbox(&mut o.front_matter, "Tidy `key: value` spacing");
     ui.horizontal_wrapped(|ui| {
@@ -211,15 +212,15 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
         }
     }
     // What the rules do, on a small note.
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     ui.label(RichText::new("Example").strong());
     let path: NotePath = "Example.md".into();
     let after = lint_text(&o, &path, EXAMPLE, true).text;
     for (title, text) in [("Before", EXAMPLE), ("After", after.as_str())] {
-        ui.label(RichText::new(title).size(11.5).color(pal.muted));
-        egui::Frame::NONE.fill(pal.panel).inner_margin(6.0).corner_radius(4.0).show(ui, |ui| {
+        ui.label(RichText::new(title).size(font::CAPTION).color(pal.muted));
+        egui::Frame::NONE.fill(pal.panel).inner_margin(inset::MENU).corner_radius(radius::CHIP).show(ui, |ui| {
             egui::ScrollArea::horizontal().id_salt(("quire-lint-example", title)).auto_shrink([false, true]).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text.replace(' ', "·")).monospace().size(11.0)).extend());
+                ui.add(egui::Label::new(RichText::new(text.replace(' ', "·")).monospace().size(font::CAPTION)).extend());
             });
         });
     }
@@ -374,7 +375,7 @@ impl OverlayView for LintFolderDialog {
         let mut go_read = self.stage == Stage::Choose && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut go_write = false;
         let mut undo = false;
-        egui::Modal::new(egui::Id::unique("quire-lint-folder")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-lint-folder", pal).show(ctx, |ui| {
             let w = 680.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
@@ -382,7 +383,7 @@ impl OverlayView for LintFolderDialog {
             match self.stage {
                 Stage::Choose => {
                     ui.label(RichText::new("Tidies every note in the folder with the rules in Settings → Linter. You see what would change first; nothing is written until you say so.").color(pal.muted));
-                    ui.add_space(6.0);
+                    ui.add_space(space::SNUG);
                     ui.horizontal(|ui| {
                         ui.label("Folder");
                         ui.add(TextEdit::singleline(&mut self.folder).hint_text("the whole vault").desired_width(280.0));
@@ -419,7 +420,7 @@ impl OverlayView for LintFolderDialog {
                     }
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             ui.separator();
             ui.horizontal(|ui| match self.stage {
                 Stage::Choose => {
@@ -495,7 +496,7 @@ impl LintFolderDialog {
         for (p, rule) in plan.reverted.iter().take(3) {
             ui.label(
                 RichText::new(format!("{}: the “{rule}” rule would have changed more than formatting, so it was skipped", p.as_str()))
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.warn),
             );
         }
@@ -528,13 +529,16 @@ impl LintFolderDialog {
                         let p = &plan.files[i].path;
                         let selected = self.shown == i;
                         let bg = ui.painter().add(egui::Shape::Noop);
-                        let label =
-                            egui::Label::new(RichText::new(p.as_str()).size(12.5).color(if selected { pal.accent } else { pal.text }))
-                                .truncate()
-                                .sense(egui::Sense::click());
+                        let label = egui::Label::new(RichText::new(p.as_str()).size(font::SMALL).color(if selected {
+                            pal.accent
+                        } else {
+                            pal.text
+                        }))
+                        .truncate()
+                        .sense(egui::Sense::click());
                         let r = ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(p.as_str());
                         if selected {
-                            ui.painter().set(bg, egui::Shape::rect_filled(r.rect.expand2(egui::vec2(4.0, 1.0)), 4.0, pal.hover));
+                            ui.painter().set(bg, egui::Shape::rect_filled(r.rect.expand2(egui::vec2(4.0, 1.0)), radius::CHIP, pal.hover));
                         }
                         if r.clicked() {
                             self.shown = i;
@@ -546,7 +550,7 @@ impl LintFolderDialog {
         );
         let i = self.shown.min(n - 1);
         let f = &plan.files[i];
-        ui.add(egui::Label::new(RichText::new(fixes_text(&f.rules)).size(12.0).color(pal.muted)).truncate());
+        ui.add(egui::Label::new(RichText::new(fixes_text(&f.rules)).size(font::SMALL).color(pal.muted)).truncate());
         if self.diff.as_ref().is_none_or(|(k, _)| *k != i) {
             self.diff = Some((i, diff_rows(&f.before, &f.after, 400)));
         }
@@ -559,8 +563,10 @@ impl LintFolderDialog {
                         _ => (pal.muted, " "),
                     };
                     ui.add(
-                        egui::Label::new(RichText::new(format!("{sign} {}", r.text.replace(' ', "·"))).monospace().size(11.5).color(color))
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(format!("{sign} {}", r.text.replace(' ', "·"))).monospace().size(font::CAPTION).color(color),
+                        )
+                        .truncate(),
                     );
                 }
             }

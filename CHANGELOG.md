@@ -6,6 +6,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
+- **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 
@@ -15,6 +17,12 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
 ### Changed
+- **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
+- **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
+- **Preview:** text in the preview has the size you chose for the editor, and headings stand out.
+- **First steps:** the start screen and the tour show which button comes next, and titles are bold across the app.
+- **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
+- **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
 ### Fixed

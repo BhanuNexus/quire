@@ -30,6 +30,7 @@ use quire_markdown::linter::{Cx, Options, Outcome};
 use quire_vault::{NotePath, Vault, VaultEvent, VaultPrefs};
 use serde::{Deserialize, Serialize};
 
+use crate::bookmarks::{Bookmark, NamedBookmark};
 use crate::commands::Command;
 use crate::decor::{Decoration, DecorationEvent, StatusItem};
 use crate::document::Document;
@@ -50,7 +51,7 @@ struct LintSection {
 /// The Home page's sections, in the order they appear unless `[home] sections` says otherwise.
 pub const HOME_SECTIONS: &[(&str, &str)] = &[
     ("recent", "Recent notes"),
-    ("pinned", "Pinned"),
+    ("pinned", "Bookmarks"),
     ("tasks", "Today"),
     ("view", "View"),
     ("inbox", "Inbox"),
@@ -70,7 +71,7 @@ pub struct HomeConfig {
     pub sections: Vec<String>,
     /// Rows in "Recent notes".
     pub recent: usize,
-    /// Pinned notes, as vault paths.
+    /// Bookmarks, as [`crate::bookmarks::Bookmark`] writes them.
     pub pinned: Vec<String>,
     /// For the "view" section: a `quire-view` spec (`from: #project`…), or the path of a `.base` file.
     pub view: String,
@@ -390,7 +391,7 @@ pub struct HomeStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HomeData {
     pub recent: Vec<HomeNote>,
-    pub pinned: Vec<HomeNote>,
+    pub pinned: Vec<NamedBookmark>,
     /// Pinned paths that no longer exist.
     pub missing_pins: Vec<String>,
     pub overdue: Vec<HomeTask>,
@@ -653,22 +654,6 @@ impl Workspace {
 
     // ----------------------------------------------------------------- home
 
-    pub fn is_pinned(&self, path: &NotePath) -> bool {
-        self.switch_prefs().home.pinned.iter().any(|p| p == path.as_str())
-    }
-
-    /// Pin or unpin a note on Home.
-    pub fn set_pinned(&mut self, path: &NotePath, pin: bool) {
-        let mut home = self.switch_prefs().home.clone();
-        home.pinned.retain(|p| p != path.as_str());
-        if pin {
-            home.pinned.push(path.as_str().to_string());
-        }
-        if self.set_home_config(home) {
-            self.notify(NoticeLevel::Info, format!("{} “{}” on Home", if pin { "Pinned" } else { "Unpinned" }, path.stem()));
-        }
-    }
-
     /// A note picked at random (not the open one, not a template).
     pub fn random_note(&self) -> Option<NotePath> {
         let active = self.active_doc().and_then(|d| d.path.clone());
@@ -787,13 +772,14 @@ impl Workspace {
             let Some(ix) = self.index.try_read() else { return keep() };
             data.recent = home_titles(&ix, key.recent.iter().cloned());
             if cfg.shows("pinned") {
-                let (mut found, mut missing) = (Vec::new(), Vec::new());
-                for p in &cfg.pinned {
-                    let path = NotePath::new(p);
-                    if ix.get(&path).is_some() { found.push(path) } else { missing.push(p.clone()) }
+                let title_of = |note: &NotePath| ix.get(note).map(|record| record.title.clone());
+                for entry in &cfg.pinned {
+                    let bookmark = Bookmark::from_entry(entry);
+                    match bookmark.name(title_of) {
+                        Some(name) => data.pinned.push(NamedBookmark { bookmark, name }),
+                        None => data.missing_pins.push(bookmark.location()),
+                    }
                 }
-                data.pinned = home_titles(&ix, found.into_iter());
-                data.missing_pins = missing;
             }
         }
         if cfg.shows("tasks") {
@@ -863,8 +849,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         Command::LintNote => ws.lint_active_note(),
         Command::PinToHome => {
             let path = ws.active_doc().and_then(|d| d.path.clone())?;
-            let pinned = ws.is_pinned(&path);
-            ws.set_pinned(&path, !pinned);
+            ws.toggle_bookmark(&Bookmark::Note(path));
         }
         Command::UndoImport => ws.undo_last_import(),
         _ => return Some(UiRequest::Feature(cmd)),
@@ -892,11 +877,11 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
 pub(crate) const fn status(_ws: &Workspace, _out: &mut Vec<StatusItem>) {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Settings;
 
-    fn ws(files: &[(&str, &str)]) -> Workspace {
+    pub(crate) fn ws(files: &[(&str, &str)]) -> Workspace {
         let mut ws = Workspace::new(Settings::default());
         ws.attach_vault(Vault::in_memory(files));
         ws.index().flush();
@@ -1052,13 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn pinning_toggles_and_sections_are_checked() {
-        let mut w = ws(&[("A.md", "# A\n")]);
-        let p = NotePath::new("A.md");
-        w.set_pinned(&p, true);
-        assert!(w.is_pinned(&p));
-        w.set_pinned(&p, false);
-        assert!(!w.is_pinned(&p));
+    fn sections_are_checked() {
         let cfg = HomeConfig { sections: vec!["stats".into(), "nope".into(), "stats".into(), "recent".into()], ..HomeConfig::default() };
         assert_eq!(cfg.active_sections(), ["stats", "recent"]);
     }

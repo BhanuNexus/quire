@@ -16,6 +16,7 @@ use egui::RichText;
 use quire_app::Workspace;
 use quire_app::ai::pack::{self, PackChoice, PackKind, PackOffer};
 
+use crate::design::tokens::{font, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -100,85 +101,80 @@ impl OverlayView for PackOverlay {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
-        egui::Modal::new(egui::Id::unique("quire-ai-pack")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(
-            ctx,
-            |ui| {
-                let w = 560.0_f32.min(ctx.content_rect().width() - 48.0);
-                ui.set_width(w);
-                ui.set_max_width(w);
-                ui.label(RichText::new("On-device AI").size(20.0).strong().color(pal.strong));
-                ui.add(egui::Label::new(RichText::new("Runs on this computer, nothing is sent anywhere.").color(pal.muted)).wrap());
-                ui.add_space(10.0);
-                if self.offer.rows.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new("This version of Quire has no on-device models to download.").color(pal.text))
-                            .wrap(),
-                    );
-                }
-                for o in &self.offer.rows {
-                    ui.horizontal(|ui| {
-                        let label = match &o.blocked {
-                            Some(why) => format!("{} ({why})", o.row.label),
-                            None => o.row.label.to_string(),
-                        };
-                        ui.add_enabled_ui(o.blocked.is_none(), |ui| match o.row.kind {
-                            PackKind::Writing => {
-                                let on = self.choice.llm.as_deref() == Some(o.row.id);
-                                if ui.radio(on, label).clicked() {
-                                    self.choice.llm = if on { None } else { Some(o.row.id.to_string()) };
-                                }
-                            }
-                            PackKind::Ocr => {
-                                ui.checkbox(&mut self.choice.ocr, label);
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(size(o.size)).color(pal.muted));
-                        });
-                    });
-                }
-                let bytes = self.offer.download_bytes(&self.choice);
-                if let Some(engine) = self.offer.engine_size.filter(|_| bytes > 0) {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("The AI engine (Quire Lite only)").color(pal.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(size(engine)).color(pal.muted));
-                        });
-                    });
-                }
-                ui.add_space(8.0);
-                let free = self.free.map_or_else(String::new, |f| format!(" Free space here: {}.", size(f)));
-                if bytes > 0 {
-                    ui.label(RichText::new(format!("Download: {}.{free}", size(bytes))).color(pal.text));
-                }
-                if let Some(line) = self.offer.memory_line(&self.choice, cfg!(target_os = "macos")) {
-                    ui.label(RichText::new(line).color(pal.muted));
-                }
-                let space = pack::check_space(bytes, self.free);
-                if let Err(why) = &space {
-                    ui.label(RichText::new(why).color(pal.danger));
-                }
-                ui.add_space(8.0);
-                ui.separator();
+        crate::design::parts::dialog(ctx, "quire-ai-pack", pal).show(ctx, |ui| {
+            let w = 560.0_f32.min(ctx.content_rect().width() - 48.0);
+            ui.set_width(w);
+            ui.set_max_width(w);
+            ui.label(RichText::new("On-device AI").size(font::HEADING).strong().color(pal.strong));
+            ui.add(egui::Label::new(RichText::new("Runs on this computer, nothing is sent anywhere.").color(pal.muted)).wrap());
+            ui.add_space(space::ROOMY);
+            if self.offer.rows.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new("This version of Quire has no on-device models to download.").color(pal.text)).wrap(),
+                );
+            }
+            for o in &self.offer.rows {
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        res.close = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let go =
-                            ui.add_enabled(bytes > 0 && space.is_ok(), egui::Button::new(RichText::new("Download and turn on").strong()));
-                        if go.clicked() {
-                            if self.onboarding {
-                                ws.onboarding_pack(&self.choice);
-                            } else {
-                                ws.pack_turn_on(&self.choice);
+                    let label = match &o.blocked {
+                        Some(why) => format!("{} ({why})", o.row.label),
+                        None => o.row.label.to_string(),
+                    };
+                    ui.add_enabled_ui(o.blocked.is_none(), |ui| match o.row.kind {
+                        PackKind::Writing => {
+                            let on = self.choice.llm.as_deref() == Some(o.row.id);
+                            if ui.radio(on, label).clicked() {
+                                self.choice.llm = if on { None } else { Some(o.row.id.to_string()) };
                             }
-                            res.close = true;
+                        }
+                        PackKind::Ocr => {
+                            ui.checkbox(&mut self.choice.ocr, label);
                         }
                     });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(size(o.size)).color(pal.muted));
+                    });
                 });
-            },
-        );
+            }
+            let bytes = self.offer.download_bytes(&self.choice);
+            if let Some(engine) = self.offer.engine_size.filter(|_| bytes > 0) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("The AI engine (Quire Lite only)").color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(size(engine)).color(pal.muted));
+                    });
+                });
+            }
+            ui.add_space(space::BASE);
+            let free = self.free.map_or_else(String::new, |f| format!(" Free space here: {}.", size(f)));
+            if bytes > 0 {
+                ui.label(RichText::new(format!("Download: {}.{free}", size(bytes))).color(pal.text));
+            }
+            if let Some(line) = self.offer.memory_line(&self.choice, cfg!(target_os = "macos")) {
+                ui.label(RichText::new(line).color(pal.muted));
+            }
+            let space = pack::check_space(bytes, self.free);
+            if let Err(why) = &space {
+                ui.label(RichText::new(why).color(pal.danger));
+            }
+            ui.add_space(space::BASE);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    res.close = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let go = ui.add_enabled(bytes > 0 && space.is_ok(), egui::Button::new(RichText::new("Download and turn on").strong()));
+                    if go.clicked() {
+                        if self.onboarding {
+                            ws.onboarding_pack(&self.choice);
+                        } else {
+                            ws.pack_turn_on(&self.choice);
+                        }
+                        res.close = true;
+                    }
+                });
+            });
+        });
         res
     }
 }

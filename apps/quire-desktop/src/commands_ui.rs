@@ -16,6 +16,8 @@ use quire_app::settings::toolbar::{Bar, SEPARATOR};
 use quire_app::settings::{Macro, ToolbarItem};
 use quire_app::{COMMANDS, Command, KeyCombo, Workspace};
 
+use crate::design::parts::close_button;
+use crate::design::tokens::{font, radius, space};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -57,7 +59,7 @@ pub(crate) const fn available(_ws: &Workspace) -> bool {
 }
 
 fn note(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
 }
 
 /// The shortcut being pressed now, if a key (not just a modifier) went down.
@@ -99,10 +101,10 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
 
 fn key_chips(ui: &mut Ui, keys: &[KeyCombo], pal: &Palette, mac: bool) {
     if keys.is_empty() {
-        ui.label(RichText::new("no shortcut").size(12.0).color(pal.faint));
+        ui.label(RichText::new("no shortcut").size(font::SMALL).color(pal.muted));
     }
     for k in keys {
-        ui.label(RichText::new(k.label(mac)).monospace().size(12.0).color(pal.accent));
+        ui.label(RichText::new(k.label(mac)).monospace().size(font::SMALL).color(pal.accent));
     }
 }
 
@@ -150,7 +152,7 @@ fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keyma
     if recording_this {
         let frame = ui.ctx().cumulative_frame_nr();
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RECORDING), frame));
-        ui.label(RichText::new("Press the keys… (Escape cancels)").size(12.0).color(pal.accent));
+        ui.label(RichText::new("Press the keys… (Escape cancels)").size(font::SMALL).color(pal.accent));
         let escape = ui.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()))
         });
@@ -187,7 +189,7 @@ fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keyma
         st.pending = None;
         ui.ctx().request_repaint();
     }
-    if !keys.is_empty() && ui.small_button("×").on_hover_text("Remove the shortcuts").clicked() {
+    if !keys.is_empty() && close_button(ui, "Remove the shortcuts", pal).clicked() {
         keymap::set_keys(&mut ws.settings.commands, action, Some(&[]));
     }
     if keymap::is_customized(&ws.settings.commands, action)
@@ -218,7 +220,7 @@ fn assign(ws: &mut Workspace, keymap: &Keymap, action: &Action, combo: KeyCombo,
 
 fn pin_button(ui: &mut Ui, ws: &mut Workspace, id: &str, pal: &Palette) {
     let pinned = ws.settings.commands.pinned.iter().any(|p| p == id);
-    let label = RichText::new("📌").size(12.0).color(if pinned { pal.accent } else { pal.faint });
+    let label = RichText::new("📌").size(font::SMALL).color(if pinned { pal.accent } else { pal.faint });
     let hint = if pinned { "Pinned to the top of the command palette: click to unpin" } else { "Pin to the top of the command palette" };
     if ui.add(egui::Button::new(label).frame_when_inactive(false)).on_hover_text(hint).clicked() {
         if pinned {
@@ -238,7 +240,7 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
         "Change any command's shortcut, pin commands to the top of the command palette (📌), and make macros. \
          Shortcuts are checked against other commands and the keys Windows, macOS and Linux keep. Ctrl means ⌘ on macOS.",
     );
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.horizontal_wrapped(|ui| {
         let w = ui.available_width().min(240.0);
         ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("Search commands").desired_width(w));
@@ -252,7 +254,7 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
     let dups = keymap.duplicates();
     for (k, actions) in &dups {
         let names: Vec<String> = actions.iter().map(Action::title).collect();
-        ui.label(RichText::new(format!("{} runs only the first of: {}", k.label(mac), names.join(", "))).size(12.0).color(pal.warn));
+        ui.label(RichText::new(format!("{} runs only the first of: {}", k.label(mac), names.join(", "))).size(font::SMALL).color(pal.warn));
     }
     // A shortcut that conflicts: assign anyway, or not.
     if let Some((action, combo, add, conflicts)) = st.pending.clone() {
@@ -277,10 +279,10 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
             });
         });
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     macros(ui, ws, st, &keymap, pal);
-    ui.add_space(8.0);
-    ui.label(RichText::new("COMMANDS").size(11.0).color(pal.muted).strong());
+    ui.add_space(space::BASE);
+    ui.label(RichText::new("COMMANDS").size(font::CAPTION).color(pal.muted).strong());
     let q = st.query.trim().to_lowercase();
     let mut list: Vec<_> = COMMANDS
         .iter()
@@ -296,7 +298,7 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
         ui.horizontal_wrapped(|ui| {
             pin_button(ui, ws, c.id, pal);
             ui.label(RichText::new(c.title.trim_end_matches('…')).color(pal.text));
-            ui.label(RichText::new(c.category).size(11.5).color(pal.faint));
+            ui.label(RichText::new(c.category).size(font::CAPTION).color(pal.muted));
             shortcut_controls(ui, ws, st, &keymap, &action, pal);
         });
     }
@@ -321,7 +323,7 @@ fn adder(ui: &mut Ui, matching: &[(String, String)], empty: bool, hint: &str, pa
             }
         }
         if matching.len() > 8 {
-            ui.label(RichText::new(format!("and {} more: type more of the name", matching.len() - 8)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(format!("and {} more: type more of the name", matching.len() - 8)).size(font::SMALL).color(pal.muted));
         }
     });
     picked
@@ -362,7 +364,7 @@ fn choice_label(choices: &[(String, String)], id: &str) -> String {
 }
 
 fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap, pal: &Palette) {
-    ui.label(RichText::new("MACROS").size(11.0).color(pal.muted).strong());
+    ui.label(RichText::new("MACROS").size(font::CAPTION).color(pal.muted).strong());
     note(
         ui,
         pal,
@@ -409,7 +411,7 @@ fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap,
             let mut op: Option<(usize, i32)> = None;
             for (j, step) in steps.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{}.", j + 1)).color(pal.faint));
+                    ui.label(RichText::new(format!("{}.", j + 1)).color(pal.muted));
                     ui.label(choice_label(&all_choices, step));
                     if j > 0 && ui.small_button("↑").clicked() {
                         op = Some((j, -1));
@@ -417,7 +419,7 @@ fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap,
                     if j + 1 < steps.len() && ui.small_button("↓").clicked() {
                         op = Some((j, 1));
                     }
-                    if ui.small_button("×").clicked() {
+                    if close_button(ui, "Remove", pal).clicked() {
                         op = Some((j, 0));
                     }
                 });
@@ -474,8 +476,8 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
         pal,
         "Shown while text is selected. Its buttons are its own: bold, italic, strikethrough, highlight, code, math and links at first.",
     );
-    ui.add_space(8.0);
-    ui.label(RichText::new("BUTTONS").size(11.0).color(pal.muted).strong());
+    ui.add_space(space::BASE);
+    ui.label(RichText::new("BUTTONS").size(font::CAPTION).color(pal.muted).strong());
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut st.bar, Bar::Main, "Above the editor");
         ui.selectable_value(&mut st.bar, Bar::Floating, "Next to selected text");
@@ -489,11 +491,11 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal_wrapped(|ui| {
             if item.is_separator() {
-                ui.label(RichText::new("— separator —").color(pal.faint));
+                ui.label(RichText::new("— separator —").color(pal.muted));
             } else {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 22.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 4.0, pal.hover);
-                let g = egui::WidgetText::from(crate::toolbar_ui::icon(item).size(13.0).color(pal.text)).into_galley(
+                ui.painter().rect_filled(rect, radius::CHIP, pal.hover);
+                let g = egui::WidgetText::from(crate::toolbar_ui::icon(item).size(font::BODY).color(pal.text)).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Truncate),
                     34.0,
@@ -508,16 +510,16 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
             if i + 1 < n && ui.small_button("↓").clicked() {
                 op = Some((i, 1));
             }
-            if ui.small_button("×").on_hover_text("Remove").clicked() {
+            if close_button(ui, "Remove", pal).clicked() {
                 op = Some((i, 0));
             }
         });
         if !item.is_separator() {
             ui.horizontal_wrapped(|ui| {
-                ui.add_space(38.0);
-                ui.label(RichText::new("Icon").size(12.0).color(pal.muted));
+                ui.add_space(space::PAGE);
+                ui.label(RichText::new("Icon").size(font::SMALL).color(pal.muted));
                 ui.add(egui::TextEdit::singleline(&mut item.icon).desired_width(48.0).hint_text("auto"));
-                ui.label(RichText::new("Label").size(12.0).color(pal.muted));
+                ui.label(RichText::new("Label").size(font::SMALL).color(pal.muted));
                 let w = ui.available_width().clamp(60.0, 180.0);
                 ui.add(egui::TextEdit::singleline(&mut item.label).desired_width(w).hint_text("the command's name"));
             });
@@ -532,7 +534,7 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
             _ => items.swap(i, i + 1),
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     let mut choices = vec![(SEPARATOR.to_string(), "Separator".to_string())];
     // The heading menu opens a menu, which the small bar can't hold open.
     if bar == Bar::Main {
@@ -551,7 +553,7 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
     if items != before {
         *ws.settings.toolbar.stored_mut(bar) = Some(items);
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if ws.settings.toolbar.stored_mut(bar).is_some() && ui.button("Reset to the default buttons").clicked() {
         *ws.settings.toolbar.stored_mut(bar) = None;
     }

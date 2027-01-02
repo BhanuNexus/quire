@@ -11,6 +11,8 @@ use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 use quire_app::{COMMANDS, Command, Workspace};
 
+use crate::design::parts::danger_button;
+use crate::design::tokens::{font, height, inset, space, stroke};
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,7 +307,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
             egui::Area::new(egui::Id::unique("quire-palette")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, [0.0, 72.0]).show(
                 ctx,
                 |ui| {
-                    egui::Frame::popup(ui.style()).inner_margin(10).show(ui, |ui| {
+                    egui::Frame::popup(ui.style()).inner_margin(inset::CARD).show(ui, |ui| {
                         ui.set_width(560.0_f32.min(ctx.content_rect().width() - 32.0));
                         let r = ui.add(
                             egui::TextEdit::singleline(query).hint_text(hint).desired_width(f32::INFINITY).font(egui::TextStyle::Heading),
@@ -317,12 +319,12 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                         if r.changed() {
                             *selected = 0;
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(space::SNUG);
                         egui::ScrollArea::vertical().max_height(380.0).min_scrolled_height(380.0).show(ui, |ui| {
                             if list.is_empty() {
                                 ui.label(RichText::new("No matches").color(pal.muted));
                             }
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = space::HAIR;
                             let commands = *mode == Mode::Commands;
                             for (i, item) in list.iter().enumerate() {
                                 let is_sel = i == *selected;
@@ -331,14 +333,14 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                                     Some((g, t)) if commands => (g, t),
                                     _ => ("", item.label.as_str()),
                                 };
-                                let resp = crate::theme::row(ui, is_sel, 32.0, pal, |painter, rect| {
+                                let resp = crate::design::parts::row(ui, &item.label, is_sel, height::MENU_ROW, pal, |painter, rect| {
                                     let y = rect.center().y;
                                     let title_color = if is_sel { pal.strong } else { pal.text };
                                     let t = painter.text(
                                         Pos2::new(rect.left() + 10.0, y),
                                         Align2::LEFT_CENTER,
                                         title,
-                                        egui::FontId::proportional(14.5),
+                                        egui::FontId::proportional(font::LEAD),
                                         title_color,
                                     );
                                     if !group.is_empty() {
@@ -346,12 +348,16 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                                             Pos2::new(t.right() + 8.0, y),
                                             Align2::LEFT_CENTER,
                                             group,
-                                            egui::FontId::proportional(12.0),
+                                            egui::FontId::proportional(font::SMALL),
                                             pal.faint,
                                         );
                                     }
                                     if !item.detail.is_empty() {
-                                        let font = if commands { egui::FontId::monospace(11.5) } else { egui::FontId::proportional(12.5) };
+                                        let font = if commands {
+                                            egui::FontId::monospace(font::CAPTION)
+                                        } else {
+                                            egui::FontId::proportional(font::SMALL)
+                                        };
                                         painter.text(
                                             Pos2::new(rect.right() - 10.0, y),
                                             Align2::RIGHT_CENTER,
@@ -405,18 +411,18 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
             }
         }
         Overlay::Rename { input, focused } => {
-            egui::Modal::new(egui::Id::unique("quire-rename")).show(ctx, |ui| {
+            crate::design::parts::dialog(ctx, "quire-rename", pal).show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.heading("Rename note");
                 ui.label(RichText::new("Links to this note are updated across the vault.").color(pal.muted));
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 let r = ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY));
                 if !*focused {
                     r.request_focus();
                     *focused = true;
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.horizontal(|ui| {
                     if ui.button("Rename").clicked() || enter {
                         match ws.rename_active(input) {
@@ -432,13 +438,13 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
         }
         Overlay::ConfirmDelete => {
             let name = ws.active_doc().map_or_default(quire_app::Document::title);
-            egui::Modal::new(egui::Id::unique("quire-delete")).show(ctx, |ui| {
+            crate::design::parts::dialog(ctx, "quire-delete", pal).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.heading(format!("Move “{name}” to trash?"));
                 ui.label(RichText::new("It goes to the vault's .trash folder, so you can restore it.").color(pal.muted));
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Move to trash").color(pal.danger)).clicked() {
+                    if ui.add(danger_button("Move to trash", pal)).clicked() {
                         ws.trash_active();
                         res.close = true;
                     }
@@ -452,12 +458,12 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
             let mut refresh = false;
             let mut apply = false;
             let mut open_at: Option<(NotePath, usize)> = None;
-            egui::Modal::new(egui::Id::unique("quire-vault-replace")).show(ctx, |ui| {
+            crate::design::parts::dialog(ctx, "quire-vault-replace", pal).show(ctx, |ui| {
                 let w = 640.0_f32.min(ctx.content_rect().width() - 48.0);
                 ui.set_width(w);
                 ui.set_max_width(w);
                 ui.heading("Find and replace in all notes");
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 egui::Grid::new("vr-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Find");
                     let r = ui.add(egui::TextEdit::singleline(&mut ws.find.vault_query).desired_width(420.0));
@@ -501,17 +507,18 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                                     ws.find.vault_excluded.insert(f.path.clone());
                                 }
                             }
-                            ui.label(RichText::new(format!("{} · {}", f.count, f.path.folder())).color(pal.muted).size(12.0));
+                            ui.label(RichText::new(format!("{} · {}", f.count, f.path.folder())).color(pal.muted).size(font::SMALL));
                         });
                         for l in &f.lines {
                             ui.horizontal(|ui| {
-                                ui.add_space(26.0);
+                                ui.add_space(space::SECTION);
                                 let ctx_line: String = l.context.chars().take(110).collect();
                                 let more = if l.context.chars().count() > 110 { "…" } else { "" };
-                                let label =
-                                    egui::Label::new(RichText::new(format!("{}: {ctx_line}{more}", l.line)).size(12.5).color(pal.text))
-                                        .truncate()
-                                        .sense(egui::Sense::click());
+                                let label = egui::Label::new(
+                                    RichText::new(format!("{}: {ctx_line}{more}", l.line)).size(font::SMALL).color(pal.text),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click());
                                 if ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_at = Some((f.path.clone(), l.offset));
                                 }
@@ -532,7 +539,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                     if ui.button("Close").clicked() {
                         res.close = true;
                     }
-                    ui.label(RichText::new("Open notes get an undoable edit.").color(pal.muted).size(12.0));
+                    ui.label(RichText::new("Open notes get an undoable edit.").color(pal.muted).size(font::SMALL));
                 });
             });
             if refresh {
@@ -551,11 +558,11 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
             }
         }
         Overlay::OpenVault { input } => {
-            egui::Modal::new(egui::Id::unique("quire-open-vault")).show(ctx, |ui| {
+            crate::design::parts::dialog(ctx, "quire-open-vault", pal).show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.heading("Open a vault");
                 ui.label(RichText::new("Any folder of Markdown files works.").color(pal.muted));
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(input).hint_text("/path/to/notes").desired_width(320.0));
                     if ui.button("Browse…").clicked()
@@ -594,7 +601,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                     }
                     VaultChoice::Open(_) | VaultChoice::Empty => {}
                 }
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.horizontal(|ui| {
                     let (label, target) = match &choice {
                         VaultChoice::Open(p) => ("Open", Some(p)),
@@ -692,7 +699,7 @@ impl OverlayView for ShortcutsOverlay {
 /// from `COMMANDS`, so it can't drift from what the keys actually do.
 fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &Workspace, pal: &Palette, mac: bool) -> bool {
     let mut close = false;
-    egui::Modal::new(egui::Id::unique("quire-shortcuts")).show(ctx, |ui| {
+    crate::design::parts::dialog(ctx, "quire-shortcuts", pal).show(ctx, |ui| {
         let w = 760.0_f32.min(ctx.content_rect().width() - 48.0);
         ui.set_width(w);
         ui.set_max_width(w);
@@ -709,7 +716,7 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
         });
         ui.label(
             RichText::new(crate::commands_ui::fill_keys(ws, "Everything is also in the command palette ({CommandPalette}), including commands without a shortcut. Change shortcuts in Settings → Commands."))
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         );
         ui.separator();
@@ -734,7 +741,7 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
                     let col = &mut cols[shown % ncols];
                     shown += 1;
                     col.set_max_width(col_w);
-                    col.label(RichText::new(cat.to_uppercase()).size(11.0).color(pal.muted).strong());
+                    col.label(RichText::new(cat).size(font::SMALL).color(pal.muted).strong());
                     // Same label width in every group, so the keys line up down the column.
                     let label_w = (col_w * 0.52).max(150.0);
                     egui::Grid::new(("shortcuts", cat)).num_columns(2).spacing([12.0, 4.0]).show(col, |ui| {
@@ -744,11 +751,11 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
                                 ui.add(egui::Label::new(RichText::new(c.title.trim_end_matches('…')).color(pal.text)).truncate());
                             });
                             let keys: Vec<String> = keymap.keys_of(c.command).iter().map(|k| k.label(mac)).collect();
-                            ui.label(RichText::new(keys.join("  ·  ")).monospace().size(12.5).color(pal.accent));
+                            ui.label(RichText::new(keys.join("  ·  ")).monospace().size(font::SMALL).color(pal.accent));
                             ui.end_row();
                         }
                     });
-                    col.add_space(10.0);
+                    col.add_space(space::ROOMY);
                 }
                 if shown == 0 {
                     cols[0].label(RichText::new("No matching shortcuts").color(pal.muted));
@@ -764,15 +771,15 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
     let mut add = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let mut close = false;
     let today = dates::today_ymd();
-    egui::Modal::new(egui::Id::unique("quire-capture")).show(ctx, |ui| {
+    crate::design::parts::dialog(ctx, "quire-capture", pal).show(ctx, |ui| {
         ui.set_width(520.0_f32.min(ctx.content_rect().width() - 48.0));
         ui.heading("Quick capture");
         ui.label(
             RichText::new(format!("Adds a line with the time to today's note ({today}). Enter to add, Shift+Enter for a new line."))
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         // Long text scrolls inside the dialog, which stays on screen.
         let max_h = (ctx.content_rect().height() * 0.4).max(80.0);
         let r = egui::ScrollArea::vertical()
@@ -786,7 +793,7 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
             r.request_focus();
             *focused = true;
         }
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         ui.horizontal(|ui| {
             add |= ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Add")).clicked();
             close |= ui.button("Cancel").clicked();
@@ -810,7 +817,7 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
                 ws.request_ui(quire_app::workspace::UiRequest::Feature(Command::NewTask));
                 close = true;
             }
-            ui.label(RichText::new(format!("From any app: {}", crate::capture_key::label())).size(11.5).color(pal.faint));
+            ui.label(RichText::new(format!("From any app: {}", crate::capture_key::label())).size(font::CAPTION).color(pal.muted));
         });
     });
     if add && !text.trim().is_empty() && ws.capture(text).is_some() {
@@ -839,11 +846,14 @@ pub(crate) fn toasts(ctx: &egui::Context, ws: &Workspace, pal: &Palette) {
                     NoticeLevel::Warn => pal.warn,
                     NoticeLevel::Error => pal.danger,
                 };
-                egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0, color)).inner_margin(10).show(ui, |ui| {
-                    ui.set_max_width(360.0);
-                    ui.label(RichText::new(&n.text).color(pal.text));
-                });
-                ui.add_space(6.0);
+                egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(stroke::HAIRLINE, color)).inner_margin(inset::CARD).show(
+                    ui,
+                    |ui| {
+                        ui.set_max_width(360.0);
+                        ui.label(RichText::new(&n.text).color(pal.text));
+                    },
+                );
+                ui.add_space(space::SNUG);
             }
         });
     ctx.request_repaint_after(Duration::from_millis(500));

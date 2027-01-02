@@ -22,6 +22,7 @@ use quire_app::trust_jobs::{action, widget_action};
 use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::{FeatureUi, InboxAct};
 use crate::theme::Palette;
@@ -114,7 +115,7 @@ pub(crate) fn inbox_actions(ui: &mut egui::Ui, _ws: &Workspace, s: &StoredItem, 
             }
             let fp = s.fingerprint.clone();
             let (pa, pb) = (a.path.clone(), b.path.clone());
-            ui.menu_button(RichText::new("Mark superseded").size(12.0), |ui| {
+            ui.menu_button(RichText::new("Mark superseded").size(font::SMALL), |ui| {
                 for (old, new) in [(pa.clone(), pb.clone()), (pb, pa)] {
                     if old == new {
                         continue;
@@ -230,8 +231,8 @@ pub(crate) fn paint_widget(ui: &mut egui::Ui, ws: &Workspace, id: WidgetId, pal:
     let target = c.target.as_ref().map_or_else(|| c.citation.note().to_string(), |t| t.stem().to_string());
     let r = egui::Frame::NONE
         .fill(pal.warn.gamma_multiply(0.08))
-        .stroke(Stroke::new(1.0, pal.warn.gamma_multiply(0.5)))
-        .corner_radius(4.0)
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.warn.gamma_multiply(0.5)))
+        .corner_radius(radius::CHIP)
         .inner_margin(egui::Margin { left: 10, right: 8, top: 5, bottom: 5 })
         .outer_margin(egui::Margin { top: 2, bottom: 6, ..egui::Margin::ZERO })
         .show(ui, |ui| {
@@ -337,12 +338,12 @@ pub(crate) const fn settings_available(ws: &Workspace) -> bool {
 }
 
 fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).size(11.0).color(pal.muted).strong());
+    ui.add_space(space::ROOMY);
+    ui.label(RichText::new(title).size(font::CAPTION).color(pal.muted).strong());
 }
 
 fn note(ui: &mut egui::Ui, pal: &Palette, text: impl Into<String>) {
-    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
 }
 
 pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
@@ -376,17 +377,17 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                 }
                 None => "Not checked yet on this computer.".into(),
             };
-            ui.label(RichText::new(text).size(12.0).color(pal.text));
+            ui.label(RichText::new(text).size(font::SMALL).color(pal.text));
             if ui.add_enabled(ws.settings.trust.staleness, egui::Button::new("Check now").small()).clicked() {
                 ws.features.trust.shared.stale_now.store(true, std::sync::atomic::Ordering::Release);
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(space::ROOMY);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("FIND CONTRADICTIONS").size(11.0).color(pal.muted).strong());
-            egui::Frame::NONE.stroke(Stroke::new(1.0, pal.warn)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
-                ui.label(RichText::new("Preview").size(10.5).color(pal.warn));
+            ui.label(RichText::new("FIND CONTRADICTIONS").size(font::CAPTION).color(pal.muted).strong());
+            egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CARD).inner_margin(inset::CHIP).show(ui, |ui| {
+                ui.label(RichText::new("Preview").size(font::CAPTION).color(pal.warn));
             });
         });
         let model = ws.trust_chat();
@@ -439,7 +440,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                         Err(mpsc::TryRecvError::Empty) => {
                             ui.horizontal(|ui| {
                                 ui.add(egui::Spinner::new());
-                                ui.label(RichText::new("Counting passages…").size(12.0));
+                                ui.label(RichText::new("Counting passages…").size(font::SMALL));
                             });
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                         }
@@ -447,7 +448,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                     }
                 }
                 if let Some((total, missing)) = st.confirm {
-                    egui::Frame::NONE.stroke(Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                    egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.border)).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let cap = ws.settings.trust.claims_daily_cap;
                         let mut text = format!("About {missing} passage{} → {missing} request{} to {} to list claims", if missing == 1 { "" } else { "s" }, if missing == 1 { "" } else { "s" }, m.name());
@@ -455,7 +456,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                             let _ = write!(text, " ({} already read)", total - missing);
                         }
                         text.push_str(", then one request per pair of claims to compare.");
-                        ui.label(RichText::new(text).size(12.5).color(pal.text));
+                        ui.label(RichText::new(text).size(font::SMALL).color(pal.text));
                         if cloud {
                             let days = missing.div_ceil(cap.max(1) as usize).max(1);
                             note(ui, pal, format!("Your notes' passages are sent to {}. At {cap} requests a day this takes about {days} day{}.", m.name(), if days == 1 { "" } else { "s" }));
@@ -475,7 +476,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                     });
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Requests per day (cloud models)").size(12.5));
+                    ui.label(RichText::new("Requests per day (cloud models)").size(font::SMALL));
                     changed |= ui.add(egui::DragValue::new(&mut ws.settings.trust.claims_daily_cap).range(10..=5_000).speed(5)).changed();
                 });
                 if ws.settings.trust.contradictions {
@@ -487,9 +488,9 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                     if s.waiting > 0 {
                         let _ = write!(text, " · {} passages to go", s.waiting);
                     }
-                    ui.label(RichText::new(text).size(12.0).color(pal.text));
+                    ui.label(RichText::new(text).size(font::SMALL).color(pal.text));
                     if let Some(n) = &s.note {
-                        ui.label(RichText::new(n).size(12.0).color(pal.warn));
+                        ui.label(RichText::new(n).size(font::SMALL).color(pal.warn));
                     }
                 }
             }

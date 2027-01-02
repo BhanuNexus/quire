@@ -10,6 +10,8 @@ use quire_app::git::{self, GitPrefs, LogEntry};
 use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
+use crate::design::parts::section_title;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -41,9 +43,7 @@ pub(crate) fn label(ws: &Workspace) -> String {
 }
 
 fn section(ui: &mut Ui, pal: &Palette, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal.muted).strong());
-    ui.add_space(2.0);
+    section_title(ui, title, pal);
 }
 
 pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
@@ -52,7 +52,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     let g = &ws.features.git;
     if git::untrusted(ws) {
         ui.add(egui::Label::new(RichText::new(git::NOT_TRUSTED).color(pal.muted)).wrap());
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         if ui.button("Trust this repository…").clicked() {
             out.run = Some(Command::GitTrust);
         }
@@ -68,37 +68,37 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&s.branch).strong().color(pal.strong));
                 if let Some(u) = &s.upstream {
-                    ui.label(RichText::new(format!("→ {u}")).size(12.0).color(pal.muted));
+                    ui.label(RichText::new(format!("→ {u}")).size(font::SMALL).color(pal.muted));
                 }
                 if s.ahead > 0 {
-                    ui.label(RichText::new(format!("↑{}", s.ahead)).size(12.0).color(pal.muted)).on_hover_text("Commits to push");
+                    ui.label(RichText::new(format!("↑{}", s.ahead)).size(font::SMALL).color(pal.muted)).on_hover_text("Commits to push");
                 }
                 if s.behind > 0 {
-                    ui.label(RichText::new(format!("↓{}", s.behind)).size(12.0).color(pal.muted)).on_hover_text("Commits to pull");
+                    ui.label(RichText::new(format!("↓{}", s.behind)).size(font::SMALL).color(pal.muted)).on_hover_text("Commits to pull");
                 }
             });
             let n = s.changed.len();
             let summary =
                 if n == 0 { "Nothing to commit".to_string() } else { format!("{n} changed file{}", if n == 1 { "" } else { "s" }) };
             if n == 0 {
-                ui.label(RichText::new(summary).size(12.5).color(pal.muted));
-            } else if ui.link(RichText::new(summary).size(12.5)).on_hover_text("Show the files").clicked() {
+                ui.label(RichText::new(summary).size(font::SMALL).color(pal.muted));
+            } else if ui.link(RichText::new(summary).size(font::SMALL)).on_hover_text("Show the files").clicked() {
                 st.show_files = !st.show_files;
             }
             if st.show_files {
                 for f in s.changed.iter().take(200) {
-                    ui.label(RichText::new(f).size(11.5).color(pal.muted));
+                    ui.label(RichText::new(f).size(font::CAPTION).color(pal.muted));
                 }
             }
         }
         for b in &g.busy {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(RichText::new(*b).size(12.0).color(pal.muted));
+                ui.add(egui::Spinner::new().size(font::SMALL));
+                ui.label(RichText::new(*b).size(font::SMALL).color(pal.muted));
             });
         }
         if let Some((msg, err)) = &g.last {
-            ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(if *err { pal.danger } else { pal.muted })).wrap());
+            ui.add(egui::Label::new(RichText::new(msg).size(font::SMALL).color(if *err { pal.danger } else { pal.muted })).wrap());
         }
         let can_remote = git::can_pull_push(ws);
         ui.horizontal_wrapped(|ui| {
@@ -115,7 +115,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             }
         });
         if !can_remote {
-            ui.label(RichText::new("Pull and push are off while Quire Sync is on.").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Pull and push are off while Quire Sync is on.").size(font::CAPTION).color(pal.muted));
         }
 
         settings(ui, ws, st, pal);
@@ -135,17 +135,17 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
         .changed();
     ui.add_enabled_ui(p.auto_commit, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("after").size(12.5));
+            ui.label(RichText::new("after").size(font::SMALL));
             let mut mins = (p.commit_after_idle_s / 60).max(1);
             if ui.add(egui::DragValue::new(&mut mins).range(1..=1440).suffix(" min")).changed() {
                 p.commit_after_idle_s = mins * 60;
                 changed = true;
             }
-            ui.label(RichText::new("without edits").size(12.5));
+            ui.label(RichText::new("without edits").size(font::SMALL));
         });
     });
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Message").size(12.5));
+        ui.label(RichText::new("Message").size(font::SMALL));
         let r = ui.add(egui::TextEdit::singleline(&mut p.message).desired_width(160.0)).on_hover_text("{{count}} is the number of files");
         changed |= r.lost_focus() && p.message != current.message;
     });
@@ -162,10 +162,10 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
         st.prefs = None;
     }
     if !git::gitignore_ok(ws) {
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         ui.label(
             RichText::new("Quire's caches and history (.quire/) don't belong in git, but its vault settings (.quire/shared/) do.")
-                .size(11.5)
+                .size(font::CAPTION)
                 .color(pal.muted),
         );
         if ui.small_button("Add that to .gitignore").clicked()
@@ -174,7 +174,7 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
             ws.notify(quire_app::NoticeLevel::Error, format!("Couldn't write .gitignore: {e}"));
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if ui
         .small_button("Stop trusting this repository")
         .on_hover_text("Quire then runs no git here, on this computer, until you trust it again")
@@ -198,16 +198,16 @@ pub(crate) fn history(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Pal
     let entries: Vec<LogEntry> = match log {
         Some((p, Ok(e))) if p == path => e,
         Some((p, Err(e))) if p == path => {
-            ui.label(RichText::new(e).size(12.0).color(pal.danger));
+            ui.label(RichText::new(e).size(font::SMALL).color(pal.danger));
             return;
         }
         _ => {
-            ui.label(RichText::new("Reading…").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Reading…").size(font::SMALL).color(pal.muted));
             return;
         }
     };
     if entries.is_empty() {
-        ui.label(RichText::new("Not committed yet.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Not committed yet.").size(font::SMALL).color(pal.muted));
     }
     if ui.small_button("Refresh").clicked() {
         git::request_log(ws, &path);
@@ -217,8 +217,8 @@ pub(crate) fn history(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Pal
         let when = quire_app::local_time_fmt(e.at * 1000);
         let r = ui
             .horizontal_wrapped(|ui| {
-                let r = ui.selectable_label(open, RichText::new(&e.subject).size(12.5));
-                ui.label(RichText::new(format!("{} · {} · {}", e.short, when, e.author)).size(11.0).color(pal.muted));
+                let r = ui.selectable_label(open, RichText::new(&e.subject).size(font::SMALL));
+                ui.label(RichText::new(format!("{} · {} · {}", e.short, when, e.author)).size(font::CAPTION).color(pal.muted));
                 r
             })
             .inner;
@@ -239,7 +239,7 @@ pub(crate) fn history(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Pal
 fn diff_view(ui: &mut Ui, ws: &Workspace, hash: &str, pal: &Palette) {
     match &ws.features.git.shown {
         Some((h, Ok(diff))) if h == hash => {
-            egui::Frame::NONE.fill(pal.code_bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::NONE.fill(pal.code_bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                 egui::ScrollArea::both().id_salt(("quire-git-diff", hash)).max_height(320.0).show(ui, |ui| {
                     for line in diff.lines().skip_while(|l| !l.starts_with("@@")).take(2000) {
                         let color = if line.starts_with('+') {
@@ -251,16 +251,16 @@ fn diff_view(ui: &mut Ui, ws: &Workspace, hash: &str, pal: &Palette) {
                         } else {
                             pal.text
                         };
-                        ui.label(RichText::new(line).monospace().size(11.5).color(color));
+                        ui.label(RichText::new(line).monospace().size(font::CAPTION).color(color));
                     }
                 });
             });
         }
         Some((h, Err(e))) if h == hash => {
-            ui.label(RichText::new(e).size(12.0).color(pal.danger));
+            ui.label(RichText::new(e).size(font::SMALL).color(pal.danger));
         }
         _ => {
-            ui.label(RichText::new("Reading…").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Reading…").size(font::SMALL).color(pal.muted));
         }
     }
 }
@@ -304,16 +304,16 @@ impl TrustDialog {
 impl OverlayView for TrustDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        egui::Modal::new(egui::Id::unique("quire-git-trust")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-git-trust", pal).show(ctx, |ui| {
             let w = 520.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            ui.label(RichText::new("Trust this git repository?").size(20.0).strong().color(pal.strong));
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(&self.root).monospace().size(12.0).color(pal.muted)).wrap());
+            ui.label(RichText::new("Trust this git repository?").size(font::HEADING).strong().color(pal.strong));
+            ui.add_space(space::TIGHT);
+            ui.add(egui::Label::new(RichText::new(&self.root).monospace().size(font::SMALL).color(pal.muted)).wrap());
             if !self.outside.is_empty() {
-                ui.add_space(8.0);
-                egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(1.0, pal.warn)).corner_radius(8.0).inner_margin(10.0).show(
+                ui.add_space(space::BASE);
+                egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CARD).inner_margin(inset::CARD).show(
                     ui,
                     |ui| {
                         ui.set_width(ui.available_width());
@@ -327,16 +327,16 @@ impl OverlayView for TrustDialog {
                             .wrap(),
                         );
                         for p in &self.outside {
-                            ui.add(egui::Label::new(RichText::new(p).monospace().size(12.0).color(pal.strong)).wrap());
+                            ui.add(egui::Label::new(RichText::new(p).monospace().size(font::SMALL).color(pal.strong)).wrap());
                         }
                     },
                 );
             }
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             ui.add(egui::Label::new(RichText::new(git::TRUST_WARNING).color(pal.text)).wrap());
             if !self.automatic.is_empty() {
-                ui.add_space(8.0);
-                egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(1.0, pal.warn)).corner_radius(8.0).inner_margin(10.0).show(
+                ui.add_space(space::BASE);
+                egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CARD).inner_margin(inset::CARD).show(
                     ui,
                     |ui| {
                         ui.set_width(ui.available_width());
@@ -348,18 +348,18 @@ impl OverlayView for TrustDialog {
                     },
                 );
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.add(
                 egui::Label::new(
-                    RichText::new("Trust is kept on this computer only. You can take it back in the Git tab.").size(12.0).color(pal.muted),
+                    RichText::new("Trust is kept on this computer only. You can take it back in the Git tab.").size(font::SMALL).color(pal.muted),
                 )
                 .wrap(),
             );
             if let Some(e) = &self.error {
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.danger)).wrap());
+                ui.add_space(space::TIGHT);
+                ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).wrap());
             }
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
                     res.close = true;

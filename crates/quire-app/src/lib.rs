@@ -14,6 +14,7 @@ pub mod assistant_state;
 pub mod atomic;
 pub mod attach;
 pub mod bases;
+pub mod bookmarks;
 pub mod canvas_state;
 pub mod capture;
 pub mod citations;
@@ -46,6 +47,7 @@ pub mod jobs;
 pub mod keymap;
 // 0.12: typed links and hierarchy.
 pub mod known_vaults;
+pub mod link_preview;
 pub mod links_state;
 pub mod links_web;
 mod manifest_verify;

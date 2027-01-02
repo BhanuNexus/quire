@@ -20,6 +20,7 @@ mod base_surface;
 #[cfg(feature = "bench")]
 mod bench;
 mod board_ui;
+mod bookmarks_ui;
 mod calendar_ui;
 mod canvas_ui;
 mod capture_key;
@@ -28,6 +29,7 @@ mod clipper_ui;
 mod commands_ui;
 mod connections_ui;
 mod decor;
+mod design;
 mod diagram_ui;
 mod dialogs;
 mod drawing_edit;
@@ -44,6 +46,7 @@ mod inbox_ui;
 mod layout_check;
 mod links_out;
 // 0.12: typed links, trail, hierarchy.
+mod link_preview_ui;
 mod links_ui;
 mod lint_ui;
 mod lock_ui;
@@ -71,6 +74,8 @@ mod trust_ui;
 mod typeset_ui;
 mod view;
 mod view_ui;
+#[cfg(test)]
+mod visual;
 mod voice_ui;
 
 use std::sync::Arc;

@@ -13,6 +13,7 @@ use quire_app::tasks_state::Action;
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -22,7 +23,7 @@ use crate::theme::Palette;
 pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &NotePath, line: Option<(usize, &str)>, title: &str) {
     let task = || ws.task_ref(path, line.map(|l| l.0), title);
     if ws.timer().is_some_and(|r| r.unlogged.is_some()) {
-        let r = ui.add(egui::Button::new(RichText::new("⤓ Log here").size(11.0).color(pal.accent)).small().frame(false));
+        let r = ui.add(egui::Button::new(RichText::new("⤓ Log here").size(font::CAPTION).color(pal.accent)).small().frame(false));
         if r.on_hover_text("Log the session that couldn't be logged to this task").clicked() {
             ws.plan_request(Action::LogUnlogged(Some(task())));
         }
@@ -31,13 +32,16 @@ pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &No
     let timing = ws.is_timing(path, line.map(|l| l.1));
     if timing {
         let secs = ws.timer_clock().map_or(0, |c| c.0);
-        let r =
-            ui.add(egui::Button::new(RichText::new(format!("■ {}", format_clock(secs))).size(11.0).color(pal.danger)).small().frame(false));
+        let r = ui.add(
+            egui::Button::new(RichText::new(format!("■ {}", format_clock(secs))).size(font::CAPTION).color(pal.danger))
+                .small()
+                .frame(false),
+        );
         if r.on_hover_text("Stop the timer and log the time").clicked() {
             ws.plan_request(Action::Timer { task: None, pomodoro: false });
         }
     } else {
-        let r = ui.add(egui::Button::new(RichText::new("▶").size(11.0).color(pal.muted)).small().frame(false));
+        let r = ui.add(egui::Button::new(RichText::new("▶").size(font::CAPTION).color(pal.muted)).small().frame(false));
         let r = r.on_hover_text("Start the timer on this task (right-click: a pomodoro)");
         if r.clicked() {
             ws.plan_request(Action::Timer { task: Some(task()), pomodoro: false });
@@ -61,7 +65,7 @@ pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &No
 pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     let (Some(r), Some((secs, phase))) = (ws.timer(), ws.timer_clock()) else { return };
     let unlogged = r.unlogged.is_some();
-    egui::Frame::NONE.fill(pal.active_bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+    egui::Frame::NONE.fill(pal.active_bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             let what = if unlogged {
@@ -69,9 +73,9 @@ pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
             } else {
                 phase.map_or_else(|| "Timing".to_string(), |p| format!("🍅 {}", p.label()))
             };
-            ui.label(RichText::new(format_clock(secs)).size(18.0).monospace().color(if unlogged { pal.danger } else { pal.strong }));
+            ui.label(RichText::new(format_clock(secs)).size(font::TITLE).monospace().color(if unlogged { pal.danger } else { pal.strong }));
             ui.vertical(|ui| {
-                ui.label(RichText::new(what).size(11.0).color(pal.muted));
+                ui.label(RichText::new(what).size(font::CAPTION).color(pal.muted));
                 ui.add(egui::Label::new(RichText::new(&r.task.title).color(pal.text)).truncate());
             });
             if !unlogged {
@@ -93,7 +97,7 @@ pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
             });
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
 }
 
 // ---------------------------------------------------------------- "New task…"
@@ -175,12 +179,12 @@ impl OverlayView for NewTaskDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
         let prefs = ws.task_prefs();
-        egui::Modal::new(Id::unique("quire-new-task")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-new-task", pal).show(ctx, |ui| {
             let w = 440.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.heading("New task");
-            ui.label(RichText::new(format!("A note in {}/ with the task's properties.", prefs.folder)).size(12.0).color(pal.muted));
-            ui.add_space(6.0);
+            ui.label(RichText::new(format!("A note in {}/ with the task's properties.", prefs.folder)).size(font::SMALL).color(pal.muted));
+            ui.add_space(space::SNUG);
             let mut enter = false;
             let r = ui.add(egui::TextEdit::singleline(&mut self.title).hint_text("What needs doing?").desired_width(f32::INFINITY));
             if !self.focused {
@@ -188,7 +192,7 @@ impl OverlayView for NewTaskDialog {
                 self.focused = true;
             }
             enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             egui::Grid::new("quire-new-task-grid").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label("Status");
                 egui::ComboBox::from_id_salt("quire-new-task-status").selected_text(self.status.clone()).width(160.0).show_ui(ui, |ui| {
@@ -223,7 +227,7 @@ impl OverlayView for NewTaskDialog {
             });
             if !prefs.tags.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Tags:").size(11.5).color(pal.muted));
+                    ui.label(RichText::new("Tags:").size(font::CAPTION).color(pal.muted));
                     for t in &prefs.tags {
                         if ui.small_button(format!("#{t}")).clicked() {
                             if !self.tags.is_empty() {
@@ -235,9 +239,9 @@ impl OverlayView for NewTaskDialog {
                 });
             }
             if let Some(e) = &self.error {
-                ui.label(RichText::new(e).size(12.0).color(pal.danger));
+                ui.label(RichText::new(e).size(font::SMALL).color(pal.danger));
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 let ok = !self.title.trim().is_empty();
                 if ui.add_enabled(ok, egui::Button::new("Create")).clicked() || (enter && ok) {
@@ -278,7 +282,7 @@ impl OverlayView for TimeReportOverlay {
 
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        egui::Modal::new(Id::unique("quire-time-report")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-time-report", pal).show(ctx, |ui| {
             let w = 640.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             if let Some(p) = report(ui, ws, pal, &mut self.day) {
@@ -287,7 +291,7 @@ impl OverlayView for TimeReportOverlay {
                 }
                 res.close = true;
             }
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             if ui.button("Close").clicked() {
                 res.close = true;
             }
@@ -305,7 +309,7 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
         if ui.small_button("‹").on_hover_text("Previous week").clicked() {
             *day = dates::plus_days(*day, -(7));
         }
-        ui.label(RichText::new(format!("Week of {}", monday.render("%-d %b %Y"))).size(14.0).color(pal.strong).strong());
+        ui.label(RichText::new(format!("Week of {}", monday.render("%-d %b %Y"))).size(font::BODY).color(pal.strong).strong());
         if ui.small_button("›").on_hover_text("Next week").clicked() {
             *day = dates::plus_days(*day, 7);
         }
@@ -313,14 +317,14 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
             *day = dates::today();
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     if r.rows.is_empty() {
         ui.label(
             RichText::new(format!(
                 "No time logged on task notes this week. Start a timer on a task (▶ in the agenda, {} in a note).",
                 crate::commands_ui::keys_of(ws, quire_app::Command::StartStopTimer)
             ))
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         return None;
@@ -331,7 +335,7 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
         for row in &r.rows {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
+                    ui.add_space(space::BASE);
                     ui.label(RichText::new(format_duration(row.total)).monospace().strong().color(pal.strong));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let l = ui.add(egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate().sense(Sense::click()));
@@ -345,7 +349,7 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
         ui.horizontal(|ui| {
             ui.label(RichText::new("All tasks").strong().color(pal.strong));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.label(RichText::new(format_duration(r.total)).monospace().strong().color(pal.strong));
             });
         });
@@ -359,19 +363,19 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
 /// The report as a table: tasks by day.
 fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date, today: Date, open: &mut Option<NotePath>) {
     egui::Grid::new("quire-time-grid").striped(true).num_columns(9).spacing([10.0, 4.0]).show(ui, |ui| {
-        ui.label(RichText::new("Task").size(11.5).color(pal.muted).strong());
+        ui.label(RichText::new("Task").size(font::CAPTION).color(pal.muted).strong());
         for i in 0..7 {
             let d = dates::plus_days(monday, i);
             let c = if d == today { pal.accent } else { pal.muted };
-            ui.label(RichText::new(d.render("%a %-d")).size(11.5).color(c).strong());
+            ui.label(RichText::new(d.render("%a %-d")).size(font::CAPTION).color(c).strong());
         }
-        ui.label(RichText::new("Total").size(11.5).color(pal.muted).strong());
+        ui.label(RichText::new("Total").size(font::CAPTION).color(pal.muted).strong());
         ui.end_row();
         let cell = |ui: &mut Ui, m: u32| {
             if m == 0 {
-                ui.label(RichText::new("·").color(pal.faint));
+                ui.label(RichText::new("·").color(pal.muted));
             } else {
-                ui.label(RichText::new(format_duration(m)).monospace().size(12.0).color(pal.text));
+                ui.label(RichText::new(format_duration(m)).monospace().size(font::SMALL).color(pal.text));
             }
         };
         for row in &r.rows {
@@ -397,7 +401,7 @@ fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
 
 /// Bars: minutes per day of the week, with the day under each.
 fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date) {
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     let max = r.days.iter().copied().max().unwrap_or(1).max(1);
     let (rect, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 8.0).max(140.0), 56.0), Sense::hover());
     let bw = rect.width() / 7.0;
@@ -406,13 +410,13 @@ fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
         let x = rect.left() + bw * i as f32;
         let bar =
             egui::Rect::from_min_max(egui::pos2(x + bw * 0.25, rect.bottom() - 12.0 - h), egui::pos2(x + bw * 0.75, rect.bottom() - 12.0));
-        ui.painter().rect_filled(bar, 2.0, pal.accent.gamma_multiply(0.8));
+        ui.painter().rect_filled(bar, radius::MARK, pal.accent.gamma_multiply(0.8));
         let d = dates::plus_days(monday, i as i64);
         ui.painter().text(
             egui::pos2(x + bw / 2.0, rect.bottom()),
             egui::Align2::CENTER_BOTTOM,
             d.render("%a"),
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional(font::CAPTION),
             pal.muted,
         );
     }
@@ -439,7 +443,7 @@ pub(crate) fn mode_switch(ui: &mut Ui, mode: &mut AgendaMode) {
         (AgendaMode::Calendar, "Calendar", "Tasks by scheduled and due date"),
         (AgendaMode::Time, "Time", "Time logged this week"),
     ] {
-        ui.selectable_value(mode, m, RichText::new(label).size(12.0)).on_hover_text(tip);
+        ui.selectable_value(mode, m, RichText::new(label).size(font::SMALL)).on_hover_text(tip);
     }
 }
 
@@ -461,7 +465,7 @@ pub(crate) fn board(ui: &mut Ui, ws: &Workspace, pal: &Palette) -> Option<NotePa
                 "No task notes yet. “New task…” ({}) makes one; “Convert task to note” turns a task line into one.",
                 crate::commands_ui::keys_of(ws, quire_app::Command::NewTask)
             ))
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         return None;
@@ -504,7 +508,7 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
     };
     egui::Grid::new("quire-agenda-cal").num_columns(7).spacing([2.0, 2.0]).min_col_width(cell_w).max_col_width(cell_w).show(ui, |ui| {
         for d in ["M", "T", "W", "T", "F", "S", "S"] {
-            ui.label(RichText::new(d).size(10.5).color(pal.muted));
+            ui.label(RichText::new(d).size(font::CAPTION).color(pal.muted));
         }
         ui.end_row();
         for week in 0..6 {
@@ -520,13 +524,16 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
                     } else {
                         pal.faint
                     };
-                    ui.label(RichText::new(d.day().to_string()).size(10.5).color(c).strong());
+                    ui.label(RichText::new(d.day().to_string()).size(font::CAPTION).color(c).strong());
                     let due: Vec<_> = on(d, |t| t.due.as_ref()).collect();
                     let sched: Vec<_> = on(d, |t| t.scheduled.as_ref()).filter(|row| !due.iter().any(|x| x.id == row.id)).collect();
                     for (row, mark) in due.iter().map(|r| (r, "📅")).chain(sched.iter().map(|r| (r, "⏳"))).take(3) {
                         let overdue = d < today && mark == "📅";
-                        let t =
-                            RichText::new(format!("{mark}{}", row.title)).size(10.5).color(if overdue { pal.danger } else { pal.accent });
+                        let t = RichText::new(format!("{mark}{}", row.title)).size(font::CAPTION).color(if overdue {
+                            pal.danger
+                        } else {
+                            pal.accent
+                        });
                         let l = ui.add(egui::Label::new(t).truncate().sense(Sense::click()));
                         if l.on_hover_text(format!("{} · {}", row.title, row.path.stem())).clicked() {
                             open = Some((row.path.clone(), row.task.as_ref().map_or(0, |t| if t.is_note { 0 } else { t.task.offset })));
@@ -534,7 +541,7 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
                     }
                     let more = due.len() + sched.len();
                     if more > 3 {
-                        ui.label(RichText::new(format!("+{}", more - 3)).size(10.0).color(pal.muted));
+                        ui.label(RichText::new(format!("+{}", more - 3)).size(font::CAPTION).color(pal.muted));
                     }
                 });
             }
@@ -551,76 +558,83 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
     let now = quire_app::task_timer::now();
     let mut open = None;
     for (path, n) in notes {
-        egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-            // Clear of the scroll bar.
-            ui.set_width(ui.available_width() - 10.0);
-            ui.horizontal(|ui| {
-                let mut done = n.task.done;
-                if ui.checkbox(&mut done, "").on_hover_text("Done").changed() {
-                    ws.plan_request(Action::ToggleTaskNote { path: path.clone(), done });
-                }
-                let l = ui.add(egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate().sense(Sense::click()));
-                if l.on_hover_text(path.as_str()).clicked() {
-                    open = Some(path.clone());
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    timer_button(ui, ws, pal, path, None, &n.task.text);
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                if !n.status.is_empty() {
-                    ui.label(RichText::new(&n.status).size(11.0).color(pal.muted));
-                }
-                if n.task.priority.is_some() {
-                    let p = quire_app::markdown::tasks::priority_word(n.task.priority);
-                    let c = if n.task.priority.is_some_and(|p| p <= 1) { pal.danger } else { pal.muted };
-                    ui.label(RichText::new(p).size(11.0).color(c));
-                }
-                if let Some(d) = n.task.due.as_deref().and_then(dates::parse_ymd_prefix) {
-                    let c = if d < today { pal.danger } else { pal.text };
-                    ui.label(RichText::new(format!("due {}", crate::agenda_ui::relative(d, today))).size(11.0).color(c));
-                }
-                for c in &n.contexts {
-                    ui.label(RichText::new(c).size(11.0).color(pal.tag));
-                }
-                for p in &n.projects {
-                    ui.label(RichText::new(p.trim_start_matches("[[").trim_end_matches("]]")).size(11.0).color(pal.link));
-                }
-            });
-            let spent = n.spent(&now);
-            if spent > 0 || n.estimate.is_some() {
-                let est = n.estimate.unwrap_or(0);
-                let text = if est > 0 { format!("{} of {}", format_duration(spent), format_duration(est)) } else { format_duration(spent) };
+        egui::Frame::NONE
+            .fill(pal.panel)
+            .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+            .corner_radius(radius::CONTROL)
+            .inner_margin(inset::CARD)
+            .show(ui, |ui| {
+                // Clear of the scroll bar.
+                ui.set_width(ui.available_width() - 10.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("⏱ {text}")).size(11.0).color(if est > 0 && spent > est {
-                        pal.warn
-                    } else {
-                        pal.muted
-                    }));
-                    if est > 0 {
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(160.0), 5.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 2.0, pal.border);
-                        let f = (spent as f32 / est as f32).min(1.0);
-                        let mut fill = rect;
-                        fill.set_width(rect.width() * f);
-                        ui.painter().rect_filled(fill, 2.0, if spent > est { pal.warn } else { pal.accent });
+                    let mut done = n.task.done;
+                    if ui.checkbox(&mut done, "").on_hover_text("Done").changed() {
+                        ws.plan_request(Action::ToggleTaskNote { path: path.clone(), done });
+                    }
+                    let l =
+                        ui.add(egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate().sense(Sense::click()));
+                    if l.on_hover_text(path.as_str()).clicked() {
+                        open = Some(path.clone());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        timer_button(ui, ws, pal, path, None, &n.task.text);
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                    if !n.status.is_empty() {
+                        ui.label(RichText::new(&n.status).size(font::CAPTION).color(pal.muted));
+                    }
+                    if n.task.priority.is_some() {
+                        let p = quire_app::markdown::tasks::priority_word(n.task.priority);
+                        let c = if n.task.priority.is_some_and(|p| p <= 1) { pal.danger } else { pal.muted };
+                        ui.label(RichText::new(p).size(font::CAPTION).color(c));
+                    }
+                    if let Some(d) = n.task.due.as_deref().and_then(dates::parse_ymd_prefix) {
+                        let c = if d < today { pal.danger } else { pal.text };
+                        ui.label(RichText::new(format!("due {}", crate::agenda_ui::relative(d, today))).size(font::CAPTION).color(c));
+                    }
+                    for c in &n.contexts {
+                        ui.label(RichText::new(c).size(font::CAPTION).color(pal.tag));
+                    }
+                    for p in &n.projects {
+                        ui.label(RichText::new(p.trim_start_matches("[[").trim_end_matches("]]")).size(font::CAPTION).color(pal.link));
                     }
                 });
-            }
-        });
-        ui.add_space(4.0);
+                let spent = n.spent(&now);
+                if spent > 0 || n.estimate.is_some() {
+                    let est = n.estimate.unwrap_or(0);
+                    let text =
+                        if est > 0 { format!("{} of {}", format_duration(spent), format_duration(est)) } else { format_duration(spent) };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("⏱ {text}")).size(font::CAPTION).color(if est > 0 && spent > est {
+                            pal.warn
+                        } else {
+                            pal.muted
+                        }));
+                        if est > 0 {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(160.0), 5.0), Sense::hover());
+                            ui.painter().rect_filled(rect, radius::MARK, pal.border);
+                            let f = (spent as f32 / est as f32).min(1.0);
+                            let mut fill = rect;
+                            fill.set_width(rect.width() * f);
+                            ui.painter().rect_filled(fill, radius::MARK, if spent > est { pal.warn } else { pal.accent });
+                        }
+                    });
+                }
+            });
+        ui.add_space(space::TIGHT);
     }
     open
 }
 
 /// Settings → Planning: task notes and the pomodoro (`[tasks]` in the vault's vault.toml).
 pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
-    ui.label(RichText::new("TASK NOTES AND TIME").size(11.0).color(pal.muted).strong());
+    ui.label(RichText::new("TASK NOTES AND TIME").size(font::CAPTION).color(pal.muted).strong());
     ui.add(
         egui::Label::new(
             RichText::new("Kept in this vault (.quire/shared/vault.toml), so every device and Quire user of the vault shares them.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         )
         .wrap(),

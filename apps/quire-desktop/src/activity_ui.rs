@@ -21,6 +21,8 @@ use quire_app::agent_state::{Bg, load_activity};
 use quire_app::vault::NotePath;
 use quire_app::workspace::{NoticeLevel, UiRequest};
 
+use crate::design::parts::danger_button;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::inbox_ui::review_ui::{added, short_time};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
@@ -126,7 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     }
     let mut act: Option<Act> = None;
     egui::ScrollArea::vertical().id_salt("quire-activity").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         ui.horizontal_wrapped(|ui| {
             for r in [Range::Day, Range::Week, Range::Month] {
                 ui.selectable_value(&mut a.range, r, r.label());
@@ -137,17 +139,17 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         });
         let now = ws.agent_store().map_or(0, quire_app::agent::AgentStore::now_ms);
         let runs: Vec<&Run> = ws.features.agent.activity.iter().filter(|r| r.end >= now - a.range.ms()).collect();
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         if ui.button("Undo an agent's changes…").clicked() {
             out.run = Some(quire_app::Command::UndoAgentChanges);
         }
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         if ws.features.agent.activity_loaded.is_none() {
             ui.label(RichText::new("Loading…").color(pal.muted));
             return;
         }
         if runs.is_empty() {
-            ui.add_space(12.0);
+            ui.add_space(space::ROOMY);
             ui.add(
                 egui::Label::new(
                     RichText::new(format!(
@@ -164,12 +166,12 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         if let Some(k) = lanes(ui, &runs, now, a.range, pal) {
             a.expanded.insert(k);
         }
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         for r in runs {
             run_card(ui, ws, a, r, &ws.features.agent.activity, pal, &mut act);
         }
         other_devices_note(ui, ws, pal);
-        ui.add_space(12.0);
+        ui.add_space(space::ROOMY);
     });
     if let Some(f) = act {
         f(ws, a, &mut out);
@@ -225,9 +227,9 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
     let mut t = now - now.rem_euclid(step);
     while t > t0 {
         let x = x_of(t);
-        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom() - 14.0)], Stroke::new(1.0, pal.border));
+        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom() - 14.0)], Stroke::new(stroke::HAIRLINE, pal.border));
         let label = dates::fmt_local_ms(t, if range == Range::Day { "%H:%M" } else { "%d %b" }).unwrap_or_default();
-        p.text(Pos2::new(x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, label, FontId::proportional(10.0), pal.faint);
+        p.text(Pos2::new(x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, label, FontId::proportional(font::CAPTION), pal.faint);
         t -= step;
     }
     let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -242,7 +244,7 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
                     Pos2::new(rect.left(), top + caption_h / 2.0 + 1.0),
                     Align2::LEFT_CENTER,
                     short,
-                    FontId::proportional(10.5),
+                    FontId::proportional(font::CAPTION),
                     pal.faint,
                 );
                 top += caption_h;
@@ -253,8 +255,8 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
         let y = top + lane_h / 2.0;
         top += lane_h;
         let short: String = label.chars().take(12).collect();
-        p.text(Pos2::new(rect.left(), y), Align2::LEFT_CENTER, short, FontId::proportional(11.5), pal.muted);
-        p.line_segment([Pos2::new(rect.left() + label_w, y), Pos2::new(rect.right() - 4.0, y)], Stroke::new(1.0, pal.border));
+        p.text(Pos2::new(rect.left(), y), Align2::LEFT_CENTER, short, FontId::proportional(font::CAPTION), pal.muted);
+        p.line_segment([Pos2::new(rect.left() + label_w, y), Pos2::new(rect.right() - 4.0, y)], Stroke::new(stroke::HAIRLINE, pal.border));
         for r in runs.iter().filter(|r| r.actor_id == id && r.device_name == device) {
             let (a, b) = (x_of(r.start), x_of(r.end).max(x_of(r.start) + 5.0));
             let bar = Rect::from_min_max(Pos2::new(a, y - 5.0), Pos2::new(b, y + 5.0));
@@ -265,7 +267,7 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
                 ActorKind::Agent => added(pal),
             };
             let hover = pointer.is_some_and(|q| bar.expand(3.0).contains(q));
-            p.rect_filled(bar, 3.0, if hover { color } else { color.gamma_multiply(0.7) });
+            p.rect_filled(bar, radius::CHIP, if hover { color } else { color.gamma_multiply(0.7) });
             if hover {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if clicked {
@@ -281,14 +283,14 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
 /// devices (an agent on a server) would come from.
 fn other_devices_note(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
     if ws.sync.config.is_some() && !ws.sync_shares_state() {
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         ui.add(
             egui::Label::new(
                 RichText::new(
                     "Runs from other devices appear here when 'Also sync vault settings and review history' is on (Settings → Sync).",
                 )
-                .size(11.5)
-                .color(pal.faint),
+                .size(font::CAPTION)
+                .color(pal.muted),
             )
             .wrap(),
         );
@@ -380,9 +382,9 @@ fn run_card(ui: &mut egui::Ui, ws: &Workspace, a: &mut ActivityUi, r: &Run, runs
     let open = a.expanded.contains(&k);
     egui::Frame::NONE
         .fill(pal.bg)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::TOOLBAR)
         .outer_margin(egui::Margin { bottom: 6, ..egui::Margin::ZERO })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -397,7 +399,7 @@ fn run_card(ui: &mut egui::Ui, ws: &Workspace, a: &mut ActivityUi, r: &Run, runs
                 format!("{} · on {}", r.actor_label, quire_app::agent::device_label(&r.device, &r.device_name))
             };
             ui.label(RichText::new(format!("{who} · {when}")).color(pal.strong));
-            ui.label(RichText::new(summary(r)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(summary(r)).size(font::SMALL).color(pal.muted));
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button(if open { "Less" } else { "Events" }).clicked() {
                     if open {
@@ -463,8 +465,8 @@ fn run_card(ui: &mut egui::Ui, ws: &Workspace, a: &mut ActivityUi, r: &Run, runs
                 for e in r.events.iter().rev().take(200) {
                     ui.horizontal_wrapped(|ui| {
                         let t = dates::fmt_local_ms(e.at, "%H:%M").unwrap_or_default();
-                        ui.label(RichText::new(t).size(11.5).color(pal.faint).monospace());
-                        ui.label(RichText::new(event_words(e)).size(12.0).color(pal.text));
+                        ui.label(RichText::new(t).size(font::CAPTION).color(pal.muted).monospace());
+                        ui.label(RichText::new(event_words(e)).size(font::SMALL).color(pal.text));
                         let target = e.to.clone().or_else(|| e.path.clone()).filter(|p| ws.vault().is_some_and(|v| v.exists(p)));
                         if let Some(p) = target
                             && matches!(e.op, Op::Write | Op::Create | Op::Rename | Op::Accept | Op::Revert)
@@ -522,7 +524,7 @@ impl OverlayView for RevertOverlay {
         let now = ws.agent_store().map_or(0, quire_app::agent::AgentStore::now_ms);
         let mut act: Option<Act> = None;
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("quire-revert")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-revert", pal).show(ctx, |ui| {
             let w = 560.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
@@ -535,7 +537,7 @@ impl OverlayView for RevertOverlay {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if let Some((plan, title)) = a.plan.clone().filter(|(p, _)| !p.steps.is_empty())
-                    && ui.button(RichText::new("Undo these changes").color(pal.danger)).clicked()
+                    && ui.add(danger_button("Undo these changes", pal)).clicked()
                 {
                     act = Some(Box::new(move |ws: &mut Workspace, a: &mut ActivityUi, _| apply_revert(ws, a, &plan, &title)));
                     self.done = true;
@@ -567,7 +569,7 @@ fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i
     if ws.features.agent.activity_loaded.is_none() {
         ui.label(RichText::new("Loading…").color(pal.muted));
     } else if agents.is_empty() {
-        ui.label(RichText::new("No agent has changed notes on this device in the last 30 days.").size(12.5).color(pal.muted));
+        ui.label(RichText::new("No agent has changed notes on this device in the last 30 days.").size(font::SMALL).color(pal.muted));
     } else {
         if a.agent.as_ref().is_none_or(|x| !agents.iter().any(|(id, _)| id == x)) {
             a.agent = Some(agents[0].0.clone());
@@ -606,19 +608,19 @@ fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i
         ui.separator();
         ui.label(RichText::new(title).color(pal.text));
         if let Some(n) = &plan.note {
-            ui.label(RichText::new(n).size(12.5).color(pal.muted));
+            ui.label(RichText::new(n).size(font::SMALL).color(pal.muted));
         }
         for s in &plan.steps {
-            ui.add(egui::Label::new(RichText::new(format!("• {}", s.describe())).size(12.5).color(pal.text)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("• {}", s.describe())).size(font::SMALL).color(pal.text)).wrap());
         }
         for (p, why) in &plan.skipped {
-            ui.add(egui::Label::new(RichText::new(format!("• Can't undo “{}”: {why}", p.stem())).size(12.5).color(pal.warn)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("• Can't undo “{}”: {why}", p.stem())).size(font::SMALL).color(pal.warn)).wrap());
         }
         if !plan.steps.is_empty() {
             ui.add(
                 egui::Label::new(
                     RichText::new("Edits made since are kept. Notes edited where the agent wrote become a suggestion for you to review.")
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(pal.muted),
                 )
                 .wrap(),

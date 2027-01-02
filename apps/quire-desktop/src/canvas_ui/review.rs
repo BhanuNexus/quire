@@ -15,6 +15,7 @@ use quire_app::vault::NotePath;
 use quire_app::workspace::UiRequest;
 use quire_canvas::ops;
 
+use crate::design::tokens::font;
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -79,12 +80,12 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, 
         }
     });
     for (title, words) in list.iter().take(3) {
-        ui.label(RichText::new(title).size(12.5).color(pal.text));
+        ui.label(RichText::new(title).size(font::SMALL).color(pal.text));
         for w in words.iter().take(8) {
-            ui.label(RichText::new(format!("   • {w}")).size(12.5).color(pal.muted));
+            ui.label(RichText::new(format!("   • {w}")).size(font::SMALL).color(pal.muted));
         }
         if words.len() > 8 {
-            ui.label(RichText::new(format!("   and {} more", words.len() - 8)).size(12.0).color(pal.faint));
+            ui.label(RichText::new(format!("   and {} more", words.len() - 8)).size(font::SMALL).color(pal.muted));
         }
     }
     out

@@ -21,6 +21,7 @@ use quire_app::vault::NotePath;
 use quire_import::obsidian::base::{self, Base, ViewKind};
 use quire_import::obsidian::kanban;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
@@ -59,7 +60,7 @@ pub(crate) fn compat_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, block: usiz
         _ => "Dataview query",
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{source} · shown by Quire")).size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new(format!("{source} · shown by Quire")).size(font::CAPTION).color(pal.muted).strong());
         if b.lang != "dataviewjs"
             && ui.small_button("Convert to quire-view").on_hover_text("Replace the block with a quire-view (you can undo it)").clicked()
         {
@@ -67,12 +68,16 @@ pub(crate) fn compat_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, block: usiz
         }
     });
     if b.lang == "dataviewjs" {
-        ui.label(RichText::new("DataviewJS runs code, which Quire never does. The block is kept as written.").size(12.0).color(pal.muted));
+        ui.label(
+            RichText::new("DataviewJS runs code, which Quire never does. The block is kept as written.").size(font::SMALL).color(pal.muted),
+        );
         return action;
     }
     let t = b.translate();
     if !t.unsupported.is_empty() {
-        ui.add(egui::Label::new(RichText::new(format!("Not shown: {}.", t.unsupported.join("; "))).size(11.5).color(pal.warn)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(format!("Not shown: {}.", t.unsupported.join("; "))).size(font::CAPTION).color(pal.warn)).wrap(),
+        );
     }
     let key = ui.scope_id().with(("quire-compat", doc.0, block));
     if let Some(a) = crate::view_ui::show(ui, ws, pal, &t.spec, from.as_ref(), key) {
@@ -93,12 +98,15 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
     let base = ui.scope_id();
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("Kanban board · {cards} card{}", if cards == 1 { "" } else { "s" })).size(11.0).color(pal.muted).strong(),
+            RichText::new(format!("Kanban board · {cards} card{}", if cards == 1 { "" } else { "s" }))
+                .size(font::CAPTION)
+                .color(pal.muted)
+                .strong(),
         );
-        ui.label(RichText::new("Drag cards between columns; the list items move in this note.").size(11.0).color(pal.faint));
+        ui.label(RichText::new("Drag cards between columns; the list items move in this note.").size(font::CAPTION).color(pal.muted));
     });
     if board.columns.is_empty() {
-        ui.label(RichText::new("Add a “## Column” heading and “- [ ] card” items under it.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Add a “## Column” heading and “- [ ] card” items under it.").size(font::SMALL).color(pal.muted));
         return None;
     }
     let n = board.columns.len();
@@ -109,26 +117,29 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
     egui::ScrollArea::horizontal().id_salt(("quire-kanban", doc.0)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             for (ci, col) in board.columns.iter().enumerate() {
-                let frame = egui::Frame::NONE.fill(pal.panel).corner_radius(6.0).inner_margin(6.0);
+                let frame = egui::Frame::NONE.fill(pal.panel).corner_radius(radius::CONTROL).inner_margin(inset::MENU);
                 let (_, dropped) = ui.dnd_drop_zone::<(usize, usize), ()>(frame, |ui| {
                     // The row's layout is horizontal; a column stacks.
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
                         ui.set_min_height(col_h);
-                        ui.label(RichText::new(format!("{} · {}", col.title, col.cards.len())).size(12.0).color(pal.muted).strong());
+                        ui.label(RichText::new(format!("{} · {}", col.title, col.cards.len())).size(font::SMALL).color(pal.muted).strong());
                         for (ki, card) in col.cards.iter().enumerate() {
                             let id = base.with(("quire-kanban-card", doc.0, ci, ki));
                             let r = ui
                                 .dnd_drag_source(id, (ci, ki), |ui| {
                                     egui::Frame::NONE
                                         .fill(pal.bg)
-                                        .stroke(egui::Stroke::new(1.0, pal.border))
-                                        .corner_radius(4.0)
-                                        .inner_margin(6.0)
+                                        .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+                                        .corner_radius(radius::CHIP)
+                                        .inner_margin(inset::MENU)
                                         .show(ui, |ui| {
                                             ui.set_width(col_w - 14.0);
-                                            let mut t =
-                                                RichText::new(&card.text).size(13.0).color(if card.done { pal.muted } else { pal.text });
+                                            let mut t = RichText::new(&card.text).size(font::BODY).color(if card.done {
+                                                pal.muted
+                                            } else {
+                                                pal.text
+                                            });
                                             if card.done {
                                                 t = t.strikethrough();
                                             }
@@ -153,7 +164,7 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
         });
     });
     if board.has_archive {
-        ui.label(RichText::new("The board's archive isn't shown.").size(11.0).color(pal.faint));
+        ui.label(RichText::new("The board's archive isn't shown.").size(font::CAPTION).color(pal.muted));
     }
     action
 }
@@ -219,11 +230,11 @@ impl Surface for BaseSurface {
     fn show(&mut self, ui: &mut Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         let mut out = PanelOut::default();
         self.refresh(ws);
-        let margin = egui::Margin::symmetric(24, 16);
+        let margin = inset::PAGE;
         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(self.path.stem()).size(22.0).color(pal.strong));
-                ui.label(RichText::new("Obsidian base").size(12.0).color(pal.muted));
+                ui.label(RichText::new(self.path.stem()).size(font::HEADING).color(pal.strong));
+                ui.label(RichText::new("Obsidian base").size(font::SMALL).color(pal.muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button("Convert to note")
@@ -253,10 +264,11 @@ impl Surface for BaseSurface {
             let Some(v) = base.views.get(view) else { return };
             if !v.unsupported.is_empty() {
                 ui.add(
-                    egui::Label::new(RichText::new(format!("Not shown: {}.", v.unsupported.join("; "))).size(12.0).color(pal.warn)).wrap(),
+                    egui::Label::new(RichText::new(format!("Not shown: {}.", v.unsupported.join("; "))).size(font::SMALL).color(pal.warn))
+                        .wrap(),
                 );
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             // 0.11: boards and maps run the view's spec directly.
             if matches!(v.kind, ViewKind::Kanban | ViewKind::Map) {
                 let result = ws.run_view(&v.spec, None);
@@ -319,7 +331,12 @@ impl Surface for BaseSurface {
 
 fn count_line(ui: &mut Ui, pal: &Palette, t: &Table) {
     let more = if t.total > t.rows.len() { format!(" · showing {}", t.rows.len()) } else { String::new() };
-    ui.label(RichText::new(format!("{} note{}{more}", t.total, if t.total == 1 { "" } else { "s" })).size(11.0).color(pal.muted).strong());
+    ui.label(
+        RichText::new(format!("{} note{}{more}", t.total, if t.total == 1 { "" } else { "s" }))
+            .size(font::CAPTION)
+            .color(pal.muted)
+            .strong(),
+    );
 }
 
 /// A worked-out cell: formulas read-only, properties edited in place, errors said in the cell.
@@ -333,10 +350,11 @@ fn cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath, c: &Cell, act: &mu
         }
         Cell::Property { field, value } => crate::view_ui::editable_cell(ui, pal, key, path, field, value, act),
         Cell::Computed(v) => {
-            ui.add(egui::Label::new(RichText::new(v).size(13.0).color(pal.text)).truncate()).on_hover_text("Worked out by a formula");
+            ui.add(egui::Label::new(RichText::new(v).size(font::BODY).color(pal.text)).truncate()).on_hover_text("Worked out by a formula");
         }
         Cell::Error(e) => {
-            ui.add(egui::Label::new(RichText::new(format!("⚠ {e}")).size(12.0).color(pal.warn)).truncate()).on_hover_text(e.as_str());
+            ui.add(egui::Label::new(RichText::new(format!("⚠ {e}")).size(font::SMALL).color(pal.warn)).truncate())
+                .on_hover_text(e.as_str());
         }
     }
 }
@@ -356,7 +374,7 @@ fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewActi
             ui,
             |ui| {
                 for h in &t.headings {
-                    ui.label(RichText::new(h).size(12.0).color(pal.muted).strong());
+                    ui.label(RichText::new(h).size(font::SMALL).color(pal.muted).strong());
                 }
                 ui.end_row();
                 let mut last_group: Option<&str> = None;
@@ -366,7 +384,7 @@ fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewActi
                         last_group = Some(row.group.as_str());
                         let n = t.rows.iter().filter(|r| r.group == row.group).count();
                         let shown = if row.group.is_empty() { "(none)" } else { row.group.as_str() };
-                        ui.label(RichText::new(format!("{shown} · {n}")).size(12.5).color(pal.accent).strong());
+                        ui.label(RichText::new(format!("{shown} · {n}")).size(font::SMALL).color(pal.accent).strong());
                         ui.end_row();
                     }
                     for c in &row.cells {
@@ -381,10 +399,10 @@ fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewActi
                     for s in &t.summaries {
                         match s {
                             Some((name, Ok(v))) => {
-                                ui.label(RichText::new(format!("{name}  {v}")).size(12.0).color(pal.strong).strong());
+                                ui.label(RichText::new(format!("{name}  {v}")).size(font::SMALL).color(pal.strong).strong());
                             }
                             Some((name, Err(e))) => {
-                                ui.label(RichText::new(format!("{name}: ⚠")).size(12.0).color(pal.warn)).on_hover_text(e.as_str());
+                                ui.label(RichText::new(format!("{name}: ⚠")).size(font::SMALL).color(pal.warn)).on_hover_text(e.as_str());
                             }
                             None => {
                                 ui.label("");
@@ -407,9 +425,12 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         for row in t.rows.iter().take(MAX_ROWS) {
-            egui::Frame::NONE.fill(pal.panel).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(10.0).show(
-                ui,
-                |ui| {
+            egui::Frame::NONE
+                .fill(pal.panel)
+                .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+                .corner_radius(radius::CONTROL)
+                .inner_margin(inset::CARD)
+                .show(ui, |ui| {
                     ui.set_width(card_w);
                     ui.set_min_height(64.0);
                     ui.vertical(|ui| {
@@ -417,7 +438,7 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
                             match c {
                                 Cell::Name(title) => {
                                     let r = ui.add(
-                                        egui::Label::new(RichText::new(title).size(14.0).color(pal.accent))
+                                        egui::Label::new(RichText::new(title).size(font::BODY).color(pal.accent))
                                             .truncate()
                                             .sense(Sense::click()),
                                     );
@@ -426,17 +447,20 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
                                     }
                                 }
                                 Cell::Property { value: v, .. } | Cell::Computed(v) if !v.is_empty() => {
-                                    ui.add(egui::Label::new(RichText::new(format!("{h}: {v}")).size(12.0).color(pal.muted)).truncate());
+                                    ui.add(
+                                        egui::Label::new(RichText::new(format!("{h}: {v}")).size(font::SMALL).color(pal.muted)).truncate(),
+                                    );
                                 }
                                 Cell::Error(e) => {
-                                    ui.add(egui::Label::new(RichText::new(format!("{h}: ⚠ {e}")).size(12.0).color(pal.warn)).truncate());
+                                    ui.add(
+                                        egui::Label::new(RichText::new(format!("{h}: ⚠ {e}")).size(font::SMALL).color(pal.warn)).truncate(),
+                                    );
                                 }
                                 _ => {}
                             }
                         }
                     });
-                },
-            );
+                });
         }
     });
     if t.rows.is_empty() {
@@ -449,8 +473,8 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
         .filter_map(|(h, s)| s.as_ref().map(|(n, v)| format!("{h} · {n} {}", v.as_deref().unwrap_or("⚠"))))
         .collect();
     if !sums.is_empty() {
-        ui.add_space(6.0);
-        ui.label(RichText::new(sums.join("    ")).size(12.0).color(pal.strong).strong());
+        ui.add_space(space::SNUG);
+        ui.label(RichText::new(sums.join("    ")).size(font::SMALL).color(pal.strong).strong());
     }
     act
 }
