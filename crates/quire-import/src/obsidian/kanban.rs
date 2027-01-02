@@ -92,8 +92,9 @@ pub fn move_card(src: &str, from: usize, card: usize, to: usize, to_index: usize
     } else if let Some(last) = others.pop() {
         last.lines.end
     } else {
-        let h = target.heading + 1;
-        if ls.get(h).is_some_and(|l| l.trim().is_empty()) { h + 1 } else { h }
+        let below_heading = target.heading + 1;
+        let blank_line_below = ls.get(below_heading).is_some_and(|l| l.trim().is_empty());
+        if blank_line_below { below_heading + 1 } else { below_heading }
     };
     let block: Vec<&str> = ls[moving.lines.clone()].to_vec();
     let mut out: Vec<&str> = Vec::with_capacity(ls.len());

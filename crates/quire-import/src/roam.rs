@@ -12,7 +12,7 @@ use crate::logseq::title_date;
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedNote, Stamp, Tree};
 
-const MAX_DEPTH: usize = 40;
+const MAX_WRITTEN_DEPTH: usize = 40;
 
 pub(crate) fn looks_like(head: &str) -> bool {
     let h = head.trim_start();
@@ -35,14 +35,19 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     !json_files(tree).is_empty()
 }
 
+struct Block {
+    text: String,
+    page: String,
+}
+
 struct Blocks {
-    by_uid: HashMap<String, (String, String)>,
+    by_uid: HashMap<String, Block>,
 }
 
 fn collect(children: &[Value], page: &str, out: &mut Blocks) {
     for b in children {
         if let (Some(uid), Some(s)) = (b.get("uid").and_then(Value::as_str), b.get("string").and_then(Value::as_str)) {
-            out.by_uid.insert(uid.to_string(), (s.trim().to_string(), page.to_string()));
+            out.by_uid.insert(uid.to_string(), Block { text: s.trim().to_string(), page: page.to_string() });
         }
         if let Some(c) = b.get("children").and_then(Value::as_array) {
             collect(c, page, out);
@@ -74,7 +79,7 @@ fn rewrite_links(s: &str) -> String {
     out
 }
 
-fn inline_marks(s: &str) -> String {
+fn italic_and_highlight_marks(s: &str) -> String {
     let marked = s.replace("^^", "==");
     let mut res = String::with_capacity(marked.len());
     let mut rest = marked.as_str();
@@ -102,27 +107,27 @@ struct Cx<'a> {
     blocks: &'a Blocks,
     unresolved: usize,
     macros: HashSet<String>,
-    budget: usize,
-    cut: usize,
+    expansion_bytes_left: usize,
+    refs_left_unexpanded: usize,
 }
 
 const MAX_REF_CHARS: usize = 300;
-const MAX_EXPANSION: usize = 4 << 20;
+const MAX_EXPANSION_BYTES_PER_IMPORT: usize = 4 << 20;
 
 impl Cx<'_> {
     fn block_ref(&mut self, uid: &str, out: &mut String) {
-        if let Some((text, page)) = self.blocks.by_uid.get(uid) {
+        if let Some(Block { text, page }) = self.blocks.by_uid.get(uid) {
             let name = title_date(page).or_else(|| page_path(page)).unwrap_or_else(|| page.clone());
             let mut quoted: String = text.chars().take(MAX_REF_CHARS).map(|c| if c == '\n' { ' ' } else { c }).collect();
             if text.chars().nth(MAX_REF_CHARS).is_some() {
                 quoted.push('…');
             }
-            if quoted.len() > self.budget {
-                self.cut += 1;
+            if quoted.len() > self.expansion_bytes_left {
+                self.refs_left_unexpanded += 1;
                 let _ = write!(out, "(({uid}))");
                 return;
             }
-            self.budget -= quoted.len();
+            self.expansion_bytes_left -= quoted.len();
             let _ = write!(out, "“{quoted}” ([[{name}]])");
         } else {
             self.unresolved += 1;
@@ -187,7 +192,7 @@ impl Cx<'_> {
                 s.replace_range(i..e + 2, &format!("#{tag}"));
             }
             let s = alias_links(&s);
-            inline_marks(&rewrite_links(&s))
+            italic_and_highlight_marks(&rewrite_links(&s))
         })
     }
 }
@@ -223,8 +228,8 @@ fn alias_links(s: &str) -> String {
 fn write_blocks(children: &[Value], depth: usize, cx: &mut Cx<'_>, out: &mut String, deep: &mut bool) {
     for b in children {
         let raw = b.get("string").and_then(Value::as_str).unwrap_or_default().trim();
-        let level = depth.min(MAX_DEPTH);
-        *deep |= depth > MAX_DEPTH;
+        let level = depth.min(MAX_WRITTEN_DEPTH);
+        *deep |= depth > MAX_WRITTEN_DEPTH;
         let indent = "  ".repeat(level);
         let (task, raw) = if let Some(r) = raw.strip_prefix("{{[[TODO]]}}").or_else(|| raw.strip_prefix("{{TODO}}")) {
             ("[ ] ", r.trim_start())
@@ -254,8 +259,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let mut taken = HashSet::new();
     let mut unresolved = 0;
-    let mut cut = 0;
-    let mut budget = MAX_EXPANSION;
+    let mut refs_left_unexpanded = 0;
+    let mut expansion_bytes_left = MAX_EXPANSION_BYTES_PER_IMPORT;
     let mut macros: HashSet<String> = HashSet::new();
     for file in json_files(tree) {
         let value: Value = match serde_json::from_slice(tree.get(file).unwrap_or_default()) {
@@ -286,18 +291,18 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 }
             };
             let rel = crate::unique_name(&mut taken, &rel);
-            let mut cx = Cx { blocks: &blocks, unresolved: 0, macros: HashSet::new(), budget, cut: 0 };
+            let mut cx = Cx { blocks: &blocks, unresolved: 0, macros: HashSet::new(), expansion_bytes_left, refs_left_unexpanded: 0 };
             let mut body = String::new();
             let mut deep = false;
             if let Some(c) = p.get("children").and_then(Value::as_array) {
                 write_blocks(c, 0, &mut cx, &mut body, &mut deep);
             }
             if deep {
-                plan.warnings.push(format!("{title}: blocks nested more than {MAX_DEPTH} deep are written at that depth"));
+                plan.warnings.push(format!("{title}: blocks nested more than {MAX_WRITTEN_DEPTH} deep are written at that depth"));
             }
             unresolved += cx.unresolved;
-            cut += cx.cut;
-            budget = cx.budget;
+            refs_left_unexpanded += cx.refs_left_unexpanded;
+            expansion_bytes_left = cx.expansion_bytes_left;
             macros.extend(cx.macros);
             let mut fields = Vec::new();
             if let Some(c) = created {
@@ -319,8 +324,10 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     if unresolved > 0 {
         plan.warnings.push(format!("{unresolved} block references point to blocks that weren't in the export"));
     }
-    if cut > 0 {
-        plan.warnings.push(format!("{cut} block references were left as written: copying their text would make the import too large"));
+    if refs_left_unexpanded > 0 {
+        plan.warnings.push(format!(
+            "{refs_left_unexpanded} block references were left as written: copying their text would make the import too large"
+        ));
     }
     if !macros.is_empty() {
         let mut m: Vec<_> = macros.into_iter().collect();

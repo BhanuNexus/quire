@@ -68,6 +68,13 @@ fn time(item: &Item, keys: &[&str]) -> Option<i64> {
         .find_map(|v| parse_time(v).or_else(|| v.parse::<i64>().ok().map(|ms| ms / 1000)))
 }
 
+const NOTE: &str = "1";
+const NOTEBOOK: &str = "2";
+const RESOURCE: &str = "4";
+const TAG: &str = "5";
+const NOTE_TAG: &str = "6";
+const MAX_NOTEBOOK_DEPTH: usize = 16;
+
 fn by_type<'a>(all: &'a [Item], t: &str) -> Vec<&'a Item> {
     all.iter().filter(|i| i.meta.get("type_").is_some_and(|x| x == t)).collect()
 }
@@ -75,11 +82,12 @@ fn by_type<'a>(all: &'a [Item], t: &str) -> Vec<&'a Item> {
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let all = items(tree);
-    let folders: HashMap<String, &Item> = by_type(&all, "2").into_iter().filter_map(|f| Some((f.meta.get("id")?.clone(), f))).collect();
+    let folders: HashMap<String, &Item> =
+        by_type(&all, NOTEBOOK).into_iter().filter_map(|f| Some((f.meta.get("id")?.clone(), f))).collect();
     let folder_path = |id: &str| {
         let mut id = id.to_string();
         let mut parts: Vec<String> = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..MAX_NOTEBOOK_DEPTH {
             let Some(f) = folders.get(&id) else { break };
             let n = sanitize_title(&f.title);
             parts.push(if n.is_empty() { "Notebook".into() } else { n });
@@ -89,24 +97,24 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         parts.join("/")
     };
     let tags: HashMap<&str, String> =
-        by_type(&all, "5").into_iter().filter_map(|t| Some((t.meta.get("id")?.as_str(), tag_name(&t.title).to_lowercase()))).collect();
+        by_type(&all, TAG).into_iter().filter_map(|t| Some((t.meta.get("id")?.as_str(), tag_name(&t.title).to_lowercase()))).collect();
     let mut note_tags: HashMap<&str, Vec<String>> = HashMap::new();
-    for nt in by_type(&all, "6") {
+    for nt in by_type(&all, NOTE_TAG) {
         if let (Some(n), Some(t)) = (nt.meta.get("note_id"), nt.meta.get("tag_id").and_then(|t| tags.get(t.as_str()))) {
             note_tags.entry(n.as_str()).or_default().push(t.clone());
         }
     }
     let mut taken_files = HashSet::new();
     let mut resources: HashMap<String, String> = HashMap::new();
-    let mut copied: HashMap<String, String> = HashMap::new();
-    for r in by_type(&all, "4") {
+    let mut stored_by_source: HashMap<String, String> = HashMap::new();
+    for r in by_type(&all, RESOURCE) {
         let Some(id) = r.meta.get("id") else { continue };
         let bytes = tree.iter().find(|(p, _)| {
             let stem = file_name(p).split('.').next().unwrap_or_default();
             p.starts_with("resources/") && stem == id
         });
         let Some((src, bytes)) = bytes else { continue };
-        if let Some(stored) = copied.get(src) {
+        if let Some(stored) = stored_by_source.get(src) {
             resources.insert(id.clone(), stored.clone());
             continue;
         }
@@ -119,13 +127,13 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             .unwrap_or_else(|| file_name(src).to_string());
         let target = attachment(&mut taken_files, &name);
         resources.insert(id.clone(), file_name(&target).to_string());
-        copied.insert(src.to_string(), file_name(&target).to_string());
+        stored_by_source.insert(src.to_string(), file_name(&target).to_string());
         plan.files.push(PlannedFile { path: NotePath::new(target), bytes: bytes.to_vec(), times: tree.stamp(src) });
     }
     let mut taken_notes = HashSet::new();
     let (mut skipped_deleted, mut skipped_encrypted, mut conflicts) = (0, 0, 0);
     let mut planned: Vec<(&Item, String)> = Vec::new();
-    for n in by_type(&all, "1") {
+    for n in by_type(&all, NOTE) {
         if flag(n, "deleted_time") {
             skipped_deleted += 1;
             continue;

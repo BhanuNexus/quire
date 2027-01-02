@@ -9,6 +9,11 @@ use quire_vault::NotePath;
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Stamp, Tree, attachment, file_name, percent_decode, rewrite_links};
 
+struct Block {
+    text: String,
+    page: String,
+}
+
 struct Page {
     path: String,
     title: String,
@@ -60,13 +65,13 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         pages.push(Page { path: target, title, props: fields, body });
     }
 
-    let mut blocks: HashMap<String, (String, String)> = HashMap::new();
+    let mut blocks: HashMap<String, Block> = HashMap::new();
     for p in &pages {
         let mut last_text = String::new();
         for line in p.body.lines() {
             let t = line.trim_start();
             if let Some(id) = t.strip_prefix("id:: ") {
-                blocks.insert(id.trim().to_string(), (last_text.clone(), p.title.clone()));
+                blocks.insert(id.trim().to_string(), Block { text: last_text.clone(), page: p.title.clone() });
             } else if let Some(text) = t.strip_prefix("- ") {
                 last_text = strip_marker(text).trim().to_string();
             } else if !t.is_empty() && !is_property_line(t) {
@@ -174,7 +179,7 @@ fn strip_marker(text: &str) -> &str {
     MARKERS.iter().find_map(|(m, _)| text.strip_prefix(m)).unwrap_or(text)
 }
 
-fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolved: &mut usize) -> String {
+fn convert_body(body: &str, blocks: &HashMap<String, Block>, unresolved: &mut usize) -> String {
     let mut out = String::with_capacity(body.len());
     let mut in_fence = false;
     for line in body.lines() {
@@ -217,13 +222,13 @@ fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolv
     out
 }
 
-fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &mut usize) -> String {
+fn inline(line: &str, blocks: &HashMap<String, Block>, unresolved: &mut usize) -> String {
     let mut s = line.to_string();
     while let Some(i) = s.find("{{embed ") {
         let Some(end) = s[i..].find("}}").map(|e| i + e + 2) else { break };
         let inner = s[i + 8..end - 2].trim();
         let rep = if let Some(uuid) = inner.strip_prefix("((").and_then(|x| x.strip_suffix("))")) {
-            if let Some((text, page)) = blocks.get(uuid) {
+            if let Some(Block { text, page }) = blocks.get(uuid) {
                 format!("{text} ([[{page}]])")
             } else {
                 *unresolved += 1;
@@ -234,7 +239,8 @@ fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &m
         } else {
             inner.to_string()
         };
-        if end <= i + 8 {
+        let closes_inside_the_opening = end <= i + 8;
+        if closes_inside_the_opening {
             break;
         }
         s.replace_range(i..end, &rep);
@@ -246,7 +252,7 @@ fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &m
         let after = &rest[i + 2..];
         match after.find("))") {
             Some(e) if is_uuid(&after[..e]) => {
-                if let Some((text, page)) = blocks.get(&after[..e]) {
+                if let Some(Block { text, page }) = blocks.get(&after[..e]) {
                     let _ = write!(out, "“{text}” ([[{page}]])");
                 } else {
                     *unresolved += 1;

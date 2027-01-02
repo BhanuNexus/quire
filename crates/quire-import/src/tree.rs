@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 use std::path::Path;
 
+const MAX_EXTENDED_HEADER: u64 = 1 << 20;
+
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub max_files: usize,
@@ -53,7 +55,7 @@ pub(crate) fn clean_path(raw: &str, limits: &Limits) -> Result<String, &'static 
     quire_base::path::clean_import_entry(raw, limits.max_name, limits.max_depth)
 }
 
-fn zip_time(t: Option<zip::DateTime>) -> Option<i64> {
+fn zip_time_read_as_utc(t: Option<zip::DateTime>) -> Option<i64> {
     let t = t?;
     let n = |v: u8| i8::try_from(v).ok();
     let d = quire_base::dates::ymd_opt(i32::from(t.year()), u32::from(t.month()), u32::from(t.day()))?;
@@ -109,27 +111,36 @@ impl Tree {
                 t.insert(name, bytes, limits)?;
             }
         }
-        let nested: Vec<String> = t.files.keys().filter(|k| k.to_ascii_lowercase().ends_with(".zip")).cloned().collect();
+        t.unpack_one_level_of_nested_zips(limits)?;
+        t.strip_a_single_wrapping_folder();
+        Ok(t)
+    }
+
+    fn unpack_one_level_of_nested_zips(&mut self, limits: &Limits) -> Result<(), String> {
+        let nested: Vec<String> = self.files.keys().filter(|k| k.to_ascii_lowercase().ends_with(".zip")).cloned().collect();
         for k in nested {
-            if let Some(bytes) = t.files.remove(&k) {
-                t.total = t.total.saturating_sub(bytes.len() as u64);
+            if let Some(bytes) = self.files.remove(&k) {
+                self.total = self.total.saturating_sub(bytes.len() as u64);
                 if bytes.starts_with(b"PK\x03\x04") {
-                    t.add_zip(std::io::Cursor::new(bytes), limits)?;
+                    self.add_zip(std::io::Cursor::new(bytes), limits)?;
                 } else {
-                    t.warnings.push(format!("{k}: not a zip archive; skipped"));
+                    self.warnings.push(format!("{k}: not a zip archive; skipped"));
                 }
             }
         }
-        let tops: std::collections::BTreeSet<&str> = t.files.keys().map(|k| k.split('/').next().unwrap_or("")).collect();
-        if tops.len() == 1 && t.files.keys().all(|k| k.contains('/')) {
+        Ok(())
+    }
+
+    fn strip_a_single_wrapping_folder(&mut self) {
+        let tops: std::collections::BTreeSet<&str> = self.files.keys().map(|k| k.split('/').next().unwrap_or("")).collect();
+        if tops.len() == 1 && self.files.keys().all(|k| k.contains('/')) {
             let top = format!("{}/", tops.iter().next().expect("one"));
             if !top.ends_with(".textbundle/") {
                 let cut = |k: String| k[top.len()..].to_string();
-                t.files = std::mem::take(&mut t.files).into_iter().map(|(k, v)| (cut(k), v)).collect();
-                t.stamps = std::mem::take(&mut t.stamps).into_iter().map(|(k, v)| (cut(k), v)).collect();
+                self.files = std::mem::take(&mut self.files).into_iter().map(|(k, v)| (cut(k), v)).collect();
+                self.stamps = std::mem::take(&mut self.stamps).into_iter().map(|(k, v)| (cut(k), v)).collect();
             }
         }
-        Ok(t)
     }
 
     fn stamp_of(&mut self, name: &str, created: Option<i64>, modified: Option<i64>) {
@@ -163,11 +174,12 @@ impl Tree {
             if is_junk(&rel) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
-            if meta.file_type().is_symlink() {
+            let Ok(meta_of_the_link_itself) = std::fs::symlink_metadata(&p) else { continue };
+            if meta_of_the_link_itself.file_type().is_symlink() {
                 self.warnings.push(format!("{rel}: a link; skipped"));
                 continue;
             }
+            let meta = meta_of_the_link_itself;
             if meta.is_dir() {
                 self.add_dir(root, &p, depth + 1, limits)?;
                 continue;
@@ -242,16 +254,20 @@ impl Tree {
                     continue;
                 }
             };
-            let (size, packed) = (f.size(), f.compressed_size().max(1));
-            if size > limits.max_file {
-                self.warnings.push(format!("{name}: {} MB, over the {} MB limit for one file; skipped", size >> 20, limits.max_file >> 20));
+            let (claimed, packed) = (f.size(), f.compressed_size().max(1));
+            if claimed > limits.max_file {
+                self.warnings.push(format!(
+                    "{name}: {} MB, over the {} MB limit for one file; skipped",
+                    claimed >> 20,
+                    limits.max_file >> 20
+                ));
                 continue;
             }
-            if size > limits.ratio_floor && size / packed > limits.max_ratio {
-                self.warnings.push(format!("{name}: expands {}× over its size; skipped as a possible archive bomb", size / packed));
+            if claimed > limits.ratio_floor && claimed / packed > limits.max_ratio {
+                self.warnings.push(format!("{name}: expands {}× over its size; skipped as a possible archive bomb", claimed / packed));
                 continue;
             }
-            let modified = zip_time(f.last_modified());
+            let modified = zip_time_read_as_utc(f.last_modified());
             let Some(buf) = read_capped(&mut f, limits.max_file).map_err(|e| format!("{name}: {e}"))? else {
                 self.warnings.push(format!("{name}: larger than it said; skipped"));
                 continue;
@@ -290,7 +306,7 @@ impl Tree {
             let skip = |r: &mut R, n: u64| std::io::copy(&mut r.by_ref().take(n), &mut std::io::sink()).map_err(|e| e.to_string());
             match kind {
                 b'x' | b'L' => {
-                    if size > 1 << 20 {
+                    if size > MAX_EXTENDED_HEADER {
                         skip(&mut r, padded)?;
                         continue;
                     }

@@ -460,7 +460,9 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
     let dash = dash?;
     let first = *items.get(view)?;
     let last = items.get(view + 1).copied().unwrap_or(end);
-    if lines[first].text.trim_start_matches('-').trim_start().starts_with(['{', '[', '&', '*', '!', '|', '>']) {
+    let has_no_block_lines_to_add_to =
+        lines[first].text.trim_start_matches('-').trim_start().starts_with(['{', '[', '&', '*', '!', '|', '>']);
+    if has_no_block_lines_to_add_to {
         return None;
     }
     let key_indent = dash + 2;
@@ -494,9 +496,7 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
         }
     });
     let (from, to, text_new) = match (found, new_text) {
-        (Some((i, _)), Some(_)) if i == first => {
-            return None;
-        }
+        (Some((i_on_the_dash_line, _)), Some(_)) if i_on_the_dash_line == first => return None,
         (Some((i, stop)), Some(t)) => (lines[i].start, lines[stop - 1].end, t),
         (Some((i, stop)), None) if i != first => (lines[i].start, lines[stop - 1].end, String::new()),
         (Some(_) | None, None) => return Some(text.to_string()),
@@ -508,10 +508,10 @@ pub fn set_view_key(text: &str, view: usize, key: &str, value: Option<&YamlValue
         }
     };
     let out = format!("{}{text_new}{}", &text[..from], &text[to..]);
-    let views =
+    let view_count =
         |t: &str| quire_markdown::frontmatter::load_yaml(t).ok().map(|d| d.first().map_or(0, |d| d["views"].as_vec().map_or(0, Vec::len)));
-    match (views(text), views(&out)) {
-        (Some(a), Some(b)) if a == b => Some(out),
+    match (view_count(text), view_count(&out)) {
+        (Some(before), Some(after)) if before == after => Some(out),
         _ => None,
     }
 }
@@ -596,7 +596,11 @@ views:
         assert_eq!(b.views.len(), 3);
         let v = &b.views[0];
         assert_eq!((v.name.as_str(), v.kind), ("Active", ViewKind::Table));
-        assert_eq!(v.filter.as_deref(), Some(r#"((file.inFolder("Projects")) && (status != "done")) && ((file.hasTag("urgent")))"#));
+        assert_eq!(
+            v.filter.as_deref(),
+            Some(r#"((file.inFolder("Projects")) && (status != "done")) && ((file.hasTag("urgent")))"#),
+            "a folder AND a tag is more than a spec's sources can say"
+        );
         assert_eq!(v.spec, "sort: due desc\nfields: [title, status, owner.name]\nlayout: table\n");
         assert_eq!(v.limit, Some(20));
         assert_eq!(v.columns, ["file.name", "status", "note.owner.name", "formula.age"]);
@@ -609,7 +613,10 @@ views:
         assert_eq!(cards.filter.as_deref(), Some(r#"((file.inFolder("Projects")) && (status != "done")) && !((file.hasTag("archived")))"#));
         assert_eq!(cards.spec, "fields: [title]\nlayout: list\n");
         let map = &b.views[2];
-        assert_eq!(map.spec, "from: Projects/\nwhere: status != done\nfields: [title]\nlayout: map\n");
+        assert_eq!(
+            map.spec, "from: Projects/\nwhere: status != done\nfields: [title]\nlayout: map\n",
+            "a folder and a comparison need no expression"
+        );
         assert_eq!((map.kind, map.filter.as_deref()), (ViewKind::Map, None));
         assert!(map.unsupported.is_empty(), "{:?}", map.unsupported);
         let note = to_note(&b, "Projects");
@@ -620,7 +627,7 @@ views:
         assert_eq!(parse("").unwrap().views.len(), 1, "an empty base is one table of every note");
     }
 
-    const BUDGET: &str = r#"
+    const FORMULAS_AND_SUMMARIES_AS_OBSIDIAN_DOCUMENTS_THEM: &str = r#"
 filters:
   and:
     - file.inFolder("Bills")
@@ -659,7 +666,7 @@ views:
 
     #[test]
     fn formulas_and_summaries() {
-        let b = parse(BUDGET).unwrap();
+        let b = parse(FORMULAS_AND_SUMMARIES_AS_OBSIDIAN_DOCUMENTS_THEM).unwrap();
         assert_eq!(b.formulas.len(), 3);
         assert_eq!(b.custom_summaries, vec![("mean3".to_string(), "values.mean().round(3)".to_string())]);
         assert_eq!(b.label("formula.total"), "Total");
@@ -683,11 +690,11 @@ views:
         assert_eq!(overdue.filter.as_deref(), Some(r#"((file.inFolder("Bills"))) && ((formula.overdue))"#));
     }
 
-    const BOARD: &str = "# My tasks\nfilters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: ASC\n    order:\n      - file.name\n      - priority\n    columnWidth: 280   # Obsidian's\n    image: note.cover\n  - type: table\n    name: All\n    groupBy: priority\n    rowHeight: tall\nsomethingNew:\n  keep: me\n";
+    const BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW: &str = "# My tasks\nfilters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: ASC\n    order:\n      - file.name\n      - priority\n    columnWidth: 280   # Obsidian's\n    image: note.cover\n  - type: table\n    name: All\n    groupBy: priority\n    rowHeight: tall\nsomethingNew:\n  keep: me\n";
 
     #[test]
     fn kanban_and_group_by() {
-        let b = parse(BOARD).unwrap();
+        let b = parse(BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW).unwrap();
         let board = &b.views[0];
         assert_eq!(board.kind, ViewKind::Kanban);
         assert_eq!(board.group, Some(("status".to_string(), false)));
@@ -697,13 +704,13 @@ views:
     }
 
     #[test]
-    fn view_keys_keep_unknown_keys() {
+    fn setting_a_view_key_keeps_every_other_byte() {
         let order =
             vec![("todo".to_string(), vec!["Tasks/B.md".to_string(), "Tasks/A.md".to_string()]), ("in progress".to_string(), vec![])];
-        let out = set_view_key(BOARD, 0, "cardOrder", Some(&card_order_yaml(&order))).unwrap();
+        let out = set_view_key(BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW, 0, "cardOrder", Some(&card_order_yaml(&order))).unwrap();
         assert_eq!(
             out,
-            BOARD.replace(
+            BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW.replace(
                 "    image: note.cover\n",
                 "    image: note.cover\n    cardOrder:\n      todo:\n        - Tasks/B.md\n        - Tasks/A.md\n      in progress: []\n"
             )
@@ -731,12 +738,16 @@ views:
         }
         let removed = set_view_key(&again, 0, "cardOrder", None).unwrap();
         let removed = set_view_key(&removed, 0, "swimlaneBy", None).unwrap();
-        assert_eq!(set_view_key(&removed, 0, "columnColors", None).unwrap(), BOARD);
-        let second = set_view_key(BOARD, 1, "swimlaneBy", Some(&YamlValue::Inline("status".into()))).unwrap();
+        assert_eq!(
+            set_view_key(&removed, 0, "columnColors", None).unwrap(),
+            BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW,
+            "the file as it was before"
+        );
+        let second = set_view_key(BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW, 1, "swimlaneBy", Some(&YamlValue::Inline("status".into()))).unwrap();
         assert!(second.ends_with("    rowHeight: tall\n    swimlaneBy: status\nsomethingNew:\n  keep: me\n"), "{second}");
-        assert!(set_view_key(BOARD, 2, "x", None).is_none(), "no third view");
+        assert!(set_view_key(BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW, 2, "x", None).is_none(), "no third view");
         assert!(set_view_key("views: [{type: table}]\n", 0, "x", Some(&YamlValue::Inline("1".into()))).is_none());
-        let crlf = BOARD.replace('\n', "\r\n");
+        let crlf = BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW.replace('\n', "\r\n");
         let out = set_view_key(&crlf, 0, "swimlaneBy", Some(&YamlValue::Inline("priority".into()))).unwrap();
         assert!(out.contains("    swimlaneBy: priority\r\n  - type: table") && !out.replace("\r\n", "").contains('\n'));
     }
@@ -747,13 +758,18 @@ views:
         let flow = "views:\n  - {type: kanban, name: B, groupBy: status}\n";
         assert!(set_view_key(flow, 0, "cardOrder", Some(&order)).is_none());
         assert!(parse(flow).is_ok(), "still readable");
-        for text in ["views:\n  - {type: kanban,\n     name: B}\n", "views:\n  - &v\n    type: kanban\n  - *v\n"] {
+        let multi_line_flow_map_anchor_and_alias =
+            ["views:\n  - {type: kanban,\n     name: B}\n", "views:\n  - &v\n    type: kanban\n  - *v\n"];
+        for text in multi_line_flow_map_anchor_and_alias {
             if let Some(out) = set_view_key(text, 0, "cardOrder", Some(&order)) {
                 assert!(yaml_rust2::YamlLoader::load_from_str(&out).is_ok(), "{out}");
             }
         }
-        let bad = YamlValue::Block(vec!["{".into()]);
-        assert!(set_view_key(BOARD, 0, "cardOrder", Some(&bad)).is_none());
+        let broken_yaml = YamlValue::Block(vec!["{".into()]);
+        assert!(
+            set_view_key(BOARD_WITH_KEYS_QUIRE_DOES_NOT_KNOW, 0, "cardOrder", Some(&broken_yaml)).is_none(),
+            "a value that would break the YAML is refused"
+        );
     }
 
     #[test]

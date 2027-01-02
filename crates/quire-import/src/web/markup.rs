@@ -11,7 +11,8 @@ use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResu
 use html5ever::tree_builder::TreeBuilderOpts;
 use html5ever::{Attribute, ParseOpts, QualName, TokenizerResult, local_name, ns};
 
-const CHUNK: usize = 4096;
+const BYTES_BETWEEN_CHECKS: usize = 4096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Limits {
     pub(super) count: Duration,
@@ -36,7 +37,7 @@ pub(super) enum Costly {
     Slow,
 }
 
-pub(super) fn parse_opts() -> ParseOpts {
+pub(super) fn parse_opts_of_the_converter_and_dom_smoothie() -> ParseOpts {
     ParseOpts { tree_builder: TreeBuilderOpts { scripting_enabled: false, ..TreeBuilderOpts::default() }, ..ParseOpts::default() }
 }
 
@@ -45,14 +46,14 @@ struct Node {
     parent: Option<usize>,
     children: Vec<usize>,
     depth: usize,
-    annotation_html: bool,
+    is_html_annotation: bool,
     template_contents: Option<usize>,
 }
 
 struct Counter {
     nodes: RefCell<Vec<Node>>,
     elements: Cell<usize>,
-    entities: Cell<usize>,
+    chars_written_as_entities: Cell<usize>,
     deepest: Cell<usize>,
 }
 
@@ -62,13 +63,14 @@ fn no_name() -> QualName {
 
 impl Counter {
     fn new() -> Self {
-        let doc = Node { name: no_name(), parent: None, children: Vec::new(), depth: 0, annotation_html: false, template_contents: None };
-        Self { nodes: RefCell::new(vec![doc]), elements: Cell::new(0), entities: Cell::new(0), deepest: Cell::new(0) }
+        let doc =
+            Node { name: no_name(), parent: None, children: Vec::new(), depth: 0, is_html_annotation: false, template_contents: None };
+        Self { nodes: RefCell::new(vec![doc]), elements: Cell::new(0), chars_written_as_entities: Cell::new(0), deepest: Cell::new(0) }
     }
 
-    fn add(&self, name: QualName, annotation_html: bool) -> usize {
+    fn add(&self, name: QualName, is_html_annotation: bool) -> usize {
         let mut nodes = self.nodes.borrow_mut();
-        nodes.push(Node { name, parent: None, children: Vec::new(), depth: 0, annotation_html, template_contents: None });
+        nodes.push(Node { name, parent: None, children: Vec::new(), depth: 0, is_html_annotation, template_contents: None });
         nodes.len() - 1
     }
 
@@ -83,7 +85,7 @@ impl Counter {
         }
     }
 
-    fn final_depth(&self) -> usize {
+    fn depth_counting_moved_subtrees(&self) -> usize {
         let nodes = self.nodes.borrow();
         let mut depth: Vec<Option<usize>> = vec![None; nodes.len()];
         depth[0] = Some(0);
@@ -115,7 +117,7 @@ impl Counter {
 impl Counter {
     fn count_text(&self, t: &str) {
         let escaped = t.chars().filter(|c| matches!(c, '&' | '<' | '>' | '\u{a0}')).count();
-        self.entities.set(self.entities.get() + escaped);
+        self.chars_written_as_entities.set(self.chars_written_as_entities.get() + escaped);
     }
 }
 
@@ -141,7 +143,7 @@ impl TreeSink for Counter {
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
         self.elements.set(self.elements.get() + 1);
         let escaped: usize = attrs.iter().map(|a| a.value.chars().filter(|c| matches!(c, '&' | '"' | '\u{a0}')).count()).sum();
-        self.entities.set(self.entities.get() + escaped);
+        self.chars_written_as_entities.set(self.chars_written_as_entities.get() + escaped);
         let id = self.add(name, flags.mathml_annotation_xml_integration_point);
         if flags.template {
             let contents = self.add(no_name(), false);
@@ -204,22 +206,22 @@ impl TreeSink for Counter {
     fn reparent_children(&self, node: &usize, new_parent: &usize) {
         let children = std::mem::take(&mut self.nodes.borrow_mut()[*node].children);
         for c in children {
-            let still = self.nodes.borrow()[c].parent == Some(*node);
-            if still {
+            let not_moved_since = self.nodes.borrow()[c].parent == Some(*node);
+            if not_moved_since {
                 self.place(*new_parent, c);
             }
         }
     }
 
     fn is_mathml_annotation_xml_integration_point(&self, handle: &usize) -> bool {
-        self.nodes.borrow()[*handle].annotation_html
+        self.nodes.borrow()[*handle].is_html_annotation
     }
 }
 
 #[cfg(test)]
 pub(super) fn counts(html: &str) -> (usize, usize) {
-    let c = html5ever::parse_document(Counter::new(), parse_opts()).one(html);
-    (c.final_depth(), c.elements.get())
+    let c = html5ever::parse_document(Counter::new(), parse_opts_of_the_converter_and_dom_smoothie()).one(html);
+    (c.depth_counting_moved_subtrees(), c.elements.get())
 }
 
 #[cfg(test)]
@@ -235,16 +237,17 @@ pub(super) fn costly(html: &str, depth: usize, elements: usize) -> Option<Costly
 pub(super) fn measure(html: &str, depth: usize, elements: usize, time: Duration) -> Result<usize, Costly> {
     let verdict = |c: &Counter, fed: usize| {
         let made = c.elements.get();
+        let far_more_elements_than_bytes = made > fed + elements / 10;
         if c.deepest.get() > depth {
             Some(Costly::Deep)
-        } else if made > elements || made > fed + elements / 10 {
+        } else if made > elements || far_more_elements_than_bytes {
             Some(Costly::Large)
         } else {
             None
         }
     };
     let started = std::time::Instant::now();
-    let mut parser = html5ever::parse_document(Counter::new(), parse_opts());
+    let mut parser = html5ever::parse_document(Counter::new(), parse_opts_of_the_converter_and_dom_smoothie());
     let mut fed = 0;
     for chunk in chunks(html) {
         parser.process(StrTendril::from_slice(chunk));
@@ -257,9 +260,9 @@ pub(super) fn measure(html: &str, depth: usize, elements: usize, time: Duration)
         }
     }
     let counter = parser.finish();
-    match verdict(&counter, fed).or_else(|| (counter.final_depth() > depth).then_some(Costly::Deep)) {
+    match verdict(&counter, fed).or_else(|| (counter.depth_counting_moved_subtrees() > depth).then_some(Costly::Deep)) {
         Some(v) => Err(v),
-        None => Ok(counter.entities.get()),
+        None => Ok(counter.chars_written_as_entities.get()),
     }
 }
 
@@ -269,7 +272,7 @@ fn chunks(html: &str) -> impl Iterator<Item = &str> {
         if at >= html.len() {
             return None;
         }
-        let mut end = (at + CHUNK).min(html.len());
+        let mut end = (at + BYTES_BETWEEN_CHECKS).min(html.len());
         while !html.is_char_boundary(end) {
             end += 1;
         }
@@ -285,8 +288,8 @@ struct TextSink(RefCell<Text>);
 struct Text {
     out: String,
     pending: String,
-    skipping: Vec<String>,
-    foreign: usize,
+    open_skip_tags: Vec<String>,
+    open_svg_and_math: usize,
 }
 
 impl Text {
@@ -298,7 +301,7 @@ impl Text {
     }
 }
 
-const VOID: [&str; 15] =
+const ELEMENTS_WITHOUT_CONTENT: [&str; 15] =
     ["area", "base", "br", "col", "embed", "hr", "img", "image", "input", "keygen", "link", "meta", "param", "source", "wbr"];
 
 impl TokenSink for TextSink {
@@ -310,19 +313,20 @@ impl TokenSink for TextSink {
             Token::TagToken(tag) => {
                 t.flush();
                 let name: &str = &tag.name;
-                let void = VOID.contains(&name) || (tag.self_closing && (t.foreign > 0 || matches!(name, "svg" | "math")));
+                let empty = ELEMENTS_WITHOUT_CONTENT.contains(&name)
+                    || (tag.self_closing && (t.open_svg_and_math > 0 || matches!(name, "svg" | "math")));
                 match tag.kind {
                     TagKind::StartTag => {
-                        if matches!(name, "svg" | "math") && !void {
-                            t.foreign += 1;
+                        if matches!(name, "svg" | "math") && !empty {
+                            t.open_svg_and_math += 1;
                         }
-                        if super::SKIP_TAGS.contains(&name) && !void {
-                            t.skipping.push(name.to_string());
+                        if super::SKIP_TAGS.contains(&name) && !empty {
+                            t.open_skip_tags.push(name.to_string());
                         }
-                        if t.skipping.is_empty() {
+                        if t.open_skip_tags.is_empty() {
                             super::open_tag(&mut t.out, name);
                         }
-                        if t.foreign == 0 {
+                        if t.open_svg_and_math == 0 {
                             return match name {
                                 "script" => TokenSinkResult::RawData(RawKind::ScriptData),
                                 "style" | "xmp" | "iframe" | "noembed" | "noframes" => TokenSinkResult::RawData(RawKind::Rawtext),
@@ -334,22 +338,22 @@ impl TokenSink for TextSink {
                     }
                     TagKind::EndTag => {
                         if matches!(name, "svg" | "math") {
-                            t.foreign = t.foreign.saturating_sub(1);
+                            t.open_svg_and_math = t.open_svg_and_math.saturating_sub(1);
                         }
-                        if let Some(i) = t.skipping.iter().rposition(|s| s == name) {
-                            t.skipping.truncate(i);
+                        if let Some(i) = t.open_skip_tags.iter().rposition(|s| s == name) {
+                            t.open_skip_tags.truncate(i);
                         }
                     }
                 }
             }
-            Token::CharacterTokens(s) if t.skipping.is_empty() => t.pending.push_str(&s),
+            Token::CharacterTokens(s) if t.open_skip_tags.is_empty() => t.pending.push_str(&s),
             _ => {}
         }
         TokenSinkResult::Continue
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
-        self.0.borrow().foreign > 0
+        self.0.borrow().open_svg_and_math > 0
     }
 }
 

@@ -60,8 +60,8 @@ fn active_content_never_reaches_the_note() {
     let md = page("hostile").markdown;
     assert!(!md.contains("LEAK"), "{md}");
     assert!(!md.contains("onerror") && !md.contains("onclick"), "{md}");
-    assert!(md.contains("Links: click me,"), "{md}");
-    for target in targets(&md) {
+    assert!(md.contains("Links: click me,"), "a plain javascript: link loses its target: {md}");
+    for target in link_image_and_autolink_targets(&md) {
         let bare: String = target.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '<').collect::<String>().to_lowercase();
         for bad in ["javascript:", "vbscript:", "data:text"] {
             assert!(!bare.starts_with(bad), "{target:?} in {md}");
@@ -150,11 +150,12 @@ fn links_are_checked_as_the_renderer_reads_them() {
 
 #[test]
 fn links_only_one_renderer_sees_are_dropped() {
-    for served in [
+    let in_a_definition_list_in_front_matter_and_in_math = [
         "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
         "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
         "| h | h |\n|---|---|\n| `a | $`[x](smb://evil/share)`$ |\n",
-    ] {
+    ];
+    for served in in_a_definition_list_in_front_matter_and_in_math {
         let got = extract_markdown(served, &base()).markdown;
         assert_renders_no_script(&got);
         let note = format!("---\nsource: https://e.com\n---\n# T\n\n{got}");
@@ -163,7 +164,7 @@ fn links_only_one_renderer_sees_are_dropped() {
     }
 }
 
-fn targets(md: &str) -> Vec<String> {
+fn link_image_and_autolink_targets(md: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, _) in md.match_indices("](") {
         let rest = &md[i + 2..];
@@ -262,9 +263,9 @@ fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
         ("svg cdata", "", "<svg><![CDATA[</div></b></svg>]]></svg>"),
         ("ignored end tags", "", "</span></i>"),
     ] {
-        let suffix = if name == "short comment" { "<!-- end -->" } else { "" };
-        pages.push((format!("{name}, formatting"), format!("{}{suffix}", formatting(prefix, each)), "para 19999"));
-        pages.push((format!("{name}, nested"), format!("{}{suffix}", nested(prefix, each)), "deep text"));
+        let end_a_naive_scan_skips_to = if name == "short comment" { "<!-- end -->" } else { "" };
+        pages.push((format!("{name}, formatting"), format!("{}{end_a_naive_scan_skips_to}", formatting(prefix, each)), "para 19999"));
+        pages.push((format!("{name}, nested"), format!("{}{end_a_naive_scan_skips_to}", nested(prefix, each)), "deep text"));
     }
     pages.push(("self-closing div".into(), nested("", "").replace("<div>", "<div/>"), "deep text"));
     for (name, html, last) in &pages {
@@ -315,6 +316,8 @@ fn cheap_unclosed_markup_stays_markdown() {
     }
 }
 
+const WORKER_AND_PLAIN_TEXT_READING_WITH_SLACK: Duration = Duration::from_secs(30);
+
 #[test]
 fn pages_slow_to_parse_return_in_bounded_time() {
     let mut attrs = String::from("<html><body><p>Start.</p><div ");
@@ -324,11 +327,13 @@ fn pages_slow_to_parse_return_in_bounded_time() {
     attrs.push_str(">end</div></body></html>");
     let ends = format!("<html><body><p>Start.</p>{}{}end</body></html>", "<span>".repeat(250), "</x>".repeat(2_000_000));
     let amps = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a&b ".repeat(800_000));
-    let nbsp = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a\u{a0}b ".repeat(400_000));
-    for (name, html) in [("attributes", attrs), ("ignored end tags", ends), ("entities", amps), ("no-break spaces", nbsp)] {
+    let nbsp_under_the_size_limit = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a\u{a0}b ".repeat(400_000));
+    for (name, html) in
+        [("attributes", attrs), ("ignored end tags", ends), ("entities", amps), ("no-break spaces", nbsp_under_the_size_limit)]
+    {
         let t = Instant::now();
         let a = extract(&html, &base());
-        assert!(t.elapsed() < Duration::from_secs(30), "{name}: {:?}", t.elapsed());
+        assert!(t.elapsed() < WORKER_AND_PLAIN_TEXT_READING_WITH_SLACK, "{name}: {:?}", t.elapsed());
         assert!(a.markdown.contains("Start."), "{name}");
     }
 }
@@ -336,7 +341,9 @@ fn pages_slow_to_parse_return_in_bounded_time() {
 #[test]
 fn the_deepest_markup_converted_needs_no_large_caller_stack() {
     for tag in ["span", "code"] {
-        let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", format!("<{tag}>").repeat(252), format!("</{tag}>").repeat(252));
+        let within_the_depth_limit = 252;
+        let (open, close) = (format!("<{tag}>").repeat(within_the_depth_limit), format!("</{tag}>").repeat(within_the_depth_limit));
+        let html = format!("<html><body><p>Start.</p>{open}x{close}</body></html>");
         let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
         assert!(a.markdown.contains('x'), "{tag}: {}", &a.markdown[..a.markdown.len().min(200)]);
     }

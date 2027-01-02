@@ -210,6 +210,11 @@ pub fn is_forbidden(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
+            let this_network = o[0] == 0;
+            let carrier_grade_nat = o[0] == 100 && (o[1] & 0xc0) == 64;
+            let protocol_assignments = o[0] == 192 && o[1] == 0 && o[2] == 0;
+            let benchmarking = o[0] == 198 && (o[1] & 0xfe) == 18;
+            let reserved = o[0] >= 240;
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -217,27 +222,33 @@ pub fn is_forbidden(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || v4.is_multicast()
                 || v4.is_documentation()
-                || o[0] == 0
-                || (o[0] == 100 && (o[1] & 0xc0) == 64)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 198 && (o[1] & 0xfe) == 18)
-                || o[0] >= 240
+                || this_network
+                || carrier_grade_nat
+                || protocol_assignments
+                || benchmarking
+                || reserved
         }
         IpAddr::V6(v6) => {
             let seg = v6.segments();
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_forbidden(IpAddr::V4(v4));
             }
+            let unique_local = (seg[0] & 0xfe00) == 0xfc00;
+            let link_local = (seg[0] & 0xffc0) == 0xfe80;
+            let site_local = (seg[0] & 0xffc0) == 0xfec0;
+            let ipv4_compatible = seg[..6] == [0; 6];
+            let nat64 = seg[0] == 0x64 && seg[1] == 0xff9b;
+            let six_to_four = seg[0] == 0x2002;
+            let embeds_an_ipv4_address = ipv4_compatible || nat64 || six_to_four;
+            let documentation = seg[0] == 0x2001 && seg[1] == 0x0db8;
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-                || (seg[0] & 0xffc0) == 0xfec0
-                || (seg[..6] == [0; 6])
-                || (seg[0] == 0x64 && seg[1] == 0xff9b)
-                || seg[0] == 0x2002
-                || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+                || unique_local
+                || link_local
+                || site_local
+                || embeds_an_ipv4_address
+                || documentation
         }
     }
 }
@@ -256,7 +267,7 @@ fn check_host(host: &str, port: u16, allow_private: bool) -> Result<Vec<SocketAd
 #[derive(Debug)]
 struct GuardResolver {
     allow_private: bool,
-    proxy: Option<(String, u16)>,
+    exempt_proxy: Option<(String, u16)>,
 }
 
 fn bare_host(h: &str) -> String {
@@ -273,7 +284,7 @@ impl ureq::unversioned::resolver::Resolver for GuardResolver {
         let addrs = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
         let default_port = if uri.scheme_str() == Some("https") { 443 } else { 80 };
         let port = uri.port_u16().unwrap_or(default_port);
-        let is_proxy = self.proxy.as_ref().is_some_and(|(h, p)| uri.host().is_some_and(|u| bare_host(u) == *h) && port == *p);
+        let is_proxy = self.exempt_proxy.as_ref().is_some_and(|(h, p)| uri.host().is_some_and(|u| bare_host(u) == *h) && port == *p);
         if !self.allow_private && !is_proxy && addrs.iter().any(|a| is_forbidden(a.ip())) {
             return Err(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "blocked private address")));
         }
@@ -289,7 +300,7 @@ pub struct Fetched {
     pub bytes: Vec<u8>,
 }
 
-fn tunnel(p: &ureq::Proxy, url: &str) -> Option<ureq::Proxy> {
+fn tunnel_unless_exempt(p: &ureq::Proxy, url: &str) -> Option<ureq::Proxy> {
     if url.parse().is_ok_and(|uri| p.is_no_proxy(&uri)) {
         return None;
     }
@@ -305,15 +316,15 @@ fn tunnel(p: &ureq::Proxy, url: &str) -> Option<ureq::Proxy> {
 
 fn agent(opts: &FetchOptions, url: &str, direct: bool, timeout: Duration) -> ureq::Agent {
     let proxy = if direct { None } else { opts.proxy.as_deref().map_or_else(ureq::Proxy::try_from_env, |p| ureq::Proxy::new(p).ok()) };
-    let proxy = proxy.and_then(|p| tunnel(&p, url));
-    let exempt = proxy.as_ref().map(|p| (bare_host(p.host()), p.port()));
+    let proxy = proxy.and_then(|p| tunnel_unless_exempt(&p, url));
+    let exempt_proxy = proxy.as_ref().map(|p| (bare_host(p.host()), p.port()));
     let config = quire_base::net::config("capture", quire_base::net::Timeouts::total(timeout), quire_base::net::Redirects::Refuse)
         .proxy(proxy)
         .build();
     ureq::Agent::with_parts(
         config,
         ureq::unversioned::transport::DefaultConnector::default(),
-        GuardResolver { allow_private: opts.allow_private, proxy: exempt },
+        GuardResolver { allow_private: opts.allow_private, exempt_proxy },
     )
 }
 
@@ -371,8 +382,10 @@ fn charset_param(ct: &str) -> Option<String> {
     })
 }
 
+const META_CHARSET_WITHIN: usize = 4096;
+
 fn meta_charset(bytes: &[u8]) -> Option<String> {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(META_CHARSET_WITHIN)]).to_lowercase();
     let i = head.find("charset=")?;
     let rest = head[i + 8..].trim_start_matches(['"', '\'']);
     let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).unwrap_or(rest.len());
@@ -457,7 +470,7 @@ fn plain_text(tree: &htmd::node::Tree) -> String {
     out
 }
 
-const BLOCKS: [&str; 22] = [
+const PLAIN_TEXT_BLOCKS: [&str; 22] = [
     "address",
     "article",
     "aside",
@@ -483,7 +496,7 @@ const BLOCKS: [&str; 22] = [
 ];
 
 fn open_tag(out: &mut String, tag: &str) {
-    if BLOCKS.contains(&tag) {
+    if PLAIN_TEXT_BLOCKS.contains(&tag) {
         out.push_str("\n\n");
     } else if matches!(tag, "td" | "th") && !out.is_empty() && !out.ends_with(char::is_whitespace) {
         out.push(' ');
@@ -525,20 +538,20 @@ fn scanned_text(html: &str) -> String {
 
 const NOT_ALL_READ: &str = "(The rest of this page wasn't captured: it took too long to read.)";
 
-const EXTRACT_STACK: usize = 8 * 1024 * 1024;
+const EXTRACT_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-const EXTRACT_TIME: Duration = Duration::from_secs(10);
+const MAX_EXTRACT_TIME: Duration = Duration::from_secs(10);
 
-const MAX_ARTICLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_READABILITY_BYTES: usize = 2 * 1024 * 1024;
 
-const MAX_ARTICLE_ENTITIES: usize = 50_000;
+const MAX_READABILITY_ENTITIES: usize = 50_000;
 
-const MAX_ABANDONED: usize = 2;
+const MAX_ABANDONED_WORKERS: usize = 2;
 
-static ABANDONED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ABANDONED_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn extract(html: &str, url: &HttpUrl) -> Article {
-    extract_within(html, url, EXTRACT_TIME, markup::Limits::for_page(html.len()), extract_here, &ABANDONED)
+    extract_within(html, url, MAX_EXTRACT_TIME, markup::Limits::for_page(html.len()), extract_here, &ABANDONED_WORKERS)
 }
 
 fn extract_within(
@@ -553,22 +566,22 @@ fn extract_within(
     const RUNNING: u8 = 0;
     const DONE: u8 = 1;
     const GIVEN_UP: u8 = 2;
-    if abandoned.load(Ordering::SeqCst) >= MAX_ABANDONED {
+    if abandoned.load(Ordering::SeqCst) >= MAX_ABANDONED_WORKERS {
         return whole_page_as_text(html, url, limits);
     }
     let state = std::sync::Arc::new(AtomicU8::new(RUNNING));
     let (tx, rx) = std::sync::mpsc::channel();
     let (page, at, seen) = (html.to_string(), url.clone(), std::sync::Arc::clone(&state));
-    let spawned = std::thread::Builder::new().name("quire-web-extract".into()).stack_size(EXTRACT_STACK).spawn(move || {
-        struct Finish(std::sync::Arc<AtomicU8>, &'static std::sync::atomic::AtomicUsize);
-        impl Drop for Finish {
+    let spawned = std::thread::Builder::new().name("quire-web-extract".into()).stack_size(EXTRACT_STACK_BYTES).spawn(move || {
+        struct DoneEvenOnPanic(std::sync::Arc<AtomicU8>, &'static std::sync::atomic::AtomicUsize);
+        impl Drop for DoneEvenOnPanic {
             fn drop(&mut self) {
                 if self.0.swap(DONE, Ordering::SeqCst) == GIVEN_UP {
                     self.1.fetch_sub(1, Ordering::SeqCst);
                 }
             }
         }
-        let _finish = Finish(seen, abandoned);
+        let _done = DoneEvenOnPanic(seen, abandoned);
         tx.send(work(&page, &at, limits)).ok()
     });
     if spawned.is_err() {
@@ -578,7 +591,8 @@ fn extract_within(
         return a;
     }
     abandoned.fetch_add(1, Ordering::SeqCst);
-    if state.compare_exchange(RUNNING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    let finished_meanwhile = state.compare_exchange(RUNNING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_err();
+    if finished_meanwhile {
         abandoned.fetch_sub(1, Ordering::SeqCst);
     }
     whole_page_as_text(html, url, limits)
@@ -612,8 +626,8 @@ fn extract_here(html: &str, url: &HttpUrl, limits: markup::Limits) -> Article {
         return whole_page_as_text(html, url, limits);
     };
     let page_url = url.as_string();
-    let reasonable = html.len() <= MAX_ARTICLE_BYTES && entities <= MAX_ARTICLE_ENTITIES;
-    let parsed = if reasonable {
+    let readability_is_quick = html.len() <= MAX_READABILITY_BYTES && entities <= MAX_READABILITY_ENTITIES;
+    let parsed = if readability_is_quick {
         dom_smoothie::Readability::new(html, Some(page_url.as_str()), None).and_then(|mut r| r.parse()).ok()
     } else {
         None
@@ -683,12 +697,12 @@ fn escaped(b: &[u8], i: usize) -> bool {
     b[..i].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
 }
 
-const MAX_LINK_TEXT: usize = 4096;
+const MAX_LINK_TEXT_BYTES: usize = 4096;
 
 fn link_open(b: &[u8], close: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut j = close;
-    let floor = close.saturating_sub(MAX_LINK_TEXT);
+    let floor = close.saturating_sub(MAX_LINK_TEXT_BYTES);
     while j > floor {
         j -= 1;
         match b[j] {
@@ -749,25 +763,27 @@ fn target_url(t: &str) -> &str {
     t.split_whitespace().next().unwrap_or(t)
 }
 
+const DATA_IMAGE: &str = "data:image/";
+
 fn safe_target(url: &str, image: bool) -> bool {
-    let head: String = url
+    let where_a_scheme_would_be: String = url
         .chars()
         .filter(|c| !c.is_whitespace() && !c.is_control())
         .take_while(|c| !matches!(c, '/' | '?' | '#'))
         .collect::<String>()
         .to_ascii_lowercase();
-    let Some((scheme, _)) = head.split_once(':') else { return true };
-    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    {
+    let Some((scheme, _)) = where_a_scheme_would_be.split_once(':') else { return true };
+    let relative_path_with_a_colon = !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if relative_path_with_a_colon {
         return true;
     }
     match scheme {
         "http" | "https" | "mailto" => true,
         "data" => {
             image && {
-                let bare: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(11).collect();
-                bare.eq_ignore_ascii_case("data:image/")
+                let bare: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(DATA_IMAGE.len()).collect();
+                bare.eq_ignore_ascii_case(DATA_IMAGE)
             }
         }
         _ => false,
@@ -803,6 +819,9 @@ pub struct Image {
     pub name: String,
 }
 
+const MAX_IMAGE_SIDE: u32 = 16_384;
+const MAX_IMAGE_MEMORY: u64 = 128 * 1024 * 1024;
+
 pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     let starts = |m: &[u8]| bytes.starts_with(m);
     let (ext, format) = if starts(b"\x89PNG\r\n\x1a\n") {
@@ -818,9 +837,9 @@ pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     };
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_IMAGE_MEMORY);
     reader.limits(limits);
     reader.decode().is_ok().then_some(ext)
 }
@@ -900,7 +919,7 @@ pub fn article_from_browser(url: &str, html: &str, selection: Option<&str>, opts
     let mut article = extract(html, &url);
     if let Some(part) = selection {
         let limits = markup::Limits::for_page(part.len());
-        article.markdown = extract_within(part, &url, EXTRACT_TIME, limits, selection_here, &ABANDONED).markdown;
+        article.markdown = extract_within(part, &url, MAX_EXTRACT_TIME, limits, selection_here, &ABANDONED_WORKERS).markdown;
         article.whole_page = false;
     }
     if article.markdown.trim().is_empty() {
@@ -1142,14 +1161,14 @@ mod tests {
     #[test]
     fn plain_text_keeps_the_spacing_of_the_page() {
         let text = |html: &str| plain_text(&converter().html_to_tree(html).expect("parses"));
-        assert_eq!(text("<b>a</b><i>b</i>"), "ab");
-        assert_eq!(text("<b>a</b> b"), "a b");
-        assert_eq!(text("<b>a </b><i>b</i>"), "a b");
-        assert_eq!(text("<b>a </b> <i> b</i>"), "a b");
-        assert_eq!(text("<b>a</b>   <i>b</i>"), "a b");
-        assert_eq!(text("one  two\n three"), "one two three");
-        assert_eq!(text("<b>end </b>"), "end ");
-        assert_eq!(text("<p>x</p><p> y</p>"), "\n\nx\n\ny");
+        assert_eq!(text("<b>a</b><i>b</i>"), "ab", "adjacent text nodes stay joined");
+        assert_eq!(text("<b>a</b> b"), "a b", "space at the start of a node");
+        assert_eq!(text("<b>a </b><i>b</i>"), "a b", "space at the end of a node");
+        assert_eq!(text("<b>a </b> <i> b</i>"), "a b", "space on both sides is still one");
+        assert_eq!(text("<b>a</b>   <i>b</i>"), "a b", "a node of white space only");
+        assert_eq!(text("one  two\n three"), "one two three", "white space inside a node");
+        assert_eq!(text("<b>end </b>"), "end ", "a single trailing space is kept");
+        assert_eq!(text("<p>x</p><p> y</p>"), "\n\nx\n\ny", "space after a block boundary is dropped");
         assert_eq!(text("<b>*a* [b]</b>"), "\\*a\\* \\[b\\]");
     }
 
@@ -1196,7 +1215,7 @@ mod tests {
             assert!(!md.contains("LEAK"));
         }
         let html = format!("{}**{}", "<div>".repeat(MAX_NESTING - 3), "</div>".repeat(MAX_NESTING - 3));
-        assert_eq!(to_markdown(&format!("<p><b>bold</b></p>{html}")).trim(), "**bold**\n\n\\*\\*");
+        assert_eq!(to_markdown(&format!("<p><b>bold</b></p>{html}")).trim(), "**bold**\n\n\\*\\*", "up to the limit, the converter runs");
     }
 
     fn page(body: &str) -> Article {
@@ -1224,7 +1243,7 @@ mod tests {
             assert_eq!(absolutize(&format!("![pic]({target})"), &base), "pic", "{target:?}");
         }
         let md = "a [click](\u{1}javascript:alert(1)) b";
-        assert_eq!(absolutize(md, &base), md);
+        assert_eq!(absolutize(md, &base), md, "a control character in a target makes no link to a Markdown parser");
         assert_eq!(absolutize("![p](data:image/png;base64,iVBOR)", &base), "![p](data:image/png;base64,iVBOR)");
         assert_eq!(absolutize("[mail](mailto:a@b.example) [rel](c/d:e)", &base), "[mail](mailto:a@b.example) [rel](https://e.com/a/c/d:e)");
         assert_eq!(
@@ -1233,7 +1252,11 @@ mod tests {
         );
         assert_eq!(absolutize("\\<javascript:x>", &base), "\\<javascript:x>", "already text");
         assert_eq!(absolutize("[p](data:image/png;base64,iVBOR)", &base), "p", "a link to data: is dropped, even an image's");
-        assert_eq!(absolutize("[![p](x.png)](javascript:go())", &base), "![p](https://e.com/a/x.png)");
+        assert_eq!(
+            absolutize("[![p](x.png)](javascript:go())", &base),
+            "![p](https://e.com/a/x.png)",
+            "an image inside a dropped link stays"
+        );
         assert_eq!(absolutize("[ok](/x) [js](javascript:x) [also](y)", &base), "[ok](https://e.com/x) js [also](https://e.com/a/y)");
         let a = page(
             "<p>Read <a href=\"javascript:alert(1)\">this</a>, <a href=\" JavaScript:alert(2)\">that</a>, \
@@ -1258,7 +1281,7 @@ mod tests {
             assert_eq!(absolutize(md, &base), md);
             assert!(link_targets(md).is_empty(), "{md}");
         }
-        assert_eq!(absolutize("\\\\[t](x)", &base), "\\\\[t](https://e.com/a/x)");
+        assert_eq!(absolutize("\\\\[t](x)", &base), "\\\\[t](https://e.com/a/x)", "an escaped backslash, then a link");
         let a = page("<p>Write [text](x) for a link.</p>");
         assert!(a.markdown.contains("\\[text\\](x)"), "{}", a.markdown);
     }
@@ -1271,17 +1294,17 @@ mod tests {
         assert!(deep(&divs(255), 256));
         assert!(deep(&divs(10_000), 256));
         let flat = format!("{}{}", "<p>a</p><br><img src=x><hr/><!-- <div><div> -->".repeat(5_000), "<div>");
-        assert!(!deep(&flat, 3));
+        assert!(!deep(&flat, 3), "void elements and comments do not nest");
         let script = format!("<script>{}</script><div>", "<div>".repeat(500));
-        assert!(!deep(&script, 3));
+        assert!(!deep(&script, 3), "a script's text does not nest");
         assert!(deep("<div><DIV><section>", 4), "any case");
         let unclosed = "<p>a<p>b<ul><li>c<li>d</ul><dl><dt>e<dd>f<dt>g</dl><table><tr><td>h<td>i<tr><td>j</table>".repeat(500);
         assert!(!deep(&unclosed, 8), "unclosed");
-        assert!(deep(&"<div/>".repeat(300), 256));
-        assert!(!deep(&"<svg/>".repeat(300), 256));
-        assert!(deep("<table><td>", 5));
+        assert!(deep(&"<div/>".repeat(300), 256), "`<div/>` is not empty in HTML");
+        assert!(!deep(&"<svg/>".repeat(300), 256), "`<svg/>` is empty");
+        assert!(deep("<table><td>", 5), "html, body, table, the implied tbody and tr, td");
         assert!(!deep("<table><td>", 6));
-        assert!(deep(&format!("<noscript>{}", "<div>".repeat(1_000)), 256));
+        assert!(deep(&format!("<noscript>{}", "<div>".repeat(1_000)), 256), "with scripting off, noscript holds elements");
         let large = |html: &str, most: usize| markup::costly(html, usize::MAX, most) == Some(markup::Costly::Large);
         assert!(large(&"<i></i>".repeat(2_000), 1_000));
         assert!(!large(&"<i></i>".repeat(2_000), 10_000));
@@ -1321,10 +1344,10 @@ mod tests {
         }
         let url = HttpUrl::parse("https://e.com/a/b").unwrap();
         let html = "<html><body><p>Page text.</p></body></html>";
-        for _ in 0..2 {
+        for _ in 0..MAX_ABANDONED_WORKERS {
             assert!(extract_within(html, &url, Duration::ZERO, markup::Limits::NONE, slow, &GIVEN_UP).markdown.contains("Page text."));
         }
-        assert_eq!(GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(GIVEN_UP.load(std::sync::atomic::Ordering::SeqCst), MAX_ABANDONED_WORKERS);
         let t = Instant::now();
         let a = extract_within(html, &url, Duration::from_mins(1), markup::Limits::NONE, fast, &GIVEN_UP);
         assert!(t.elapsed() < Duration::from_millis(500) && a.markdown.contains("Page text."), "{a:?}");
@@ -1345,7 +1368,11 @@ mod tests {
         assert!(a.markdown.ends_with(&format!("\n\n{NOT_ALL_READ}\n")), "{}", a.markdown);
         let a = plain_page(&html, &url, markup::text(&html, Duration::MAX));
         assert!(!a.markdown.contains(NOT_ALL_READ));
-        assert_eq!(markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000, Duration::MAX), Ok(6));
+        assert_eq!(
+            markup::measure("<p a='x&amp;y\"'>a&amp;b&lt;c&nbsp;d\u{a0}e</p>", 256, 1_000, Duration::MAX),
+            Ok(6),
+            "characters a serialiser writes back as entities"
+        );
     }
 
     fn real_counts(html: &str) -> (usize, usize) {
@@ -1369,25 +1396,35 @@ mod tests {
 
     #[test]
     fn the_counted_parse_matches_the_real_tree() {
-        let pages = [
+        let adoption_agency = [
             "<b>1<p>2<i>3</b>4<div>5</i>6</div></p>".to_string(),
             "<a><b><i><div><p>x</a>y</i>z</b>".repeat(30),
             "<b><p><span><em>deep</em></span>x</b>".to_string(),
             "<p><b>a<div><div><div>b</p>c</b>d".to_string(),
+        ];
+        let foster_parenting = [
             format!("<div><table>{}x</table></div>", "<span>".repeat(30)),
             "<table><tr><b><td>x<i></table>".repeat(10),
             "<table>text<tr><td>cell</table>".to_string(),
-            "</p></p><div></p>x</div>".to_string(),
+        ];
+        let end_tag_that_makes_an_element = ["</p></p><div></p>x</div>".to_string()];
+        let html_inside_mathml_only_with_an_html_encoding = [
             format!("<math><annotation-xml encoding=\"text/html\">{}x</annotation-xml></math>", "<div>".repeat(20)),
             format!("<math><annotation-xml>{}x</annotation-xml></math>", "<div>".repeat(20)),
             format!("<math><annotation-xml encoding=\"application/xhtml+xml\">{}x", "<p><b>".repeat(10)),
         ];
-        for html in &pages {
-            assert_eq!(markup::counts(html), real_counts(html), "{html}");
+        let pages =
+            [adoption_agency.as_slice(), &foster_parenting, &end_tag_that_makes_an_element, &html_inside_mathml_only_with_an_html_encoding];
+        for html in pages.concat() {
+            assert_eq!(markup::counts(&html), real_counts(&html), "{html}");
         }
-        assert_eq!(markup::counts("<!--x--><p>y</p>"), (3, 4));
+        assert_eq!(markup::counts("<!--x--><p>y</p>"), (3, 4), "a comment is a node of its own, never the document");
         assert_eq!(markup::counts("<p>a<!--x--></p><?pi?>"), (4, 4), "a comment in p is one deeper than p");
-        assert_eq!(markup::counts(&format!("{}<frameset>", "<span>".repeat(10))), (11, 14));
+        assert_eq!(
+            markup::counts(&format!("{}<frameset>", "<span>".repeat(10))),
+            (11, 14),
+            "`<frameset>` detaches the body, whose depth then counts from 0"
+        );
     }
 
     #[test]
@@ -1408,18 +1445,22 @@ mod tests {
     #[test]
     fn the_cost_limits_hold_exactly() {
         let divs = |n: usize| format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n));
-        assert_eq!(markup::measure(&divs(254), 256, usize::MAX, Duration::MAX).err(), None);
+        assert_eq!(markup::measure(&divs(254), 256, usize::MAX, Duration::MAX).err(), None, "html, body and 254 divs");
         assert_eq!(markup::measure(&divs(255), 256, usize::MAX, Duration::MAX).err(), Some(markup::Costly::Deep));
         let paras = "<p></p>".repeat(100);
-        assert_eq!(markup::counts(&paras).1, 103);
+        assert_eq!(markup::counts(&paras).1, 103, "html, head, body and 100 paragraphs");
         assert_eq!(markup::measure(&paras, usize::MAX, 103, Duration::MAX).err(), None);
         assert_eq!(markup::measure(&paras, usize::MAX, 102, Duration::MAX).err(), Some(markup::Costly::Large));
-        assert_eq!(markup::measure("", usize::MAX, 30, Duration::MAX).err(), None);
+        assert_eq!(
+            markup::measure("", usize::MAX, 30, Duration::MAX).err(),
+            None,
+            "3 elements from 0 bytes are allowed while 3 <= limit / 10"
+        );
         assert_eq!(markup::measure("", usize::MAX, 29, Duration::MAX).err(), Some(markup::Costly::Large));
         assert_eq!(markup::measure("", usize::MAX, 25, Duration::MAX).err(), Some(markup::Costly::Large));
         let html = format!("{}é{}", "a".repeat(4095), "b".repeat(10));
         let pieces = markup::pieces(&html);
-        assert_eq!(pieces.iter().map(|p| p.len()).collect::<Vec<_>>(), [4097, 10]);
+        assert_eq!(pieces.iter().map(|p| p.len()).collect::<Vec<_>>(), [4097, 10], "a piece never splits a character");
         assert_eq!(pieces.concat(), html);
         assert_eq!(markup::pieces(&"a".repeat(8192)).iter().map(|p| p.len()).collect::<Vec<_>>(), [4096, 4096]);
         assert_eq!(markup::pieces(""), Vec::<String>::new());
@@ -1481,13 +1522,13 @@ mod tests {
     fn a_proxy_keeps_its_address_and_sign_in_and_tunnels() {
         for url in ["http://ann:p%40ss%25@[::1]:8080", "http://proxy.example:3128", "https://ann@proxy.example"] {
             let p = ureq::Proxy::new(url).unwrap();
-            let t = tunnel(&p, "http://example.com/").unwrap();
+            let t = tunnel_unless_exempt(&p, "http://example.com/").unwrap();
             assert!(t.force_tunnel() && !p.force_tunnel(), "{url}");
             assert_eq!((t.protocol(), t.host(), t.port()), (p.protocol(), p.host(), p.port()), "{url}");
             assert_eq!((t.username(), t.password()), (p.username(), p.password()), "{url}");
         }
         let p = ureq::Proxy::builder(ureq::ProxyProtocol::Http).host("proxy.example").no_proxy("*.lan").build().unwrap();
-        assert!(tunnel(&p, "http://nas.lan/").is_none() && tunnel(&p, "http://example.com/").is_some());
+        assert!(tunnel_unless_exempt(&p, "http://nas.lan/").is_none() && tunnel_unless_exempt(&p, "http://example.com/").is_some());
     }
 
     #[test]
@@ -1503,14 +1544,14 @@ mod tests {
     fn the_text_reading_switches_like_the_parser() {
         assert_eq!(scanned_text("<title>a<b>c</b></title>"), "a\\<b\\>c\\</b\\>");
         assert_eq!(scanned_text("<plaintext><b>x</b>"), "\\<b\\>x\\</b\\>");
-        assert_eq!(scanned_text("<p>a<input>b</p>"), "\n\nab");
-        assert_eq!(scanned_text("<script/>LEAK</script><p>after</p>"), "\n\nafter");
-        assert_eq!(scanned_text("<svg><script/></svg><p>after</p>"), "\n\nafter");
-        assert_eq!(scanned_text("<svg><xmp></svg><p>after</p>"), "\n\nafter");
-        assert_eq!(scanned_text("<math><select/>a</math>b"), "ab");
-        assert_eq!(scanned_text("<math/><xmp><b>x</b></xmp>"), "\\<b\\>x\\</b\\>");
-        assert_eq!(scanned_text("<math><mi><![CDATA[a > b]]></mi></math>"), "a \\> b");
-        assert_eq!(scanned_text("<p><![CDATA[hidden]]>shown</p>"), "\n\nshown");
+        assert_eq!(scanned_text("<p>a<input>b</p>"), "\n\nab", "a void element skips nothing after it");
+        assert_eq!(scanned_text("<script/>LEAK</script><p>after</p>"), "\n\nafter", "`<script/>` is not empty in HTML");
+        assert_eq!(scanned_text("<svg><script/></svg><p>after</p>"), "\n\nafter", "inside SVG `<script/>` is empty");
+        assert_eq!(scanned_text("<svg><xmp></svg><p>after</p>"), "\n\nafter", "nothing is raw text inside SVG");
+        assert_eq!(scanned_text("<math><select/>a</math>b"), "ab", "a self-closed element is empty inside MathML");
+        assert_eq!(scanned_text("<math/><xmp><b>x</b></xmp>"), "\\<b\\>x\\</b\\>", "`<math/>` is empty, so xmp is raw text again");
+        assert_eq!(scanned_text("<math><mi><![CDATA[a > b]]></mi></math>"), "a \\> b", "CDATA is text inside MathML");
+        assert_eq!(scanned_text("<p><![CDATA[hidden]]>shown</p>"), "\n\nshown", "CDATA is a comment outside SVG and MathML");
     }
 
     #[test]
@@ -1538,7 +1579,7 @@ mod tests {
         let a = plain_text_page("a ``` b\n\n", &url);
         assert_eq!((a.title.as_str(), a.markdown.as_str()), ("notes.txt", "```text\na ʼʼʼ b\n```\n"));
         assert_eq!(extract_markdown("[x](y)", &url).markdown, "[x](https://www.e.com/a/y)");
-        assert_eq!(scanned_text("<p>.hidden )x</p>"), "\n\n.hidden )x");
+        assert_eq!(scanned_text("<p>.hidden )x</p>"), "\n\n.hidden )x", "`.` and `)` are list marks only after digits");
         assert_eq!(link_targets("[a](b) ![c](d)"), [(4, 5, false), (12, 13, true)]);
         assert_eq!(link_targets("x[!a](b)"), [(6, 7, false)]);
         assert_eq!(link_targets("[a\\]b](x)"), [(7, 8, false)]);

@@ -245,11 +245,11 @@ fn plan_tree(tree: &Tree, source: &Path, kind: Option<Source>) -> ImportPlan {
     if tree.warnings().len() > 50 {
         plan.warnings.insert(50, format!("… and {} more files were skipped", tree.warnings().len() - 50));
     }
-    finish(&mut plan);
+    take_unknown_file_times_from_front_matter(&mut plan);
     plan
 }
 
-fn finish(plan: &mut ImportPlan) {
+fn take_unknown_file_times_from_front_matter(plan: &mut ImportPlan) {
     for n in &mut plan.notes {
         if n.times == Stamp::default()
             && let Some(fm) = quire_markdown::frontmatter::parse(&n.content)
@@ -260,8 +260,10 @@ fn finish(plan: &mut ImportPlan) {
     }
 }
 
+const MAX_TARGET_DEPTH: usize = 40;
+
 fn safe_target(p: &str) -> Result<(), &'static str> {
-    let l = Limits { max_depth: 40, ..Limits::default() };
+    let l = Limits { max_depth: MAX_TARGET_DEPTH, ..Limits::default() };
     let clean = tree::clean_path(p, &l)?;
     if clean != p.replace('\\', "/").trim_start_matches("./") {
         return Err("a path that isn't plain");
@@ -331,7 +333,7 @@ pub fn apply_observed(
     let total = plan.files.len() + plan.notes.len();
     let mut done = 0;
     let stop = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
-    let mut retarget: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut saved_as_by_lowercase_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     'files: for f in &plan.files {
         if stop() {
             report.cancelled = true;
@@ -347,9 +349,11 @@ pub fn apply_observed(
         let mut target = wanted.clone();
         for _ in 0..MAX_NAME_TRIES {
             if vault.exists(&target) {
-                if vault.read_file(&target).is_ok_and(|b| b == f.bytes) {
+                let same_file_is_there = vault.read_file(&target).is_ok_and(|b| b == f.bytes);
+                if same_file_is_there {
                     if target != wanted {
-                        retarget.insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
+                        saved_as_by_lowercase_name
+                            .insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
                     }
                     report.skipped_files += 1;
                     continue 'files;
@@ -357,11 +361,12 @@ pub fn apply_observed(
                 target = free_file_path(vault, &wanted);
                 continue;
             }
-            match write_new_file(vault, &target, &f.bytes) {
+            match created_new_file(vault, &target, &f.bytes) {
                 Ok(true) => {
-                    set_times(vault, &target, f.times, &mut report);
+                    try_to_set_times(vault, &target, f.times, &mut report);
                     if target != wanted {
-                        retarget.insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
+                        saved_as_by_lowercase_name
+                            .insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
                         report.renamed_files.push((wanted, target.clone()));
                     }
                     report.created.push(target.clone());
@@ -369,7 +374,7 @@ pub fn apply_observed(
                     written(&target);
                     continue 'files;
                 }
-                Ok(false) => {}
+                Ok(_name_taken_meanwhile) => {}
                 Err(e) => {
                     report.error = Some(e);
                     return report;
@@ -391,8 +396,11 @@ pub fn apply_observed(
             continue;
         }
         let wanted = NotePath::join(base, n.path.as_str());
-        let content =
-            if retarget.is_empty() { std::borrow::Cow::Borrowed(n.content.as_str()) } else { retarget_embeds(&n.content, &retarget) };
+        let content = if saved_as_by_lowercase_name.is_empty() {
+            std::borrow::Cow::Borrowed(n.content.as_str())
+        } else {
+            retarget_embeds(&n.content, &saved_as_by_lowercase_name)
+        };
         let mut target = wanted.clone();
         let mut created = false;
         for _ in 0..MAX_NAME_TRIES {
@@ -410,7 +418,7 @@ pub fn apply_observed(
                     created = true;
                     break;
                 }
-                Ok(false) => {}
+                Ok(_name_taken_meanwhile) => {}
                 Err(e) => {
                     report.error = Some(e.to_string());
                     return report;
@@ -421,7 +429,7 @@ pub fn apply_observed(
             report.error = Some(format!("couldn't find a free name for {wanted}"));
             return report;
         }
-        set_times(vault, &target, n.times, &mut report);
+        try_to_set_times(vault, &target, n.times, &mut report);
         if target != wanted {
             report.renamed.push((wanted, target.clone()));
         }
@@ -450,7 +458,7 @@ fn free_file_path(vault: &Vault, p: &NotePath) -> NotePath {
     }
 }
 
-fn write_new_file(vault: &Vault, p: &NotePath, bytes: &[u8]) -> Result<bool, String> {
+fn created_new_file(vault: &Vault, p: &NotePath, bytes: &[u8]) -> Result<bool, String> {
     if vault.locked_folder(p).is_some() {
         if vault.exists(p) {
             return Ok(false);
@@ -492,7 +500,7 @@ fn retarget_embeds<'a>(src: &'a str, map: &std::collections::HashMap<String, Str
     std::borrow::Cow::Owned(out)
 }
 
-fn set_times(vault: &Vault, path: &NotePath, t: Stamp, report: &mut ImportReport) {
+fn try_to_set_times(vault: &Vault, path: &NotePath, t: Stamp, report: &mut ImportReport) {
     let Some(secs) = t.modified.or(t.created).filter(|s| *s > 0) else { return };
     let Some(abs) = vault.storage().absolute(path) else { return };
     let Ok(file) = std::fs::File::options().write(true).open(abs) else { return };
@@ -658,7 +666,7 @@ mod tests {
         assert_eq!(note, "see ![[pic 1.png]] and [[pic 1.png|alt]] and ![[other.png]] and [[pic.png.md]]\n");
         let vault = Vault::in_memory(&[("Imported/attachments/pic.png", "theirs")]);
         let r = apply(&plan_with(&[("A.md", "![[pic.png]]")], &[("attachments/pic.png", b"theirs")]), &vault, "Imported").unwrap();
-        assert_eq!((r.skipped_files, r.files, r.renamed_files.len()), (1, 0, 0));
+        assert_eq!((r.skipped_files, r.files, r.renamed_files.len()), (1, 0, 0), "the same file is not copied again");
         assert_eq!(vault.read(&NotePath::new("Imported/A.md")).unwrap(), "![[pic.png]]");
     }
 
@@ -694,8 +702,8 @@ mod tests {
         let err = apply(&plan, &vault, "Journal").unwrap_err();
         assert!(err.contains("locked"), "{err}");
         assert_eq!(vault.storage().list().unwrap().len(), before);
-        let p2 = plan_with(&[("Journal/Sneaky.md", "x"), ("Fine.md", "y")], &[]);
-        assert!(apply(&p2, &vault, "").is_err());
+        let reaches_a_locked_folder_from_the_root = plan_with(&[("Journal/Sneaky.md", "x"), ("Fine.md", "y")], &[]);
+        assert!(apply(&reaches_a_locked_folder_from_the_root, &vault, "").is_err());
         assert!(!vault.exists(&NotePath::new("Fine.md")), "refused before the first write");
     }
 

@@ -23,8 +23,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut taken_notes = HashSet::new();
     for (path, _) in tree.iter().filter(|(p, _)| p.to_ascii_lowercase().ends_with(".enex")) {
         let xml = tree.text(path).unwrap_or_default();
-        let many = tree.paths().filter(|p| p.to_ascii_lowercase().ends_with(".enex")).count() > 1;
-        let folder = if many { sanitize_title(file_name(path).trim_end_matches(".enex")) } else { String::new() };
+        let one_folder_per_export = tree.paths().filter(|p| p.to_ascii_lowercase().ends_with(".enex")).count() > 1;
+        let folder = if one_folder_per_export { sanitize_title(file_name(path).trim_end_matches(".enex")) } else { String::new() };
         let mut count = 0;
         for note in elements(&xml, "note") {
             count += 1;
@@ -35,7 +35,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let source = first(note, "source-url").map(|s| unescape(s.trim()));
 
             let mut by_hash: HashMap<String, String> = HashMap::new();
-            let mut order: Vec<String> = Vec::new();
+            let mut hashes_in_file_order: Vec<String> = Vec::new();
             for res in elements(note, "resource") {
                 let Some(r) = resource(res) else {
                     plan.warnings.push(format!("{title}: an attachment couldn't be decoded"));
@@ -47,7 +47,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 let embed_name = file_name(&target).to_string();
                 let embed = if r.mime.starts_with("image/") { format!("![[{embed_name}]]") } else { format!("[[{embed_name}]]") };
                 if by_hash.insert(hash.clone(), embed).is_none() {
-                    order.push(hash);
+                    hashes_in_file_order.push(hash);
                 }
                 plan.files.push(PlannedFile { path: NotePath::new(target), bytes: r.bytes, times: Stamp::default() });
             }
@@ -62,7 +62,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 e
             };
             let mut body = to_markdown(&content, &mut media);
-            for h in &order {
+            for h in &hashes_in_file_order {
                 if let Some(e) = by_hash.get(h).filter(|_| !used.contains(h)) {
                     let _ = write!(body, "\n{e}\n");
                 }
@@ -106,7 +106,8 @@ fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 
         loop {
             let i = rest.find(&open)?;
             let after = &rest[i + open.len()..];
-            if !after.starts_with(['>', ' ', '\t', '\n', '\r', '/']) {
+            let only_a_prefix_of_the_name = !after.starts_with(['>', ' ', '\t', '\n', '\r', '/']);
+            if only_a_prefix_of_the_name {
                 rest = after;
                 continue;
             }
@@ -116,14 +117,14 @@ fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 
                 return Some("");
             }
             let body = &after[gt + 1..];
-            let end = find_close(body, &close)?;
+            let end = find_close_outside_cdata(body, &close)?;
             rest = &body[end + close.len()..];
             return Some(&body[..end]);
         }
     })
 }
 
-fn find_close(body: &str, close: &str) -> Option<usize> {
+fn find_close_outside_cdata(body: &str, close: &str) -> Option<usize> {
     let mut offset = 0;
     loop {
         let c = body[offset..].find(close).map(|i| i + offset)?;

@@ -232,8 +232,8 @@ fn every_importer_survives_mutated_exports() {
     for (k, kind) in Source::ALL.into_iter().enumerate() {
         let base = seeds(kind);
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1));
-        let clean: Vec<(&str, &[u8])> = base.iter().map(|(p, b)| (*p, b.as_slice())).collect();
-        let _ = plan_of(&clean, kind);
+        let untouched: Vec<(&str, &[u8])> = base.iter().map(|(p, b)| (*p, b.as_slice())).collect();
+        let _ = plan_of(&untouched, kind);
         let rounds = std::env::var("QUIRE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
         for round in 0..rounds {
             let files: Vec<(&str, Vec<u8>)> =

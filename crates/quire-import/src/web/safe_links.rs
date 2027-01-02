@@ -3,47 +3,63 @@
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-const PASSES: usize = 4;
+const PASSES_BEFORE_ESCAPING_ALL_LINKS: usize = 4;
 
 pub(super) fn readings() -> [Options; 6] {
-    [
-        Options::empty(),
-        Options::ENABLE_TABLES
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-            | Options::ENABLE_MATH
-            | Options::ENABLE_GFM,
-        Options::ENABLE_TABLES
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_DEFINITION_LIST
-            | Options::ENABLE_MATH,
-        Options::ENABLE_TABLES
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_DEFINITION_LIST,
-        Options::ENABLE_TABLES
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-            | Options::ENABLE_MATH
-            | Options::ENABLE_WIKILINKS,
-        Options::all(),
-    ]
+    let commonmark = Options::empty();
+    let quire_markdown = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_GFM;
+    let lite_desktop_preview = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_DEFINITION_LIST;
+    let desktop_preview = lite_desktop_preview | Options::ENABLE_MATH;
+    let pdf_export = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+    [commonmark, quire_markdown, desktop_preview, lite_desktop_preview, pdf_export, Options::all()]
 }
 
-type Edit = (usize, usize, &'static str);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Edit {
+    from: usize,
+    to: usize,
+    with: &'static str,
+}
 
-type OpenLink = (std::ops::Range<usize>, bool, Option<(usize, usize)>);
+impl Edit {
+    const fn replace(from: usize, to: usize, with: &'static str) -> Self {
+        Self { from, to, with }
+    }
+
+    const fn delete(from: usize, to: usize) -> Self {
+        Self::replace(from, to, "")
+    }
+
+    const fn insert(at: usize, with: &'static str) -> Self {
+        Self::replace(at, at, with)
+    }
+}
+
+struct OpenLink {
+    span: std::ops::Range<usize>,
+    drop: bool,
+    text: Option<(usize, usize)>,
+}
 
 pub(super) fn drop_unsafe_links(md: &str) -> String {
     let mut md = md.to_string();
-    for _ in 0..PASSES {
+    for _ in 0..PASSES_BEFORE_ESCAPING_ALL_LINKS {
         let mut edits = Vec::new();
         for opts in readings() {
             unsafe_spans(&md, opts, &mut edits);
@@ -51,7 +67,7 @@ pub(super) fn drop_unsafe_links(md: &str) -> String {
         if edits.is_empty() {
             return md;
         }
-        md = apply(&md, edits);
+        md = apply_without_overlaps(&md, edits);
     }
     if readings().into_iter().all(|opts| {
         let mut edits = Vec::new();
@@ -67,55 +83,56 @@ fn unsafe_spans(md: &str, opts: Options, edits: &mut Vec<Edit>) {
     let parser = Parser::new_ext(md, opts);
     for (_, def) in parser.reference_definitions().iter() {
         if !super::safe_target(&def.dest, true) {
-            edits.push((def.span.start, def.span.end, ""));
+            edits.push(Edit::delete(def.span.start, def.span.end));
         }
     }
     let mut open: Vec<OpenLink> = Vec::new();
     for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::Link { link_type, dest_url, .. }) => {
-                let unsafe_target = !matches!(link_type, LinkType::WikiLink { .. }) && !super::safe_target(&dest_url, false);
+                let opened_by_quire_as_a_note = matches!(link_type, LinkType::WikiLink { .. });
+                let unsafe_target = !opened_by_quire_as_a_note && !super::safe_target(&dest_url, false);
                 if unsafe_target && matches!(link_type, LinkType::Autolink | LinkType::Email) {
-                    edits.push((range.start, range.start, "\\"));
-                    open.push((range, false, None));
+                    edits.push(Edit::insert(range.start, "\\"));
+                    open.push(OpenLink { span: range, drop: false, text: None });
                 } else {
-                    open.push((range, unsafe_target, None));
+                    open.push(OpenLink { span: range, drop: unsafe_target, text: None });
                 }
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let unsafe_target = !super::safe_target(&dest_url, true);
-                open.push((range, unsafe_target, None));
+                open.push(OpenLink { span: range, drop: unsafe_target, text: None });
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
-                let Some((span, drop, text)) = open.pop() else { continue };
+                let Some(OpenLink { span, drop, text }) = open.pop() else { continue };
                 if drop {
                     match text {
                         Some((a, b)) => {
-                            edits.push((span.start, a, ""));
-                            edits.push((b, span.end, ""));
+                            edits.push(Edit::delete(span.start, a));
+                            edits.push(Edit::delete(b, span.end));
                         }
-                        None => edits.push((span.start, span.end, "")),
+                        None => edits.push(Edit::delete(span.start, span.end)),
                     }
                 }
-                widen(&mut open, span.start, span.end);
+                widen_innermost_text(&mut open, span.start, span.end);
             }
-            _ => widen(&mut open, range.start, range.end),
+            _ => widen_innermost_text(&mut open, range.start, range.end),
         }
     }
 }
 
-fn widen(open: &mut [OpenLink], from: usize, to: usize) {
-    if let Some((_, _, text)) = open.last_mut() {
-        *text = Some(text.map_or((from, to), |(a, b)| (a.min(from), b.max(to))));
+fn widen_innermost_text(open: &mut [OpenLink], from: usize, to: usize) {
+    if let Some(link) = open.last_mut() {
+        link.text = Some(link.text.map_or((from, to), |(a, b)| (a.min(from), b.max(to))));
     }
 }
 
-fn apply(md: &str, mut edits: Vec<Edit>) -> String {
+fn apply_without_overlaps(md: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_unstable();
     edits.dedup();
     let mut out = String::with_capacity(md.len() + edits.len());
     let mut last = 0;
-    for (from, to, with) in edits {
+    for Edit { from, to, with } in edits {
         if from < last || !md.is_char_boundary(from) || !md.is_char_boundary(to) {
             continue;
         }
@@ -191,19 +208,20 @@ mod tests {
         }
         let md = format!("a [{long}](javascript:alert(1)) b");
         assert_eq!(drop_unsafe_links(&md), format!("a {long} b"));
-        let nested = "[[a](javascript:1)](javascript:2)";
-        assert_no_script(&drop_unsafe_links(nested));
-        let deep = format!("{}x{}", "[".repeat(50), "](javascript:1)".repeat(50));
-        let got = drop_unsafe_links(&deep);
+        let dropping_makes_a_new_link = "[[a](javascript:1)](javascript:2)";
+        assert_no_script(&drop_unsafe_links(dropping_makes_a_new_link));
+        let more_links_than_passes = format!("{}x{}", "[".repeat(50), "](javascript:1)".repeat(50));
+        let got = drop_unsafe_links(&more_links_than_passes);
         assert_no_script(&got);
         assert!(got.contains('x'));
-        assert_eq!(drop_unsafe_links("[p](data:image/png;base64,iVBOR)"), "p");
+        assert_eq!(drop_unsafe_links("[p](data:image/png;base64,iVBOR)"), "p", "a data image used as a link goes");
         assert_eq!(drop_unsafe_links("![p](data:image/png;base64,iVBOR)"), "![p](data:image/png;base64,iVBOR)");
-        for md in [
+        let links_only_some_renderers_see = [
             "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
             "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
             "| h | h |\n|---|---|\n| `a | $`[x](smb://evil/share)`$ |\n",
-        ] {
+        ];
+        for md in links_only_some_renderers_see {
             let got = drop_unsafe_links(md);
             assert_no_script(&got);
             assert!(!got.contains("](file:") && !got.contains("](smb:"), "{got}");
@@ -239,10 +257,10 @@ mod tests {
 
     #[test]
     fn edits_apply_in_order_and_skip_overlaps() {
-        assert_eq!(apply("abcdef", vec![(2, 5, "X"), (1, 4, "")]), "aef");
-        assert_eq!(apply("abcdef", vec![(1, 2, "B"), (4, 4, "!")]), "aBcd!ef");
-        assert_eq!(apply("é", vec![(1, 2, "")]), "é", "inside a character");
-        assert_eq!(apply("éa", vec![(0, 1, "")]), "éa", "ending inside a character");
+        assert_eq!(apply_without_overlaps("abcdef", vec![Edit::replace(2, 5, "X"), Edit::delete(1, 4)]), "aef");
+        assert_eq!(apply_without_overlaps("abcdef", vec![Edit::replace(1, 2, "B"), Edit::insert(4, "!")]), "aBcd!ef");
+        assert_eq!(apply_without_overlaps("é", vec![Edit::delete(1, 2)]), "é", "inside a character");
+        assert_eq!(apply_without_overlaps("éa", vec![Edit::delete(0, 1)]), "éa", "ending inside a character");
     }
 
     #[test]

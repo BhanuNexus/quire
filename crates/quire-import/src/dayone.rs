@@ -27,7 +27,7 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     !journals(tree).is_empty()
 }
 
-fn unescape(s: &str) -> String {
+fn drop_escapes_that_change_nothing(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -62,11 +62,17 @@ fn media_file<'a>(tree: &'a Tree, folder: &str, ids: &[&str]) -> Option<(&'a str
     })
 }
 
+struct KeptMedia {
+    id: String,
+    stored_as: String,
+    is_image: bool,
+}
+
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let mut taken_notes = HashSet::new();
     let mut taken_files = HashSet::new();
-    let mut copied: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut stored_by_source: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut missing = 0;
     let many = journals(tree).len() > 1;
     for file in journals(tree) {
@@ -81,7 +87,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let text = e.get("text").and_then(Value::as_str).unwrap_or_default();
             let created = e.get("creationDate").and_then(Value::as_str).and_then(parse_time);
             let modified = e.get("modificationDate").and_then(Value::as_str).and_then(parse_time);
-            let mut kept: Vec<(String, String, bool)> = Vec::new();
+            let mut kept: Vec<KeptMedia> = Vec::new();
             for (key, folder, image) in
                 [("photos", "photos", true), ("videos", "videos", false), ("audios", "audios", false), ("pdfAttachments", "pdfs", false)]
             {
@@ -92,7 +98,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                         missing += 1;
                         continue;
                     };
-                    let stored = copied
+                    let stored = stored_by_source
                         .entry(src.to_string())
                         .or_insert_with(|| {
                             let target = attachment(&mut taken_files, file_name(src));
@@ -104,12 +110,12 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                             file_name(&target).to_string()
                         })
                         .clone();
-                    kept.push((id.to_string(), stored, image));
+                    kept.push(KeptMedia { id: id.to_string(), stored_as: stored, is_image: image });
                 }
             }
-            let mut body = unescape(text);
+            let mut body = drop_escapes_that_change_nothing(text);
             let mut used: HashSet<String> = HashSet::new();
-            for (id, name, image) in &kept {
+            for KeptMedia { id, stored_as, is_image } in &kept {
                 for url in [
                     format!("dayone-moment://{id}"),
                     format!("dayone-moment:/video/{id}"),
@@ -118,20 +124,20 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 ] {
                     for pat in [format!("![]({url})"), format!("[]({url})")] {
                         if body.contains(&pat) {
-                            body = body.replace(&pat, &format!("{}[[{name}]]", if *image { "!" } else { "" }));
+                            body = body.replace(&pat, &format!("{}[[{stored_as}]]", if *is_image { "!" } else { "" }));
                             used.insert(id.clone());
                         }
                     }
                 }
             }
-            let mut extra = String::new();
-            for (id, name, image) in &kept {
+            let mut media_the_text_leaves_out = String::new();
+            for KeptMedia { id, stored_as, is_image } in &kept {
                 if !used.contains(id) {
-                    let _ = writeln!(extra, "{}[[{name}]]", if *image { "!" } else { "" });
+                    let _ = writeln!(media_the_text_leaves_out, "{}[[{stored_as}]]", if *is_image { "!" } else { "" });
                 }
             }
-            if !extra.is_empty() {
-                let _ = write!(body, "\n\n{extra}");
+            if !media_the_text_leaves_out.is_empty() {
+                let _ = write!(body, "\n\n{media_the_text_leaves_out}");
             }
             let first = body
                 .lines()

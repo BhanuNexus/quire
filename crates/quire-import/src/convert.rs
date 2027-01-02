@@ -13,7 +13,8 @@ pub(crate) fn parse_time(s: &str) -> Option<i64> {
     if let Some(d) = dates::zoned_rfc3339(s) {
         return Some(d.timestamp().as_second());
     }
-    dates::ms_at_offset(dates::parse_ymd_prefix(s)?.at(0, 0, 0, 0), 0).map(|ms| ms.div_euclid(1000))
+    let midnight_utc = dates::ms_at_offset(dates::parse_ymd_prefix(s)?.at(0, 0, 0, 0), 0);
+    midnight_utc.map(|ms| ms.div_euclid(1000))
 }
 
 pub(crate) fn tag_name(t: &str) -> String {
@@ -26,8 +27,10 @@ pub(crate) fn tag_name(t: &str) -> String {
     t.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
+const MAX_NAMESPACE_PARTS: usize = 8;
+
 pub(crate) fn page_path(title: &str) -> Option<String> {
-    let parts: Vec<String> = title.split('/').map(sanitize_title).filter(|p| !p.is_empty()).take(8).collect();
+    let parts: Vec<String> = title.split('/').map(sanitize_title).filter(|p| !p.is_empty()).take(MAX_NAMESPACE_PARTS).collect();
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 

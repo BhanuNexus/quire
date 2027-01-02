@@ -45,11 +45,11 @@ fn clean_segment(seg: &str) -> String {
 
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
-    let mut titles: HashMap<String, String> = HashMap::new();
+    let mut title_by_id: HashMap<String, String> = HashMap::new();
     for p in tree.paths().filter(|p| Tree::is_markdown(p)) {
         let seg = file_name(p);
         if let (clean, Some(id)) = split_id(seg) {
-            titles.insert(id.to_string(), NotePath::new(clean).stem().to_string());
+            title_by_id.insert(id.to_string(), NotePath::new(clean).stem().to_string());
         }
     }
     let mut taken_files = HashSet::new();
@@ -78,7 +78,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             }
             let seg = file_name(&l.dest);
             if let (_, Some(id)) = split_id(seg) {
-                let title = titles.get(id)?;
+                let title = title_by_id.get(id)?;
                 return Some(if l.text == title || l.text.is_empty() { format!("[[{title}]]") } else { format!("[[{title}|{}]]", l.text) });
             }
             None
@@ -127,7 +127,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             .chain(header.iter().skip(1).take(4).map(|h| h.trim().to_lowercase().replace(' ', "_")))
             .collect();
         let index = format!("{db_folder}.md");
-        let view = format!("```quire-view\nfrom: \"./{db_name}/\"\nlayout: table\nfields: [{}]\n```\n", fields.join(", "));
+        let from = format!("./{db_name}/");
+        let view = format!("```quire-view\nfrom: \"{from}\"\nlayout: table\nfields: [{}]\n```\n", fields.join(", "));
         if let Some(n) = notes.iter_mut().find(|(p, _)| p.eq_ignore_ascii_case(&index)) {
             let _ = write!(n.1, "\n{view}");
         } else {

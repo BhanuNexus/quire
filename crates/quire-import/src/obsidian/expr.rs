@@ -45,15 +45,17 @@ const TOO_LONG: &str = "the expression is too long";
 const TOO_SLOW: &str = "the expression takes too many steps";
 const TOO_BIG: &str = "the result is too large";
 
-fn weight(v: &Val) -> usize {
+const VALUE_OVERHEAD: usize = 24;
+
+fn approximate_bytes(v: &Val) -> usize {
     match v {
-        Val::Str(s) => 24 + s.len(),
-        Val::List(l) => l.iter().fold(24, |n, x| n.saturating_add(weight(x))),
-        _ => 24,
+        Val::Str(s) => VALUE_OVERHEAD + s.len(),
+        Val::List(l) => l.iter().fold(VALUE_OVERHEAD, |n, x| n.saturating_add(approximate_bytes(x))),
+        _ => VALUE_OVERHEAD,
     }
 }
 
-fn room(bytes: usize) -> Result<(), Error> {
+fn within_max_value(bytes: usize) -> Result<(), Error> {
     if bytes > limits::MAX_VALUE { Err(TOO_BIG.into()) } else { Ok(()) }
 }
 
@@ -140,7 +142,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, Error> {
         if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                if chars[i] == '.' && !chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+                let dot_before_a_method = chars[i] == '.' && !chars.get(i + 1).is_some_and(char::is_ascii_digit);
+                if dot_before_a_method {
                     break;
                 }
                 i += 1;
@@ -376,6 +379,11 @@ fn parse_date(s: &str) -> Option<(DateTime, bool)> {
 
 const OUT_OF_RANGE: &str = "the result is out of range";
 
+const MS_PER_DAY: f64 = 86_400_000.0;
+const DAYS_IN_A_MONTH_DURATION: f64 = 30.0;
+const DAYS_IN_A_YEAR_DURATION: f64 = 365.0;
+const FIRST_F64_ABOVE_I64: f64 = i64::MAX as f64;
+
 fn parse_duration(s: &str) -> Option<i64> {
     duration_of(s)?.ok()
 }
@@ -398,10 +406,10 @@ fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
         let unit = &rest[..u_len];
         rest = rest[u_len..].trim_start_matches([' ', ',']);
         let ms: f64 = match unit {
-            "y" | "yr" | "yrs" | "year" | "years" => 365.0 * 86_400_000.0,
-            "M" | "month" | "months" => 30.0 * 86_400_000.0,
-            "w" | "week" | "weeks" => 7.0 * 86_400_000.0,
-            "d" | "day" | "days" => 86_400_000.0,
+            "y" | "yr" | "yrs" | "year" | "years" => DAYS_IN_A_YEAR_DURATION * MS_PER_DAY,
+            "M" | "month" | "months" => DAYS_IN_A_MONTH_DURATION * MS_PER_DAY,
+            "w" | "week" | "weeks" => 7.0 * MS_PER_DAY,
+            "d" | "day" | "days" => MS_PER_DAY,
             "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
             "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
             "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
@@ -409,13 +417,13 @@ fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
             _ => return None,
         };
         let part = n * ms;
-        total = total.and_then(|t| (part.is_finite() && part < i64::MAX as f64).then(|| t.checked_add(sign * part as i64)).flatten());
+        total = total.and_then(|t| (part.is_finite() && part < FIRST_F64_ABOVE_I64).then(|| t.checked_add(sign * part as i64)).flatten());
         any = true;
     }
     any.then_some(total.ok_or(OUT_OF_RANGE))
 }
 
-fn shift(d: DateTime, text: Option<&str>, ms: i64) -> Option<DateTime> {
+fn shift_by_calendar_or_ms(d: DateTime, text: Option<&str>, ms: i64) -> Option<DateTime> {
     if let Some(t) = text {
         let t = t.trim();
         let (sign, body) = t.strip_prefix('-').map_or((1, t), |r| (-1, r.trim_start()));
@@ -542,9 +550,9 @@ fn format_date(d: DateTime, fmt: &str) -> String {
     let mut rest = fmt;
     'outer: while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix('[') {
-            let end = r.find(']').unwrap_or(r.len());
-            out.push_str(&r[..end].replace('%', "%%"));
-            rest = r.get(end + 1..).unwrap_or("");
+            let literal_end = r.find(']').unwrap_or(r.len());
+            out.push_str(&r[..literal_end].replace('%', "%%"));
+            rest = r.get(literal_end + 1..).unwrap_or("");
             continue;
         }
         for (t, f) in TOKENS {
@@ -588,9 +596,11 @@ pub struct Eval<'a> {
     pub clock: Clock,
 }
 
+const MAX_FORMULAS_IN_A_CHAIN: usize = 32;
+
 struct Scope<'r> {
     row: &'r dyn Row,
-    stack: Vec<String>,
+    formulas_running: Vec<String>,
     vars: Vec<(String, Val)>,
     steps: u64,
     depth: usize,
@@ -598,7 +608,7 @@ struct Scope<'r> {
 
 impl<'r> Scope<'r> {
     fn new(row: &'r dyn Row, vars: Vec<(String, Val)>) -> Self {
-        Self { row, stack: Vec::new(), vars, steps: 0, depth: 0 }
+        Self { row, formulas_running: Vec::new(), vars, steps: 0, depth: 0 }
     }
 }
 
@@ -622,12 +632,12 @@ impl Eval<'_> {
     fn formula_in(&self, name: &str, sc: &mut Scope<'_>) -> Result<Val, Error> {
         let Some(f) = self.formulas.get(name) else { return Err(format!("there is no formula “{name}”")) };
         let e = f.as_ref().map_err(Clone::clone)?;
-        if sc.stack.iter().any(|s| s == name) || sc.stack.len() > 32 {
+        if sc.formulas_running.iter().any(|s| s == name) || sc.formulas_running.len() > MAX_FORMULAS_IN_A_CHAIN {
             return Err(format!("the formula “{name}” uses itself"));
         }
-        sc.stack.push(name.to_string());
+        sc.formulas_running.push(name.to_string());
         let v = self.eval_in(e, sc);
-        sc.stack.pop();
+        sc.formulas_running.pop();
         v
     }
 
@@ -644,7 +654,7 @@ impl Eval<'_> {
         sc.depth -= 1;
         let v = r?;
         if matches!(e, Expr::Bin(..) | Expr::Method(..) | Expr::Call(..) | Expr::List(_)) {
-            room(weight(&v))?;
+            within_max_value(approximate_bytes(&v))?;
         }
         Ok(v)
     }
@@ -654,11 +664,11 @@ impl Eval<'_> {
             Expr::Lit(v) => Ok(v.clone()),
             Expr::List(items) => {
                 let mut out = Vec::with_capacity(items.len());
-                let mut size = 24usize;
+                let mut size = VALUE_OVERHEAD;
                 for i in items {
                     let v = self.eval_in(i, sc)?;
-                    size = size.saturating_add(weight(&v));
-                    room(size)?;
+                    size = size.saturating_add(approximate_bytes(&v));
+                    within_max_value(size)?;
                     out.push(v);
                 }
                 Ok(Val::List(out))
@@ -786,7 +796,7 @@ impl Eval<'_> {
             return Ok(acc);
         }
         let mut out = Vec::new();
-        let mut size = 24usize;
+        let mut size = VALUE_OVERHEAD;
         for (i, item) in items.iter().enumerate() {
             sc.vars.push(("value".into(), item.clone()));
             sc.vars.push(("index".into(), Val::Num(i as f64)));
@@ -800,8 +810,8 @@ impl Eval<'_> {
             } else {
                 continue;
             };
-            size = size.saturating_add(weight(&kept));
-            room(size)?;
+            size = size.saturating_add(approximate_bytes(&kept));
+            within_max_value(size)?;
             out.push(kept);
         }
         Ok(Val::List(out))
@@ -899,7 +909,7 @@ fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Result<Val, Error
     };
     let text = text.map(|s| if neg { format!("-{s}") } else { s.to_string() });
     let ms = if neg { ms.checked_neg() } else { Some(ms) };
-    let Some(moved) = ms.and_then(|ms| shift(d, text.as_deref(), ms)) else { return Some(Err(OUT_OF_RANGE.into())) };
+    let Some(moved) = ms.and_then(|ms| shift_by_calendar_or_ms(d, text.as_deref(), ms)) else { return Some(Err(OUT_OF_RANGE.into())) };
     Some(Ok(Val::Date(moved, t || moved.time() != Time::midnight())))
 }
 
@@ -907,8 +917,8 @@ fn dur(ms: Option<i64>) -> Result<Val, Error> {
     ms.map(Val::Dur).ok_or_else(|| OUT_OF_RANGE.into())
 }
 
-fn scaled(x: f64) -> Option<i64> {
-    (x.is_finite() && x >= i64::MIN as f64 && x < i64::MAX as f64).then_some(x as i64)
+fn whole_ms_if_it_fits(x: f64) -> Option<i64> {
+    (x.is_finite() && x >= i64::MIN as f64 && x < FIRST_F64_ABOVE_I64).then_some(x as i64)
 }
 
 fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
@@ -935,14 +945,14 @@ fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
         (Val::Date(a, _), "-", Val::Date(b, _)) => Ok(Val::Dur(ms_between(*b, *a))),
         (Val::Dur(a), "+", Val::Dur(b)) => dur(a.checked_add(*b)),
         (Val::Dur(a), "-", Val::Dur(b)) => dur(a.checked_sub(*b)),
-        (Val::Dur(a), "*" | "/", Val::Num(n)) => dur(scaled(if op == "*" { *a as f64 * n } else { *a as f64 / n })),
+        (Val::Dur(a), "*" | "/", Val::Num(n)) => dur(whole_ms_if_it_fits(if op == "*" { *a as f64 * n } else { *a as f64 / n })),
         (Val::Str(a), "+", b) => {
-            room(a.len().saturating_add(weight(b)))?;
+            within_max_value(a.len().saturating_add(approximate_bytes(b)))?;
             Ok(Val::Str(format!("{a}{}", b.show())))
         }
         (a, "+", Val::Str(b)) if !matches!(a, Val::Num(_)) || b.trim().parse::<f64>().is_err() => Ok(Val::Str(format!("{}{b}", a.show()))),
         (Val::List(a), "+", Val::List(b)) => {
-            room(weight(l).saturating_add(weight(r)))?;
+            within_max_value(approximate_bytes(l).saturating_add(approximate_bytes(r)))?;
             Ok(Val::List(a.iter().chain(b).cloned().collect()))
         }
         _ => {
@@ -1044,12 +1054,12 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 "replace" => {
                     let to = arg_str(args, 1);
                     let hits = if a0.is_empty() { s.chars().count() + 1 } else { s.matches(a0.as_str()).count() };
-                    room(s.len().saturating_add(hits.saturating_mul(to.len())))?;
+                    within_max_value(s.len().saturating_add(hits.saturating_mul(to.len())))?;
                     Val::Str(s.replace(&a0, &to))
                 }
                 "repeat" => {
                     let n = arg_num(args, 0).unwrap_or(1.0).clamp(0.0, 10_000.0) as usize;
-                    room(s.len().saturating_mul(n))?;
+                    within_max_value(s.len().saturating_mul(n))?;
                     Val::Str(s.repeat(n))
                 }
                 "reverse" => Val::Str(s.chars().rev().collect()),
@@ -1060,7 +1070,7 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 }
                 "split" => {
                     let parts = if a0.is_empty() { s.chars().count() } else { s.matches(a0.as_str()).count() + 1 };
-                    room(s.len().saturating_add(parts.saturating_mul(48)))?;
+                    within_max_value(s.len().saturating_add(parts.saturating_mul(48)))?;
                     let parts: Vec<Val> = if a0.is_empty() {
                         s.chars().map(|c| Val::Str(c.to_string())).collect()
                     } else {
@@ -1096,7 +1106,7 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 "containsAny" => Val::Bool(args.iter().any(|a| l.iter().any(|x| equal(x, a)))),
                 "join" => {
                     let sep = if args.is_empty() { ", ".into() } else { arg_str(args, 0) };
-                    room(weight(v).saturating_add(l.len().saturating_mul(sep.len())))?;
+                    within_max_value(approximate_bytes(v).saturating_add(l.len().saturating_mul(sep.len())))?;
                     Val::Str(l.iter().map(Val::show).collect::<Vec<_>>().join(&sep))
                 }
                 "reverse" => Val::List(l.iter().rev().cloned().collect()),
@@ -1295,20 +1305,20 @@ mod tests {
         err(&format!("{span} / 0"));
         err(&format!("{span} * 5000000000 + {span} * 5000000000"));
         err(&format!("-({span} * 5000000000) - {span} * 5000000000"));
-        assert_eq!(run("due + '1 year'"), "2027-11-20");
+        assert_eq!(run("due + '1 year'"), "2027-11-20", "in range");
         assert_eq!(run(&format!("{span} * 2 - {span}")), run(span));
         assert_eq!(fmt_duration(i64::MIN), "-106751991167d 7h 12m 55s");
         assert_eq!(fmt_duration(0), "0s");
-        assert_eq!(run("date('2027-03-01') + '1 year'"), "2028-03-01");
+        assert_eq!(run("date('2027-03-01') + '1 year'"), "2028-03-01", "by the calendar, not by 365 days: 2028 is a leap year");
         assert_eq!(run(&format!("{span} / 2 * 2")), run(span));
-        assert_eq!((scaled(1.9), scaled(-1.9)), (Some(1), Some(-1)));
+        assert_eq!((whole_ms_if_it_fits(1.9), whole_ms_if_it_fits(-1.9)), (Some(1), Some(-1)));
         for x in [f64::NAN, f64::INFINITY, -1e30, 1e30, i64::MAX as f64] {
-            assert_eq!(scaled(x), None, "{x}");
+            assert_eq!(whole_ms_if_it_fits(x), None, "{x}");
         }
-        assert_eq!(scaled(i64::MIN as f64), Some(i64::MIN));
+        assert_eq!(whole_ms_if_it_fits(i64::MIN as f64), Some(i64::MIN));
         assert_eq!(parse_duration("1d 2h"), Some(93_600_000));
         assert_eq!(parse_duration("1e300y"), None);
-        assert_eq!(parse_duration("9223372036854775808ms"), None);
+        assert_eq!(parse_duration("9223372036854775808ms"), None, "one past the largest duration");
         assert_eq!(parse_duration("9223372036854774784ms"), Some(9_223_372_036_854_774_784));
     }
 
@@ -1358,16 +1368,16 @@ mod tests {
         assert_eq!(run("(due - today()).days"), "15");
         assert_eq!(run("due + \"1 week\""), "2026-11-27");
         assert_eq!(run("date(\"2026-01-31\") + \"1M\""), "2026-02-28", "months follow the calendar");
-        assert_eq!(run("date(\"2026-05-15\") + \"1M\""), "2026-06-15");
+        assert_eq!(run("date(\"2026-05-15\") + \"1M\""), "2026-06-15", "months move the month itself, not only from January");
         assert_eq!(run("date(\"2026-05-15\") + \"2 months\""), "2026-07-15");
         assert_eq!(run("date(\"2026-05-15 08:30\") - \"3M\""), "2026-02-15 08:30");
         assert_eq!(run("date(\"2026-11-05 10:00\") - \"1h\""), "2026-11-05 09:00");
-        assert_eq!(run("date(\"2026-11-05\") + \"1h\""), "2026-11-05 01:00");
+        assert_eq!(run("date(\"2026-11-05\") + \"1h\""), "2026-11-05 01:00", "a time added to a plain date is shown");
         assert_eq!(run("date(\"2026-11-05\") + \"1d\""), "2026-11-06");
         assert_eq!(run("(date(\"2026-11-05 10:20:30\") + \"1500ms\").second"), "31");
         assert_eq!(run("(date(\"2026-11-05 10:20:30\") + \"1500ms\").millisecond"), "500");
         assert_eq!(run("date(\"2026-11-05 10:20:30\").millisecond"), "0");
-        assert_eq!(run("date(\"2026-11-05 10:20:30\").date()"), "2026-11-05");
+        assert_eq!(run("date(\"2026-11-05 10:20:30\").date()"), "2026-11-05", "`.date()` drops the time");
         assert_eq!(run("date(\"2026-11-05 10:20:30\").time()"), "10:20:30");
         assert_eq!(run("due.format(\"DD MMM YYYY\")"), "20 Nov 2026");
         assert_eq!(run("due.year * 100 + due.month"), "202611");

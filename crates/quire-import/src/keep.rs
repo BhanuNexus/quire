@@ -29,16 +29,17 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     !notes(tree).is_empty()
 }
 
-fn usec(v: &Value, key: &str) -> Option<i64> {
-    let n = v.get(key).and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))?;
-    (n > 0).then_some(n / 1_000_000)
+fn seconds_from_usec(v: &Value, key: &str) -> Option<i64> {
+    let as_number_or_string = |x: &Value| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok()));
+    let microseconds = v.get(key).and_then(as_number_or_string)?;
+    (microseconds > 0).then_some(microseconds / 1_000_000)
 }
 
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let mut taken_notes = HashSet::new();
     let mut taken_files = HashSet::new();
-    let mut copied: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut stored_by_source: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let (mut trashed, mut unreadable, mut missing) = (0, 0, 0);
     for file in notes(tree) {
         let Ok(v) = serde_json::from_slice::<Value>(tree.get(file).unwrap_or_default()) else {
@@ -73,7 +74,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 missing += 1;
                 continue;
             };
-            let stored = copied
+            let stored = stored_by_source
                 .entry(src.clone())
                 .or_insert_with(|| {
                     let target = attachment(&mut taken_files, name);
@@ -103,8 +104,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         }
 
         let title = v.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        let created = usec(&v, "createdTimestampUsec");
-        let edited = usec(&v, "userEditedTimestampUsec");
+        let created = seconds_from_usec(&v, "createdTimestampUsec");
+        let edited = seconds_from_usec(&v, "userEditedTimestampUsec");
         let name = title
             .clone()
             .or_else(|| text.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| shorten(l, 60)))

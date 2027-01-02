@@ -38,7 +38,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let target = assets.get(l.dest.trim_start_matches("./"))?;
             Some(if l.image { format!("![[{target}]]") } else { format!("[[{target}|{}]]", l.text) })
         });
-        let body = normalize_tags(&body);
+        let body = hyphenate_multi_word_tags(&body);
         let bundle_name = file_name(&bundle).trim_end_matches(".textbundle");
         let title = body
             .lines()
@@ -73,13 +73,14 @@ fn front_matter_with_dates(tree: &Tree, bundle: &str, body: String) -> String {
     if let Some(m) = get("modificationDate") {
         fields.push(("updated".to_string(), Field::One(iso(m))));
     }
-    if fields.is_empty() || body.starts_with("---\n") {
+    let has_front_matter = body.starts_with("---\n");
+    if fields.is_empty() || has_front_matter {
         return body;
     }
     format!("{}{body}", front_matter(&fields))
 }
 
-pub(crate) fn normalize_tags(src: &str) -> String {
+pub(crate) fn hyphenate_multi_word_tags(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut in_fence = false;
     for line in src.split_inclusive('\n') {
@@ -94,19 +95,21 @@ pub(crate) fn normalize_tags(src: &str) -> String {
         let mut i = 0;
         while i < chars.len() {
             let at_boundary = i == 0 || chars[i - 1].is_whitespace();
-            if chars[i] == '#' && at_boundary && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '#') {
-                if let Some(close) = (i + 2..chars.len()).find(|&j| {
+            if chars[i] == '#'
+                && at_boundary
+                && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '#')
+                && let Some(close) = (i + 2..chars.len()).find(|&j| {
                     chars[j] == '#'
                         && !chars[j - 1].is_whitespace()
                         && chars.get(j + 1).is_none_or(|c| c.is_whitespace() || ",.;:!?)".contains(*c))
-                }) {
-                    let inner: String = chars[i + 1..close].iter().collect();
-                    if inner.contains(' ') && !inner.contains('#') {
-                        out.push('#');
-                        out.push_str(&inner.split_whitespace().collect::<Vec<_>>().join("-"));
-                        i = close + 1;
-                        continue;
-                    }
+                })
+            {
+                let inner: String = chars[i + 1..close].iter().collect();
+                if inner.contains(' ') && !inner.contains('#') {
+                    out.push('#');
+                    out.push_str(&inner.split_whitespace().collect::<Vec<_>>().join("-"));
+                    i = close + 1;
+                    continue;
                 }
             }
             out.push(chars[i]);
@@ -138,8 +141,8 @@ mod tests {
 
     #[test]
     fn tag_edge_cases() {
-        assert_eq!(normalize_tags("# Heading\n#a and #b\n"), "# Heading\n#a and #b\n");
-        assert_eq!(normalize_tags("x #big idea#, y"), "x #big-idea, y");
-        assert_eq!(normalize_tags("```\n#not a tag#\n```\n"), "```\n#not a tag#\n```\n");
+        assert_eq!(hyphenate_multi_word_tags("# Heading\n#a and #b\n"), "# Heading\n#a and #b\n");
+        assert_eq!(hyphenate_multi_word_tags("x #big idea#, y"), "x #big-idea, y");
+        assert_eq!(hyphenate_multi_word_tags("```\n#not a tag#\n```\n"), "```\n#not a tag#\n```\n");
     }
 }
