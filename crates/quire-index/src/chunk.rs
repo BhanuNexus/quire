@@ -6,6 +6,8 @@ use std::ops::Range;
 use quire_markdown::{Heading, outline, prose};
 use quire_vault::NotePath;
 
+use crate::words::is_unspaced;
+
 pub const MAX_WORDS: usize = 350;
 const MIN_WORDS: usize = 3;
 
@@ -44,7 +46,7 @@ pub(crate) fn parts_under(src: &str, heads: &[Heading]) -> Vec<Part> {
         let mut words = 0;
         let mut pos = 0;
         for para in section.split_inclusive("\n\n") {
-            let w = para.split_whitespace().count();
+            let w = words_in(para);
             if words > 0 && words + w > MAX_WORDS {
                 out.push(Part { heading: heading.clone(), range: start + piece_start..start + pos });
                 piece_start = pos;
@@ -56,6 +58,10 @@ pub(crate) fn parts_under(src: &str, heads: &[Heading]) -> Vec<Part> {
         out.push(Part { heading: heading.clone(), range: start + piece_start..end });
     }
     out
+}
+
+fn words_in(text: &str) -> usize {
+    text.split_whitespace().map(|w| if w.is_ascii() { 1 } else { w.chars().filter(|&c| is_unspaced(c)).count().max(1) }).sum()
 }
 
 pub fn chunk_note(path: &NotePath, src: &str) -> Vec<Chunk> {
@@ -73,7 +79,7 @@ pub(crate) fn chunk_under(path: &NotePath, src: &str, heads: &[Heading]) -> Vec<
 
 fn push(out: &mut Vec<Chunk>, path: &NotePath, title: &str, heading: Option<&String>, src: &str, range: Range<usize>) {
     let plain = prose(&src[range.clone()]);
-    if plain.split_whitespace().count() < MIN_WORDS {
+    if words_in(&plain) < MIN_WORDS {
         return;
     }
     out.push(Chunk {
@@ -119,5 +125,20 @@ mod tests {
         for c in &chunks {
             assert!(src.is_char_boundary(c.range.start) && src.is_char_boundary(c.range.end));
         }
+    }
+
+    #[test]
+    fn a_section_written_without_spaces_is_a_passage_and_splits_when_long() {
+        let path = NotePath::new("备份.md");
+        let short = chunk_note(&path, "# 备份\n\n每个星期天晚上备份全部照片。\n");
+        assert_eq!(short.len(), 1);
+        let long = format!("# 备份\n\n{}", "每个星期天晚上备份全部照片。\n\n".repeat(60));
+        assert!(chunk_note(&path, &long).len() >= 2);
+    }
+
+    #[test]
+    fn accented_and_spaced_text_counts_words_by_its_spaces() {
+        assert_eq!(words_in("Żółw je sałatę co-dzień"), 4);
+        assert_eq!(words_in("東京 hotel"), 3);
     }
 }
