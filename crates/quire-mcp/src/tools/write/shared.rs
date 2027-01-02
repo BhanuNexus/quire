@@ -5,9 +5,11 @@
 
 use super::{
     Actor, CallExt, Change, ChangeSet, ContentHash, Decision, EditOp, NotePath, OpKind, Route, RunId, StatePayload, SubmitOutcome, ToolCx,
-    ToolOutput, Value, Via, WriteError, existing, hard_rule, json, merge3, mrtr, note_uri, opt, outcome, own_pending, unified, version_arg,
-    write_error,
+    ToolOutput, Value, Via, WriteError, existing, hard_rule, json, merge3, mrtr, note_uri, opt, outcome, own_pending, path_arg, req,
+    unified, version_arg, visible, write_error,
 };
+use crate::tools::common::decode_path;
+use quire_agent::SourceRef;
 
 pub(super) const RUN: &str = "Optional run id from begin_run, to group the changes of one task.";
 
@@ -17,6 +19,44 @@ pub(super) fn props(extra: Value) -> Value {
     let mut p = extra;
     p["run"] = json!({"type": "string", "description": RUN});
     p
+}
+
+pub(super) fn text_props(extra: Value) -> Value {
+    let mut p = props(extra);
+    p["based_on"] = json!({"type": "array", "description": "What your text rests on. `for`: your words it supports.", "items": {"type": "object",
+        "properties": {"source": {"type": "string", "description": "Note path or URL."}, "quote": {"type": "string"}, "for": {"type": "string"}}, "required": ["source"]}});
+    p
+}
+
+pub(super) fn based_on_arg(cx: &ToolCx<'_>, a: &Value) -> Result<Vec<SourceRef>, ToolOutput> {
+    let Some(named) = a.get("based_on").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let Some(items) = named.as_array() else {
+        return Err(ToolOutput::error("invalid_args", "`based_on` must be a list of {source, quote, for}."));
+    };
+    items.iter().map(|item| based_on_source(cx, item)).collect()
+}
+
+fn based_on_source(cx: &ToolCx<'_>, item: &Value) -> Result<SourceRef, ToolOutput> {
+    let named = req(item, "source")?;
+    let quote = opt(item, "quote");
+    let supports = opt(item, "for");
+    if named.starts_with("http://") || named.starts_with("https://") {
+        return Ok(SourceRef { supports, quote, ..SourceRef::uri(named) });
+    }
+    let path = named.strip_prefix("quire://note/").and_then(decode_path).unwrap_or_else(|| named.clone());
+    let path = path_arg(&json!({ "source": path }), "source")?;
+    let text = cx.vault.read(&path).ok().filter(|_| visible(cx, &path));
+    let Some(text) = text else {
+        return Err(ToolOutput::error("not_found", format!("`based_on` names {path}, which doesn't exist. Use a note's path, or a URL.")));
+    };
+    let squeezed = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if quote.as_deref().is_some_and(|q| !squeezed(&text).contains(&squeezed(q))) {
+        return Err(ToolOutput::error(
+            "no_match",
+            format!("`based_on`: the quote isn't in {path}. Copy it exactly from view, or leave it out."),
+        ));
+    }
+    Ok(SourceRef { supports, quote, ..SourceRef::note(&path) })
 }
 
 pub(super) fn run_arg(a: &Value) -> Result<Option<RunId>, ToolOutput> {
@@ -185,9 +225,9 @@ pub(crate) fn edit(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value, tool: &str, op
         Ok(p) => p,
         Err(e) => return e,
     };
-    let (expected, run) = match (version_arg(a, "expected_version"), run_arg(a)) {
-        (Ok(e), Ok(r)) => (e, r),
-        (Err(e), _) | (_, Err(e)) => return e,
+    let (expected, run, sources) = match (version_arg(a, "expected_version"), run_arg(a), based_on_arg(cx, a)) {
+        (Ok(e), Ok(r), Ok(s)) => (e, r, s),
+        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
     };
     let Ok(current) = cx.vault.read(&path) else { return ToolOutput::error("not_found", format!("Couldn't read {path}.")) };
     let current_v = ContentHash::of(&current);
@@ -247,6 +287,7 @@ pub(crate) fn edit(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value, tool: &str, op
     let cs = ChangeSet {
         changes: vec![Change::Edit { path: path.clone(), new_text }],
         run,
+        sources,
         title: title_for(tool, &path),
         // Written on top of its pending text: the store replaces that text
         // instead of merging the edit into it a second time.

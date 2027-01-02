@@ -142,9 +142,18 @@ the client; reads link the note as a `resource_link`.
   and from the defaults, so a policy change nobody approved can't make
   sources trusted. What an agent writes within 12 hours of reading untrusted
   text is untrusted too, so a claim copied from `raw/` into `wiki/` reaches the
-  next agent fenced. Quire knows only what it served: text an agent read from
+  next agent fenced. Each sentence carries its own mark, which stays when it is
+  reworded; only the person can lift it, in the app. Quire knows only what it served: text an agent read from
   the disk itself is not marked, and the short excerpts in `search`,
   `neighbors`, `tasks` and `query_view` are not fenced.
+* **What it rests on.** `create`, `append`, `insert`, `str_replace` and
+  `edit_section` take `based_on`:
+  `[{"source": "raw/page.md", "quote": "…", "for": "…"}]`. `source` is a note's
+  path or a URL, `quote` the words in it, and `for` your words that rest on it
+  (without `for`, all of them). Quire then knows which sentence came from where
+  when a source turns out to be wrong. A source that doesn't exist or a quote
+  that isn't in it is an error, never dropped. Naming a source doesn't make
+  text trusted.
 * **Who wrote it.** `last_actor` and `actor` are `unknown` when no record says
   who wrote the text: typed in Quire, or written by another program. A
   suggestion accepted with `quire-cli agent accept` is by `human?`, because an
@@ -242,7 +251,10 @@ skills and templates are always reviewed in Quire.
 
 An agent often runs on a server (`quire-cli serve`, [serve.md](serve.md))
 while you review on your desktop. With "Also sync vault settings and review
-history" on (Settings → Sync, or `quire-cli sync share <vault> on`), each
+history" on (Settings → Sync, or `quire-cli agent revert <vault> --session S [--write]   what changed outside Quire during a session
+quire-cli agent session start <vault> --agent NAME [--id S]
+quire-cli agent session end <vault> <S>          what changed, and how to undo it
+quire-cli sync share <vault> on`), each
 device publishes its agents' suggestions, what was decided on it and its
 run history under `.quire/shared/agent/`, and takes in the other devices'
 ([format](formats/shared-review.md)):
@@ -327,7 +339,7 @@ command palette) lists every agent that used this vault in the last 90
 days, and every app holding an HTTP token: MCP clients on this computer by
 their `--client` key (or, unverified, by the name they report), apps signed
 in with OAuth, personal tokens, external ACP agents and the agent panel.
-Each row shows when it was last used, its reads (when read logging is on)
+Each row shows when it was last used, its reads (unless Settings → Agents turns the reading log off)
 and writes, its suggestions waiting for review, and **what it may do in
 each zone**, worked out by the same check that enforces it.
 
@@ -388,6 +400,28 @@ quire-cli agents-md init <vault>                 a starter AGENTS.md
 quire-cli skill print | install ~/.claude/skills/quire
 quire-cli skill install <dir> --from <file> [--yes]   someone else's skill, after showing its source
 ```
+
+### Agents that edit the files themselves
+
+An agent with a shell can change notes without asking Quire. Start a session
+before it works and end it after, and Quire logs what changed in between, so it
+can be undone as one. In Claude Code, two hooks in `.claude/settings.json` do it,
+here for a vault that is the project's folder:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command",
+      "command": "quire-cli agent session start \"$CLAUDE_PROJECT_DIR\" --agent claude-code --id \"$(jq -r .session_id)\""}]}],
+    "SessionEnd": [{"hooks": [{"type": "command",
+      "command": "quire-cli agent session end \"$CLAUDE_PROJECT_DIR\" \"$(jq -r .session_id)\"", "timeout": 60}]}]
+  }
+}
+```
+
+A change is logged as made outside Quire during that session, not as the
+agent's: you, or another program, may have made it. A session that is never
+ended is forgotten after 24 hours.
 
 ## Measuring retrieval
 

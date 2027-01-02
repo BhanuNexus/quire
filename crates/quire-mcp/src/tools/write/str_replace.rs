@@ -5,7 +5,8 @@
 //! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, flag, json, outcome_schema, props, req, tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, flag, json, outcome_schema, req, text_props,
+    tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -16,7 +17,7 @@ pub(super) fn register() -> Box<dyn Tool> {
         "str_replace",
         "Replace text",
         "Replace one exact occurrence of old_str with new_str. old_str must match exactly once (copy it from view, without the line numbers); include surrounding text if needed, or pass all: true to replace every occurrence (the result says how many). Fails with not_unique or no_match. Example: {\"path\": \"Rope Notes.md\", \"old_str\": \"undo is cheap\", \"new_str\": \"undo is cheap because subtrees are shared\", \"expected_version\": \"sha256:…\"}.",
-        json!({"type": "object", "properties": props(json!({
+        json!({"type": "object", "properties": text_props(json!({
                 "path": {"type": "string"}, "old_str": {"type": "string"}, "new_str": {"type": "string"},
                 "all": {"type": "boolean", "default": false, "description": "Replace every occurrence."},
                 "expected_version": {"type": "string", "description": EXPECTED}})), "required": ["path", "old_str", "new_str"]}),

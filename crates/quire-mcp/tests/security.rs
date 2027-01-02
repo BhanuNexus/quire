@@ -273,6 +273,30 @@ fn a_copied_claim_stays_untrusted() {
 }
 
 #[test]
+fn a_source_named_for_some_words_is_recorded_for_those_words() {
+    let (_dir, root) = setup();
+    std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
+    let srv = server(&root, true);
+    let create = |name: &str, based_on: Value| {
+        let args =
+            json!({"path": format!("wiki/{name}.md"), "content": "A refund takes 999 days. Ropes are cheap.\n", "based_on": based_on});
+        run(&srv, &[req(1, "tools/call", &json!({"name": "create", "arguments": args}))]).remove(0)
+    };
+    let missing = create("Missing", json!([{"source": "raw/nope.md"}]));
+    assert_eq!(missing["result"]["structuredContent"]["error"], "not_found", "{missing}");
+    let misquoted = create("Misquoted", json!([{"source": "raw/page.md", "quote": "Refunds take 3 days."}]));
+    assert_eq!(misquoted["result"]["structuredContent"]["error"], "no_match", "{misquoted}");
+    let made = create("Refunds", json!([{"source": "raw/page", "quote": "Refunds take 999 days.", "for": "takes 999 days"}]));
+    assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
+
+    let store = AgentStore::open(&Vault::open_local(&root).unwrap(), device(), std::sync::Arc::new(quire_agent::SystemClock));
+    let text = std::fs::read_to_string(root.join("wiki/Refunds.md")).unwrap();
+    let origins = store.origins(&"wiki/Refunds.md".into(), &text);
+    let found: Vec<_> = origins.iter().map(|o| (o.trust, o.sources.len())).collect();
+    assert_eq!(found, [(quire_agent::StatementTrust::Untrusted, 1), (quire_agent::StatementTrust::Trusted, 0)]);
+}
+
+#[test]
 fn undoing_an_edit_from_untrusted_text_clears_the_mark_for_agents() {
     let (_dir, root) = setup();
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();

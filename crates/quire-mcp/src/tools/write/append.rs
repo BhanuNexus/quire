@@ -5,7 +5,8 @@
 //! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, opt_any, outcome_schema, props, req, tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, opt_any, outcome_schema, req, text_props,
+    tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -14,7 +15,7 @@ pub(super) fn register() -> Box<dyn Tool> {
         "append",
         "Append",
         "Add text at the end of a note, or at the end of a section. Example: {\"path\": \"wiki/log.md\", \"text\": \"- 2026-11-02: ingested paper X\"}.",
-        json!({"type": "object", "properties": props(json!({
+        json!({"type": "object", "properties": text_props(json!({
                 "path": {"type": "string"}, "text": {"type": "string"}, "section": {"type": "string", "description": "Append at the end of this section instead."},
                 "expected_version": {"type": "string", "description": EXPECTED}})), "required": ["path", "text"]}),
         o(),

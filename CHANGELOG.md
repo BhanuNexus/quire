@@ -11,6 +11,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 - **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
+- **Agents:** an agent can name the page and the words each of its sentences rests on (`based_on`), and Quire checks that they are there.
+- **Command line:** `quire-cli agent session start` and `session end` log what an agent with a shell changed in your notes without going through Quire, and `agent revert --session` undoes it. `docs/agents.md` shows the setup for Claude Code.
 - **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
 
