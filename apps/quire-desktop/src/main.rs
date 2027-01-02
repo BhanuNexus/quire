@@ -28,6 +28,7 @@ mod clipper_ui;
 mod commands_ui;
 mod connections_ui;
 mod decor;
+mod design;
 mod diagram_ui;
 mod dialogs;
 mod drawing_edit;
@@ -71,6 +72,8 @@ mod trust_ui;
 mod typeset_ui;
 mod view;
 mod view_ui;
+#[cfg(test)]
+mod visual;
 mod voice_ui;
 
 use std::sync::Arc;

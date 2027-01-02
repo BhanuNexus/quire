@@ -8,6 +8,7 @@ use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{Align, Color32, FontFamily, FontId, Stroke};
 use quire_app::markdown::{Style, StyleRun, highlight};
 
+use crate::design::tokens::stroke;
 use crate::theme::{BOLD, FontSupport, ITALIC, Palette};
 
 #[derive(Default)]
@@ -71,7 +72,7 @@ pub(crate) fn format_for(style: &Style, p: &Palette, size: f32, fonts: FontSuppo
         f.color = p.link;
     }
     if style.wikilink {
-        f.underline = Stroke::new(1.0, p.link.gamma_multiply(0.35));
+        f.underline = Stroke::new(stroke::HAIRLINE, p.link.gamma_multiply(0.35));
     }
     if style.tag {
         f.color = p.tag;
@@ -83,7 +84,7 @@ pub(crate) fn format_for(style: &Style, p: &Palette, size: f32, fonts: FontSuppo
         f.background = p.mark_bg;
     }
     if style.strike || style.task_done {
-        f.strikethrough = Stroke::new(1.0, p.muted);
+        f.strikethrough = Stroke::new(stroke::HAIRLINE, p.muted);
         f.color = p.muted;
     }
     if style.marker {

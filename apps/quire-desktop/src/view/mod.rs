@@ -30,6 +30,7 @@ use quire_app::suggest::{SuggestKind, Suggestions};
 use quire_app::text::{Assoc, Buffer, EditKind, Selection, Transaction, motion, multi};
 use quire_app::{Command, DocId, Workspace, nav};
 
+use crate::design::tokens::{font, inset, radius, stroke};
 use crate::highlight::build_job;
 use crate::theme::{FontSupport, Palette};
 use crate::view_ui::{self, ViewAction};
@@ -588,42 +589,46 @@ impl FastEditor {
         let y = if below + rows > screen.bottom() { (caret.top() - 4.0 - rows).max(screen.top()) } else { below };
         let x = caret.left().min(screen.right() - width - 8.0).max(screen.left() + 8.0);
         egui::Area::new(id.with("suggest")).order(egui::Order::Foreground).fixed_pos(Pos2::new(x, y)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).inner_margin(4.0).show(ui, |ui| {
-                ui.set_width(width);
-                for (i, item) in s.items.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-                    if i == pick {
-                        ui.painter().rect_filled(rect, 4.0, pal.selection);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, 4.0, pal.selection.gamma_multiply(0.5));
+            egui::Frame::popup(ui.style())
+                .fill(pal.panel)
+                .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+                .inner_margin(inset::MENU)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    for (i, item) in s.items.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+                        if i == pick {
+                            ui.painter().rect_filled(rect, radius::CHIP, pal.selection);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, radius::CHIP, pal.selection.gamma_multiply(0.5));
+                        }
+                        let font = egui::FontId::proportional(font::BODY);
+                        let label = ui.painter().layout_no_wrap(item.label.clone(), font, pal.strong);
+                        let label_w = label.size().x;
+                        ui.painter().galley(Pos2::new(rect.left() + 8.0, rect.center().y - label.size().y / 2.0), label, pal.strong);
+                        if !item.detail.is_empty() {
+                            // Keep the end of long details (a folder path's last parts matter most).
+                            let room = ((rect.width() - label_w - 28.0) / 6.5).max(4.0) as usize;
+                            let n = item.detail.chars().count();
+                            let detail = if n > room {
+                                std::iter::once('…').chain(item.detail.chars().skip(n + 1 - room)).collect()
+                            } else {
+                                item.detail.clone()
+                            };
+                            let small = egui::FontId::proportional(font::SMALL);
+                            ui.painter().text(
+                                Pos2::new(rect.right() - 8.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                detail,
+                                small,
+                                pal.muted,
+                            );
+                        }
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
                     }
-                    let font = egui::FontId::proportional(13.5);
-                    let label = ui.painter().layout_no_wrap(item.label.clone(), font, pal.strong);
-                    let label_w = label.size().x;
-                    ui.painter().galley(Pos2::new(rect.left() + 8.0, rect.center().y - label.size().y / 2.0), label, pal.strong);
-                    if !item.detail.is_empty() {
-                        // Keep the end of long details (a folder path's last parts matter most).
-                        let room = ((rect.width() - label_w - 28.0) / 6.5).max(4.0) as usize;
-                        let n = item.detail.chars().count();
-                        let detail = if n > room {
-                            std::iter::once('…').chain(item.detail.chars().skip(n + 1 - room)).collect()
-                        } else {
-                            item.detail.clone()
-                        };
-                        let small = egui::FontId::proportional(12.0);
-                        ui.painter().text(
-                            Pos2::new(rect.right() - 8.0, rect.center().y),
-                            egui::Align2::RIGHT_CENTER,
-                            detail,
-                            small,
-                            pal.muted,
-                        );
-                    }
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                }
-            });
+                });
         });
         clicked
     }
@@ -1122,7 +1127,7 @@ impl FastEditor {
         if let Some(r) = pre_range {
             for sec in &mut job.sections {
                 if sec.byte_range.start.0 >= r.start && sec.byte_range.end.0 <= r.end {
-                    sec.format.underline = Stroke::new(1.5, cx.pal.accent);
+                    sec.format.underline = Stroke::new(stroke::REGULAR, cx.pal.accent);
                 }
             }
         }
@@ -2151,7 +2156,7 @@ impl FastEditor {
                     if folded || hovered {
                         let over = pointer.is_some_and(|p| arrow.contains(p));
                         if over {
-                            painter.rect_filled(arrow, 4.0, pal.hover);
+                            painter.rect_filled(arrow, radius::CHIP, pal.hover);
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                         }
                         let c = arrow.center();
@@ -2172,7 +2177,7 @@ impl FastEditor {
                             .last()
                             .map_or_else(|| Pos2::new(x0, top), |r| Pos2::new(x0 + r.rect().right(), top + r.rect().center().y));
                         let pill = Rect::from_min_size(Pos2::new(end.x + 10.0, end.y - 9.0), Vec2::new(30.0, 18.0));
-                        painter.rect_filled(pill, 9.0, pal.hover);
+                        painter.rect_filled(pill, radius::CARD, pal.hover);
                         for k in [-1.0, 0.0, 1.0] {
                             painter.circle_filled(pill.center() + Vec2::new(k * 6.0, 0.0), 1.8, pal.muted);
                         }
@@ -2205,7 +2210,7 @@ impl FastEditor {
                                     Pos2::new(pos.x + row.pos.x + xa, pos.y + row.pos.y),
                                     Pos2::new(pos.x + row.pos.x + xb, pos.y + row.pos.y + row.size.y),
                                 );
-                                painter.rect_filled(r, 2.0, color);
+                                painter.rect_filled(r, radius::MARK, color);
                             }
                         }
                         rs += len;
@@ -2302,7 +2307,7 @@ impl FastEditor {
                                     .map(|k| Pos2::new(x_a + k as f32 * 2.5, if k % 2 == 1 { y - 1.6 } else { y + 0.4 }))
                                     .collect();
                                 if pts.len() > 1 {
-                                    painter.add(egui::Shape::line(pts, Stroke::new(1.1, pal.danger)));
+                                    painter.add(egui::Shape::line(pts, Stroke::new(stroke::HAIRLINE, pal.danger)));
                                 }
                             }
                         }
@@ -2342,14 +2347,14 @@ impl FastEditor {
                             let center = Pos2::new(f32::midpoint(a.left(), b.left()), a.center().y);
                             let r = Rect::from_center_size(center, Vec2::splat(side));
                             if done {
-                                painter.rect_filled(r, 4.0, pal.accent);
+                                painter.rect_filled(r, radius::CHIP, pal.accent);
                                 let s = side;
                                 let pts = [
                                     Pos2::new(r.left() + s * 0.26, r.top() + s * 0.53),
                                     Pos2::new(r.left() + s * 0.43, r.top() + s * 0.70),
                                     Pos2::new(r.left() + s * 0.75, r.top() + s * 0.33),
                                 ];
-                                let st = Stroke::new(1.8, if pal.dark { pal.bg } else { Color32::WHITE });
+                                let st = Stroke::new(stroke::REGULAR, if pal.dark { pal.bg } else { Color32::WHITE });
                                 painter.line_segment([pts[0], pts[1]], st);
                                 painter.line_segment([pts[1], pts[2]], st);
                             } else {
@@ -2357,7 +2362,7 @@ impl FastEditor {
                                 painter.rect_stroke(
                                     r,
                                     4.0,
-                                    Stroke::new(1.5, if hovered { pal.accent } else { pal.muted }),
+                                    Stroke::new(stroke::REGULAR, if hovered { pal.accent } else { pal.muted }),
                                     egui::StrokeKind::Inside,
                                 );
                                 if hovered {
@@ -2368,13 +2373,13 @@ impl FastEditor {
                         }
                         Deco::Rule => {
                             let y = at(0).center().y;
-                            painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + cx.wrap, y)], Stroke::new(1.0, pal.border));
+                            painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + cx.wrap, y)], Stroke::new(stroke::HAIRLINE, pal.border));
                         }
                         Deco::TableLine { width, strong } => {
                             // The separator row is a line; body rows get a hairline below.
                             let y = if strong { top + g.size().y / 2.0 } else { top + g.size().y };
                             let c = if strong { pal.faint } else { pal.border };
-                            painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + width, y)], Stroke::new(1.0, c));
+                            painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + width, y)], Stroke::new(stroke::HAIRLINE, c));
                         }
                     }
                 }
@@ -2435,7 +2440,7 @@ impl FastEditor {
                     && let Some(size) = Self::image_size(ui, &uri, cx.wrap)
                 {
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 4.0), size);
-                    egui::Image::new(uri).corner_radius(4.0).paint_at(ui, r);
+                    egui::Image::new(uri).corner_radius(radius::CHIP).paint_at(ui, r);
                     // 0.13: a drawing opens in the drawing editor with a click.
                     if let Some(target) = quire_app::attach::image_embed(&doc.buffer().line(line))
                         && let Some(p) = crate::drawing_edit::embed_target(ws, target)
@@ -2528,7 +2533,7 @@ impl FastEditor {
                         if replace {
                             painter.rect_filled(Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 2.5), r.max), 0.0, pal.accent);
                         } else {
-                            painter.rect_filled(r, 1.5, pal.accent.gamma_multiply(0.45));
+                            painter.rect_filled(r, radius::MARK, pal.accent.gamma_multiply(0.45));
                         }
                     }
                 }
@@ -2543,7 +2548,8 @@ impl FastEditor {
                     }
                     if blink_on {
                         let c = if is_primary { pal.accent } else { pal.accent.gamma_multiply(0.7) };
-                        painter.line_segment([Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.bottom())], Stroke::new(2.0, c));
+                        painter
+                            .line_segment([Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.bottom())], Stroke::new(stroke::STRONG, c));
                     }
                 }
             }

@@ -15,6 +15,7 @@ use std::path::Path;
 use egui::{Rect, RichText, Stroke, UiBuilder};
 use quire_app::Workspace;
 
+use crate::design::tokens::{font, inset, radius, stroke};
 use crate::theme::Palette;
 
 /// Audio files a note may embed.
@@ -66,19 +67,19 @@ pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, p
     let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     egui::Frame::NONE
         .fill(pal.bg)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 3))
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::CONTROL)
         .show(&mut child, |ui| {
             ui.horizontal(|ui| {
                 let name = target.rsplit('/').next().unwrap_or(target);
                 let Some(path) = path else {
-                    ui.label(RichText::new(format!("{name} · not found in the vault")).size(12.0).color(pal.muted));
+                    ui.label(RichText::new(format!("{name} · not found in the vault")).size(font::SMALL).color(pal.muted));
                     return;
                 };
                 player::controls(ui, &path, pal);
                 let length = length_label(ui, &path);
-                ui.label(RichText::new(format!("{name}{length}")).size(12.0).color(pal.muted));
+                ui.label(RichText::new(format!("{name}{length}")).size(font::SMALL).color(pal.muted));
                 if ui.small_button("Open in system player").on_hover_text("Play it in the app your system uses for audio").clicked() {
                     crate::links_out::open_own_path(ui.ctx(), &path);
                 }
@@ -115,6 +116,7 @@ mod player {
     use cpal::{FromSample, SampleFormat, SizedSample};
     use egui::RichText;
 
+    use crate::design::tokens::font;
     use crate::theme::Palette;
 
     /// The recording playing now (one at a time, on the UI thread).
@@ -207,7 +209,10 @@ mod player {
                     *now = None;
                 } else {
                     ui.label(
-                        RichText::new(format!("{} / {}", super::clock(at), super::clock(total))).size(12.0).monospace().color(pal.text),
+                        RichText::new(format!("{} / {}", super::clock(at), super::clock(total)))
+                            .size(font::SMALL)
+                            .monospace()
+                            .color(pal.text),
                     );
                     ui.ctx().request_repaint_after(Duration::from_millis(200));
                 }
@@ -226,7 +231,7 @@ mod player {
                 && p == path
             {
                 // Short, so the row keeps its name and "Open in system player".
-                ui.label(RichText::new("Can't play here").size(11.5).color(pal.warn)).on_hover_text(e);
+                ui.label(RichText::new("Can't play here").size(font::CAPTION).color(pal.warn)).on_hover_text(e);
             }
         });
     }

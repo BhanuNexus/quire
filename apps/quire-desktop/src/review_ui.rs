@@ -18,6 +18,7 @@ use quire_app::decor::{ActionId, WidgetId};
 use quire_app::{Command, Owner};
 use quire_base::dates::{self, Strftime};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
@@ -40,7 +41,7 @@ fn act(gen_: u64, k: usize, a: HunkAct) -> ActionId {
 
 /// A small text button with a hover hint (and its keys).
 fn tool_button(ui: &mut egui::Ui, label: &str, color: Color32, hint: &str) -> bool {
-    ui.add(egui::Button::new(RichText::new(label).size(12.5).color(color)).corner_radius(4.0)).on_hover_text(hint).clicked()
+    ui.add(egui::Button::new(RichText::new(label).size(font::SMALL).color(color)).corner_radius(radius::CHIP)).on_hover_text(hint).clicked()
 }
 
 /// Draw the review widget `id` under a line. Returns its height and a clicked action.
@@ -63,15 +64,15 @@ fn title_bar(ui: &mut egui::Ui, ws: &Workspace, id: u64, pal: &Palette) -> (f32,
     let mut clicked = None;
     let r = egui::Frame::NONE
         .fill(added_bg(pal))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::TOOLBAR)
         .outer_margin(egui::Margin { top: 4, bottom: 6, ..egui::Margin::ZERO })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{} suggested changes to this note", who(p))).color(pal.text).size(13.0));
-                ui.label(RichText::new(format!("· {}", p.title)).color(pal.muted).size(13.0));
-                if ui.button(RichText::new("Review").size(12.5)).on_hover_text("Show the changes here, one by one").clicked() {
+                ui.label(RichText::new(format!("{} suggested changes to this note", who(p))).color(pal.text).size(font::BODY));
+                ui.label(RichText::new(format!("· {}", p.title)).color(pal.muted).size(font::BODY));
+                if ui.button(RichText::new("Review").size(font::SMALL)).on_hover_text("Show the changes here, one by one").clicked() {
                     clicked = Some(ActionId { owner: Owner::Agent, id });
                 }
             });
@@ -90,8 +91,8 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
     let stripe = if h.conflict { pal.warn } else { added(pal) };
     let frame = egui::Frame::NONE
         .fill(if h.conflict { conflict_bg(pal) } else { added_bg(pal) })
-        .stroke(if current { Stroke::new(1.5, stripe) } else { Stroke::new(1.0, stripe.gamma_multiply(0.35)) })
-        .corner_radius(4.0)
+        .stroke(if current { Stroke::new(stroke::REGULAR, stripe) } else { Stroke::new(stroke::HAIRLINE, stripe.gamma_multiply(0.35)) })
+        .corner_radius(radius::CHIP)
         .inner_margin(egui::Margin { left: 10, right: 8, top: 5, bottom: 5 })
         .outer_margin(egui::Margin { top: 2, bottom: 6, ..egui::Margin::ZERO });
     let resp = frame.show(ui, |ui| {
@@ -99,13 +100,13 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
         if h.conflict {
             ui.label(
                 RichText::new("⚠ You changed this after the agent read it. Accepting replaces your version of these lines.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.warn),
             );
         }
         let old_empty = h.old_lines.is_empty();
         if old_empty && h.range_in_current.start == 0 {
-            ui.label(RichText::new("Add at the top of the note:").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Add at the top of the note:").size(font::SMALL).color(pal.muted));
         }
         if editing {
             edit_box(ui, r, gen_, k, size, pal, &mut clicked);
@@ -115,7 +116,7 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
             let n = h.old_lines.len();
             ui.label(
                 RichText::new(if n == 1 { "Remove this line".to_string() } else { format!("Remove these {n} lines") })
-                    .size(12.5)
+                    .size(font::SMALL)
                     .color(pal.muted),
             );
         } else {
@@ -124,10 +125,10 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
                 ui.add(egui::Label::new(RichText::new(shown).size(size).color(pal.text)).wrap());
             }
         }
-        ui.add_space(2.0);
+        ui.add_space(space::HAIR);
         ui.horizontal(|ui| {
             let total = r.hunks.len();
-            ui.label(RichText::new(format!("{} · {} of {total}", who(&r.proposal), k + 1)).size(11.5).color(pal.muted));
+            ui.label(RichText::new(format!("{} · {} of {total}", who(&r.proposal), k + 1)).size(font::CAPTION).color(pal.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, "Edit", pal.text, "Change the suggested text before accepting it") {
                     clicked = Some(act(gen_, k, HunkAct::Edit));
@@ -184,7 +185,7 @@ fn edit_box(ui: &mut egui::Ui, r: &ReviewSession, gen_: u64, k: usize, size: f32
         *clicked = Some(act(gen_, k, HunkAct::CancelEdit));
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Enter accepts · Shift+Enter new line · Esc cancels").size(11.5).color(pal.muted));
+        ui.label(RichText::new("Enter accepts · Shift+Enter new line · Esc cancels").size(font::CAPTION).color(pal.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if tool_button(ui, "Cancel", pal.text, "Back to the suggestion (Esc)") {
                 *clicked = Some(act(gen_, k, HunkAct::CancelEdit));
@@ -217,9 +218,9 @@ pub(crate) fn rationale(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
         text.push('…');
     }
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Why:").size(12.5).color(pal.muted).italics());
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.text)).wrap().selectable(true));
+        ui.spacing_mut().item_spacing.x = space::TIGHT;
+        ui.label(RichText::new("Why:").size(font::SMALL).color(pal.muted).italics());
+        ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.text)).wrap().selectable(true));
     });
 }
 
@@ -234,12 +235,9 @@ pub(crate) fn untrusted_chip(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
     } else {
         format!("Based on untrusted content ({src})")
     };
-    egui::Frame::NONE.fill(pal.danger.gamma_multiply(0.15)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(8, 2)).show(
-        ui,
-        |ui| {
-            ui.label(RichText::new(text).size(11.5).color(pal.danger));
-        },
-    );
+    egui::Frame::NONE.fill(pal.danger.gamma_multiply(0.15)).corner_radius(radius::DIALOG).inner_margin(inset::CHIP).show(ui, |ui| {
+        ui.label(RichText::new(text).size(font::CAPTION).color(pal.danger));
+    });
 }
 
 /// Something to do with the workspace after drawing.
@@ -275,7 +273,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::regi
         );
         ui.label(RichText::new(format!("· {}", p.title)).color(pal.muted));
         untrusted_chip(ui, &p, pal);
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         if n > 0 {
             if ui
                 .button("◀ Prev")
@@ -311,7 +309,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::regi
     if conflicts > 0 {
         ui.label(
             RichText::new(format!("{conflicts} of them conflict with your edits (amber); Accept all leaves those for you"))
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.warn),
         );
     }
@@ -324,7 +322,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::regi
                 ui.horizontal_wrapped(|ui| {
                     let words = change_words(c);
                     let label = if here { RichText::new(format!("• {words}")).strong() } else { RichText::new(format!("• {words}")) };
-                    ui.label(label.size(12.5).color(pal.text));
+                    ui.label(label.size(font::SMALL).color(pal.text));
                     let id = p.id.clone();
                     match c.op {
                         ChangeOp::Edit if !here => {
@@ -374,12 +372,17 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::regi
 
 /// A new note's text, read-only.
 pub(crate) fn create_preview(ui: &mut egui::Ui, text: &str, pal: &Palette) {
-    egui::Frame::NONE.fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-        egui::ScrollArea::vertical().id_salt(("quire-create-preview", text.len())).max_height(220.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(pal.text)).wrap().selectable(true));
+    egui::Frame::NONE
+        .fill(pal.bg)
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::CARD)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("quire-create-preview", text.len())).max_height(220.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(font::SMALL).color(pal.text)).wrap().selectable(true));
+            });
         });
-    });
 }
 
 /// How a group of suggestions is introduced: "Claude Code · 14:02".

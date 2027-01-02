@@ -15,6 +15,11 @@ use quire_app::markdown::render::{for_preview, parse_note_url};
 use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
+use crate::design::icon::Icon;
+use crate::design::parts::{
+    Tab, close_button, disclosure, document_tab, empty_state, icon_button, icon_tabs, panel_title, search_opener, section_title,
+};
+use crate::design::tokens::{font, height, inset, radius, space, stroke};
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -90,9 +95,7 @@ pub(crate) struct PanelOut {
 }
 
 fn section(ui: &mut egui::Ui, pal: &Palette, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal.muted).strong());
-    ui.add_space(2.0);
+    section_title(ui, title, pal);
 }
 
 // ---------------------------------------------------------------- merge banner
@@ -201,7 +204,9 @@ fn apply_note_action(ctx: &egui::Context, ws: &mut Workspace, path: &NotePath, a
 
 // ---------------------------------------------------------------- tab bar
 
-pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
+const TITLE_BAR_ACTIONS_WIDTH: f32 = 380.0;
+
+pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces, pal: &Palette) -> PanelOut {
     crate::theme::sync(ui.ctx(), ws);
     let mut out = PanelOut::default();
     // Names for the tabs: display titles and icons.
@@ -220,16 +225,20 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> P
         })
         .collect();
     let preview = ws.features.nav.preview;
+    let surface_in_front = surfaces.active.is_some();
     ui.horizontal(|ui| {
-        ui.add_space(4.0);
+        let sidebar = format!("Sidebar{}", crate::commands_ui::keys_paren(ws, Command::ToggleSidebar));
+        if icon_button(ui, Icon::Sidebar, &sidebar, ws.settings.show_sidebar, pal).clicked() {
+            out.run = Some(Command::ToggleSidebar);
+        }
         ui.label(RichText::new(ws.vault_name()).strong().color(pal.strong));
-        ui.add_space(4.0);
         ui.separator();
         let mut close = None;
         let mut activate = None;
         let mut pin = None;
         let mut tab_action: Option<(usize, NotePath, NoteAction)> = None;
-        egui::ScrollArea::horizontal().id_salt("tabs").max_width(ui.available_width() - 440.0).show(ui, |ui| {
+        let close_name = format!("Close tab{}", crate::commands_ui::keys_paren(ws, Command::CloseTab));
+        egui::ScrollArea::horizontal().id_salt("tabs").max_width(ui.available_width() - TITLE_BAR_ACTIONS_WIDTH).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (i, d) in ws.docs().iter().enumerate() {
                     let active = ws.active_index() == Some(i);
@@ -244,7 +253,8 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> P
                     // The preview tab (reuse mode) is in italics until it's kept.
                     let is_preview = preview == Some(d.id);
                     let text = if is_preview { RichText::new(label).italics() } else { RichText::new(label) };
-                    let r = ui.selectable_label(active, text);
+                    let tab = document_tab(ui, text, active && !surface_in_front, &close_name, pal);
+                    let r = tab.response;
                     let r = match &d.path {
                         Some(p) if is_preview => r.on_hover_text(format!(
                             "{}\nPreview tab: the next note you open replaces it. Double-click or edit to keep it.",
@@ -268,15 +278,11 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> P
                     if r.middle_clicked() {
                         close = Some(d.id);
                     }
-                    if active
-                        && ui
-                            .small_button("×")
-                            .on_hover_text(format!("Close tab{}", crate::commands_ui::keys_paren(ws, Command::CloseTab)))
-                            .clicked()
-                    {
+                    if tab.close {
                         close = Some(d.id);
                     }
                 }
+                surfaces.tab_strip(ui, ws, pal);
             });
         });
         if let Some(i) = activate {
@@ -294,36 +300,20 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> P
             apply_note_action(ui.ctx(), ws, &p, a, &mut out);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .selectable_label(ws.settings.show_insights, "Insights")
-                .on_hover_text(crate::commands_ui::keys_of(ws, Command::ToggleInsights))
-                .clicked()
-            {
-                out.run = Some(Command::ToggleInsights);
+            ui.spacing_mut().item_spacing.x = space::TIGHT;
+            for (icon, name, command, on) in [
+                (Icon::PanelRight, "Insights", Command::ToggleInsights, ws.settings.show_insights),
+                (Icon::Preview, "Preview", Command::TogglePreview, ws.settings.show_preview),
+                (Icon::Help, "Keyboard shortcuts", Command::ShowShortcuts, false),
+            ] {
+                let name = format!("{name}{}", crate::commands_ui::keys_paren(ws, command));
+                if icon_button(ui, icon, &name, on, pal).clicked() {
+                    out.run = Some(command);
+                }
             }
-            if ui
-                .selectable_label(ws.settings.show_preview, "Preview")
-                .on_hover_text(crate::commands_ui::keys_of(ws, Command::TogglePreview))
-                .clicked()
-            {
-                out.run = Some(Command::TogglePreview);
-            }
-            let (palette_keys, help_keys) =
-                (crate::commands_ui::keys_of(ws, Command::CommandPalette), crate::commands_ui::keys_of(ws, Command::ShowShortcuts));
-            let search = egui::Button::new(RichText::new(format!("Search or run a command   {palette_keys}")).color(pal.muted).size(12.5))
-                .min_size(egui::vec2(220.0, 24.0));
-            if ui.add(search).clicked() {
+            let keys = crate::commands_ui::keys_of(ws, Command::CommandPalette);
+            if search_opener(ui, "Search or run a command", &keys, pal).clicked() {
                 out.run = Some(Command::CommandPalette);
-            }
-            if ui
-                .button("?")
-                .on_hover_text(format!(
-                    "Keyboard shortcuts{}",
-                    if help_keys.is_empty() { String::new() } else { format!(" ({help_keys})") }
-                ))
-                .clicked()
-            {
-                out.run = Some(Command::ShowShortcuts);
             }
         });
     });
@@ -380,9 +370,9 @@ const NOTE_ROW_HEIGHT: f32 = 26.0;
 fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&NotePath>, draggable: bool, pal: &Palette) -> egui::Response {
     let is_active = active == Some(p);
     let label = note_label(ws, p);
-    let r = crate::theme::row(ui, is_active, NOTE_ROW_HEIGHT, pal, |painter, rect| {
+    let r = crate::design::parts::row(ui, &label, is_active, NOTE_ROW_HEIGHT, pal, |painter, rect| {
         let color = if is_active { pal.strong } else { pal.text };
-        let mut job = LayoutJob::simple_singleline(label.clone(), FontId::proportional(13.5), color);
+        let mut job = LayoutJob::simple_singleline(label.clone(), FontId::proportional(font::BODY), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 20.0);
         let galley = painter.layout_job(job);
         let y = rect.center().y - galley.size().y / 2.0;
@@ -394,7 +384,8 @@ fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&Not
     }
     if draggable && r.dnd_hover_payload::<NotePath>().is_some_and(|d| *d != *p) {
         let y = r.rect.top();
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], egui::Stroke::new(2.0, pal.accent));
+        ui.painter()
+            .line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], egui::Stroke::new(stroke::STRONG, pal.accent));
     }
     r.on_hover_text(p.as_str())
 }
@@ -404,15 +395,21 @@ fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&Not
 fn instructions_row(ui: &mut egui::Ui, path: &NotePath, approved: bool, active: bool, pal: &Palette) -> egui::Response {
     let (badge, color) = if approved { ("Agent instructions", pal.muted) } else { ("Review changes", pal.warn) };
     let name = path.file_name().to_string();
-    let r = crate::theme::row(ui, active, 26.0, pal, |painter, rect| {
+    let r = crate::design::parts::row(ui, &name, active, height::CONTROL, pal, |painter, rect| {
         painter.text(
             egui::pos2(rect.left() + 10.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             &name,
-            FontId::proportional(13.5),
+            FontId::proportional(font::BODY),
             if active { pal.strong } else { pal.text },
         );
-        painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, badge, FontId::proportional(11.0), color);
+        painter.text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            badge,
+            FontId::proportional(font::CAPTION),
+            color,
+        );
     });
     let hint = if approved {
         "What agents read first. Edit it here; saving approves it on this device."
@@ -514,7 +511,7 @@ fn file_tree(
         for (folder, notes) in ordered {
             let manual = quire_app::nav::sort_mode(ws, folder) == quire_app::nav::SortMode::Manual;
             let mut draw = |ui: &mut egui::Ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().item_spacing.y = space::HAIR;
                 let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
                 for (i, p) in notes.iter().enumerate() {
                     // Rows out of view only take their space: a 10,000-note
@@ -539,7 +536,7 @@ fn file_tree(
                             ev.reorder = Some((folder.clone(), notes.clone(), (*dragged).clone(), None));
                         }
                         if resp.dnd_hover_payload::<NotePath>().is_some() {
-                            ui.painter().line_segment([rest.left_top(), rest.right_top()], egui::Stroke::new(2.0, pal.accent));
+                            ui.painter().line_segment([rest.left_top(), rest.right_top()], egui::Stroke::new(stroke::STRONG, pal.accent));
                         }
                     }
                 }
@@ -549,7 +546,8 @@ fn file_tree(
                 continue;
             }
             let revealing = reveal.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(folder));
-            let mut header = egui::CollapsingHeader::new(RichText::new(folder_label(ws, folder)).color(pal.muted).size(12.5))
+            let mut header = egui::CollapsingHeader::new(RichText::new(folder_label(ws, folder)).color(pal.muted).size(font::SMALL))
+                .icon(disclosure)
                 .id_salt(folder)
                 .default_open(true);
             if revealing {
@@ -558,7 +556,12 @@ fn file_tree(
             let resp = header.show(ui, draw);
             if revealing {
                 let r = resp.header_response.rect;
-                ui.painter().rect_stroke(r.expand(2.0), 6.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(
+                    r.expand(2.0),
+                    radius::CONTROL,
+                    egui::Stroke::new(stroke::REGULAR, pal.accent),
+                    egui::StrokeKind::Outside,
+                );
                 ui.scroll_to_rect(r, Some(egui::Align::TOP));
             }
             resp.header_response.context_menu(|ui| folder_menu(ui, ws, folder, notes, ev));
@@ -590,11 +593,11 @@ fn two_pane(
     let right = egui::Rect::from_min_max(egui::pos2(full.min.x + left_w + 8.0, full.min.y), full.max);
     ui.painter().line_segment(
         [egui::pos2(left.right() + 4.0, full.top()), egui::pos2(left.right() + 4.0, full.bottom())],
-        egui::Stroke::new(1.0, pal.border),
+        egui::Stroke::new(stroke::HAIRLINE, pal.border),
     );
     let mut l = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::ScrollArea::vertical().id_salt("quire-browse-folders").auto_shrink([false, false]).show(&mut l, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.spacing_mut().item_spacing.y = space::HAIR;
         for f in tree.keys() {
             let depth = if f.is_empty() { 0 } else { f.matches('/').count() };
             let name = if f.is_empty() { "Notes".to_string() } else { f.rsplit('/').next().unwrap_or(f).to_string() };
@@ -603,9 +606,12 @@ fn two_pane(
                 None => name,
             };
             let selected = *f == folder;
-            let r = crate::theme::row(ui, selected, 24.0, pal, |painter, rect| {
-                let mut job =
-                    LayoutJob::simple_singleline(label.clone(), FontId::proportional(12.5), if selected { pal.strong } else { pal.text });
+            let r = crate::design::parts::row(ui, &label, selected, height::SMALLEST_TARGET, pal, |painter, rect| {
+                let mut job = LayoutJob::simple_singleline(
+                    label.clone(),
+                    FontId::proportional(font::SMALL),
+                    if selected { pal.strong } else { pal.text },
+                );
                 job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 12.0 - depth as f32 * 10.0);
                 let g = painter.layout_job(job);
                 painter.galley(egui::pos2(rect.left() + 6.0 + depth as f32 * 10.0, rect.center().y - g.size().y / 2.0), g, pal.text);
@@ -619,7 +625,7 @@ fn two_pane(
     });
     let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::ScrollArea::vertical().id_salt(("quire-browse-notes", folder.as_str())).auto_shrink([false, false]).show(&mut r, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = space::HAIR;
         let ix = ws.index().read();
         let previews: Vec<String> = notes
             .iter()
@@ -632,9 +638,9 @@ fn two_pane(
             let title = note_label(ws, p);
             let date =
                 times.get(p).map_or_default(|(m, _)| quire_app::local_time_fmt(*m).split(' ').next().unwrap_or_default().to_string());
-            let resp = crate::theme::row(ui, is_active, 64.0, pal, |painter, rect| {
+            let resp = crate::design::parts::row(ui, &title, is_active, 64.0, pal, |painter, rect| {
                 let w = rect.width() - 16.0;
-                let mut job = LayoutJob::simple_singleline(title.clone(), FontId::proportional(13.0), pal.strong);
+                let mut job = LayoutJob::simple_singleline(title.clone(), FontId::proportional(font::BODY), pal.strong);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(w);
                 let g = painter.layout_job(job);
                 painter.galley(egui::pos2(rect.left() + 8.0, rect.top() + 5.0), g, pal.strong);
@@ -642,10 +648,10 @@ fn two_pane(
                     egui::pos2(rect.left() + 8.0, rect.top() + 23.0),
                     egui::Align2::LEFT_TOP,
                     &date,
-                    FontId::proportional(11.0),
+                    FontId::proportional(font::CAPTION),
                     pal.muted,
                 );
-                let mut job = LayoutJob::simple(preview.clone(), FontId::proportional(11.5), pal.muted, w);
+                let mut job = LayoutJob::simple(preview.clone(), FontId::proportional(font::CAPTION), pal.muted, w);
                 job.wrap.max_rows = 2;
                 job.wrap.break_anywhere = false;
                 job.wrap.overflow_character = Some('…');
@@ -656,7 +662,7 @@ fn two_pane(
             note_row_events(ui, ws, &resp, p, ev);
         }
         if notes.is_empty() {
-            ui.label(RichText::new("No notes in this folder.").color(pal.muted).size(12.0));
+            ui.label(RichText::new("No notes in this folder.").color(pal.muted).size(font::SMALL));
         }
     });
     ui.allocate_rect(full, egui::Sense::hover());
@@ -664,7 +670,7 @@ fn two_pane(
 
 fn highlighted(text: &str, ranges: &[std::ops::Range<usize>], pal: &Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let normal = TextFormat { font_id: FontId::proportional(12.5), color: pal.muted, ..Default::default() };
+    let normal = TextFormat { font_id: FontId::proportional(font::SMALL), color: pal.muted, ..Default::default() };
     let hl = TextFormat { color: pal.text, background: pal.mark_bg, ..normal.clone() };
     let mut pos = 0;
     for r in ranges {
@@ -688,25 +694,28 @@ pub(crate) fn sidebar(
     pal: &Palette,
 ) -> PanelOut {
     let mut out = PanelOut::default();
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     let feature_tabs = crate::registry::offered(crate::registry::SIDEBAR_TABS, ws);
     if let SidebarTab::Feature(id) = st.tab
         && !feature_tabs.iter().any(|t| t.id == id)
     {
         st.tab = SidebarTab::Files;
     }
-    ui.horizontal_wrapped(|ui| {
-        for (tab, label) in
-            [(SidebarTab::Files, "Files"), (SidebarTab::Search, "Search"), (SidebarTab::Tags, "Tags"), (SidebarTab::Tasks, "Tasks")]
-        {
-            if ui.selectable_value(&mut st.tab, tab, label).clicked() && tab == SidebarTab::Search {
-                st.focus_query = true;
-            }
-        }
-        for t in &feature_tabs {
-            ui.selectable_value(&mut st.tab, SidebarTab::Feature(t.id), (t.label)(ws));
-        }
-    });
+    let mut choices: Vec<(SidebarTab, Icon, String)> = [
+        (SidebarTab::Files, Icon::Files, "Files"),
+        (SidebarTab::Search, Icon::Search, "Search"),
+        (SidebarTab::Tags, Icon::Tag, "Tags"),
+        (SidebarTab::Tasks, Icon::Tasks, "Tasks"),
+    ]
+    .map(|(tab, icon, name)| (tab, icon, name.to_string()))
+    .into();
+    choices.extend(feature_tabs.iter().map(|t| (SidebarTab::Feature(t.id), t.icon, (t.label)(ws))));
+    let tabs: Vec<Tab<'_>> =
+        choices.iter().map(|(tab, icon, name)| Tab { icon: *icon, name, selected: st.tab == *tab, needs_attention: false }).collect();
+    if let Some(chosen) = icon_tabs(ui, &tabs, pal) {
+        st.tab = choices[chosen].0;
+        st.focus_query |= st.tab == SidebarTab::Search;
+    }
     ui.separator();
     // A followed `[[Folder/]]` link, or the two-pane browser just turned on: the Files tab.
     if ws.features.nav.reveal_folder.is_some() || (ws.settings.editing.two_pane && !st.two_pane_seen) {
@@ -725,8 +734,8 @@ pub(crate) fn sidebar(
             }
         }
         SidebarTab::Files => {
-            ui.horizontal(|ui| {
-                ui.menu_button("+ New", |ui| {
+            panel_title(ui, "Files", pal, |ui| {
+                egui::Popup::menu(&icon_button(ui, Icon::Plus, "New", false, pal)).show(|ui| {
                     for (label, cmd) in [
                         ("Note", Command::NewNote),
                         ("Project…", Command::NewProject),
@@ -740,21 +749,17 @@ pub(crate) fn sidebar(
                         }
                     }
                 });
-                if ui.button("Today").on_hover_text(crate::commands_ui::keys_of(ws, Command::DailyNote)).clicked() {
-                    out.run = Some(Command::DailyNote);
-                }
-                if ui
-                    .button("Scratch")
-                    .on_hover_text(format!(
-                        "Scratchpad, never saved to the vault{}",
-                        crate::commands_ui::keys_paren(ws, Command::Scratchpad)
-                    ))
-                    .clicked()
-                {
-                    out.run = Some(Command::Scratchpad);
+                for (icon, name, command) in [
+                    (Icon::Today, "Today's note", Command::DailyNote),
+                    (Icon::Scratch, "Scratchpad, never saved to the vault", Command::Scratchpad),
+                ] {
+                    let name = format!("{name}{}", crate::commands_ui::keys_paren(ws, command));
+                    if icon_button(ui, icon, &name, false, pal).clicked() {
+                        out.run = Some(command);
+                    }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             // Files with an editor of their own (`.base`, `.canvas`, `.pdf`) next to the notes.
             let others: Vec<NotePath> = ws.other_files().into_iter().filter(crate::registry::has_surface).collect();
             let mut ev = FileEvents::default();
@@ -763,7 +768,7 @@ pub(crate) fn sidebar(
             if let Some((pinned, approved)) = &instructions {
                 let r = instructions_row(ui, pinned, *approved, active_path.as_ref() == Some(pinned), pal);
                 note_row_events(ui, ws, &r, pinned, &mut ev);
-                ui.add_space(4.0);
+                ui.add_space(space::TIGHT);
             }
             let key = (ws.index().version(), ws.features.nav.sort_generation(), others, instructions.map(|(p, _)| p));
             let files = match st.files.take() {
@@ -787,9 +792,8 @@ pub(crate) fn sidebar(
             let empty = files.count == 0;
             st.files = Some(files);
             if empty {
-                ui.label(
-                    RichText::new(format!("No notes yet. Press {}.", crate::commands_ui::keys_of(ws, Command::NewNote))).color(pal.muted),
-                );
+                let keys = crate::commands_ui::keys_of(ws, Command::NewNote);
+                empty_state(ui, Icon::Files, "No notes yet", &format!("Press {keys} to write your first one."), pal);
             }
             open = ev.open.map(|(p, pinned)| {
                 ws.features.nav.open_pinned |= pinned;
@@ -817,6 +821,7 @@ pub(crate) fn sidebar(
             }
         }
         SidebarTab::Search => {
+            panel_title(ui, "Search", pal, |_| {});
             let r =
                 ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("rope \"undo tree\" #tag -draft").desired_width(f32::INFINITY));
             if std::mem::take(&mut st.focus_query) {
@@ -842,7 +847,7 @@ pub(crate) fn sidebar(
                 (false, 0) => format!("{total} results"),
                 (false, m) => format!("{total} results · {m} by meaning (≈)"),
             };
-            ui.label(RichText::new(summary).color(pal.muted).size(11.5));
+            ui.label(RichText::new(summary).color(pal.muted).size(font::CAPTION));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for h in &hits {
                     let resp = ui
@@ -856,13 +861,13 @@ pub(crate) fn sidebar(
                                         ui.label(RichText::new("≈").color(pal.tag)).on_hover_text("Found by meaning, not exact words");
                                     }
                                     if let Some(hd) = h.heading.as_ref().filter(|hd| **hd != h.title) {
-                                        ui.label(RichText::new(format!("› {hd}")).color(pal.muted).size(11.5));
+                                        ui.label(RichText::new(format!("› {hd}")).color(pal.muted).size(font::CAPTION));
                                     }
                                     t
                                 })
                                 .inner;
                             ui.add(egui::Label::new(highlighted(&h.snippet, &h.highlights, pal)).wrap());
-                            ui.add_space(6.0);
+                            ui.add_space(space::SNUG);
                             t
                         })
                         .inner;
@@ -889,7 +894,7 @@ pub(crate) fn sidebar(
                                             .sense(egui::Sense::click()),
                                     );
                                     if let Some(p) = h.page {
-                                        ui.label(RichText::new(format!("p. {p}")).color(pal.muted).size(11.5));
+                                        ui.label(RichText::new(format!("p. {p}")).color(pal.muted).size(font::CAPTION));
                                     }
                                     if h.by_meaning {
                                         ui.label(RichText::new("≈").color(pal.tag)).on_hover_text("Found by meaning, not exact words");
@@ -898,7 +903,7 @@ pub(crate) fn sidebar(
                                 })
                                 .inner;
                             ui.add(egui::Label::new(RichText::new(&h.snippet).color(pal.muted)).wrap());
-                            ui.add_space(6.0);
+                            ui.add_space(space::SNUG);
                             t
                         })
                         .inner;
@@ -917,6 +922,7 @@ pub(crate) fn sidebar(
             });
         }
         SidebarTab::Tags => {
+            panel_title(ui, "Tags", pal, |_| {});
             let version = ws.index().version();
             if st.tags.as_ref().is_none_or(|(v, _)| *v != version)
                 && let Some(ix) = ws.index().try_read()
@@ -949,7 +955,7 @@ pub(crate) fn sidebar(
                                 st.collapsed_tags.insert(tag.clone());
                             }
                         } else {
-                            ui.add_space(12.0);
+                            ui.add_space(space::ROOMY);
                         }
                         let selected = st.open_tag.as_deref() == Some(tag.as_str());
                         let color = ws.features.themes.tag_color(tag).map_or(pal.tag, crate::theme::color);
@@ -958,7 +964,7 @@ pub(crate) fn sidebar(
                             st.open_tag = if selected { None } else { Some(tag.clone()) };
                         }
                         r.context_menu(|ui| {
-                            ui.label(RichText::new("Colour").size(12.0).color(pal.muted));
+                            ui.label(RichText::new("Colour").size(font::SMALL).color(pal.muted));
                             ui.horizontal_wrapped(|ui| {
                                 ui.set_max_width(190.0);
                                 for c in crate::theme_ui::TAG_COLORS {
@@ -975,7 +981,7 @@ pub(crate) fn sidebar(
                                 ui.close();
                             }
                         });
-                        ui.label(RichText::new(count.to_string()).color(pal.muted).size(11.0));
+                        ui.label(RichText::new(count.to_string()).color(pal.muted).size(font::CAPTION));
                     });
                     if st.open_tag.as_deref() == Some(tag.as_str()) {
                         if st.tag_notes.as_ref().is_none_or(|(v, t, _)| *v != version || t != tag)
@@ -995,7 +1001,7 @@ pub(crate) fn sidebar(
                     }
                 }
                 if tags.is_empty() {
-                    ui.label(RichText::new("Tags like #idea or #area/topic show up here.").color(pal.muted));
+                    empty_state(ui, Icon::Tag, "No tags yet", "Tags like #idea or #area/topic show up here.", pal);
                 }
             });
             if let Some((tag, c)) = tag_color
@@ -1005,6 +1011,7 @@ pub(crate) fn sidebar(
             }
         }
         SidebarTab::Tasks => {
+            panel_title(ui, "Tasks", pal, |_| {});
             // 0.12: with the tasks of unlocked folders (memory only).
             let version = ws.notes_version();
             if st.tasks.as_ref().is_none_or(|(v, _)| *v != version)
@@ -1013,7 +1020,7 @@ pub(crate) fn sidebar(
                 st.tasks = Some((version, Rc::new(t)));
             }
             let tasks = st.tasks.as_ref().map_or_default(|(_, t)| Rc::clone(t));
-            ui.label(RichText::new(format!("{} open", tasks.len())).color(pal.muted).size(11.5));
+            ui.label(RichText::new(format!("{} open", tasks.len())).color(pal.muted).size(font::CAPTION));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let mut last: Option<NotePath> = None;
                 for (p, t) in tasks.iter() {
@@ -1075,7 +1082,7 @@ pub(crate) fn sidebar(
 /// and related notes don't apply.
 pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePath, pal: &Palette) {
     egui::ScrollArea::vertical().id_salt("quire-surface-insights").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         let ext = path.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
         // Home has no file: its name is a label, not a path.
         let name = if ext == "quire-home" { "Home" } else { path.file_name() };
@@ -1088,9 +1095,9 @@ pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePat
             "excalidraw" => "Excalidraw drawing",
             _ => "File",
         };
-        ui.label(RichText::new(what).size(12.5).color(pal.muted));
+        ui.label(RichText::new(what).size(font::SMALL).color(pal.muted));
         if !path.folder().is_empty() {
-            ui.label(RichText::new(format!("In {}", path.folder())).size(12.0).color(pal.faint));
+            ui.label(RichText::new(format!("In {}", path.folder())).size(font::SMALL).color(pal.muted));
         }
         if ext == "base"
             && let Some(text) = ws.vault().and_then(|v| v.read(path).ok())
@@ -1102,27 +1109,29 @@ pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePat
                         let kind = v.kind.name();
                         let cols = v.columns.len();
                         ui.label(
-                            RichText::new(format!("{} · {kind} · {cols} column{}", v.name, if cols == 1 { "" } else { "s" })).size(12.5),
+                            RichText::new(format!("{} · {kind} · {cols} column{}", v.name, if cols == 1 { "" } else { "s" }))
+                                .size(font::SMALL),
                         );
                         for u in &v.unsupported {
-                            ui.label(RichText::new(format!("Not shown: {u}")).size(11.5).color(pal.faint));
+                            ui.label(RichText::new(format!("Not shown: {u}")).size(font::CAPTION).color(pal.muted));
                         }
                     }
                     if !b.formulas.is_empty() {
                         section(ui, pal, &format!("Formulas · {}", b.formulas.len()));
                         for (name, f) in &b.formulas {
-                            ui.label(RichText::new(format!("{name} = {f}")).size(12.0).monospace().color(pal.text));
+                            ui.label(RichText::new(format!("{name} = {f}")).size(font::SMALL).monospace().color(pal.text));
                         }
                     }
                 }
                 Err(e) => {
-                    ui.label(RichText::new(format!("This base can't be read: {e}")).size(12.5).color(pal.danger));
+                    ui.label(RichText::new(format!("This base can't be read: {e}")).size(font::SMALL).color(pal.danger));
                 }
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         ui.add(
-            egui::Label::new(RichText::new("Outline, backlinks and related notes are shown for notes.").size(12.0).color(pal.faint)).wrap(),
+            egui::Label::new(RichText::new("Outline, backlinks and related notes are shown for notes.").size(font::SMALL).color(pal.muted))
+                .wrap(),
         );
     });
 }
@@ -1141,7 +1150,29 @@ pub(crate) struct InsightsRows {
     outgoing: Rc<Vec<(String, Option<NotePath>)>>,
     /// Where each link goes in the wrapped list, for a panel width.
     links_at: Option<(f32, Vec<egui::Rect>, f32)>,
+    mentions: MentionWords,
 }
+
+#[derive(Default)]
+struct MentionWords {
+    made_from: Option<Rc<quire_app::workspace::Insights>>,
+    around_links: Rc<Vec<String>>,
+    around_names: Rc<Vec<String>>,
+}
+
+impl MentionWords {
+    fn refresh(&mut self, insights: &Rc<quire_app::workspace::Insights>) {
+        if self.made_from.as_ref().is_some_and(|last| Rc::ptr_eq(last, insights)) {
+            return;
+        }
+        let readable = quire_app::markdown::plain::readable;
+        self.around_links = Rc::new(insights.backlinks.iter().map(|b| readable(&b.context)).collect());
+        self.around_names = Rc::new(insights.unlinked.iter().take(MENTIONS_SHOWN).map(|m| readable(&m.context)).collect());
+        self.made_from = Some(Rc::clone(insights));
+    }
+}
+
+const MENTIONS_SHOWN: usize = 8;
 
 /// How long typing must pause before the outline and links follow it.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
@@ -1180,7 +1211,7 @@ fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: e
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let line = egui::Rect::from_min_size(pos, g.size());
-        ui.painter().line_segment([line.left_bottom(), line.right_bottom()], egui::Stroke::new(1.0, hover));
+        ui.painter().line_segment([line.left_bottom(), line.right_bottom()], egui::Stroke::new(stroke::HAIRLINE, hover));
     }
     ui.painter().galley(pos, g, hover);
     resp
@@ -1197,13 +1228,15 @@ fn rows_in_view(ui: &egui::Ui, top: f32, h: f32, n: usize) -> std::ops::Range<us
 pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, rows: &mut InsightsRows) -> PanelOut {
     let mut out = PanelOut::default();
     if ws.active_doc().is_none() {
-        ui.label(RichText::new("Open a note to see its outline, backlinks and related notes.").color(pal.muted));
+        empty_state(ui, Icon::Insights, "No note open", "Open a note to see its outline, backlinks and related notes.", pal);
         return out;
     }
     rows.refresh(ws, ui.ctx());
     let doc = ws.active_doc().expect("checked");
     let outline = Rc::clone(&rows.outline);
     let ins = ws.insights();
+    rows.mentions.refresh(&ins);
+    let (around_links, around_names) = (Rc::clone(&rows.mentions.around_links), Rc::clone(&rows.mentions.around_names));
     let outgoing = Rc::clone(&rows.outgoing);
     let mut jump_byte = None;
     let mut open_link: Option<(String, Option<String>)> = None;
@@ -1216,7 +1249,8 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if has_path {
             let n = ws.active_properties().len();
-            egui::CollapsingHeader::new(RichText::new(format!("PROPERTIES · {n}")).size(11.0).color(pal.muted).strong())
+            egui::CollapsingHeader::new(RichText::new(format!("Properties · {n}")).size(font::SMALL).color(pal.muted).strong())
+                .icon(disclosure)
                 .id_salt(("quire-props-header", doc_id.0))
                 .default_open(n > 0)
                 .show(ui, |ui| crate::view_ui::properties(ui, ws, pal, doc_id));
@@ -1247,7 +1281,8 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                 open_path = Some((p, None));
             }
         }
-        let untyped: Vec<&quire_app::index::Backlink> = ins.backlinks.iter().filter(|b| b.link.field.is_none()).collect();
+        let untyped: Vec<(&quire_app::index::Backlink, &String)> =
+            ins.backlinks.iter().zip(around_links.iter()).filter(|(b, _)| b.link.field.is_none()).collect();
         let typed = ins.backlinks.len() - untyped.len();
         let title = if typed > 0 { format!("Backlinks · {} untyped", untyped.len()) } else { format!("Backlinks · {}", untyped.len()) };
         section(ui, pal, &title);
@@ -1255,15 +1290,15 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
             ui.label(
                 RichText::new(if typed > 0 { "Every link here is typed (above)." } else { "No notes link here yet." })
                     .color(pal.muted)
-                    .size(12.5),
+                    .size(font::SMALL),
             );
         }
-        for b in untyped {
+        for (b, words) in untyped {
             if ui.link(RichText::new(b.from.stem()).strong()).clicked() {
                 open_path = Some((b.from.clone(), Some(b.link.range.start)));
             }
-            ui.label(RichText::new(&b.context).color(pal.muted).size(12.5));
-            ui.add_space(4.0);
+            ui.label(RichText::new(words).color(pal.muted).size(font::SMALL));
+            ui.add_space(space::TIGHT);
         }
 
         if !outgoing.is_empty() {
@@ -1312,7 +1347,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
             for (i, s) in ins.link_suggestions.iter().enumerate().take(8) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("“{}”", s.text)));
-                    ui.label(RichText::new(format!("→ {}", s.target.stem())).color(pal.muted).size(12.0));
+                    ui.label(RichText::new(format!("→ {}", s.target.stem())).color(pal.muted).size(font::SMALL));
                     if ui.small_button("Link").clicked() {
                         link_one = Some(i);
                     }
@@ -1325,11 +1360,11 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
 
         if !ins.unlinked.is_empty() {
             section(ui, pal, &format!("Unlinked mentions · {}", ins.unlinked.len()));
-            for m in ins.unlinked.iter().take(8) {
+            for (m, words) in ins.unlinked.iter().zip(around_names.iter()) {
                 if ui.link(RichText::new(m.from.stem()).strong()).clicked() {
                     open_path = Some((m.from.clone(), Some(m.range.start)));
                 }
-                ui.label(RichText::new(&m.context).color(pal.muted).size(12.5));
+                ui.label(RichText::new(words).color(pal.muted).size(font::SMALL));
             }
         }
 
@@ -1341,7 +1376,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                         open_path = Some((r.path.clone(), None));
                     }
                     let why = if r.linked { format!("linked · {}", r.because.join(", ")) } else { r.because.join(", ") };
-                    ui.label(RichText::new(why).color(pal.muted).size(11.5));
+                    ui.label(RichText::new(why).color(pal.muted).size(font::CAPTION));
                 });
             }
         }
@@ -1350,7 +1385,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
             section(ui, pal, "Suggested tags");
             ui.horizontal_wrapped(|ui| {
                 for (t, _) in &ins.tag_suggestions {
-                    if ui.button(RichText::new(format!("+ #{t}")).color(pal.tag).size(12.5)).clicked() {
+                    if ui.button(RichText::new(format!("+ #{t}")).color(pal.tag).size(font::SMALL)).clicked() {
                         add_tag = Some(t.clone());
                     }
                 }
@@ -1360,7 +1395,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
         if !ins.summary.is_empty() {
             section(ui, pal, "Key sentences");
             for s in &ins.summary {
-                ui.label(RichText::new(format!("• {s}")).size(12.5));
+                ui.label(RichText::new(format!("• {s}")).size(font::SMALL));
             }
         }
 
@@ -1382,7 +1417,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
         if let Some(r) = &ws.assist_result {
             egui::Frame::group(ui.style()).show(ui, |ui| match &r.output {
                 Ok(t) => {
-                    ui.label(RichText::new(t).size(12.5));
+                    ui.label(RichText::new(t).size(font::SMALL));
                     ui.horizontal(|ui| {
                         if ui.small_button("Insert below").clicked() {
                             accept = Some(false);
@@ -1399,8 +1434,8 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                     });
                 }
                 Err(e) => {
-                    ui.label(RichText::new(e).color(pal.warn).size(12.5));
-                    ui.label(RichText::new("Pick a provider in Settings → AI for generative help.").color(pal.muted).size(11.5));
+                    ui.label(RichText::new(e).color(pal.warn).size(font::SMALL));
+                    ui.label(RichText::new("Pick a provider in Settings → AI for generative help.").color(pal.muted).size(font::CAPTION));
                     if ui.small_button("Dismiss").clicked() {
                         dismiss = true;
                     }
@@ -1413,7 +1448,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
         if dismiss {
             ws.assist_result = None;
         }
-        ui.add_space(16.0);
+        ui.add_space(space::LOOSE);
     });
 
     if let Some(b) = jump_byte {
@@ -1452,7 +1487,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
 fn word_count(ui: &mut egui::Ui, pal: &Palette, st: &quire_app::markdown::Stats, goal: Option<usize>) {
     use quire_app::word_goal;
     let wc = word_goal::word_count(st.words, goal);
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(font::SMALL);
     let fmt = |color: egui::Color32| TextFormat { font_id: font.clone(), color, ..Default::default() };
     let mut job = LayoutJob::default();
     job.append(&wc.text, 0.0, fmt(pal.muted));
@@ -1476,7 +1511,7 @@ fn word_count(ui: &mut egui::Ui, pal: &Palette, st: &quire_app::markdown::Stats,
 pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surface: bool) -> PanelOut {
     let mut out = PanelOut::default();
     ui.horizontal(|ui| {
-        let small = |s: String| RichText::new(s).size(12.0).color(pal.muted);
+        let small = |s: String| RichText::new(s).size(font::SMALL).color(pal.muted);
         if let Some(doc) = ws.active_doc().filter(|_| !surface) {
             let (l, c) = doc.caret_line_col();
             if doc.large {
@@ -1497,7 +1532,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                 } else {
                     ("large file", "Outline, word count and preview are off for files this large; editing and styling stay fast")
                 };
-                ui.label(RichText::new(label).size(12.0).color(pal.warn)).on_hover_text(tip);
+                ui.label(RichText::new(label).size(font::SMALL).color(pal.warn)).on_hover_text(tip);
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1505,7 +1540,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
             for item in ws.status_items() {
                 let color = if item.warn { pal.warn } else { pal.muted };
                 let r = ui
-                    .add(egui::Label::new(RichText::new(&item.text).size(12.0).color(color)).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(&item.text).size(font::SMALL).color(color)).sense(egui::Sense::click()))
                     .on_hover_text(&item.tooltip);
                 if let Some(c) = item.command
                     && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -1528,7 +1563,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                         SyncStatus::Off => (pal.muted, String::new()),
                     };
                     if ui
-                        .add(egui::Label::new(RichText::new(st.label()).size(12.0).color(color)).sense(egui::Sense::click()))
+                        .add(egui::Label::new(RichText::new(st.label()).size(font::SMALL).color(color)).sense(egui::Sense::click()))
                         .on_hover_text(hover)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
@@ -1541,7 +1576,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
             if let Some(r) = &ws.updates.available {
                 let link = ui
                     .add(
-                        egui::Label::new(RichText::new(format!("↑ Quire {} available", r.version)).size(12.0).color(pal.accent))
+                        egui::Label::new(RichText::new(format!("↑ Quire {} available", r.version)).size(font::SMALL).color(pal.accent))
                             .sense(egui::Sense::click()),
                     )
                     .on_hover_text("Open the release page. Right-click to skip this version.")
@@ -1561,7 +1596,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
             if conflicts > 0 {
                 let label = format!("⚠ {conflicts} sync conflict{}", if conflicts == 1 { "" } else { "s" });
                 if ui
-                    .add(egui::Label::new(RichText::new(label).size(12.0).color(pal.warn)).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(label).size(font::SMALL).color(pal.warn)).sense(egui::Sense::click()))
                     .on_hover_text("A sync tool saved a conflicting copy of a note. Click to merge it back.")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -1594,7 +1629,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                 } else {
                     small("Saved".into())
                 };
-                ui.label(state.size(12.0));
+                ui.label(state.size(font::SMALL));
             }
         });
     });
@@ -1667,7 +1702,7 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
         cache.add_link_hook(u.clone());
     }
     egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 22)).show(ui, |ui| {
+        egui::Frame::NONE.inner_margin(inset::PAGE).show(ui, |ui| {
             let (text_color, dark, size) = (pal.text, pal.dark, ui.style().text_styles[&egui::TextStyle::Body].size);
             let pal_c = *pal;
             let math = move |ui: &mut egui::Ui, src: &str, inline: bool| {
@@ -1732,21 +1767,21 @@ pub(crate) fn welcome(ui: &mut egui::Ui, pal: &Palette) -> WelcomeAction {
     let mut act = WelcomeAction::None;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.22).max(24.0));
-        ui.label(RichText::new("Quire").size(44.0).strong().color(pal.strong));
-        ui.label(RichText::new("A fast, local-first Markdown notepad.").size(17.0).color(pal.muted));
-        ui.add_space(28.0);
-        if ui.add(egui::Button::new(RichText::new("Open a notes folder…").size(16.0)).min_size([260.0, 40.0].into())).clicked() {
+        ui.label(RichText::new("Quire").size(font::HERO).strong().color(pal.strong));
+        ui.label(RichText::new("A fast, local-first Markdown notepad.").size(font::TITLE).color(pal.muted));
+        ui.add_space(space::PAGE);
+        if ui.add(egui::Button::new(RichText::new("Open a notes folder…").size(font::LEAD)).min_size([260.0, 40.0].into())).clicked() {
             act = WelcomeAction::Browse;
         }
-        ui.add_space(8.0);
-        if ui.add(egui::Button::new(RichText::new("Explore the sample vault").size(16.0)).min_size([260.0, 40.0].into())).clicked() {
+        ui.add_space(space::BASE);
+        if ui.add(egui::Button::new(RichText::new("Explore the sample vault").size(font::LEAD)).min_size([260.0, 40.0].into())).clicked() {
             act = WelcomeAction::Sample;
         }
-        ui.add_space(24.0);
+        ui.add_space(space::SECTION);
         ui.label(
             RichText::new("Notes stay plain .md files on your disk. Works with folders from Obsidian, iA Writer, Logseq…")
                 .color(pal.muted)
-                .size(13.0),
+                .size(font::BODY),
         );
     });
     act
@@ -1800,7 +1835,7 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
             (None, n, Some(i)) => RichText::new(format!("{} of {n}", i + 1)).color(pal.muted),
             (None, n, None) => RichText::new(format!("{n} found")).color(pal.muted),
         };
-        ui.label(label.size(12.5));
+        ui.label(label.size(font::SMALL));
         if ui
             .small_button("↑")
             .on_hover_text(format!("Previous (Shift+Enter, {})", crate::commands_ui::keys_of(ws, Command::FindPrev)))
@@ -1835,7 +1870,7 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
         if ui.small_button("In all notes…").on_hover_text(crate::commands_ui::keys_of(ws, Command::VaultReplace)).clicked() {
             out.run = Some(Command::VaultReplace);
         }
-        if ui.small_button("×").on_hover_text("Close (Esc)").clicked() {
+        if close_button(ui, "Close (Esc)", pal).clicked() {
             ws.find.open = false;
             out.jumped = true;
         }

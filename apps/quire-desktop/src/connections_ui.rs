@@ -12,6 +12,7 @@ use quire_app::agent::policy::Mode;
 use quire_app::connections::{self, ActivityKind, Connection, Kind, TokenInfo};
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
@@ -89,23 +90,23 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
     if quire_app::secure_state::ai_off(ws) {
         ui.label(RichText::new("AI is off for this vault: none of these can use it now.").color(pal.warn));
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if list.is_empty() {
         ui.label(RichText::new("No agent has used this vault yet. Connect one in Settings → Connections.").color(pal.muted));
         return out;
     }
     let mut later: Option<Later> = None;
     for c in &list {
-        egui::Frame::NONE.stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        egui::Frame::NONE.stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border)).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&c.label).strong().color(pal.strong));
-                ui.label(RichText::new(c.key.as_str()).monospace().size(11.0).color(pal.faint));
+                ui.label(RichText::new(c.key.as_str()).monospace().size(font::CAPTION).color(pal.muted));
                 if c.revoked {
                     ui.label(RichText::new("Revoked").color(pal.danger).strong());
                 }
                 if c.unverified {
-                    ui.label(RichText::new("unverified name").size(11.5).color(pal.warn))
+                    ui.label(RichText::new("unverified name").size(font::CAPTION).color(pal.warn))
                         .on_hover_text("It started without a --client key, so it is known by the name it reports. Policy can narrow it but never widen it.");
                 }
             });
@@ -121,7 +122,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
             if !c.devices.is_empty() {
                 facts.push(format!("also on {} other device{}", c.devices.len(), if c.devices.len() == 1 { "" } else { "s" }));
             }
-            ui.add(egui::Label::new(RichText::new(facts.join(" · ")).size(12.5).color(pal.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(facts.join(" · ")).size(font::SMALL).color(pal.muted)).wrap());
             if c.allow_tags.is_some() || c.allow_folders.is_some() {
                 let mut what = Vec::new();
                 if let Some(t) = &c.allow_tags {
@@ -130,7 +131,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                 if let Some(f) = &c.allow_folders {
                     what.extend(f.iter().cloned());
                 }
-                ui.label(RichText::new(format!("Only sees: {}", what.join(", "))).size(12.5).color(pal.accent));
+                ui.label(RichText::new(format!("Only sees: {}", what.join(", "))).size(font::SMALL).color(pal.accent));
             }
             ui.horizontal_wrapped(|ui| {
                 let open = st.open.as_deref() == Some(c.key.as_str());
@@ -179,7 +180,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                 details(ui, ws, st, c, pal);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
     }
     if let Some(f) = later {
         f(ws, st);
@@ -253,18 +254,20 @@ fn limits_editor(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi, 
 
 fn details(ui: &mut egui::Ui, ws: &Workspace, st: &mut ConnectionsUi, c: &Connection, pal: &Palette) {
     let Some(store) = ws.agent_store().cloned() else { return };
-    ui.label(RichText::new("PERMISSIONS").size(11.0).color(pal.muted).strong());
+    ui.label(RichText::new("PERMISSIONS").size(font::CAPTION).color(pal.muted).strong());
     for (place, read, write) in connections::permissions(&store, c) {
         let what =
             if read == Mode::Deny { "no access".to_string() } else { format!("{} · changes: {}", mode_word(read), mode_word(write)) };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(place).strong().size(12.5).color(pal.text));
-            ui.label(RichText::new(what).size(12.5).color(pal.muted));
+            ui.label(RichText::new(place).strong().size(font::SMALL).color(pal.text));
+            ui.label(RichText::new(what).size(font::SMALL).color(pal.muted));
         });
     }
-    ui.label(RichText::new("Locked folders, .quire/ and anything AI-off are never visible to agents.").size(11.5).color(pal.faint));
-    ui.add_space(8.0);
-    ui.label(RichText::new("ACTIVITY").size(11.0).color(pal.muted).strong());
+    ui.label(
+        RichText::new("Locked folders, .quire/ and anything AI-off are never visible to agents.").size(font::CAPTION).color(pal.muted),
+    );
+    ui.add_space(space::BASE);
+    ui.label(RichText::new("ACTIVITY").size(font::CAPTION).color(pal.muted).strong());
     ui.horizontal_wrapped(|ui| {
         for (i, k) in ActivityKind::ALL.iter().enumerate() {
             ui.checkbox(&mut st.kinds[i], k.label());
@@ -272,7 +275,7 @@ fn details(ui: &mut egui::Ui, ws: &Workspace, st: &mut ConnectionsUi, c: &Connec
         ui.add(TextEdit::singleline(&mut st.filter).hint_text("filter by path").desired_width(ui.available_width().min(160.0)));
     });
     if !store.logs_reads_of(&c.actor()) {
-        ui.label(RichText::new("Reads aren't logged on this device (Rules → Log what agents read).").size(11.5).color(pal.faint));
+        ui.label(RichText::new("Reads aren't logged on this device (Rules → Log what agents read).").size(font::CAPTION).color(pal.muted));
     }
     let kinds: Vec<ActivityKind> = ActivityKind::ALL.iter().zip(st.kinds).filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     let now = quire_base::time::now_ms();
@@ -283,8 +286,8 @@ fn details(ui: &mut egui::Ui, ws: &Workspace, st: &mut ConnectionsUi, c: &Connec
     egui::ScrollArea::vertical().id_salt(("quire-conn-log", &c.key)).max_height(220.0).show(ui, |ui| {
         for e in &entries {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(quire_app::local_time_fmt(e.at)).monospace().size(11.0).color(pal.faint));
-                ui.add(egui::Label::new(RichText::new(connections::describe(e)).size(12.5).color(pal.text)).wrap());
+                ui.label(RichText::new(quire_app::local_time_fmt(e.at)).monospace().size(font::CAPTION).color(pal.muted));
+                ui.add(egui::Label::new(RichText::new(connections::describe(e)).size(font::SMALL).color(pal.text)).wrap());
             });
         }
     });

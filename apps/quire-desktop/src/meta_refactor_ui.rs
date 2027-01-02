@@ -13,6 +13,7 @@ use quire_app::Workspace;
 use quire_app::meta_refactor::MetaOp;
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -100,7 +101,7 @@ impl RefactorUi {
             }
         }
         let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        egui::Modal::new(egui::Id::unique("quire-refactor")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-refactor", pal).show(ctx, |ui| {
             let w = 660.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
@@ -119,10 +120,10 @@ impl RefactorUi {
         });
         ui.label(
             RichText::new("Changes every note that uses it, in one step you can undo. You see each change first.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         let mut changed = false;
         ui.horizontal(|ui| {
             changed |= ui.selectable_value(&mut self.props, false, "Tags").changed();
@@ -147,7 +148,7 @@ impl RefactorUi {
             }
             self.reset_preview(ws);
         }
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         // The names to pick from.
         let version = ws.index().version();
         if self.names.as_ref().is_none_or(|(v, p, _)| *v != version || *p != self.props) {
@@ -167,7 +168,7 @@ impl RefactorUi {
         let q = self.filter.trim().trim_start_matches('#').to_lowercase();
         let mut pick: Option<String> = None;
         // Heights scale with the window so the dialog always fits.
-        let spare = (screen_h - 330.0).max(0.0);
+        let spare = (screen_h - 360.0).max(0.0);
         let names_h = (spare * 0.35).clamp(48.0, 130.0);
         egui::ScrollArea::vertical()
             .id_salt("quire-refactor-names")
@@ -256,7 +257,7 @@ impl RefactorUi {
                 go |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
         } else if !self.props && !self.picked.is_empty() {
-            ui.label(RichText::new("Nested tags (#tag/child) are kept.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Nested tags (#tag/child) are kept.").size(font::SMALL).color(pal.muted));
         }
         let op = self.op();
         let problem = op.as_ref().and_then(MetaOp::problem).filter(|_| self.ready());
@@ -265,11 +266,11 @@ impl RefactorUi {
                 .add_enabled(self.ready() && problem.is_none() && !ws.features.meta.busy(), egui::Button::new("Preview changes"))
                 .clicked();
             if let Some(p) = &problem {
-                ui.label(RichText::new(p).size(12.0).color(pal.warn));
+                ui.label(RichText::new(p).size(font::SMALL).color(pal.warn));
             } else if let Some(op) = &op
                 && self.ready()
             {
-                ui.label(RichText::new(op.title()).size(12.0).color(pal.muted));
+                ui.label(RichText::new(op.title()).size(font::SMALL).color(pal.muted));
             }
         });
         if go
@@ -350,7 +351,7 @@ impl RefactorUi {
                                         self.open.insert(e.path.clone());
                                     }
                                 }
-                                ui.label(RichText::new(format!("{}", e.changes)).size(11.0).color(pal.faint));
+                                ui.label(RichText::new(format!("{}", e.changes)).size(font::CAPTION).color(pal.muted));
                             });
                             if self.open.contains(&e.path) {
                                 diff(ui, pal, e);
@@ -360,11 +361,13 @@ impl RefactorUi {
                             ui.label(RichText::new(format!("…and {} more", edits.len() - 1000)).color(pal.muted));
                         }
                     });
-                ui.add_space(4.0);
+                ui.add_space(space::TIGHT);
                 ui.horizontal(|ui| {
                     if preview.as_ref().is_some_and(|p| p.ms > 300) {
                         ui.label(
-                            RichText::new(format!("worked out in {} ms", preview.as_ref().map_or(0, |p| p.ms))).size(11.0).color(pal.faint),
+                            RichText::new(format!("worked out in {} ms", preview.as_ref().map_or(0, |p| p.ms)))
+                                .size(font::CAPTION)
+                                .color(pal.muted),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -390,7 +393,7 @@ impl RefactorUi {
                     }
                     _ => format!("Pick a {what} and type the new name, then preview. Nothing changes until you confirm."),
                 };
-                ui.label(RichText::new(hint).size(12.0).color(pal.faint));
+                ui.label(RichText::new(hint).size(font::SMALL).color(pal.muted));
             }
         }
         let used = ui.cursor().top() - top;
@@ -401,14 +404,14 @@ impl RefactorUi {
         // Undo.
         if !batches.is_empty() {
             ui.separator();
-            ui.label(RichText::new("DONE THIS SESSION").size(11.0).color(pal.muted).strong());
+            ui.label(RichText::new("DONE THIS SESSION").size(font::CAPTION).color(pal.muted).strong());
             let mut undo = None;
             for (id, title, n, at) in &batches {
                 ui.horizontal(|ui| {
                     let just = self.applied.as_deref() == Some(id.as_str());
                     ui.label(
                         RichText::new(format!("{title} · {n} note{} · {}", if *n == 1 { "" } else { "s" }, quire_app::local_time_fmt(*at)))
-                            .size(12.0)
+                            .size(font::SMALL)
                             .color(if just { pal.text } else { pal.muted }),
                     );
                     if ui.small_button("Undo").on_hover_text("Put those notes back; later edits are kept").clicked() {
@@ -436,15 +439,15 @@ fn chip(ui: &Ui, pal: &Palette, name: &str, n: usize) -> egui::text::LayoutJob {
 
 /// A note's changed lines.
 fn diff(ui: &mut Ui, pal: &Palette, e: &quire_app::meta_refactor::FileEdit) {
-    let frame = egui::Frame::NONE.fill(pal.code_bg).corner_radius(4.0).inner_margin(egui::Margin::symmetric(8, 4));
+    let frame = egui::Frame::NONE.fill(pal.code_bg).corner_radius(radius::CHIP).inner_margin(inset::CONTROL);
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         for (gone, new) in e.diff(8) {
             for l in gone {
-                ui.add(egui::Label::new(RichText::new(format!("− {l}")).monospace().size(11.5).color(pal.danger)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("− {l}")).monospace().size(font::CAPTION).color(pal.danger)).truncate());
             }
             for l in new {
-                ui.add(egui::Label::new(RichText::new(format!("+ {l}")).monospace().size(11.5).color(pal.accent)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("+ {l}")).monospace().size(font::CAPTION).color(pal.accent)).truncate());
             }
         }
     });

@@ -17,6 +17,7 @@ use quire_app::Workspace;
 use quire_app::periodic::{add_months, first_weekday};
 use quire_app::plan::periodic::{Period, PeriodicPrefs};
 
+use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -52,13 +53,13 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     let st = &mut st.calendar;
     let today = dates::today();
     let (y, m) = st.month.unwrap_or_else(|| dates::year_month(today));
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal(|ui| {
         if ui.small_button("◀").on_hover_text("Previous month").clicked() {
             st.month = Some(add_months(y, m, -1));
         }
         let title = dates::ymd_opt(y, m, 1).map_or_else(String::new, |d| d.render("%B %Y"));
-        let r = ui.add(egui::Label::new(RichText::new(title).size(14.0).color(pal.strong).strong()).sense(Sense::click()));
+        let r = ui.add(egui::Label::new(RichText::new(title).size(font::BODY).color(pal.strong).strong()).sense(Sense::click()));
         if r.on_hover_text("Open this month's note").clicked()
             && let Some(d) = dates::ymd_opt(y, m, 1)
             && ws.open_period(Period::Monthly, d).is_some()
@@ -74,7 +75,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     let marks = ws.calendar_month(y, m);
     let w = ui.available_width().min(320.0);
     let cell = ((w - 4.0) / 8.0).floor().clamp(22.0, 38.0);
@@ -101,7 +102,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         let wr = Rect::from_min_size(Pos2::new(rect.left(), y0), Vec2::splat(cell));
         let wresp = ui.interact(wr, ui.scope_id().with(("quire-cal-week", y, m, row)), Sense::click());
         if wresp.hovered() {
-            painter.rect_filled(wr.shrink(2.0), 4.0, pal.hover);
+            painter.rect_filled(wr.shrink(2.0), radius::CHIP, pal.hover);
         }
         painter.text(wr.center(), egui::Align2::CENTER_CENTER, monday.iso_week_date().week().to_string(), small.clone(), pal.faint);
         if wresp
@@ -124,14 +125,14 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             let resp = ui.interact(r, ui.scope_id().with(("quire-cal-day", y, m, day)), Sense::click());
             let shade = intensity(mk.words);
             if shade > 0.0 {
-                painter.rect_filled(inner, 5.0, pal.accent.gamma_multiply(shade * if pal.dark { 0.55 } else { 0.35 }));
+                painter.rect_filled(inner, radius::CHIP, pal.accent.gamma_multiply(shade * if pal.dark { 0.55 } else { 0.35 }));
             }
             if resp.hovered() {
-                painter.rect_stroke(inner, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                painter.rect_stroke(inner, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
             }
             let is_today = date == today;
             if is_today {
-                painter.rect_stroke(inner, 5.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                painter.rect_stroke(inner, radius::CHIP, Stroke::new(stroke::REGULAR, pal.accent), egui::StrokeKind::Inside);
             }
             let color = if is_today {
                 pal.accent
@@ -152,7 +153,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 painter.circle_filled(Pos2::new(r.center().x - if mk.due > 0 { 4.0 } else { 0.0 }, dot_y), 2.2, pal.strong);
             }
             if mk.due > 0 {
-                painter.circle_stroke(Pos2::new(r.center().x + if mk.note { 4.0 } else { 0.0 }, dot_y), 2.6, Stroke::new(1.3, pal.warn));
+                painter.circle_stroke(
+                    Pos2::new(r.center().x + if mk.note { 4.0 } else { 0.0 }, dot_y),
+                    2.6,
+                    Stroke::new(stroke::REGULAR, pal.warn),
+                );
             }
             let mut tip = date.render("%A %-d %B");
             if mk.note {
@@ -166,17 +171,17 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             }
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().item_spacing.x = space::ROOMY;
         let legend = |ui: &mut Ui, glyph: &str, text: &str| {
-            ui.label(RichText::new(format!("{glyph} {text}")).size(11.0).color(pal.muted));
+            ui.label(RichText::new(format!("{glyph} {text}")).size(font::CAPTION).color(pal.muted));
         };
         legend(ui, "●", "note");
         legend(ui, "○", "tasks due");
         legend(ui, "▇", "more written");
     });
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal_wrapped(|ui| {
         for (label, cmd) in [
             ("This week", quire_app::Command::OpenWeeklyNote),
@@ -203,10 +208,10 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
 
 /// The periodic notes section of Settings → Planning.
 pub(crate) fn periodic_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CalendarUi, pal: &Palette) {
-    ui.label(RichText::new("PERIODIC NOTES").size(11.0).color(pal.muted).strong());
+    ui.label(RichText::new("PERIODIC NOTES").size(font::CAPTION).color(pal.muted).strong());
     ui.label(
         RichText::new("Kept in .quire/shared/vault.toml, so every device that syncs this vault uses them. Names use strftime: %Y-%m-%d, %G-W%V (ISO week), %B %Y.")
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
     );
     if let Some(why) = &ws.features.periodic.read_only {
@@ -214,7 +219,7 @@ pub(crate) fn periodic_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut Calend
     }
     let draft = st.draft.get_or_insert_with(|| ws.periodic_prefs().clone());
     let today = dates::today();
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     // Fixed sizes: a grid cell would otherwise shrink a text box to its last width.
     let h = ui.spacing().interact_size.y;
     // Narrow windows get narrower boxes: the label column is about 60 px.
@@ -222,7 +227,7 @@ pub(crate) fn periodic_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut Calend
     let (fw, nw, tw) = (90.0 * room, 80.0 * room, 100.0 * room);
     egui::Grid::new("quire-periodic-grid").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
         for head in ["", "Folder", "Name", "Template"] {
-            ui.label(RichText::new(head).size(11.0).color(pal.faint));
+            ui.label(RichText::new(head).size(font::CAPTION).color(pal.muted));
         }
         ui.end_row();
         for p in Period::ALL {
@@ -256,8 +261,8 @@ pub(crate) fn periodic_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut Calend
         }
     });
     let examples: Vec<String> = Period::ALL.iter().map(|p| draft.path_for(*p, today)).collect();
-    ui.add(egui::Label::new(RichText::new(format!("Today: {}", examples.join(" · "))).size(11.5).color(pal.faint)).wrap());
-    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(format!("Today: {}", examples.join(" · "))).size(font::CAPTION).color(pal.muted)).wrap());
+    ui.add_space(space::TIGHT);
     ui.horizontal(|ui| {
         let changed = st.draft.as_ref().is_some_and(|d| d != ws.periodic_prefs());
         if ui.add_enabled(changed && ws.features.periodic.read_only.is_none(), egui::Button::new("Save")).clicked()

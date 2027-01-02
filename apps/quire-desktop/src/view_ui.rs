@@ -12,6 +12,8 @@ use quire_app::properties::parse_input;
 use quire_app::vault::NotePath;
 use quire_base::dates;
 
+use crate::design::parts::close_button;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
 /// What the user did inside a rendered view.
@@ -64,9 +66,9 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
     match editing {
         None => {
             let shown =
-                if cell.is_empty() { RichText::new("—").color(pal.faint) } else { RichText::new(cell_shown.as_str()).color(pal.text) };
+                if cell.is_empty() { RichText::new("—").color(pal.muted) } else { RichText::new(cell_shown.as_str()).color(pal.text) };
             let r = ui
-                .add(egui::Label::new(shown.size(13.0)).truncate().sense(Sense::click()))
+                .add(egui::Label::new(shown.size(font::BODY)).truncate().sense(Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::Text)
                 .on_hover_text(format!("Click to edit {field}"));
             if r.clicked() {
@@ -104,7 +106,7 @@ fn header(ui: &mut Ui, pal: &Palette, label: &str, r: &ViewResult) {
     let more = if r.total > r.rows.len() { format!(" · showing {}", r.rows.len()) } else { String::new() };
     ui.label(
         RichText::new(format!("{label} · {} note{}{more}", r.total, if r.total == 1 { "" } else { "s" }))
-            .size(11.0)
+            .size(font::CAPTION)
             .color(pal.muted)
             .strong(),
     );
@@ -120,14 +122,18 @@ fn title_link(ui: &mut Ui, pal: &Palette, title: &str, path: &NotePath, act: &mu
 /// Draw a view; returns the action, if any. `key` makes widget ids stable.
 pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, from: Option<&NotePath>, key: Id) -> Option<ViewAction> {
     let mut act = None;
-    let frame = egui::Frame::NONE.fill(pal.panel).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(10.0);
+    let frame = egui::Frame::NONE
+        .fill(pal.panel)
+        .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::CARD);
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let result = ws.run_view(spec_src, from);
         let spec = quire_app::index::views::parse(spec_src).unwrap_or_default();
         match result.as_ref() {
             Err(e) => {
-                ui.label(RichText::new(format!("View error: {e}")).color(pal.danger).size(12.5));
+                ui.label(RichText::new(format!("View error: {e}")).color(pal.danger).size(font::SMALL));
             }
             Ok(r) => match spec.layout {
                 // 0.11: boards (task boards too) with order, swimlanes and colours; maps.
@@ -160,7 +166,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, f
 fn table(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: Id, act: &mut Option<ViewAction>) {
     header(ui, pal, "Table", r);
     if r.rows.is_empty() {
-        ui.label(RichText::new("No notes match.").color(pal.muted).size(12.5));
+        ui.label(RichText::new("No notes match.").color(pal.muted).size(font::SMALL));
         return;
     }
     // 0.11: `group:` on a table gives one table per group, under its value.
@@ -168,10 +174,10 @@ fn table(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: Id, a
         for g in &r.groups {
             let rows: Vec<_> = r.rows.iter().filter(|x| x.group.eq_ignore_ascii_case(g)).cloned().collect();
             let shown = if g.is_empty() { "(none)" } else { g.as_str() };
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             ui.label(
                 RichText::new(format!("{} {shown} · {}", spec.group.as_deref().unwrap_or(""), rows.len()))
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.strong)
                     .strong(),
             );
@@ -192,7 +198,7 @@ fn table_rows(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: 
             ui,
             |ui| {
                 for f in &spec.fields {
-                    ui.label(RichText::new(f.replace('_', " ")).size(12.0).color(pal.muted).strong());
+                    ui.label(RichText::new(f.replace('_', " ")).size(font::SMALL).color(pal.muted).strong());
                 }
                 ui.end_row();
                 for row in r.rows.iter().take(MAX_ROWS) {
@@ -202,7 +208,7 @@ fn table_rows(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: 
                             if i == 0 || f == "title" {
                                 title_link(ui, pal, if cell.is_empty() { &row.title } else { cell }, &row.path, act);
                             } else if COMPUTED.iter().any(|c| c.eq_ignore_ascii_case(f)) {
-                                ui.add(egui::Label::new(RichText::new(cell).size(13.0).color(pal.muted)).truncate())
+                                ui.add(egui::Label::new(RichText::new(cell).size(font::BODY).color(pal.muted)).truncate())
                                     .on_hover_text(format!("{f} is worked out from the note"));
                             } else {
                                 editable_cell(ui, pal, key, &row.path, f, cell, act);
@@ -231,12 +237,12 @@ fn list(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, act: &mut O
                 .map(|(_, c)| quire_app::datefmt::display(c, &fmt))
                 .collect();
             if !extra.is_empty() {
-                ui.add(egui::Label::new(RichText::new(extra.join(" · ")).size(12.0).color(pal.muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(extra.join(" · ")).size(font::SMALL).color(pal.muted)).truncate());
             }
         });
     }
     if r.rows.is_empty() {
-        ui.label(RichText::new("No notes match.").color(pal.muted).size(12.5));
+        ui.label(RichText::new("No notes match.").color(pal.muted).size(font::SMALL));
     }
 }
 
@@ -276,14 +282,14 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
             (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
         }
         let dated = r.rows.iter().filter(|x| x.date.is_some()).count();
-        ui.label(RichText::new(format!("· {dated} dated note{}", if dated == 1 { "" } else { "s" })).size(11.0).color(pal.muted));
+        ui.label(RichText::new(format!("· {dated} dated note{}", if dated == 1 { "" } else { "s" })).size(font::CAPTION).color(pal.muted));
     });
     ui.data_mut(|d| d.insert_temp(mem, (y, m)));
     let prefix = format!("{y:04}-{m:02}-");
     let cell_w = ((ui.available_width() - 6.0 * 4.0) / 7.0).max(40.0);
     egui::Grid::new(key.with("cal")).num_columns(7).spacing([4.0, 4.0]).min_col_width(cell_w).max_col_width(cell_w).show(ui, |ui| {
         for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
-            ui.label(RichText::new(d).size(11.0).color(pal.muted));
+            ui.label(RichText::new(d).size(font::CAPTION).color(pal.muted));
         }
         ui.end_row();
         let first = weekday(y, m, 1);
@@ -298,13 +304,13 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
                 ui.set_min_height(44.0);
                 ui.set_width(cell_w);
                 let c = if is_today { pal.accent } else { pal.muted };
-                ui.label(RichText::new(day.to_string()).size(11.0).color(c).strong());
+                ui.label(RichText::new(day.to_string()).size(font::CAPTION).color(c).strong());
                 for row in r.rows.iter().filter(|x| x.date.as_deref() == Some(date.as_str())).take(3) {
                     title_link(ui, pal, &row.title, &row.path, act);
                 }
                 let more = r.rows.iter().filter(|x| x.date.as_deref() == Some(date.as_str())).count();
                 if more > 3 {
-                    ui.label(RichText::new(format!("+{}", more - 3)).size(11.0).color(pal.muted));
+                    ui.label(RichText::new(format!("+{}", more - 3)).size(font::CAPTION).color(pal.muted));
                 }
             });
             col += 1;
@@ -332,11 +338,11 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
         if p.kind == Kind::Map {
             // Nested fields: the map's name, then each field under it, edited in place.
             ui.horizontal(|ui| {
-                ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&p.key).size(12.5).color(pal.muted)).truncate())
+                ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&p.key).size(font::SMALL).color(pal.muted)).truncate())
                     .on_hover_text(format!("{} · nested fields", p.key));
                 // Where the value boxes of the other rows are, so × lines up.
                 ui.add_space((ui.available_width() - 48.0).max(60.0) + 8.0);
-                if ui.small_button("×").on_hover_text("Remove these fields").clicked() {
+                if close_button(ui, "Remove these fields", pal).clicked() {
                     remove = Some(p.key.clone());
                 }
             });
@@ -345,11 +351,11 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
             for (path, v) in leaves {
                 let depth = path.len() - 1;
                 ui.horizontal(|ui| {
-                    ui.add_space(10.0 * depth as f32);
+                    ui.add_space(space::ROOMY * depth as f32);
                     let name = path.last().cloned().unwrap_or_default();
                     ui.add_sized(
                         [(72.0 - 10.0 * depth as f32).max(40.0), 20.0],
-                        egui::Label::new(RichText::new(&name).size(12.0).color(pal.muted)).truncate(),
+                        egui::Label::new(RichText::new(&name).size(font::SMALL).color(pal.muted)).truncate(),
                     )
                     .on_hover_text(path.join("."));
                     let stored = v.display();
@@ -369,7 +375,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
                             Err(msg) => bad_date = Some(msg),
                         }
                     }
-                    if ui.small_button("×").on_hover_text("Remove this field").clicked() {
+                    if close_button(ui, "Remove this field", pal).clicked() {
                         remove_path = Some(path.clone());
                     }
                 });
@@ -377,7 +383,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
             continue;
         }
         ui.horizontal(|ui| {
-            ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&p.key).size(12.5).color(pal.muted)).truncate())
+            ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&p.key).size(font::SMALL).color(pal.muted)).truncate())
                 .on_hover_text(format!("{} · {}", p.key, kind_name(p.kind)));
             let stored = p.value.display();
             let current = if p.kind == Kind::Date { quire_app::datefmt::display(&stored, &date_fmt) } else { stored.clone() };
@@ -405,7 +411,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
                     }
                 }
             }
-            if ui.small_button("×").on_hover_text("Remove property").clicked() {
+            if close_button(ui, "Remove property", pal).clicked() {
                 remove = Some(p.key.clone());
             }
         });
@@ -433,7 +439,9 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
         d.insert_temp(nv, val);
     });
     if props.is_empty() {
-        ui.label(RichText::new("Properties live in the note's front matter, so other apps can read them.").size(11.5).color(pal.faint));
+        ui.label(
+            RichText::new("Properties live in the note's front matter, so other apps can read them.").size(font::CAPTION).color(pal.muted),
+        );
     }
     if let Some(msg) = bad_date {
         ws.notify(quire_app::workspace::NoticeLevel::Warn, msg);

@@ -15,6 +15,7 @@ use quire_app::citations::{self, Library, Reference};
 use quire_app::markdown::cite::Formatter as _;
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -74,13 +75,13 @@ impl OverlayView for CitePicker {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
         let lib = self.library.clone().unwrap_or_else(|| Arc::clone(&ws.features.citations.library));
-        egui::Modal::new(egui::Id::unique("quire-cite-picker")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-cite-picker", pal).show(ctx, |ui| {
             let w = 540.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.heading("Insert citation");
             if lib.is_empty() {
                 ui.label(RichText::new("There's no bibliography in this vault yet. Import a BibTeX file or Zotero's CSL-JSON export, and its works can be cited as [@key].").color(pal.muted));
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 ui.horizontal(|ui| {
                     if ui.button("Import a bibliography…").clicked() {
                         res.then = Some(crate::overlays::Overlay::Feature(ImportDialog::make(ws)));
@@ -107,7 +108,7 @@ impl OverlayView for CitePicker {
             if up {
                 self.pick = self.pick.saturating_sub(1);
             }
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let mut chosen = None;
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                 if hits.is_empty() {
@@ -128,19 +129,19 @@ impl OverlayView for CitePicker {
                 }
             });
             if let Some(h) = hits.get(self.pick) {
-                ui.add_space(4.0);
-                egui::Frame::NONE.fill(pal.code_bg).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                ui.add_space(space::TIGHT);
+                egui::Frame::NONE.fill(pal.code_bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                     ui.set_width(w - 16.0);
-                    ui.label(RichText::new(lib.reference(&h.key).replace(['*', '\\'], "")).size(12.5).color(pal.text));
-                    ui.label(RichText::new(format!("[@{}]", h.key)).monospace().size(11.5).color(pal.muted));
+                    ui.label(RichText::new(lib.reference(&h.key).replace(['*', '\\'], "")).size(font::SMALL).color(pal.text));
+                    ui.label(RichText::new(format!("[@{}]", h.key)).monospace().size(font::CAPTION).color(pal.muted));
                 });
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 ui.label("Page or place:");
                 ui.add(TextEdit::singleline(&mut self.locator).hint_text("p. 4").desired_width(90.0));
             });
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 let can = hits.get(self.pick).is_some() && ws.active_doc().is_some();
                 if ui.add_enabled(can, egui::Button::new("Insert")).clicked() || (enter && can) {
@@ -209,7 +210,7 @@ impl OverlayView for ImportDialog {
         let mut res = OverlayResult::default();
         let pending = self.sample_plan.clone().or_else(|| ws.features.citations.import.clone());
         let target = ws.features.citations.prefs.import_target();
-        egui::Modal::new(egui::Id::unique("quire-import-bibliography")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-import-bibliography", pal).show(ctx, |ui| {
             let w = 520.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.heading("Import bibliography");
@@ -219,7 +220,7 @@ impl OverlayView for ImportDialog {
                 ))
                 .color(pal.muted),
             );
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             let mut picked = None;
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Choose a file…").clicked() {
@@ -245,25 +246,25 @@ impl OverlayView for ImportDialog {
                 ui.label(RichText::new(e).color(pal.danger));
             }
             if let Some(p) = &pending {
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 ui.label(RichText::new(format!("{}: {}", p.from, p.plan.summary())).color(pal.strong));
                 egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                     for r in p.plan.added.iter().take(50) {
-                        ui.label(RichText::new(format!("+ {} — {} {}", r.key, r.short_authors(), year(r))).size(12.5).color(pal.added));
+                        ui.label(RichText::new(format!("+ {} — {} {}", r.key, r.short_authors(), year(r))).size(font::SMALL).color(pal.added));
                     }
                     for r in p.plan.updated.iter().take(50) {
-                        ui.label(RichText::new(format!("~ {} — {} {}", r.key, r.short_authors(), year(r))).size(12.5).color(pal.warn));
+                        ui.label(RichText::new(format!("~ {} — {} {}", r.key, r.short_authors(), year(r))).size(font::SMALL).color(pal.warn));
                     }
                     let more = p.plan.added.len().saturating_sub(50) + p.plan.updated.len().saturating_sub(50);
                     if more > 0 {
-                        ui.label(RichText::new(format!("and {more} more")).size(12.0).color(pal.muted));
+                        ui.label(RichText::new(format!("and {more} more")).size(font::SMALL).color(pal.muted));
                     }
                 });
                 if self.chosen.is_some() || self.sample_plan.is_some() {
                     ui.checkbox(&mut self.watch, "Keep watching this file and merge its changes (for a Better BibTeX auto-export)");
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             ui.horizontal(|ui| {
                 let can = pending.as_ref().is_some_and(|p| !p.plan.is_empty());
                 if ui.add_enabled(can, egui::Button::new("Import")).clicked() {
@@ -310,8 +311,8 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
     let prefs = ws.features.citations.prefs.clone();
     let lib = Arc::clone(&ws.features.citations.library);
     ui.add(egui::Label::new(RichText::new("Cite works as [@key] in notes. Preview, HTML export and publishing show them as (Author Year) with a list of references; the PDF export uses the style below.").color(pal.muted)).wrap());
-    ui.add_space(8.0);
-    ui.label(RichText::new("LIBRARY").size(11.0).color(pal.muted).strong());
+    ui.add_space(space::BASE);
+    ui.label(RichText::new("LIBRARY").size(font::CAPTION).color(pal.muted).strong());
     let files = prefs.library.list();
     if files.is_empty() {
         ui.label(format!("{} (the default)", citations::DEFAULT_LIBRARY));
@@ -370,8 +371,8 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
             citations::reload(ws);
         }
     });
-    ui.add_space(10.0);
-    ui.label(RichText::new("STYLE FOR PDF EXPORT").size(11.0).color(pal.muted).strong());
+    ui.add_space(space::ROOMY);
+    ui.label(RichText::new("STYLE FOR PDF EXPORT").size(font::CAPTION).color(pal.muted).strong());
     if !crate::typeset_ui::AVAILABLE {
         ui.add(egui::Label::new(RichText::new("PDF export comes with the full edition of Quire.").color(pal.muted)).wrap());
     }
@@ -385,8 +386,8 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
             }
         }
     });
-    ui.add_space(10.0);
-    ui.label(RichText::new("WATCHED FILE").size(11.0).color(pal.muted).strong());
+    ui.add_space(space::ROOMY);
+    ui.label(RichText::new("WATCHED FILE").size(font::CAPTION).color(pal.muted).strong());
     if prefs.watch.trim().is_empty() {
         ui.add(
             egui::Label::new(
@@ -407,7 +408,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
         ui.add(
             egui::Label::new(
                 RichText::new("Checked every few seconds while Quire runs; new and changed works are merged into the library.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
             )
             .wrap(),
@@ -416,8 +417,8 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
     ui.add(
         egui::Label::new(
             RichText::new("These settings are kept in the vault (.quire/shared/vault.toml), so they travel with it.")
-                .size(12.0)
-                .color(pal.faint),
+                .size(font::SMALL)
+                .color(pal.muted),
         )
         .wrap(),
     );

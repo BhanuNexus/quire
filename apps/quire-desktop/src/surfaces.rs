@@ -9,6 +9,8 @@ use egui::RichText;
 use quire_app::Workspace;
 use quire_app::vault::NotePath;
 
+use crate::design::parts::danger_button;
+use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
@@ -81,7 +83,7 @@ impl Surface for SystemViewer {
     fn show(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.3);
-            ui.label(RichText::new(self.path.file_name()).size(20.0).color(pal.strong));
+            ui.label(RichText::new(self.path.file_name()).size(font::HEADING).color(pal.strong));
             ui.label(RichText::new(format!("{} isn't available in this version of Quire.", self.what)).color(pal.muted));
             if let Some(abs) = ws.vault().and_then(|v| v.storage().absolute(&self.path))
                 && ui.button("Open in system viewer").clicked()
@@ -135,18 +137,16 @@ impl Surfaces {
             return;
         }
         let mut close = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Files").size(11.0).color(pal.muted));
-            for (i, s) in self.open.iter().enumerate() {
-                let active = self.active == Some(i);
-                if ui.selectable_label(active, s.title()).clicked() {
-                    self.active = Some(i);
-                }
-                if active && ui.small_button("×").clicked() {
-                    close = Some(i);
-                }
+        for (i, s) in self.open.iter().enumerate() {
+            let active = self.active == Some(i);
+            let tab = crate::design::parts::document_tab(ui, RichText::new(s.title()), active, "Close tab", pal);
+            if tab.response.clicked() {
+                self.active = Some(i);
             }
-        });
+            if tab.close {
+                close = Some(i);
+            }
+        }
         if let Some(i) = close {
             self.open[i].close(ws);
             if self.open[i].unsaved() {
@@ -172,7 +172,7 @@ impl Surfaces {
         };
         let title = self.open[i].title();
         let (mut keep, mut save_copy, mut discard) = (false, false, false);
-        egui::Modal::new(egui::Id::unique("quire-surface-stuck")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-surface-stuck", pal).show(ctx, |ui| {
             ui.set_width(440.0_f32.min(ctx.content_rect().width() - 48.0));
             ui.heading(format!("“{title}” can't be saved"));
             if st.confirm {
@@ -182,9 +182,9 @@ impl Surfaces {
                     )
                     .wrap(),
                 );
-                ui.add_space(10.0);
+                ui.add_space(space::ROOMY);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Close without saving").color(pal.danger)).clicked() {
+                    if ui.add(danger_button("Close without saving", pal)).clicked() {
                         discard = true;
                     }
                     if ui.button("Back").clicked() {
@@ -203,18 +203,18 @@ impl Surfaces {
                 )
                 .wrap(),
             );
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.add(egui::TextEdit::singleline(&mut st.copy).desired_width(f32::INFINITY));
             if let Some(e) = &st.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             ui.horizontal(|ui| {
                 save_copy = ui.button(RichText::new("Save a copy as…").strong()).clicked();
                 if ui.button("Keep open").clicked() {
                     keep = true;
                 }
-                if ui.button(RichText::new("Close without saving").color(pal.danger)).clicked() {
+                if ui.add(danger_button("Close without saving", pal)).clicked() {
                     st.confirm = true;
                 }
             });

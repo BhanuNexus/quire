@@ -12,6 +12,10 @@ Features: `typeset`, `voice` (default), `bench` (timing runs for the CI `perf` j
   (`UiTarget::Overlay`) and listed in `layout_samples` (`registry.rs`) in every interesting state. [test] `layout_check` builds
   the samples on three window sizes: `dialogs_keep_their_size_and_fit_the_window`. A dialog left out of `layout_samples` is
   never laid out in a test.
+- Sizes, gaps and corners are names from `design/tokens.rs`, never numbers. [test] `sizes_and_spaces_come_from_the_design_tokens`
+- Text and marks are readable in every bundled theme. [test] `every_bundled_theme_is_legible`
+- Rows, icon buttons, tabs, titles, empty states and dialogs come from `design/parts.rs`, so each has a name for screen readers
+  and a focus ring. [review only]
 - A dialog must not grow on every repaint: no vertical separator, no `available_size()` that fills the height (`layout_check.rs`
   header explains). [test] `layout_check`
 - Every Settings tab is in `SETTINGS_TABS` (`registry.rs`). [test] `feature_tabs_keep_their_size`
@@ -42,5 +46,6 @@ Features: `typeset`, `voice` (default), `bench` (timing runs for the CI `perf` j
 - A user-visible change: a changelog bullet.
 
 ## Read first (only when changing that area)
+- `docs/design/design-system.md` (current) before changing how anything looks.
 - `docs/howto.md` "Add a dialog" and "Add a command". Editor view: `docs/design/0.11-editor.md` (current).
 - Saves and quit: `docs/design/0.13.2-ui.md` section 1 (record: the code wins). Per-frame work: `docs/design/0.13.1-perf.md` (record).

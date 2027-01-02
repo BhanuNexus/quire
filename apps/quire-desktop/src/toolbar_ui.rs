@@ -15,6 +15,7 @@ use quire_app::Workspace;
 use quire_app::keymap::{Action, Keymap};
 use quire_app::settings::ToolbarItem;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
 /// The heading menu: a toolbar-only button with H1–H6 and Paragraph.
@@ -184,19 +185,19 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
             pressed = Some(Pressed::Leave);
         }
     }
-    ui.spacing_mut().item_spacing.x = 2.0;
+    ui.spacing_mut().item_spacing.x = space::HAIR;
     for (i, item) in items.iter().enumerate() {
         if item.is_separator() {
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 0.0, pal.border);
-            ui.add_space(4.0);
+            ui.painter().rect_filled(r, radius::SQUARE, pal.border);
+            ui.add_space(space::TIGHT);
             continue;
         }
         let tip = tooltip(item, keymap, mac);
         if item.command == HEADING_MENU {
             let r = ui.push_id(ids[i], |ui| {
-                ui.menu_button(icon(item).size(13.5).color(pal.text), |ui| {
+                ui.menu_button(icon(item).size(font::BODY).color(pal.text), |ui| {
                     for (id, name) in HEADINGS {
                         let keys = Action::from_id(id).and_then(|a| keymap.keys(&a).first().map(|k| k.label(mac))).unwrap_or_default();
                         if ui.add(egui::Button::new(name).shortcut_text(keys)).clicked()
@@ -213,23 +214,19 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
             continue;
         }
         let known = Action::from_id(&item.command);
-        let galley = egui::WidgetText::from(icon(item).size(13.5).color(if known.is_some() { pal.text } else { pal.faint })).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Button,
-        );
+        let galley = egui::WidgetText::from(icon(item).size(font::BODY).color(if known.is_some() { pal.text } else { pal.faint }))
+            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
         let size = egui::vec2((galley.size().x + 12.0).max(26.0), 24.0);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let resp = ui.interact(rect, ids[i], if known.is_some() { egui::Sense::click() } else { egui::Sense::hover() });
         if ui.is_rect_visible(rect) {
             if resp.is_pointer_button_down_on() {
-                ui.painter().rect_filled(rect, 4.0, pal.active_bg);
+                ui.painter().rect_filled(rect, radius::CHIP, pal.active_bg);
             } else if resp.hovered() {
-                ui.painter().rect_filled(rect, 4.0, pal.hover);
+                ui.painter().rect_filled(rect, radius::CHIP, pal.hover);
             }
             if resp.has_focus() {
-                ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(rect, radius::CHIP, egui::Stroke::new(stroke::REGULAR, pal.accent), egui::StrokeKind::Inside);
             }
             ui.painter().galley(rect.center() - galley.size() / 2.0, galley, pal.text);
         }
@@ -291,7 +288,7 @@ pub(crate) fn floating(
         .fixed_pos(egui::pos2(x, y))
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())
-                .inner_margin(egui::Margin::symmetric(4, 2))
+                .inner_margin(inset::CHIP)
                 .show(ui, |ui| ui.horizontal(|ui| buttons(ui, items, keymap, pal, st, "floating")).inner)
                 .inner
         });

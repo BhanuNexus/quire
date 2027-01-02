@@ -15,6 +15,7 @@ use quire_app::intel::timeline::{Event, Item, by_day};
 use quire_app::trust_jobs::Topic;
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -47,9 +48,12 @@ fn color(e: Event, pal: &Palette) -> Color32 {
 }
 
 fn preview_chip(ui: &mut egui::Ui, pal: &Palette) {
-    egui::Frame::NONE.stroke(Stroke::new(1.0, pal.warn)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
-        ui.label(RichText::new("Preview").size(10.5).color(pal.warn));
-    });
+    egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CARD).inner_margin(inset::CHIP).show(
+        ui,
+        |ui| {
+            ui.label(RichText::new("Preview").size(font::CAPTION).color(pal.warn));
+        },
+    );
 }
 
 fn start(ws: &mut Workspace, backfill: bool) {
@@ -82,18 +86,18 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     let mut go = false;
     let mut backfill = false;
     let mut open: Option<(NotePath, Option<usize>)> = None;
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("THINKING TIMELINE").size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new("THINKING TIMELINE").size(font::CAPTION).color(pal.muted).strong());
         preview_chip(ui, pal);
     });
     ui.add(
         egui::Label::new(
-            RichText::new("When your notes started saying something, and when they changed their mind.").size(12.0).color(pal.muted),
+            RichText::new("When your notes started saying something, and when they changed their mind.").size(font::SMALL).color(pal.muted),
         )
         .wrap(),
     );
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui.add_enabled(!ws.features.trust.timeline.topic_text.trim().is_empty(), egui::Button::new("Show")).clicked() {
             go = true;
@@ -126,7 +130,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                 } else {
                     "Reading the notes' history…"
                 })
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
             );
         });
@@ -136,13 +140,13 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
     }
     if let Some(e) = &ws.features.trust.timeline.error {
-        ui.label(RichText::new(e).size(12.0).color(pal.danger));
+        ui.label(RichText::new(e).size(font::SMALL).color(pal.danger));
     }
     let result = ws.features.trust.timeline.result.clone();
     let topic = ws.features.trust.timeline.topic.clone();
     match (&result, &topic) {
         (Some(r), Some(t)) => {
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let n = r.items.len();
             let mut line = format!(
                 "{} · {n} event{} in {} note{}",
@@ -154,7 +158,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
             if r.approximate {
                 line.push_str(" · approximate");
             }
-            ui.label(RichText::new(line).size(12.0).color(pal.text)).on_hover_text(if r.approximate {
+            ui.label(RichText::new(line).size(font::SMALL).color(pal.text)).on_hover_text(if r.approximate {
                 "Approximate: claims are read as plain sentences where the AI model hasn't seen the text. Notes keep up to 20 versions."
             } else {
                 "Claims as the AI model read them, from up to 20 saved versions of each note."
@@ -166,8 +170,8 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                         Event::Removed => "taken out",
                         Event::Contradicted => "contradicted",
                     };
-                    ui.label(RichText::new(glyph(e)).color(color(e, pal)).size(12.0));
-                    ui.label(RichText::new(word).size(11.5).color(pal.muted));
+                    ui.label(RichText::new(glyph(e)).color(color(e, pal)).size(font::SMALL));
+                    ui.label(RichText::new(word).size(font::CAPTION).color(pal.muted));
                 }
             });
             if r.approximate
@@ -194,16 +198,16 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                 }
             }
             if r.capped {
-                ui.label(RichText::new(format!("Stopped after {} requests.", r.requests)).size(11.5).color(pal.warn));
+                ui.label(RichText::new(format!("Stopped after {} requests.", r.requests)).size(font::CAPTION).color(pal.warn));
             }
             ui.separator();
             if r.items.is_empty() {
-                ui.add(egui::Label::new(RichText::new("No claims found. Statements like “The launch moved to June.” show up here; questions, tasks and headings don't.").size(12.0).color(pal.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new("No claims found. Statements like “The launch moved to June.” show up here; questions, tasks and headings don't.").size(font::SMALL).color(pal.muted)).wrap());
             }
             egui::ScrollArea::vertical().id_salt("quire-timeline").auto_shrink([false, false]).show(ui, |ui| {
                 for (day, items) in by_day(&r.items).iter().rev() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(day).size(11.5).color(pal.muted).strong());
+                    ui.add_space(space::SNUG);
+                    ui.label(RichText::new(day).size(font::CAPTION).color(pal.muted).strong());
                     for it in items.iter().rev() {
                         let resp = ui
                             .horizontal(|ui| {
@@ -211,17 +215,17 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                                 let p = ui.painter();
                                 p.line_segment(
                                     [rect.center_top() - Vec2::Y * 3.0, rect.center_bottom() + Vec2::Y * 3.0],
-                                    Stroke::new(1.0, pal.border),
+                                    Stroke::new(stroke::HAIRLINE, pal.border),
                                 );
                                 p.text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,
                                     glyph(it.event),
-                                    egui::FontId::proportional(12.0),
+                                    egui::FontId::proportional(font::SMALL),
                                     color(it.event, pal),
                                 );
                                 ui.vertical(|ui| {
-                                    let text = RichText::new(&it.text).size(12.5).color(if it.event == Event::Removed {
+                                    let text = RichText::new(&it.text).size(font::SMALL).color(if it.event == Event::Removed {
                                         pal.muted
                                     } else {
                                         pal.text
@@ -232,22 +236,22 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                                         .on_hover_text(format!("{} · open the note", it.path))
                                         .clicked()
                                         .then(|| open = Some((it.path.clone(), find_in(ws, it))));
-                                    ui.label(RichText::new(it.path.stem()).size(11.0).color(pal.faint));
+                                    ui.label(RichText::new(it.path.stem()).size(font::CAPTION).color(pal.muted));
                                 });
                             })
                             .response;
                         let _ = resp;
                     }
                 }
-                ui.add_space(12.0);
+                ui.add_space(space::ROOMY);
             });
         }
         _ if !ws.features.trust.timeline.busy() => {
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             ui.add(
                 egui::Label::new(
                     RichText::new("Pick a topic: a tag like #project, a note like [[Launch plan]], or a few words. Quire reads the saved versions of the notes it covers and shows what they said over time.")
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(pal.muted),
                 )
                 .wrap(),
