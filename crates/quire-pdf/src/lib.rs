@@ -41,6 +41,8 @@ pub const MAX_SIDE: f32 = 8000.0;
 
 pub const MAX_PIXELS: f32 = 40_000_000.0;
 
+const MIN_SCALE: f64 = 0.05;
+
 pub fn page_scale(want: f32, width: f32, height: f32) -> Option<f32> {
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
         return None;
@@ -49,7 +51,8 @@ pub fn page_scale(want: f32, width: f32, height: f32) -> Option<f32> {
     let (w, h) = (f64::from(width), f64::from(height));
     let by_side = f64::from(MAX_SIDE) / w.max(h);
     let by_area = (f64::from(MAX_PIXELS) / (w * h)).sqrt();
-    let scale = f64::from(want).max(0.05).max(1.0 / w.min(h)).min(by_side).min(by_area);
+    let at_least_one_pixel = 1.0 / w.min(h);
+    let scale = f64::from(want).max(MIN_SCALE).max(at_least_one_pixel).min(by_side).min(by_area);
     (scale.is_finite() && w * scale >= 1.0 && h * scale >= 1.0).then_some(scale as f32)
 }
 

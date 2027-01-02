@@ -18,6 +18,21 @@ use crate::PdfError;
 
 pub type Quad = [f32; 4];
 
+const HEADER: &[u8] = b"%PDF-";
+const HEADER_WITHIN: usize = 1024;
+const SCAN_IMAGE_SHARE: f64 = 0.5;
+
+const GLYPH_UNITS_PER_EM: f64 = 1000.0;
+const GLYPH_BOTTOM: f64 = -200.0;
+const GLYPH_TOP: f64 = 800.0;
+const GLYPH_WIDTH_WHEN_UNKNOWN: f32 = 500.0;
+
+const SAME_DIRECTION_COS: f32 = 0.9;
+const SAME_BASELINE_EMS: f32 = 0.5;
+const MAX_STEP_BACK_EMS: f32 = 0.6;
+const MAX_GAP_IN_A_LINE_EMS: f32 = 3.0;
+const SPACE_GAP_EMS: f32 = 0.25;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextLine {
     pub text: String,
@@ -123,7 +138,7 @@ pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, PdfError>
 
 impl PdfDoc {
     pub fn open(bytes: Vec<u8>) -> Result<Self, PdfError> {
-        if !bytes.starts_with(b"%PDF-") && !bytes.get(..1024).is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-")) {
+        if !bytes.starts_with(HEADER) && !bytes.get(..HEADER_WITHIN).is_some_and(|h| h.windows(HEADER.len()).any(|w| w == HEADER)) {
             return Err(PdfError::Unreadable("not a PDF file".into()));
         }
         let pdf = guard("Opening the PDF", || Pdf::new(bytes))?.map_err(|e| {
@@ -161,8 +176,8 @@ impl PdfDoc {
             interpret_page(page, &mut cx, &mut dev);
             let (w, h) = page.base_dimensions();
             let page_area = f64::from(w) * f64::from(h);
-            let mut text = build(dev.glyphs);
-            text.image_only = text.lines.is_empty() && page_area > 0.0 && dev.image_area / page_area >= 0.5;
+            let mut text = lines_in_content_order(dev.glyphs);
+            text.image_only = text.lines.is_empty() && page_area > 0.0 && dev.image_area / page_area >= SCAN_IMAGE_SHARE;
             text
         })
     }
@@ -241,8 +256,8 @@ pub fn extract(pdf: &[u8]) -> Result<Vec<PageText>, PdfError> {
 struct RawGlyph {
     text: String,
     bbox: Quad,
-    origin: (f32, f32),
-    end: (f32, f32),
+    baseline_start: (f32, f32),
+    baseline_end: (f32, f32),
     size: f32,
 }
 
@@ -270,16 +285,16 @@ impl Device<'_> for Collector {
             hayro_interpret::hayro_cmap::BfString::Char(c) => c.to_string(),
             hayro_interpret::hayro_cmap::BfString::String(s) => s,
         };
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if text.trim().is_empty() {
+        let without_controls: String = text.chars().filter(|c| !c.is_control()).collect();
+        if without_controls.trim().is_empty() {
             return;
         }
         let adv = match glyph {
-            Glyph::Outline(o) => f64::from(o.advance_width().filter(|w| *w > 0.0).unwrap_or(500.0)),
-            Glyph::Type3(_) => 500.0,
+            Glyph::Outline(o) => f64::from(o.advance_width().filter(|w| *w > 0.0).unwrap_or(GLYPH_WIDTH_WHEN_UNKNOWN)),
+            Glyph::Type3(_) => f64::from(GLYPH_WIDTH_WHEN_UNKNOWN),
         };
         let t = transform * glyph_transform;
-        let corners = [pt(t, 0.0, -200.0), pt(t, adv, -200.0), pt(t, adv, 800.0), pt(t, 0.0, 800.0)];
+        let corners = [pt(t, 0.0, GLYPH_BOTTOM), pt(t, adv, GLYPH_BOTTOM), pt(t, adv, GLYPH_TOP), pt(t, 0.0, GLYPH_TOP)];
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for (x, y) in corners {
             x0 = x0.min(x);
@@ -288,24 +303,31 @@ impl Device<'_> for Collector {
             y1 = y1.max(y);
         }
         let origin = pt(t, 0.0, 0.0);
-        let top = pt(t, 0.0, 1000.0);
-        let size = (top.0 - origin.0).hypot(top.1 - origin.1);
+        let one_em_up = pt(t, 0.0, GLYPH_UNITS_PER_EM);
+        let size = (one_em_up.0 - origin.0).hypot(one_em_up.1 - origin.1);
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) || size <= 0.0 {
             return;
         }
-        self.glyphs.push(RawGlyph { text, bbox: [x0, y0, x1, y1], origin, end: pt(t, adv, 0.0), size });
+        self.glyphs.push(RawGlyph {
+            text: without_controls,
+            bbox: [x0, y0, x1, y1],
+            baseline_start: origin,
+            baseline_end: pt(t, adv, 0.0),
+            size,
+        });
     }
 
-    fn draw_image(&mut self, image: Image<'_, '_>, transform: Affine) {
-        let [a, b, c, d, _, _] = transform.as_coeffs();
-        self.image_area += (a * d - b * c).abs() * f64::from(image.width()) * f64::from(image.height());
+    fn draw_image(&mut self, image: Image<'_, '_>, pixels_to_page: Affine) {
+        let [a, b, c, d, _, _] = pixels_to_page.as_coeffs();
+        let pixel_area = (a * d - b * c).abs();
+        self.image_area += pixel_area * f64::from(image.width()) * f64::from(image.height());
     }
 
     fn pop_clip_path(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 }
 
-fn build(glyphs: Vec<RawGlyph>) -> PageText {
+fn lines_in_content_order(glyphs: Vec<RawGlyph>) -> PageText {
     struct Line {
         text: String,
         boxes: Vec<Quad>,
@@ -315,19 +337,23 @@ fn build(glyphs: Vec<RawGlyph>) -> PageText {
     }
     let mut lines: Vec<Line> = Vec::new();
     for g in glyphs {
-        let (dx, dy) = (g.end.0 - g.origin.0, g.end.1 - g.origin.1);
+        let (dx, dy) = (g.baseline_end.0 - g.baseline_start.0, g.baseline_end.1 - g.baseline_start.1);
         let len = dx.hypot(dy);
         let dir = if len > 0.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
         let joined = lines.last_mut().is_some_and(|l| {
-            let (vx, vy) = (g.origin.0 - l.end.0, g.origin.1 - l.end.1);
-            let along = vx * l.dir.0 + vy * l.dir.1;
-            let across = (-vx * l.dir.1 + vy * l.dir.0).abs();
+            let (vx, vy) = (g.baseline_start.0 - l.end.0, g.baseline_start.1 - l.end.1);
+            let gap_along_line = vx * l.dir.0 + vy * l.dir.1;
+            let off_baseline = (-vx * l.dir.1 + vy * l.dir.0).abs();
             let em = l.size.max(g.size);
-            let same_dir = dir.0 * l.dir.0 + dir.1 * l.dir.1 > 0.9;
-            if !(same_dir && across < 0.5 * em && along > -0.6 * em && along < 3.0 * em) {
+            let same_dir = dir.0 * l.dir.0 + dir.1 * l.dir.1 > SAME_DIRECTION_COS;
+            let continues_the_line = same_dir
+                && off_baseline < SAME_BASELINE_EMS * em
+                && gap_along_line > -MAX_STEP_BACK_EMS * em
+                && gap_along_line < MAX_GAP_IN_A_LINE_EMS * em;
+            if !continues_the_line {
                 return false;
             }
-            if along > 0.25 * em {
+            if gap_along_line > SPACE_GAP_EMS * em {
                 l.text.push(' ');
                 let prev = l.boxes.last().copied().unwrap_or(g.bbox);
                 l.boxes.push([prev[2], prev[1].min(g.bbox[1]), g.bbox[0].max(prev[2]), prev[3].max(g.bbox[3])]);
@@ -335,7 +361,7 @@ fn build(glyphs: Vec<RawGlyph>) -> PageText {
             true
         });
         if !joined {
-            lines.push(Line { text: String::new(), boxes: Vec::new(), dir, end: g.origin, size: g.size });
+            lines.push(Line { text: String::new(), boxes: Vec::new(), dir, end: g.baseline_start, size: g.size });
         }
         let l = lines.last_mut().expect("a line was just ensured");
         let n = g.text.chars().count().max(1);
@@ -344,7 +370,7 @@ fn build(glyphs: Vec<RawGlyph>) -> PageText {
             l.text.push(c);
             l.boxes.push([g.bbox[0] + w * k as f32, g.bbox[1], g.bbox[0] + w * (k + 1) as f32, g.bbox[3]]);
         }
-        l.end = g.end;
+        l.end = g.baseline_end;
         l.size = l.size.max(g.size);
     }
     let mut out = PageText::default();
@@ -365,7 +391,7 @@ mod tests {
     use super::*;
 
     fn glyph(text: &str, x: f32, y: f32, w: f32) -> RawGlyph {
-        RawGlyph { text: text.into(), bbox: [x, y - 2.0, x + w, y + 8.0], origin: (x, y), end: (x + w, y), size: 10.0 }
+        RawGlyph { text: text.into(), bbox: [x, y - 2.0, x + w, y + 8.0], baseline_start: (x, y), baseline_end: (x + w, y), size: 10.0 }
     }
 
     #[test]
@@ -378,7 +404,7 @@ mod tests {
             glyph("N", 0.0, 86.0, 7.0),
             glyph("fi", 7.0, 86.0, 6.0),
         ];
-        let t = build(g);
+        let t = lines_in_content_order(g);
         assert_eq!(t.text(), "Hi yo\nNfi");
         assert_eq!(t.chars.len(), t.text().chars().count());
         assert_eq!(t.chars[2].0, ' ');

@@ -29,12 +29,15 @@ def esc(s):
 
 FONT = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 
+def is_spaced_by_gaps(line):
+    return isinstance(line, list)
+
 def text_ops(lines, x, y, size=12, lead=16):
     ops = b"BT /F1 %d Tf %d %d Td\n" % (size, x, y)
     for i, l in enumerate(lines):
         if i:
             ops += b"0 -%d Td\n" % lead
-        if isinstance(l, list):  # TJ with gaps instead of space characters
+        if is_spaced_by_gaps(l):
             parts = b"".join((b"(%s)" % esc(p)) if isinstance(p, str) else (b"%d" % p) for p in l)
             ops += b"[" + parts + b"] TJ\n"
         else:
@@ -42,9 +45,8 @@ def text_ops(lines, x, y, size=12, lead=16):
     return ops + b"ET\n"
 
 def gold_of(lines):
-    return "\n".join(" ".join(p for p in l if isinstance(p, str)) if isinstance(l, list) else l for l in lines)
+    return "\n".join(" ".join(p for p in l if isinstance(p, str)) if is_spaced_by_gaps(l) else l for l in lines)
 
-# ---- text.pdf: two pages, a web link and a link to page 2.
 P1 = [
     "Ropes are balanced trees of strings.",
     "Edits touch only the path from the root to one leaf,",
@@ -74,11 +76,8 @@ def text_pdf(path, p1, p2):
 text_pdf("text.pdf", P1, P2)
 open("text.txt", "w").write(gold_of(P1) + "\n\f\n" + gold_of(P2) + "\n")
 
-# ---- text-v2.pdf: the same document re-saved with a new first line and
-# the highlighted sentence moved down (for re-anchoring).
 text_pdf("text-v2.pdf", ["Revised edition."] + P1, P2)
 
-# ---- two-column.pdf: the left column's lines, then the right column's.
 LEFT = [
     "In the left column, text",
     "flows down first. Readers",
@@ -101,7 +100,6 @@ pdf([
 ], "two-column.pdf")
 open("two-column.txt", "w").write(gold_of(LEFT) + "\n" + gold_of(RIGHT) + "\n")
 
-# ---- scanned.pdf: one page that is only a picture (no text).
 W = H = 16
 img = bytes((x * 16 + y) % 256 for y in range(H) for x in range(W))
 pdf([

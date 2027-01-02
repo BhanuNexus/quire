@@ -7,6 +7,8 @@ use crate::text::PageText;
 
 pub const CONTEXT: usize = 32;
 
+const PAGES_SEARCHED_EACH_WAY: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub page: usize,
@@ -28,7 +30,8 @@ pub fn fold(s: &str) -> (Vec<char>, Vec<usize>) {
             continue;
         }
         space = false;
-        out.push(c.to_lowercase().next().unwrap_or(c));
+        let one_folded_char = c.to_lowercase().next().unwrap_or(c);
+        out.push(one_folded_char);
         map.push(i);
     }
     if out.last() == Some(&' ') {
@@ -89,12 +92,12 @@ pub fn anchor_for(text: &PageText, page: usize, range: std::ops::Range<usize>, c
 
 #[cfg(feature = "text")]
 pub fn reanchor(a: &PdfAnchor, pages: &[PageText]) -> Option<PdfAnchor> {
-    if a.t.trim().is_empty() {
+    if a.is_area() {
         return (a.p as usize <= pages.len()).then(|| a.clone());
     }
     let old = (a.p as usize).saturating_sub(1);
-    let lo = old.saturating_sub(2);
-    let hi = (old + 2).min(pages.len().saturating_sub(1));
+    let lo = old.saturating_sub(PAGES_SEARCHED_EACH_WAY);
+    let hi = (old + PAGES_SEARCHED_EACH_WAY).min(pages.len().saturating_sub(1));
     let mut best: Option<(f64, usize, std::ops::Range<usize>)> = None;
     for (page, text) in pages.iter().enumerate().take(hi + 1).skip(lo) {
         let body = text.text();
@@ -157,8 +160,9 @@ mod tests {
         assert_eq!(a.t, "Ropes are");
         assert_eq!(a.suf, " fun.");
         assert_eq!(a.q.len(), 1);
-        let v2 = vec![page(&["Cover"]), page(&["Intro text. Ropes are balanced trees", "of strings. Ropes are fun."])];
-        let b = reanchor(&a, &v2).expect("found again");
+        let page_added_and_text_rewrapped =
+            vec![page(&["Cover"]), page(&["Intro text. Ropes are balanced trees", "of strings. Ropes are fun."])];
+        let b = reanchor(&a, &page_added_and_text_rewrapped).expect("found again");
         assert_eq!(b.p, 2);
         assert_eq!(b.t, "Ropes are");
         assert_eq!(b.suf, " fun.", "the second occurrence, by its surroundings");
