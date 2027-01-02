@@ -300,7 +300,7 @@ quire-cli cache   clear ./vault                      # remove Quire's caches (no
 
 Commands that read a vault (`search`, `tasks`, `mcp`, `serve`, …) start from the index's startup cache in `.quire/cache/index/`, which the app and long-running servers keep up to date: only notes changed since it was written are read. A one-shot command writes it only when it is missing or more than 5% of the notes changed. Add `--no-cache` to any command to read every note and leave the cache alone.
 
-To use Quire from Claude Desktop or another MCP client, add a server whose command is `quire-cli` with args `["mcp", "/path/to/vault"]`. Add `"--allow-write"` to let it edit: since 0.9 it writes directly only in agent folders (`wiki/`) and suggests changes everywhere else, for you to review in Quire. Settings → Connections has the setup for each app and fills in the full path of `quire-cli`; on macOS (inside `Quire.app`, in `Contents/MacOS`) and on Windows (next to `quire.exe`) the installer does not put it on your `PATH`, so a bare `quire-cli` works only after you add it.
+To use Quire from Claude Desktop or another MCP client, add a server whose command is `quire-cli` with args `["mcp", "/path/to/vault"]`. Add `"--allow-write"` to let it edit: it writes directly only in agent folders (`wiki/`) and suggests changes everywhere else, for you to review in Quire. Settings → Connections has the setup for each app and fills in the full path of `quire-cli`; on macOS (inside `Quire.app`, in `Contents/MacOS`) and on Windows (next to `quire.exe`) the installer does not put it on your `PATH`, so a bare `quire-cli` works only after you add it.
 
 Set `QUIRE_TRACE=1` when launching the desktop app to print per-frame timings.
 
