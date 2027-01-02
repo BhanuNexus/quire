@@ -3,8 +3,8 @@
 <h1 align="center">Quire</h1>
 
 <p align="center">
-A fast, local-first Markdown notepad in Rust.<br>
-Plain <code>.md</code> files in a folder, styled as you type, linked like Obsidian, with on-device intelligence and no Electron.
+<b>See what your AI agent did to your notes, and take it back.</b><br>
+A fast, local-first Markdown app in Rust, with a command line that works beside any editor.
 </p>
 
 <p align="center">
@@ -19,9 +19,24 @@ Plain <code>.md</code> files in a folder, styled as you type, linked like Obsidi
   <img src="docs/screenshots/editor-light.png" alt="Quire editing a note, with the file list on the left and backlinks, related notes and the outline on the right">
 </picture>
 
+An agent rewrites a plan, drops a sentence you wrote, and copies a wrong claim into other notes. Git shows you the changed lines. Quire also shows which of the removed sentences may be yours and what the agent had read, and undoes the session while keeping what you typed since.
+
+![Guard reports what Claude Code changed in two notes, says where a sentence came from, and undoes the session while a line typed later stays](docs/screenshots/guard.gif)
+
+```sh
+quire-cli guard on ~/notes        # then start Claude Code in that folder
+quire-cli guard report            # what it changed, and what it removed that may be yours
+quire-cli guard why Plan.md:3     # who wrote this line, when and from what
+quire-cli guard undo --write      # take it back; without --write you see what it would do
+```
+
+**Guard** works with Claude Code and any editor. It sees only what happens while it is on, and it never blocks the agent ([what it can tell](docs/agents.md#agents-that-edit-the-files-themselves), [how it is tested](docs/guard-tested.md)). Found a sentence that is false? **Mark it**, and Quire lists what rests on it and suggests the correction where the same sentence stands.
+
+The app is a full Markdown editor: plain `.md` files in a folder, styled as you type, linked like Obsidian, with search and answers from your own notes, and no Electron.
+
 **Open source, all of it.** The app, the CLI, the importers and the sync server are licensed under the [GNU AGPL v3 or later](LICENSE). Your notes are plain files you own. An optional, paid **managed sync** service will fund development later. You can always sync your folder with iCloud, Dropbox, Syncthing or Git instead, or run the sync server yourself.
 
-[Install](#install) · [Features](#what-it-does) · [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/BhanuNexus/quire/discussions)
+[Install](#install) · [Features](#what-it-does) · [What Quire stores and sends](docs/what-quire-changes.md) · [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/BhanuNexus/quire/discussions)
 
 ## Install
 
@@ -126,6 +141,7 @@ cargo build --release -p quire-desktop --no-default-features   # ~45 MiB; the fu
 | Area | Features |
 |---|---|
 | AI agents, under review | Agents' edits to your notes arrive as suggestions shown in the note (struck-through lines, their version underneath) to accept, reject or edit change by change. The Inbox (Alt+I) collects them; Agent activity shows every run with "Revert run". Per-folder permissions, `AGENTS.md` approval, vault checks |
+| Guard for Claude Code | `quire-cli guard` records what Claude Code does to a folder of Markdown files, reports it, says who wrote a line, and undoes a session while your own edits stay ([guide](docs/agents.md#agents-that-edit-the-files-themselves)) |
 | Locked folders | Lock a folder (say `Journal/`) and its notes and files are stored encrypted on disk with your passphrase (XChaCha20-Poly1305, Argon2id); the rest of the vault stays plain Markdown. Unlocked notes are decrypted in memory only, and while unlocked they are in your tasks, agenda, views, graph, backlinks and reminders, with their pictures shown; folders lock on demand, after idle time and on quit. A recovery key is shown once. Agents and the web app never see a locked folder; sync carries the encrypted files ([how it works](docs/design/0.11-secure.md)) |
 | False sentences | Choose "This sentence is false…" and say what is true instead. Quire lists every sentence written from it, flags them in your notes, tells your agents, and suggests the correction for you to review ([how it works](docs/design/0.15-take-it-back.md)) |
 | Sentences to check | A shield marks each sentence that rests on a captured page or an import nobody has checked. Press it to see who wrote the sentence, when and from which note, and say "I checked this", with undo. "What agents have read" lists the notes each agent read in the last 30 days ([how it works](docs/design/0.15-origins.md)) |
