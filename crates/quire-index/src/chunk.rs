@@ -7,6 +7,7 @@ use quire_markdown::{extract, outline};
 use quire_vault::NotePath;
 
 pub const MAX_WORDS: usize = 350;
+const MIN_WORDS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
@@ -65,13 +66,18 @@ pub fn chunk_note(path: &NotePath, src: &str) -> Vec<Chunk> {
 
 fn push(out: &mut Vec<Chunk>, path: &NotePath, title: &str, heading: Option<&String>, src: &str, range: Range<usize>) {
     let plain = extract(&src[range.clone()]).plain;
-    if plain.split_whitespace().count() < 3 {
+    if plain.split_whitespace().count() < MIN_WORDS {
         return;
     }
-    out.push(Chunk { path: path.clone(), heading: heading.cloned(), range, text: text_of(title, heading.map(String::as_str), &plain) });
+    out.push(Chunk {
+        path: path.clone(),
+        heading: heading.cloned(),
+        range,
+        text: prose_under_its_title(title, heading.map(String::as_str), &plain),
+    });
 }
 
-fn text_of(title: &str, heading: Option<&str>, plain: &str) -> String {
+fn prose_under_its_title(title: &str, heading: Option<&str>, plain: &str) -> String {
     let ctx = match heading {
         Some(h) if h != title => format!("{title} — {h}\n"),
         _ => format!("{title}\n"),
@@ -81,7 +87,7 @@ fn text_of(title: &str, heading: Option<&str>, plain: &str) -> String {
 
 pub fn passage_text(path: &NotePath, heading: Option<&str>, src: &str, range: Range<usize>) -> Option<String> {
     let part = src.get(range)?;
-    Some(text_of(path.stem(), heading, &extract(part).plain))
+    Some(prose_under_its_title(path.stem(), heading, &extract(part).plain))
 }
 
 #[cfg(test)]

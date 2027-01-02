@@ -92,8 +92,8 @@ pub struct Scope {
     build: u64,
     notes: DocStats,
     pages: DocStats,
-    unsure: Vec<DocId>,
-    unsure_pages: bool,
+    undecided_notes: Vec<DocId>,
+    undecided_pages: bool,
     verdict: Verdict,
 }
 
@@ -116,7 +116,7 @@ impl Verdict {
 struct FitKey {
     fitted: usize,
     build: u64,
-    ghosts: usize,
+    left_but_still_fitted: usize,
 }
 
 impl std::fmt::Debug for Scope {
@@ -140,8 +140,8 @@ impl Scope {
             build: ix.build(),
             notes: DocStats::default(),
             pages: DocStats::default(),
-            unsure: Vec::new(),
-            unsure_pages: false,
+            undecided_notes: Vec::new(),
+            undecided_pages: false,
             verdict: Verdict::default(),
         };
         let ids: Vec<DocId> = (0..ix.fulltext().doc_slots()).filter_map(|i| u32::try_from(i).ok().map(DocId)).collect();
@@ -152,18 +152,18 @@ impl Scope {
 
     fn refresh(&mut self, ix: &Index, visible: Visible) {
         self.visible = visible;
-        if self.unsure.is_empty() && !self.unsure_pages {
+        if self.undecided_notes.is_empty() && !self.undecided_pages {
             return;
         }
-        let ids = std::mem::take(&mut self.unsure);
+        let ids = std::mem::take(&mut self.undecided_notes);
         self.patch_notes(ix, &ids, true);
-        if self.unsure_pages {
+        if self.undecided_pages {
             self.rebuild_pages(ix, true);
         }
     }
 
     pub const fn undecided(&self) -> bool {
-        !self.unsure.is_empty() || self.unsure_pages
+        !self.undecided_notes.is_empty() || self.undecided_pages
     }
 
     pub(crate) fn may_use(&self, fit: &FitSet) -> bool {
@@ -174,46 +174,46 @@ impl Scope {
         {
             return yes;
         }
-        let yes =
-            fit.ids.iter().all(|id| self.notes.contains(*id)) && fit.ghosts.iter().all(|p| (self.visible)(p, &[], true).unwrap_or(false));
+        let yes = fit.still_indexed.iter().all(|id| self.notes.contains(*id))
+            && fit.left_but_still_fitted.iter().all(|p| (self.visible)(p, &[], true).unwrap_or(false));
         *cached = Some((key, yes));
         yes
     }
 
-    fn note_slot(&self, ix: &Index, id: DocId, storage: bool) -> Option<(Slot, f32)> {
+    fn note_slot(&self, ix: &Index, id: DocId, may_read_vault: bool) -> Option<(Slot, f32)> {
         let ft = ix.fulltext();
         let (Some(path), Some(len)) = (ft.path_of(id), ft.doc_len(id)) else { return Some((Slot::Free, 0.0)) };
         let tags = ix.get(path).map_or(&[][..], |r| r.tags.as_slice());
-        Some(if (self.visible)(path, tags, storage)? { (Slot::Member, len) } else { (Slot::Hidden, 0.0) })
+        Some(if (self.visible)(path, tags, may_read_vault)? { (Slot::Member, len) } else { (Slot::Hidden, 0.0) })
     }
 
-    pub(crate) fn patch_notes(&mut self, ix: &Index, ids: &[DocId], storage: bool) {
+    pub(crate) fn patch_notes(&mut self, ix: &Index, ids: &[DocId], may_read_vault: bool) {
         self.verdict.clear();
         for id in ids {
-            self.unsure.retain(|u| u != id);
-            if let Some((slot, len)) = self.note_slot(ix, *id, storage) {
+            self.undecided_notes.retain(|u| u != id);
+            if let Some((slot, len)) = self.note_slot(ix, *id, may_read_vault) {
                 self.notes.set(*id, slot, len);
             } else {
                 self.notes.set(*id, Slot::Hidden, 0.0);
-                self.unsure.push(*id);
+                self.undecided_notes.push(*id);
             }
         }
     }
 
-    pub(crate) fn rebuild_pages(&mut self, ix: &Index, storage: bool) {
+    pub(crate) fn rebuild_pages(&mut self, ix: &Index, may_read_vault: bool) {
         self.verdict.clear();
         let at = ix.attachment_fulltext();
         let mut pages = DocStats::default();
-        self.unsure_pages = false;
+        self.undecided_pages = false;
         for i in 0..at.doc_slots() {
             let id = DocId(u32::try_from(i).unwrap_or(u32::MAX));
             let (Some(file), Some(len)) = (at.path_of(id).and_then(page_file), at.doc_len(id)) else { continue };
-            match (self.visible)(&file, &[], storage) {
+            match (self.visible)(&file, &[], may_read_vault) {
                 Some(true) => pages.set(id, Slot::Member, len),
                 Some(false) => pages.set(id, Slot::Hidden, 0.0),
                 None => {
                     pages.set(id, Slot::Hidden, 0.0);
-                    self.unsure_pages = true;
+                    self.undecided_pages = true;
                 }
             }
         }
@@ -302,21 +302,21 @@ impl Index {
 pub(crate) struct FitSet {
     fitted: Arc<[NotePath]>,
     build: u64,
-    ids: Vec<DocId>,
-    ghosts: Vec<NotePath>,
+    still_indexed: Vec<DocId>,
+    left_but_still_fitted: Vec<NotePath>,
 }
 
 impl FitSet {
     pub(crate) fn of(model: &Arc<crate::semantic::SemanticIndex>, ix: &Index) -> Self {
-        let (mut ids, mut ghosts) = (Vec::new(), Vec::new());
+        let (mut ids, mut left_but_still_fitted) = (Vec::new(), Vec::new());
         for p in model.fitted() {
             match ix.doc_id(p) {
                 Some(id) => ids.push(id),
-                None => ghosts.push(p.clone()),
+                None => left_but_still_fitted.push(p.clone()),
             }
         }
         ids.sort_unstable();
-        Self { fitted: model.fitted_arc(), build: ix.build(), ids, ghosts }
+        Self { fitted: model.fitted_arc(), build: ix.build(), still_indexed: ids, left_but_still_fitted }
     }
 
     pub(crate) fn is_for(&self, model: &Arc<crate::semantic::SemanticIndex>, ix: &Index) -> bool {
@@ -324,15 +324,19 @@ impl FitSet {
     }
 
     fn key(&self) -> FitKey {
-        FitKey { fitted: Arc::as_ptr(&self.fitted).cast::<NotePath>() as usize, build: self.build, ghosts: self.ghosts.len() }
+        FitKey {
+            fitted: Arc::as_ptr(&self.fitted).cast::<NotePath>() as usize,
+            build: self.build,
+            left_but_still_fitted: self.left_but_still_fitted.len(),
+        }
     }
 
     pub(crate) fn removed(&mut self, build: u64, id: DocId, path: &NotePath) {
         if self.build == build
-            && let Ok(i) = self.ids.binary_search(&id)
+            && let Ok(i) = self.still_indexed.binary_search(&id)
         {
-            self.ids.remove(i);
-            self.ghosts.push(path.clone());
+            self.still_indexed.remove(i);
+            self.left_but_still_fitted.push(path.clone());
         }
     }
 }

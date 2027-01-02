@@ -50,7 +50,7 @@ fn index_of(notes: &BTreeMap<NotePath, String>, pdfs: &[AttachmentText]) -> Inde
     ix
 }
 
-fn hits(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
+fn everything_told_of_searches(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
     let mut out = String::new();
     for q in queries {
         for h in ix.search_in(q, 50, scope) {
@@ -119,14 +119,27 @@ fn a_word_only_in_hidden_notes_changes_nothing_a_view_ranks() {
     let not_private = |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/");
     let v = view(&full, not_private);
     let queries: Vec<String> = ["shared", "shared words", "words", "secretzq", "sh", "secret", "plan"].map(String::from).to_vec();
-    assert_eq!(hits(&full, ScopeRead::View(&v), &queries), hits(&mine, ScopeRead::Full, &queries));
-    assert_ne!(hits(&full, ScopeRead::Full, &queries), hits(&mine, ScopeRead::Full, &queries));
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&v), &queries),
+        everything_told_of_searches(&mine, ScopeRead::Full, &queries)
+    );
+    assert_ne!(
+        everything_told_of_searches(&full, ScopeRead::Full, &queries),
+        everything_told_of_searches(&mine, ScopeRead::Full, &queries),
+        "hidden words count in the whole index"
+    );
     let narrower = view(&full, move |p: &NotePath, t: &[String]| not_private(p, t) && !p.as_str().starts_with("wiki/"));
     assert_ne!(v.notes().n(), narrower.notes().n());
     let only: BTreeMap<NotePath, String> =
         visible.iter().filter(|(p, _)| !p.as_str().starts_with("wiki/")).map(|(p, t)| (p.clone(), t.clone())).collect();
-    assert_eq!(hits(&full, ScopeRead::View(&narrower), &queries), hits(&index_of(&only, &[]), ScopeRead::Full, &queries));
-    assert_ne!(hits(&full, ScopeRead::View(&narrower), &queries), hits(&full, ScopeRead::View(&v), &queries));
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&narrower), &queries),
+        everything_told_of_searches(&index_of(&only, &[]), ScopeRead::Full, &queries)
+    );
+    assert_ne!(
+        everything_told_of_searches(&full, ScopeRead::View(&narrower), &queries),
+        everything_told_of_searches(&full, ScopeRead::View(&v), &queries)
+    );
 }
 
 #[test]
@@ -160,7 +173,11 @@ fn keyword_scope_ranks_like_an_index_of_its_notes() {
         let kept_pdfs: Vec<AttachmentText> = pdfs.iter().filter(|a| visible(&a.path, &[])).cloned().collect();
         let mine = index_of(&kept, &kept_pdfs);
         let queries: Vec<String> = (0..6).map(|_| random_query(&mut rng)).collect();
-        assert_eq!(hits(&full, ScopeRead::View(&v), &queries), hits(&mine, ScopeRead::Full, &queries), "case {case}, rule {rule}");
+        assert_eq!(
+            everything_told_of_searches(&full, ScopeRead::View(&v), &queries),
+            everything_told_of_searches(&mine, ScopeRead::Full, &queries),
+            "case {case}, rule {rule}"
+        );
         assert_eq!(v.hides_nothing(), kept.len() == notes.len() && kept_pdfs.len() == pdfs.len());
     }
 }
@@ -169,7 +186,7 @@ fn keyword_scope_ranks_like_an_index_of_its_notes() {
 fn prefix_completions_count_only_members() {
     let mut all: BTreeMap<NotePath, String> = BTreeMap::new();
     let mut hidden = String::new();
-    for i in 0..70 {
+    for i in 0..crate::fulltext::MAX_PREFIX_COMPLETIONS + 6 {
         let _ = write!(hidden, "zz{i:03}a ");
     }
     all.insert(np("Private/H.md"), format!("# H\n\n{hidden}\n"));
@@ -179,7 +196,10 @@ fn prefix_completions_count_only_members() {
     let full = index_of(&all, &[]);
     let v = view(&full, |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/"));
     let q = ["zz".to_string(), "zzv".to_string()];
-    assert_eq!(hits(&full, ScopeRead::View(&v), &q), hits(&index_of(&visible, &[]), ScopeRead::Full, &q));
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&v), &q),
+        everything_told_of_searches(&index_of(&visible, &[]), ScopeRead::Full, &q)
+    );
     assert_eq!(full.search_in("zz", 5, ScopeRead::View(&v)).len(), 1);
 }
 
@@ -235,9 +255,9 @@ fn at_most_32_views_and_a_dropped_one_comes_back_the_same() {
     for round in 0..3 {
         for i in 0..40u8 {
             let sc = svc.scoped([i; 32], rule(i));
-            let got = hits(sc.index(), sc.scope(), &["rope".to_string(), "tree".to_string()]);
+            let got = everything_told_of_searches(sc.index(), sc.scope(), &["rope".to_string(), "tree".to_string()]);
             let fresh = Scope::build(sc.index(), rule(i));
-            assert_eq!(got, hits(sc.index(), ScopeRead::View(&fresh), &["rope".to_string(), "tree".to_string()]));
+            assert_eq!(got, everything_told_of_searches(sc.index(), ScopeRead::View(&fresh), &["rope".to_string(), "tree".to_string()]));
             if round == 0 {
                 first.insert(i, got);
             } else {
@@ -293,13 +313,13 @@ fn an_empty_note_is_a_member() {
     assert!(ScopeRead::View(&all).meaning(), "a view that hides nothing keeps meaning search");
     assert!(ScopeRead::View(&all).has_note(&ix, &np("🙂.md")));
     let q: Vec<String> = ["ropes", "ro", "trees"].map(String::from).to_vec();
-    assert_eq!(hits(&ix, ScopeRead::View(&all), &q), hits(&ix, ScopeRead::Full, &q));
+    assert_eq!(everything_told_of_searches(&ix, ScopeRead::View(&all), &q), everything_told_of_searches(&ix, ScopeRead::Full, &q));
     let mine: BTreeMap<NotePath, String> =
         notes.iter().filter(|(p, _)| !p.as_str().starts_with("Private/")).map(|(p, t)| (p.clone(), t.clone())).collect();
     let fresh = index_of(&mine, &[]);
     let part = view(&ix, |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/"));
     assert_eq!(part.notes().n(), fresh.fulltext().doc_count());
-    assert_eq!(hits(&ix, ScopeRead::View(&part), &q), hits(&fresh, ScopeRead::Full, &q));
+    assert_eq!(everything_told_of_searches(&ix, ScopeRead::View(&part), &q), everything_told_of_searches(&fresh, ScopeRead::Full, &q));
     assert!(!ScopeRead::View(&part).meaning());
 }
 
@@ -332,7 +352,10 @@ fn meaning_comes_back_only_after_a_refit() {
         assert!(sc.semantic().is_none(), "the model was fitted with the hidden note");
         assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().all(|h| !h.by_meaning));
     }
-    assert!(svc.scoped([4u8; 32], crate::scope::visible(|_: &NotePath, _: &[String]| true)).semantic().is_some());
+    assert!(
+        svc.scoped([4u8; 32], crate::scope::visible(|_: &NotePath, _: &[String]| true)).semantic().is_some(),
+        "a caller who may read every fitted note keeps meaning"
+    );
     go.send(()).unwrap();
     svc.refit_semantic();
     assert!(svc.semantic_fits() > fitted);
@@ -349,13 +372,13 @@ fn the_worker_never_asks_for_a_storage_call() {
     svc.flush();
     let me = std::thread::current().id();
     let off_thread = Arc::new(AtomicBool::new(false));
-    let caller = |locked: bool| -> Visible {
+    let caller = |new_folder_is_locked: bool| -> Visible {
         let seen = Arc::clone(&off_thread);
         Arc::new(move |p: &NotePath, _: &[String], storage: bool| {
             let in_a = p.as_str().starts_with("A/");
             if storage {
                 seen.fetch_or(std::thread::current().id() != me, Ordering::Relaxed);
-                Some(in_a || !locked)
+                Some(in_a || !new_folder_is_locked)
             } else {
                 in_a.then_some(true)
             }
@@ -366,7 +389,7 @@ fn the_worker_never_asks_for_a_storage_call() {
     svc.upsert(np("New/y.md"), "# Y\nrope tree\n".into());
     svc.flush();
     let sc = svc.scoped(key, caller(false));
-    assert!(!sc.view().undecided(), "the caller decided it");
+    assert!(!sc.view().undecided(), "this caller's predicate decided it, not the one made while the folder was locked");
     assert_eq!(sc.view().notes().n(), 2);
     assert_eq!(sc.search("tree", 5).len(), 1);
     drop(sc);
@@ -406,8 +429,9 @@ fn fresh_view_waits_for_a_refit(svc: &IndexService, go: &crossbeam_channel::Send
         assert!(sc.semantic().is_none(), "{how}: the model was fitted with the removed note");
         assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().all(|h| !h.by_meaning), "{how}");
     }
-    go.send(()).unwrap();
-    go.send(()).unwrap();
+    let (build_waiting_after_a_load, refit) = ((), ());
+    go.send(build_waiting_after_a_load).unwrap();
+    go.send(refit).unwrap();
     svc.refit_semantic();
     assert!(svc.semantic_fits() > fitted, "{how}");
     assert!(svc.scoped(key, no_private()).semantic().is_some(), "{how}: refitted without the note");

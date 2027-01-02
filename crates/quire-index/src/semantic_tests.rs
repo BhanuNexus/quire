@@ -87,7 +87,7 @@ fn rows_are_folded_in_and_a_refit_equals_a_fresh_build() {
         }
     }
     let before = svc.semantic_fits();
-    assert!(before >= fits);
+    assert!(before >= fits, "the rule may have refitted on the way");
     svc.refit_semantic();
     assert_eq!(svc.semantic_fits(), before + 1);
     let fresh = SemanticIndex::fit_lsa(chunks_now(&svc));
@@ -129,7 +129,7 @@ fn the_refit_rule() {
     assert!(!s.due(10_000, now), "nothing blind");
     s.blind(1, std::time::Duration::from_millis(5));
     s.blind_refit_at(now);
-    assert!(!s.due(10_000, now + std::time::Duration::from_secs(59)));
+    assert!(!s.due(10_000, now + std::time::Duration::from_secs(59)), "within a minute of the last refit for blind passages");
     assert!(s.due(10_000, now + std::time::Duration::from_mins(1)));
 }
 
@@ -295,6 +295,10 @@ fn f16_round_trips() {
     assert!(f16_value(f16_bits(1e6)).is_infinite());
 }
 
+fn words_the_model_knows(day: usize) -> String {
+    format!("# Day {day}\nThe automobile engine and the road. {}", WORDS.join(" "))
+}
+
 #[test]
 fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     let svc = IndexService::spawn();
@@ -305,7 +309,8 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
         ("Private/s.md".into(), "# S\nThe automobile secret is a vehicle engine road.".into()),
     ];
     let mut rng = Rng(3);
-    files.extend((0..400).map(|i| (format!("Filler/F{i}.md"), text(&mut rng))));
+    let enough_that_20_saves_are_under_a_tenth = 400;
+    files.extend((0..enough_that_20_saves_are_under_a_tenth).map(|i| (format!("Filler/F{i}.md"), text(&mut rng))));
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     svc.load(Vault::in_memory(&refs));
     svc.flush_semantic();
@@ -317,7 +322,7 @@ fn a_removed_hidden_note_stays_fitted_until_a_refit() {
     assert!(sem.passages().all(|(_, p)| !p.path.as_str().starts_with("Private/")), "its rows went");
     assert!(sem.fitted().iter().any(|p| p.as_str() == "Private/s.md"), "it stays fitted");
     for i in 0..20 {
-        svc.upsert(np(&format!("Day {i}.md")), format!("# Day {i}\nThe automobile engine and the road. {}", WORDS.join(" ")));
+        svc.upsert(np(&format!("Day {i}.md")), words_the_model_knows(i));
         svc.flush_semantic();
         for key in [[1; 32], [2 + u8::try_from(i).unwrap_or(0); 32]] {
             let sc = svc.scoped(key, Arc::clone(&no_private));

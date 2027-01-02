@@ -41,10 +41,10 @@ impl CrossLinks {
                 links.push((to, Backlink { from: from.path.clone(), link: link.clone(), context }));
             }
         };
-        let mut linking: Vec<&NotePath> = main.graph().unresolved().into_iter().flat_map(|(_, f)| f.iter()).collect();
-        linking.sort();
-        linking.dedup();
-        for p in linking {
+        let mut notes_with_unresolved_links: Vec<&NotePath> = main.graph().unresolved().into_iter().flat_map(|(_, f)| f.iter()).collect();
+        notes_with_unresolved_links.sort();
+        notes_with_unresolved_links.dedup();
+        for p in notes_with_unresolved_links {
             if let Some(r) = main.get(p) {
                 add(r, main.source(p), main, extra);
             }
@@ -211,10 +211,10 @@ mod tests {
         assert_eq!(j.paths().len(), 4);
         assert!(j.is_extra(&NotePath::new("Journal/Old.md")) && !j.is_extra(&NotePath::new("Plain.md")));
         assert_eq!(j.resolve("Day", None), Some(NotePath::new("Journal/Day.md")));
-        let m = Joined::main_only(&main);
-        assert!(m.backlinks(&NotePath::new("Plain.md")).iter().all(|b| !b.from.as_str().starts_with("Journal/")));
-        assert_eq!(m.tasks(false).len(), 1);
-        assert!(m.get(&NotePath::new("Journal/Day.md")).is_none());
+        let vault_index_alone = Joined::main_only(&main);
+        assert!(vault_index_alone.backlinks(&NotePath::new("Plain.md")).iter().all(|b| !b.from.as_str().starts_with("Journal/")));
+        assert_eq!(vault_index_alone.tasks(false).len(), 1);
+        assert!(vault_index_alone.get(&NotePath::new("Journal/Day.md")).is_none());
     }
 
     #[test]
@@ -232,8 +232,10 @@ mod tests {
         assert_eq!(r.incoming(&p("Plain.md")).iter().filter(|e| e.field == "supports").count(), 1);
         assert_eq!(r.trails(&p("Own.md"), 3, 10), [vec![p("Journal/Day.md"), p("Plain.md"), p("Own.md")]]);
         assert_eq!(r.siblings(&p("Plain.md")), [p("Journal/Kid.md")]);
-        let m = Joined::main_only(&main);
-        assert_eq!(m.relations().parents(&p("Plain.md")), Vec::<&NotePath>::new());
-        assert!(m.relations().trails(&p("Own.md"), 3, 10).iter().all(|t| t.iter().all(|q| !q.as_str().starts_with("Journal/"))));
+        let vault_index_alone = Joined::main_only(&main);
+        assert_eq!(vault_index_alone.relations().parents(&p("Plain.md")), Vec::<&NotePath>::new());
+        assert!(
+            vault_index_alone.relations().trails(&p("Own.md"), 3, 10).iter().all(|t| t.iter().all(|q| !q.as_str().starts_with("Journal/")))
+        );
     }
 }

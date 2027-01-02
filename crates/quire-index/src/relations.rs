@@ -216,7 +216,13 @@ impl Relation {
     }
 }
 
-pub(crate) type DerivedEdge = (NotePath, String, NotePath, NotePath);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DerivedEdge {
+    pub(crate) from: NotePath,
+    pub(crate) field: String,
+    pub(crate) to: NotePath,
+    pub(crate) origin: NotePath,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct Relations {
@@ -226,7 +232,8 @@ pub struct Relations {
     has_hierarchy: bool,
 }
 
-const WALK_CAP: usize = 5000;
+const MAX_WALK_STEPS: usize = 5000;
+const TRAILS_COMPARED_PER_TRAIL_KEPT: usize = 4;
 
 impl Relations {
     pub(crate) fn build(edges: Vec<(NotePath, String, NotePath)>, derived: Vec<DerivedEdge>, cfg: &LinkConfig) -> Self {
@@ -234,7 +241,7 @@ impl Relations {
         let mut r = Self::default();
         let mut seen: HashSet<(NotePath, String, NotePath, bool)> = HashSet::new();
         let mut implied = Vec::new();
-        let all = edges.into_iter().map(|e| (e, None)).chain(derived.into_iter().map(|(f, k, t, o)| ((f, k, t), Some(o))));
+        let all = edges.into_iter().map(|e| (e, None)).chain(derived.into_iter().map(|d| ((d.from, d.field, d.to), Some(d.origin))));
         for ((from, field, to), origin) in all {
             let is_derived = origin.is_some();
             if !is_derived {
@@ -259,7 +266,8 @@ impl Relations {
         for (from, h, to, origin) in implied {
             let field = cfg.field_for(h);
             let list = r.out.entry(from.clone()).or_default();
-            if list.iter().any(|e| e.hier == Some(h) && e.to == to) || !seen.insert((from, field.clone(), to.clone(), true)) {
+            let written_both_ways = list.iter().any(|e| e.hier == Some(h) && e.to == to);
+            if written_both_ways || !seen.insert((from, field.clone(), to.clone(), true)) {
                 continue;
             }
             list.push(Relation { field, hier: Some(h), to, implied: true, derived: false, origin });
@@ -289,8 +297,16 @@ impl Relations {
         let mut edges: Vec<(NotePath, String, NotePath)> =
             parts.iter().flat_map(|r| r.written().map(|(f, field, t)| (f.clone(), field.to_string(), t.clone()))).collect();
         edges.extend(cross);
-        let derived =
-            parts.iter().flat_map(|r| r.derived().map(|(f, field, t, o)| (f.clone(), field.to_string(), t.clone(), o.clone()))).collect();
+        let derived = parts
+            .iter()
+            .flat_map(|r| r.derived())
+            .map(|(from, field, to, origin)| DerivedEdge {
+                from: from.clone(),
+                field: field.to_string(),
+                to: to.clone(),
+                origin: origin.clone(),
+            })
+            .collect();
         Self::build(edges, derived, cfg)
     }
 
@@ -347,7 +363,7 @@ impl Relations {
         let mut steps = 0;
         while let Some((p, d)) = queue.pop_front() {
             steps += 1;
-            if d >= depth || steps > WALK_CAP {
+            if d >= depth || steps > MAX_WALK_STEPS {
                 continue;
             }
             for n in self.related(p, h) {
@@ -384,7 +400,7 @@ impl Relations {
         let mut stack: Vec<Vec<&NotePath>> = vec![vec![p]];
         while let Some(path) = stack.pop() {
             steps += 1;
-            if steps > WALK_CAP || out.len() >= max_paths * 4 {
+            if steps > MAX_WALK_STEPS || out.len() >= max_paths * TRAILS_COMPARED_PER_TRAIL_KEPT {
                 break;
             }
             let last = *path.last().expect("never empty");
@@ -531,7 +547,7 @@ x = 1
         let cfg: LinkConfig = prefs.section(SECTION);
         assert_eq!(cfg.color_of("supports"), Some([0x2e, 0x7d, 0x32]));
         cfg.store(&mut prefs).unwrap();
-        assert_eq!(prefs.to_text(), HAND);
+        assert_eq!(prefs.to_text(), HAND, "saving what was read changes nothing");
         let mut edited = cfg.clone();
         edited.implied = false;
         edited.down = vec!["child".into(), "kid".into()];
@@ -594,6 +610,6 @@ x = 1
         let t = "format = 1\n[links]\n# hand\nup = [ 'up' , 'parent' ]\nimplied = true\n";
         let mut p = quire_vault::VaultPrefs::parse(t).unwrap();
         LinkConfig::default().store(&mut p).unwrap();
-        assert_eq!(p.to_text(), t);
+        assert_eq!(p.to_text(), t, "odd spacing stays when nothing changed");
     }
 }

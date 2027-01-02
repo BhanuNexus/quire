@@ -8,9 +8,11 @@ use quire_vault::NotePath;
 
 use crate::graph::Resolver;
 use crate::record::NoteRecord;
-use crate::relations::LinkConfig;
+use crate::relations::{DerivedEdge, LinkConfig};
 
-type Edge = crate::relations::DerivedEdge;
+fn edge(from: &NotePath, field: &str, to: &NotePath, origin: &NotePath) -> DerivedEdge {
+    DerivedEdge { from: from.clone(), field: field.to_string(), to: to.clone(), origin: origin.clone() }
+}
 
 fn flag(rec: &NoteRecord, key: &str) -> bool {
     rec.properties.get(key).and_then(|v| v.as_str()).is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
@@ -32,8 +34,8 @@ pub(crate) fn derive<'a>(
     source: &dyn Fn(&NotePath) -> Option<&'a str>,
     resolver: &Resolver,
     cfg: &LinkConfig,
-) -> Vec<Edge> {
-    let mut out: Vec<Edge> = Vec::new();
+) -> Vec<DerivedEdge> {
+    let mut out: Vec<DerivedEdge> = Vec::new();
     let notes: Vec<&NoteRecord> = records.clone().filter(|r| has_bc_keys(r)).collect();
     let default_field = cfg.field_for(crate::Hier::Down);
     let mut tag_index: Option<BTreeMap<String, Vec<&NoteRecord>>> = None;
@@ -43,7 +45,7 @@ pub(crate) fn derive<'a>(
             let tag = tag.trim_start_matches('#').to_lowercase();
             let field = text(rec, "BC-tag-note-field").map_or_else(|| default_field.clone(), normalize_key);
             let exact = flag(rec, "BC-tag-note-exact");
-            let by_tag = tag_index.get_or_insert_with(|| {
+            let by_tag_and_its_parents = tag_index.get_or_insert_with(|| {
                 let mut m: BTreeMap<String, Vec<&NoteRecord>> = BTreeMap::new();
                 for r in records.clone() {
                     for t in &r.tags {
@@ -60,12 +62,12 @@ pub(crate) fn derive<'a>(
                 }
                 m
             });
-            let hits = by_tag.get(&tag).into_iter().flatten();
+            let hits = by_tag_and_its_parents.get(&tag).into_iter().flatten();
             for r in hits {
                 if r.path == rec.path || (exact && !r.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))) {
                     continue;
                 }
-                out.push((rec.path.clone(), field.clone(), r.path.clone(), rec.path.clone()));
+                out.push(edge(&rec.path, &field, &r.path, &rec.path));
             }
         }
         if let Some(field) = text(rec, "BC-folder-note-field") {
@@ -84,12 +86,7 @@ pub(crate) fn derive<'a>(
             };
             for (f, members) in &*by_folder {
                 if below(f) {
-                    out.extend(
-                        members
-                            .iter()
-                            .filter(|r| r.path != rec.path)
-                            .map(|r| (rec.path.clone(), field.clone(), r.path.clone(), rec.path.clone())),
-                    );
+                    out.extend(members.iter().filter(|r| r.path != rec.path).map(|r| edge(&rec.path, &field, &r.path, &rec.path)));
                 }
             }
         }
@@ -116,16 +113,16 @@ pub(crate) fn derive<'a>(
                 && !parent.is_empty()
                 && let Some(p) = by_stem.get(&parent.to_lowercase())
             {
-                out.push((r.path.clone(), field.clone(), (*p).clone(), r.path.clone()));
+                out.push(edge(&r.path, &field, p, &r.path));
             }
         }
     }
     out.sort();
-    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
+    out.dedup_by(|a, b| a.from == b.from && a.field == b.field && a.to == b.to);
     out
 }
 
-fn first_wikilink(line: &str) -> Option<(&str, &str)> {
+fn text_before_and_target_of_first_wikilink(line: &str) -> Option<(&str, &str)> {
     let open = line.find("[[")?;
     let rest = &line[open + 2..];
     let close = rest.find("]]")?;
@@ -134,7 +131,7 @@ fn first_wikilink(line: &str) -> Option<(&str, &str)> {
     (!target.is_empty()).then_some((&line[..open], target))
 }
 
-fn list_item(trimmed: &str) -> Option<&str> {
+fn after_list_marker(trimmed: &str) -> Option<&str> {
     let t = trimmed.strip_prefix(['-', '*', '+']).or_else(|| {
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
         (digits > 0).then(|| trimmed[digits..].strip_prefix(['.', ')'])).flatten()
@@ -152,7 +149,7 @@ fn body_start(src: &str) -> usize {
     quire_markdown::frontmatter::fences(src).map_or(0, |f| f.body_start())
 }
 
-const LIST_CAP: usize = 5000;
+const MAX_LIST_ITEMS: usize = 5000;
 
 fn list_edges(
     rec: &NoteRecord,
@@ -161,10 +158,10 @@ fn list_edges(
     neighbour: Option<&str>,
     exclude_index: bool,
     resolver: &Resolver,
-    out: &mut Vec<Edge>,
+    out: &mut Vec<DerivedEdge>,
 ) {
-    let mut stack: Vec<(usize, NotePath)> = Vec::new();
-    let mut last_at: HashMap<usize, NotePath> = HashMap::new();
+    let mut open_items_by_indent: Vec<(usize, NotePath)> = Vec::new();
+    let mut last_note_at_indent: HashMap<usize, NotePath> = HashMap::new();
     let mut fence: Option<char> = None;
     let mut items = 0;
     for line in src[body_start(src)..].lines() {
@@ -177,35 +174,35 @@ fn list_edges(
             continue;
         }
         let indent = line.chars().take_while(|c| matches!(c, ' ' | '\t')).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
-        let Some(rest) = list_item(trimmed) else {
+        let Some(rest) = after_list_marker(trimmed) else {
             if trimmed.is_empty() {
                 continue;
             }
-            stack.clear();
-            last_at.clear();
+            open_items_by_indent.clear();
+            last_note_at_indent.clear();
             continue;
         };
-        let Some((before, target)) = first_wikilink(rest) else { continue };
+        let Some((before, target)) = text_before_and_target_of_first_wikilink(rest) else { continue };
         let Some(to) = resolver.resolve(target, Some(&rec.path)) else { continue };
         items += 1;
-        if items > LIST_CAP {
+        if items > MAX_LIST_ITEMS {
             break;
         }
         let own = field_prefix(before).unwrap_or_else(|| field.to_string());
-        while stack.last().is_some_and(|(i, _)| *i >= indent) {
-            stack.pop();
+        while open_items_by_indent.last().is_some_and(|(i, _)| *i >= indent) {
+            open_items_by_indent.pop();
         }
-        last_at.retain(|i, _| *i <= indent);
-        match stack.last() {
-            Some((_, parent)) => out.push((parent.clone(), own, to.clone(), rec.path.clone())),
-            None if !exclude_index => out.push((rec.path.clone(), own, to.clone(), rec.path.clone())),
+        last_note_at_indent.retain(|i, _| *i <= indent);
+        match open_items_by_indent.last() {
+            Some((_, parent)) => out.push(edge(parent, &own, &to, &rec.path)),
+            None if !exclude_index => out.push(edge(&rec.path, &own, &to, &rec.path)),
             None => {}
         }
-        if let (Some(n), Some(prev)) = (neighbour, last_at.get(&indent)) {
-            out.push((prev.clone(), n.to_string(), to.clone(), rec.path.clone()));
+        if let (Some(n), Some(prev)) = (neighbour, last_note_at_indent.get(&indent)) {
+            out.push(edge(prev, n, &to, &rec.path));
         }
-        last_at.insert(indent, to.clone());
-        stack.push((indent, to));
+        last_note_at_indent.insert(indent, to.clone());
+        open_items_by_indent.push((indent, to));
     }
 }
 
@@ -223,7 +220,7 @@ mod tests {
         let src: HashMap<NotePath, &str> = rs.iter().map(|(r, s)| (r.path.clone(), s.as_str())).collect();
         derive(rs.iter().map(|(r, _)| r), &|p| src.get(p).copied(), &resolver, cfg)
             .into_iter()
-            .map(|(a, f, b, _)| (a.as_str().to_string(), f, b.as_str().to_string()))
+            .map(|d| (d.from.as_str().to_string(), d.field, d.to.as_str().to_string()))
             .collect()
     }
 

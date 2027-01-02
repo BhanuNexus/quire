@@ -21,7 +21,10 @@ const INDEX_FILE: &str = "records.idx";
 const LOCK_FILE: &str = "writer.lock";
 pub(crate) const SEGMENT_NOTES: usize = 512;
 const MAX_SEGMENTS: usize = 256;
-const LEFTOVER_AGE: Duration = Duration::from_mins(1);
+const QUIET_BEFORE_FLUSH: Duration = Duration::from_secs(30);
+const LONGEST_WITHOUT_FLUSH: Duration = Duration::from_mins(5);
+const REMOVED_TEXT_LEAVES_WITHIN: Duration = Duration::from_mins(1);
+const CRASH_LEFTOVER_AGE: Duration = Duration::from_mins(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -40,7 +43,7 @@ fn segment_id(name: &str) -> Option<u64> {
     (hex.len() == 16).then(|| u64::from_str_radix(hex, 16).ok()).flatten()
 }
 
-fn plausible(p: &str) -> bool {
+fn names_a_note(p: &str) -> bool {
     !p.is_empty()
         && !p.starts_with('/')
         && !p.contains('\\')
@@ -62,12 +65,12 @@ pub(crate) fn encode_index(rows: &BTreeMap<NotePath, Row>) -> Vec<u8> {
 
 pub(crate) fn decode_index(body: &[u8]) -> Option<BTreeMap<NotePath, Row>> {
     let mut r = Reader::new(body);
-    let n = r.count()?;
+    let n = r.count_of_items_at_least_a_byte_each()?;
     let mut rows = BTreeMap::new();
     let mut last: Option<&str> = None;
     for _ in 0..n {
         let p = r.str()?;
-        if !plausible(p) || last.is_some_and(|l| l >= p) {
+        if !names_a_note(p) || last.is_some_and(|l| l >= p) {
             return None;
         }
         last = Some(p);
@@ -166,7 +169,7 @@ pub(crate) struct Segment {
 
 pub(crate) fn decode_segment(body: &[u8]) -> Option<Segment> {
     let mut r = Reader::new(body);
-    let n_terms = r.count()?;
+    let n_terms = r.count_of_items_at_least_a_byte_each()?;
     let table = (0..n_terms).map(|_| r.str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
     let n = r.usize().filter(|n| (1..=SEGMENT_NOTES).contains(n))?;
     let a_len = r.usize()?;
@@ -234,16 +237,16 @@ fn any_locked<'a>(vault: &Vault, paths: impl IntoIterator<Item = &'a NotePath>) 
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static WRITES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static WRITES_LEFT_BEFORE_THE_CRASH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 fn put(path: &Path, kind: Kind, body: &[u8]) -> std::io::Result<cache::Written> {
     #[cfg(test)]
-    if let Some(n) = WRITES_LEFT.get() {
+    if let Some(n) = WRITES_LEFT_BEFORE_THE_CRASH.get() {
         if n == 0 {
             return Err(std::io::Error::other("stopped by the test"));
         }
-        WRITES_LEFT.set(Some(n - 1));
+        WRITES_LEFT_BEFORE_THE_CRASH.set(Some(n - 1));
     }
     cache::write(path, kind, FORMAT, DERIVE_VERSION, body)
 }
@@ -264,10 +267,10 @@ pub(crate) struct Store {
     dirty: BTreeSet<NotePath>,
     first_change: Option<Instant>,
     last_change: Option<Instant>,
-    removal: Option<Instant>,
-    kept_newer: bool,
-    rewrite: BTreeSet<u64>,
-    rows_checked: bool,
+    removed_text_since: Option<Instant>,
+    left_to_a_newer_build: bool,
+    segments_with_a_stale_copy: BTreeSet<u64>,
+    rows_checked_as_writer: bool,
     quiet: Duration,
     pub(crate) flushes: u64,
     pub(crate) written: u64,
@@ -276,7 +279,7 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn open(vault: &Vault) -> Option<Self> {
         let dir = vault.storage().absolute(&NotePath::new(DIR))?;
-        quire_base::fs::sweep_leftovers(&dir, LEFTOVER_AGE);
+        quire_base::fs::sweep_leftovers(&dir, CRASH_LEFTOVER_AGE);
         Some(Self {
             dir,
             vault: vault.clone(),
@@ -286,11 +289,11 @@ impl Store {
             dirty: BTreeSet::new(),
             first_change: None,
             last_change: None,
-            removal: None,
-            kept_newer: false,
-            rewrite: BTreeSet::new(),
-            rows_checked: false,
-            quiet: Duration::from_secs(30),
+            removed_text_since: None,
+            left_to_a_newer_build: false,
+            segments_with_a_stale_copy: BTreeSet::new(),
+            rows_checked_as_writer: false,
+            quiet: QUIET_BEFORE_FLUSH,
             flushes: 0,
             written: 0,
         })
@@ -314,7 +317,7 @@ impl Store {
     pub(crate) fn load(&mut self, notes: &[(NotePath, FileHash)], threads: usize) -> Found {
         let index_file = self.dir.join(INDEX_FILE);
         let Some(rows) = cache::read(&index_file, Kind::RECORDS_INDEX, FORMAT, DERIVE_VERSION).and_then(|b| decode_index(&b)) else {
-            if !newer_format(&index_file) && self.writer() {
+            if !newer_format(&index_file) && self.is_writer_or_takes_the_free_lock() {
                 self.purge();
             }
             return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
@@ -333,22 +336,22 @@ impl Store {
         }
         let jobs: Vec<(u64, Vec<(u32, NotePath)>)> = wanted.into_iter().collect();
         let dir = &self.dir;
-        let slots = pool(&jobs, threads, |(id, want)| read_segment(dir, *id, want));
+        let in_segment_order = pool(&jobs, threads, |(id, want)| read_segment(dir, *id, want));
         let mut segments = Vec::new();
         let mut rows = rows;
-        for (slot, (_, want)) in slots.into_iter().zip(&jobs) {
+        for (slot, (_, want)) in in_segment_order.into_iter().zip(&jobs) {
             let (seg, missed) = slot.unwrap_or_else(|| (None, want.iter().map(|(_, p)| p.clone()).collect()));
             for p in &missed {
                 if let Some(r) = rows.remove(p) {
-                    self.rewrite.insert(r.segment);
+                    self.segments_with_a_stale_copy.insert(r.segment);
                 }
             }
             parse.extend(missed);
             segments.extend(seg);
         }
         self.rows = rows;
-        if !self.rewrite.is_empty() {
-            self.removal.get_or_insert_with(Instant::now);
+        if !self.segments_with_a_stale_copy.is_empty() {
+            self.removed_text_since.get_or_insert_with(Instant::now);
             self.touch();
         }
         Found { segments, parse, usable: true }
@@ -368,14 +371,14 @@ impl Store {
         self.current.remove(p);
         self.dirty.remove(p);
         if self.rows.contains_key(p) {
-            self.removal.get_or_insert_with(Instant::now);
+            self.removed_text_since.get_or_insert_with(Instant::now);
             self.touch();
         }
     }
 
     pub(crate) fn settle_after_load(&mut self) {
         if self.rows.keys().any(|p| !self.current.contains_key(p)) {
-            self.removal.get_or_insert_with(Instant::now);
+            self.removed_text_since.get_or_insert_with(Instant::now);
             self.touch();
         }
     }
@@ -387,8 +390,8 @@ impl Store {
     pub(crate) fn forget_rows(&mut self, paths: &[NotePath]) {
         for p in paths {
             if let Some(r) = self.rows.remove(p) {
-                self.rewrite.insert(r.segment);
-                self.removal.get_or_insert_with(Instant::now);
+                self.segments_with_a_stale_copy.insert(r.segment);
+                self.removed_text_since.get_or_insert_with(Instant::now);
             }
         }
     }
@@ -404,20 +407,20 @@ impl Store {
     }
 
     pub(crate) fn due(&self) -> Option<Instant> {
-        if self.kept_newer {
+        if self.left_to_a_newer_build {
             return None;
         }
         let last = self.last_change? + self.quiet;
-        let first = self.first_change? + Duration::from_mins(5);
+        let first = self.first_change? + LONGEST_WITHOUT_FLUSH;
         let due = last.min(first);
-        Some(self.removal.map_or(due, |r| due.min(r + Duration::from_mins(1))))
+        Some(self.removed_text_since.map_or(due, |r| due.min(r + REMOVED_TEXT_LEAVES_WITHIN)))
     }
 
     pub(crate) const fn set_quiet(&mut self, quiet: Duration) {
         self.quiet = quiet;
     }
 
-    fn writer(&mut self) -> bool {
+    fn is_writer_or_takes_the_free_lock(&mut self) -> bool {
         if self.lock.is_some() {
             return true;
         }
@@ -437,32 +440,39 @@ impl Store {
 
     pub(crate) fn flush(&mut self, ix: &Index, deadline: Option<Instant>) -> std::io::Result<bool> {
         let done = self.try_flush(ix, deadline);
-        if !matches!(done, Ok(true)) {
+        let wait_for_the_next_flush = !matches!(done, Ok(true));
+        if wait_for_the_next_flush {
             let now = Instant::now();
             if self.first_change.is_some() || !self.dirty.is_empty() {
                 (self.first_change, self.last_change) = (Some(now), Some(now));
             }
-            self.removal = self.removal.map(|_| now);
+            self.removed_text_since = self.removed_text_since.map(|_| now);
         }
         done
     }
 
     fn try_flush(&mut self, ix: &Index, deadline: Option<Instant>) -> std::io::Result<bool> {
-        if self.kept_newer || !self.writer() {
+        if self.left_to_a_newer_build || !self.is_writer_or_takes_the_free_lock() {
             return Ok(false);
         }
-        if !self.rows_checked {
-            self.rows_checked = true;
+        if !self.rows_checked_as_writer {
+            self.rows_checked_as_writer = true;
             self.drop_rows_without_segment();
         }
         if newer_format(&self.dir.join(INDEX_FILE)) {
-            self.kept_newer = true;
+            self.left_to_a_newer_build = true;
             return Ok(false);
         }
-        let keep = |p: &NotePath, r: &Row, s: &Self| !s.dirty.contains(p) && s.current.get(p).is_some_and(|(h, _)| *h == r.hash);
-        let dead: BTreeSet<u64> =
-            self.rows.iter().filter(|(p, r)| !keep(p, r, self)).map(|(_, r)| r.segment).chain(self.rewrite.iter().copied()).collect();
-        let mut kept: BTreeMap<NotePath, Row> = self.rows.iter().filter(|(p, r)| keep(p, r, self)).map(|(p, r)| (p.clone(), *r)).collect();
+        let still_true = |p: &NotePath, r: &Row, s: &Self| !s.dirty.contains(p) && s.current.get(p).is_some_and(|(h, _)| *h == r.hash);
+        let dead: BTreeSet<u64> = self
+            .rows
+            .iter()
+            .filter(|(p, r)| !still_true(p, r, self))
+            .map(|(_, r)| r.segment)
+            .chain(self.segments_with_a_stale_copy.iter().copied())
+            .collect();
+        let mut kept: BTreeMap<NotePath, Row> =
+            self.rows.iter().filter(|(p, r)| still_true(p, r, self)).map(|(p, r)| (p.clone(), *r)).collect();
         let segments: BTreeSet<u64> = kept.values().map(|r| r.segment).collect();
         let rewrite_all = segments.len() > MAX_SEGMENTS;
         let mut write: BTreeSet<NotePath> = self.dirty.iter().filter(|p| self.current.contains_key(*p)).cloned().collect();
@@ -474,8 +484,12 @@ impl Store {
             !again
         });
         let write: Vec<NotePath> = write.into_iter().filter(|p| ix.get(p).is_some() && ix.source(p).is_some()).collect();
-        if write.is_empty() && self.rewrite.is_empty() && kept.len() == self.rows.len() && self.dir.join(INDEX_FILE).exists() {
-            (self.first_change, self.last_change, self.removal) = (None, None, None);
+        if write.is_empty()
+            && self.segments_with_a_stale_copy.is_empty()
+            && kept.len() == self.rows.len()
+            && self.dir.join(INDEX_FILE).exists()
+        {
+            (self.first_change, self.last_change, self.removed_text_since) = (None, None, None);
             return Ok(true);
         }
         let mut rows = kept;
@@ -485,7 +499,7 @@ impl Store {
             if entries.is_empty() {
                 continue;
             }
-            let (id, file) = loop {
+            let (id, unused_file) = loop {
                 let id = u64::from_le_bytes(
                     quire_base::rand::bytes::<8>().map_err(|e| std::io::Error::other(format!("a segment name: {e:?}")))?,
                 );
@@ -495,7 +509,7 @@ impl Store {
                 }
             };
             let paths: Vec<&NotePath> = entries.iter().map(|e| &e.rec.path).collect();
-            if !self.checked_put(&file, Kind::RECORDS_SEGMENT, &encode_segment(&entries), &paths)? {
+            if !self.put_unless_a_folder_is_locked(&unused_file, Kind::RECORDS_SEGMENT, &encode_segment(&entries), &paths)? {
                 return Ok(false);
             }
             for (slot, e) in entries.iter().enumerate() {
@@ -508,14 +522,14 @@ impl Store {
         }
         let left: BTreeSet<NotePath> = parts.flatten().cloned().collect();
         let paths: Vec<&NotePath> = rows.keys().collect();
-        if !self.checked_put(&self.dir.join(INDEX_FILE), Kind::RECORDS_INDEX, &encode_index(&rows), &paths)? {
+        if !self.put_unless_a_folder_is_locked(&self.dir.join(INDEX_FILE), Kind::RECORDS_INDEX, &encode_index(&rows), &paths)? {
             return Ok(false);
         }
         let live: BTreeSet<u64> = rows.values().map(|r| r.segment).collect();
         self.rows = rows;
         self.flushes += 1;
-        self.rewrite.clear();
-        self.removal = None;
+        self.segments_with_a_stale_copy.clear();
+        self.removed_text_since = None;
         self.delete_unreferenced(&live);
         let done = left.is_empty();
         self.dirty = left;
@@ -525,7 +539,7 @@ impl Store {
         Ok(done)
     }
 
-    fn checked_put(&mut self, file: &Path, kind: Kind, body: &[u8], paths: &[&NotePath]) -> std::io::Result<bool> {
+    fn put_unless_a_folder_is_locked(&mut self, file: &Path, kind: Kind, body: &[u8], paths: &[&NotePath]) -> std::io::Result<bool> {
         if any_locked(&self.vault, paths.iter().copied()) {
             self.purge();
             return Ok(false);
@@ -533,7 +547,7 @@ impl Store {
         self.written = self.written.saturating_add(u64::try_from(body.len()).unwrap_or(u64::MAX));
         match put(file, kind, body)? {
             cache::Written::KeptNewer => {
-                self.kept_newer = true;
+                self.left_to_a_newer_build = true;
                 return Ok(false);
             }
             cache::Written::Written => {}

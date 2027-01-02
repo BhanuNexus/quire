@@ -229,7 +229,7 @@ struct Row {
     vector: Vector,
 }
 
-const BLOCK: usize = 4096;
+const ROWS_COPIED_TOGETHER: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
 struct Block {
@@ -294,7 +294,7 @@ impl RowMap {
 
 pub struct SemanticIndex {
     blocks: Vec<std::sync::Arc<Block>>,
-    at: RowMap,
+    rows_of_note: RowMap,
     live: usize,
     dead: usize,
     model: Model,
@@ -328,7 +328,8 @@ fn fitted_of(chunks: &[Chunk]) -> std::sync::Arc<[NotePath]> {
 impl SemanticIndex {
     fn from_rows(chunks: Vec<Chunk>, vectors: &[Vec<f32>], keys: &[u64], model: Model, fitted: std::sync::Arc<[NotePath]>) -> Self {
         let dims = model.lsa_dims();
-        let mut ix = Self { blocks: Vec::new(), at: RowMap::new(), live: 0, dead: 0, model, fitted, tainted: false, cache_problem: None };
+        let mut ix =
+            Self { blocks: Vec::new(), rows_of_note: RowMap::new(), live: 0, dead: 0, model, fitted, tainted: false, cache_problem: None };
         let rows: Vec<Row> = chunks
             .into_iter()
             .zip(vectors)
@@ -346,14 +347,14 @@ impl SemanticIndex {
     fn append(&mut self, rows: Vec<Row>) -> Vec<usize> {
         let mut ids = Vec::with_capacity(rows.len());
         for r in rows {
-            if self.blocks.last().is_none_or(|b| b.rows.len() >= BLOCK) {
+            if self.blocks.last().is_none_or(|b| b.rows.len() >= ROWS_COPIED_TOGETHER) {
                 self.blocks.push(std::sync::Arc::new(Block::default()));
             }
             let bi = self.blocks.len() - 1;
             let block = std::sync::Arc::make_mut(&mut self.blocks[bi]);
-            let id = bi * BLOCK + block.rows.len();
+            let id = bi * ROWS_COPIED_TOGETHER + block.rows.len();
             ids.push(id);
-            self.at.add(&r.passage.path, id);
+            self.rows_of_note.add(&r.passage.path, id);
             block.rows.push(Some(r));
             self.live += 1;
         }
@@ -365,13 +366,13 @@ impl SemanticIndex {
         chunks.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
         let lsa = {
             let texts: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
-            Lsa::fit(&texts, 96)
+            Lsa::fit(&texts, MAX_LATENT_DIMS)
         };
         let fitted = fitted_of(&chunks);
         let dims = Some(lsa.dims);
         let mut ix = Self {
             blocks: Vec::new(),
-            at: RowMap::new(),
+            rows_of_note: RowMap::new(),
             live: 0,
             dead: 0,
             model: Model::Lsa(std::sync::Arc::new(lsa)),
@@ -419,7 +420,7 @@ impl SemanticIndex {
     ) -> Result<(Self, Vec<usize>), String> {
         let mut next = Self {
             blocks: self.blocks.clone(),
-            at: self.at.clone(),
+            rows_of_note: self.rows_of_note.clone(),
             live: self.live,
             dead: self.dead,
             model: self.model.clone(),
@@ -427,9 +428,9 @@ impl SemanticIndex {
             tainted: self.tainted,
             cache_problem: None,
         };
-        let ids: Vec<usize> = gone.iter().flat_map(|p| next.at.remove(p)).collect();
+        let ids: Vec<usize> = gone.iter().flat_map(|p| next.rows_of_note.remove(p)).collect();
         for id in ids {
-            let (b, s) = (id / BLOCK, id % BLOCK);
+            let (b, s) = (id / ROWS_COPIED_TOGETHER, id % ROWS_COPIED_TOGETHER);
             if let Some(block) = next.blocks.get_mut(b)
                 && block.rows.get(s).is_some_and(Option::is_some)
             {
@@ -463,12 +464,13 @@ impl SemanticIndex {
     }
 
     pub(crate) fn compacted(&self) -> Option<Self> {
-        if self.dead * 4 <= self.live + self.dead {
+        let over_a_quarter_dead = self.dead * 4 > self.live + self.dead;
+        if !over_a_quarter_dead {
             return None;
         }
         let mut next = Self {
             blocks: Vec::new(),
-            at: RowMap::new(),
+            rows_of_note: RowMap::new(),
             live: 0,
             dead: 0,
             model: self.model.clone(),
@@ -483,7 +485,7 @@ impl SemanticIndex {
     pub(crate) fn tainted(&self) -> Self {
         Self {
             blocks: self.blocks.clone(),
-            at: self.at.clone(),
+            rows_of_note: self.rows_of_note.clone(),
             live: self.live,
             dead: self.dead,
             model: self.model.clone(),
@@ -510,14 +512,13 @@ impl SemanticIndex {
     }
 
     fn rows(&self) -> impl Iterator<Item = (usize, &Row)> {
-        self.blocks
-            .iter()
-            .enumerate()
-            .flat_map(|(b, block)| block.rows.iter().enumerate().filter_map(move |(s, r)| Some((b * BLOCK + s, r.as_ref()?))))
+        self.blocks.iter().enumerate().flat_map(|(b, block)| {
+            block.rows.iter().enumerate().filter_map(move |(s, r)| Some((b * ROWS_COPIED_TOGETHER + s, r.as_ref()?)))
+        })
     }
 
     fn row(&self, id: usize) -> Option<&Row> {
-        self.blocks.get(id / BLOCK)?.rows.get(id % BLOCK)?.as_ref()
+        self.blocks.get(id / ROWS_COPIED_TOGETHER)?.rows.get(id % ROWS_COPIED_TOGETHER)?.as_ref()
     }
 
     pub fn passages(&self) -> impl Iterator<Item = (usize, &Passage)> {
@@ -569,12 +570,12 @@ impl SemanticIndex {
             return Vec::new();
         }
         let mut scored: Vec<(usize, f32, &Passage)> =
-            self.rows().map(|(i, r)| (i, r.vector.dot(&q), &r.passage)).filter(|(_, s, _)| *s > 0.05).collect();
+            self.rows().map(|(i, r)| (i, r.vector.dot(&q), &r.passage)).filter(|(_, s, _)| *s > MIN_SIMILARITY).collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.path.cmp(&b.2.path)).then(a.2.range.start.cmp(&b.2.range.start)));
-        let mut seen: HashMap<&NotePath, bool> = HashMap::new();
+        let mut asked_once_per_note: HashMap<&NotePath, bool> = HashMap::new();
         scored
             .into_iter()
-            .filter(|(_, _, p)| *seen.entry(&p.path).or_insert_with(|| keep(&p.path)))
+            .filter(|(_, _, p)| *asked_once_per_note.entry(&p.path).or_insert_with(|| keep(&p.path)))
             .take(k)
             .map(|(i, s, _)| (i, s))
             .collect()
@@ -582,7 +583,12 @@ impl SemanticIndex {
 
     pub fn vector_of(&self, path: &NotePath, start: usize) -> Option<Vec<f32>> {
         let width = self.model.lsa_dims().map_or(0, |d| d + HASH_DIMS);
-        self.at.get(path).iter().filter_map(|id| self.row(*id)).find(|r| r.passage.range.start == start).map(|r| r.vector.to_f32(width))
+        self.rows_of_note
+            .get(path)
+            .iter()
+            .filter_map(|id| self.row(*id))
+            .find(|r| r.passage.range.start == start)
+            .map(|r| r.vector.to_f32(width))
     }
 
     pub fn similarity(&self, query_vec: &[f32], id: usize) -> f32 {
@@ -592,7 +598,7 @@ impl SemanticIndex {
     fn note_vector(&self, path: &NotePath) -> Option<Vec<f32>> {
         let width = self.model.lsa_dims().map_or(0, |d| d + HASH_DIMS);
         let mut acc: Option<Vec<f32>> = None;
-        for r in self.at.get(path).iter().filter_map(|id| self.row(*id)) {
+        for r in self.rows_of_note.get(path).iter().filter_map(|id| self.row(*id)) {
             let v = r.vector.to_f32(width);
             let a = acc.get_or_insert_with(|| vec![0.0; v.len()]);
             a.iter_mut().zip(&v).for_each(|(x, y)| *x += y);
@@ -613,7 +619,8 @@ impl SemanticIndex {
                 *e = e.max(s);
             }
         }
-        let mut out: Vec<(NotePath, f32)> = best.into_iter().map(|(p, s)| (p.clone(), s)).filter(|(_, s)| *s > 0.1).collect();
+        let mut out: Vec<(NotePath, f32)> =
+            best.into_iter().map(|(p, s)| (p.clone(), s)).filter(|(_, s)| *s > MIN_RELATED_SIMILARITY).collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         out.truncate(k);
         out
@@ -644,10 +651,14 @@ impl SemanticIndex {
     }
 }
 
+const EMBED_BATCH: usize = 64;
+const MIN_SIMILARITY: f32 = 0.05;
+const MIN_RELATED_SIMILARITY: f32 = 0.1;
+
 fn embed_cached(chunks: &[Chunk], embedder: &dyn Embedder, cache: &mut VectorCache) -> Result<(Vec<Vec<f32>>, Vec<u64>), String> {
     let keys: Vec<u64> = chunks.iter().map(|c| text_hash(&cache.model, &c.text)).collect();
     let missing: Vec<usize> = (0..chunks.len()).filter(|&i| !cache.map.contains_key(&keys[i])).collect();
-    for batch in missing.chunks(64) {
+    for batch in missing.chunks(EMBED_BATCH) {
         let texts: Vec<&str> = batch.iter().map(|&i| chunks[i].text.as_str()).collect();
         let vecs = embedder.embed_batch(&texts)?;
         if vecs.len() != texts.len() {
@@ -669,6 +680,10 @@ fn embed_cached(chunks: &[Chunk], embedder: &dyn Embedder, cache: &mut VectorCac
     Ok((vectors, keys))
 }
 
+const MAX_LATENT_DIMS: usize = 96;
+const MAX_VOCABULARY: usize = 8000;
+const TEXTS_THAT_DROP_WORDS_USED_ONCE: usize = 40;
+const SKETCH_EXTRA_DIMS: usize = 10;
 const HASH_DIMS: usize = 512;
 const LEXICAL_WEIGHT: f32 = 0.7;
 
@@ -756,11 +771,11 @@ fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 
 impl Lsa {
     pub fn fit(texts: &[&str], max_dims: usize) -> Self {
-        let mut sorted = texts.to_vec();
-        sorted.sort_unstable();
+        let mut in_a_fixed_order = texts.to_vec();
+        in_a_fixed_order.sort_unstable();
         let mut ids: HashMap<String, u32> = HashMap::new();
         let mut names: Vec<String> = Vec::new();
-        let docs: Vec<Vec<(u32, u32)>> = sorted
+        let docs: Vec<Vec<(u32, u32)>> = in_a_fixed_order
             .iter()
             .map(|t| {
                 let mut tf: Vec<(u32, u32)> = Vec::new();
@@ -791,7 +806,7 @@ impl Lsa {
                 df[*t as usize] += 1;
             }
         }
-        let min_df = if n >= 40 { 2 } else { 1 };
+        let min_df = if n >= TEXTS_THAT_DROP_WORDS_USED_ONCE { 2 } else { 1 };
         let mut terms: Vec<(u32, u32)> = df
             .iter()
             .enumerate()
@@ -799,10 +814,10 @@ impl Lsa {
             .filter(|(_, d)| *d >= min_df && (*d as usize) < n.max(2))
             .collect();
         terms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| names[a.0 as usize].cmp(&names[b.0 as usize])));
-        terms.truncate(8000);
-        let mut place: Vec<Option<usize>> = vec![None; names.len()];
+        terms.truncate(MAX_VOCABULARY);
+        let mut vocab_index_of_term: Vec<Option<usize>> = vec![None; names.len()];
         for (i, (t, _)) in terms.iter().enumerate() {
-            place[*t as usize] = Some(i);
+            vocab_index_of_term[*t as usize] = Some(i);
         }
         let vocab: HashMap<String, usize> = terms.iter().enumerate().map(|(i, (t, _))| (names[*t as usize].clone(), i)).collect();
         drop(names);
@@ -815,7 +830,7 @@ impl Lsa {
                 let mut c: Vec<(u32, f32)> = d
                     .iter()
                     .filter_map(|&(t, f)| {
-                        place[t as usize].map(|i| (u32::try_from(i).unwrap_or(u32::MAX), (1.0 + (f as f32).ln()) * idf[i]))
+                        vocab_index_of_term[t as usize].map(|i| (u32::try_from(i).unwrap_or(u32::MAX), (1.0 + (f as f32).ln()) * idf[i]))
                     })
                     .collect();
                 c.sort_unstable_by_key(|&(i, _)| i);
@@ -833,7 +848,7 @@ impl Lsa {
         if v == 0 {
             return Self { vocab, idf, term_vecs: Vec::new(), dims: 0 };
         }
-        let l = (k + 10).min(v).min(n.max(1));
+        let l = (k + SKETCH_EXTRA_DIMS).min(v).min(n.max(1));
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
 
         let mut y = vec![vec![0.0f32; l]; v];
@@ -873,24 +888,24 @@ impl Lsa {
         a_times(&mut y, &z);
         orthonormalize(&mut y, l);
 
-        let bt = at_times(&y);
-        let mut bbt = vec![vec![0.0f64; l]; l];
-        for row in &bt {
+        let b_transposed = at_times(&y);
+        let mut b_times_b_transposed = vec![vec![0.0f64; l]; l];
+        for row in &b_transposed {
             for i in 0..l {
                 if row[i] == 0.0 {
                     continue;
                 }
                 for j in i..l {
-                    bbt[i][j] += f64::from(row[i]) * f64::from(row[j]);
+                    b_times_b_transposed[i][j] += f64::from(row[i]) * f64::from(row[j]);
                 }
             }
         }
         for i in 0..l {
             for j in 0..i {
-                bbt[i][j] = bbt[j][i];
+                b_times_b_transposed[i][j] = b_times_b_transposed[j][i];
             }
         }
-        let (vals, vecs) = jacobi_eigen(bbt);
+        let (vals, vecs) = jacobi_eigen(b_times_b_transposed);
         let mut order: Vec<usize> = (0..l).collect();
         order.sort_by(|&a, &b| vals[b].total_cmp(&vals[a]));
         let order: Vec<usize> = order.into_iter().take(k).filter(|&i| vals[i] > 1e-10).collect();
@@ -911,7 +926,8 @@ impl Lsa {
             all += 1;
             known += usize::from(self.vocab.contains_key(&tok));
         }
-        known * 2 < all
+        let knows_half = known * 2 >= all;
+        !knows_half
     }
 
     pub fn project(&self, text: &str) -> Vec<f32> {
@@ -960,8 +976,8 @@ mod tests {
     use super::*;
     use crate::chunk::chunk_note;
 
-    struct Same;
-    impl Embedder for Same {
+    struct EveryTextTheSame;
+    impl Embedder for EveryTextTheSame {
         fn name(&self) -> &'static str {
             "same"
         }
@@ -980,7 +996,8 @@ mod tests {
             if reversed {
                 chunks.reverse();
             }
-            let ix = SemanticIndex::try_with_cache(chunks, std::sync::Arc::new(Same), &mut VectorCache::in_memory("same")).unwrap();
+            let ix =
+                SemanticIndex::try_with_cache(chunks, std::sync::Arc::new(EveryTextTheSame), &mut VectorCache::in_memory("same")).unwrap();
             for _ in 0..5 {
                 let got: Vec<NotePath> = ix.related(&NotePath::new("N07.md"), 5).into_iter().map(|(p, _)| p).collect();
                 assert_eq!(got, want, "reversed: {reversed}");
@@ -1002,7 +1019,8 @@ mod tests {
     #[test]
     fn a_cache_that_cannot_be_saved_is_reported_not_printed() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("blocked"), "x").unwrap();
+        let a_file_where_the_folder_should_be = dir.path().join("blocked");
+        std::fs::write(a_file_where_the_folder_should_be, "x").unwrap();
         let mut cache = VectorCache::open(dir.path().join("blocked/emb.bin"), "m1");
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let ix = SemanticIndex::try_with_cache(corpus(), std::sync::Arc::new(CountingEmbedder(count)), &mut cache).unwrap();

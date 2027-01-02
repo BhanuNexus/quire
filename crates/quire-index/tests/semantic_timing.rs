@@ -97,13 +97,13 @@ fn run(n: usize) {
 }
 
 #[test]
-#[ignore = "timing and memory, run by hand"]
+#[ignore = "timing and memory, one test per process: `cargo test --release -p quire-index --test semantic_timing -- --ignored --nocapture --test-threads 1 ten_thousand`"]
 fn ten_thousand() {
     run(10_000);
 }
 
 #[test]
-#[ignore = "timing and memory, run by hand"]
+#[ignore = "timing and memory, one test per process: `cargo test --release -p quire-index --test semantic_timing -- --ignored --nocapture --test-threads 1 fifty_thousand`"]
 fn fifty_thousand() {
     run(50_000);
 }

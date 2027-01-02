@@ -8,8 +8,10 @@ use quire_vault::NotePath;
 use crate::actor::IndexService;
 use crate::fulltext::{Query, snippet};
 
-const RRF_K: f32 = 60.0;
+const RRF_K_FROM_THE_ORIGINAL_PAPER: f32 = 60.0;
 const MEANING_THRESHOLD: f32 = 0.2;
+const KEYWORD_CANDIDATES: usize = 50;
+const PASSAGE_CANDIDATES: usize = 80;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HybridHit {
@@ -23,8 +25,8 @@ pub struct HybridHit {
     pub by_meaning: bool,
 }
 
-fn passage_snippet(text: &str, width: usize) -> String {
-    let body = text.split_once('\n').map_or(text, |(_, b)| b).replace('\n', " ");
+fn passage_snippet(title_line_then_prose: &str, width: usize) -> String {
+    let body = title_line_then_prose.split_once('\n').map_or(title_line_then_prose, |(_, b)| b).replace('\n', " ");
     if body.chars().count() <= width {
         return body;
     }
@@ -43,10 +45,10 @@ impl IndexService {
             return Vec::new();
         }
         let ix = self.read();
-        let keyword = ix.search_where(query, 50, keep);
+        let keyword = ix.search_where(query, KEYWORD_CANDIDATES, keep);
         let mut fused: HashMap<NotePath, HybridHit> = HashMap::new();
         for (rank, h) in keyword.into_iter().enumerate() {
-            let score = 1.0 / (RRF_K + rank as f32 + 1.0);
+            let score = 1.0 / (RRF_K_FROM_THE_ORIGINAL_PAPER + rank as f32 + 1.0);
             fused.insert(
                 h.path.clone(),
                 HybridHit {
@@ -66,7 +68,7 @@ impl IndexService {
         {
             let text_query: String = q.terms.iter().chain(q.prefix.iter()).cloned().collect::<Vec<_>>().join(" ");
             let mut seen: HashMap<NotePath, usize> = HashMap::new();
-            for (ci, sim) in sem.search_where(&text_query, 80, keep) {
+            for (ci, sim) in sem.search_where(&text_query, PASSAGE_CANDIDATES, keep) {
                 let Some(c) = sem.passage(ci) else { continue };
                 let Some(rec) = ix.get(&c.path) else { continue };
                 if !q.tags.iter().all(|t| rec.has_tag(t)) {
@@ -82,7 +84,7 @@ impl IndexService {
                 }
                 let rank = seen.len();
                 seen.insert(c.path.clone(), rank);
-                let score = sim.clamp(0.0, 1.0) / (RRF_K + rank as f32 + 1.0);
+                let score = sim.clamp(0.0, 1.0) / (RRF_K_FROM_THE_ORIGINAL_PAPER + rank as f32 + 1.0);
                 match fused.get_mut(&c.path) {
                     Some(hit) => {
                         hit.score += score;

@@ -107,7 +107,7 @@ impl<'a> Reader<'a> {
         usize::try_from(self.u64()?).ok()
     }
 
-    pub(crate) fn count(&mut self) -> Option<usize> {
+    pub(crate) fn count_of_items_at_least_a_byte_each(&mut self) -> Option<usize> {
         self.usize().filter(|n| *n <= self.buf.len())
     }
 
@@ -162,7 +162,7 @@ impl<'a> Reader<'a> {
     }
 
     fn strings(&mut self) -> Option<Vec<String>> {
-        let n = self.count()?;
+        let n = self.count_of_items_at_least_a_byte_each()?;
         (0..n).map(|_| self.string()).collect()
     }
 }
@@ -311,15 +311,17 @@ fn encode_value(w: &mut Writer, v: &Value) {
     }
 }
 
+const FRONT_MATTER_NESTING_LIMIT: usize = 64;
+
 fn decode_value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
-    if depth > 64 {
+    if depth > FRONT_MATTER_NESTING_LIMIT {
         return None;
     }
     Some(match r.take(1)? {
         [0] => Value::Str(r.string()?),
         [1] => Value::List(r.strings()?),
         [2] => {
-            let n = r.count()?;
+            let n = r.count_of_items_at_least_a_byte_each()?;
             let mut m = BTreeMap::new();
             for _ in 0..n {
                 let k = r.string()?;
@@ -344,9 +346,9 @@ pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u
         stats,
         properties,
         plain,
-        terms: _,
-        content: _,
-        search_terms: _,
+        terms: _terms_written_as_content_ids,
+        content: _content_written_as_segment_ids,
+        search_terms: _search_terms_written_as_bm25,
     } = rec;
     w.str(path.as_str());
     w.str(name);
@@ -393,20 +395,22 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
     let name = r.string()?;
     let title = r.string()?;
     let aliases = r.strings()?;
-    let headings = (0..r.count()?).map(|_| decode_heading(r)).collect::<Option<Vec<_>>>()?;
-    let links = (0..r.count()?).map(|_| decode_link(r)).collect::<Option<Vec<_>>>()?;
+    let headings = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_heading(r)).collect::<Option<Vec<_>>>()?;
+    let links = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_link(r)).collect::<Option<Vec<_>>>()?;
     let tags = r.strings()?;
-    let tasks = (0..r.count()?).map(|_| decode_task(r)).collect::<Option<Vec<_>>>()?;
+    let tasks = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_task(r)).collect::<Option<Vec<_>>>()?;
     let stats = Stats { words: r.usize()?, chars: r.usize()?, lines: r.usize()?, reading_minutes: r.usize()? };
     let mut properties = BTreeMap::new();
-    for _ in 0..r.count()? {
+    for _ in 0..r.count_of_items_at_least_a_byte_each()? {
         let k = r.string()?;
         properties.insert(k, decode_value(r, 0)?);
     }
     let plain = r.string()?;
     let id = |r: &mut Reader<'_>| r.u64().and_then(|t| u32::try_from(t).ok()).filter(|t| (*t as usize) < terms);
-    let content = (0..r.count()?).map(|_| Some((crate::TermId(id(r)?), u32::try_from(r.u64()?).ok()?))).collect::<Option<Vec<_>>>()?;
-    let bm25 = (0..r.count()?).map(|_| Some((id(r)?, r.f32()?))).collect::<Option<Vec<_>>>()?;
+    let content = (0..r.count_of_items_at_least_a_byte_each()?)
+        .map(|_| Some((crate::TermId(id(r)?), u32::try_from(r.u64()?).ok()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let bm25 = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| Some((id(r)?, r.f32()?))).collect::<Option<Vec<_>>>()?;
     let len = r.f32()?;
     let rec = NoteRecord {
         path,
@@ -517,8 +521,8 @@ mod tests {
             assert_eq!(r.i64(), Some(v));
         }
         assert!(r.is_empty());
-        assert_eq!(Reader::new(&[0xff; 11]).u64(), None);
-        assert_eq!(Reader::new(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]).u64(), None);
-        assert_eq!(Reader::new(&[5, 1]).count(), None);
+        assert_eq!(Reader::new(&[0xff; 11]).u64(), None, "eleven continuation bytes");
+        assert_eq!(Reader::new(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]).u64(), None, "a tenth byte above 1");
+        assert_eq!(Reader::new(&[5, 1]).count_of_items_at_least_a_byte_each(), None, "more items than bytes left");
     }
 }

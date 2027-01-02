@@ -21,16 +21,22 @@ use crate::store::{Found, Store, Texts};
 
 const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(700);
 
+const PERCENT_PARSED_THAT_MAKES_A_CACHE_STALE: usize = 5;
+
+const EXIT_FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+const UTF8_BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 const SEMANTIC_NOTES_PER_LOCK: usize = 256;
 
-const REFIT_SHARE: usize = 10;
-const REFIT_MIN: usize = 8;
-const REFIT_IDLE: std::time::Duration = std::time::Duration::from_mins(10);
-const REFIT_AGE: std::time::Duration = std::time::Duration::from_hours(6);
-const BLIND_REFIT_GAP: u32 = 10;
-const BLIND_REFIT_CHEAP: std::time::Duration = std::time::Duration::from_millis(100);
-const BLIND_REFIT_FLOOR: std::time::Duration = std::time::Duration::from_mins(1);
-const REFIT_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+const REFIT_AFTER_PERCENT_CHANGED: usize = 10;
+const REFIT_MIN_PASSAGES_CHANGED: usize = 8;
+const IDLE_REFIT_AFTER: std::time::Duration = std::time::Duration::from_mins(10);
+const IDLE_REFIT_MIN_FIT_AGE: std::time::Duration = std::time::Duration::from_hours(6);
+const BLIND_REFIT_GAP_IN_FIT_TIMES: u32 = 10;
+const FIT_CHEAP_ENOUGH_TO_REPEAT_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(100);
+const BLIND_REFIT_MIN_GAP: std::time::Duration = std::time::Duration::from_mins(1);
+const REFIT_RULE_CHECKED_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum SemMsg {
     Rebuild,
@@ -71,19 +77,25 @@ struct Shared {
     indexed: AtomicUsize,
     total: AtomicUsize,
     busy: AtomicBool,
-    notes: AtomicUsize,
+    note_count: AtomicUsize,
     semantic_version: AtomicU64,
     semantic_busy: AtomicBool,
     semantic_fits: AtomicU64,
-    read: AtomicUsize,
+    notes_read: AtomicUsize,
     one_shot: AtomicBool,
     report: Mutex<LoadReport>,
     flushes: AtomicU64,
     written: AtomicU64,
-    quiet_ms: AtomicU64,
+    test_quiet_ms: AtomicU64,
     flush_wakeups: AtomicU64,
     held_once: AtomicBool,
-    binding: Mutex<(u64, Option<std::path::PathBuf>)>,
+    binding: Mutex<Binding>,
+}
+
+#[derive(Default)]
+struct Binding {
+    changes: u64,
+    vault: Option<std::path::PathBuf>,
 }
 
 pub fn vault_folder(vault: &Vault) -> Option<std::path::PathBuf> {
@@ -91,16 +103,16 @@ pub fn vault_folder(vault: &Vault) -> Option<std::path::PathBuf> {
 }
 
 fn holds(shared: &Shared) -> Option<std::path::PathBuf> {
-    shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1.clone()
+    shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).vault.clone()
 }
 
 fn bind(shared: &Shared, root: Option<std::path::PathBuf>) {
     let mut b = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    b.0 += 1;
+    b.changes += 1;
     if root.is_some() {
         shared.held_once.store(true, Ordering::Release);
     }
-    b.1 = root;
+    b.vault = root;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -398,7 +410,7 @@ impl IndexService {
 
     pub fn bound_to(&self, root: &std::path::Path) -> Option<u64> {
         let b = self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (b.1.as_deref() == Some(root)).then_some(b.0)
+        (b.vault.as_deref() == Some(root)).then_some(b.changes)
     }
 
     pub fn has_held_a_vault(&self) -> bool {
@@ -406,7 +418,7 @@ impl IndexService {
     }
 
     pub fn still_bound(&self, epoch: u64) -> bool {
-        self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 == epoch
+        self.shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changes == epoch
     }
 
     pub fn meaning_loading(&self) -> bool {
@@ -417,7 +429,7 @@ impl IndexService {
 
     #[cfg(test)]
     pub(crate) fn set_cache_quiet(&self, quiet: std::time::Duration) {
-        self.shared.quiet_ms.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
+        self.shared.test_quiet_ms.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -492,11 +504,11 @@ impl IndexService {
     }
 
     pub fn note_count(&self) -> usize {
-        self.shared.notes.load(Ordering::Relaxed)
+        self.shared.note_count.load(Ordering::Relaxed)
     }
 
     pub fn notes_read(&self) -> usize {
-        self.shared.read.load(Ordering::Relaxed)
+        self.shared.notes_read.load(Ordering::Relaxed)
     }
 
     pub fn version(&self) -> u64 {
@@ -542,7 +554,7 @@ fn read_note(vault: &Vault, manifest: Option<&Manifest>, p: &NotePath) -> Option
         Some(m) if m.get(p).is_none_or(|r| r.hash != FileHash::of(&bytes)) => m.observed(p, &bytes),
         _ => FileHash::of(&bytes),
     };
-    let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).into_owned();
+    let text = String::from_utf8_lossy(bytes.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(&bytes)).into_owned();
     Some((text, hash))
 }
 
@@ -655,17 +667,18 @@ enum Next {
 }
 
 fn next(rx: &Receiver<IndexMsg>, cached: Option<&Cached>) -> Next {
-    if let Some(d) = cached.and_then(|c| c.deltas.try_recv().ok()) {
+    let scan_changes_go_first = cached.and_then(|c| c.deltas.try_recv().ok());
+    if let Some(d) = scan_changes_go_first {
         return Next::Delta(d);
     }
     let never = crossbeam_channel::never();
     let deltas = cached.map_or(&never, |c| &c.deltas);
-    let timer =
+    let timer_of_a_process_that_writes =
         cached.filter(|c| c.writes).and_then(|c| c.store.as_ref()?.due()).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
     crossbeam_channel::select! {
         recv(rx) -> m => m.map_or(Next::Closed, |m| Next::Msg(Box::new(m))),
         recv(deltas) -> d => d.map_or(Next::FlushDue, Next::Delta),
-        recv(timer) -> _ => Next::FlushDue,
+        recv(timer_of_a_process_that_writes) -> _ => Next::FlushDue,
     }
 }
 
@@ -741,7 +754,7 @@ fn load_cached(
     let paths = vault.notes().unwrap_or_default();
     let notes: Vec<(NotePath, FileHash)> = paths.iter().filter_map(|p| Some((p.clone(), manifest.get(p)?.hash))).collect();
     let mut store = if scanned { Store::open(vault) } else { None };
-    if let (Some(s), ms @ 1..) = (store.as_mut(), shared.quiet_ms.load(Ordering::Relaxed)) {
+    if let (Some(s), ms @ 1..) = (store.as_mut(), shared.test_quiet_ms.load(Ordering::Relaxed)) {
         s.set_quiet(std::time::Duration::from_millis(ms));
     }
     shared.total.store(if scanned { notes.len() } else { paths.len() }, Ordering::Relaxed);
@@ -754,7 +767,7 @@ fn load_cached(
     };
     let hashes: HashMap<&NotePath, FileHash> = notes.iter().map(|(p, h)| (p, *h)).collect();
     let mut ix = Index::new();
-    ix.set_link_config_quiet(link_config);
+    ix.set_link_config_without_refresh(link_config);
     let mut texts: Pending = Vec::new();
     for seg in found.segments {
         let table: Vec<&str> = seg.table.iter().map(String::as_str).collect();
@@ -782,7 +795,7 @@ fn load_cached(
     ix.set_source_loader(Some(loader(&texts)));
     ix.recount();
     ix.end_batch();
-    shared.notes.store(ix.len(), Ordering::Relaxed);
+    shared.note_count.store(ix.len(), Ordering::Relaxed);
     {
         let mut w = index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         *w = ix;
@@ -804,13 +817,13 @@ fn load_cached(
 type Pending = Vec<(Arc<Texts>, Vec<(NotePath, std::ops::Range<usize>)>)>;
 
 fn loader(texts: &Pending) -> SourceLoader {
-    let at: HashMap<NotePath, (usize, std::ops::Range<usize>)> =
+    let place_of_text: HashMap<NotePath, (usize, std::ops::Range<usize>)> =
         texts.iter().enumerate().flat_map(|(i, (_, notes))| notes.iter().map(move |(p, r)| (p.clone(), (i, r.clone())))).collect();
     let segments: Vec<Arc<Texts>> = texts.iter().map(|(t, _)| Arc::clone(t)).collect();
-    let last: Mutex<Option<(usize, Arc<Vec<u8>>)>> = Mutex::new(None);
+    let last_segment: Mutex<Option<(usize, Arc<Vec<u8>>)>> = Mutex::new(None);
     SourceLoader(Arc::new(move |p: &NotePath| {
-        let (i, range) = at.get(p)?;
-        let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (i, range) = place_of_text.get(p)?;
+        let mut last = last_segment.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let all = match &*last {
             Some((j, all)) if j == i => Arc::clone(all),
             _ => {
@@ -896,7 +909,7 @@ fn run(
                 from_scan.extend(delta_work(&d, loaded.as_ref(), Some(c), index));
             }
         }
-        let mut sem_taint = false;
+        let mut locked_text_may_be_fitted = false;
         let mut loaded_cached = false;
         let mut prepared: Vec<Prepared> = from_scan;
         let mut in_batch: std::collections::HashSet<NotePath> = prepared
@@ -913,7 +926,7 @@ fn run(
         let mut cache_waiters = Vec::new();
         let mut rebuild = false;
         let mut link_config: Option<crate::relations::LinkConfig> = None;
-        let mut rescanned = false;
+        let mut scanned_for_an_unlisted_path = false;
         let mut load_started: Option<std::time::Instant> = None;
         let mut bind_after: Option<Option<std::path::PathBuf>> = None;
         let mut batch: std::collections::VecDeque<IndexMsg> = batch.into();
@@ -933,7 +946,7 @@ fn run(
                     let paths = vault.notes().unwrap_or_default();
                     shared.total.store(paths.len(), Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
-                    shared.read.store(paths.len(), Ordering::Relaxed);
+                    shared.notes_read.store(paths.len(), Ordering::Relaxed);
                     let started = std::time::Instant::now();
                     reload = Some(index_in_batches(&vault, &paths, shared));
                     let parse_ms = ms_since(started);
@@ -973,7 +986,7 @@ fn run(
                         s.forget_rows(&failed);
                     }
                     parse.extend(failed);
-                    shared.read.store(parse.len(), Ordering::Relaxed);
+                    shared.notes_read.store(parse.len(), Ordering::Relaxed);
                     for part in parse.chunks(LOAD_BATCH) {
                         let batch = parse_hashed(&vault, &c.manifest, part, shared);
                         catch_up(index, scopes, c.store.as_mut(), batch);
@@ -986,7 +999,9 @@ fn run(
                         r.parsed = parse.len();
                         r.keyword_ms = if all_cached { installed } else { parsed };
                         let total = r.from_cache + parse.len();
-                        c.writes = !shared.one_shot.load(Ordering::Relaxed) || !r.cache_found || parse.len() * 20 > total;
+                        c.writes = !shared.one_shot.load(Ordering::Relaxed)
+                            || !r.cache_found
+                            || parse.len() * 100 > total * PERCENT_PARSED_THAT_MAKES_A_CACHE_STALE;
                         r.writes = c.writes && c.store.is_some();
                     }
                     cached = Some(c);
@@ -1008,15 +1023,15 @@ fn run(
                 }
                 IndexMsg::Upsert { path, source, hash } => {
                     if loaded.as_ref().is_some_and(|v| v.locked_folder(&path).is_some()) {
-                        sem_taint = true;
+                        locked_text_may_be_fitted = true;
                         in_batch.insert(path.clone());
                         prepared.push(Prepared::Remove(path));
                         continue;
                     }
                     if let Some(c) = &cached
                         && !c.manifest.has(&path)
-                        && (rescanned || {
-                            rescanned = true;
+                        && (scanned_for_an_unlisted_path || {
+                            scanned_for_an_unlisted_path = true;
                             c.manifest.scan().is_err() || !c.manifest.has(&path)
                         })
                     {
@@ -1025,8 +1040,9 @@ fn run(
                         continue;
                     }
                     let file_time = loaded.as_ref().map(|v| file_ms(v, &path)).filter(|m| *m > 0);
-                    let earlier = !in_batch.insert(path.clone());
-                    if reload.is_none() && !loaded_cached && !earlier && read().source(&path) == Some(source.as_str()) {
+                    let changed_earlier_in_this_batch = !in_batch.insert(path.clone());
+                    if reload.is_none() && !loaded_cached && !changed_earlier_in_this_batch && read().source(&path) == Some(source.as_str())
+                    {
                         if let Some(m) = file_time
                             && read().modified(&path) != Some(m)
                         {
@@ -1057,11 +1073,11 @@ fn run(
                     if let Some(s) = cached.as_mut().and_then(|c| c.store.as_mut()) {
                         s.purge();
                     }
-                    sem_taint = true;
+                    locked_text_may_be_fitted = true;
                 }
                 IndexMsg::FlushCache(reply) => cache_waiters.push(reply),
                 IndexMsg::Bound { epoch, msg } => {
-                    let now = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                    let now = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changes;
                     if now == epoch {
                         batch.push_front(*msg);
                     }
@@ -1075,14 +1091,14 @@ fn run(
         let mut patched: Vec<NotePath> = Vec::new();
         let mut unlinked: Vec<NoteRecord> = Vec::new();
         let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut own_keys = |rec: &NoteRecord| crate::graph::note_keys(rec).into_iter().all(|k| keys.insert(k));
+        let mut shares_no_key_in_this_batch = |rec: &NoteRecord| crate::graph::note_keys(rec).into_iter().all(|k| keys.insert(k));
         let mut store = cached.as_mut().and_then(|c| c.store.as_mut());
         {
             let mut ix = write();
             if let Some(new) = reload {
                 let cfg = ix.link_config().clone();
                 *ix = new;
-                ix.set_link_config_quiet(link_config.take().unwrap_or(cfg));
+                ix.set_link_config_without_refresh(link_config.take().unwrap_or(cfg));
                 ix.recount();
             }
             let mut touched: Vec<DocId> = Vec::new();
@@ -1096,7 +1112,7 @@ fn run(
                         sem_changed.insert(path.clone());
                         touched.extend(ix.doc_id(&path));
                         let new = !ix.contains(&path);
-                        if !rebuild && ix.graph_patchable(&rec) && (!new || own_keys(&rec)) {
+                        if !rebuild && ix.graph_patchable(&rec) && (!new || shares_no_key_in_this_batch(&rec)) {
                             patched.push(path.clone());
                         } else {
                             rebuild = true;
@@ -1112,7 +1128,7 @@ fn run(
                         sem_changed.remove(&path);
                         sem_removed.insert(path.clone());
                         if let Some(old) = ix.get(&path) {
-                            if !rebuild && ix.graph_removable(&path) && own_keys(old) {
+                            if !rebuild && ix.graph_removable(&path) && shares_no_key_in_this_batch(old) {
                                 unlinked.push(old.clone());
                             } else {
                                 rebuild = true;
@@ -1149,7 +1165,7 @@ fn run(
             }
             if let Some(cfg) = link_config {
                 rebuild |= cfg != *ix.link_config();
-                ix.set_link_config_quiet(cfg);
+                ix.set_link_config_without_refresh(cfg);
             }
             if !rebuild && (!patched.is_empty() || !unlinked.is_empty()) {
                 ix.patch_graph(&patched, &unlinked);
@@ -1163,7 +1179,7 @@ fn run(
             if let Some(s) = store {
                 s.settle_after_load();
             }
-            shared.notes.store(ix.len(), Ordering::Relaxed);
+            shared.note_count.store(ix.len(), Ordering::Relaxed);
         }
         if rebuild {
             let started = std::time::Instant::now();
@@ -1173,7 +1189,7 @@ fn run(
                 let mut r = shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 r.graph_ms = ms_since(started);
                 r.total_ms = ms_since(t);
-                r.notes = shared.notes.load(Ordering::Relaxed);
+                r.notes = shared.note_count.load(Ordering::Relaxed);
             }
         }
         if let Some(Some(root)) = bind_after {
@@ -1191,7 +1207,7 @@ fn run(
                 let _ = sem_tx.send(SemMsg::Changed(sem_changed.into_iter().collect()));
             }
         }
-        if sem_taint {
+        if locked_text_may_be_fitted {
             let _ = sem_tx.send(SemMsg::Taint);
         }
         for w in waiters {
@@ -1199,7 +1215,7 @@ fn run(
         }
         if !cache_waiters.is_empty() || shutdown {
             let one_shot = shared.one_shot.load(Ordering::Relaxed);
-            let deadline = (shutdown && !one_shot).then(|| std::time::Instant::now() + std::time::Duration::from_secs(2));
+            let deadline = (shutdown && !one_shot).then(|| std::time::Instant::now() + EXIT_FLUSH_LIMIT);
             flush_cache(cached.as_mut(), index, shared, deadline, !cache_waiters.is_empty());
         }
         for w in cache_waiters {
@@ -1213,8 +1229,8 @@ fn run(
 
 struct Sem {
     since_fit: usize,
-    blind: usize,
-    fit_set: std::collections::HashSet<u64>,
+    blind_since_fit: usize,
+    texts_the_fit_saw: std::collections::HashSet<u64>,
     blind_refit_at: Option<std::time::Instant>,
     fitted_at: std::time::Instant,
     fit_took: std::time::Duration,
@@ -1227,8 +1243,8 @@ impl Sem {
         let now = std::time::Instant::now();
         Self {
             since_fit: 0,
-            blind: 0,
-            fit_set: std::collections::HashSet::new(),
+            blind_since_fit: 0,
+            texts_the_fit_saw: std::collections::HashSet::new(),
             blind_refit_at: None,
             fitted_at: now,
             fit_took: std::time::Duration::ZERO,
@@ -1239,20 +1255,23 @@ impl Sem {
 
     fn refit_due(&self, live: usize, now: std::time::Instant) -> bool {
         self.since_fit > 0
-            && (self.since_fit >= (live * REFIT_SHARE / 100).max(REFIT_MIN)
-                || (now.duration_since(self.last_change) >= REFIT_IDLE && now.duration_since(self.fitted_at) >= REFIT_AGE)
-                || (self.blind > 0
-                    && self.blind_refit_at.is_none_or(|t| now.duration_since(t) >= BLIND_REFIT_FLOOR)
-                    && (self.fit_took < BLIND_REFIT_CHEAP || now.duration_since(self.fitted_at) >= self.fit_took * BLIND_REFIT_GAP)))
+            && (self.since_fit >= (live * REFIT_AFTER_PERCENT_CHANGED / 100).max(REFIT_MIN_PASSAGES_CHANGED)
+                || (now.duration_since(self.last_change) >= IDLE_REFIT_AFTER
+                    && now.duration_since(self.fitted_at) >= IDLE_REFIT_MIN_FIT_AGE)
+                || (self.blind_since_fit > 0
+                    && self.blind_refit_at.is_none_or(|t| now.duration_since(t) >= BLIND_REFIT_MIN_GAP)
+                    && (self.fit_took < FIT_CHEAP_ENOUGH_TO_REPEAT_AT_ONCE
+                        || now.duration_since(self.fitted_at) >= self.fit_took * BLIND_REFIT_GAP_IN_FIT_TIMES)))
     }
 }
 
 fn blind_among(sem: &Sem, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -> usize {
-    let fresh: Vec<&crate::chunk::Chunk> = chunks.iter().filter(|c| !sem.fit_set.contains(&text_hash(&c.text))).collect();
+    let fresh: Vec<&crate::chunk::Chunk> =
+        chunks.iter().filter(|c| !sem.texts_the_fit_saw.contains(&text_hash_where_a_collision_is_harmless(&c.text))).collect();
     cur.blind_to(&fresh)
 }
 
-fn text_hash(text: &str) -> u64 {
+fn text_hash_where_a_collision_is_harmless(text: &str) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::hash::DefaultHasher::new();
     text.hash(&mut h);
@@ -1276,11 +1295,11 @@ impl RefitProbe {
         self.0.since_fit = n;
     }
     pub(crate) fn blind(&mut self, n: usize, fit_took: std::time::Duration) {
-        self.0.blind = n;
+        self.0.blind_since_fit = n;
         self.0.fit_took = fit_took;
     }
     pub(crate) fn fitted_on(&mut self, chunks: &[crate::chunk::Chunk]) {
-        self.0.fit_set = chunks.iter().map(|c| text_hash(&c.text)).collect();
+        self.0.texts_the_fit_saw = chunks.iter().map(|c| text_hash_where_a_collision_is_harmless(&c.text)).collect();
     }
     pub(crate) fn blind_among(&self, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -> usize {
         blind_among(&self.0, cur, chunks)
@@ -1309,16 +1328,22 @@ fn chunks_of(index: &RwLock<Index>, paths: &[NotePath]) -> Vec<crate::chunk::Chu
     chunks
 }
 
-fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem, rebuild: bool) -> SemanticIndex {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbedderInUse {
+    SetUpAgain,
+    Kept,
+}
+
+fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem, embedder: EmbedderInUse) -> SemanticIndex {
     let hook = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).fit_hook.clone();
     if let Some(h) = hook {
         h();
     }
     let paths = index.read().unwrap_or_else(std::sync::PoisonError::into_inner).paths();
     let chunks = chunks_of(index, &paths);
-    let fit_set = chunks.iter().map(|c| text_hash(&c.text)).collect();
+    let texts_the_fit_saw = chunks.iter().map(|c| text_hash_where_a_collision_is_harmless(&c.text)).collect();
     let started = std::time::Instant::now();
-    if rebuild {
+    if embedder == EmbedderInUse::SetUpAgain {
         let setup = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).setup.clone();
         sem.embedder = setup.map(|s| s());
     }
@@ -1338,11 +1363,11 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
     };
     sem.since_fit = 0;
     sem.fitted_at = std::time::Instant::now();
-    if sem.blind > 0 {
+    if sem.blind_since_fit > 0 {
         sem.blind_refit_at = Some(sem.fitted_at);
     }
-    sem.blind = 0;
-    sem.fit_set = fit_set;
+    sem.blind_since_fit = 0;
+    sem.texts_the_fit_saw = texts_the_fit_saw;
     sem.fit_took = sem.fitted_at.duration_since(started);
     built
 }
@@ -1364,9 +1389,15 @@ fn update(
         next = compact;
     }
     sem.since_fit += added;
-    sem.blind += blind;
+    sem.blind_since_fit += blind;
     sem.last_change = std::time::Instant::now();
     Ok(next)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Published {
+    Fit,
+    SameFit,
 }
 
 fn run_semantic(
@@ -1379,27 +1410,27 @@ fn run_semantic(
 ) {
     let mut sem = Sem::new();
     let current = || out.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let publish = |next: SemanticIndex, fit: bool, epoch: u64| {
+    let publish = |next: SemanticIndex, what: Published, epoch: u64| {
         let next = Arc::new(next);
         {
             let bound = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if bound.0 != epoch {
+            if bound.changes != epoch {
                 return;
             }
             let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let set = fit.then(|| FitSet::of(&next, &ix));
+            let set = (what == Published::Fit).then(|| FitSet::of(&next, &ix));
             *out.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(next);
             if let Some(set) = set {
                 scopes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fit = Some(set);
             }
         }
-        if fit {
+        if what == Published::Fit {
             shared.semantic_fits.fetch_add(1, Ordering::Release);
         }
         shared.semantic_version.fetch_add(1, Ordering::Release);
     };
     loop {
-        let first = match rx.recv_timeout(REFIT_TICK) {
+        let first = match rx.recv_timeout(REFIT_RULE_CHECKED_EVERY) {
             Ok(m) => Some(m),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
@@ -1455,36 +1486,36 @@ fn run_semantic(
         }
         let (changed, removed): (Vec<NotePath>, Vec<NotePath>) = (changed.into_iter().collect(), removed.into_iter().collect());
         shared.semantic_busy.store(true, Ordering::Relaxed);
-        let epoch = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        let epoch = shared.binding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changes;
         let cur = current();
         if rebuild || cur.is_none() && (refit || !changed.is_empty() || !removed.is_empty()) {
-            let built = build_full(index, cfg, &mut sem, true);
-            publish(built, true, epoch);
+            let built = build_full(index, cfg, &mut sem, EmbedderInUse::SetUpAgain);
+            publish(built, Published::Fit, epoch);
         } else if let Some(cur) = cur {
             let mut cur = cur;
             if taint && !cur.is_tainted() {
                 let t = cur.tainted();
-                publish(t, false, epoch);
+                publish(t, Published::SameFit, epoch);
                 cur = current().unwrap_or(cur);
             }
             if !changed.is_empty() || !removed.is_empty() {
                 match update(index, &cur, &mut sem, &changed, &removed) {
                     Ok(next) => {
-                        publish(next, false, epoch);
+                        publish(next, Published::SameFit, epoch);
                         cur = current().unwrap_or(cur);
                     }
                     Err(e) => {
                         cfg.write().unwrap_or_else(std::sync::PoisonError::into_inner).last_error = Some(e);
                         sem.embedder = None;
-                        let built = build_full(index, cfg, &mut sem, false);
-                        publish(built, true, epoch);
+                        let built = build_full(index, cfg, &mut sem, EmbedderInUse::Kept);
+                        publish(built, Published::Fit, epoch);
                         cur = current().unwrap_or(cur);
                     }
                 }
             }
             if refit || cur.is_lsa() && sem.refit_due(cur.len(), std::time::Instant::now()) {
-                let built = build_full(index, cfg, &mut sem, false);
-                publish(built, true, epoch);
+                let built = build_full(index, cfg, &mut sem, EmbedderInUse::Kept);
+                publish(built, Published::Fit, epoch);
             }
         }
         shared.semantic_busy.store(false, Ordering::Relaxed);
@@ -1501,6 +1532,17 @@ mod cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scoped_view_never_dereferences_to_the_whole_index() {
+        trait AmbiguousWhenDeref<Marker> {
+            fn no_deref() {}
+        }
+        struct ImplementsDeref;
+        impl<T> AmbiguousWhenDeref<()> for T {}
+        impl<T: std::ops::Deref> AmbiguousWhenDeref<ImplementsDeref> for T {}
+        <Scoped<'static> as AmbiguousWhenDeref<_>>::no_deref();
+    }
 
     #[test]
     fn loads_and_updates_in_background() {
@@ -1539,7 +1581,7 @@ mod tests {
         assert_eq!(svc.read().graph().unresolved().len(), 1, "[[Bee]] doesn't resolve yet");
         svc.upsert(b.clone(), "---\naliases: [Bee]\n---\n# B".into());
         svc.flush();
-        assert_eq!(svc.read().backlinks(&b).len(), 3);
+        assert_eq!(svc.read().backlinks(&b).len(), 3, "the new alias resolves [[Bee]]");
         assert_eq!(svc.read().graph().unresolved(), []);
         svc.upsert_attachment(crate::attach::AttachmentText {
             path: NotePath::new("x.pdf"),
@@ -1549,11 +1591,11 @@ mod tests {
             by: crate::attach::TextSource::Embedded,
         });
         svc.flush();
-        assert_eq!(svc.read().backlinks(&b).len(), 3);
+        assert_eq!(svc.read().backlinks(&b).len(), 3, "attachment text is no note");
         svc.upsert(NotePath::new("D.md"), "[[C]]".into());
         svc.upsert(NotePath::new("A.md"), "links [[D]]".into());
         svc.flush();
-        assert_eq!(svc.read().backlinks(&NotePath::new("D.md")).len(), 1);
+        assert_eq!(svc.read().backlinks(&NotePath::new("D.md")).len(), 1, "a link to a note added in the same batch");
         assert_eq!(svc.read().backlinks(&b).len(), 2);
     }
 

@@ -535,8 +535,8 @@ fn matches(r: &impl Fields, f: &Filter, today: &str) -> bool {
         Op::Eq => have.is_some_and(|h| same_value(&h, &want) || r.list(&f.field).iter().any(|v| same_value(v, &want))),
         Op::Gt | Op::Lt | Op::Ge | Op::Le => {
             let Some(h) = have else { return false };
-            let h = if frontmatter::is_date(&h) && frontmatter::is_date(&want) { h[..10].to_string() } else { h };
-            let o = compare(&h, &want);
+            let day_or_text = if frontmatter::is_date(&h) && frontmatter::is_date(&want) { h[..10].to_string() } else { h };
+            let o = compare(&day_or_text, &want);
             match f.op {
                 Op::Gt => o == Ordering::Greater,
                 Op::Lt => o == Ordering::Less,
@@ -737,7 +737,7 @@ fn sort_rows<T>(rows: &mut Vec<(T, ViewRow)>, spec: &ViewSpec, get: impl Fn(&T, 
     }
 }
 
-fn first_of_each(values: impl Iterator<Item = String>) -> Vec<String> {
+fn without_repeats(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     values.filter(|v| seen.insert(v.clone())).collect()
 }
@@ -835,7 +835,7 @@ pub fn run_in<'a>(
     } else if spec.group.is_some() {
         groups.extend(spec.columns.iter().cloned());
         let mut seen: Vec<String> =
-            first_of_each(rows.iter().map(|r| &r.group).filter(|g| !groups.iter().any(|c| c.eq_ignore_ascii_case(g))).cloned());
+            without_repeats(rows.iter().map(|r| &r.group).filter(|g| !groups.iter().any(|c| c.eq_ignore_ascii_case(g))).cloned());
         let by_rank = spec.group.as_deref() == Some("priority");
         seen.sort_by_cached_key(|g| {
             let rank = if by_rank { quire_markdown::tasks::priority_rank(quire_markdown::tasks::parse_priority(g)) } else { 0 };
@@ -846,7 +846,7 @@ pub fn run_in<'a>(
     }
     let mut lanes = Vec::new();
     if spec.lanes.is_some() {
-        lanes = first_of_each(rows.iter().map(|r| r.lane.clone()));
+        lanes = without_repeats(rows.iter().map(|r| r.lane.clone()));
         lanes.sort_by_cached_key(|g| {
             (g.is_empty(), quire_markdown::tasks::priority_rank(quire_markdown::tasks::parse_priority(g)), g.to_lowercase())
         });
@@ -1327,7 +1327,8 @@ pub mod tasks_query {
             if handled {
                 continue;
             }
-            if l.starts_with("hide ") || l.starts_with("show ") {
+            let only_changes_the_display = l.starts_with("hide ") || l.starts_with("show ");
+            if only_changes_the_display {
                 continue;
             }
             if l.starts_with('(') || l.starts_with("not (") || l.contains(") and (") || l.contains(") or (") {
@@ -1785,7 +1786,7 @@ mod tests {
         let spec = parse(&find_blocks(&out2)[0].spec).unwrap();
         assert_eq!(spec.order[1], ("to: do".to_string(), vec!["a, b".to_string(), "P/x.md".to_string()]));
         let back = set_block_key(&out2, &find_blocks(&out2)[0], "order.\"to: do\"", None).unwrap();
-        assert_eq!(back, out);
+        assert_eq!(back, out, "the rest of the note keeps its bytes");
     }
 
     #[test]

@@ -13,11 +13,13 @@ use crate::graph::{Backlink, LinkGraph};
 use crate::record::NoteRecord;
 use crate::terms::TermId;
 
+const SNIPPET_WIDTH: usize = 140;
+
 #[derive(Debug, Default)]
 pub struct Index {
     records: HashMap<NotePath, NoteRecord>,
     sources: HashMap<NotePath, OnceLock<String>>,
-    pending: Option<SourceLoader>,
+    source_loader: Option<SourceLoader>,
     pub(crate) fulltext: FullText,
     graph: LinkGraph,
     line_starts: HashMap<NotePath, Vec<u32>>,
@@ -49,12 +51,12 @@ impl std::fmt::Debug for SourceLoader {
     }
 }
 
-fn source_in<'a>(sources: &'a HashMap<NotePath, OnceLock<String>>, pending: Option<&SourceLoader>, p: &NotePath) -> Option<&'a str> {
+fn source_in<'a>(sources: &'a HashMap<NotePath, OnceLock<String>>, source_loader: Option<&SourceLoader>, p: &NotePath) -> Option<&'a str> {
     let cell = sources.get(p)?;
     if let Some(s) = cell.get() {
         return Some(s);
     }
-    let text = (pending?.0)(p)?;
+    let text = (source_loader?.0)(p)?;
     Some(cell.get_or_init(|| text))
 }
 
@@ -99,9 +101,9 @@ impl Index {
     }
 
     pub fn patch_graph(&mut self, changed: &[NotePath], removed: &[NoteRecord]) {
-        let (sources, pending) = (&self.sources, self.pending.as_ref());
+        let (sources, source_loader) = (&self.sources, self.source_loader.as_ref());
         let recs: Vec<&NoteRecord> = changed.iter().filter_map(|p| self.records.get(p)).collect();
-        self.graph.patch(&recs, removed, self.records.values(), &|p| source_in(sources, pending, p), &self.link_config);
+        self.graph.patch(&recs, removed, self.records.values(), &|p| source_in(sources, source_loader, p), &self.link_config);
     }
 
     pub fn contains(&self, p: &NotePath) -> bool {
@@ -138,7 +140,7 @@ impl Index {
     }
 
     pub(crate) fn set_source_loader(&mut self, loader: Option<SourceLoader>) {
-        self.pending = loader;
+        self.source_loader = loader;
     }
 
     pub(crate) fn fill_sources(&mut self, texts: Vec<(NotePath, String, Vec<u32>)>) {
@@ -239,8 +241,8 @@ impl Index {
     }
 
     pub fn build_graph(&self) -> LinkGraph {
-        let (sources, pending) = (&self.sources, self.pending.as_ref());
-        LinkGraph::build(self.records.values(), &|p| source_in(sources, pending, p), &self.link_config)
+        let (sources, source_loader) = (&self.sources, self.source_loader.as_ref());
+        LinkGraph::build(self.records.values(), &|p| source_in(sources, source_loader, p), &self.link_config)
     }
 
     pub fn install_graph(&mut self, graph: LinkGraph) {
@@ -258,7 +260,7 @@ impl Index {
         }
     }
 
-    pub(crate) fn set_link_config_quiet(&mut self, cfg: crate::relations::LinkConfig) {
+    pub(crate) fn set_link_config_without_refresh(&mut self, cfg: crate::relations::LinkConfig) {
         self.link_config = cfg;
     }
 
@@ -279,7 +281,7 @@ impl Index {
     }
 
     pub fn source(&self, p: &NotePath) -> Option<&str> {
-        source_in(&self.sources, self.pending.as_ref(), p)
+        source_in(&self.sources, self.source_loader.as_ref(), p)
     }
 
     pub fn upsert_attachment(&mut self, text: AttachmentText) {
@@ -372,7 +374,7 @@ impl Index {
             .filter_map(|(id, score)| {
                 let path = ft.path_of(id)?.clone();
                 let rec = self.records.get(&path)?;
-                let (snippet, highlights) = snippet(&rec.plain, &terms, 140);
+                let (snippet, highlights) = snippet(&rec.plain, &terms, SNIPPET_WIDTH);
                 Some(SearchHit { path, title: rec.title.clone(), score, snippet, highlights })
             })
             .collect()
@@ -464,11 +466,13 @@ mod tests {
         for p in &paths {
             let mut o: Vec<String> = ix.graph().outgoing(p).iter().map(ToString::to_string).collect();
             o.sort();
-            let b: Vec<String> =
+            let backlinks_in_list_order: Vec<String> =
                 ix.backlinks(p).iter().map(|b| format!("{} {:?} {:?} {}", b.from, b.link.range, b.link.field, b.context)).collect();
-            let r: Vec<String> = ix.relations().of(p).iter().map(|e| format!("{e:?}")).collect();
-            let i: Vec<String> = ix.relations().incoming(p).iter().map(|e| format!("{e:?}")).collect();
-            out.push(format!("{p}\n out {o:?}\n back {b:?}\n rel {r:?}\n in {i:?}"));
+            let relations_in_list_order: Vec<String> = ix.relations().of(p).iter().map(|e| format!("{e:?}")).collect();
+            let incoming_in_list_order: Vec<String> = ix.relations().incoming(p).iter().map(|e| format!("{e:?}")).collect();
+            out.push(format!(
+                "{p}\n out {o:?}\n back {backlinks_in_list_order:?}\n rel {relations_in_list_order:?}\n in {incoming_in_list_order:?}"
+            ));
         }
         let mut u: Vec<String> = ix
             .graph()
@@ -496,7 +500,7 @@ mod tests {
             seed ^= seed << 17;
             usize::try_from(seed % n as u64).expect("small")
         };
-        let names = ["A", "B", "C", "D", "x.y", "x", "Deep/E", "Deep/F", "Ünï", "Index", "Plan"];
+        let names_apart_by_more_than_case = ["A", "B", "C", "D", "x.y", "x", "Deep/E", "Deep/F", "Ünï", "Index", "Plan"];
         let note = |next: &mut dyn FnMut(usize) -> usize, me: usize| -> String {
             let mut s = String::new();
             match me {
@@ -506,24 +510,29 @@ mod tests {
                 _ => {}
             }
             if s.ends_with("Alias") {
-                let _ = writeln!(s, "{me}]\nup: \"[[{}]]\"\n---", names[next(names.len())]);
+                let _ = writeln!(s, "{me}]\nup: \"[[{}]]\"\n---", names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())]);
             }
             for _ in 0..next(8) {
                 match next(9) {
                     0 => {
-                        let _ = writeln!(s, "see [[{}]] here", names[next(names.len())]);
+                        let _ = writeln!(s, "see [[{}]] here", names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())]);
                     }
                     1 => {
-                        let _ = writeln!(s, "up:: [[{}]]", names[next(names.len())]);
+                        let _ = writeln!(s, "up:: [[{}]]", names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())]);
                     }
                     2 => {
-                        let _ = writeln!(s, "- [[{}]]\n  - child [[{}]]", names[next(names.len())], names[next(names.len())]);
+                        let _ = writeln!(
+                            s,
+                            "- [[{}]]\n  - child [[{}]]",
+                            names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())],
+                            names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())]
+                        );
                     }
                     3 => s.push_str("#topic and #topic/sub\n"),
                     4 => s.push_str("[[Missing]] and [[Gone|shown]] and ![[pic.png]]\n"),
                     5 => s.push_str("[[unï]] [[Alias3]] [[#Heading]]\n"),
                     6 => {
-                        let _ = writeln!(s, "supports:: [[{}]]", names[next(names.len())]);
+                        let _ = writeln!(s, "supports:: [[{}]]", names_apart_by_more_than_case[next(names_apart_by_more_than_case.len())]);
                     }
                     _ => s.push_str("plain words\n"),
                 }
@@ -535,9 +544,9 @@ mod tests {
             ..crate::relations::LinkConfig::default()
         };
         let mut ix = Index::new();
-        ix.set_link_config_quiet(cfg);
+        ix.set_link_config_without_refresh(cfg);
         let mut texts: Vec<String> = Vec::new();
-        for (i, n) in names.iter().enumerate() {
+        for (i, n) in names_apart_by_more_than_case.iter().enumerate() {
             let t = note(&mut next, i);
             ix.insert_record(NoteRecord::from_source(NotePath::new(format!("{n}.md")), &t), t.clone());
             texts.push(t);
@@ -545,16 +554,17 @@ mod tests {
         ix.refresh();
         let mut patched = 0;
         for round in 0..400 {
-            let i = next(names.len());
-            let path = NotePath::new(format!("{}.md", names[i]));
-            let t = if next(2) == 0 { format!("{}\n{}", "x".repeat(next(5)), texts[i]) } else { note(&mut next, i) };
+            let i = next(names_apart_by_more_than_case.len());
+            let path = NotePath::new(format!("{}.md", names_apart_by_more_than_case[i]));
+            let same_lines_moved = next(2) == 0;
+            let t = if same_lines_moved { format!("{}\n{}", "x".repeat(next(5)), texts[i]) } else { note(&mut next, i) };
             if ix.graph_patchable(&NoteRecord::from_source(path.clone(), &t)) {
                 patched += 1;
             }
             ix.upsert(path, &t);
             texts[i] = t;
             let mut fresh = Index::new();
-            fresh.set_link_config_quiet(ix.link_config().clone());
+            fresh.set_link_config_without_refresh(ix.link_config().clone());
             for p in ix.paths() {
                 let src = ix.source(&p).expect("indexed").to_string();
                 fresh.insert_record(NoteRecord::from_source(p, &src), src);
@@ -626,7 +636,7 @@ mod tests {
             seed ^= seed << 17;
             usize::try_from(seed % n as u64).expect("small")
         };
-        let paths = [
+        let paths_that_clash_by_name_case_accent_and_folder = [
             "A",
             "B",
             "Deep/A",
@@ -670,14 +680,17 @@ mod tests {
             s
         };
         let mut ix = Index::new();
-        for p in &paths[..6] {
+        for p in &paths_that_clash_by_name_case_accent_and_folder[..6] {
             let t = text(&mut next);
             ix.insert_record(NoteRecord::from_source(NotePath::new(format!("{p}.md")), &t), t);
         }
         ix.refresh();
         let (mut added, mut removed) = (0, 0);
         for round in 0..600 {
-            let path = NotePath::new(format!("{}.md", paths[next(paths.len())]));
+            let path = NotePath::new(format!(
+                "{}.md",
+                paths_that_clash_by_name_case_accent_and_folder[next(paths_that_clash_by_name_case_accent_and_folder.len())]
+            ));
             if ix.contains(&path) && next(2) == 0 {
                 if ix.graph_removable(&path) {
                     removed += 1;
@@ -750,7 +763,7 @@ mod tests {
         assert_eq!(names(&ix, id_a), ["alpha", "cable", "rope"]);
         let rec = ix.get(&a).expect("indexed");
         let content: Vec<&str> = rec.terms.iter().map(|(t, _)| ix.term(*t)).collect();
-        assert!(content.contains(&"cable") && content.contains(&"rope"), "{content:?}");
+        assert!(content.contains(&"cable") && content.contains(&"rope"), "the record's terms are ids of the same interner: {content:?}");
         ix.remove_no_refresh(&a);
         assert_eq!(ix.fulltext().doc_len(id_a), None);
         assert_eq!(ix.fulltext().doc_terms(id_a), []);
@@ -760,7 +773,7 @@ mod tests {
         ix.upsert(d.clone(), "rope");
         assert_eq!(ix.doc_id(&d), Some(id_a), "reused after it");
         assert_eq!(ix.fulltext().doc_count(), 3);
-        assert!(ix.idf("tree").is_none() && ix.term_id("tree").is_some());
+        assert!(ix.idf("tree").is_none() && ix.term_id("tree").is_some(), "a word no note uses is not found but keeps its id");
         assert_eq!(ix.search("tree", 5), []);
     }
 
@@ -825,7 +838,7 @@ mod tests {
         assert_eq!(ix.search("rope #food", 10).len(), 1);
         assert_eq!(ix.search("rope -bread", 10).len(), 2);
         assert_eq!(ix.search("\"balanced tree\"", 10).len(), 1);
-        assert_eq!(ix.search("edit", 10)[0].path.as_str(), "Editors.md");
+        assert_eq!(ix.search("edit", 10)[0].path.as_str(), "Editors.md", "the last word is a prefix");
         assert_eq!(ix.search("rope zebra", 10), []);
         assert!(ix.search("#cs", 10).iter().any(|h| h.path.as_str() == "Rope Notes.md"));
     }
@@ -848,13 +861,13 @@ mod tests {
         let count = |t: &str| tags.iter().find(|(n, _)| n == t).map(|(_, c)| *c);
         assert_eq!((count("proj"), count("proj/web"), count("proj/web/ui"), count("proj/ios")), (Some(2), Some(2), Some(1), Some(1)));
         let paths = |v: Vec<NotePath>| v.iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>();
-        assert_eq!(paths(ix.notes_with_tag("proj")), ["A.md", "B.md"]);
+        assert_eq!(paths(ix.notes_with_tag("proj")), ["A.md", "B.md"], "every descendant, never a lookalike such as #project");
         assert_eq!(paths(ix.notes_with_tag("#proj/web")), ["A.md", "B.md"]);
         assert_eq!(paths(ix.notes_with_tag("proj/web/ui")), ["A.md"]);
         let found = |q: &str| ix.search(q, 10).iter().map(|h| h.path.as_str().to_string()).collect::<Vec<_>>();
         assert_eq!(found("#proj"), ["A.md", "B.md"]);
         assert_eq!(found("#proj/web/api"), ["A.md"]);
-        assert_eq!(found("#proj/hidden"), Vec::<String>::new());
+        assert_eq!(found("#proj/hidden"), Vec::<String>::new(), "a tag in code is not a tag");
     }
 
     #[test]

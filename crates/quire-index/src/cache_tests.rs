@@ -9,15 +9,15 @@ use quire_base::cache::{self, Kind};
 use quire_vault::changes::Manifest;
 
 use super::*;
-use crate::store::{self as st, Store, WRITES_LEFT};
+use crate::store::{self as st, Store, WRITES_LEFT_BEFORE_THE_CRASH};
 
-const MARKER: &str = "zqxwvmarker";
+const TEXT_THAT_MUST_NOT_STAY: &str = "zqxwvmarker";
 
 fn np(s: &str) -> NotePath {
     NotePath::new(s)
 }
 
-fn past() -> SystemTime {
+fn older_than_the_manifests_racy_window() -> SystemTime {
     SystemTime::now() - Duration::from_hours(1)
 }
 
@@ -25,7 +25,7 @@ fn put(dir: &Path, p: &str, text: &str) {
     let f = dir.join(p);
     std::fs::create_dir_all(f.parent().expect("has a folder")).expect("folder");
     std::fs::write(&f, text).expect("write");
-    std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(past())).expect("time");
+    std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(older_than_the_manifests_racy_window())).expect("time");
 }
 
 fn note(i: usize, variant: usize) -> String {
@@ -52,7 +52,7 @@ fn vault_of(dir: &Path, n: usize) -> Vault {
     Vault::open_local(dir).expect("vault")
 }
 
-fn view(ix: &Index) -> String {
+fn everything_a_person_can_see(ix: &Index) -> String {
     let mut out = String::new();
     for q in ["rope", "ro", "word1", "editor task", "#topic", "#proj/1", "\"rope tree\"", "missing -draft", "alias"] {
         for h in ix.search(q, 100) {
@@ -97,7 +97,7 @@ fn cold(v: &Vault) -> String {
     let svc = IndexService::spawn();
     svc.load(v.clone());
     svc.flush();
-    view(&svc.read())
+    everything_a_person_can_see(&svc.read())
 }
 
 fn service(v: &Vault) -> IndexService {
@@ -168,11 +168,11 @@ fn a_warm_start_reads_no_note_and_answers_as_a_cold_one() {
     {
         let svc = service(&v);
         assert_eq!(svc.notes_read(), 40, "a cold start reads every note");
-        assert_eq!(view(&svc.read()), cold(&v));
+        assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
     }
     let svc = service(&v);
     assert_eq!(svc.notes_read(), 0, "a warm start opens no note");
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
     let (on_disk, used) = segments(&v);
     assert_eq!(on_disk, used, "no segment left unreferenced");
 }
@@ -190,7 +190,7 @@ fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
         usize::try_from(seed % n as u64).expect("small")
     };
     for round in 1..8 {
-        let mut sneaky = 0;
+        let mut same_size_and_time = 0;
         for _ in 0..6 {
             let i = next(30);
             let p = format!("F{}/N{i}.md", i % 3);
@@ -204,7 +204,7 @@ fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
                     let time = std::fs::metadata(&f).and_then(|m| m.modified()).expect("time");
                     std::fs::write(&f, old.replacen("rope", "ROPE", 1)).expect("write");
                     std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(time)).expect("time");
-                    sneaky += 1;
+                    same_size_and_time += 1;
                 }
                 _ => put(dir.path(), &p, &note(i, round * 10 + next(5))),
             }
@@ -215,7 +215,11 @@ fn a_warm_start_after_edits_while_closed_equals_a_cold_one() {
         svc.flush();
         m.verify().expect("verify");
         svc.flush();
-        assert_eq!(view(&svc.read()), cold(&v), "round {round} ({sneaky} edits kept size and time)");
+        assert_eq!(
+            everything_a_person_can_see(&svc.read()),
+            cold(&v),
+            "round {round} ({same_size_and_time} edits only a verify pass sees)"
+        );
         svc.flush_cache();
         let (on_disk, used) = segments(&v);
         assert_eq!(on_disk, used, "round {round}: no segment left unreferenced");
@@ -281,9 +285,9 @@ fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
     }
 }
 
-fn restart(v: &Vault) -> String {
+fn seen_after_a_restart(v: &Vault) -> String {
     let svc = service(v);
-    let got = view(&svc.read());
+    let got = everything_a_person_can_see(&svc.read());
     drop(svc);
     got
 }
@@ -292,8 +296,9 @@ fn restart(v: &Vault) -> String {
 fn a_flush_stopped_anywhere_costs_parses_never_results() {
     for stop_after in 0..8 {
         let dir = tempfile::tempdir().expect("temp");
-        let v = vault_of(dir.path(), st::SEGMENT_NOTES + 20);
-        put(dir.path(), "Gone.md", &format!("# Gone\n{MARKER}\n"));
+        let more_than_a_segment = st::SEGMENT_NOTES + 20;
+        let v = vault_of(dir.path(), more_than_a_segment);
+        put(dir.path(), "Gone.md", &format!("# Gone\n{TEXT_THAT_MUST_NOT_STAY}\n"));
         let m = Manifest::open(&v);
         m.scan().expect("scan");
         let index = RwLock::new(Index::new());
@@ -326,15 +331,15 @@ fn a_flush_stopped_anywhere_costs_parses_never_results() {
                 ix.insert_record(NoteRecord::from_source(np(p), &src), src);
             }
         }
-        WRITES_LEFT.set(Some(stop_after));
+        WRITES_LEFT_BEFORE_THE_CRASH.set(Some(stop_after));
         let done = store.flush(&index.read().expect("lock"), None);
-        WRITES_LEFT.set(None);
+        WRITES_LEFT_BEFORE_THE_CRASH.set(None);
         drop(c);
-        assert_eq!(restart(&v), cold(&v), "stopped after {stop_after} writes ({done:?})");
+        assert_eq!(seen_after_a_restart(&v), cold(&v), "stopped after {stop_after} writes ({done:?})");
         drop(service(&v));
         let (on_disk, used) = segments(&v);
         assert_eq!(on_disk, used, "stopped after {stop_after}: unreferenced segments deleted");
-        assert!(!holds(&cache_bytes(&v), MARKER), "stopped after {stop_after}: the removed note's text is gone");
+        assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "stopped after {stop_after}: the removed note's text is gone");
         if matches!(done, Ok(true)) {
             break;
         }
@@ -349,7 +354,7 @@ fn a_temporary_file_left_by_a_crash_is_swept() {
     drop(service(&v));
     let left = cache_dir(&v).join(".records.idx.0123456789abcdef.tmp");
     std::fs::write(&left, "half").expect("write");
-    std::fs::File::options().write(true).open(&left).and_then(|f| f.set_modified(past())).expect("time");
+    std::fs::File::options().write(true).open(&left).and_then(|f| f.set_modified(older_than_the_manifests_racy_window())).expect("time");
     drop(service(&v));
     assert!(!left.exists());
 }
@@ -405,7 +410,7 @@ fn a_damaged_or_foreign_cache_equals_a_cold_build() {
     for (what, damage) in cases {
         damage();
         let svc = service(&v);
-        assert_eq!(view(&svc.read()), want, "{what}");
+        assert_eq!(everything_a_person_can_see(&svc.read()), want, "{what}");
         drop(svc);
         let svc = service(&v);
         assert_eq!(svc.notes_read(), 0, "{what}: rewritten");
@@ -419,7 +424,7 @@ fn a_damaged_or_foreign_cache_equals_a_cold_build() {
     );
     let newer = std::fs::read(&idx).expect("read");
     let svc = service(&v);
-    assert_eq!(view(&svc.read()), want);
+    assert_eq!(everything_a_person_can_see(&svc.read()), want);
     svc.upsert(np("F0/N1.md"), "# Changed\n".into());
     svc.flush();
     svc.flush_cache();
@@ -447,11 +452,11 @@ fn a_cache_of_an_older_format_is_ignored_and_rebuilt() {
     }
     let svc = service(&v);
     assert_eq!(svc.notes_read(), 10, "an older format is no cache");
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
     drop(svc);
     let svc = service(&v);
     assert_eq!(svc.notes_read(), 0, "written again in this format");
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
 }
 
 #[test]
@@ -459,7 +464,7 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     let dir = tempfile::tempdir().expect("temp");
     let v = vault_of(dir.path(), 6);
     for p in ["Secret/S1.md", "Secret/S2.md", "Moved/M.md", "Gone/G.md"] {
-        put(dir.path(), p, &format!("# {p}\nrope {MARKER}\n"));
+        put(dir.path(), p, &format!("# {p}\nrope {TEXT_THAT_MUST_NOT_STAY}\n"));
     }
     let m = Manifest::open(&v);
     let a = IndexService::spawn();
@@ -467,7 +472,7 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     a.flush();
     let b = service(&v);
     a.flush_cache();
-    assert!(holds(&cache_bytes(&v), MARKER), "the test sees the text when it is there");
+    assert!(holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "the test sees the text when it is there");
     quire_vault::lock::lock_folder(&v, "Secret", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
     a.purge_cache();
     std::fs::remove_file(dir.path().join("Moved/M.md")).expect("remove");
@@ -476,24 +481,24 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     a.flush();
     b.flush_cache();
     a.flush_cache();
-    assert!(!holds(&cache_bytes(&v), MARKER), "no marker after the next flush");
-    assert_eq!(a.read().search(MARKER, 5), []);
+    assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "locked, moved away and deleted text is gone after the next flush");
+    assert_eq!(a.read().search(TEXT_THAT_MUST_NOT_STAY, 5), []);
     drop((a, b));
-    put(dir.path(), "Later/L.md", &format!("# L\n{MARKER}\n"));
+    put(dir.path(), "Later/L.md", &format!("# L\n{TEXT_THAT_MUST_NOT_STAY}\n"));
     drop(service(&v));
-    assert!(holds(&cache_bytes(&v), MARKER));
+    assert!(holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY));
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
     let found = Store::open(&v).expect("on disk").load(&[], 1);
     assert!(found.segments.is_empty());
-    assert!(!holds(&cache_bytes(&v), MARKER), "purged before any segment is read");
+    assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "locked while Quire was closed: purged before any segment is read");
 }
 
 #[cfg(unix)]
 #[test]
 fn only_files_the_manifest_lists_are_indexed() {
     let outside = tempfile::tempdir().expect("temp");
-    put(outside.path(), "Out.md", &format!("# Out\n{MARKER}\n"));
-    put(outside.path(), "OutDir/In.md", &format!("# In\n{MARKER}\n"));
+    put(outside.path(), "Out.md", &format!("# Out\n{TEXT_THAT_MUST_NOT_STAY}\n"));
+    put(outside.path(), "OutDir/In.md", &format!("# In\n{TEXT_THAT_MUST_NOT_STAY}\n"));
     let dir = tempfile::tempdir().expect("temp");
     let v = vault_of(dir.path(), 3);
     std::os::unix::fs::symlink(outside.path().join("Out.md"), dir.path().join("Link.md")).expect("symlink");
@@ -502,23 +507,23 @@ fn only_files_the_manifest_lists_are_indexed() {
     let svc = IndexService::spawn();
     svc.load_cached(v.clone(), m.clone());
     svc.flush();
-    let before = view(&svc.read());
+    let before = everything_a_person_can_see(&svc.read());
     for p in ["Link.md", "Linked/In.md"] {
         svc.upsert(np(p), v.read(&np(p)).expect("readable through the link"));
     }
     svc.flush();
-    assert_eq!(view(&svc.read()), before, "the index is unchanged");
-    assert_eq!(svc.read().search(MARKER, 5), []);
+    assert_eq!(everything_a_person_can_see(&svc.read()), before, "the index is unchanged");
+    assert_eq!(svc.read().search(TEXT_THAT_MUST_NOT_STAY, 5), []);
     v.write(&np("Saved.md"), "# Saved\nfresh words\n").expect("write");
     let hash = m.note_written(&np("Saved.md"), b"# Saved\nfresh words\n");
     svc.upsert_hashed(np("Saved.md"), "# Saved\nfresh words\n".into(), hash);
     put(dir.path(), "Watched.md", "# Watched\nother words\n");
     svc.upsert(np("Watched.md"), "# Watched\nother words\n".into());
     svc.flush();
-    assert!(svc.read().contains(&np("Saved.md")));
-    assert!(svc.read().contains(&np("Watched.md")));
+    assert!(svc.read().contains(&np("Saved.md")), "the manifest heard of the save first");
+    assert!(svc.read().contains(&np("Watched.md")), "only the watcher saw it");
     svc.flush_cache();
-    assert!(!holds(&cache_bytes(&v), MARKER), "nothing from outside the vault is cached");
+    assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "nothing from outside the vault is cached");
 }
 
 #[test]
@@ -540,7 +545,7 @@ fn an_observed_change_reaches_the_index_once() {
     m.scan().expect("scan");
     svc.flush();
     assert_eq!(svc.version(), version + 1, "only the flush's batch: no second update");
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
 }
 
 #[test]
@@ -564,7 +569,7 @@ fn only_the_lock_holder_writes_and_another_takes_over() {
     drop(b);
     let c = service(&v);
     assert_eq!(c.notes_read(), 0);
-    assert_eq!(view(&c.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&c.read()), cold(&v));
 }
 
 #[test]
@@ -582,7 +587,7 @@ fn a_reload_scans_so_it_never_installs_an_older_record_or_drops_a_new_note() {
     put(dir.path(), "Fresh.md", "# Fresh\nfreshword\n");
     svc.load_cached(v.clone(), m);
     svc.flush();
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
 }
 
 struct NoListing(Arc<dyn quire_vault::Storage>);
@@ -632,7 +637,7 @@ fn a_failed_scan_at_load_leaves_the_cache_alone() {
     let before = std::fs::read(&idx).expect("written");
     let broken = Vault::new(Arc::new(NoListing(Arc::clone(v.storage()))));
     let svc = service(&broken);
-    assert_eq!(view(&svc.read()), cold(&v), "every note, from the files");
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v), "every note, from the files");
     svc.flush_cache();
     drop(svc);
     assert_eq!(std::fs::read(&idx).expect("still there"), before, "not rewritten without the notes");
@@ -642,9 +647,9 @@ fn a_failed_scan_at_load_leaves_the_cache_alone() {
 fn an_unusable_index_file_purges_the_segments_at_load() {
     let dir = tempfile::tempdir().expect("temp");
     let v = vault_of(dir.path(), 4);
-    put(dir.path(), "Later/L.md", &format!("# L\n{MARKER}\n"));
+    put(dir.path(), "Later/L.md", &format!("# L\n{TEXT_THAT_MUST_NOT_STAY}\n"));
     drop(service(&v));
-    assert!(holds(&cache_bytes(&v), MARKER));
+    assert!(holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY));
     let idx = cache_dir(&v).join("records.idx");
     let mut b = std::fs::read(&idx).expect("written");
     let n = b.len() - 1;
@@ -653,7 +658,7 @@ fn an_unusable_index_file_purges_the_segments_at_load() {
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
     let found = Store::open(&v).expect("on disk").load(&[], 1);
     assert!(found.segments.is_empty());
-    assert!(!holds(&cache_bytes(&v), MARKER), "no segment left from before");
+    assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "no segment left from before");
 }
 
 #[test]
@@ -664,8 +669,8 @@ fn a_dropped_row_gets_its_segment_rewritten() {
     let idx = cache_dir(&v).join("records.idx");
     let mut rows = cache::read(&idx, Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION).and_then(|b| st::decode_index(&b)).expect("rows");
     let (a, b) = (np("F0/N0.md"), np("F1/N1.md"));
-    let other = rows[&b].slot;
-    rows.get_mut(&a).expect("row").slot = other;
+    let slot_of_another_note = rows[&b].slot;
+    rows.get_mut(&a).expect("row").slot = slot_of_another_note;
     assert_eq!(
         cache::write(&idx, Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION, &st::encode_index(&rows)).expect("write"),
         cache::Written::Written
@@ -741,7 +746,7 @@ fn a_reader_never_purges_the_writers_files_at_load() {
     assert_eq!(segments(&v).0, before, "the reader deleted none of the writer's segments");
     drop(a);
     let _ = Store::open(&v).expect("on disk").load(&[], 1);
-    assert_eq!(segments(&v).0, Vec::<u64>::new());
+    assert_eq!(segments(&v).0, Vec::<u64>::new(), "with no writer left, the next load takes the lock and purges");
 }
 
 fn meaning_paths(svc: &IndexService) -> (std::collections::BTreeSet<NotePath>, std::collections::BTreeSet<NotePath>) {
@@ -811,7 +816,7 @@ fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
     };
     for _ in 0..12 {
         let reader = service(&v);
-        assert_eq!(view(&reader.read()), want, "a reader during a rewrite");
+        assert_eq!(everything_a_person_can_see(&reader.read()), want, "a reader during a rewrite");
         reader.flush_cache();
         assert_eq!(reader.cache_writes(), (0, 0), "a reader never writes");
     }
@@ -822,7 +827,7 @@ fn a_reader_loading_while_the_writer_rewrites_answers_as_a_cold_load() {
     drop(writer);
     let warm = service(&v);
     assert_eq!(warm.notes_read(), 0, "the writer's last cache is whole");
-    assert_eq!(view(&warm.read()), want);
+    assert_eq!(everything_a_person_can_see(&warm.read()), want);
 }
 
 #[test]
@@ -847,7 +852,7 @@ fn a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone() {
     assert_eq!(on_disk, used, "every row names a segment that is there");
     let c = service(&v);
     assert_eq!(c.notes_read(), 0, "no dangling row: nothing is parsed again");
-    assert_eq!(view(&c.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&c.read()), cold(&v));
 }
 
 fn one_shot(v: &Vault) -> IndexService {
@@ -874,7 +879,7 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     let r = warm.load_report();
     assert!(r.cache_found && !r.writes, "{r:?}");
     assert_eq!((r.from_cache, r.parsed, r.files_opened()), (40, 0, 0));
-    assert_eq!(view(&warm.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&warm.read()), cold(&v));
     drop(warm);
     assert_eq!(std::fs::read(&idx).expect("read"), written);
     for i in [1, 2] {
@@ -882,18 +887,18 @@ fn a_one_shot_load_writes_only_a_missing_or_stale_cache() {
     }
     let few = one_shot(&v);
     let r = few.load_report();
-    assert_eq!((r.from_cache, r.parsed, r.hashed, r.writes), (38, 2, 2, false), "{r:?}");
-    assert_eq!(view(&few.read()), cold(&v));
+    assert_eq!((r.from_cache, r.parsed, r.hashed, r.writes), (38, 2, 2, false), "5 % parsed is not stale: {r:?}");
+    assert_eq!(everything_a_person_can_see(&few.read()), cold(&v));
     drop(few);
     assert_eq!(std::fs::read(&idx).expect("read"), written);
     put(dir.path(), "F0/N3.md", &note(3, 3));
     let more = one_shot(&v);
-    assert!(more.load_report().writes);
+    assert!(more.load_report().writes, "7.5 % parsed is");
     drop(more);
     assert_ne!(std::fs::read(&idx).expect("read"), written);
     let warm = one_shot(&v);
     assert_eq!(warm.load_report().parsed, 0);
-    assert_eq!(view(&warm.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&warm.read()), cold(&v));
 }
 
 #[test]
@@ -917,7 +922,7 @@ fn a_flush_out_of_time_keeps_what_it_wrote() {
             .map_or(0, |r| r.len())
     };
     assert!(!store.flush(&ix, Some(std::time::Instant::now())).expect("io"), "not all written");
-    assert_eq!(rows(&v), st::SEGMENT_NOTES);
+    assert_eq!(rows(&v), st::SEGMENT_NOTES, "the index file names the one segment written");
     let (on_disk, used) = segments(&v);
     assert_eq!(on_disk, used);
     assert!(store.flush(&ix, None).expect("io"));
@@ -927,7 +932,7 @@ fn a_flush_out_of_time_keeps_what_it_wrote() {
     drop(svc);
     let warm = service(&v);
     assert_eq!(warm.notes_read(), 0);
-    assert_eq!(view(&warm.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&warm.read()), cold(&v));
 }
 
 fn two_vaults(dir: &Path) -> (Vault, Vault) {
@@ -947,9 +952,9 @@ fn a_vault_switch_drops_the_meaning_model_and_never_publishes_a_stale_fit() {
     assert!(svc.semantic().expect("A's model").fitted().iter().all(|p| p.as_str().starts_with('F')));
     let (go_tx, go_rx) = crossbeam_channel::bounded::<()>(1);
     let (started_tx, started_rx) = crossbeam_channel::bounded::<()>(1);
-    let first = Arc::new(AtomicBool::new(true));
+    let hold_this_fit = Arc::new(AtomicBool::new(true));
     svc.set_fit_hook(Some(Arc::new(move || {
-        if first.swap(false, Ordering::SeqCst) {
+        if hold_this_fit.swap(false, Ordering::SeqCst) {
             let _ = started_tx.send(());
             let _ = go_rx.recv();
         }
@@ -978,23 +983,23 @@ fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
     let epoch_a = svc.bound_to(&vault_folder(&a).expect("on disk")).expect("holds A");
     svc.detach();
     svc.load_cached(b.clone(), Manifest::open(&b));
-    svc.upsert_bound(np("G/B0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.upsert_bound(np("G/B0.md"), format!("# A's text {TEXT_THAT_MUST_NOT_STAY}\n"), Some(epoch_a));
     svc.remove_bound(np("G/B1.md"), Some(epoch_a));
-    svc.upsert_bound(np("F0/N0.md"), format!("# A's text {MARKER}\n"), Some(epoch_a));
+    svc.upsert_bound(np("F0/N0.md"), format!("# A's text {TEXT_THAT_MUST_NOT_STAY}\n"), Some(epoch_a));
     svc.flush();
     {
         let ix = svc.read();
-        assert!(ix.source(&np("G/B0.md")).is_some_and(|s| !s.contains(MARKER)), "B's note keeps B's text");
+        assert!(ix.source(&np("G/B0.md")).is_some_and(|s| !s.contains(TEXT_THAT_MUST_NOT_STAY)), "B's note keeps B's text");
         assert!(ix.get(&np("G/B1.md")).is_some(), "B's note stays");
         assert!(ix.get(&np("F0/N0.md")).is_none(), "A's note doesn't enter B's index");
-        assert_eq!(ix.search(MARKER, 5), []);
+        assert_eq!(ix.search(TEXT_THAT_MUST_NOT_STAY, 5), []);
     }
     let epoch_b = svc.bound_to(&vault_folder(&b).expect("on disk")).expect("holds B");
     assert!(svc.bound_to(&vault_folder(&a).expect("on disk")).is_none());
-    put(&dir.path().join("b"), "G/B0.md", &format!("# B 0 {MARKER}\n"));
-    svc.upsert_bound(np("G/B0.md"), format!("# B 0 {MARKER}\n"), Some(epoch_b));
+    put(&dir.path().join("b"), "G/B0.md", &format!("# B 0 {TEXT_THAT_MUST_NOT_STAY}\n"));
+    svc.upsert_bound(np("G/B0.md"), format!("# B 0 {TEXT_THAT_MUST_NOT_STAY}\n"), Some(epoch_b));
     svc.flush();
-    assert_eq!(svc.read().search(MARKER, 5).len(), 1, "an update bound to B applies");
+    assert_eq!(svc.read().search(TEXT_THAT_MUST_NOT_STAY, 5).len(), 1, "an update bound to B applies");
 }
 
 #[test]
@@ -1017,7 +1022,7 @@ fn a_one_shot_load_that_does_not_write_never_wakes_for_a_flush() {
     w.load_cached(v.clone(), Manifest::open(&v));
     w.flush();
     std::thread::sleep(Duration::from_millis(400));
-    assert!((1..=3).contains(&w.flush_wakeups()), "{}", w.flush_wakeups());
+    assert!((1..=3).contains(&w.flush_wakeups()), "a writer wakes for its flush, not again and again: {}", w.flush_wakeups());
 }
 
 #[test]
@@ -1033,19 +1038,19 @@ fn an_update_with_the_same_text_keeps_the_notes_time() {
     svc.upsert(p.clone(), note(4, 0));
     svc.flush();
     assert_eq!(svc.read().modified(&p), Some(at_load), "the same text: the file's time stays");
-    assert_eq!(view(&svc.read()), cold(&v));
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v));
     assert!(svc.version() > version);
     drop(svc);
     let warm = service(&v);
     let cached = warm.read().modified(&p);
     warm.upsert(p.clone(), note(4, 0));
     warm.flush();
-    assert_eq!(warm.read().modified(&p), cached);
+    assert_eq!(warm.read().modified(&p), cached, "through the cache as well");
     std::fs::write(dir.path().join("F1/N4.md"), note(4, 9)).expect("write");
     warm.upsert(p.clone(), note(4, 9));
     warm.flush();
-    assert!(warm.read().modified(&p).expect("a time") > at_load + 30 * 60 * 1000);
-    assert_eq!(view(&warm.read()), cold(&v));
+    assert!(warm.read().modified(&p).expect("a time") > at_load + 30 * 60 * 1000, "a new text takes the file's new time");
+    assert_eq!(everything_a_person_can_see(&warm.read()), cold(&v));
 }
 
 #[test]
@@ -1064,6 +1069,6 @@ fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
     svc.flush();
     let now = svc.read().modified(&p).expect("a time");
     assert!(now > before, "the file's newer time");
-    assert_eq!(view(&svc.read()), cold(&v), "as a cold load reports it");
+    assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v), "as a cold load reports it");
     assert!(svc.version() > version);
 }

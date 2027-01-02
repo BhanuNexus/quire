@@ -17,7 +17,7 @@ use quire_index::{Index, NoteRecord};
 use quire_vault::NotePath;
 
 #[test]
-#[ignore = "timing, run by hand"]
+#[ignore = "timing: `cargo test -p quire-index --test graph_timing -- --ignored --nocapture`"]
 fn rebuild_time_on_ten_thousand_notes() {
     let n = 10_000;
     let mut ix = Index::new();

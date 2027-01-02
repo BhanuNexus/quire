@@ -25,7 +25,7 @@ fn status_mb(key: &str) -> f64 {
 }
 
 #[test]
-#[ignore = "memory, run by hand on a vault"]
+#[ignore = "memory, one load per process: `QUIRE_PEAK_VAULT=<dir of quire-cli bench vault> QUIRE_PEAK_MODE=cached|load cargo test --release -p quire-index --test cold_load_peak -- --ignored --nocapture`"]
 fn cold_load_peak() {
     let Ok(dir) = std::env::var("QUIRE_PEAK_VAULT") else {
         eprintln!("set QUIRE_PEAK_VAULT to a vault folder");

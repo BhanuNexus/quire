@@ -54,7 +54,7 @@ fn tag_notes() {
     assert_eq!(edges(&ix, "Recipes.md", "down"), set(&["Soup.md", "Cake.md"]), "a nested tag counts");
     assert_eq!(edges(&ix, "Exact Recipes.md", "sibling"), set(&["Soup.md"]), "exact skips #recipe/dessert; the field can be a sibling");
     assert!(ix.relations().of(&p("Recipes.md")).iter().all(|e| e.derived));
-    assert_eq!(ix.relations().parents(&p("Soup.md")), [&p("Recipes.md")]);
+    assert_eq!(ix.relations().parents(&p("Soup.md")), [&p("Recipes.md")], "derived edges imply their reverse too");
     assert_eq!(ix.relations().of(&p("Other.md")), []);
 }
 
@@ -111,7 +111,7 @@ fn derived_edges_and_their_reverses_name_the_note_that_made_them() {
     assert!(prev.implied && prev.origin == Some(p("Reading List.md")));
     assert!(rel.incoming(&p("Book Two.md")).iter().any(|e| e.origin == Some(p("Reading List.md"))));
     let keep = |q: &NotePath| q.as_str() != "Reading List.md";
-    assert!(!next.visible(&keep) && !prev.visible(&keep));
+    assert!(!next.visible(&keep) && !prev.visible(&keep), "hiding the list note hides the edges it made, implied ones too");
     assert_eq!(rel.related_where(&p("Book One.md"), Hier::Next, &keep), Vec::<&NotePath>::new());
     assert_eq!(rel.related_where(&p("Book Two.md"), Hier::Prev, &keep), Vec::<&NotePath>::new());
     assert_eq!(rel.related(&p("Book One.md"), Hier::Next), [&p("Book Two.md")]);

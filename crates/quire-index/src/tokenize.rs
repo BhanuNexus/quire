@@ -13,7 +13,7 @@ const fn decomposes(c: char) -> bool {
     matches!(c as u32, 0x00A0..=0x2FFF | 0xFB00..=0xFB4F | 0xFF00..=0xFFEF)
 }
 
-const fn special(c: char) -> Option<&'static str> {
+const fn letter_nfkd_keeps(c: char) -> Option<&'static str> {
     Some(match c {
         'ß' | 'ẞ' => "ss",
         'æ' | 'Æ' => "ae",
@@ -39,13 +39,13 @@ fn fold_char(c: char, emit: &mut impl FnMut(char)) {
             if is_diacritic(l) {
                 continue;
             }
-            match special(l) {
+            match letter_nfkd_keeps(l) {
                 Some(s) => s.chars().for_each(&mut *emit),
                 None => emit(l),
             }
         }
     };
-    if let Some(s) = special(c) {
+    if let Some(s) = letter_nfkd_keeps(c) {
         s.chars().for_each(&mut *emit);
     } else if decomposes(c) {
         unicode_normalization::char::decompose_compatible(c, &mut one);
@@ -304,6 +304,8 @@ impl std::hash::BuildHasher for FastHash {
 #[derive(Debug)]
 pub struct FxHasher(u64);
 
+const HIGH_BITS_TO_THE_LOW_ONES_HASHBROWN_READS: u32 = 26;
+
 impl FxHasher {
     const fn add(&mut self, w: u64) {
         self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
@@ -332,7 +334,7 @@ impl std::hash::Hasher for FxHasher {
     }
 
     fn finish(&self) -> u64 {
-        self.0.rotate_left(26)
+        self.0.rotate_left(HIGH_BITS_TO_THE_LOW_ONES_HASHBROWN_READS)
     }
 }
 
@@ -345,7 +347,7 @@ mod tests {
         let mut v = STOPWORDS.to_vec();
         v.sort_unstable();
         assert_eq!(v, STOPWORDS);
-        assert!(STOPWORDS.iter().all(|w| is_stopword(w)), "is_stopword knows every stopword");
+        assert!(STOPWORDS.iter().all(|w| is_stopword(w)), "is_stopword and STOPWORDS are the same words");
         for w in ["rope", "ab", "abouts", "them2", "", "zz", "yours", "wh"] {
             assert!(!is_stopword(w), "{w}");
         }
@@ -398,7 +400,7 @@ mod tests {
             assert_eq!(&src[r], want);
         }
         let r = folded.find_all("sse")[0].clone();
-        assert_eq!(&src[r], "ße");
+        assert_eq!(&src[r], "ße", "half of ß takes the whole letter");
         for a in 0..=folded.text.len() {
             for b in a..=folded.text.len() {
                 let r = folded.original(a..b);

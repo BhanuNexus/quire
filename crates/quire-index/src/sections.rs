@@ -18,8 +18,11 @@ use crate::tokenize::{fold_str, tokens};
 const RRF_K: f32 = 60.0;
 pub(crate) const MEANING_THRESHOLD: f32 = 0.2;
 const KEYWORD_NOTES_PER_HIT: usize = 3;
-const FALLBACK_TERMS: usize = 3;
-const K1: f32 = 1.2;
+const MIN_KEYWORD_NOTES: usize = 20;
+const PASSAGE_CANDIDATES: usize = 80;
+const SNIPPET_WIDTH: usize = 160;
+const MIN_TERMS_FOR_PARTIAL_MATCHES: usize = 3;
+const TERM_SATURATION: f32 = 1.2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchKind {
@@ -73,7 +76,7 @@ impl SectionHit {
     }
 }
 
-struct Cand {
+struct Candidate {
     path: NotePath,
     heading: Option<String>,
     range: Range<usize>,
@@ -82,10 +85,10 @@ struct Cand {
     partial: bool,
 }
 
-fn order_hits(hits: &mut Vec<Cand>) {
+fn order_with_partial_hits_after_full_ones(hits: &mut Vec<Candidate>) {
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.path.cmp(&b.path)).then(a.range.start.cmp(&b.range.start)));
     let Some(last_full) = hits.iter().rposition(|c| c.keyword && !c.partial) else { return };
-    let (early, rest): (Vec<Cand>, Vec<Cand>) = hits.drain(..=last_full).partition(|c| !c.partial);
+    let (early, rest): (Vec<Candidate>, Vec<Candidate>) = hits.drain(..=last_full).partition(|c| !c.partial);
     let tail = std::mem::take(hits);
     *hits = early.into_iter().chain(rest).chain(tail).collect();
 }
@@ -138,9 +141,9 @@ impl Index {
         keep: Keep<'_>,
         limit: usize,
         scope: ScopeRead<'_>,
-    ) -> Vec<Cand> {
+    ) -> Vec<Candidate> {
         let ft = &self.fulltext;
-        let wanted = (limit * KEYWORD_NOTES_PER_HIT).max(20);
+        let wanted = (limit * KEYWORD_NOTES_PER_HIT).max(MIN_KEYWORD_NOTES);
         let accept = |id: DocId| {
             let Some(p) = ft.path_of(id) else { return false };
             let Some(rec) = self.get(p) else { return false };
@@ -158,7 +161,7 @@ impl Index {
         let found = notes.len();
         let mut out = self.parts_of(notes, q, scope, false);
         let words: HashSet<&str> = q.terms.iter().chain(q.prefix.iter()).map(String::as_str).collect();
-        if found < limit && words.len() >= FALLBACK_TERMS && q.phrases.is_empty() {
+        if found < limit && words.len() >= MIN_TERMS_FOR_PARTIAL_MATCHES && q.phrases.is_empty() {
             let any = Query { terms: q.terms.iter().chain(q.prefix.iter()).cloned().collect(), prefix: None, ..q.clone() };
             let had: HashSet<NotePath> = out.iter().map(|c| c.path.clone()).collect();
             let more = named(crate::fulltext::best(
@@ -172,7 +175,7 @@ impl Index {
         out
     }
 
-    fn parts_of(&self, notes: Vec<(NotePath, f32)>, q: &Query, scope: ScopeRead<'_>, partial: bool) -> Vec<Cand> {
+    fn parts_of(&self, notes: Vec<(NotePath, f32)>, q: &Query, scope: ScopeRead<'_>, partial: bool) -> Vec<Candidate> {
         let top = notes.first().map_or(1.0, |n| n.1.max(1e-6));
         let idf = |t: &str| self.fulltext.term_idf_in(t, scope.notes()).unwrap_or(0.0);
         let weights: Vec<(&str, f32)> = q.terms.iter().map(|t| (t.as_str(), idf(t).max(0.1))).collect();
@@ -182,8 +185,8 @@ impl Index {
         for (path, note_score) in notes {
             let Some(src) = self.source(&path) else { continue };
             let prior = note_score / top;
-            let mut best_empty: Option<Cand> = None;
-            let mut any = false;
+            let mut first_part: Option<Candidate> = None;
+            let mut some_part_matches = false;
             for part in parts(src) {
                 let range = trimmed(src, &part.range);
                 if range.is_empty() {
@@ -193,7 +196,7 @@ impl Index {
                 for t in tokens(part.heading.as_deref().unwrap_or_default()).chain(tokens(&src[range.clone()])) {
                     *tf.entry(t).or_default() += 1.0;
                 }
-                let sat = |n: f32| n / (n + K1);
+                let sat = |n: f32| n / (n + TERM_SATURATION);
                 let mut covered: f32 = weights.iter().map(|(t, w)| w * sat(tf.get(*t).copied().unwrap_or(0.0))).sum();
                 if let Some((p, w)) = prefix {
                     let n: f32 = tf.iter().filter(|(t, _)| t.starts_with(p)).map(|(_, n)| n).sum();
@@ -201,15 +204,15 @@ impl Index {
                 }
                 let coverage = if total > 0.0 { covered / total } else { 0.0 };
                 let cand =
-                    Cand { path: path.clone(), heading: part.heading, range, score: prior * (0.3 + coverage), keyword: true, partial };
+                    Candidate { path: path.clone(), heading: part.heading, range, score: prior * (0.3 + coverage), keyword: true, partial };
                 if coverage > 0.0 {
-                    any = true;
+                    some_part_matches = true;
                     out.push(cand);
-                } else if best_empty.is_none() {
-                    best_empty = Some(cand);
+                } else if first_part.is_none() {
+                    first_part = Some(cand);
                 }
             }
-            if !any && let Some(c) = best_empty {
+            if !some_part_matches && let Some(c) = first_part {
                 out.push(c);
             }
         }
@@ -240,10 +243,10 @@ impl Index {
         limit: usize,
         scope: ScopeRead<'_>,
     ) -> Vec<SectionHit> {
-        self.search_sections_checked(semantic.filter(|_| scope.meaning()), query, filters, limit, scope)
+        self.search_sections_with_allowed_model(semantic.filter(|_| scope.meaning()), query, filters, limit, scope)
     }
 
-    pub(crate) fn search_sections_checked(
+    pub(crate) fn search_sections_with_allowed_model(
         &self,
         semantic: Option<&SemanticIndex>,
         query: &str,
@@ -269,11 +272,11 @@ impl Index {
             return Vec::new();
         }
         let allowed = self.allowed(filters, keep);
-        let mut fused: HashMap<(NotePath, usize), Cand> = HashMap::new();
+        let mut fused: HashMap<(NotePath, usize), Candidate> = HashMap::new();
         if filters.kind != SearchKind::Attachments {
             for (rank, c) in self.keyword_parts(&q, allowed.as_ref(), keep, limit, scope).into_iter().enumerate() {
                 let score = 1.0 / (RRF_K + rank as f32 + 1.0);
-                fused.insert((c.path.clone(), c.range.start), Cand { score, ..c });
+                fused.insert((c.path.clone(), c.range.start), Candidate { score, ..c });
             }
             if q.phrases.is_empty()
                 && let Some(sem) = semantic
@@ -281,8 +284,8 @@ impl Index {
                 self.meaning_parts(sem, &q, allowed.as_ref(), keep, &mut fused);
             }
         }
-        let mut hits: Vec<Cand> = fused.into_values().collect();
-        order_hits(&mut hits);
+        let mut hits: Vec<Candidate> = fused.into_values().collect();
+        order_with_partial_hits_after_full_ones(&mut hits);
         hits.truncate(limit);
         let terms = q.highlight_terms();
         let mut out: Vec<SectionHit> = hits
@@ -290,7 +293,7 @@ impl Index {
             .filter_map(|c| {
                 let src = self.source(&c.path)?;
                 let plain = quire_markdown::extract(&src[c.range.clone()]).plain;
-                let (snip, _) = snippet(plain.trim(), &terms, 160);
+                let (snip, _) = snippet(plain.trim(), &terms, SNIPPET_WIDTH);
                 Some(SectionHit {
                     lines: self.lines_of(&c.path, &c.range),
                     heading: c.heading,
@@ -315,11 +318,11 @@ impl Index {
         q: &Query,
         allowed: Option<&HashSet<NotePath>>,
         keep: Keep<'_>,
-        fused: &mut HashMap<(NotePath, usize), Cand>,
+        fused: &mut HashMap<(NotePath, usize), Candidate>,
     ) {
         let text: String = q.terms.iter().chain(q.prefix.iter()).cloned().collect::<Vec<_>>().join(" ");
         let mut rank = 0usize;
-        for (ci, sim) in sem.search_where(&text, 80, keep) {
+        for (ci, sim) in sem.search_where(&text, PASSAGE_CANDIDATES, keep) {
             let Some(c) = sem.passage(ci) else { continue };
             let Some(rec) = self.get(&c.path) else { continue };
             let Some(src) = self.source(&c.path) else { continue };
@@ -342,7 +345,7 @@ impl Index {
                     let range = trimmed(src, &c.range);
                     fused.insert(
                         (c.path.clone(), c.range.start),
-                        Cand {
+                        Candidate {
                             path: c.path.clone(),
                             heading: c.heading.as_deref().map(str::to_string),
                             range,
@@ -390,7 +393,7 @@ impl Index {
         let terms = q.highlight_terms();
         let page_hits = pages.into_iter().filter_map(|(path, page, _)| {
             let text = self.attachment(&path)?.pages.get(page - 1)?;
-            let (snip, _) = snippet(text.trim(), &terms, 160);
+            let (snip, _) = snippet(text.trim(), &terms, SNIPPET_WIDTH);
             let n = u32::try_from(page).unwrap_or(u32::MAX);
             Some(SectionHit {
                 path,
@@ -420,7 +423,7 @@ impl Index {
 
 impl crate::actor::Scoped<'_> {
     pub fn search_sections(&self, query: &str, filters: &SearchFilters, limit: usize) -> Vec<SectionHit> {
-        self.index().search_sections_checked(self.semantic(), query, filters, limit, self.scope())
+        self.index().search_sections_with_allowed_model(self.semantic(), query, filters, limit, self.scope())
     }
 }
 
@@ -463,8 +466,12 @@ mod tests {
         s.set_meaning(false);
         let f = SearchFilters::default();
         assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 1)), [("Rope Notes.md".into(), false)]);
-        assert_eq!(keyword_hits(&s.search_sections("ropes undo cheap ", &f, 10)), [("Rope Notes.md".into(), false)]);
-        assert_eq!(s.search_sections("undo oven ", &f, 10), []);
+        assert_eq!(
+            keyword_hits(&s.search_sections("ropes undo cheap ", &f, 10)),
+            [("Rope Notes.md".into(), false)],
+            "one common word is not enough"
+        );
+        assert_eq!(s.search_sections("undo oven ", &f, 10), [], "two words: no partial matches");
     }
 
     #[test]
@@ -478,12 +485,12 @@ mod tests {
         assert_eq!(hits.first(), Some(&("Rope Notes.md".into(), true)), "{hits:?}");
         assert!(hits.iter().all(|(p, partial)| *partial && p != "Bread.md"), "{hits:?}");
         assert_eq!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)), []);
-        assert_eq!(s.search_sections("\"cheap rope\" undo versions", &f, 10), []);
+        assert_eq!(s.search_sections("\"cheap rope\" undo versions", &f, 10), [], "a phrase asks for exact wording");
     }
 
     #[test]
     fn a_partial_hit_found_by_meaning_too_stays_below_full_ones() {
-        let cand = |path: &str, score: f32, keyword: bool, partial: bool| Cand {
+        let cand = |path: &str, score: f32, keyword: bool, partial: bool| Candidate {
             path: NotePath::new(path),
             heading: None,
             range: 0..1,
@@ -498,9 +505,13 @@ mod tests {
             cand("Partial 2.md", 1.0 / 64.0, true, true),
             cand("Meaning 2.md", 0.5 / 63.0, false, false),
         ];
-        order_hits(&mut hits);
+        order_with_partial_hits_after_full_ones(&mut hits);
         let order: Vec<&str> = hits.iter().map(|c| c.path.as_str()).collect();
-        assert_eq!(order, ["Meaning.md", "Full.md", "Partial.md", "Partial 2.md", "Meaning 2.md"]);
+        assert_eq!(
+            order,
+            ["Meaning.md", "Full.md", "Partial.md", "Partial 2.md", "Meaning 2.md"],
+            "hits by meaning alone keep their place"
+        );
         let s = svc(&[
             ROPES[0],
             ROPES[1],
@@ -666,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a benchmark"]
+    #[ignore = "a benchmark: `cargo test -p quire-index --release -- --ignored section_search_speed --nocapture`, at most 15 ms (docs/design/0.9.md §9)"]
     fn section_search_speed() {
         let words = ["rope", "tree", "undo", "buffer", "editor", "café", "line", "node", "piece", "table", "gap", "cursor"];
         let notes: Vec<(String, String)> = (0..2_000)

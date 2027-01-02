@@ -9,8 +9,9 @@ use quire_vault::NotePath;
 use crate::codec::{Reader, Writer, decode_record, encode_record};
 use crate::index::Index;
 use crate::record::NoteRecord;
+use crate::store::SEGMENT_NOTES;
 
-fn synthetic(bytes: usize, seed: u64) -> String {
+fn note_of_quire_cli_bench_vault(bytes: usize, seed: u64) -> String {
     use std::fmt::Write as _;
     let words = [
         "rope", "editor", "tree", "buffer", "undo", "markdown", "note", "link", "search", "index", "quick", "fast", "local", "graph",
@@ -66,7 +67,7 @@ fn inflate(b: &[u8], n: usize) -> Vec<u8> {
     out
 }
 
-type Ids = (Vec<(u32, u32)>, Vec<(u32, f32)>);
+type ContentAndBm25AsSegmentIds = (Vec<(u32, u32)>, Vec<(u32, f32)>);
 
 struct Seg {
     table: Vec<String>,
@@ -80,13 +81,13 @@ fn ms(t: Instant) -> f64 {
 }
 
 #[test]
-#[ignore = "a measurement: minutes in a debug build; see the module docs"]
+#[ignore = "a measurement: `cargo test --release -p quire-index measure -- --ignored --nocapture`, QUIRE_MEASURE_NOTES notes (10,000)"]
 fn measure() {
     let n: usize = std::env::var("QUIRE_MEASURE_NOTES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
     let rss0 = rss_kb("VmRSS:");
     let notes: Vec<(NotePath, String)> = (0..n)
-        .map(|i| (NotePath::new(format!("Folder {}/Note {i}.md", i % 50)), synthetic(4096, i as u64)))
-        .chain([(NotePath::new("Big.md"), synthetic(100 * 1024, 99))])
+        .map(|i| (NotePath::new(format!("Folder {}/Note {i}.md", i % 50)), note_of_quire_cli_bench_vault(4096, i as u64)))
+        .chain([(NotePath::new("Big.md"), note_of_quire_cli_bench_vault(100 * 1024, 99))])
         .collect();
     let text: usize = notes.iter().map(|(_, s)| s.len()).sum();
     println!("notes {} text {:.1} MB  RSS after text {} MB", notes.len(), text as f64 / 1e6, (rss_kb("VmRSS:") - rss0) / 1024);
@@ -97,7 +98,7 @@ fn measure() {
 
     let mut t_enc = 0.0f64;
     let mut segs = Vec::new();
-    for (part, srcs) in recs.chunks(512).zip(notes.chunks(512)) {
+    for (part, srcs) in recs.chunks(SEGMENT_NOTES).zip(notes.chunks(SEGMENT_NOTES)) {
         let mut table: Vec<&str> = part
             .iter()
             .flat_map(|r| r.content.iter().map(|(t, _)| t.as_str()).chain(r.search_terms.0.iter().map(|(t, _)| t.as_str())))
@@ -105,7 +106,7 @@ fn measure() {
         table.sort_unstable();
         table.dedup();
         let local = |t: &str| u32::try_from(table.binary_search(&t).expect("in table")).expect("small");
-        let ids: Vec<Ids> = part
+        let ids: Vec<ContentAndBm25AsSegmentIds> = part
             .iter()
             .map(|r| {
                 (r.content.iter().map(|(t, c)| (local(t), *c)).collect(), r.search_terms.0.iter().map(|(t, f)| (local(t), *f)).collect())
@@ -164,7 +165,7 @@ fn measure() {
     let rss1 = rss_kb("VmRSS:");
     let t = Instant::now();
     let mut ix = Index::new();
-    for (seg, (_, srcs)) in segs.iter().zip(notes.chunks(512).enumerate()) {
+    for (seg, (_, srcs)) in segs.iter().zip(notes.chunks(SEGMENT_NOTES).enumerate()) {
         let table: Vec<&str> = seg.table.iter().map(String::as_str).collect();
         let map = ix.intern_all(&table);
         let mut r = Reader::new(&seg.a);
@@ -225,7 +226,7 @@ fn measure() {
 }
 
 #[test]
-#[ignore = "a measurement on a vault on disk; see the doc comment"]
+#[ignore = "a measurement on a vault on disk, one mode per process: QUIRE_MEASURE_DIR, QUIRE_MEASURE_MODE=write|cold|cached (the first cached run writes the cache)"]
 fn measure_start() {
     let (Ok(dir), Ok(mode)) = (std::env::var("QUIRE_MEASURE_DIR"), std::env::var("QUIRE_MEASURE_MODE")) else { return };
     let dir = std::path::PathBuf::from(dir);
@@ -235,7 +236,7 @@ fn measure_start() {
         for i in 0..n {
             let f = dir.join(format!("Folder {}/Note {i}.md", i % 50));
             std::fs::create_dir_all(f.parent().expect("folder")).expect("folder");
-            std::fs::write(&f, synthetic(4096, i as u64)).expect("write");
+            std::fs::write(&f, note_of_quire_cli_bench_vault(4096, i as u64)).expect("write");
             std::fs::File::options().write(true).open(&f).and_then(|h| h.set_modified(past)).expect("time");
         }
         return;

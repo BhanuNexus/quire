@@ -11,8 +11,10 @@ use crate::scope::DocStats;
 use crate::terms::{TermId, Terms};
 use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place, stem_owned, tokens};
 
-const K1: f32 = 1.2;
-const B: f32 = 0.75;
+const BM25_K1: f32 = 1.2;
+const BM25_B: f32 = 0.75;
+pub(crate) const MAX_PREFIX_COMPLETIONS: usize = 64;
+const LONGER_COMPLETION_FACTOR: f32 = 0.8;
 const TITLE_WEIGHT: f32 = 3.0;
 const TAG_WEIGHT: f32 = 2.0;
 
@@ -183,8 +185,8 @@ pub struct FullText {
     doc_len: Vec<f32>,
     ids: HashMap<NotePath, DocId>,
     paths: Vec<Option<NotePath>>,
-    free: Vec<DocId>,
-    released: Vec<DocId>,
+    reusable_ids: Vec<DocId>,
+    reusable_after_this_batch: Vec<DocId>,
     total_len: f64,
 }
 
@@ -262,7 +264,7 @@ impl FullText {
     }
 
     pub fn end_batch(&mut self) {
-        self.free.append(&mut self.released);
+        self.reusable_ids.append(&mut self.reusable_after_this_batch);
     }
 
     pub(crate) fn recount_len(&mut self) {
@@ -279,7 +281,7 @@ impl FullText {
             self.unlink(id);
             id
         } else {
-            let id = self.free.pop().unwrap_or_else(|| {
+            let id = self.reusable_ids.pop().unwrap_or_else(|| {
                 let id = DocId(u32::try_from(self.paths.len()).expect("fewer than 2^32 documents"));
                 self.paths.push(None);
                 self.doc_terms.push(Vec::new());
@@ -318,7 +320,7 @@ impl FullText {
         };
         self.unlink(id);
         self.paths[id.index()] = None;
-        self.released.push(id);
+        self.reusable_after_this_batch.push(id);
     }
 
     fn idf(&self, df: usize) -> f32 {
@@ -350,10 +352,10 @@ impl FullText {
         }
     }
 
-    fn add_term(&self, buf: &[(DocId, f32)], acc: &mut Acc, avg: f32, idf: f32, factor: Option<f32>, group: u32) {
+    fn add_term(&self, buf: &[(DocId, f32)], acc: &mut Scores, avg: f32, idf: f32, factor: Option<f32>, group: u32) {
         for &(id, tf) in buf {
             let dl = self.doc_len.get(id.index()).copied().unwrap_or(1.0);
-            let s = idf * (tf * (K1 + 1.0)) / (tf + K1 * (1.0 - B + B * dl / avg));
+            let s = idf * (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avg));
             acc.add(id, factor.map_or(s, |f| s * f), group);
         }
     }
@@ -366,7 +368,7 @@ impl FullText {
         }
         let member = |id: DocId| stats.is_none_or(|s| s.contains(id));
         let avg = (total / n as f64) as f32;
-        let mut acc = Acc::new(self.paths.len());
+        let mut acc = Scores::new(self.paths.len());
         let mut buf = Vec::new();
         let mut groups = 0u32;
         for term in &q.terms {
@@ -382,7 +384,7 @@ impl FullText {
             groups += 1;
             let mut taken = 0;
             for (term, id) in self.terms.with_prefix(prefix) {
-                if taken == 64 {
+                if taken == MAX_PREFIX_COMPLETIONS {
                     break;
                 }
                 Self::members_of(&self.postings[id.index()], stats, &mut buf);
@@ -390,12 +392,12 @@ impl FullText {
                     continue;
                 }
                 taken += 1;
-                let factor = if term == prefix.as_str() { 1.0 } else { 0.8 };
+                let factor = if term == prefix.as_str() { 1.0 } else { LONGER_COMPLETION_FACTOR };
                 self.add_term(&buf, &mut acc, avg, idf_n(n, buf.len()), Some(factor), groups);
             }
         }
         let mut out: Vec<(DocId, f32)> = if groups > 0 {
-            acc.touched.iter().filter(|id| acc.count[id.index()] == groups).map(|id| (*id, acc.score[id.index()])).collect()
+            acc.touched.iter().filter(|id| acc.groups_found[id.index()] == groups).map(|id| (*id, acc.score[id.index()])).collect()
         } else {
             (0..self.paths.len())
                 .filter_map(|i| u32::try_from(i).ok().map(DocId))
@@ -418,7 +420,7 @@ impl FullText {
             return Vec::new();
         }
         let avg = (total / n as f64) as f32;
-        let mut acc = Acc::new(self.paths.len());
+        let mut acc = Scores::new(self.paths.len());
         let mut idf_of = vec![0.0f32; self.paths.len()];
         let mut buf = Vec::new();
         let (mut groups, mut idf_total) = (0u32, 0.0f32);
@@ -440,7 +442,7 @@ impl FullText {
         let mut out: Vec<(DocId, f32)> = acc
             .touched
             .iter()
-            .filter(|id| acc.count[id.index()] < groups && idf_of[id.index()] * 2.0 >= idf_total)
+            .filter(|id| acc.groups_found[id.index()] < groups && carries_half_the_idf(idf_of[id.index()], idf_total))
             .map(|id| (*id, acc.score[id.index()]))
             .collect();
         for term in &q.exclude {
@@ -456,27 +458,31 @@ impl FullText {
     }
 }
 
-struct Acc {
+const fn carries_half_the_idf(matched: f32, all: f32) -> bool {
+    matched * 2.0 >= all
+}
+
+struct Scores {
     score: Vec<f32>,
-    count: Vec<u32>,
-    mark: Vec<u32>,
+    groups_found: Vec<u32>,
+    last_group: Vec<u32>,
     touched: Vec<DocId>,
 }
 
-impl Acc {
+impl Scores {
     fn new(slots: usize) -> Self {
-        Self { score: vec![0.0; slots], count: vec![0; slots], mark: vec![0; slots], touched: Vec::new() }
+        Self { score: vec![0.0; slots], groups_found: vec![0; slots], last_group: vec![0; slots], touched: Vec::new() }
     }
 
     fn add(&mut self, id: DocId, s: f32, group: u32) {
         let i = id.index();
         self.score[i] += s;
-        if self.mark[i] != group {
-            if self.mark[i] == 0 {
+        if self.last_group[i] != group {
+            if self.last_group[i] == 0 {
                 self.touched.push(id);
             }
-            self.mark[i] = group;
-            self.count[i] += 1;
+            self.last_group[i] = group;
+            self.groups_found[i] += 1;
         }
     }
 }
@@ -534,7 +540,8 @@ pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, V
     } else {
         0
     };
-    text.push_str(&plain[start..end].replace('\n', " "));
+    let same_length_on_one_line = plain[start..end].replace('\n', " ");
+    text.push_str(&same_length_on_one_line);
     if end < plain.len() {
         text.push('…');
     }

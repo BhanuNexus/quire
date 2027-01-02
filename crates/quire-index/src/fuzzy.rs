@@ -15,6 +15,10 @@ pub struct QuickOpenHit {
     pub indices: Vec<u32>,
 }
 
+const fn above_a_folder_match(name_score: u32) -> u32 {
+    name_score + name_score / 2
+}
+
 pub(crate) fn quick_open<'a>(records: impl Iterator<Item = &'a NoteRecord>, query: &str, limit: usize) -> Vec<QuickOpenHit> {
     let mut config = Config::DEFAULT.match_paths();
     config.normalize = true;
@@ -30,10 +34,10 @@ pub(crate) fn quick_open<'a>(records: impl Iterator<Item = &'a NoteRecord>, quer
         let mut indices = Vec::new();
         let mut path_score = pattern.indices(Utf32Str::new(rec.path.without_ext(), &mut buf), &mut matcher, &mut indices);
         if path_score.is_none() && !rec.path.without_ext().is_ascii() {
-            let (folded, map) = crate::tokenize::fold(rec.path.without_ext());
-            let mut fi = Vec::new();
-            path_score = pattern.indices(Utf32Str::new(&folded, &mut buf), &mut matcher, &mut fi);
-            indices = fi.into_iter().filter_map(|i| map.get(i as usize).copied()).collect();
+            let (folded, original_index) = crate::tokenize::fold(rec.path.without_ext());
+            let mut folded_indices = Vec::new();
+            path_score = pattern.indices(Utf32Str::new(&folded, &mut buf), &mut matcher, &mut folded_indices);
+            indices = folded_indices.into_iter().filter_map(|i| original_index.get(i as usize).copied()).collect();
         }
         let name_score = std::iter::once(rec.name.as_str())
             .chain(rec.title.as_str().split('\n').take(1))
@@ -46,7 +50,7 @@ pub(crate) fn quick_open<'a>(records: impl Iterator<Item = &'a NoteRecord>, quer
                 })
             })
             .max()
-            .map(|s| s + s / 2);
+            .map(above_a_folder_match);
         if let Some(score) = path_score.into_iter().chain(name_score).max() {
             indices.sort_unstable();
             indices.dedup();
