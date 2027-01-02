@@ -60,7 +60,7 @@ the `typeset` feature (`pdf`). `eval` and `bench-hooks` are development features
   session is logged first and cleared after; one that cannot be logged is kept. [test] `timer_from_the_command_line`
 - Without `--hunks`, `agent accept` leaves conflicting hunks waiting: they are never accepted wholesale. [review only]
 - `agent revert --write` turns undos that conflict with later edits into one suggestion. [review only]
-- Someone else's skill is shown before it is installed, and only `--yes` installs it, never over an existing `SKILL.md`. `trust: untrusted` goes into the file itself as its only `trust` field, so a copy without `SKILL.source.json` stays untrusted. [test] `agents_md_and_the_skill`
+- Someone else's skill is shown before it is installed, and only `--yes` installs it, never over an existing `SKILL.md`. `trust: untrusted` goes into the file itself as its only `trust` field, so a copy without `SKILL.source.json` stays untrusted. [test] `someone_elses_skill_needs_yes_and_stays_untrusted_when_copied`, `marking_a_skill_untrusted_leaves_no_other_trust_field_and_the_body_as_it_was`
 
 ## bench and eval
 - `bench --suite` prints the `docs/design/0.9.md` §9 measures as JSON lines for the CI `perf` job; the budgets are in
