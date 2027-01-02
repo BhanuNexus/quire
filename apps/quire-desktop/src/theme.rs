@@ -313,7 +313,7 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(stroke::HAIRLINE, p.text);
     w.noninteractive.corner_radius = r;
     // Buttons and fields at rest: a soft fill, no outline.
-    w.inactive.bg_fill = p.hover;
+    w.inactive.bg_fill = p.border;
     w.inactive.weak_bg_fill = p.hover;
     w.inactive.bg_stroke = Stroke::new(stroke::HAIRLINE, p.border);
     w.inactive.fg_stroke = Stroke::new(stroke::HAIRLINE, p.text);
@@ -344,14 +344,10 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
 /// Spacing and sizes shared by every screen.
 pub(crate) fn style(s: &mut egui::Style) {
     use egui::{FontId, TextStyle};
-    for (kind, size) in [
-        (TextStyle::Small, font::CAPTION),
-        (TextStyle::Body, font::BODY),
-        (TextStyle::Button, font::BODY),
-        (TextStyle::Heading, font::TITLE),
-    ] {
+    for (kind, size) in [(TextStyle::Small, font::CAPTION), (TextStyle::Body, font::BODY), (TextStyle::Button, font::BODY)] {
         s.text_styles.insert(kind, FontId::proportional(size));
     }
+    s.text_styles.insert(TextStyle::Heading, title_font(font::TITLE));
     s.text_styles.insert(TextStyle::Monospace, FontId::monospace(font::SMALL));
     s.animation_time = motion::QUICK_SECONDS;
     let sp = &mut s.spacing;
@@ -374,6 +370,19 @@ pub(crate) fn style(s: &mut egui::Style) {
     scroll.interact_handle_opacity = 0.8;
     sp.scroll = scroll;
     s.interaction.selectable_labels = false;
+}
+
+pub(crate) fn title_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+pub(crate) fn reading_style(ui: &mut egui::Ui, text_size: f32) {
+    use egui::{FontId, TextStyle};
+    let style = ui.style_mut();
+    let heading = title_font(text_size * font::HEADING / font::BODY);
+    style.text_styles.insert(TextStyle::Body, FontId::proportional(text_size));
+    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(text_size * font::BODY / font::LEAD));
+    style.text_styles.insert(TextStyle::Heading, heading);
 }
 
 /// Which optional font families were found on this system.

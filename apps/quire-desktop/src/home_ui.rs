@@ -156,7 +156,7 @@ fn show_page(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, st: &mut HomeUi) ->
         ui.vertical_centered(|ui| {
             ui.set_max_width(PAGE_WIDTH.min(2.0f32.mul_add(-space::SECTION, ui.available_width())));
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.label(RichText::new("Home").size(font::DISPLAY).strong().color(pal.strong));
+                ui.label(RichText::new("Home").font(crate::theme::title_font(font::DISPLAY)).color(pal.strong));
                 for id in cfg.active_sections() {
                     match id {
                         "recent" => {

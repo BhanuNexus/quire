@@ -13,7 +13,7 @@ use quire_app::{Command, Theme, Workspace};
 use quire_base::dates;
 
 use crate::design::icon::Icon;
-use crate::design::parts::{danger_button, disclosure};
+use crate::design::parts::{danger_button, disclosure, primary_button};
 use crate::design::tokens::{font, height, inset, radius, space};
 use crate::theme::Palette;
 
@@ -1824,7 +1824,7 @@ const TOUR: [(&str, &str, &str); 5] = [
     ),
     (
         "Organise without a database",
-        "+ New → Project makes a project note with status and due date, and a board to drag projects across. Right-click any note or folder for more. Properties and views are still plain text.",
+        "Project… in the + menu above your files makes a project note with status and due date, and a board to drag projects across. Right-click any note or folder for more. Properties and views are still plain text.",
         "{NewProject} new project  ·  right-click a note  ·  {ShowHistory} version history",
     ),
     (
@@ -1846,7 +1846,7 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
         ui.set_width(modal_width(ctx, 480.0));
         ui.add_space(space::TIGHT);
         ui.label(RichText::new(format!("{} of {}", *step + 1, TOUR.len())).size(font::CAPTION).color(pal.muted));
-        ui.label(RichText::new(title).size(font::HEADING).strong().color(pal.strong));
+        ui.label(RichText::new(title).font(crate::theme::title_font(font::HEADING)).color(pal.strong));
         ui.add_space(space::SNUG);
         ui.label(RichText::new(body).size(font::LEAD).color(pal.text));
         ui.add_space(space::ROOMY);
@@ -1870,7 +1870,7 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let next = if *step == last { "Start writing" } else { "Next" };
-                if ui.button(RichText::new(next).strong()).clicked() || right {
+                if ui.add(primary_button(next, pal)).clicked() || right {
                     if *step == last {
                         close = true;
                     } else {

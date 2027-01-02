@@ -7,7 +7,7 @@ use quire_app::Workspace;
 use quire_app::link_preview::{LinkPreview, LinkTarget, PreviewBlock};
 
 use crate::design::tokens::{font, inset, radius, space};
-use crate::theme::Palette;
+use crate::theme::{Palette, title_font};
 
 const CARD_WIDTH: f32 = 380.0;
 
@@ -44,11 +44,11 @@ fn card(ui: &mut Ui, preview: &LinkPreview, pal: &Palette) {
     ui.spacing_mut().item_spacing.y = space::SNUG;
     match preview {
         LinkPreview::NotCreated { name } => {
-            ui.label(RichText::new(name).size(font::LEAD).strong().color(pal.strong));
+            ui.label(RichText::new(name).font(title_font(font::LEAD)).color(pal.strong));
             ui.label(RichText::new("This note doesn't exist yet. Follow the link to create it.").size(font::SMALL).color(pal.muted));
         }
         LinkPreview::Note { path, title, blocks, shortened } => {
-            ui.label(RichText::new(title).size(font::LEAD).strong().color(pal.strong));
+            ui.label(RichText::new(title).font(title_font(font::LEAD)).color(pal.strong));
             ui.label(RichText::new(path.as_str()).size(font::CAPTION).color(pal.muted));
             if blocks.is_empty() {
                 ui.label(RichText::new("This note is empty.").size(font::SMALL).color(pal.muted));
@@ -67,7 +67,7 @@ fn show_block(ui: &mut Ui, block: &PreviewBlock, pal: &Palette) {
     let words = |text: &str| RichText::new(text).size(font::SMALL).color(pal.text);
     match block {
         PreviewBlock::Heading(text) => {
-            ui.add(Label::new(RichText::new(text).size(font::BODY).strong().color(pal.strong)).wrap());
+            ui.add(Label::new(RichText::new(text).font(title_font(font::BODY)).color(pal.strong)).wrap());
         }
         PreviewBlock::Paragraph(text) => {
             ui.add(Label::new(words(text)).wrap());

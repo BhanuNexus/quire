@@ -5,7 +5,7 @@ use egui::{Button, Color32, CursorIcon, Id, Painter, Rect, Response, RichText, R
 use super::contrast::readable_on;
 use super::icon::Icon;
 use super::tokens::{font, height, inset, radius, space, stroke};
-use crate::theme::Palette;
+use crate::theme::{Palette, title_font};
 
 const ICON_SIZE: f32 = 16.0;
 const SMALL_ICON_SIZE: f32 = 12.0;
@@ -153,7 +153,7 @@ pub(crate) fn search_opener(ui: &mut Ui, text: &str, keys: &str, pal: &Palette) 
 
 pub(crate) fn panel_title(ui: &mut Ui, title: &str, pal: &Palette, actions: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(font::LEAD).strong().color(pal.strong));
+        ui.label(RichText::new(title).font(title_font(font::LEAD)).color(pal.strong));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::HAIR;
             actions(ui);
@@ -191,7 +191,7 @@ pub(crate) fn empty_state(ui: &mut Ui, icon: Icon, title: &str, text: &str, pal:
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(EMPTY_STATE_ICON_SIZE), Sense::hover());
         icon.paint(ui.painter(), rect.center(), EMPTY_STATE_ICON_SIZE, pal.faint);
         ui.add_space(space::BASE);
-        ui.label(RichText::new(title).size(font::LEAD).strong().color(pal.strong));
+        ui.label(RichText::new(title).font(title_font(font::LEAD)).color(pal.strong));
         ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
     });
 }

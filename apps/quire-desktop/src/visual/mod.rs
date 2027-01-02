@@ -213,6 +213,9 @@ fn photograph_every_screen() {
                 for dark in [false, true] {
                     photograph_notes(wanted, scale, dark, mine);
                     photograph_dialogs(wanted, scale, dark, mine);
+                    if mine(0) {
+                        photograph_the_first_start(wanted, scale, dark);
+                    }
                 }
             });
         }
@@ -229,6 +232,14 @@ fn photograph_notes(wanted: &str, scale: f32, dark: bool, mine: impl Fn(usize) -
         if mine(position) && name.contains(wanted) {
             keep(&name, &note_window(note, *prepare, scale, dark).settle());
         }
+    }
+}
+
+fn photograph_the_first_start(wanted: &str, scale: f32, dark: bool) {
+    let name = format!("first-start-{}", side(dark));
+    if name.contains(wanted) {
+        let settings = Settings { theme: if dark { Theme::Dark } else { Theme::Light }, ..Settings::default() };
+        keep(&name, &Window::open(Workspace::new(settings), WINDOW, scale, dark).settle());
     }
 }
 

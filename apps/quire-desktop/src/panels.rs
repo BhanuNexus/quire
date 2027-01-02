@@ -20,7 +20,8 @@ use quire_app::{Command, Workspace};
 use crate::bookmarks_ui::{BookmarksUi, toggle_in_menu};
 use crate::design::icon::Icon;
 use crate::design::parts::{
-    Tab, close_button, disclosure, document_tab, empty_state, icon_button, icon_tabs, panel_title, search_opener, section_title,
+    Tab, close_button, disclosure, document_tab, empty_state, icon_button, icon_tabs, panel_title, primary_button, search_opener,
+    section_title,
 };
 use crate::design::tokens::{font, height, inset, radius, space, stroke};
 use crate::theme::Palette;
@@ -240,7 +241,7 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crat
         if icon_button(ui, Icon::Sidebar, &sidebar, ws.settings.show_sidebar, pal).clicked() {
             out.run = Some(Command::ToggleSidebar);
         }
-        ui.label(RichText::new(ws.vault_name()).strong().color(pal.strong));
+        ui.label(RichText::new(ws.vault_name()).font(crate::theme::title_font(font::BODY)).color(pal.strong));
         ui.separator();
         let mut close = None;
         let mut activate = None;
@@ -1746,6 +1747,7 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
     }
     egui::ScrollArea::vertical().id_salt("preview").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(inset::PAGE).show(ui, |ui| {
+            crate::theme::reading_style(ui, ws.settings.font_size);
             let (text_color, dark, size) = (pal.text, pal.dark, ui.style().text_styles[&egui::TextStyle::Body].size);
             let pal_c = *pal;
             let math = move |ui: &mut egui::Ui, src: &str, inline: bool| {
@@ -1806,18 +1808,20 @@ pub(crate) enum WelcomeAction {
     Sample,
 }
 
+const FIRST_CHOICE: egui::Vec2 = egui::vec2(260.0, 40.0);
+
 pub(crate) fn welcome(ui: &mut egui::Ui, pal: &Palette) -> WelcomeAction {
     let mut act = WelcomeAction::None;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.22).max(24.0));
-        ui.label(RichText::new("Quire").size(font::HERO).strong().color(pal.strong));
+        ui.label(RichText::new("Quire").font(crate::theme::title_font(font::HERO)).color(pal.strong));
         ui.label(RichText::new("A fast, local-first Markdown notepad.").size(font::TITLE).color(pal.muted));
         ui.add_space(space::PAGE);
-        if ui.add(egui::Button::new(RichText::new("Open a notes folder…").size(font::LEAD)).min_size([260.0, 40.0].into())).clicked() {
+        if ui.add(primary_button("Open a notes folder…", pal).min_size(FIRST_CHOICE)).clicked() {
             act = WelcomeAction::Browse;
         }
         ui.add_space(space::BASE);
-        if ui.add(egui::Button::new(RichText::new("Explore the sample vault").size(font::LEAD)).min_size([260.0, 40.0].into())).clicked() {
+        if ui.add(egui::Button::new("Explore the sample vault").min_size(FIRST_CHOICE)).clicked() {
             act = WelcomeAction::Sample;
         }
         ui.add_space(space::SECTION);
