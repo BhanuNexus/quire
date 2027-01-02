@@ -26,10 +26,10 @@ fn run(args: &[String]) -> Result<(), String> {
         .into_iter()
         .filter_map(|p| {
             let text = vault.read(&p).ok()?;
-            Some(LintNote::from_source(p, text))
+            Some(LintNote::from_source(p, &text))
         })
         .collect();
-    let findings = quire_app::agent_state::lint::check_vault(&vault, &store, &notes)?;
+    let findings = quire_app::agent_state::lint::check_vault(&vault, &store, &notes, &|p| vault.read(p).ok())?;
     print!("{}", if json { to_json(&findings, notes.len()) } else { to_text(&findings, notes.len()) });
     Ok(())
 }
@@ -79,8 +79,8 @@ mod tests {
         let store =
             AgentStore::open(&vault, quire_agent::DeviceInfo { id: "d".into(), name: "D".into() }, std::sync::Arc::new(SystemClock));
         let notes: Vec<LintNote> =
-            vault.notes().unwrap().into_iter().map(|p| LintNote::from_source(p.clone(), vault.read(&p).unwrap())).collect();
-        let f = quire_app::agent_state::lint::check_vault(&vault, &store, &notes).unwrap();
+            vault.notes().unwrap().into_iter().map(|p| LintNote::from_source(p.clone(), &vault.read(&p).unwrap())).collect();
+        let f = quire_app::agent_state::lint::check_vault(&vault, &store, &notes, &|p| vault.read(p).ok()).unwrap();
         let text = to_text(&f, notes.len());
         assert!(text.starts_with("Broken links (1)\n  A.md  1 link doesn't resolve: [[Missing]]"), "{text}");
         let j = to_json(&f, notes.len());

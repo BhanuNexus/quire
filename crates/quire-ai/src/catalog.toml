@@ -142,7 +142,7 @@ label = "English and other text without accents"
 model_name = "ocrs"
 licence = "CC-BY-SA-4.0"
 attribution = "Ocrs models (github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research. Licensed under CC BY-SA 4.0."
-ram_mb = 150
+ram_mb = 700
 repo = "robertknight/ocrs-models"
 revision = "ocrs-0.13"
 [[model.files]]

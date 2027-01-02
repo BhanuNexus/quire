@@ -141,6 +141,9 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
     let threads = candle_core::utils::get_num_threads();
     for prompt_len in [16usize, 256, 1024] {
         model.clear_kv_cache();
+        if let Loaded::Engine(m) = &mut model {
+            m.reserve(prompt_len + 24);
+        }
         let prompt: Vec<u32> = (0..prompt_len).map(|i| (i * 7919 % 150_000) as u32).collect();
         let t = Instant::now();
         let mut pos = 0;
@@ -244,7 +247,7 @@ fn whisper(size: &str) {
     println!("whisper-{size}: load {:.1}s, RSS {} MB", t.elapsed().as_secs_f64(), now_mb());
     let pcm: Vec<f32> = (0..16_000 * 30).map(|i| ((i as f32) * 0.05).sin() * 0.1).collect();
     let t = Instant::now();
-    let r = tr.run(&pcm, "en", &std::sync::atomic::AtomicBool::new(false)).expect("run");
+    let r = tr.run(pcm, "en", &std::sync::atomic::AtomicBool::new(false)).expect("run");
     let s = t.elapsed().as_secs_f64();
     println!("  30 s of audio in {s:.1}s (worst case: 224 tokens), {} chars, peak RSS {} MB", r.text.len(), peak_mb());
 }

@@ -48,4 +48,4 @@ pub use record::NoteRecord;
 pub use relations::{Dendron, Hier, LinkConfig, Relation, Relations, TrailMode, TypeStyle};
 pub use scope::{DocStats, MAX_SCOPES, Scope, ScopeKey, ScopeRead, Visible, visible};
 pub use sections::{SearchFilters, SearchKind, SectionHit};
-pub use terms::TermId;
+pub use terms::{TermCounts, TermId, TermSet};

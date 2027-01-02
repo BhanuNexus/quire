@@ -121,12 +121,11 @@ pub struct LintNote {
     pub words: usize,
     pub blocks: HashSet<String>,
     pub properties: BTreeMap<String, Value>,
-    pub text: String,
 }
 
 impl LintNote {
-    pub fn from_source(path: NotePath, text: String) -> Self {
-        let ex = extract(&text);
+    pub fn from_source(path: NotePath, text: &str) -> Self {
+        let ex = extract(text);
         let title = ex.title().map_or_else(|| path.stem().to_string(), str::to_string);
         let aliases = ex.front_matter.as_ref().map_or_default(quire_markdown::FrontMatter::aliases);
         let links = ex
@@ -149,12 +148,13 @@ impl LintNote {
             })
             .collect();
         let properties = ex.front_matter.map_or_default(|f| f.fields);
-        Self { path, title, aliases, links, words: ex.stats.words, blocks, properties, text }
+        Self { path, title, aliases, links, words: ex.stats.words, blocks, properties }
     }
 }
 
 pub struct LintInput<'a> {
     pub notes: &'a [LintNote],
+    pub text_of: &'a dyn Fn(&NotePath) -> Option<String>,
     pub files: &'a [NotePath],
     pub policy: &'a Policy,
     pub contracts: &'a [Contract],
@@ -249,7 +249,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 const MENTIONS_THAT_DESERVE_A_NOTE: usize = 3;
 
 pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
-    let LintInput { notes, files, policy, contracts, prefs, daily_folder, templates_folder } = *input;
+    let LintInput { notes, text_of, files, policy, contracts, prefs, daily_folder, templates_folder } = *input;
     let res = Resolver::new(notes, files);
     let mut out = Vec::new();
     let on = |c: LintCheck| prefs.level(c) != Level::Off;
@@ -297,28 +297,24 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
             continue;
         }
         if on(LintCheck::BrokenLink) && !broken.is_empty() {
-            let mut edited = n.text.clone();
-            let mut fixed = 0;
-            let mut parts = Vec::new();
-            for l in &broken {
-                let suggestion = closest_name(&fold(&l.target), &names, notes);
-                match &suggestion {
-                    Some(s) => parts.push(format!("{} (did you mean [[{s}]]?)", l.source)),
-                    None => parts.push(l.source.clone()),
-                }
-                if let Some(s) = suggestion
-                    && let Some(at) = edited.find(&l.source)
-                {
-                    let replaced = l.source.replacen(&l.target, &s, 1);
-                    edited.replace_range(at..at + l.source.len(), &replaced);
-                    fixed += 1;
-                }
-            }
+            let suggestions: Vec<Option<String>> = broken.iter().map(|l| closest_name(&fold(&l.target), &names, notes)).collect();
+            let mut parts: Vec<String> = broken
+                .iter()
+                .zip(&suggestions)
+                .map(|(l, suggestion)| match suggestion {
+                    Some(s) => format!("{} (did you mean [[{s}]]?)", l.source),
+                    None => l.source.clone(),
+                })
+                .collect();
             parts.dedup();
             let detail = format!("{} doesn't resolve: {}", plural(broken.len(), "link", "links"), parts.join(", "));
-            let fix = (fixed > 0).then(|| {
-                ChangeSet::one(Change::Edit { path: n.path.clone(), new_text: edited }).titled(format!("Fix links in {}", n.path.stem()))
-            });
+            let fixable: Vec<(&LintLink, &String)> =
+                broken.iter().copied().zip(&suggestions).filter_map(|(l, s)| Some((l, s.as_ref()?))).collect();
+            let fix = (!fixable.is_empty()).then(|| text_of(&n.path)).flatten().and_then(|text| with_links_fixed(text, &fixable)).map(
+                |new_text| {
+                    ChangeSet::one(Change::Edit { path: n.path.clone(), new_text }).titled(format!("Fix links in {}", n.path.stem()))
+                },
+            );
             push(LintCheck::BrokenLink, &n.path, detail, fix);
         }
         if on(LintCheck::BrokenBlock) && !broken_blocks.is_empty() {
@@ -447,23 +443,11 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
             if !unlisted.is_empty() {
                 parts.push(format!("misses {}", plural(unlisted.len(), "page", "pages")));
             }
-            let mut text: String = index
-                .text
-                .split_inclusive('\n')
-                .filter(|line| !gone.iter().any(|l| line.contains(&l.source) && line.trim_start().starts_with(['-', '*'])))
-                .collect();
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            for n in &unlisted {
-                writeln!(text, "- [[{}]]", n.path.stem()).expect("a String takes any text");
-            }
-            push(
-                LintCheck::StaleIndex,
-                &index.path,
-                format!("{} {}", index.path, parts.join(" and ")),
-                Some(ChangeSet::one(Change::Edit { path: index.path.clone(), new_text: text }).titled("Update the index")),
-            );
+            let fix = text_of(&index.path).map(|text| {
+                let new_text = with_index_updated(&text, &gone, &unlisted);
+                ChangeSet::one(Change::Edit { path: index.path.clone(), new_text }).titled("Update the index")
+            });
+            push(LintCheck::StaleIndex, &index.path, format!("{} {}", index.path, parts.join(" and ")), fix);
         }
     }
     out.sort_by(|a, b| (a.check as u8, &a.path).cmp(&(b.check as u8, &b.path)));
@@ -488,6 +472,31 @@ pub fn to_json(findings: &[Finding], notes: usize) -> String {
 
 const SAME_NAME_SIMILARITY: f64 = 0.85;
 
+fn with_links_fixed(mut text: String, fixable: &[(&LintLink, &String)]) -> Option<String> {
+    let mut changed = false;
+    for (link, suggestion) in fixable {
+        if let Some(at) = text.find(&link.source) {
+            text.replace_range(at..at + link.source.len(), &link.source.replacen(&link.target, suggestion, 1));
+            changed = true;
+        }
+    }
+    changed.then_some(text)
+}
+
+fn with_index_updated(text: &str, gone: &[&LintLink], unlisted: &[&LintNote]) -> String {
+    let mut text: String = text
+        .split_inclusive('\n')
+        .filter(|line| !gone.iter().any(|l| line.contains(&l.source) && line.trim_start().starts_with(['-', '*'])))
+        .collect();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for n in unlisted {
+        writeln!(text, "- [[{}]]", n.path.stem()).expect("a String takes any text");
+    }
+    text
+}
+
 fn closest_name(target: &str, names: &[(String, usize)], notes: &[LintNote]) -> Option<String> {
     let t = target.rsplit('/').next().unwrap_or(target);
     names
@@ -503,10 +512,14 @@ mod tests {
     use super::*;
 
     fn notes(files: &[(&str, &str)]) -> Vec<LintNote> {
-        files.iter().map(|(p, t)| LintNote::from_source(NotePath::new(*p), (*t).to_string())).collect()
+        files.iter().map(|(p, t)| LintNote::from_source(NotePath::new(*p), t)).collect()
     }
 
     fn run(files: &[(&str, &str)], prefs: &LintPrefs) -> Vec<Finding> {
+        run_with_texts(files, prefs, &|p| files.iter().find(|(name, _)| *name == p.as_str()).map(|(_, text)| (*text).to_string()))
+    }
+
+    fn run_with_texts(files: &[(&str, &str)], prefs: &LintPrefs, text_of: &dyn Fn(&NotePath) -> Option<String>) -> Vec<Finding> {
         let ns = notes(files);
         let att = [NotePath::new("attachments/pic.png")];
         let contract: toml::Table =
@@ -514,6 +527,7 @@ mod tests {
         let contracts = [Contract::parse(&contract).unwrap()];
         lint(&LintInput {
             notes: &ns,
+            text_of,
             files: &att,
             policy: &Policy::default(),
             contracts: &contracts,
@@ -541,6 +555,20 @@ mod tests {
         ("wiki/Concept A.md", "---\ntype: concept\n---\n# Concept A\n[[index]]\n"),
         ("wiki/Concept B.md", "# Concept B\n[[Concept A]]\n"),
     ];
+
+    #[test]
+    fn a_note_whose_text_cannot_be_read_any_more_is_reported_without_a_fix() {
+        let files = [("A.md", "[[Rope Note]]\n"), ("Rope Notes.md", "rope\n"), ("wiki/index.md", "- [[Nowhere at all]]\n")];
+        let prefs = LintPrefs::default();
+        let offers_a_fix = |found: &[Finding], check| found.iter().find(|f| f.check == check).map(|f| f.fix.is_some());
+        let readable = run(&files, &prefs);
+        let unreadable = run_with_texts(&files, &prefs, &|_| None);
+        assert_eq!(summary(&readable), summary(&unreadable));
+        assert_eq!(offers_a_fix(&readable, LintCheck::BrokenLink), Some(true));
+        assert_eq!(offers_a_fix(&unreadable, LintCheck::BrokenLink), Some(false));
+        assert_eq!(offers_a_fix(&readable, LintCheck::StaleIndex), Some(true));
+        assert_eq!(offers_a_fix(&unreadable, LintCheck::StaleIndex), Some(false));
+    }
 
     #[test]
     fn fixtures_give_the_expected_findings() {

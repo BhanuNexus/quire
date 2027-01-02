@@ -384,8 +384,8 @@ impl SemanticIndex {
         ix
     }
 
-    fn append(&mut self, rows: Vec<Row>) -> Vec<usize> {
-        let mut ids = Vec::with_capacity(rows.len());
+    fn append(&mut self, rows: impl IntoIterator<Item = Row>) -> Vec<usize> {
+        let mut ids = Vec::new();
         for r in rows {
             if self.blocks.last().is_none_or(|b| b.rows.len() >= ROWS_COPIED_TOGETHER) {
                 self.blocks.push(std::sync::Arc::new(Block::default()));
@@ -427,12 +427,11 @@ impl SemanticIndex {
             cache_problem: None,
         };
         let Model::Lsa(lsa) = ix.model.clone() else { unreachable!("made above") };
-        let rows: Vec<Row> = places
-            .into_iter()
-            .zip(keys)
-            .zip(columns)
-            .map(|((passage, text_key), column)| Row { passage, text_key, vector: Vector::of(&lsa.project_column(&column), dims) })
-            .collect();
+        let rows = places.into_iter().zip(keys).zip(columns).map(|((passage, text_key), column)| Row {
+            passage,
+            text_key,
+            vector: Vector::of(&lsa.project_column(&column), dims),
+        });
         ix.append(rows);
         ix
     }
@@ -522,7 +521,7 @@ impl SemanticIndex {
             tainted: self.tainted,
             cache_problem: None,
         };
-        next.append(self.rows().map(|(_, r)| r.clone()).collect());
+        next.append(self.rows().map(|(_, r)| r.clone()));
         Some(next)
     }
 
@@ -772,6 +771,13 @@ fn orthonormalize(m: &mut [Vec<f32>], cols: usize) {
     }
 }
 
+fn project_onto(basis: &[Vec<f32>], column: &[(u32, f32)], out: &mut [f32]) {
+    out.fill(0.0);
+    for &(t, w) in column {
+        add_scaled(out, w, &basis[t as usize]);
+    }
+}
+
 fn add_scaled(to: &mut [f32], by: f32, row: &[f32]) {
     for (a, b) in to.iter_mut().zip(row) {
         *a += by * b;
@@ -863,11 +869,11 @@ impl Lsa {
         let v = vocab.len();
 
         let cols: Vec<Column> = docs
-            .iter()
+            .into_iter()
             .map(|d| {
                 let mut c: Vec<(u32, f32)> = d
-                    .iter()
-                    .filter_map(|&(t, f)| {
+                    .into_iter()
+                    .filter_map(|(t, f)| {
                         vocab_index_of_term[t as usize].map(|i| (u32::try_from(i).unwrap_or(u32::MAX), (1.0 + (f as f32).ln()) * idf[i]))
                     })
                     .collect();
@@ -881,7 +887,6 @@ impl Lsa {
             })
             .collect();
 
-        drop(docs);
         let k = max_dims.min((1.2 * (n as f32).sqrt()).ceil() as usize).min(v.saturating_sub(1)).min(n.saturating_sub(1)).max(1);
         if v == 0 {
             return (Self { vocab, idf, term_vecs: Vec::new(), dims: 0 }, cols);
@@ -890,27 +895,6 @@ impl Lsa {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
 
         let mut y = vec![vec![0.0f32; l]; v];
-        let a_times = |y: &mut Vec<Vec<f32>>, right: &[Vec<f32>]| {
-            for r in y.iter_mut() {
-                r.fill(0.0);
-            }
-            for (j, col) in cols.iter().enumerate() {
-                for &(t, w) in col {
-                    add_scaled(&mut y[t as usize], w, &right[j]);
-                }
-            }
-        };
-        let at_times = |q: &[Vec<f32>]| -> Vec<Vec<f32>> {
-            cols.iter()
-                .map(|col| {
-                    let mut out = vec![0.0f32; l];
-                    for &(t, w) in col {
-                        add_scaled(&mut out, w, &q[t as usize]);
-                    }
-                    out
-                })
-                .collect()
-        };
         let mut omega_j = vec![0.0f32; l];
         for col in &cols {
             for x in &mut omega_j {
@@ -921,15 +905,22 @@ impl Lsa {
             }
         }
         orthonormalize(&mut y, l);
-        let z = at_times(&y);
-        a_times(&mut y, &z);
+        let mut projected = vec![0.0f32; l];
+        let mut next = vec![vec![0.0f32; l]; v];
+        for col in &cols {
+            project_onto(&y, col, &mut projected);
+            for &(t, w) in col {
+                add_scaled(&mut next[t as usize], w, &projected);
+            }
+        }
+        let mut y = next;
         orthonormalize(&mut y, l);
 
-        let b_transposed = at_times(&y);
         let mut b_times_b_transposed = vec![vec![0.0f64; l]; l];
         let mut wide = vec![0.0f64; l];
-        for row in &b_transposed {
-            wide.iter_mut().zip(row).for_each(|(a, b)| *a = f64::from(*b));
+        for col in &cols {
+            project_onto(&y, col, &mut projected);
+            wide.iter_mut().zip(&projected).for_each(|(a, b)| *a = f64::from(*b));
             for (i, sums) in b_times_b_transposed.iter_mut().enumerate() {
                 let by = wide[i];
                 sums[i..].iter_mut().zip(&wide[i..]).for_each(|(a, b)| *a += by * b);

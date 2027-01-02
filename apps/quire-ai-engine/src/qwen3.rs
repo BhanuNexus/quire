@@ -10,11 +10,9 @@ use candle_core::{CpuStorage, DType, Device, Module, Result, Tensor, bail};
 use candle_nn::Activation;
 use candle_nn::attention::cpu_flash::causal::causal_decode_f32_interleaved;
 use candle_nn::attention::{AttnMask, flash_attn};
-use candle_nn::kv_cache::{ConcatKvCache, RawInterleavedKvCache};
+use candle_nn::kv_cache::ConcatKvCache;
 use candle_transformers::quantized_nn::RmsNorm;
 use candle_transformers::utils::repeat_kv;
-
-const KV_POSITIONS_TO_START_WITH: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repack {
@@ -204,8 +202,59 @@ impl Rotary {
     }
 }
 
+pub(crate) struct KeyThenValuePerHead {
+    data: Vec<f32>,
+    heads: usize,
+    head_dim: usize,
+}
+
+impl KeyThenValuePerHead {
+    pub(crate) const fn new(heads: usize, head_dim: usize) -> Self {
+        Self { data: Vec::new(), heads, head_dim }
+    }
+
+    const fn per_token(&self) -> usize {
+        self.heads * 2 * self.head_dim
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.data.len() / self.per_token()
+    }
+
+    pub(crate) fn push(&mut self, k: &[f32], v: &[f32]) {
+        for (k, v) in k.chunks_exact(self.head_dim).zip(v.chunks_exact(self.head_dim)) {
+            self.data.extend_from_slice(k);
+            self.data.extend_from_slice(v);
+        }
+    }
+
+    pub(crate) fn view(&self) -> &[f32] {
+        &self.data
+    }
+
+    pub(crate) fn keys_and_values(&self, device: &Device) -> Result<(Tensor, Tensor)> {
+        let d = self.head_dim;
+        let part = |from: usize| {
+            let mut part = Vec::with_capacity(self.data.len() / 2);
+            self.data.chunks_exact(2 * d).for_each(|pair| part.extend_from_slice(&pair[from..from + d]));
+            Tensor::from_vec(part, (1, self.len(), self.heads, d), device)
+        };
+        Ok((part(0)?, part(d)?))
+    }
+
+    pub(crate) fn keep_first(&mut self, tokens: usize) {
+        self.data.truncate(tokens * self.per_token());
+    }
+
+    pub(crate) fn hold_just(&mut self, tokens: usize) {
+        let want = tokens * self.per_token();
+        self.data.shrink_to(want);
+        self.data.reserve_exact(want.saturating_sub(self.data.len()));
+    }
+}
+
 enum Kv {
-    Cpu(RawInterleavedKvCache),
+    Cpu(KeyThenValuePerHead),
     Other(ConcatKvCache),
 }
 
@@ -238,15 +287,13 @@ impl Attention {
                 let scale = 1.0 / (self.head_dim as f32).sqrt();
                 let by_position_then_head =
                     |t: &Tensor| -> Result<Vec<f32>> { t.squeeze(0)?.transpose(0, 1)?.contiguous()?.flatten_all()?.to_vec1::<f32>() };
-                cache.write_kv_batch(&by_position_then_head(&k)?, &by_position_then_head(&v)?, l);
+                cache.push(&by_position_then_head(&k)?, &by_position_then_head(&v)?);
                 let len = cache.len();
                 let ctx = if l == 1 {
                     let q = q.flatten_all()?.to_vec1::<f32>()?;
-                    causal_decode_f32_interleaved(&q, cache.data(), self.heads, self.kv_heads, self.head_dim, len, scale)?
+                    causal_decode_f32_interleaved(&q, cache.view(), self.heads, self.kv_heads, self.head_dim, len, scale)?
                 } else {
-                    let key_then_value = Tensor::from_slice(cache.data(), (len, self.kv_heads, 2 * self.head_dim), x.device())?;
-                    let k = key_then_value.narrow(2, 0, self.head_dim)?.unsqueeze(0)?.contiguous()?;
-                    let v = key_then_value.narrow(2, self.head_dim, self.head_dim)?.unsqueeze(0)?.contiguous()?;
+                    let (k, v) = cache.keys_and_values(x.device())?;
                     let q = q.transpose(1, 2)?.contiguous()?;
                     flash_attn::<f32>(&q, &k, &v, scale, AttnMask::causal_with_offset(offset), None, None)?.transpose(1, 2)?
                 };
@@ -271,7 +318,7 @@ impl Attention {
 
     fn clear(&mut self) {
         match &mut self.kv {
-            Kv::Cpu(c) => c.reset(),
+            Kv::Cpu(c) => c.keep_first(0),
             Kv::Other(c) => c.reset(),
         }
     }
@@ -307,11 +354,7 @@ impl Qwen3 {
         let mut layers = Vec::with_capacity(n_layers);
         for i in 0..n_layers {
             let p = format!("blk.{i}");
-            let kv = if device.is_cpu() {
-                Kv::Cpu(RawInterleavedKvCache::new(kv_heads, head_dim, KV_POSITIONS_TO_START_WITH))
-            } else {
-                Kv::Other(ConcatKvCache::new(2))
-            };
+            let kv = if device.is_cpu() { Kv::Cpu(KeyThenValuePerHead::new(kv_heads, head_dim)) } else { Kv::Other(ConcatKvCache::new(2)) };
             layers.push(Layer {
                 ln1: gg.rms_norm(&format!("{p}.attn_norm.weight"), eps)?,
                 ln2: gg.rms_norm(&format!("{p}.ffn_norm.weight"), eps)?,
@@ -356,6 +399,14 @@ impl Qwen3 {
         }
         let h = self.norm.forward(&h)?;
         self.head.forward(&h.narrow(1, l - 1, 1)?)?.squeeze(1)
+    }
+
+    pub fn reserve(&mut self, tokens: usize) {
+        for l in &mut self.layers {
+            if let Kv::Cpu(c) = &mut l.attn.kv {
+                c.hold_just(tokens);
+            }
+        }
     }
 
     pub fn clear_kv_cache(&mut self) {
