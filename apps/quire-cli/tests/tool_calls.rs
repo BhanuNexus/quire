@@ -83,7 +83,9 @@ fn a_mistake_in_the_command_itself_is_a_usage_mistake() {
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_with_a_note(dir.path());
     let v = vault.to_str().unwrap();
-    for args in [vec!["mcp", "call", v, "serach"], vec!["mcp", "call", v, "search", "query=undo"], vec!["mcp", "tools", "serach"]] {
+    for args in
+        [vec!["mcp", "call", v, "no_such_tool"], vec!["mcp", "call", v, "search", "query=undo"], vec!["mcp", "tools", "no_such_tool"]]
+    {
         let out = cli(&vault, &args);
         assert_eq!(out.status.code(), Some(USAGE_MISTAKE), "{args:?}: {out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "");
