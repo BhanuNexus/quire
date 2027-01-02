@@ -31,7 +31,7 @@ pub(crate) fn comment_lines_by_area(root: &Path) -> Result<LinesByArea, String> 
 pub(crate) fn strip_rust_comments(root: &Path, folder: &str) -> Result<usize, String> {
     let listing = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", folder])?;
     let mut stripped = 0;
-    for path in listing.split_terminator('\0').filter(|path| path.ends_with(".rs") && !is_fixture(path)) {
+    for path in listing.split_terminator('\0').filter(|path| Language::of_path(path) == Some(Language::Rust) && !is_fixture(path)) {
         let source = read(root, path)?;
         let bare = rust_code::without_comments(&source);
         if bare != source {
