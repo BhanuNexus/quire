@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Behaviour tests for the Markdown-aware spell checker.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -13,21 +12,21 @@ use std::time::{Duration, Instant};
 
 use quire_spell::{LineContext, SpellError, Speller, UserDictionary};
 
-/// Misspelled words in a single line, as text.
-fn bad(line: &str) -> Vec<&str> {
+fn after_the_first_line() -> LineContext {
     let mut ctx = LineContext::new();
-    // Start past line 0 so a leading `---` is not front matter.
     ctx.advance("");
+    ctx
+}
+
+fn bad(line: &str) -> Vec<&str> {
+    let mut ctx = after_the_first_line();
     Speller::english().misspellings(line, &mut ctx).into_iter().map(|r| &line[r]).collect()
 }
 
-/// Misspelled words in a document, as text.
 fn bad_doc(doc: &str) -> Vec<&str> {
     let lines: Vec<&str> = doc.split('\n').collect();
     Speller::english().check_document(doc).into_iter().map(|(n, r)| &lines[n][r]).collect()
 }
-
-// ------------------------------------------------------------ dictionary
 
 #[test]
 fn correct_words_pass() {
@@ -81,8 +80,6 @@ fn speller_is_send_and_sync() {
     assert!(t.join().unwrap());
 }
 
-// ------------------------------------------------------------ inline skip rules
-
 #[test]
 fn skips_inline_code() {
     assert_eq!(bad("Run `cargo biuld` or ``a `nested` codde`` now wrng"), ["wrng"]);
@@ -91,7 +88,6 @@ fn skips_inline_code() {
 #[test]
 fn skips_inline_math() {
     assert_eq!(bad("Let $\\alpha + xyzq$ be $$\\frac{ab}{cd}$$ fine"), Vec::<&str>::new());
-    // Prices are not math.
     assert_eq!(bad("It costs $5 and $10 for teh lot"), ["teh"]);
 }
 
@@ -123,7 +119,6 @@ fn markdown_links_check_text_not_url() {
 #[test]
 fn skips_html_tags_and_entities() {
     assert_eq!(bad("<span class=\"hihglight\">fine</span> &nbsp; &mdash; <br/> <!-- a commnt -->"), Vec::<String>::new());
-    // Text between tags is still prose.
     assert_eq!(bad("<b>wrng</b>"), ["wrng"]);
 }
 
@@ -193,13 +188,10 @@ fn skips_single_letters_and_task_boxes() {
     assert_eq!(bad("- [x] done and - [ ] next, plan b"), Vec::<String>::new());
 }
 
-// ------------------------------------------------------------ words
-
 #[test]
 fn apostrophes() {
     assert_eq!(bad("Don't panic, it's the users' choice and the dog’s bowl."), Vec::<String>::new());
     assert_eq!(bad("It'ss wrng"), ["It'ss", "wrng"]);
-    // Curly apostrophes give curly suggestions.
     let s = Speller::english();
     assert!(s.suggest("dont\u{2019}", 3).is_empty() || !s.check("dont\u{2019}"));
     assert!(s.suggest("wouldn\u{2019}tt", 3).iter().any(|w| w == "wouldn\u{2019}t"));
@@ -212,8 +204,7 @@ fn hyphenated_words_check_each_part() {
 }
 
 #[test]
-fn accented_words() {
-    // SCOWL's English list strips accents, so accented spellings are folded.
+fn accented_words_are_checked_without_their_accents() {
     assert_eq!(bad("A naïve café résumé with a façade, also cafe\u{301}."), Vec::<String>::new());
     assert_eq!(bad("A naïvee café"), ["naïvee"]);
 }
@@ -224,13 +215,10 @@ fn other_scripts_are_not_flagged() {
     assert_eq!(bad("Mixed नमस्ते wrng"), ["wrng"]);
 }
 
-// ------------------------------------------------------------ block state
-
 #[test]
 fn fenced_code_across_lines() {
     let doc = "Intro tekst\n```rust\nlet wrng = recieve();\n```\nAfter fense\n~~~\n```\nstil code\n~~~\n> ```\n> quoted codde\n> ```\nend";
     assert_eq!(bad_doc(doc), ["tekst", "fense"]);
-    // A fence only closes with the same character and at least the same length.
     assert_eq!(bad_doc("````\n```\nwrng\n````\nwrng"), ["wrng"]);
 }
 
@@ -238,9 +226,6 @@ fn fenced_code_across_lines() {
 fn front_matter_only_at_top() {
     let doc = "---\ntitel: Somthing\ntags: [wrk]\n---\nBody wrng\n\n---\nnot frnt matter\n";
     assert_eq!(bad_doc(doc), ["wrng", "frnt"]);
-    // Front matter is where the reader finds it (`frontmatter::fences`). A
-    // byte-order mark before `---`, a `---  ` opener or a block that never
-    // closes is not front matter, so its lines are checked like the rest.
     assert_eq!(bad_doc("\u{feff}---\nkee: vaule\n---\nfine"), ["kee", "vaule"]);
     assert_eq!(bad_doc("---  \nkee: vaule\n---\nfine"), ["kee", "vaule"]);
     assert_eq!(bad_doc("---\nkee: vaule\nno closer wrng\n"), ["kee", "vaule", "wrng"]);
@@ -280,11 +265,16 @@ fn context_is_reusable_per_line() {
 }
 
 #[test]
+fn prose_is_checked_and_code_and_link_targets_are_not() {
+    let line = "Some mispeled words, `cde` and [lnk text](https://example.org/pathh).";
+    assert_eq!(bad(line), ["mispeled", "lnk"]);
+    assert_eq!(Speller::english().suggest("mispeled", 3)[0], "misspelled");
+}
+
+#[test]
 fn crlf_lines() {
     assert_eq!(bad_doc("```\r\nwrng\r\n```\r\nwrng\r\n"), ["wrng"]);
 }
-
-// ------------------------------------------------------------ personal lists
 
 #[test]
 fn user_dictionary_round_trip() {
@@ -306,8 +296,7 @@ fn user_dictionary_round_trip() {
     loaded.save().unwrap();
     let reloaded = UserDictionary::load(&path).unwrap();
     assert_eq!(reloaded.words().collect::<Vec<_>>(), ["Quire", "anthropo's"]);
-    // No temp files left behind by the atomic write.
-    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
 }
 
 #[test]
@@ -340,8 +329,6 @@ fn speller_consults_personal_lists() {
     assert!(!s.check("snorkack"));
 }
 
-// ------------------------------------------------------------ system dictionaries
-
 #[test]
 fn system_dictionaries_never_fail() {
     for d in quire_spell::system_dictionaries() {
@@ -365,8 +352,6 @@ fn loads_dictionary_files_including_latin1() {
     assert!(!s.check("bananna"));
     assert!(matches!(Speller::from_files(dir.path().join("nope.aff"), &dic), Err(SpellError::Io { .. })));
 }
-
-// ------------------------------------------------------------ robustness
 
 #[test]
 fn ranges_are_valid_for_odd_input() {
@@ -432,7 +417,6 @@ fn ranges_are_valid_for_odd_input() {
         "\u{feff}",
         "\0",
     ];
-    // Deterministic pseudo-random lines (xorshift), plus every pair.
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut lines = Vec::new();
     for a in pieces {
@@ -464,8 +448,6 @@ fn ranges_are_valid_for_odd_input() {
     }
 }
 
-// ------------------------------------------------------------ performance
-
 const PROSE: [&str; 10] = [
     "Quire keeps your notes as plain Markdown files in a folder you choose, so they stay yours.",
     "Links between notes are written as [[wikilinks]] and show up in the linked mentions panel automatically.",
@@ -479,10 +461,10 @@ const PROSE: [&str; 10] = [
     "Each recieve operation is idempotent, which makes retries safe even when the network is unreliable.",
 ];
 
-/// Release builds must meet the budget; debug builds (CI's `cargo test`)
-/// only get a sanity bound.
+const SANITY_BOUND_FOR_DEBUG_BUILDS: u32 = 15;
+
 fn budget(release: Duration) -> Duration {
-    if cfg!(debug_assertions) { release * 15 } else { release }
+    if cfg!(debug_assertions) { release * SANITY_BOUND_FOR_DEBUG_BUILDS } else { release }
 }
 
 #[test]
@@ -498,18 +480,17 @@ fn dictionary_load_is_fast() {
 #[test]
 fn checking_200_lines_is_fast() {
     let s = Speller::load("en_US").unwrap();
-    // Distinct lines so the cache does not help.
-    let doc: Vec<String> = (0..200).map(|i| format!("{} {i}", PROSE[i % PROSE.len()])).collect();
+    let distinct_lines: Vec<String> = (0..200).map(|i| format!("{} {i}", PROSE[i % PROSE.len()])).collect();
     let start = Instant::now();
     let mut ctx = LineContext::new();
     let mut flagged = 0;
-    for line in &doc {
+    for line in &distinct_lines {
         flagged += s.misspellings(line, &mut ctx).len();
     }
     let cold = start.elapsed();
     let start = Instant::now();
     let mut ctx = LineContext::new();
-    for line in &doc {
+    for line in &distinct_lines {
         s.misspellings(line, &mut ctx);
     }
     let warm = start.elapsed();

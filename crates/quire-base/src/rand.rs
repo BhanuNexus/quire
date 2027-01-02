@@ -1,17 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Random bytes from the operating system, or an error: never zeros.
-//!
-//! `let _ = getrandom::fill(&mut b)` leaves `b` all zeros when the system's
-//! random source fails, and a zero key, nonce, code or id looks like any
-//! other. This is the one place that calls `getrandom`; its result must be
-//! handled (`#[must_use]`), and `clippy.toml` refuses `getrandom::fill`
-//! everywhere else.
 
 #![expect(clippy::disallowed_methods, reason = "this module is the one place that calls getrandom::fill")]
 
-/// The system's random source failed (rare: a sandbox without
-/// `getrandom(2)`, or entropy not yet available early at boot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoRandomness;
 
@@ -29,10 +20,6 @@ impl From<NoRandomness> for std::io::Error {
     }
 }
 
-/// Fill `buf` with random bytes. On an error `buf` must not be used.
-///
-/// The same arguments as `getrandom::fill`, so `cargo clippy --fix` can
-/// switch a call over; the caller then handles [`NoRandomness`].
 #[must_use = "on an error the buffer is not random (often all zeros): handle it"]
 pub fn fill(buf: &mut [u8]) -> Result<(), NoRandomness> {
     if FAILING.get() {
@@ -45,9 +32,6 @@ thread_local! {
     static FAILING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` as if the system's random source had failed, on this thread
-/// only: for tests that show a caller handles [`NoRandomness`] (other
-/// crates' tests can't make the system fail). Nothing else sets it.
 pub fn failing<T>(f: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {
@@ -59,7 +43,6 @@ pub fn failing<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// `N` random bytes.
 #[must_use = "handle the error: there are no random bytes without it"]
 pub fn bytes<const N: usize>() -> Result<[u8; N], NoRandomness> {
     let mut b = [0u8; N];

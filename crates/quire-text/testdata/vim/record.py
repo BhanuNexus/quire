@@ -5,7 +5,9 @@
 
 Each case is a text (with `|` where the cursor starts) and keys in Vim
 notation. Vim runs in a pseudo-terminal with the options below (the ones
-Quire's Vim mode follows), types the keys, and dumps the buffer and cursor.
+Quire's Vim mode follows), gets the keys one at a time, as a person types
+them, and dumps the buffer and cursor. Vim splits undo steps between typed
+commands; keys from `-s` would all be one step.
 The Rust test table (src/vim/tests.rs) checks the state machine against the
 recorded results; it needs no Vim. Re-record after adding cases:
 
@@ -106,8 +108,6 @@ def run(text_with_cursor, keys, tmp):
     if pid == 0:
         os.execvp("vim", ["vim", "-u", rc, "-i", "NONE", "-n",
                           "+call setcursorcharpos(%d, %d)" % (line, col), src])
-    # Type the keys one at a time, as a person would: Vim splits undo steps
-    # between typed commands (keys from `-s` would all be one step).
     time.sleep(0.15)
     for k in split_keys(keys) + ["<Esc>"] + [f":call Dump('{out}')\r"]:
         drain(fd)

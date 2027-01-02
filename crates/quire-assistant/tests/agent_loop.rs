@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The panel's agent loop with a scripted model:
-//! a three-step tool loop (search, view, edit) ends in a
-//! suggestion, not a write; the small model gets no tools; one change per
-//! message for the balanced model; Ask mode changes nothing.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -17,7 +13,7 @@ use std::sync::Arc;
 use quire_agent::{AgentStore, DeviceInfo, ProposalFilter, SystemClock};
 use quire_app::intel::chat::{CancelFlag, ChatEvent, ChatMessage, Role, ScriptedChat, StopReason, Usage};
 use quire_app::vault::Vault;
-use quire_assistant::runner::{Capability, RunEvent, RunLimits, RunSpec, ToolHost, panel_actor, run};
+use quire_assistant::runner::{Capability, NO_TOKEN_LIMIT, RunEvent, RunLimits, RunSpec, ToolHost, panel_actor, run};
 use serde_json::json;
 
 const ROPES: &str = "# Rope Notes\n\nRopes make undo cheap.\n";
@@ -91,7 +87,6 @@ fn a_three_step_tool_loop_ends_in_a_suggestion() {
     assert_eq!(pending[0].id.to_string(), proposal.0);
     assert_eq!(pending[0].actor.id, "panel:anthropic");
 
-    // The model saw each tool's result before its next turn.
     let reqs = model.requests();
     assert_eq!(reqs.len(), 4);
     assert!(
@@ -99,13 +94,13 @@ fn a_three_step_tool_loop_ends_in_a_suggestion() {
         "write tools, no network"
     );
     let last = reqs[3].messages.last().unwrap();
-    assert_eq!(last.role, Role::Tool);
+    assert_eq!(last.role, Role::Tool, "the model saw each tool's result before its next turn");
     assert_eq!(conv.len(), 8, "user, 3 × (call, result), answer");
     assert_eq!(conv.last().unwrap().text(), "I suggested a clearer sentence.");
 }
 
 #[test]
-fn small_models_chat_and_balanced_ones_make_one_change() {
+fn small_models_chat_balanced_ones_make_one_change_and_ask_mode_makes_none() {
     let (vault, _agent, host) = setup();
     let actor = panel_actor("device", "Agent panel", None, "d_test");
     let model = ScriptedChat::texts(["Bread needs flour."]);
@@ -133,14 +128,13 @@ fn small_models_chat_and_balanced_ones_make_one_change() {
     let text = vault.read(&"wiki/Ropes.md".into()).unwrap();
     assert!(text.contains("One.") && !text.contains("Two."), "{text}");
 
-    // Ask mode: no write tools offered, and a write that slips through is refused.
     let model = ScriptedChat::new(vec![
         tool("w", "append", json!({"path": "wiki/Ropes.md", "text": "Three."})),
         vec![ChatEvent::Text { text: "ok".into() }],
     ]);
     run(&spec(&model, &host, &actor, Capability::Full, true), &mut vec![ChatMessage::user("x")], &CancelFlag::new(), &mut |_| {});
-    assert!(model.requests()[0].tools.iter().all(|t| t.name != "append" && t.name != "create"));
-    assert!(!vault.read(&"wiki/Ropes.md".into()).unwrap().contains("Three."));
+    assert!(model.requests()[0].tools.iter().all(|t| t.name != "append" && t.name != "create"), "Ask mode offers no write tool");
+    assert!(!vault.read(&"wiki/Ropes.md".into()).unwrap().contains("Three."), "and refuses a write that slips through");
 }
 
 #[test]
@@ -150,16 +144,14 @@ fn the_step_cap_ends_a_run_that_keeps_calling_tools() {
     let model = ScriptedChat::new((0..5).map(|i| tool(&format!("t{i}"), "list", json!({}))).collect());
     let mut events = Vec::new();
     let mut s = spec(&model, &host, &actor, Capability::Full, false);
-    s.limits = RunLimits { max_steps: 3, max_tokens: 0 };
+    s.limits = RunLimits { max_steps: 3, max_tokens: NO_TOKEN_LIMIT };
     run(&s, &mut vec![ChatMessage::user("loop")], &CancelFlag::new(), &mut |e| events.push(e));
     assert_eq!(model.requests().len(), 3);
     assert!(events.iter().any(|e| matches!(e, RunEvent::Text(t) if t.contains("Stopped after 3 steps"))));
 }
 
-/// A removed 0.8 tool name gets the same answer in the panel as over MCP:
-/// what to call instead.
 #[test]
-fn a_removed_tool_name_says_what_to_use_instead() {
+fn a_removed_tool_name_says_what_to_use_instead_as_over_mcp() {
     let (_vault, _agent, host) = setup();
     let actor = panel_actor("device", "Agent panel", None, "d_test");
     let out = host.call(&actor, "append_to_note", &json!({"note": "Bread", "text": "x"}), &CancelFlag::new());

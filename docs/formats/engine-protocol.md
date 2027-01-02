@@ -35,6 +35,12 @@ JSON object per line (design §D.3). Owner: WS-D. Types: `quire_ai::protocol`.
 {"type": "tool_result", "id", "content", "is_error"}]}`. `tools` are
 `{name, description, input_schema}`.
 
+In `load`, `gpu` is `"auto"`, `"on"` or `"off"` (Metal, on macOS only), and 0 for
+`threads` or `idle_unload_s` means the engine's default. `prefix` in `embed` is what
+multilingual-e5 wants before each text (`query: `, `passage: `) or empty. While an
+on-device model reads a long prompt, `generate` also sends
+`{"reading": {"done": n, "of": n}}` events.
+
 **Behaviour.** Model work runs on one worker thread, so `cancel` and
 `status` are answered while a model runs. A model is unloaded after
 `idle_unload_s` without use (300 s when not given), and the engine exits

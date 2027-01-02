@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A sandboxed Typst [`World`]: embedded fonts, an in-memory file system and
-//! nothing else (no packages, no disk, no network).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,15 +17,11 @@ use typst_layout::PagedDocument;
 use crate::TypesetError;
 use crate::fonts::{INTER_ITALIC, INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_NL, STIX_TWO_MATH};
 
-/// The math font's family name as Typst sees it. (The `.typ` files name
-/// `Inter` and `JetBrains Mono NL` directly; a test checks all three.)
 pub(crate) const MATH_FONT: &str = "STIX Two Math";
 
-/// The `MiTeX` support scope: Typst definitions for what `mitex` emits.
 const MITEX_DEFS: &str = include_str!("mitex-defs.typ");
 const MITEX_LIB: &str = include_str!("mitex.typ");
 
-/// Everything that is parsed once and shared by every compilation.
 struct Shared {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
@@ -36,18 +30,19 @@ struct Shared {
     mitex_lib: Source,
 }
 
-/// Script-coverage fallbacks, the same the desktop app uses: the first file
-/// found in each group is loaded (skipped when absent or huge).
-const FALLBACK_FONTS: &[&[&str]] = &[
+const MAX_FALLBACK_FONT_BYTES: usize = 24 * 1024 * 1024;
+const COMPILES_A_MEMOIZED_RESULT_OUTLIVES: usize = 30;
+
+const FIRST_FOUND_OF_EACH_SCRIPT: &[&[&str]] = &[
     &["/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "C:\\Windows\\Fonts\\Nirmala.ttf"],
     &["/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "/System/Library/Fonts/PingFang.ttc"],
 ];
 
 fn system_fallbacks() -> Vec<Bytes> {
-    FALLBACK_FONTS
+    FIRST_FOUND_OF_EACH_SCRIPT
         .iter()
         .filter_map(|group| group.iter().find_map(|path| std::fs::read(path).ok()))
-        .filter(|data| data.len() < 24 * 1024 * 1024)
+        .filter(|data| data.len() < MAX_FALLBACK_FONT_BYTES)
         .map(Bytes::new)
         .collect()
 }
@@ -67,13 +62,11 @@ fn shared() -> &'static Shared {
     })
 }
 
-/// The interned id of a project-relative virtual path.
 pub(crate) fn file_id(path: &str) -> FileId {
     let vpath = VirtualPath::new(path).expect("internal virtual paths are well-formed");
     RootedPath::new(VirtualRoot::Project, vpath).intern()
 }
 
-/// One compilation: a main source plus in-memory binary files (images).
 pub(crate) struct TypesetWorld {
     shared: &'static Shared,
     main: Source,
@@ -85,16 +78,13 @@ impl TypesetWorld {
         Self { shared: shared(), main: Source::new(file_id("/main.typ"), main), files: HashMap::new() }
     }
 
-    /// Makes `data` readable at `path` (e.g. `/img/0.png`).
     pub(crate) fn add_file(&mut self, path: &str, data: Bytes) {
         self.files.insert(file_id(path), data);
     }
 
-    /// Compiles to paged frames. Never panics: a panic inside Typst becomes an error.
     pub(crate) fn compile(&self) -> Result<PagedDocument, TypesetError> {
         let result = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(self).output));
-        // Keep Typst's global memoization caches bounded across many compiles.
-        typst::comemo::evict(30);
+        typst::comemo::evict(COMPILES_A_MEMOIZED_RESULT_OUTLIVES);
         match result {
             Ok(Ok(doc)) => Ok(doc),
             Ok(Err(errors)) => Err(TypesetError::Typst(describe(&errors))),
@@ -103,7 +93,6 @@ impl TypesetWorld {
     }
 }
 
-/// The first error, with its first hint, as one short line.
 pub(crate) fn describe(diagnostics: &[SourceDiagnostic]) -> String {
     let Some(diag) = diagnostics.iter().find(|d| d.severity == Severity::Error).or_else(|| diagnostics.first()) else {
         return "unknown error".into();
@@ -162,8 +151,6 @@ fn not_found(id: FileId) -> FileError {
     FileError::NotFound(id.vpath().get_without_slash().into())
 }
 
-/// Days since 1970-01-01 to a proleptic Gregorian (year, month, day).
-/// Howard Hinnant's `civil_from_days`.
 fn civil_from_days(days: i64) -> (i64, u8, u8) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -190,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_font_families() {
+    fn the_families_named_in_the_typ_files_are_embedded() {
         let book = &shared().book;
         for family in ["Inter", "JetBrains Mono NL", MATH_FONT] {
             assert!(book.contains_family(&family.to_lowercase()), "missing font family {family}");

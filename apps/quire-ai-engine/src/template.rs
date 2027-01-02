@@ -1,51 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The chat templates of Qwen3 and Qwen 3.5 and their tool calls.
-//!
-//! See `docs/design/0.9.md` §D.3 and `docs/design/0.14-local-ai.md` §3.4: two
-//! model families, so both are written out here instead of interpreting the
-//! Jinja template that ships with the model.
-//!
-//! * [`render`] turns a system prompt, messages (in `quire_intel::chat`
-//!   JSON form) and tools into the prompt text, in non-thinking mode.
-//! * [`ReplyParser`] turns the streamed reply into text and tool calls:
-//!   `<tool_call>{"name": …, "arguments": …}</tool_call>` blocks become
-//!   calls, `<think>` blocks are dropped, and text that might be the start
-//!   of a tag is held back until it is clear.
 
 use serde_json::Value;
 
 pub const IM_START: &str = "<|im_start|>";
 pub const IM_END: &str = "<|im_end|>";
-/// Tokens that end a reply.
 pub const STOP_TOKENS: &[&str] = &["<|im_end|>", "<|endoftext|>"];
 
 const TOOLS_PREAMBLE: &str = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>";
 const TOOLS_POSTAMBLE: &str = "</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
 
-/// A rendered prompt: its text, and which `<|im_start|>`/`<|im_end|>` in it
-/// the template wrote (`docs/design/0.14-local-ai.md` §3.4, control tokens).
-///
-/// Only those become control tokens: the text between them is encoded with
-/// special-token matching off, so a note, a tool result or a message that
-/// contains `<|im_end|>` stays ordinary text and can't end a turn. The tags
-/// the reply parser and the model read as structure (`<tool_call>`,
-/// `</tool_response>`, `<think>`, `<function=`, …), which Qwen's tokenizers
-/// match as tokens even with special-token matching off, get a zero-width
-/// space after their `<` inside content, so content
-/// can't open or close a block. (transformers and vLLM do neither: they
-/// tokenize the rendered string with special tokens parsed.)
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Prompt {
     text: String,
-    /// Byte ranges of the control tokens the template wrote, in order.
     specials: Vec<(usize, usize)>,
 }
 
-/// Tags that open or close a block, as text: broken inside content. The
-/// last six are Qwen's other non-special added tokens (fill-in-the-middle and
-/// repository markers): the tokenizer matches them inside content too, so
-/// content can't spell them either.
 const STRUCTURE_TAGS: [&str; 18] = [
     "<tool_call>",
     "</tool_call>",
@@ -69,16 +39,7 @@ const STRUCTURE_TAGS: [&str; 18] = [
 
 const ZWSP: char = '\u{200B}';
 
-/// If a structure tag starts at byte `at` of `s` once the zero-width spaces
-/// right after its `<` are skipped: the byte range of those spaces.
-///
-/// The escaping works on these runs: [`Prompt::content`] adds one zero-width
-/// space to every run (an empty run included) and [`unescape_content`] takes
-/// one away from every non-empty run. Neither adds or removes a `<` or
-/// changes what follows a run, so they find the same places and undo each
-/// other exactly: any text, including text that already holds `<`, zero-width
-/// spaces and a tag, round-trips byte for byte.
-fn escape_run(s: &str, at: usize) -> Option<(usize, usize)> {
+fn zero_width_run_before_a_tag(s: &str, at: usize) -> Option<(usize, usize)> {
     let start = at + 1;
     let rest = s.get(start..)?;
     let end = start + rest.len() - rest.trim_start_matches(ZWSP).len();
@@ -86,11 +47,10 @@ fn escape_run(s: &str, at: usize) -> Option<(usize, usize)> {
     STRUCTURE_TAGS.iter().any(|t| after.starts_with(&t[1..])).then_some((start, end))
 }
 
-/// Adds one zero-width space to every run [`escape_run`] finds.
 fn escape_content(s: &str, out: &mut String) {
     let mut done = 0;
     for (at, _) in s.match_indices('<') {
-        if let Some((start, _)) = escape_run(s, at) {
+        if let Some((start, _)) = zero_width_run_before_a_tag(s, at) {
             out.push_str(&s[done..start]);
             out.push(ZWSP);
             done = start;
@@ -99,14 +59,6 @@ fn escape_content(s: &str, out: &mut String) {
     out.push_str(&s[done..]);
 }
 
-/// Undoes the escaping of structure tags in what the local model writes.
-///
-/// Every structure tag in content had one zero-width space added after its
-/// `<` (more than one if the text already had some there); one is taken away
-/// again, so a note's `<think>` that the model copies into an edit matches
-/// the note and is written back as it was, and so does a note's own
-/// `<`, zero-width space, `think>` (`docs/design/0.14-local-ai.md`, "As
-/// built"). Other zero-width spaces stay.
 pub fn unescape_content(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.contains(ZWSP) {
         return std::borrow::Cow::Borrowed(s);
@@ -114,7 +66,7 @@ pub fn unescape_content(s: &str) -> std::borrow::Cow<'_, str> {
     let mut out = String::with_capacity(s.len());
     let mut done = 0;
     for (at, _) in s.match_indices('<') {
-        if let Some((start, end)) = escape_run(s, at)
+        if let Some((start, end)) = zero_width_run_before_a_tag(s, at)
             && end > start
         {
             out.push_str(&s[done..start]);
@@ -128,15 +80,12 @@ pub fn unescape_content(s: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// The length of the longest suffix of `s` that may still become an escaped
-/// structure tag: a `<`, zero-width spaces, then a proper start of a tag.
 fn escaped_tag_suffix(s: &str) -> usize {
     let Some(at) = s.rfind('<') else { return 0 };
     let tail = s[at + 1..].trim_start_matches(ZWSP);
     if STRUCTURE_TAGS.iter().any(|t| t[1..].starts_with(tail) && t.len() - 1 > tail.len()) { s.len() - at } else { 0 }
 }
 
-/// [`unescape_content`] on every string of a tool call's arguments.
 pub fn unescape_value(v: &mut Value) {
     match v {
         Value::String(s) => {
@@ -151,7 +100,6 @@ pub fn unescape_value(v: &mut Value) {
 }
 
 impl Prompt {
-    /// Template text (no control tokens).
     fn push_str(&mut self, s: &str) {
         self.text.push_str(s);
     }
@@ -160,34 +108,24 @@ impl Prompt {
         self.text.push(c);
     }
 
-    /// A control token the template writes.
     fn special(&mut self, s: &str) {
         let at = self.text.len();
         self.text.push_str(s);
         self.specials.push((at, self.text.len()));
     }
 
-    /// Text that came from a person, a note, a tool or the model: structure
-    /// tags in it are broken with a zero-width space after the `<` (one more
-    /// where the text already has some there, see [`escape_run`]).
     fn content(&mut self, s: &str) {
         escape_content(s, &mut self.text);
     }
 
-    /// Plain text as a prompt of its own (no structure tags are broken: a
-    /// document, as the reference check reads it).
-    pub fn push_content(&mut self, s: &str) {
+    pub fn push_unescaped_document(&mut self, s: &str) {
         self.text.push_str(s);
     }
 
-    /// The whole prompt as text (what the published template renders when
-    /// the content holds no structure tags).
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// The prompt in order: `(true, token)` for a control token the
-    /// template wrote, `(false, text)` for everything between.
     pub fn pieces(&self) -> Vec<(bool, &str)> {
         let mut out = Vec::new();
         let mut at = 0;
@@ -213,8 +151,6 @@ fn text_of(m: &Value) -> String {
     parts(m).filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("")
 }
 
-/// The prompt for `messages`, ending with the assistant's turn opened (and
-/// an empty think block, which is how Qwen3 is told not to think aloud).
 pub fn render(system: &str, messages: &[Value], tools: &[Value], json_mode: bool) -> Prompt {
     let mut sys = system.trim().to_string();
     for m in messages.iter().filter(|m| m["role"] == "system") {
@@ -242,7 +178,6 @@ pub fn render(system: &str, messages: &[Value], tools: &[Value], json_mode: bool
         }
         out.push_str(TOOLS_PREAMBLE);
         for t in tools {
-            // Key order as in Qwen's own template: type, function{name, description, parameters}.
             out.push('\n');
             out.content(&format!(
                 "{{\"type\": \"function\", \"function\": {{\"name\": {}, \"description\": {}, \"parameters\": {}}}}}",
@@ -317,18 +252,6 @@ pub fn render(system: &str, messages: &[Value], tools: &[Value], json_mode: bool
     out
 }
 
-/// The prompt for Qwen 3.5, in non-thinking mode.
-///
-/// The published `chat_template.jinja` of Qwen 3.5 4B and 9B written out
-/// (`docs/design/0.14-local-ai.md` §3.4), for the conversation as
-/// transformers' `apply_chat_template` would get it (tools as
-/// `{"type": "function", "function": {…}}`, each tool result its own `tool`
-/// message, `enable_thinking=False`).
-///
-/// Differences from Qwen3's: the tool list and the XML call format, values
-/// trimmed, and assistant turns after the last user message keeping an
-/// empty think block (so the rendered history only grows during an agent
-/// run, which the prompt-reuse snapshot relies on).
 pub fn render_qwen35(system: &str, messages: &[Value], tools: &[Value], json_mode: bool) -> Prompt {
     let sys = system_text(system, messages, json_mode);
     let mut out = Prompt::default();
@@ -337,8 +260,6 @@ pub fn render_qwen35(system: &str, messages: &[Value], tools: &[Value], json_mod
         out.push_str("system\n# Tools\n\nYou have access to the following functions:\n\n<tools>");
         for t in tools {
             out.push('\n');
-            // Key order as the dict is built: type, function; name,
-            // description, parameters.
             let mut line = String::from("{\"type\": \"function\", \"function\": {\"name\": ");
             py_json(&t["name"], &mut line);
             line.push_str(", \"description\": ");
@@ -364,7 +285,6 @@ pub fn render_qwen35(system: &str, messages: &[Value], tools: &[Value], json_mod
         out.special(IM_END);
         out.push('\n');
     }
-    // As the template sees them: one `tool` message per tool result.
     let turns: Vec<(&str, &Value)> = messages
         .iter()
         .filter(|m| m["role"] != "system")
@@ -460,8 +380,6 @@ pub fn render_qwen35(system: &str, messages: &[Value], tools: &[Value], json_mod
     out
 }
 
-/// The system prompt, the text of any system messages and, in JSON mode,
-/// the instruction to reply with JSON alone.
 fn system_text(system: &str, messages: &[Value], json_mode: bool) -> String {
     let mut sys = system.trim().to_string();
     for m in messages.iter().filter(|m| m["role"] == "system") {
@@ -482,11 +400,8 @@ fn system_text(system: &str, messages: &[Value], json_mode: bool) -> String {
     sys
 }
 
-/// The instructions Qwen 3.5's template puts after the tool list.
 const QWEN35_TOOL_RULES: &str = "\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>";
 
-/// JSON as Python's `json.dumps` writes it with its default separators
-/// (`", "` and `": "`) and `ensure_ascii=False`: the template's `tojson`.
 fn py_json(v: &Value, out: &mut String) {
     match v {
         Value::Array(items) => {
@@ -515,8 +430,6 @@ fn py_json(v: &Value, out: &mut String) {
     }
 }
 
-/// A tool-call argument as the template writes it: objects and lists as
-/// JSON, anything else through Jinja's `string` filter (Python's `str`).
 fn py_str(v: &Value, out: &mut String) {
     match v {
         Value::Object(_) | Value::Array(_) => py_json(v, out),
@@ -527,33 +440,13 @@ fn py_str(v: &Value, out: &mut String) {
     }
 }
 
-/// What the parser found in the reply so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
     Text(String),
-    ToolCall {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    /// A block that couldn't be read as a call (sent to the app with an
-    /// empty name and `_unparsed`, so it is never run).
-    BadCall {
-        id: String,
-        raw: String,
-        error: String,
-    },
+    ToolCall { id: String, name: String, input: Value },
+    BadCall { id: String, raw: String, error: String },
 }
 
-/// Splits a streamed reply into text and tool calls.
-///
-/// Small models don't always follow the format, so it also:
-/// repairs the JSON inside a block ([`quire_ai::toolcall`]); reads several
-/// calls in one block; ends a block at the next `<tool_call>` when the
-/// closing tag is missing; drops `<think>` blocks and a stray `</think>`;
-/// stops at a `<tool_response>` the model writes itself (it is imagining
-/// the result); and, when tools were offered, reads a reply that is only a
-/// JSON call (bare or in a code fence) as a call, if it names one of them.
 #[derive(Debug, Default)]
 pub struct ReplyParser {
     pending: String,
@@ -561,15 +454,10 @@ pub struct ReplyParser {
     in_think: bool,
     calls: usize,
     started: bool,
-    /// The names of the tools offered.
     tools: Vec<String>,
-    /// Their definitions (`name`, `input_schema`), which type the values
-    /// of Qwen 3.5's XML calls.
     tool_defs: Vec<Value>,
-    /// The reply so far looks like bare JSON: hold it until the end.
-    holding: bool,
-    /// The model began imagining a tool's answer: ignore the rest.
-    ended: bool,
+    holding_bare_json: bool,
+    imagining_a_result: bool,
 }
 
 const OPEN_CALL: &str = "<tool_call>";
@@ -577,10 +465,8 @@ const CLOSE_CALL: &str = "</tool_call>";
 const OPEN_THINK: &str = "<think>";
 const CLOSE_THINK: &str = "</think>";
 const OPEN_RESPONSE: &str = "<tool_response>";
-/// Why a call in a reply that stopped at a limit isn't run.
 const CUT_OFF: &str = "the reply was cut off at its length limit";
 
-/// Tags found in plain text, in the order they are tried.
 const TAGS: [&str; 4] = [OPEN_CALL, OPEN_THINK, CLOSE_THINK, OPEN_RESPONSE];
 
 impl ReplyParser {
@@ -588,27 +474,21 @@ impl ReplyParser {
         Self::default()
     }
 
-    /// A parser for a reply to a request that offered `tools` (by name).
     pub fn with_tools(tools: Vec<String>) -> Self {
         Self { tools, ..Self::default() }
     }
 
-    /// A parser for a reply to a request that offered these tool
-    /// definitions; it also reads Qwen 3.5's XML calls, typing their values
-    /// by each tool's schema.
     pub fn with_tool_defs(defs: &[Value]) -> Self {
         let tools = defs.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
         Self { tools, tool_defs: defs.to_vec(), ..Self::default() }
     }
 
-    /// How many tool calls were found (read or not).
     pub const fn calls(&self) -> usize {
         self.calls
     }
 
-    /// Feed more of the reply; returns what is now certain.
     pub fn push(&mut self, delta: &str) -> Vec<Piece> {
-        if self.ended {
+        if self.imagining_a_result {
             return Vec::new();
         }
         self.pending.push_str(delta);
@@ -616,7 +496,6 @@ impl ReplyParser {
         loop {
             if self.in_think {
                 let Some(i) = self.pending.find(CLOSE_THINK) else {
-                    // Keep only what could be the start of the closing tag.
                     let keep = longest_prefix_suffix(&self.pending, CLOSE_THINK);
                     self.pending.drain(..self.pending.len() - keep);
                     return out;
@@ -628,9 +507,7 @@ impl ReplyParser {
             if self.in_call {
                 let close = self.pending.find(CLOSE_CALL);
                 let reopen = self.pending.find(OPEN_CALL);
-                // A new call starts before this one closed: this one ended,
-                // but the model never closed it, so nothing is added to it.
-                let (end, skip, closed) = match (close, reopen) {
+                let (end, skip, closed_by_the_model) = match (close, reopen) {
                     (Some(c), Some(o)) if o < c => (o, 0, false),
                     (Some(c), _) => (c, CLOSE_CALL.len(), true),
                     (None, Some(o)) => (o, 0, false),
@@ -639,7 +516,7 @@ impl ReplyParser {
                 let body = self.pending[..end].to_string();
                 self.pending.drain(..end + skip);
                 self.in_call = false;
-                self.read_block(&body, closed, &mut out);
+                self.read_block(&body, closed_by_the_model, &mut out);
                 continue;
             }
             if !self.started && !self.tools.is_empty() {
@@ -648,15 +525,14 @@ impl ReplyParser {
                     return out;
                 }
                 if lead.starts_with('{') || lead.starts_with('[') || lead.starts_with("```") {
-                    self.holding = true;
+                    self.holding_bare_json = true;
                 }
             }
-            if self.holding {
+            if self.holding_bare_json {
                 if !self.pending.contains(OPEN_CALL) {
                     return out;
                 }
-                // Tags after all: read it the usual way.
-                self.holding = false;
+                self.holding_bare_json = false;
             }
             let next = TAGS.iter().filter_map(|t| self.pending.find(t).map(|i| (i, *t))).min_by_key(|(i, _)| *i);
             if let Some((i, tag)) = next {
@@ -667,16 +543,14 @@ impl ReplyParser {
                     OPEN_CALL => self.in_call = true,
                     OPEN_THINK => self.in_think = true,
                     OPEN_RESPONSE => {
-                        self.ended = true;
+                        self.imagining_a_result = true;
                         self.pending.clear();
                         return out;
                     }
-                    _ => {} // a stray </think>
+                    _ => {}
                 }
                 continue;
             }
-            // Hold back what could start a tag, or a structure tag broken by the
-            // prompt's escaping (so it is undone whole in `emit_text`).
             let keep =
                 TAGS.iter().map(|t| longest_prefix_suffix(&self.pending, t)).chain([escaped_tag_suffix(&self.pending)]).max().unwrap_or(0);
             let text: String = self.pending.drain(..self.pending.len() - keep).collect();
@@ -685,39 +559,30 @@ impl ReplyParser {
         }
     }
 
-    /// The end of the reply: whatever is left. `ended_turn` says the model
-    /// ended its turn itself (not the token or context limit, nor a stop
-    /// sequence). An unclosed call is read only if it is complete as it
-    /// stands and the model ended its turn: nothing is added to a reply that
-    /// was cut off, and a call in a reply that stopped at a limit is a bad
-    /// call (0.10.1 security review #3). A reply that is only JSON never had
-    /// a closing tag, so it is never repaired with added brackets either.
-    pub fn finish(&mut self, ended_turn: bool) -> Vec<Piece> {
+    pub fn finish(&mut self, model_ended_its_turn: bool) -> Vec<Piece> {
         let mut out = Vec::new();
         let rest = std::mem::take(&mut self.pending);
-        if self.ended {
+        if self.imagining_a_result {
             return out;
         }
         if self.in_call {
             self.in_call = false;
-            if ended_turn {
+            if model_ended_its_turn {
                 self.read_block(&rest, false, &mut out);
             } else {
                 self.bad_call(&rest, CUT_OFF, &mut out);
             }
-        } else if self.holding {
-            self.holding = false;
+        } else if self.holding_bare_json {
+            self.holding_bare_json = false;
             let offered = |calls: &[quire_ai::toolcall::ToolCall]| calls.iter().all(|c| self.tools.contains(&c.name));
             match quire_ai::toolcall::read_calls(&rest, false) {
-                Ok(calls) if offered(&calls) && ended_turn => {
+                Ok(calls) if offered(&calls) && model_ended_its_turn => {
                     for c in calls {
                         self.calls += 1;
                         out.push(Piece::ToolCall { id: format!("call_{}", self.calls), name: c.name, input: c.arguments });
                     }
                 }
                 Ok(calls) if offered(&calls) => self.bad_call(&rest, CUT_OFF, &mut out),
-                // Cut off, but it would name an offered tool: a bad call, so
-                // the model is asked to write it again (never run).
                 Err(e) if quire_ai::toolcall::read_calls(&rest, true).is_ok_and(|c| offered(&c)) => {
                     self.bad_call(&rest, &e.message, &mut out);
                 }
@@ -736,7 +601,6 @@ impl ReplyParser {
     }
 
     fn emit_text(&mut self, text: &str, out: &mut Vec<Piece>) {
-        // Leading blank lines after a think block or before the first words.
         let text = if self.started { text } else { text.trim_start_matches(['\n', ' ']) };
         let unescaped = unescape_content(text);
         let text = unescaped.as_ref();
@@ -750,12 +614,11 @@ impl ReplyParser {
         }
     }
 
-    fn read_block(&mut self, body: &str, closed: bool, out: &mut Vec<Piece>) {
-        // Qwen 3.5's XML form first, then the JSON form with its repairs.
+    fn read_block(&mut self, body: &str, closed_by_the_model: bool, out: &mut Vec<Piece>) {
         let read = if body.trim_start().starts_with("<function=") {
-            quire_ai::toolcall::read_xml_calls(body, closed, &self.tool_defs)
+            quire_ai::toolcall::read_xml_calls(body, closed_by_the_model, &self.tool_defs)
         } else {
-            quire_ai::toolcall::read_calls(body, closed)
+            quire_ai::toolcall::read_calls(body, closed_by_the_model)
         };
         match read {
             Ok(calls) => {
@@ -770,7 +633,6 @@ impl ReplyParser {
     }
 }
 
-/// The length of the longest suffix of `s` that is a proper prefix of `tag`.
 fn longest_prefix_suffix(s: &str, tag: &str) -> usize {
     (1..tag.len()).rev().find(|&n| s.len() >= n && s.is_char_boundary(s.len() - n) && tag.starts_with(&s[s.len() - n..])).unwrap_or(0)
 }
@@ -843,16 +705,9 @@ mod tests {
         assert_eq!(longest_prefix_suffix("é", "<think>"), 0);
     }
 
-    /// The escaping of structure tags in content is undone in what the model
-    /// writes back: a note containing `<think>` that the local model edits
-    /// elsewhere (`str_replace` with an `old_str` holding the tag, as the model
-    /// saw it in the escaped prompt) matches the note, and the note's bytes
-    /// outside the edit stay as they were. Streamed in pieces that split the
-    /// escaped tag.
     #[test]
     fn escaped_tags_round_trip_through_a_local_edit() {
         let note = "# Plan\nThe model wrote <think> here.\nFix: old name.\n";
-        // What the model was shown of the note (a tool result in the prompt).
         let mut shown = Prompt::default();
         shown.content(note);
         assert!(shown.text().contains("<\u{200B}think>") && !shown.text().contains("<think>"));
@@ -878,8 +733,7 @@ mod tests {
             let edited = note.replacen(old, new, 1);
             assert_eq!(edited, "# Plan\nThe model wrote <think> here.\nFix: new name.\n", "only the edit changed");
         }
-        // A zero-width space that isn't the escaping stays.
-        assert_eq!(unescape_content("a\u{200B}b <\u{200B}x>"), "a\u{200B}b <\u{200B}x>");
+        assert_eq!(unescape_content("a\u{200B}b <\u{200B}x>"), "a\u{200B}b <\u{200B}x>", "not the escaping's");
     }
 
     fn escape(s: &str) -> String {
@@ -888,9 +742,6 @@ mod tests {
         p.text().to_string()
     }
 
-    /// A note's own `<`, zero-width space, tag (the escaped form, typed or
-    /// pasted by a person) is not turned into a real tag when the model
-    /// writes it back.
     #[test]
     fn escaping_round_trips_text_that_already_looks_escaped() {
         let z = '\u{200B}';
@@ -907,14 +758,10 @@ mod tests {
             assert_eq!(escape(&text), shown, "{text:?}");
             assert_eq!(unescape_content(&shown), text, "{text:?}");
         }
-        // Before this fix the note's own escaped form became a real tag.
-        assert_eq!(unescape_content(&escape(&format!("x <{z}think> y"))), format!("x <{z}think> y"));
+        let typed_by_a_person = format!("x <{z}think> y");
+        assert_eq!(unescape_content(&escape(&typed_by_a_person)), typed_by_a_person, "never turned into a real tag");
     }
 
-    /// Property: any text mixing tags, partial tags, zero-width spaces and
-    /// ordinary text round-trips byte for byte through the escaping (whole,
-    /// and streamed through the reply parser in pieces), and the escaped form
-    /// never holds a structure tag. Seeded, so the same cases every run.
     #[test]
     fn escaping_round_trips_any_text() {
         const ATOMS: &[&str] = &[
@@ -960,7 +807,6 @@ mod tests {
             let shown = escape(&text);
             assert!(STRUCTURE_TAGS.iter().all(|t| !shown.contains(t)), "case {case}: {text:?} -> {shown:?}");
             assert_eq!(unescape_content(&shown), text, "case {case}");
-            // The model echoes it as text, streamed in random pieces.
             let reply = format!("x{shown}");
             let chars: Vec<char> = reply.chars().collect();
             let mut p = ReplyParser::new();
@@ -978,8 +824,6 @@ mod tests {
         }
     }
 
-    /// Qwen 3.5's XML calls, streamed three characters at a time, with the
-    /// same cut-off rules as the JSON form.
     #[test]
     fn parses_streamed_xml_tool_calls() {
         let defs =
@@ -1000,49 +844,42 @@ mod tests {
             got.iter().filter(|p| !matches!(p, Piece::Text(_))).collect::<Vec<_>>(),
             [&Piece::ToolCall { id: "call_1".into(), name: "delete_lines".into(), input: json!({"path": "Plan.md", "lines": [3, 4]}) }]
         );
-        // Complete but unclosed when the reply stopped at its token limit: never run.
-        let unclosed = call.trim_end_matches("</tool_call>");
-        assert!(matches!(&run(unclosed, false)[..], [Piece::BadCall { .. }]));
-        // Cut off inside a parameter, even if the model "ended": never run.
-        assert!(matches!(&run("<tool_call>\n<function=delete_lines>\n<parameter=path>\nPla", true)[..], [Piece::BadCall { .. }]));
-        // Closed by the model without </function>: read as it stands.
+        let whole_but_unclosed = call.trim_end_matches("</tool_call>");
+        assert!(matches!(&run(whole_but_unclosed, false)[..], [Piece::BadCall { .. }]), "stopped at its token limit");
+        let inside_a_parameter = "<tool_call>\n<function=delete_lines>\n<parameter=path>\nPla";
+        assert!(matches!(&run(inside_a_parameter, true)[..], [Piece::BadCall { .. }]), "even if the model ended its turn");
         let got = run("<tool_call>\n<function=delete_lines>\n<parameter=path>\nA.md\n</parameter>\n</tool_call>", true);
-        assert!(matches!(&got[..], [Piece::ToolCall { .. }]), "{got:?}");
+        assert!(matches!(&got[..], [Piece::ToolCall { .. }]), "closed by the model without </function>: {got:?}");
     }
 
-    /// 0.10.1 security review #3: a call is never repaired into running when
-    /// the model didn't close it, nor run when the reply hit its limit.
     #[test]
     fn cut_off_calls_are_never_run() {
         let tools = || vec!["delete_lines".to_string()];
         let only_bad = |pieces: &[Piece]| matches!(pieces, [Piece::BadCall { .. }]);
-        // Bare JSON missing its brackets: never closed for it.
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4");
         let got = p.finish(true);
-        assert!(only_bad(&got), "{got:?}");
-        // Bare JSON that is complete, but the reply stopped at max_tokens.
+        assert!(only_bad(&got), "bare JSON never gets its missing brackets: {got:?}");
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4]}}");
-        assert!(only_bad(&p.finish(false)));
-        // The same reply ended by the model is a call.
+        assert!(only_bad(&p.finish(false)), "whole, but the reply stopped at its limit");
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4]}}");
-        assert!(matches!(&p.finish(true)[..], [Piece::ToolCall { .. }]));
-        // Tagged, unclosed and incomplete at the limit, or complete at the limit.
+        assert!(matches!(&p.finish(true)[..], [Piece::ToolCall { .. }]), "the same reply, ended by the model");
         let mut p = ReplyParser::with_tools(tools());
         p.push("<tool_call>{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4");
         assert!(only_bad(&p.finish(false)));
         let mut p = ReplyParser::with_tools(tools());
         p.push("<tool_call>{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4]}}");
         assert!(only_bad(&p.finish(false)));
-        // A block ended by the next `<tool_call>` was never closed: no brackets added.
         let mut p = ReplyParser::with_tools(tools());
         let mut got = p.push("<tool_call>{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4<tool_call>");
         got.extend(p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"A.md\",\"lines\":[1]}}</tool_call>"));
         got.extend(p.finish(true));
-        assert!(matches!(&got[..], [Piece::BadCall { .. }, Piece::ToolCall { .. }]), "{got:?}");
-        // The library itself: brackets are added only for a closed block.
+        assert!(
+            matches!(&got[..], [Piece::BadCall { .. }, Piece::ToolCall { .. }]),
+            "a block ended by the next one wasn't closed: {got:?}"
+        );
         assert!(quire_ai::toolcall::read_calls("{\"name\":\"delete_lines\",\"arguments\":{\"lines\":[3,4", false).is_err());
     }
 }
@@ -1052,12 +889,6 @@ mod fixtures {
     use super::*;
     use serde_json::json;
 
-    /// `tests/fixtures/qwen35-template/`: seven conversations (with and
-    /// without tools, tool calls with typed arguments, tool results and
-    /// errors, several turns, JSON mode) and the bytes Qwen 3.5's
-    /// `chat_template.jinja` renders for them
-    /// (`packaging/qwen35-template-fixtures.py`; `template.sha256` names the
-    /// template text used).
     #[test]
     fn renders_qwen35_like_the_published_template() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen35-template");
@@ -1076,9 +907,6 @@ mod fixtures {
         assert_eq!(n, 7);
     }
 
-    /// `tests/fixtures/qwen3-tool-calls.jsonl`: replies in Qwen3's published
-    /// tool-call format with the mistakes small models make, streamed in
-    /// 3-character pieces.
     #[test]
     fn small_model_replies_parse_as_expected() {
         let src = include_str!("../tests/fixtures/qwen3-tool-calls.jsonl");
@@ -1093,9 +921,7 @@ mod fixtures {
             for chunk in reply.chunks(3) {
                 pieces.extend(p.push(&chunk.iter().collect::<String>()));
             }
-            // `"stop": "max_tokens"`: the reply stopped at its limit.
             pieces.extend(p.finish(case["stop"].as_str() != Some("max_tokens")));
-            // Merge neighbouring text so the chunking doesn't matter.
             let mut got: Vec<Value> = Vec::new();
             for piece in pieces {
                 match piece {

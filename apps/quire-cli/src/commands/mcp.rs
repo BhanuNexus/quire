@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli mcp`: the MCP server (`docs/design/0.9.md` §B.4, §4.6).
-//!
-//! * `mcp <vault> [--allow-write] [--client KEY]`: stdio, for clients that
-//!   start Quire themselves (Claude Desktop, Claude Code).
-//! * `mcp serve-http <vault>`: Streamable HTTP with OAuth, headless.
-//! * `mcp requests | approve <id> | deny <id>`: answer an HTTP client's
-//!   request for access when the app isn't open.
-//! * `mcp token create | list | revoke`: personal tokens for HTTP clients.
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -43,8 +35,8 @@ fn now() -> i64 {
 
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
-    // A subcommand, unless a folder of that name was meant.
-    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token") && !std::path::Path::new(first).is_dir();
+    let a_vault_folder_has_that_name = std::path::Path::new(first).is_dir();
+    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token") && !a_vault_folder_has_that_name;
     if !sub {
         return stdio(args);
     }
@@ -81,8 +73,6 @@ fn tokens() -> Result<TokenStore, String> {
 fn stdio(args: &[String]) -> Result<(), String> {
     let allow_write = has(args, "--allow-write");
     let client_key = flag(args, "--client").map(str::to_string);
-    // The same rule the server uses: `claude-code`, or `acp:<name>` for an
-    // external agent Quire started.
     if let Some(k) = &client_key {
         quire_mcp::server::client_actor_id(k)?;
     }
@@ -95,16 +85,14 @@ fn stdio(args: &[String]) -> Result<(), String> {
         allow_write,
         client_key,
         allow_private_urls: has(args, "--allow-private-urls"),
-        // The built-in prompts and the person's AI for `ask` in model mode.
         prompts: quire_assistant::prompts::mcp_defs(),
         chat: quire_app::ai::chat_model(&super::load_settings()),
         index_cache: !super::no_cache(),
         ..ServerConfig::default()
     };
     let srv = Server::open_with(arg(args, 1)?, cfg)?;
-    // 0.11: a revoked key (Settings → Agents → Connections) or AI off: refused here, clearly.
-    if let Some(why) = srv.refusal() {
-        return Err(format!("quire mcp: {why}"));
+    if let Some(revoked_or_ai_off) = srv.refusal() {
+        return Err(format!("quire mcp: {revoked_or_ai_off}"));
     }
     srv.start_pump();
     let stdin = std::io::stdin();
@@ -124,7 +112,6 @@ fn serve_http(args: &[String]) -> Result<(), String> {
             "Warning: listening on {bind} lets other computers reach this vault. Every request still needs a token; use HTTPS (a reverse proxy) for anything beyond your own network."
         );
     }
-    // Over HTTP, writes depend on each token's scopes.
     let srv = Server::open_with(
         vault,
         ServerConfig {

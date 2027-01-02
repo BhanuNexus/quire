@@ -6,7 +6,8 @@ For an agent or a person starting cold. (Not the `AGENTS.md` a user keeps in a *
 
 - A local-first notes app in Rust (AGPL-3.0-or-later): plain Markdown files in a folder you own. An egui desktop app (`apps/quire-desktop`) and a CLI (`apps/quire-cli`); `quire-cli serve` is the web app and the MCP server; `apps/quire-sync-server` is the optional end-to-end encrypted sync server.
 - Offline by default; no plugins; no AI without opt-in. **Two editions:** full, and Lite (`--no-default-features` on the desktop and CLI: no math, Mermaid, PDF export or voice). Both are built, tested and released; persisted formats never depend on the edition (P5).
-- The crates and their layers: `ARCHITECTURE.md` §3 (checked against `cargo metadata` in CI). Nested `AGENTS.md` files hold the rules of the risky crates: `crates/quire-vault`, `crates/quire-sync`, `crates/quire-app`, `crates/quire-mcp`, `crates/quire-agent` and `apps/quire-desktop`. Read the one next to `Cargo.toml` before changing that crate.
+- The crates and their layers: `ARCHITECTURE.md` §3 (checked against `cargo metadata` in CI). Almost every crate and app has its own `AGENTS.md` beside its `Cargo.toml`, with the decisions its code can't show. Read it before changing that crate.
+- Where Quire is going: `ROADMAP.md`. People and agents write in the same notes, and Quire keeps the record of who wrote what, checks it and can take it back. Its "bug fixes only" list names the areas that get no new features for now.
 
 ## Where to start
 
@@ -17,6 +18,7 @@ For an agent or a person starting cold. (Not the `AGENTS.md` a user keeps in a *
 | Persisted formats | `docs/formats/` |
 | Release | `RELEASING.md` (skill: `.claude/skills/release`); a tag is used once |
 | Review a change | `.claude/skills/review-change` |
+| Remove comments, or make a crate explain itself | `.claude/skills/remove-comments` |
 
 ## The gate
 
@@ -87,8 +89,23 @@ Each is tagged by what enforces it: `[test]`, `[lint]` (clippy or cargo-deny; th
 - Every MCP tool that returns paths, titles, counts or snippets hides what `common::visible` hides; a ranked list ranks only visible notes. `[test]` `crates/quire-mcp/tests/visibility.rs` (every read tool of the registry); `[review only]` for write tools. `search` and `ask` rank through the caller's view, whose word statistics count only its notes (`docs/design/0.14-agent-index.md`). Left: the time a search takes still grows with a word's use in hidden notes (a posting-list scan before "nothing"); closing it needs per-view document frequencies, 0.14.x (`docs/design/0.14-agent-index.md` §3.11)
 - Make file names Windows-safe (reserved names, `:?*`, trailing space or dot): `quire_sync::names`. `[test]` for sync names; `[review only]` for new code
 - A persisted-format change keeps old data loadable and gets a note in `docs/formats/`. `[review only]`
-- Write no new comments, in any language: say it with a clearer name, a type, a named constant, a test named after the rule, or the `reason` of an `#[expect]`; a decision none of these can hold goes in `docs/design/`. Licence headers and lines a tool reads (`#!`, `# shellcheck`) are fine. Each crate has a budget that only goes down (`tools/xtask/comment-budget.toml`): after removing comments run `cargo xtask comments --lower`, and never raise a number by hand. Do not strip a comment that gives a reason until the reason has a new home. `[test]` `cargo xtask comments`
+- Write no new comments, in any language: say it with a clearer name, a type, a named constant, a test named after the rule, or the `reason` of an `#[expect]`; a decision none of these can hold goes in the crate's `AGENTS.md`, or in `docs/design/` when it spans crates. Licence headers and lines a tool reads (`#!`, `# shellcheck`) are fine. Each crate has a budget that only goes down (`tools/xtask/comment-budget.toml`): after removing comments run `cargo xtask comments --lower`, and never raise a number by hand. Do not strip a comment that gives a reason until the reason has a new home. The steps are in `.claude/skills/remove-comments`. `[test]` `cargo xtask comments`
 - No workstream or phase labels (`WS-B`, `F0`) and no bare `design §4.6` in code comments: name the feature, or write `docs/design/<note>.md` §N for a section that exists. `[test]` `packaging/check-comment-labels.sh`
+
+## Naming and organization
+
+A reader should understand a function from its name and signature, and a file from its name. `[review only]` unless tagged.
+
+- Name what a thing means in Quire, not how it works: `LEAP_SECOND`, not `SIXTY`; `notes_waiting_for_review`, not `filter_list`. A variable's name says what it holds, not what happens around it: `reminders_lock`, not `no_one_else_shows_these_meanwhile`. Whole words, except those everyone uses (`id`, `url`, `html`). One word per idea across crates: a *vault* holds *notes*, a *folder* is never a *directory*.
+- A function does one thing at one level. If its name needs "and", or a block inside it needs explaining, split it. A function that returns `bool` reads as a yes or no question: `is_hidden`, `has_unsaved_text`.
+- No bare numbers, strings or flags that carry a meaning: a named constant, derived from other constants where it can be. Two values that mean different things get an enum or a newtype, not a `bool` or a tuple, in any function called from another module.
+- Make the wrong state impossible to build before you write a check for it, and a check before you write a warning.
+- An error says what failed, on what, and what to do next. Keep its cause.
+- A test is named after the rule it holds, as a sentence: `a_failing_write_leaves_the_old_file_and_no_temporary_file`. An assert whose reason isn't obvious says it in its message.
+- One subject per file, most important item first, helpers below their callers. Past about 800 lines a file usually holds two subjects. A new module with children is `name/mod.rs`; long tests go in `name/tests.rs`.
+- Put code in the lowest layer that has what it needs (`ARCHITECTURE.md` §3). Code used by one crate stays there; on the second copy, move it down. `utils`, `helpers` and `misc` are not names.
+- Everything is private until another module needs it. `[lint]` `unreachable_pub`
+- Turn a lint off only on the smallest item, with `#[expect(lint, reason = "...")]`. `[lint]` `allow_attributes`
 
 ## Commits and the changelog
 
@@ -97,7 +114,7 @@ Each is tagged by what enforces it: `[test]`, `[lint]` (clippy or cargo-deny; th
 
 ## Never
 
-- Write `unsafe` (forbidden for the workspace) or an `#[allow]` without a `reason`.
+- Write `unsafe` (forbidden for the workspace) or turn a lint off without a `reason`.
 - Add a plugin, script hook or anything that runs third-party code (P7).
 - Kill processes by name pattern (`pkill -f`, `killall`): kill only a PID you started.
 - Lose or silently rewrite user text (P1).

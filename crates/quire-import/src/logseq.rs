@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Logseq (Markdown graph): `pages/`, `journals/`, `assets/`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -10,7 +9,11 @@ use quire_vault::NotePath;
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Stamp, Tree, attachment, file_name, percent_decode, rewrite_links};
 
-/// One note before link rewriting.
+struct Block {
+    text: String,
+    page: String,
+}
+
 struct Page {
     path: String,
     title: String,
@@ -43,7 +46,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         for (k, v) in props {
             match k.as_str() {
                 "title" => {
-                    // Logseq's title:: wins over the file name, but keep the folder.
                     if !path.starts_with("journals/") {
                         let named = page_name(&v.replace('/', "%2F"));
                         if !named.is_empty() {
@@ -63,14 +65,13 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         pages.push(Page { path: target, title, props: fields, body });
     }
 
-    // Block ids → (text, page title), for ((uuid)) refs.
-    let mut blocks: HashMap<String, (String, String)> = HashMap::new();
+    let mut blocks: HashMap<String, Block> = HashMap::new();
     for p in &pages {
         let mut last_text = String::new();
         for line in p.body.lines() {
             let t = line.trim_start();
             if let Some(id) = t.strip_prefix("id:: ") {
-                blocks.insert(id.trim().to_string(), (last_text.clone(), p.title.clone()));
+                blocks.insert(id.trim().to_string(), Block { text: last_text.clone(), page: p.title.clone() });
             } else if let Some(text) = t.strip_prefix("- ") {
                 last_text = strip_marker(text).trim().to_string();
             } else if !t.is_empty() && !is_property_line(t) {
@@ -113,14 +114,12 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     plan
 }
 
-/// `2026_11_01` → `2026-11-01`.
 fn journal_date(stem: &str) -> Option<String> {
     let parts: Vec<&str> = stem.split(['_', '-']).collect();
     (parts.len() == 3 && parts[0].len() == 4 && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())))
         .then(|| format!("{}-{:0>2}-{:0>2}", parts[0], parts[1], parts[2]))
 }
 
-/// File name → page path: `a___b` and `a%2Fb` are namespaces (`a/b`).
 fn page_name(stem: &str) -> String {
     let decoded = percent_decode(&stem.replace("___", "%2F"));
     decoded.split('/').map(quire_vault::sanitize_title).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
@@ -133,7 +132,6 @@ fn is_property_line(t: &str) -> bool {
     }
 }
 
-/// Leading `key:: value` lines (optionally as a first `- ` block) are page properties.
 fn split_page_properties(text: &str) -> (Vec<(String, String)>, String) {
     let mut props = Vec::new();
     let mut lines = text.lines().peekable();
@@ -163,7 +161,6 @@ fn strip_brackets(v: &str) -> String {
     v.replace("[[", "").replace("]]", "")
 }
 
-/// `a, [[b c]], #d` → `[a, b c, d]`.
 fn list_value(v: &str) -> Vec<String> {
     v.split(',').map(|s| strip_brackets(s.trim()).trim_start_matches('#').trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
@@ -182,7 +179,7 @@ fn strip_marker(text: &str) -> &str {
     MARKERS.iter().find_map(|(m, _)| text.strip_prefix(m)).unwrap_or(text)
 }
 
-fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolved: &mut usize) -> String {
+fn convert_body(body: &str, blocks: &HashMap<String, Block>, unresolved: &mut usize) -> String {
     let mut out = String::with_capacity(body.len());
     let mut in_fence = false;
     for line in body.lines() {
@@ -196,7 +193,6 @@ fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolv
             out.push('\n');
             continue;
         }
-        // Block properties (id::, collapsed::, …) are Logseq bookkeeping.
         if is_property_line(trimmed) {
             continue;
         }
@@ -213,7 +209,6 @@ fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolv
             if let Some(c) = converted {
                 line = c;
             } else if indent.is_empty() && text.starts_with('#') && text.trim_start_matches('#').starts_with(' ') {
-                // Top-level heading blocks become real headings.
                 line = text.to_string();
             }
         }
@@ -227,14 +222,13 @@ fn convert_body(body: &str, blocks: &HashMap<String, (String, String)>, unresolv
     out
 }
 
-fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &mut usize) -> String {
+fn inline(line: &str, blocks: &HashMap<String, Block>, unresolved: &mut usize) -> String {
     let mut s = line.to_string();
-    // {{embed ((uuid))}} / {{embed [[page]]}}
     while let Some(i) = s.find("{{embed ") {
         let Some(end) = s[i..].find("}}").map(|e| i + e + 2) else { break };
         let inner = s[i + 8..end - 2].trim();
         let rep = if let Some(uuid) = inner.strip_prefix("((").and_then(|x| x.strip_suffix("))")) {
-            if let Some((text, page)) = blocks.get(uuid) {
+            if let Some(Block { text, page }) = blocks.get(uuid) {
                 format!("{text} ([[{page}]])")
             } else {
                 *unresolved += 1;
@@ -245,13 +239,12 @@ fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &m
         } else {
             inner.to_string()
         };
-        // Embed with a missing nested `}}`: avoid an infinite loop.
-        if end <= i + 8 {
+        let closes_inside_the_opening = end <= i + 8;
+        if closes_inside_the_opening {
             break;
         }
         s.replace_range(i..end, &rep);
     }
-    // ((uuid)) block refs.
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(i) = rest.find("((") {
@@ -259,7 +252,7 @@ fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &m
         let after = &rest[i + 2..];
         match after.find("))") {
             Some(e) if is_uuid(&after[..e]) => {
-                if let Some((text, page)) = blocks.get(&after[..e]) {
+                if let Some(Block { text, page }) = blocks.get(&after[..e]) {
                     let _ = write!(out, "“{text}” ([[{page}]])");
                 } else {
                     *unresolved += 1;
@@ -274,7 +267,6 @@ fn inline(line: &str, blocks: &HashMap<String, (String, String)>, unresolved: &m
         }
     }
     out.push_str(rest);
-    // #[[multi word]] tags and journal-title date links.
     let mut s = out;
     while let Some(i) = s.find("#[[") {
         let Some(e) = s[i..].find("]]").map(|e| i + e) else { break };
@@ -304,7 +296,6 @@ fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-/// Logseq's default journal title `Nov 1st, 2026` → `2026-11-01`.
 pub(crate) fn title_date(s: &str) -> Option<String> {
     const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let (md, year) = s.split_once(", ")?;

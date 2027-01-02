@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::repository::LinesByArea;
+use crate::repository::{LinesByArea, write};
 
 const FILE: &str = "tools/xtask/comment-budget.toml";
 
@@ -48,10 +48,9 @@ impl Budget {
         Self { comment_lines_allowed }
     }
 
-    #[expect(clippy::disallowed_methods, reason = "a repository tool, never shipped: git keeps the old file")]
     pub(crate) fn save(&self, root: &Path) -> Result<String, String> {
         let text = toml::to_string(self).map_err(|error| format!("cannot write {FILE}: {error}"))?;
-        std::fs::write(root.join(FILE), text).map_err(|error| format!("cannot write {FILE}: {error}"))?;
+        write(root, FILE, &text)?;
         Ok(format!("wrote {FILE}"))
     }
 

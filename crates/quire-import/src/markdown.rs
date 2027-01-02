@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Any folder of Markdown: copy notes and files, keeping relative paths so
-//! relative image links keep working.
 
 use quire_vault::NotePath;
 
@@ -10,7 +8,6 @@ use std::collections::HashSet;
 use crate::convert::{join_rel, outside_code};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Tree, percent_decode, rewrite_links};
 
-/// `[text](other.md#part)` between notes of the folder becomes `[[other#part|text]]`.
 fn wikilinks(content: &str, dir: &str, notes: &HashSet<String>) -> String {
     outside_code(content, |part| {
         rewrite_links(part, |l| {

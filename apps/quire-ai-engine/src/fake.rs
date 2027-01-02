@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A stand-in backend for tests and UI checks ("a fake engine
-//! drives every client path"). It speaks the real protocol through the same
-//! loop, with tiny deterministic "models":
-//!
-//! * embeddings: 16 hashed word buckets, normalized (texts sharing words are close);
-//! * generation: a script from `QUIRE_FAKE_SCRIPT` (a JSON array of turns,
-//!   each an array of `{"delta"}` / `{"tool_call"}` events), else simple
-//!   rules: a message saying "search for X" calls `search`, a tool result
-//!   is summarized, anything else is echoed;
-//! * OCR: the text of `<image>.txt` next to the image, else a fixed line;
-//! * transcription: the text of `<audio>.txt` next to the WAV file, else
-//!   "A voice note of N seconds." (the WAV is read, so bad files fail).
-//!
-//! Inputs containing `__crash__` end the process, `__hang__` stops
-//! answering, and `__slow__` streams slowly, to test restarts and Stop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -36,7 +21,6 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
-    /// With the script named by `QUIRE_FAKE_SCRIPT`, if any.
     pub fn from_env() -> Self {
         let script = std::env::var_os("QUIRE_FAKE_SCRIPT")
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -50,7 +34,6 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The fake embedding of `text`.
 pub fn embed_one(text: &str) -> Vec<f32> {
     let mut v = vec![0.0f32; DIMS];
     for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2) {
@@ -77,7 +60,7 @@ fn text_of(m: &Value) -> String {
         .join(" ")
 }
 
-fn trap(text: &str) {
+fn crash_or_hang_if_asked(text: &str) {
     if text.contains("__crash__") {
         #[expect(
             clippy::exit,
@@ -103,7 +86,7 @@ impl Backend for FakeBackend {
         if p.path.contains("missing") {
             return Err((code::LOAD_FAILED, format!("no model at {}", p.path)));
         }
-        trap(&p.path);
+        crash_or_hang_if_asked(&p.path);
         if !self.loaded.contains(&p.model) {
             self.loaded.push(p.model.clone());
         }
@@ -117,7 +100,7 @@ impl Backend for FakeBackend {
     fn embed(&mut self, p: &EmbedParams) -> Result<(u32, Vec<f32>), Failure> {
         let mut flat = Vec::with_capacity(p.texts.len() * DIMS);
         for t in &p.texts {
-            trap(t);
+            crash_or_hang_if_asked(t);
             flat.extend(embed_one(&format!("{}{t}", p.prefix)));
         }
         Ok((DIMS as u32, flat))
@@ -126,7 +109,7 @@ impl Backend for FakeBackend {
     fn generate(&mut self, p: &GenerateParams, cancel: &AtomicBool, emit: &mut dyn FnMut(Value)) -> Result<GenUsage, Failure> {
         let last = p.messages.last().cloned().unwrap_or(Value::Null);
         let last_text = text_of(&last);
-        trap(&last_text);
+        crash_or_hang_if_asked(&last_text);
         let slow = last_text.contains("__slow__");
         let events: Vec<Value> = if let Some(turn) = self.script.get(self.turn) {
             self.turn += 1;
@@ -146,7 +129,6 @@ impl Backend for FakeBackend {
             let reply = if p.json { json!({ "echo": last_text }).to_string() } else { format!("You said: {last_text}") };
             reply.split_inclusive(' ').map(|w| json!({ "delta": w })).collect()
         };
-        // `__reading__`: report reading a long prompt first, as the real engine does.
         if last_text.contains("__reading__") {
             for done in [256, 512, 600] {
                 emit(json!({ "reading": { "done": done, "of": 600 } }));
@@ -173,7 +155,7 @@ impl Backend for FakeBackend {
 
     fn ocr(&mut self, p: &OcrParams, _cancel: &AtomicBool) -> Result<Vec<OcrLine>, Failure> {
         let text = if let Some(img) = &p.image_path {
-            trap(img);
+            crash_or_hang_if_asked(img);
             std::fs::read_to_string(format!("{img}.txt")).unwrap_or_else(|_| {
                 format!("Text read from {}", std::path::Path::new(img).file_name().map_or_default(|n| n.to_string_lossy().into_owned()))
             })
@@ -197,7 +179,7 @@ impl Backend for FakeBackend {
     }
 
     fn transcribe(&mut self, p: &TranscribeParams, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
-        trap(&p.audio_path);
+        crash_or_hang_if_asked(&p.audio_path);
         let bytes = std::fs::read(&p.audio_path).map_err(|e| (code::FAILED, format!("{}: {e}", p.audio_path)))?;
         let audio = quire_ai::wav::decode(&bytes).map_err(|e| (code::FAILED, e))?;
         if p.audio_path.contains("__slow__") {
@@ -215,7 +197,6 @@ impl Backend for FakeBackend {
     }
 }
 
-/// The engine built without models: it answers `hello` and refuses to load.
 #[derive(Debug, Default)]
 pub struct NoModels;
 

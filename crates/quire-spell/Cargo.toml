@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -15,7 +14,6 @@ spellbook.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-# The vault's replace-by-rename (Windows: works while the file is open).
 quire-vault.workspace = true
 quire-markdown.workspace = true
 

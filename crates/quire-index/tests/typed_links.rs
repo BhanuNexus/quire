@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links: seeded property tests (parsing, byte identity on
-//! rename, implied reverse edges, cycles, renames and moves keep typed
-//! links) and real-world Dataview and Breadcrumbs vault snippets.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -20,7 +17,6 @@ use quire_index::{Hier, Index, IndexService, LinkConfig, NoteRecord};
 use quire_markdown::extract;
 use quire_vault::{LinkRewrite, NotePath, Vault, rewrite_links};
 
-/// xorshift64*: deterministic, no dependency.
 struct Rng(u64);
 
 impl Rng {
@@ -38,7 +34,6 @@ impl Rng {
     }
 }
 
-/// Field names as written, and as they normalize.
 const KEYS: [(&str, &str); 12] = [
     ("up", "up"),
     ("parent", "parent"),
@@ -57,7 +52,6 @@ const TARGETS: [&str; 5] = ["Alpha", "Beta Note", "Gamma", "Folder/Delta", "√ún√
 
 type Expected = Vec<(Option<String>, String)>;
 
-/// A random note and the typed links it holds, in order.
 fn note(rng: &mut Rng) -> (String, Expected) {
     let mut src = String::new();
     let mut want: Expected = Vec::new();
@@ -147,12 +141,10 @@ fn parsing_finds_every_typed_link_in_order() {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let (src, want) = note(&mut rng);
         assert_eq!(typed(&src), want, "seed {seed}:\n{src}");
-        // CRLF files read the same.
         assert_eq!(typed(&src.replace('\n', "\r\n")), want, "seed {seed} (CRLF)");
     }
 }
 
-/// The bytes between links: what a rename must leave as it was.
 fn gaps(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -187,13 +179,11 @@ fn renaming_changes_only_link_targets() {
         let expect: Expected = want.iter().map(|(f, t)| (f.clone(), renamed(t))).collect();
         assert_eq!(typed(&out), expect, "seed {seed}:\n{out}");
         assert_eq!(gaps(&out), gaps(&src), "seed {seed}: bytes outside links changed");
-        // Front matter still parses, with the same keys.
         let keys = |s: &str| quire_markdown::frontmatter::parse(s).map(|f| f.fields.keys().cloned().collect::<Vec<_>>());
         assert_eq!(keys(&out), keys(&src), "seed {seed}");
     }
 }
 
-/// A vault of `n` notes with random typed edges between them (cycles included).
 fn random_vault(rng: &mut Rng, n: usize) -> Vec<(String, String)> {
     let mut notes: Vec<(String, String)> = (0..n).map(|i| (format!("N{i}.md"), format!("# N{i}\n"))).collect();
     for _ in 0..n * 2 {
@@ -235,7 +225,6 @@ fn hierarchy_edges_imply_their_reverse() {
                     e.to
                 );
             }
-            // Nothing implied that no note wrote.
             for e in rel.of(&a).iter().filter(|e| e.implied) {
                 let h = e.hier.unwrap();
                 assert!(rel.of(&e.to).iter().any(|r| !r.implied && r.hier == Some(h.reverse()) && r.to == a), "seed {seed}");
@@ -254,7 +243,6 @@ fn cycles_never_hang() {
         for seed in 1..=40u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 7);
             let mut notes = random_vault(&mut rng, 30);
-            // A ring of parents and one of next links, on top of the random edges.
             for (i, note) in notes.iter_mut().enumerate() {
                 let _ = writeln!(note.1, "up:: [[N{}]]\nnext:: [[N{}]]", (i + 1) % 30, (i + 7) % 30);
             }
@@ -281,7 +269,6 @@ fn cycles_never_hang() {
     assert!(walked > 0);
 }
 
-/// Every explicit typed edge as (from, field, to).
 fn edges(ix: &Index) -> BTreeSet<(String, String, String)> {
     ix.paths()
         .iter()
@@ -311,7 +298,6 @@ fn rename_and_move_keep_typed_links() {
     for seed in 1..=30u64 {
         let mut rng = Rng(seed.wrapping_mul(0xd1b5_4a32_d192_ed03) ^ 3);
         let mut notes = random_vault(&mut rng, 10);
-        // Front-matter links too, by name and by path.
         notes.push(("Folder/Hub.md".into(), "---\nup: \"[[N1]]\"\nrelated: [\"[[N2]]\"]\n---\n# Hub\n".into()));
         notes[3].1.push_str("parent:: [[Folder/Hub]]\n");
         notes[4].1.insert_str(0, "---\nsource: \"[[Hub]]\"\n---\n");
@@ -328,7 +314,6 @@ fn rename_and_move_keep_typed_links() {
     }
 }
 
-/// The compatibility vault with its `vault.toml`, in a temporary folder.
 fn fixture_vault() -> (tempfile::TempDir, Vault) {
     fn copy(from: &std::path::Path, to: &std::path::Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -381,13 +366,11 @@ fn dataview_and_breadcrumbs_vaults_read_as_written() {
     .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
     .collect();
     assert_eq!(fields, want);
-    // The plain mention of Q4 Goals is still an (untyped) backlink.
     assert!(ix.backlinks(&p("Q4 Goals.md")).iter().any(|b| b.from == web && b.link.field.is_none()));
     assert_eq!(rel.children(&p("Projects.md")), [&web]);
     assert_eq!(rel.incoming(&p("Website Redesign.md")).len(), 0, "not a path");
     assert!(rel.incoming(&web).iter().any(|e| e.field == "supports" && e.to == p("Design System.md")));
 
-    // Breadcrumbs: front-matter lists, inline fields, a custom `broader`, next/prev chains.
     let calc = p("Maths/Calculus.md");
     let mut kids: Vec<String> = rel.children(&calc).into_iter().map(ToString::to_string).collect();
     kids.sort();
@@ -397,7 +380,6 @@ fn dataview_and_breadcrumbs_vaults_read_as_written() {
     assert_eq!(rel.step(&p("Maths/Integrals.md"), false), Some(p("Maths/Derivatives.md")), "implied prev");
     assert_eq!(rel.related(&p("Physics.md"), Hier::Same), [&p("Maths.md")]);
     assert!(rel.has_hierarchy());
-    // Dataview queries in the notes translate and run over typed links.
     let t = quire_index::views::dataview::translate("LIST WHERE up = [[Projects]]");
     let r = quire_index::views::run(&quire_index::views::parse(&t.spec).unwrap(), &ix, "2026-11-10", None);
     assert_eq!(r.rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [web]);

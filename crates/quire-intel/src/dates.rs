@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Natural-language dates: `@today`, `@tomorrow`, `@next friday`, `@in 3 days`,
-//! `@2 weeks ago`, `@dec 25`, `@2026-12-25`.
 
 use quire_base::dates::{self, Date, Span, Weekday, from_monday};
 
@@ -47,7 +45,6 @@ fn number(s: &str) -> Option<i64> {
     })
 }
 
-/// Parse a phrase (without the `@`) relative to `today`.
 pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
     let p = phrase.trim().to_lowercase();
     let words: Vec<&str> = p.split_whitespace().collect();
@@ -61,10 +58,9 @@ pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
             dates::add_days(today, if delta == 0 { 7 } else { delta })
         }
         ["next", w] if weekday(w).is_some() => {
-            // "next friday" = the friday of next week.
             let target = weekday(w)?;
-            let monday_next = dates::add_days(today, 7 - from_monday(today.weekday()))?;
-            dates::add_days(monday_next, from_monday(target))
+            let monday_of_next_week = dates::add_days(today, 7 - from_monday(today.weekday()))?;
+            dates::add_days(monday_of_next_week, from_monday(target))
         }
         ["next", "week"] => dates::add_days(today, 7),
         ["next", "month"] => today.checked_add(Span::new().months(1)).ok(),
@@ -83,19 +79,17 @@ pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateMatch {
-    /// Char offset of the `@` within the line.
     pub start_char: usize,
     pub date: Date,
 }
 
-/// Find the longest `@phrase` (up to three words) that ends exactly at the end
-/// of `before_caret` and parses as a date. Call this when the user types a
-/// space or presses Enter.
+const MAX_PHRASE_WORDS: usize = 3;
+
 pub fn trailing_date_phrase(before_caret: &str, today: Date) -> Option<DateMatch> {
     let at = before_caret.rfind('@')?;
     let phrase = &before_caret[at + 1..];
     let preceded_ok = before_caret[..at].chars().next_back().is_none_or(char::is_whitespace);
-    if !preceded_ok || phrase.is_empty() || phrase.split_whitespace().count() > 3 || phrase.starts_with(' ') {
+    if !preceded_ok || phrase.is_empty() || phrase.split_whitespace().count() > MAX_PHRASE_WORDS || phrase.starts_with(' ') {
         return None;
     }
     let date = parse_natural_date(phrase, today)?;
@@ -112,29 +106,29 @@ mod tests {
 
     #[test]
     fn parses_phrases() {
-        let sun = d(2026, 11, 1); // a Sunday
-        assert_eq!(parse_natural_date("today", sun), Some(sun));
-        assert_eq!(parse_natural_date("Tomorrow", sun), Some(d(2026, 11, 2)));
-        assert_eq!(parse_natural_date("friday", sun), Some(d(2026, 11, 6)));
-        assert_eq!(parse_natural_date("sunday", sun), Some(d(2026, 11, 8)));
-        assert_eq!(parse_natural_date("next friday", sun), Some(d(2026, 11, 6)));
+        let sunday = d(2026, 11, 1);
+        assert_eq!(parse_natural_date("today", sunday), Some(sunday));
+        assert_eq!(parse_natural_date("Tomorrow", sunday), Some(d(2026, 11, 2)));
+        assert_eq!(parse_natural_date("friday", sunday), Some(d(2026, 11, 6)));
+        assert_eq!(parse_natural_date("sunday", sunday), Some(d(2026, 11, 8)));
+        assert_eq!(parse_natural_date("next friday", sunday), Some(d(2026, 11, 6)));
         assert_eq!(parse_natural_date("next friday", d(2026, 11, 4)), Some(d(2026, 11, 13)));
-        assert_eq!(parse_natural_date("in 3 days", sun), Some(d(2026, 11, 4)));
-        assert_eq!(parse_natural_date("2 weeks ago", sun), Some(d(2026, 10, 18)));
-        assert_eq!(parse_natural_date("in a month", sun), Some(d(2026, 12, 1)));
-        assert_eq!(parse_natural_date("dec 25", sun), Some(d(2026, 12, 25)));
-        assert_eq!(parse_natural_date("jan 5th", sun), Some(d(2027, 1, 5)));
-        assert_eq!(parse_natural_date("2027-02-03", sun), Some(d(2027, 2, 3)));
-        assert_eq!(parse_natural_date("someday", sun), None);
+        assert_eq!(parse_natural_date("in 3 days", sunday), Some(d(2026, 11, 4)));
+        assert_eq!(parse_natural_date("2 weeks ago", sunday), Some(d(2026, 10, 18)));
+        assert_eq!(parse_natural_date("in a month", sunday), Some(d(2026, 12, 1)));
+        assert_eq!(parse_natural_date("dec 25", sunday), Some(d(2026, 12, 25)));
+        assert_eq!(parse_natural_date("jan 5th", sunday), Some(d(2027, 1, 5)));
+        assert_eq!(parse_natural_date("2027-02-03", sunday), Some(d(2027, 2, 3)));
+        assert_eq!(parse_natural_date("someday", sunday), None);
     }
 
     #[test]
     fn finds_trailing_phrase() {
-        let sun = d(2026, 11, 1);
-        let m = trailing_date_phrase("Call Asha @next friday", sun).unwrap();
+        let sunday = d(2026, 11, 1);
+        let m = trailing_date_phrase("Call Asha @next friday", sunday).unwrap();
         assert_eq!(m.start_char, 10);
         assert_eq!(m.date, d(2026, 11, 6));
-        assert!(trailing_date_phrase("email me@today", sun).is_none());
-        assert!(trailing_date_phrase("@ today", sun).is_none());
+        assert!(trailing_date_phrase("email me@today", sunday).is_none());
+        assert!(trailing_date_phrase("@ today", sunday).is_none());
     }
 }

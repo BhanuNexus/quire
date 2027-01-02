@@ -1,26 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Small conversions the importers share: times, tag and page names, and
-//! rewriting text outside code.
 
 use quire_base::dates;
 use quire_vault::sanitize_title;
 
-/// `2026-11-01T12:00:00Z` for unix seconds.
 pub(crate) fn iso(secs: i64) -> String {
     secs.checked_mul(1000).and_then(|ms| dates::fmt_utc_ms(ms, "%Y-%m-%dT%H:%M:%SZ")).unwrap_or_default()
 }
 
-/// Unix seconds of an ISO 8601 / RFC 3339 time (`2020-01-02T03:04:05.678Z`) or a plain date.
 pub(crate) fn parse_time(s: &str) -> Option<i64> {
     let s = s.trim();
     if let Some(d) = dates::zoned_rfc3339(s) {
         return Some(d.timestamp().as_second());
     }
-    dates::ms_at_offset(dates::parse_ymd_prefix(s)?.at(0, 0, 0, 0), 0).map(|ms| ms.div_euclid(1000))
+    let midnight_utc = dates::ms_at_offset(dates::parse_ymd_prefix(s)?.at(0, 0, 0, 0), 0);
+    midnight_utc.map(|ms| ms.div_euclid(1000))
 }
 
-/// A tag Quire can use: no `#`, no spaces.
 pub(crate) fn tag_name(t: &str) -> String {
     let t: String = t
         .trim()
@@ -31,15 +27,13 @@ pub(crate) fn tag_name(t: &str) -> String {
     t.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// A page's name as a file path: `a/b` is a namespace (folders), every part
-/// a valid file name. At most 8 parts; empty parts go. `None` if nothing is left.
+const MAX_NAMESPACE_PARTS: usize = 8;
+
 pub(crate) fn page_path(title: &str) -> Option<String> {
-    let parts: Vec<String> = title.split('/').map(sanitize_title).filter(|p| !p.is_empty()).take(8).collect();
+    let parts: Vec<String> = title.split('/').map(sanitize_title).filter(|p| !p.is_empty()).take(MAX_NAMESPACE_PARTS).collect();
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Apply `f` to the parts of `s` that aren't code (`` `…` `` spans and
-/// fenced blocks); code is copied as it is.
 pub(crate) fn outside_code(s: &str, mut f: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -62,7 +56,6 @@ pub(crate) fn outside_code(s: &str, mut f: impl FnMut(&str) -> String) -> String
     out
 }
 
-/// `dir/../x` → `x`: a path relative to a page's folder, made plain.
 pub(crate) fn join_rel(dir: &str, rel: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
     for seg in rel.split('/') {
@@ -77,7 +70,6 @@ pub(crate) fn join_rel(dir: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// Cut `s` to at most `n` characters at a word end, without a trailing dot.
 pub(crate) fn shorten(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         return s.trim().to_string();

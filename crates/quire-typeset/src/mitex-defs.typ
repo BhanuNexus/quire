@@ -1,14 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// Typst definitions for the names `mitex` (LaTeX -> Typst math) emits that are
-// not part of Typst's own math scope. This plays the role of the scope in the
-// `@preview/mitex` Typst package, written from scratch so Quire needs neither
-// the package registry nor the network.
 
-// ---- helpers ---------------------------------------------------------------
-
-// Plain text of converted LaTeX ("r e d" -> "red"); spaces are dropped.
 #let to-str(it) = {
   if it == none {
     ""
@@ -31,7 +23,6 @@
 
 #let join-args(args) = args.pos().sum(default: [])
 
-// `\[3 \]` (an optional LaTeX argument) -> its inside.
 #let strip-brackets(it) = {
   if type(it) != content or not it.has("children") {
     return it
@@ -69,7 +60,6 @@
   }
 }
 
-// xcolor's base colours, plus `#rrggbb` and `name!percent` mixes with white.
 #let color-names = (
   black: rgb("#000000"),
   white: rgb("#ffffff"),
@@ -111,8 +101,6 @@
 
 #let colored(c, body) = if c == none { body } else { text(fill: c, body) }
 
-// ---- roots, styles, fractions ---------------------------------------------
-
 #let mitexsqrt(..args) = {
   let a = args.pos()
   if a.len() >= 2 {
@@ -138,7 +126,6 @@
 #let mitexscript(..args) = math.script(join-args(args))
 #let mitexsscript(..args) = math.sscript(join-args(args))
 
-// Infix `a \atop b`, `n \brace k`, `n \brack k`.
 #let atop(a, b) = math.vec(delim: none, a, b)
 #let brace(a, b) = math.vec(delim: "{", a, b)
 #let brack(a, b) = math.vec(delim: "[", a, b)
@@ -148,8 +135,6 @@
 #let cfrac(a, b) = math.display(math.frac(a, b))
 #let dbinom(a, b) = math.display(math.binom(a, b))
 #let tbinom(a, b) = math.inline(math.binom(a, b))
-
-// ---- operators -------------------------------------------------------------
 
 #let operatorname(it) = math.op(to-str(it))
 #let operatornamewithlimits(it) = math.op(to-str(it), limits: true)
@@ -180,8 +165,6 @@
 
 #let pmod(it) = $quad (mod it)$
 #let pod(it) = $quad (it)$
-
-// ---- accents and decorations ----------------------------------------------
 
 #let mitexoverbrace(it) = math.limits(math.overbrace(it))
 #let mitexunderbrace(it) = math.limits(math.underbrace(it))
@@ -242,8 +225,6 @@
 #let xlongequal = xarrow(sym.eq)
 #let xtofrom = xarrow(sym.arrows.rl)
 
-// ---- delimiters ------------------------------------------------------------
-
 #let big(it) = math.lr(it, size: 1.2em)
 #let Big(it) = math.lr(it, size: 1.8em)
 #let bigg(it) = math.lr(it, size: 2.4em)
@@ -253,14 +234,11 @@
 #let bra(it) = $lr(chevron.l it |)$
 #let ket(it) = $lr(| it chevron.r)$
 #let braket(it) = $lr(chevron.l it chevron.r)$
-// `set` is a Typst keyword; mitex.typ exposes this one under that name.
 #let set-braces(it) = $lr(\{ it \})$
 #let Bra = bra
 #let Ket = ket
 #let Braket = braket
 #let Set = set-braces
-
-// ---- spacing ---------------------------------------------------------------
 
 #let negthinspace = h(-3em / 18)
 #let negthinmedspace = h(-3em / 18)
@@ -274,8 +252,6 @@
 #let vphantom(it) = box(width: 0pt, hide(it))
 #let raisebox(len, it) = move(dy: -to-length(len), it)
 #let textwidth = []
-
-// ---- environments ----------------------------------------------------------
 
 #let matrix-of(delim, small: false) = (..args) => {
   let rows = args.pos()
@@ -308,14 +284,11 @@
 #let alignedat(..args) = join-args(args)
 #let rcases(..args) = math.cases(reverse: true, ..args)
 
-// ---- text ------------------------------------------------------------------
-
 #let textmath(it) = it
 #let textrm(it) = it
 #let textup(it) = it
 #let textnormal(it) = it
 #let textmd(it) = it
-// The math font has no bold or italic text faces; use the body font's.
 #let textbf(it) = text(font: "Inter", weight: "semibold", it)
 #let textit(it) = text(font: "Inter", style: "italic", it)
 #let textsf(it) = text(font: "Inter", it)
@@ -325,7 +298,6 @@
 #let LaTeX = math.upright("LaTeX")
 #let KaTeX = math.upright("KaTeX")
 
-// Ignored in standalone formulas.
 #let mitexlabel(it) = $quad (it)$
 #let mitexcaption(..args) = []
 #let mitexcite(..args) = []
@@ -335,7 +307,6 @@
 #let midrule = []
 #let bottomrule = []
 
-// Italic capital Greek.
 #let varGamma = math.italic(sym.Gamma)
 #let varDelta = math.italic(sym.Delta)
 #let varTheta = math.italic(sym.Theta)

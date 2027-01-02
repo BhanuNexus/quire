@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The web app end to end on loopback, sharing its port with MCP: sign-in,
-//! sessions, CSRF, Origin and Host, the path guard, editing with conflict
-//! checks and provenance, read-only mode, the sample vault, and MCP with
-//! OAuth approved through the web app.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -50,8 +46,6 @@ fn write(root: &Path, p: &str, text: &str) {
     std::fs::write(f, text).unwrap();
 }
 
-/// Notes in hidden folders take no places in search: a visible note that
-/// ranks below 200 of them is still found.
 #[test]
 fn hidden_notes_take_no_places_in_web_search() {
     let hidden: Vec<(String, String)> =
@@ -161,7 +155,6 @@ impl Resp {
         self.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str()).collect()
     }
 
-    /// The value of a hidden input or textarea named `name`.
     fn field(&self, name: &str) -> String {
         let input = format!("name=\"{name}\" value=\"");
         if let Some(i) = self.body.find(&input) {
@@ -199,7 +192,6 @@ fn into_resp(mut res: ureq::http::Response<ureq::Body>) -> Resp {
     Resp { status, headers, body: res.body_mut().read_to_string().unwrap_or_default() }
 }
 
-/// A browser: keeps cookies, sends this server's Origin on posts.
 struct Browser {
     base: String,
     cookies: HashMap<String, String>,
@@ -264,7 +256,6 @@ impl Browser {
         b
     }
 
-    /// The CSRF token from any page's sign-out form.
     fn csrf(&mut self) -> String {
         self.get("/").field("_csrf")
     }
@@ -289,7 +280,6 @@ fn everything_but_assets_needs_sign_in() {
     let css = b.get("/assets/app.css");
     assert_eq!(css.status, 200);
     assert!(css.body.contains(".callout"));
-    // Every page: no caching, no framing, scripts only from here.
     let r = b.get("/login");
     assert_eq!(r.header("cache-control"), Some("no-store"));
     assert_eq!(r.header("x-frame-options"), Some("DENY"));
@@ -312,29 +302,25 @@ fn signing_in_sets_a_strict_session_cookie() {
     let home = b.get("/");
     assert_eq!(home.status, 200);
     assert!(home.body.contains("Welcome") && home.body.contains("Projects"));
-    // A login form posted from another site, or without its cookie, fails.
     let mut other = Browser::new(&env);
     let token = other.get("/login").field("_login");
     other.origin = "https://evil.example".into();
-    assert_eq!(other.post("/login", &[("passphrase", PASS), ("_login", &token)]).status, 403);
+    assert_eq!(other.post("/login", &[("passphrase", PASS), ("_login", &token)]).status, 403, "a form posted from another site");
     let mut bare = Browser::new(&env);
-    assert_eq!(bare.post("/login", &[("passphrase", PASS), ("_login", "made-up")]).status, 403);
-    // Only local redirects after sign-in.
+    assert_eq!(bare.post("/login", &[("passphrase", PASS), ("_login", "made-up")]).status, 403, "a form without its cookie");
     let mut c = Browser::new(&env);
     let token = c.get("/login").field("_login");
     let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", "//evil.example/x")]);
-    assert_eq!(r.header("location"), Some("/"));
-    // A tab or newline that a browser would drop isn't a local path either.
-    for next in ["/\t/evil.example/x", "/\n/evil.example", "/ /evil.example"] {
+    assert_eq!(r.header("location"), Some("/"), "only local redirects");
+    for next_a_browser_reads_as_another_host in ["/\t/evil.example/x", "/\n/evil.example", "/ /evil.example"] {
         let mut c = Browser::new(&env);
         let token = c.get("/login").field("_login");
-        let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", next)]);
-        assert_eq!(r.header("location"), Some("/"), "{next:?}");
+        let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", next_a_browser_reads_as_another_host)]);
+        assert_eq!(r.header("location"), Some("/"), "{next_a_browser_reads_as_another_host:?}");
     }
-    // Signing out ends the session.
     let csrf = b.csrf();
     assert_eq!(b.post("/logout", &[("_csrf", &csrf)]).status, 303);
-    assert_eq!(b.get("/").status, 303);
+    assert_eq!(b.get("/").status, 303, "signing out ends the session");
 }
 
 #[test]
@@ -351,8 +337,6 @@ fn wrong_guesses_are_limited() {
     assert_eq!(b.login(PASS).status, 303);
 }
 
-/// 0.10.1 security review #5: a burst of parallel guesses is checked and
-/// counted one by one, so it gets no more tries than guessing in turn.
 #[test]
 fn a_parallel_burst_of_guesses_gets_no_extra_tries() {
     let env = start();
@@ -380,10 +364,9 @@ fn a_parallel_burst_of_guesses_gets_no_extra_tries() {
     let checked = codes.iter().filter(|c| **c == 401).count();
     assert!(checked <= 5, "{checked} guesses were checked: {codes:?}");
     assert!(codes.iter().all(|c| *c == 401 || *c == 429), "{codes:?}");
-    // The right passphrase now waits too (the clock in these tests stands still).
     let mut b = Browser::new(&env);
     if checked == 5 {
-        assert_eq!(b.login(PASS).status, 429);
+        assert_eq!(b.login(PASS).status, 429, "the right passphrase waits too");
     }
     env.clock.fetch_add(1_500, Ordering::SeqCst);
     assert_eq!(b.login(PASS).status, 303);
@@ -430,11 +413,9 @@ fn forms_need_the_csrf_token_and_this_origin() {
     assert_eq!(std::fs::read_to_string(env.root.join("Projects/Plan.md")).unwrap(), "# Plan\nchanged\n");
 }
 
-/// Sends a post whose headers promise `len` bytes but only a few arrive,
-/// and returns the status line (or the read error) within a few seconds.
 fn post_unfinished(env: &Env, path: &str, len: usize) -> String {
-    // Browsers send Origin on a form post; MCP clients send none.
-    let origin = if path.starts_with("/mcp") || path.starts_with("/oauth") { String::new() } else { format!("Origin: {}\r\n", env.base) };
+    let sent_by_a_program = path.starts_with("/mcp") || path.starts_with("/oauth");
+    let origin = if sent_by_a_program { String::new() } else { format!("Origin: {}\r\n", env.base) };
     let addr = env.http.addr();
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -453,9 +434,6 @@ Accept: application/json, text/event-stream\r\nContent-Length: {len}\r\n\r\npass
     }
 }
 
-/// Before signing in, nobody can make the server hold a large body: a post
-/// without a session (web) or a token (MCP) is answered without reading
-/// it, and the sign-in and OAuth forms are small.
 #[test]
 fn bodies_are_not_read_before_sign_in() {
     let env = start();
@@ -465,12 +443,10 @@ fn bodies_are_not_read_before_sign_in() {
     assert!(r.starts_with("HTTP/1.1 401"), "/mcp: {r}");
     let r = post_unfinished(&env, "/login", 1_000_000);
     assert!(r.starts_with("HTTP/1.1 413"), "/login: {r}");
-    // The OAuth forms are open to anyone: at most 64 KB each.
     let big = format!("grant_type=refresh_token&refresh_token={}", "x".repeat(100_000));
     let r =
         agent().post(&format!("{}/oauth/token", env.base)).header("Content-Type", "application/x-www-form-urlencoded").send(big).unwrap();
-    assert_eq!(r.status().as_u16(), 413);
-    // Signed in, a large save still goes through.
+    assert_eq!(r.status().as_u16(), 413, "OAuth forms are open to anyone, so they are small");
     let mut b = Browser::signed_in(&env);
     let csrf = b.csrf();
     let page = b.get("/edit/Welcome.md");
@@ -478,7 +454,7 @@ fn bodies_are_not_read_before_sign_in() {
     let (base, orig) = (page.field("base"), page.field("orig"));
     let r = b.post("/edit/Welcome.md", &[("_csrf", &csrf), ("base", &base), ("orig", &orig), ("text", &big), ("action", "save")]);
     assert_eq!(r.status, 303, "{}", &r.body[..r.body.len().min(300)]);
-    assert!(std::fs::read_to_string(env.root.join("Welcome.md")).unwrap().contains(&big));
+    assert!(std::fs::read_to_string(env.root.join("Welcome.md")).unwrap().contains(&big), "signed in, a large save goes through");
 }
 
 #[test]
@@ -536,7 +512,6 @@ fn hidden_folders_dotfiles_symlinks_and_dotdot_dont_exist_for_the_web() {
         assert_eq!(r.status, 404, "{p}: {}", r.body);
         assert!(!r.body.contains("not in the vault") && !r.body.contains("Secret diary"));
     }
-    // Lists leave them out too: search, quick open, tree, backlinks, tags, links.
     let s = b.get("/search?q=cafe");
     assert!(s.body.contains("Plan") && !s.body.contains("Day") && !s.body.contains("Keys"), "{}", s.body);
     let q = b.get("/api/quick?q=");
@@ -551,10 +526,12 @@ fn hidden_folders_dotfiles_symlinks_and_dotdot_dont_exist_for_the_web() {
     assert!(welcome.body.contains("<span class=\"wikilink unresolved\">Journal/Day</span>"), "{}", welcome.body);
     assert!(welcome.body.contains("<span class=\"wikilink unresolved\">Private/Keys</span>"));
     assert!(welcome.body.contains("href=\"/n/Projects/Plan.md\""));
-    // An SVG from the vault never runs as one of this site's pages.
     let svg = b.get("/f/evil.svg");
     assert_eq!(svg.status, 200);
-    assert!(svg.header("content-security-policy").unwrap().starts_with("sandbox"));
+    assert!(
+        svg.header("content-security-policy").unwrap().starts_with("sandbox"),
+        "an SVG from the vault never runs as one of this site's pages"
+    );
 }
 
 #[test]
@@ -581,9 +558,8 @@ fn private_zones_stay_hidden_from_agents_on_the_shared_port() {
     assert!(!r.body.contains("spring") && r.body.contains("isError"), "denied zone: {}", r.body);
     let r = call("search", json!({"query": "cafe"}));
     assert!(!r.body.contains("Projects/Plan"), "{}", r.body);
-    // The person sees it on the web (zones limit agents; [web] hide limits the web).
     let mut b = Browser::signed_in(&env);
-    assert!(b.get("/n/Projects/Plan.md").body.contains("spring"));
+    assert!(b.get("/n/Projects/Plan.md").body.contains("spring"), "zones limit agents, not the person");
 }
 
 #[test]
@@ -592,7 +568,6 @@ fn concurrent_edits_merge_or_offer_a_copy_never_overwrite() {
     let mut b = Browser::signed_in(&env);
     let csrf = b.csrf();
     let path = env.root.join("Projects/Plan.md");
-    // Elsewhere, a line far from ours changes: merged for review, not saved.
     let edit = b.get("/edit/Projects/Plan.md");
     let (base, orig) = (edit.field("base"), edit.field("orig"));
     std::fs::write(&path, "# Plan\n\nThe café opens in spring. #project\n\none\ntwo\nthree (from the laptop)\n").unwrap();
@@ -609,7 +584,6 @@ fn concurrent_edits_merge_or_offer_a_copy_never_overwrite() {
     assert_eq!(r.status, 303);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), merged);
 
-    // The same lines changed on both sides: both kept, and mine can go to a copy.
     let edit = b.get("/edit/Projects/Plan.md");
     let (base, orig) = (edit.field("base"), edit.field("orig"));
     std::fs::write(&path, "# Plan (laptop)\n").unwrap();
@@ -635,8 +609,6 @@ fn concurrent_edits_merge_or_offer_a_copy_never_overwrite() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Plan (laptop)\n");
 }
 
-/// Review finding 10: copies saved at the same moment (two tabs, a double
-/// submit) each get a name of their own; none replaces another.
 #[test]
 fn copies_saved_at_once_never_share_a_name() {
     let env = start();
@@ -668,7 +640,6 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
     let env = start();
     let mut b = Browser::signed_in(&env);
     let csrf = b.csrf();
-    // A note with Windows line endings keeps them.
     write(&env.root, "Crlf.md", "# Crlf\r\nline\r\n");
     let edit = b.get("/edit/Crlf.md");
     let r = b.post(
@@ -682,7 +653,11 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(std::fs::read_to_string(env.root.join("Crlf.md")).unwrap(), "# Crlf\r\nline\r\nmore\r\n");
+    assert_eq!(
+        std::fs::read_to_string(env.root.join("Crlf.md")).unwrap(),
+        "# Crlf\r\nline\r\nmore\r\n",
+        "a note keeps its Windows line endings"
+    );
     let vault = Vault::open_local(&env.root).unwrap();
     let hist = vault.history(&NotePath::new("Crlf.md"));
     assert_eq!(hist.len(), 2, "the version before and the web's");
@@ -692,14 +667,12 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
     assert_eq!(prov["actor"]["device_name"], "home server");
     assert_eq!(prov["actor"]["device"], "d_web");
     assert_eq!(vault.read_snapshot(&hist[1]).unwrap(), "# Crlf\r\nline\r\n");
-    // No temporary files left behind.
     let stray: Vec<_> =
         std::fs::read_dir(&env.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".tmp")).collect();
-    assert!(stray.is_empty());
-    // New notes never replace an existing one.
+    assert!(stray.is_empty(), "no temporary files left behind");
     let r = b.post("/new", &[("_csrf", &csrf), ("title", "Plan"), ("folder", "Projects")]);
     assert_eq!(r.status, 303);
-    assert_eq!(r.header("location"), Some("/edit/Projects/Plan%201.md"));
+    assert_eq!(r.header("location"), Some("/edit/Projects/Plan%201.md"), "a new note never replaces an existing one");
     assert!(std::fs::read_to_string(env.root.join("Projects/Plan.md")).unwrap().contains("spring"));
     for (title, folder) in [("../x", ""), ("x", "Journal"), ("x", ".quire"), ("x", "../up"), (".hidden", "")] {
         assert_eq!(
@@ -723,7 +696,6 @@ fn read_only_mode_changes_nothing() {
     assert_eq!(b.post("/edit/Projects/Plan.md", &[("_csrf", &csrf), ("text", "x"), ("action", "copy")]).status, 403);
     assert_eq!(b.post("/new", &[("_csrf", &csrf), ("title", "New")]).status, 403);
     assert!(!env.root.join("New.md").exists());
-    // Agents can't write either, whatever their token allows.
     let token = env.tokens.create_personal("w", Scopes::parse("notes:read,notes:propose,notes:write").unwrap(), None, 0).unwrap();
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "create", "arguments": {"path": "wiki/New.md", "text": "# New\n"},
         "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"}}}});
@@ -778,9 +750,6 @@ fn the_sample_vault_renders() {
     assert_eq!(b.get("/search?q=quire").status, 200);
 }
 
-/// 0.10 integration: a voice note plays in an `<audio>` element, an
-/// Excalidraw drawing shows as a picture (a hidden one doesn't), and every
-/// page says the server is Beta and holds the notes in plain text.
 #[test]
 fn voice_notes_play_drawings_show_and_pages_say_beta() {
     let drawing = include_str!("../../quire-canvas/testdata/excalidraw/Plain.excalidraw.md");
@@ -813,7 +782,6 @@ fn voice_notes_play_drawings_show_and_pages_say_beta() {
     assert_eq!((wav.status, wav.header("content-type")), (200, Some("audio/wav")));
 }
 
-/// Serve one JSON document (a client's metadata) on loopback.
 fn serve_doc(make: impl Fn(&str) -> String + Send + 'static) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
@@ -846,7 +814,6 @@ fn serve_doc(make: impl Fn(&str) -> String + Send + 'static) -> String {
 #[test]
 fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
     let env = start();
-    // Without a token: 401 pointing at the metadata, as with serve-http.
     let r =
         into_resp(agent().post(&format!("{}/mcp", env.base)).header("Accept", "application/json, text/event-stream").send("{}").unwrap());
     assert_eq!(r.status, 401);
@@ -875,14 +842,12 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
         ("resource", resource.as_str()),
     ];
     let qs: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect();
-    // The person's browser, signed in to the web app, starts the sign-in.
     let mut b = Browser::signed_in(&env);
     let page = b.get(&format!("/oauth/authorize?{}", qs.join("&")));
     assert_eq!(page.status, 200);
     let req = env.consent.pending(quire_app::history_ops::now_ms()).remove(0);
     let link = format!("/consent?request={}", req.id);
     assert!(page.body.contains(&link), "the waiting page links to the web app");
-    // Another signed-in browser can approve, but never gets the code.
     let mut other = Browser::signed_in(&env);
     let consent = other.get(&link);
     assert!(consent.body.contains("Claude") && consent.body.contains(req.verify_code()));
@@ -894,7 +859,7 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
     assert_eq!(wait, format!("/oauth/authorize/wait?request={}", req.id));
     let r = other.get(&wait);
     assert_eq!(r.status, 403, "only the browser that started it");
-    assert!(!r.body.contains("code="));
+    assert!(!r.body.contains("code="), "another browser can approve but never gets the code");
     let r = b.get(&wait);
     assert_eq!(r.status, 303);
     let loc = r.header("location").unwrap().to_string();
@@ -932,9 +897,8 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("Welcome.md"), "{}", r.body);
-    // An MCP token is not a web session, and a web session is not an MCP token.
     let r = into_resp(agent().get(&format!("{}/", env.base)).header("Authorization", &format!("Bearer {access}")).call().unwrap());
-    assert_eq!(r.status, 303);
+    assert_eq!(r.status, 303, "an MCP token is not a web session");
     let r = into_resp(
         agent()
             .post(&format!("{}/mcp", env.base))
@@ -943,12 +907,9 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
             .send("{}")
             .unwrap(),
     );
-    assert_eq!(r.status, 401);
+    assert_eq!(r.status, 401, "a web session is not an MCP token");
 }
 
-/// 0.11: a locked folder doesn't exist for the web app (serve holds no
-/// keys), nor do its encrypted files or its key file; and nothing plain can
-/// be saved into it from the web.
 #[test]
 fn locked_folders_dont_exist_for_the_web() {
     let files: &[(&str, &str)] = &[
@@ -996,8 +957,6 @@ fn locked_folders_dont_exist_for_the_web() {
     assert!(!env.root.join("Diary/Sneak.md").exists(), "nothing plain is written into a locked folder");
 }
 
-/// 0.12: nothing a note says can run in the web app. Raw HTML in a note, in its title, its
-/// tags and its search snippet is cleaned or escaped; the only script on any page is the app's own.
 #[test]
 fn a_hostile_note_cannot_run_scripts_in_the_web_app() {
     let evil = "---\ntags: [\"<img src=x onerror=alert(1)>\"]\n---\n\
@@ -1013,18 +972,14 @@ fn a_hostile_note_cannot_run_scripts_in_the_web_app() {
         assert_eq!(r.status, 200, "{url}: {}", r.body);
         assert_inert_markup(url, &r.body, true);
     }
-    // The preview in the editor is the same pipeline.
     let token = b.csrf();
     let r = b.post("/api/preview", &[("_csrf", &token), ("path", "Evil.md"), ("text", evil)]);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_inert_markup("preview", &r.body, false);
-    // The words are still there, as text.
-    assert!(b.get("/n/Evil.md").body.contains("dv.pages()"));
+    assert!(b.get("/n/Evil.md").body.contains("dv.pages()"), "the words are still there, as text");
 }
 
-/// Every real tag in `html`: no script but the app's own (when `app`), no frames, forms,
-/// pictures from nowhere, `on…=` attribute or `javascript:` link. Escaped text (`&lt;`) isn't markup.
-fn assert_inert_markup(what: &str, html: &str, app: bool) {
+fn assert_inert_markup(what: &str, html: &str, is_whole_page: bool) {
     let mut scripts = 0;
     let mut rest = html;
     while let Some(i) = rest.find('<') {
@@ -1035,10 +990,9 @@ fn assert_inert_markup(what: &str, html: &str, app: bool) {
         match name.as_str() {
             "script" if !lower.starts_with("</") => {
                 scripts += 1;
-                assert!(app && lower.contains("src=\"/assets/app.js"), "{what}: {tag}");
+                assert!(is_whole_page && lower.contains("src=\"/assets/app.js"), "{what}: {tag}");
             }
             "iframe" | "frame" | "math" | "object" | "embed" | "base" => panic!("{what}: <{name}> in the page: {tag}"),
-            // The app's own page has a charset, icons (svg), a style and forms; a note's must not add active ones.
             "meta" | "form" | "style" | "button" => {
                 assert!(!lower.contains("http-equiv") && !lower.contains("evil.example") && !lower.contains("onerror"), "{what}: {tag}");
             }
@@ -1051,13 +1005,9 @@ fn assert_inert_markup(what: &str, html: &str, app: bool) {
         assert!(!lower.contains("javascript:"), "{what}: {tag}");
         rest = &rest[i + len + 1..];
     }
-    assert_eq!(scripts, usize::from(app), "{what}: scripts on the page");
+    assert_eq!(scripts, usize::from(is_whole_page), "{what}: scripts on the page");
 }
 
-/// 0.13: typed links, trails, the hierarchy page and derived edges (tag, folder and list
-/// notes) never name a note the reader can't see. Random vaults: some notes sit in folders hidden
-/// from the web (`[web] hide`, and `Private/` from the command line), and typed links, tag notes,
-/// folder notes and list notes cross the border both ways.
 #[test]
 fn typed_links_never_leak_hidden_notes() {
     struct Rng(u64);
@@ -1132,8 +1082,6 @@ fn typed_links_never_leak_hidden_notes() {
     assert!(shown > 20, "the test must actually show typed links ({shown})");
 }
 
-/// 0.13: the note page of the web app shows the trail and "Links by type", escaped; the
-/// hierarchy page lists the tree; a hidden parent leaves no trace.
 #[test]
 fn note_pages_show_the_trail_and_typed_links() {
     let files: &[(&str, &str)] = &[
@@ -1154,13 +1102,10 @@ fn note_pages_show_the_trail_and_typed_links() {
     let h = b.get("/hierarchy");
     assert!(h.body.contains("Maths") && h.body.contains("Limits") && !h.body.contains("Secret"), "{}", h.body);
     assert!(b.get("/").body.contains("href=\"/hierarchy\""));
-    // Signed out, none of it.
     let mut out = Browser::new(&env);
-    assert_eq!(out.get("/hierarchy").status, 303);
+    assert_eq!(out.get("/hierarchy").status, 303, "signed out, none of it");
 }
 
-/// 0.13 fixes: a hierarchy among hidden notes only is invisible (no Hierarchy link, no trail), and
-/// `[links] trail = "off"` turns off the typed-links block as well as the trail, as in published sites.
 #[test]
 fn hidden_hierarchy_and_trail_off_leave_no_trace() {
     let files: &[(&str, &str)] =
@@ -1170,7 +1115,6 @@ fn hidden_hierarchy_and_trail_off_leave_no_trace() {
     let home = b.get("/");
     assert!(!home.body.contains("/hierarchy"), "no Hierarchy link for a hierarchy the reader can't see: {}", home.body);
     assert!(!b.get("/n/Plain.md").body.contains("class=\"trail\""));
-    // Off: no trail and no typed block, though the notes have typed links.
     let files: &[(&str, &str)] = &[
         ("Maths.md", "# Maths\n"),
         ("Limits.md", "---\nup: \"[[Maths]]\"\nsupports: \"[[Maths]]\"\n---\n# Limits\n"),
@@ -1179,7 +1123,7 @@ fn hidden_hierarchy_and_trail_off_leave_no_trace() {
     let env = start_with(files, false, |_| {});
     let mut b = Browser::signed_in(&env);
     let r = b.get("/n/Limits.md");
-    assert!(!r.body.contains("class=\"trail\"") && !r.body.contains("Links by type"), "{}", r.body);
+    assert!(!r.body.contains("class=\"trail\"") && !r.body.contains("Links by type"), "off turns off both: {}", r.body);
     let files: &[(&str, &str)] = &[
         ("Maths.md", "# Maths\n"),
         ("Limits.md", "---\nup: \"[[Maths]]\"\n---\n# Limits\n"),

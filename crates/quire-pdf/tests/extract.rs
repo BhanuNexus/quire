@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Text extraction on the fixtures: born-digital
-//! pages match their gold text to at least 95 % of characters; a scan is
-//! reported as needing OCR; links are found; highlights re-anchor after the
-//! PDF is saved again.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -25,7 +21,6 @@ fn gold(name: &str) -> String {
     String::from_utf8(fixture(name)).expect("utf-8 gold")
 }
 
-/// 1 − edit distance / length, on text with white space runs folded.
 fn accuracy(got: &str, want: &str) -> f64 {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (g, w) = (norm(got), norm(want));
@@ -100,9 +95,8 @@ fn a_highlight_round_trips_through_the_note_and_re_anchors_after_a_re_save() {
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].anchor, a, "the anchor survives the note");
 
-    // The PDF is saved again with a new first line: the highlight moves down.
-    let v2 = extract(&fixture("text-v2.pdf")).unwrap();
-    let b = reanchor(&back[0].anchor, &v2).expect("found again");
+    let saved_again_with_a_new_first_line = extract(&fixture("text-v2.pdf")).unwrap();
+    let b = reanchor(&back[0].anchor, &saved_again_with_a_new_first_line).expect("found again");
     assert_eq!(b.t, a.t);
     assert!(b.q[0][1] < q[1], "lower on the page now: {:?} vs {q:?}", b.q[0]);
     let note2 = annot::move_anchor(&note, &pdf_path, "h0001", &b).unwrap();
@@ -110,21 +104,22 @@ fn a_highlight_round_trips_through_the_note_and_re_anchors_after_a_re_save() {
     let e = &annot::entries(&note2)[0];
     assert_eq!(e.anchor, b);
     assert_eq!(e.comment, "Why undo is cheap.");
-    // The highlight's boxes cover the quoted text on the new page.
-    let page = &v2[usize::try_from(b.p).unwrap() - 1];
+    let page = &saved_again_with_a_new_first_line[usize::try_from(b.p).unwrap() - 1];
     let r = find_in(&page.text(), &a.t).remove(0);
-    assert_eq!(page.quads(r), b.q);
+    assert_eq!(page.quads(r), b.q, "the boxes cover the quoted text on the new page");
 }
 
 #[test]
 fn damaged_files_are_errors_not_crashes() {
     let mut bytes = fixture("text.pdf");
     bytes.truncate(bytes.len() / 2);
-    // A truncated file either opens with what can be read, or says it can't.
-    let _ = extract(&bytes);
+    let _result = extract(&bytes);
     assert!(PdfDoc::open(b"%PDF-1.4\n garbage".to_vec()).is_err() || extract(b"%PDF-1.4\n garbage").is_ok());
     assert!(PdfDoc::open(b"not a pdf at all".to_vec()).is_err());
 }
+
+const RELEASE_BUDGET_MS: f64 = 50.0;
+const TEN_TIMES_THE_RELEASE_BUDGET_MS: f64 = 10.0 * RELEASE_BUDGET_MS;
 
 #[test]
 fn extraction_speed() {
@@ -135,8 +130,7 @@ fn extraction_speed() {
         doc.page_text(i).unwrap();
     }
     let per_page = t.elapsed().as_secs_f64() * 1000.0 / doc.page_count() as f64;
-    // `docs/design/0.9.md` §9: ≤ 50 ms a page in release; a dev build of this crate gets slack.
-    assert!(per_page < 500.0, "{per_page:.1} ms a page");
+    assert!(per_page < TEN_TIMES_THE_RELEASE_BUDGET_MS, "{per_page:.1} ms a page");
     eprintln!("text extraction: {per_page:.1} ms a page (dev build)");
 }
 
@@ -153,7 +147,6 @@ fn renders_pages_and_survives_odd_files() {
     assert!(quire_pdf::render_page(&doc, 9, 1.0).is_err(), "no such page");
 }
 
-/// A one-page PDF with the given `/MediaBox` text and a valid xref table.
 #[cfg(feature = "render")]
 fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
     let objs = [
@@ -181,7 +174,6 @@ fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
 #[test]
 fn page_size_limits_hold_for_any_media_box() {
     use quire_pdf::{MAX_PIXELS, MAX_SIDE, page_scale};
-    // The arithmetic, with nothing to render.
     assert_eq!(page_scale(1.0, 612.0, 792.0), Some(1.0));
     for (w, h) in [(20_000.0, 20_000.0), (1.0e9, 1.0e9), (200_000.0, 200_000.0), (f32::MAX, f32::MAX), (8_000.0, 8_000.0)] {
         let s = page_scale(300.0 / 72.0, w, h).expect("a big page is scaled down, not refused");
@@ -194,16 +186,17 @@ fn page_size_limits_hold_for_any_media_box() {
     }
     assert!(page_scale(f32::NAN, 100.0, 100.0).is_some_and(f32::is_finite));
     assert!(page_scale(f32::INFINITY, 100.0, 100.0).is_some_and(|s| s <= MAX_SIDE / 100.0));
-    // A tiny page is scaled up to at least a pixel a side.
-    assert!(page_scale(1.0, 0.01, 0.01).is_some_and(|s| s * 0.01 >= 0.999));
+    assert!(page_scale(1.0, 0.01, 0.01).is_some_and(|s| s * 0.01 >= 0.999), "a tiny page is scaled up to a pixel a side");
 }
+
+#[cfg(feature = "render")]
+const STACK_OF_AN_ORDINARY_THREAD: usize = 2 << 20;
 
 #[cfg(feature = "render")]
 #[test]
 fn rendering_a_hostile_media_box_stays_small_or_fails() {
-    // On a normal-size stack, as the app calls it.
     std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(STACK_OF_AN_ORDINARY_THREAD)
         .spawn(|| {
             for mb in [
                 "[0 0 20000 20000]",
@@ -216,7 +209,12 @@ fn rendering_a_hostile_media_box_stays_small_or_fails() {
             ] {
                 let Ok(doc) = PdfDoc::open(pdf_with_media_box(mb)) else { continue };
                 if let Ok(img) = quire_pdf::render_page(&doc, 0, 300.0 / 72.0) {
-                    assert!(u64::from(img.width) * u64::from(img.height) <= 40_000_000, "{mb}: {}x{}", img.width, img.height);
+                    assert!(
+                        u64::from(img.width) * u64::from(img.height) <= quire_pdf::MAX_PIXELS as u64,
+                        "{mb}: {}x{}",
+                        img.width,
+                        img.height
+                    );
                     assert_eq!(img.rgba.len(), img.width as usize * img.height as usize * 4, "{mb}");
                 }
             }

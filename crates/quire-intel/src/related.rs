@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Related notes" by TF-IDF cosine similarity over content terms.
 
 use std::collections::HashMap;
 
@@ -13,14 +12,11 @@ pub struct RelatedNote {
     pub path: NotePath,
     pub title: String,
     pub score: f32,
-    /// Already linked in either direction.
     pub linked: bool,
-    /// The strongest shared terms — the "why".
     pub because: Vec<String>,
 }
 
-/// How many notes use each content term, by term id.
-fn doc_freq(index: &Index) -> HashMap<TermId, u32> {
+fn notes_using_each_term(index: &Index) -> HashMap<TermId, u32> {
     let mut df: HashMap<TermId, u32> = HashMap::new();
     for r in index.records() {
         for (t, _) in &r.terms {
@@ -30,8 +26,6 @@ fn doc_freq(index: &Index) -> HashMap<TermId, u32> {
     df
 }
 
-/// A note's TF-IDF vector over its content terms, normalised, sorted by
-/// term id (so sums over it add in one order on every run).
 pub(crate) fn tfidf(rec: &NoteRecord, df: &HashMap<TermId, u32>, n: f32) -> Vec<(TermId, f32)> {
     let mut v: Vec<(TermId, f32)> = rec
         .terms
@@ -50,8 +44,8 @@ pub(crate) fn tfidf(rec: &NoteRecord, df: &HashMap<TermId, u32>, n: f32) -> Vec<
     v
 }
 
-/// The terms two sorted vectors share, with the product of their weights.
-fn shared_terms(a: &[(TermId, f32)], b: &[(TermId, f32)]) -> Vec<(TermId, f32)> {
+fn shared_terms(a_sorted: &[(TermId, f32)], b_sorted: &[(TermId, f32)]) -> Vec<(TermId, f32)> {
+    let (a, b) = (a_sorted, b_sorted);
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
     while i < a.len() && j < b.len() {
         match a[i].0.cmp(&b[j].0) {
@@ -71,14 +65,12 @@ pub fn related_notes(index: &Index, path: &NotePath, limit: usize) -> Vec<Relate
     related_notes_with(index, None, path, limit)
 }
 
-/// Related notes blending word overlap (TF-IDF) with meaning (semantic index)
-/// when one is available. `because` always lists the shared words.
 pub fn related_notes_with(index: &Index, semantic: Option<&SemanticIndex>, path: &NotePath, limit: usize) -> Vec<RelatedNote> {
     let sem: HashMap<NotePath, f32> = semantic.map_or_default(|s| s.related(path, 30).into_iter().collect());
     let Some(me) = index.get(path) else {
         return Vec::new();
     };
-    let df = doc_freq(index);
+    let df = notes_using_each_term(index);
     let n = index.len() as f32;
     let mine = tfidf(me, &df, n);
     if mine.is_empty() {

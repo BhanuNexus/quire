@@ -1,38 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Quire sync server: an HTTP API over an encrypted revision log.
-//!
-//! The server never sees note text or names; it orders revisions, rejects
-//! pushes made against a stale head, and wakes waiting devices.
-//!
-//! | Method and path | What it does |
-//! |---|---|
-//! | `GET /health` | `ok` (no token needed) |
-//! | `GET /v1/info` | `{"protocol":{"min":1,"max":2},"server":"0.9.0"}` (no token needed) |
-//! | `GET /v1/spaces` | List spaces (id, created, revision count), so a new device can pick one |
-//! | `POST /v1/spaces` | Create a space with its wrapped key |
-//! | `GET /v1/spaces/{space}/key` | The wrapped key, so a new device can join |
-//! | `PUT /v1/spaces/{space}/key` | Replace it (passphrase change) |
-//! | `GET /v1/spaces/{space}/changes?after=N&limit=M` | Revisions after `N` |
-//! | `POST /v1/spaces/{space}/revisions` | Push one revision: 200 accepted, 409 with the current head |
-//! | `POST /v1/spaces/{space}/revisions/batch` | Push up to 1,000 revisions in one transaction (0.14; `features: ["batch-push"]` in `info`) |
-//! | `GET /v1/spaces/{space}/wait?after=N&timeout=S` | Long-poll until the log passes `N` |
-//! | `PUT /v1/spaces/{space}/min_protocol` | `{"min": 2}`: refuse older clients for this space (never lowered) |
-//! | `GET /v1/spaces/{space}/min_protocol` | `{"min": N}` (0.13) |
-//! | `POST /v1/spaces/{space}/devices` | `{"device": id}` → `{"token": …}`: a token for one device (server token only; 0.13) |
-//! | `GET /v1/spaces/{space}/devices` | Devices: enrolled, removed, newest revision, their own record (0.13) |
-//! | `PUT /v1/spaces/{space}/devices/{device}/record` | A device's record about itself, by that device (0.13) |
-//! | `DELETE /v1/spaces/{space}/devices/{device}` | Remove a device: its token stops working (0.13) |
-//! | `GET /v1/spaces/{space}/keys` | The vault's key records (0.13) |
-//! | `PUT /v1/spaces/{space}/keys/{epoch}` | Add the next key record; `409` if another came first (0.13) |
-//!
-//! Every `/v1` request except `info` needs `Authorization: Bearer <token>`:
-//! the server's token, or (0.13) a device token for that space. A space at
-//! protocol 3 takes device tokens only, except to make one; a removed
-//! device's token gets `403`.
-//! Clients name their protocol in `Quire-Sync-Protocol` (absent: 1, Quire
-//! 0.8). A client older than its space's minimum gets `426` with
-//! `{"error": …, "min": N}`.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
@@ -52,8 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use quire_sync::protocol::{
-    BATCH_FEATURE, BatchRequest, BatchResponse, MIN_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo,
+    BATCH_FEATURE, BatchRequest, BatchResponse, HARDENED_PROTOCOL, MIN_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo,
 };
+use quire_sync::transport::BATCH_BYTES;
 use quire_sync::{FileId, PushOutcome, Revision, SpaceId, WrappedKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,29 +30,19 @@ use tokio::sync::watch;
 
 pub use store::{Store, StoreError};
 
-/// Largest request body: one revision of a big note.
 pub const MAX_BODY: usize = 32 * 1024 * 1024;
-/// Largest batch push body: twice what a client sends (4 MiB), so a
-/// client never meets it; a proxy in front may refuse less (`413`), and
-/// the client halves its batches then.
-pub const MAX_BATCH_BODY: usize = 8 * 1024 * 1024;
-/// Most revisions in one batch push.
+pub const MAX_BATCH_BODY: usize = 2 * BATCH_BYTES;
 pub const MAX_BATCH: usize = 1000;
-/// Most revisions returned by one `changes` call.
 pub const MAX_PAGE: u32 = 1000;
-/// Longest a `wait` call is held open.
 pub const MAX_WAIT: Duration = Duration::from_secs(55);
-/// Most of a request body the server reads and drops after answering
-/// without it (a refusal), and how long it waits for it: see
-/// [`read_the_rest`]. A batch, the largest body a client sends, fits.
-const DRAIN_MAX: usize = MAX_BATCH_BODY;
-const DRAIN_TIME: Duration = Duration::from_secs(10);
+const UNREAD_BODY_DRAIN_MAX: usize = MAX_BATCH_BODY;
+const UNREAD_BODY_DRAIN_TIME: Duration = Duration::from_secs(10);
+const PROTOCOL_OF_CLIENTS_THAT_NAME_NONE: u32 = 1;
 
 pub struct AppState {
     store: Store,
     token_hash: [u8; 32],
-    /// Latest log position per space, for waking long-polls.
-    bells: Mutex<HashMap<String, watch::Sender<u64>>>,
+    latest_seq_bells: Mutex<HashMap<String, watch::Sender<u64>>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -95,35 +53,37 @@ impl std::fmt::Debug for AppState {
 
 impl AppState {
     pub fn new(store: Store, token: &str) -> Self {
-        Self { store, token_hash: Sha256::digest(token.as_bytes()).into(), bells: Mutex::new(HashMap::new()) }
+        Self { store, token_hash: Sha256::digest(token.as_bytes()).into(), latest_seq_bells: Mutex::new(HashMap::new()) }
     }
 
-    /// The database (to compact it).
     pub const fn store(&self) -> &Store {
         &self.store
     }
 
     fn bell(&self, space: &SpaceId) -> watch::Sender<u64> {
-        let mut bells = self.bells.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut bells = self.latest_seq_bells.lock().unwrap_or_else(PoisonError::into_inner);
         bells.entry(space.0.clone()).or_insert_with(|| watch::channel(0).0).clone()
     }
 }
 
-/// The HTTP application, ready to serve.
 pub fn app(state: Arc<AppState>) -> Router {
-    app_with(state, true)
+    app_with(state, BatchPush::Offered)
 }
 
-/// The application as Quire 0.13 served it (no batch push): for tests of
-/// mixed fleets.
 #[doc(hidden)]
 pub fn app_0_13(state: Arc<AppState>) -> Router {
-    app_with(state, false)
+    app_with(state, BatchPush::UnknownAsIn0_13)
 }
 
-fn app_with(state: Arc<AppState>, batches: bool) -> Router {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchPush {
+    Offered,
+    UnknownAsIn0_13,
+}
+
+fn app_with(state: Arc<AppState>, batches: BatchPush) -> Router {
     let mut api = routes_0_8();
-    if batches {
+    if batches == BatchPush::Offered {
         api = api.route("/spaces/{space}/revisions/batch", post(push_batch).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)));
     }
     let api = api
@@ -135,19 +95,24 @@ fn app_with(state: Arc<AppState>, batches: bool) -> Router {
         .route("/spaces/{space}/keys/{epoch}", put(put_key_record))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_protocol))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_token))
-        .route("/info", if batches { get(info) } else { get(info_0_13) });
+        .route(
+            "/info",
+            match batches {
+                BatchPush::Offered => get(info),
+                BatchPush::UnknownAsIn0_13 => get(info_0_13),
+            },
+        );
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .nest("/v1", api)
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(middleware::from_fn(read_the_rest))
+        .layer(middleware::from_fn(answer_then_drain_unread_body))
         .with_state(state)
 }
 
-/// A request body as the handler reads it: relayed by [`read_the_rest`].
-struct Relay(tokio::sync::mpsc::Receiver<Result<http_body::Frame<Bytes>, axum::Error>>);
+struct RelayedBody(tokio::sync::mpsc::Receiver<Result<http_body::Frame<Bytes>, axum::Error>>);
 
-impl HttpBody for Relay {
+impl HttpBody for RelayedBody {
     type Data = Bytes;
     type Error = axum::Error;
 
@@ -156,36 +121,25 @@ impl HttpBody for Relay {
     }
 }
 
-/// Read the part of a request body that its answer did not need.
-///
-/// A refusal (a wrong token, an old client, a body over the limit) is
-/// answered before the body is read. Closing a connection with bytes
-/// unread makes the system reset it (macOS at once, Linux once the client
-/// writes again), and a client that sends its whole body before it reads,
-/// as `ureq` does, then sees a cut connection instead of the answer: a
-/// removed device pushing a large batch was told "connection cut", not
-/// "this device was removed". So the handler gets the body through a
-/// relay; once it lets go, the rest is read and dropped, up to
-/// [`DRAIN_MAX`] bytes and [`DRAIN_TIME`], while the answer is sent. A
-/// request whose body is already at its end (a GET) goes straight on.
-async fn read_the_rest(req: Request, next: Next) -> Response {
+async fn answer_then_drain_unread_body(req: Request, next: Next) -> Response {
     let (parts, mut body) = req.into_parts();
-    if body.is_end_stream() {
+    let nothing_to_drain = body.is_end_stream();
+    if nothing_to_drain {
         return next.run(Request::from_parts(parts, body)).await;
     }
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
-        let mut tx = Some(tx);
+        let mut handler = Some(tx);
         let mut deadline = None;
         let mut dropped = 0usize;
         loop {
             let next = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
-            let frame = match (&tx, deadline) {
+            let frame = match (&handler, deadline) {
                 (Some(t), _) => tokio::select! {
                     f = next => f,
                     () = t.closed() => {
-                        tx = None;
-                        deadline = Some(tokio::time::Instant::now() + DRAIN_TIME);
+                        handler = None;
+                        deadline = Some(tokio::time::Instant::now() + UNREAD_BODY_DRAIN_TIME);
                         continue;
                     }
                 },
@@ -196,26 +150,25 @@ async fn read_the_rest(req: Request, next: Next) -> Response {
                 (None, None) => return,
             };
             let Some(frame) = frame else { return };
-            let frame = match &tx {
+            let frame = match &handler {
                 Some(t) => match t.send(frame).await {
                     Ok(()) => continue,
                     Err(unread) => {
-                        tx = None;
-                        deadline = Some(tokio::time::Instant::now() + DRAIN_TIME);
+                        handler = None;
+                        deadline = Some(tokio::time::Instant::now() + UNREAD_BODY_DRAIN_TIME);
                         unread.0
                     }
                 },
                 None => frame,
             };
-            // A broken body has nothing more to read.
             let Ok(frame) = frame else { return };
             dropped += frame.data_ref().map_or(0, Bytes::len);
-            if dropped > DRAIN_MAX {
+            if dropped > UNREAD_BODY_DRAIN_MAX {
                 return;
             }
         }
     });
-    next.run(Request::from_parts(parts, Body::new(Relay(rx)))).await
+    next.run(Request::from_parts(parts, Body::new(RelayedBody(rx)))).await
 }
 
 fn routes_0_8() -> Router<Arc<AppState>> {
@@ -228,8 +181,6 @@ fn routes_0_8() -> Router<Arc<AppState>> {
         .route("/spaces/{space}/files/{file}", get(file_history))
 }
 
-/// The application as Quire 0.8 served it (no `/v1/info`, no minimums):
-/// for tests of mixed fleets.
 #[doc(hidden)]
 pub fn app_0_8(state: Arc<AppState>) -> Router {
     let api = routes_0_8().route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_token));
@@ -248,12 +199,14 @@ async fn info_0_13() -> Json<ServerInfo> {
     Json(ServerInfo { protocol: ProtocolRange { min: MIN_PROTOCOL, max: PROTOCOL }, server: "0.13.3".into(), features: Vec::new() })
 }
 
-/// The client's protocol: the header, or 1 (Quire 0.8 sends none).
 fn client_protocol(headers: &HeaderMap) -> u32 {
-    headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(1)
+    headers
+        .get(PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(PROTOCOL_OF_CLIENTS_THAT_NAME_NONE)
 }
 
-/// Refuse clients older than the space's minimum with `426`.
 async fn require_protocol(State(st): State<Arc<AppState>>, headers: HeaderMap, req: Request, next: Next) -> Response {
     let space = req.uri().path().strip_prefix("/spaces/").and_then(|r| r.split('/').next()).map(str::to_string);
     if let Some(space) = space.filter(|s| valid_id(s).is_ok()) {
@@ -285,13 +238,10 @@ async fn set_min_protocol(
     Ok(Json(serde_json::json!({ "min": now })))
 }
 
-/// Who made a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Caller {
-    /// The server's own token.
-    Admin,
-    /// A device token (0.13), for its space only.
-    Device(String),
+    ServerToken,
+    DeviceTokenOf(String),
 }
 
 fn deny(code: StatusCode, msg: &str) -> Response {
@@ -309,20 +259,18 @@ async fn require_token(State(st): State<Arc<AppState>>, headers: HeaderMap, mut 
     let space = path.strip_prefix("/spaces/").and_then(|r| r.split('/').next()).filter(|s| valid_id(s).is_ok()).map(str::to_string);
     let hash: [u8; 32] = Sha256::digest(given.as_bytes()).into();
     if bool::from(hash.ct_eq(&st.token_hash)) {
-        // A 0.13 space takes the server's token only to make a device token.
-        let enrolling = req.method() == axum::http::Method::POST && path.ends_with("/devices");
-        if let Some(sp) = space.filter(|_| !enrolling) {
+        let makes_a_device_token = req.method() == axum::http::Method::POST && path.ends_with("/devices");
+        if let Some(sp) = space.filter(|_| !makes_a_device_token) {
             let min = db(&st, move |s| s.min_protocol(&SpaceId(sp))).await.unwrap_or(1);
             if client_protocol(&headers) < min {
-                // An older Quire: tell it to update, whatever its token.
                 let body = serde_json::json!({ "error": "This vault now needs Quire 0.13 or later on every device.", "min": min });
                 return (StatusCode::UPGRADE_REQUIRED, Json(body)).into_response();
             }
-            if min >= quire_sync::protocol::HARDENED_PROTOCOL {
+            if min >= HARDENED_PROTOCOL {
                 return deny(StatusCode::FORBIDDEN, "This vault takes device tokens only: set this device up for sync again.");
             }
         }
-        req.extensions_mut().insert(Caller::Admin);
+        req.extensions_mut().insert(Caller::ServerToken);
         return next.run(req).await;
     }
     if given.is_empty() {
@@ -332,7 +280,7 @@ async fn require_token(State(st): State<Arc<AppState>>, headers: HeaderMap, mut 
     match owner {
         Some(o) if o.removed => deny(StatusCode::FORBIDDEN, "This device was removed from the sync vault."),
         Some(o) if space.as_deref() == Some(o.space.0.as_str()) => {
-            req.extensions_mut().insert(Caller::Device(o.device));
+            req.extensions_mut().insert(Caller::DeviceTokenOf(o.device));
             next.run(req).await
         }
         _ => deny(StatusCode::UNAUTHORIZED, "missing or wrong token"),
@@ -353,7 +301,6 @@ pub struct CreateSpace {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SpaceInfo {
     pub space: SpaceId,
-    /// Unix seconds.
     pub created: i64,
     pub revisions: u64,
 }
@@ -361,7 +308,6 @@ pub struct SpaceInfo {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Changes {
     pub revisions: Vec<Revision>,
-    /// The log's latest position (may be past the last revision returned).
     pub latest: u64,
 }
 
@@ -405,7 +351,6 @@ impl From<StoreError> for ApiError {
     }
 }
 
-/// Run blocking database work off the async threads.
 async fn db<T: Send + 'static>(
     st: &Arc<AppState>,
     f: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
@@ -441,7 +386,6 @@ async fn get_key(State(st): State<Arc<AppState>>, Path(space): Path<String>) -> 
     Ok(Json(db(&st, move |s| s.wrapped_key(&SpaceId(space))).await?))
 }
 
-/// Every version of one file, for history and restore.
 async fn file_history(State(st): State<Arc<AppState>>, Path((space, file)): Path<(String, String)>) -> Result<Json<Changes>, ApiError> {
     valid_id(&space)?;
     valid_id(&file)?;
@@ -481,7 +425,6 @@ async fn push(
     Json(rev): Json<Revision>,
 ) -> Result<Response, ApiError> {
     valid_id(&space)?;
-    // A device token writes as that device only.
     check_revision(caller.as_ref().map(|axum::Extension(c)| c), &rev)?;
     let sp = SpaceId(space);
     let sp2 = sp.clone();
@@ -495,8 +438,6 @@ async fn push(
     })
 }
 
-/// Check a pushed revision's ids and parents, and that a device token
-/// writes as its own device.
 fn check_revision(caller: Option<&Caller>, rev: &Revision) -> Result<(), ApiError> {
     for id in
         [&rev.file.0, &rev.rev.0, &rev.device.0].into_iter().chain(rev.parents.iter().map(|p| &p.0)).chain(rev.chain.iter().map(|p| &p.0))
@@ -506,7 +447,7 @@ fn check_revision(caller: Option<&Caller>, rev: &Revision) -> Result<(), ApiErro
     if rev.parents.len() > 2 || rev.chain.len() > quire_sync::protocol::CHAIN {
         return Err(ApiError(StatusCode::BAD_REQUEST, "too many parents".into()));
     }
-    if let Some(Caller::Device(d)) = caller
+    if let Some(Caller::DeviceTokenOf(d)) = caller
         && *d != rev.device.0
     {
         return Err(ApiError(StatusCode::FORBIDDEN, "a device token writes as its own device only".into()));
@@ -514,12 +455,6 @@ fn check_revision(caller: Option<&Caller>, rev: &Revision) -> Result<(), ApiErro
     Ok(())
 }
 
-/// Push up to [`MAX_BATCH`] revisions in one transaction (0.14). Refused
-/// whole, nothing stored, when any revision is malformed (`400`), written
-/// as another device (`403`) or sealed under an older key epoch (`422`).
-/// A revision stored already, the same bytes from the same device (the
-/// batch sent again after its reply was lost), is accepted at the position
-/// it has.
 async fn push_batch(
     State(st): State<Arc<AppState>>,
     caller: Option<axum::Extension<Caller>>,
@@ -577,14 +512,12 @@ pub struct Enrolled {
     pub token: String,
 }
 
-/// Without the token.
 impl std::fmt::Debug for Enrolled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Enrolled { .. }")
     }
 }
 
-/// A token for one device (server token only).
 async fn enroll(
     State(st): State<Arc<AppState>>,
     caller: Option<axum::Extension<Caller>>,
@@ -593,7 +526,7 @@ async fn enroll(
 ) -> Result<Json<Enrolled>, ApiError> {
     valid_id(&space)?;
     valid_id(&body.device)?;
-    if !matches!(caller, Some(axum::Extension(Caller::Admin))) {
+    if !matches!(caller, Some(axum::Extension(Caller::ServerToken))) {
         return Err(ApiError(StatusCode::FORBIDDEN, "device tokens are made with the server's token".into()));
     }
     let token = db(&st, move |s| s.enroll(&SpaceId(space), &body.device)).await?;
@@ -613,7 +546,7 @@ async fn put_device_record(
 ) -> Result<StatusCode, ApiError> {
     valid_id(&space)?;
     valid_id(&device)?;
-    if matches!(&caller, Some(axum::Extension(Caller::Device(d))) if *d != device) {
+    if matches!(&caller, Some(axum::Extension(Caller::DeviceTokenOf(d))) if *d != device) {
         return Err(ApiError(StatusCode::FORBIDDEN, "a device publishes its own record only".into()));
     }
     let json = record.to_string();
@@ -624,7 +557,6 @@ async fn put_device_record(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Remove a device: its token is refused from now on.
 async fn remove_device(
     State(st): State<Arc<AppState>>,
     caller: Option<axum::Extension<Caller>>,
@@ -632,7 +564,7 @@ async fn remove_device(
 ) -> Result<StatusCode, ApiError> {
     valid_id(&space)?;
     valid_id(&device)?;
-    if matches!(&caller, Some(axum::Extension(Caller::Device(d))) if *d == device) {
+    if matches!(&caller, Some(axum::Extension(Caller::DeviceTokenOf(d))) if *d == device) {
         return Err(ApiError(StatusCode::FORBIDDEN, "a device can't remove itself; turn sync off there".into()));
     }
     db(&st, move |s| s.remove_device(&SpaceId(space), &device)).await?;
@@ -661,4 +593,23 @@ async fn put_key_record(
     }
     db(&st, move |s| s.put_key_record(&SpaceId(space), epoch, &json)).await?;
     Ok(StatusCode::CREATED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_holds_a_token() {
+        let enrolled = Enrolled { token: "qd_secret".into() };
+        assert_eq!(format!("{enrolled:?}"), "Enrolled { .. }");
+        let state = Store::in_memory().map(|store| AppState::new(store, "server-secret"));
+        assert!(state.is_ok_and(|state| format!("{state:?}") == "AppState"));
+    }
+
+    #[test]
+    fn a_batch_as_large_as_a_client_sends_always_fits() {
+        assert_eq!(MAX_BATCH_BODY, 8 * 1024 * 1024);
+        const { assert!(MAX_BATCH_BODY > BATCH_BYTES && UNREAD_BODY_DRAIN_MAX >= BATCH_BYTES) };
+    }
 }
