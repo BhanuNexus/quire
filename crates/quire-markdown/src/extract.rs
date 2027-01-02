@@ -148,6 +148,55 @@ fn strip_wikilinks(s: &str) -> String {
     out
 }
 
+#[derive(Default)]
+struct Prose {
+    text: String,
+    in_code_block: bool,
+    in_meta: bool,
+}
+
+impl Prose {
+    fn event(&mut self, ev: &Event<'_>) {
+        match ev {
+            Event::Start(Tag::CodeBlock(_)) => self.in_code_block = true,
+            Event::End(TagEnd::CodeBlock) => self.in_code_block = false,
+            Event::Start(Tag::MetadataBlock(_)) => self.in_meta = true,
+            Event::End(TagEnd::MetadataBlock(_)) => self.in_meta = false,
+            Event::Text(t) | Event::Code(t) if !self.in_meta && !self.in_code_block => self.text.push_str(t),
+            Event::SoftBreak | Event::HardBreak => self.text.push(' '),
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::TableCell) => self.text.push('\n'),
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> String {
+        // Callout markers (`[!tip]-`) and paragraph ids (`^id`) aren't prose.
+        if self.text.contains("[!") || self.text.contains('^') {
+            self.text = self
+                .text
+                .split('\n')
+                .map(|line| {
+                    let line = crate::callout::parse_header(&format!("> {line}")).map_or(line, |h| &line[h.marker.end - 2..]);
+                    crate::callout::block_id(line).map_or_else(|| line.to_string(), |(r, _)| line[..r.start].to_string())
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        // Wikilink syntax leaks into plain text as `[[x|y]]`; keep only what readers see.
+        strip_wikilinks(&self.text)
+    }
+}
+
+/// [`Extracted::plain`] alone.
+pub fn prose(src: &str) -> String {
+    let mut prose = Prose::default();
+    let parsed = crate::parse_source(src);
+    for ev in Parser::new_ext(&parsed, crate::options()) {
+        prose.event(&ev);
+    }
+    prose.finish()
+}
+
 pub fn extract(src: &str) -> Extracted {
     let mut out = Extracted { front_matter: frontmatter::parse(src), ..Default::default() };
     let mut outliner = crate::outline::Outliner::default();
@@ -155,13 +204,13 @@ pub fn extract(src: &str) -> Extracted {
 
     let mut link_stack: Vec<(Range<usize>, String, String)> = Vec::new();
     let mut in_task: Option<(bool, usize, String)> = None;
-    let mut in_code_block = false;
-    let mut in_meta = false;
+    let mut prose = Prose::default();
 
     let parsed = crate::parse_source(src);
     for (ev, range) in Parser::new_ext(&parsed, crate::options()).into_offset_iter() {
         outliner.event(&ev, &range);
         verbatim.event(src, &ev, &range);
+        prose.event(&ev);
         match ev {
             Event::Start(Tag::Link { link_type, dest_url, .. }) => {
                 let dest = if link_type == LinkType::Email { format!("mailto:{dest_url}") } else { dest_url.to_string() };
@@ -178,10 +227,6 @@ pub fn extract(src: &str) -> Extracted {
                     out.links.push(link);
                 }
             }
-            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
-            Event::End(TagEnd::CodeBlock) => in_code_block = false,
-            Event::Start(Tag::MetadataBlock(_)) => in_meta = true,
-            Event::End(TagEnd::MetadataBlock(_)) => in_meta = false,
             Event::TaskListMarker(done) => in_task = Some((done, range.start, String::new())),
             Event::End(TagEnd::Paragraph | TagEnd::Item) => {
                 if let Some((done, offset, text)) = in_task.take() {
@@ -191,10 +236,9 @@ pub fn extract(src: &str) -> Extracted {
                     crate::tasks::parse_meta(&src[line_start..line_end], offset - line_start, &mut task);
                     out.tasks.push(task);
                 }
-                out.plain.push('\n');
             }
             Event::Text(t) | Event::Code(t) => {
-                if in_meta {
+                if prose.in_meta {
                     continue;
                 }
                 if let Some((_, _, d)) = link_stack.last_mut() {
@@ -203,35 +247,18 @@ pub fn extract(src: &str) -> Extracted {
                 if let Some((_, _, text)) = in_task.as_mut() {
                     text.push_str(&t);
                 }
-                if !in_code_block {
-                    out.plain.push_str(&t);
-                }
             }
             Event::SoftBreak | Event::HardBreak => {
                 if let Some((_, _, text)) = in_task.as_mut() {
                     text.push(' ');
                 }
-                out.plain.push(' ');
             }
-            Event::End(TagEnd::Heading(_) | TagEnd::TableCell) => out.plain.push('\n'),
             _ => {}
         }
     }
 
     out.headings = outliner.out;
 
-    // Callout markers (`[!tip]-`) and paragraph ids (`^id`) aren't prose.
-    if out.plain.contains("[!") || out.plain.contains('^') {
-        out.plain = out
-            .plain
-            .split('\n')
-            .map(|line| {
-                let line = crate::callout::parse_header(&format!("> {line}")).map_or(line, |h| &line[h.marker.end - 2..]);
-                crate::callout::block_id(line).map_or_else(|| line.to_string(), |(r, _)| line[..r.start].to_string())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
     let verbatim = verbatim.finish();
     let mut tags: Vec<String> = out.front_matter.as_ref().map_or_default(FrontMatter::tags);
     for inline in scan_with(src, &verbatim) {
@@ -257,8 +284,7 @@ pub fn extract(src: &str) -> Extracted {
     let mut seen = std::collections::HashSet::new();
     out.tags = tags.into_iter().filter(|t| seen.insert(t.to_lowercase())).collect();
 
-    // Wikilink syntax leaks into plain text as `[[x|y]]`; keep only what readers see.
-    out.plain = strip_wikilinks(&out.plain);
+    out.plain = prose.finish();
     let words = words(&out.plain).count();
     out.stats = Stats { words, chars: src.chars().count(), lines: src.lines().count(), reading_minutes: words.div_ceil(230) };
     out
@@ -288,5 +314,14 @@ mod tests {
         assert!(e.stats.words >= 10);
         assert!(!e.plain.contains("ignored"));
         assert!(e.plain.contains("See undo,") && !e.plain.contains('|'));
+    }
+
+    #[test]
+    fn prose_alone_and_headings_alone_are_what_extract_gives() {
+        for note in crate::test_notes::fixture_notes().iter().map(String::as_str).chain([NOTE]) {
+            let e = extract(note);
+            assert_eq!(prose(note), e.plain);
+            assert_eq!(crate::outline(note), e.headings);
+        }
     }
 }

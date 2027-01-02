@@ -41,7 +41,7 @@ pub mod tasks;
 mod test_notes;
 mod words;
 
-pub use extract::{Extracted, Link, LinkKind, Stats, Task, extract};
+pub use extract::{Extracted, Link, LinkKind, Stats, Task, extract, prose};
 pub use frontmatter::{FrontMatter, Kind, Value};
 pub use outline::{Heading, outline};
 pub use scan::{Inline, WikiLink, scan_inlines, verbatim_ranges};

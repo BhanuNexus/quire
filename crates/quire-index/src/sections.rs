@@ -17,7 +17,7 @@ use quire_vault::NotePath;
 
 use crate::Keep;
 use crate::actor::IndexService;
-use crate::chunk::parts;
+use crate::chunk::parts_under;
 use crate::fulltext::{DocId, Query, snippet};
 use crate::index::Index;
 use crate::scope::ScopeRead;
@@ -234,11 +234,11 @@ impl Index {
         let total: f32 = weights.iter().map(|w| w.1).sum::<f32>() + prefix.map_or(0.0, |p| p.1);
         let mut out = Vec::new();
         for (path, note_score) in notes {
-            let Some(src) = self.source(&path) else { continue };
+            let (Some(rec), Some(src)) = (self.get(&path), self.source(&path)) else { continue };
             let prior = note_score / top;
             let mut best_empty: Option<Cand> = None;
             let mut any = false;
-            for part in parts(src) {
+            for part in parts_under(src, &rec.headings) {
                 let range = trimmed(src, &part.range);
                 if range.is_empty() {
                     continue;
@@ -358,7 +358,7 @@ impl Index {
             .into_iter()
             .filter_map(|c| {
                 let src = self.source(&c.path)?;
-                let plain = quire_markdown::extract(&src[c.range.clone()]).plain;
+                let plain = quire_markdown::prose(&src[c.range.clone()]);
                 let (snip, _) = snippet(plain.trim(), &terms, 160);
                 Some(SectionHit {
                     lines: self.lines_of(&c.path, &c.range),

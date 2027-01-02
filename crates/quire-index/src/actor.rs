@@ -1677,8 +1677,8 @@ fn chunks_of(index: &RwLock<Index>, paths: &[NotePath]) -> Vec<crate::chunk::Chu
     for part in paths.chunks(SEMANTIC_NOTES_PER_LOCK) {
         let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         for p in part {
-            if let Some(s) = ix.source(p) {
-                chunks.extend(crate::chunk::chunk_note(p, s));
+            if let (Some(rec), Some(s)) = (ix.get(p), ix.source(p)) {
+                chunks.extend(crate::chunk::chunk_under(p, s, &rec.headings));
             }
         }
     }
