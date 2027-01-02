@@ -15,6 +15,7 @@ pub enum Command {
     PrevTab,
     RenameNote,
     DeleteNote,
+    EmptyTrash,
     ExportHtml,
     CopyAsHtml,
     ExportPdf,
@@ -391,6 +392,7 @@ commands! {
     PrevTab,          "Note",   "Previous tab",                   [cmd_shift("Tab")], false;
     RenameNote,       "Note",   "Rename note (updates links)…",   [bare("F2")], true;
     DeleteNote,       "Note",   "Move note to trash",             [], true;
+    EmptyTrash,       "Note",   "Empty trash…",                   [], false;
     ExportHtml,       "Note",   "Export as HTML",                 [cmd_shift("E")], true;
     CopyAsHtml,       "Note",   "Copy as HTML",                   [], true;
     ExportPdf,        "Note",   "Export as PDF",                  [cmd_alt("E")], true;

@@ -47,6 +47,7 @@ impl Workspace {
             C::OpenVault => return Some(UiRequest::OpenVault),
             C::RenameNote => return Some(UiRequest::Rename),
             C::DeleteNote => return Some(UiRequest::ConfirmDelete),
+            C::EmptyTrash => return self.vault.is_some().then_some(UiRequest::Feature(cmd)),
             C::Find | C::FindReplace => {
                 self.find.open = true;
                 self.find.replace_mode = cmd == C::FindReplace;

@@ -80,6 +80,7 @@ pub mod templates_ui_state;
 #[cfg(test)]
 mod test_storage;
 pub mod themes;
+pub mod trash;
 pub mod trust_jobs;
 pub mod updates;
 pub mod vault_sync;
