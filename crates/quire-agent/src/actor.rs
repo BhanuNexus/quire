@@ -107,6 +107,14 @@ impl Actor {
         Self::new(ActorKind::Human, "human", "You", Via::App, device)
     }
 
+    /// Whoever ran a `quire-cli` command on this device: the person, or an agent with a shell.
+    /// Quire can't tell, so the id is `human?`, like the id of an agent that only named itself.
+    pub fn command_line(device: &str) -> Self {
+        let mut a = Self::new(ActorKind::Human, "human?", "Command line", Via::Cli, device);
+        a.unverified = true;
+        a
+    }
+
     /// An agent, e.g. `Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, device)`.
     pub fn agent(id: impl Into<String>, label: impl Into<String>, via: Via, device: &str) -> Self {
         Self::new(ActorKind::Agent, id, label, via, device)

@@ -401,7 +401,7 @@ permissions (0644 for new files).
 
 ## 12. v3 "Trust & reach": design
 
-Scope comes from ROADMAP.md §5 (v3). Working assumption until the product decisions in ROADMAP §7 are made: **offline by default**. No feature below makes a network call unless the user configures a provider.
+Scope comes from the v3 part of the roadmap of November 2026 (in this repository's Git history). The rule it set still holds: **offline by default**. No feature below makes a network call unless the user configures a provider.
 
 ### 12.1 AI providers (`quire-intel::llm`, `quire-app::secrets`)
 

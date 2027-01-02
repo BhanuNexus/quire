@@ -61,7 +61,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     for src in &sources {
         let body = src.text.split_once('\n').map_or(src.text.as_str(), |(_, b)| b);
         let note = ix.source(&src.path).unwrap_or_default();
-        let (untrusted, origin) = trust(cx, &src.path, note);
+        let (untrusted, origin) = trust_of_read(cx, &src.path, note);
         any_untrusted |= untrusted;
         if note.get(src.offset..src.end.max(src.offset)).is_some() {
             // The one or two sentences of the passage that answer the question.

@@ -20,7 +20,7 @@
 
 use quire_vault::{ContentHash, NotePath};
 
-use crate::actor::{Actor, Op, Provenance};
+use crate::actor::{Op, Provenance};
 use crate::change::WriteError;
 use crate::ids::ProposalId;
 use crate::ledger::LedgerEntry;
@@ -152,7 +152,7 @@ impl AgentStore {
     /// The provenance of a version the person made by accepting `p`'s
     /// suggestion (for `Document::next_save_provenance` and file writes).
     pub fn accepted_provenance(&self, p: &Proposal, text: &str) -> Provenance {
-        let mut prov = Provenance::new(Actor::human(&self.device().id), Op::Accept, text, self.now_ms());
+        let mut prov = Provenance::new(self.decider(), Op::Accept, text, self.now_ms());
         prov.accepted_from = Some(p.actor.clone());
         prov.proposal = Some(p.id.clone());
         prov.run.clone_from(&p.run);
@@ -206,7 +206,7 @@ impl AgentStore {
             // Without the version from before, an undo couldn't bring it back: no write then.
             vault.snapshot(path, &current, now - 1, true)?;
             let before = self.newest_snapshot(path);
-            vault.storage().write_atomic(path, text)?;
+            self.write_over(path, Some(&current), text)?;
             self.keep_version(path, text, now, Some(&self.accepted_provenance(p, text).to_json()));
             Ok((before, self.newest_snapshot(path)))
         })
@@ -304,7 +304,7 @@ impl AgentStore {
             if n == 0 {
                 continue;
             }
-            let mut e = LedgerEntry::new(Actor::human(&self.device().id), op, now).path(path);
+            let mut e = LedgerEntry::new(self.decider(), op, now).path(path);
             e.proposal = Some(p.id.clone());
             e.run.clone_from(&p.run);
             e.from = Some(p.actor.id.clone());
@@ -336,7 +336,7 @@ impl AgentStore {
         c.review = None;
         let op = if state == ChangeState::Rejected { Op::Reject } else { Op::Accept };
         self.settle(&store, &mut p)?;
-        let mut e = LedgerEntry::new(Actor::human(&self.device().id), op, self.now_ms()).path(subject);
+        let mut e = LedgerEntry::new(self.decider(), op, self.now_ms()).path(subject);
         e.proposal = Some(p.id.clone());
         e.from = Some(p.actor.id.clone());
         self.record(&e);
@@ -409,11 +409,11 @@ impl AgentStore {
             return Ok(Some(ChangeState::Rejected));
         }
         let now = self.now_ms();
-        let human = Actor::human(&self.device().id);
+        let human = self.decider();
         match c.op {
             ChangeOp::Create => {
                 let text = c.text.unwrap_or_default();
-                vault.storage().write_atomic(subject, &text)?;
+                self.write_over(subject, None, &text)?;
                 self.keep_version(subject, &text, now, Some(&self.accepted_provenance(&p, &text).to_json()));
                 self.log_decision(&p, Op::Accept, subject, Some(&text));
             }
@@ -422,7 +422,7 @@ impl AgentStore {
                 // Without the version from before, an undo couldn't bring it back: no delete then.
                 vault.snapshot(subject, &text, now - 1, true)?;
                 let snap = self.newest_snapshot(subject);
-                vault.trash(subject)?;
+                self.trash_over(subject, &text)?;
                 let mut e = LedgerEntry::new(human, Op::Delete, now).path(subject);
                 e.proposal = Some(p.id.clone());
                 e.from = Some(p.actor.id.clone());
@@ -462,7 +462,7 @@ impl AgentStore {
     }
 
     fn log_decision(&self, p: &Proposal, op: Op, path: &NotePath, text: Option<&str>) {
-        let mut e = LedgerEntry::new(Actor::human(&self.device().id), op, self.now_ms()).path(path);
+        let mut e = LedgerEntry::new(self.decider(), op, self.now_ms()).path(path);
         e.proposal = Some(p.id.clone());
         e.run.clone_from(&p.run);
         e.from = Some(p.actor.id.clone());
@@ -604,7 +604,7 @@ impl AgentStore {
             )]
             let _ = store.remove_archived(&current);
         }
-        let mut e = LedgerEntry::new(Actor::human(&self.device().id), Op::Revert, now);
+        let mut e = LedgerEntry::new(self.decider(), Op::Revert, now);
         e.proposal = Some(prior.id.clone());
         e.from = Some(prior.actor.id.clone());
         self.record(&e);
@@ -622,7 +622,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{Change, ChangeSet, DeviceInfo, FixedClock, SubmitOutcome, Via};
+    use crate::{Actor, Change, ChangeSet, DeviceInfo, FixedClock, SubmitOutcome, Via};
 
     /// L5: the proposal is recorded before the note is written, and a note
     /// that can't be written leaves the proposal as it was.

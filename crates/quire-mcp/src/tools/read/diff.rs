@@ -7,8 +7,8 @@
 use std::fmt::Write as _;
 
 use super::{
-    Access, Annotations, CallExt, ContentHash, Cursor, Start, Tool, ToolCx, ToolOutput, Value, bounds, existing, json, stale, tool,
-    unified, version_any,
+    Access, Annotations, CallExt, ContentHash, Cursor, Start, Tool, ToolCx, ToolOutput, Value, bounds, existing, fence_untrusted, json,
+    stale, tool, trust_of_read, unified, version_any,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -65,7 +65,12 @@ fn diff(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let end = (first + shown).min(lines.len());
     let u: String = lines.get(first..end).unwrap_or_default().concat();
     let next = (end < lines.len()).then(|| Cursor::at(end, version.clone()).encode());
-    let mut text = if whole.is_empty() { "No differences.".to_string() } else { u.clone() };
+    let (untrusted, origin) = trust_of_read(cx, &path, &to);
+    let mut text = match &u {
+        _ if whole.is_empty() => "No differences.".to_string(),
+        u if untrusted => fence_untrusted(&path, origin.as_deref(), u),
+        u => u.clone(),
+    };
     if let Some(c) = &next {
         write!(text, "\n… {} more lines; call diff again with cursor=\"{c}\"", lines.len() - end).expect("a String takes any text");
     }
