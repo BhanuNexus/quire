@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Front matter: spacing, key order, tags and "date modified". It is
-//! worked on as text, one entry at a time, so comments and values the
-//! reader doesn't know pass through byte for byte. Front matter that doesn't
-//! look like plain `key: value` lines is left exactly as it is.
 
 use std::collections::BTreeMap;
 
@@ -17,28 +13,20 @@ use super::rules::dominant_eol;
 pub(super) enum Result {
     Same,
     Changed(String),
-    /// Front matter is there but can't be worked on safely.
     Unreadable,
 }
 
-/// Byte range of the lines between the fences, if the note opens with front matter.
 fn locate(text: &str) -> Option<(usize, usize)> {
     frontmatter::fences(text).map(|f| (f.inner().start, f.inner().end))
 }
 
-/// Whether the first line is a `---` fence with trailing white space
-/// (`---  `). Such a note has no front matter for Quire's reader, but
-/// trimming those spaces would turn its first lines into front matter, so
-/// the linter leaves that block alone.
 fn loose_opener(text: &str) -> bool {
     text.lines().next().is_some_and(|l| l.trim_end() == "---" && !frontmatter::is_opening_line(l))
 }
 
 struct Entry {
     key: String,
-    /// Comments and blank lines above the key.
     lead: Vec<(String, String)>,
-    /// The key's line, then its continuation lines.
     lines: Vec<(String, String)>,
     block_scalar: bool,
 }
@@ -72,7 +60,6 @@ fn is_continuation(line: &str) -> bool {
     line.starts_with([' ', '\t']) || line == "-" || line.starts_with("- ")
 }
 
-/// Split the body into entries, or `None` if it isn't plain `key: value` lines.
 type Line = (String, String);
 
 fn entries(body: &str) -> Option<(Vec<Entry>, Vec<Line>)> {
@@ -96,7 +83,6 @@ fn entries(body: &str) -> Option<(Vec<Entry>, Vec<Line>)> {
         }
         if is_continuation(t) {
             let e = out.last_mut()?;
-            // Blank lines and comments just before belong to this entry.
             e.lines.append(&mut lead);
             e.lines.push(lines[i].clone());
             i += 1;
@@ -110,7 +96,6 @@ fn entries(body: &str) -> Option<(Vec<Entry>, Vec<Line>)> {
     Some((out, lead))
 }
 
-/// A `&anchor`, `*alias` or `<<` merge key anywhere in the front matter.
 fn has_anchor_or_alias(body: &str) -> bool {
     body.lines().any(|l| {
         let t = l.trim_start();
@@ -205,7 +190,6 @@ pub(super) fn tidy(text: &str, o: &Options) -> Result {
         }
     }
 
-    // YAML needs an anchor before its aliases, and sorting could swap them.
     let mut dup = has_anchor_or_alias(&text[start..end]);
     for (i, e) in list.iter().enumerate() {
         dup |= list[..i].iter().any(|p| p.key == e.key);
@@ -234,17 +218,13 @@ pub(super) fn tidy(text: &str, o: &Options) -> Result {
     if body == text[start..end] {
         return Result::Same;
     }
-    // A blank first line would stop it being front matter at all.
     if body.lines().next().is_some_and(|l| l.trim().is_empty()) && !text[start..end].lines().next().is_some_and(|l| l.trim().is_empty()) {
         return Result::Same;
     }
     Result::Changed(format!("{}{body}{}", &text[..start], &text[end..]))
 }
 
-/// Set `key` to `stamp` in the front matter (adding the key, or the front
-/// matter, if there is none).
 pub(super) fn set_modified(text: &str, key: &str, stamp: &str, eol: &str) -> Result {
-    // A stamp with a line break would write front matter lines of its own.
     if stamp.chars().any(char::is_control) || key.chars().any(char::is_control) {
         return Result::Unreadable;
     }
@@ -266,16 +246,10 @@ pub(super) fn set_modified(text: &str, key: &str, stamp: &str, eol: &str) -> Res
     }
 }
 
-/// The `tags` entry as a real YAML parser reads it, if that is a plain
-/// string or a list of plain strings and nothing in the text would be lost
-/// by writing it again: no comment, anchor, alias, tag, block scalar or
-/// flow map. Anything else is left byte for byte.
 fn real_tags(block: &str) -> Option<Value> {
     if block.contains(['&', '*', '!', '{', '}', '|', '>']) {
         return None;
     }
-    // A `#` that starts a word may be a comment. Quotes aren't tracked: a note that
-    // quotes a `#` is left alone too, which is the safe side.
     if block.lines().any(|l| l.trim_start().starts_with('#') || l.contains(" #") || l.contains("\t#")) {
         return None;
     }
@@ -301,7 +275,6 @@ fn real_tags(block: &str) -> Option<Value> {
     }
 }
 
-/// The front matter as a real YAML parser reads it: top-level keys to values.
 fn real_map(text: &str) -> Option<BTreeMap<String, Yaml>> {
     let (start, end) = locate(text)?;
     let docs = frontmatter::load_yaml(&text[start..end]).ok()?;
@@ -310,7 +283,6 @@ fn real_map(text: &str) -> Option<BTreeMap<String, Yaml>> {
         [] | [Yaml::Null] => {}
         [Yaml::Hash(h)] => {
             for (k, v) in h {
-                // Same key written twice: don't guess which one wins.
                 if out.insert(format!("{k:?}"), v.clone()).is_some() {
                     return None;
                 }
@@ -321,13 +293,10 @@ fn real_map(text: &str) -> Option<BTreeMap<String, Yaml>> {
     Some(out)
 }
 
-/// Whether the front matter is valid YAML (a note that isn't is left alone).
 pub(super) fn is_valid_yaml(text: &str) -> bool {
     real_map(text).is_some()
 }
 
-/// Tags written one way: items split, `#` and spaces tidied, lower-cased,
-/// sorted. Items that aren't strings keep their type, so `true` is not `"true"`.
 fn normal_tags(v: &Yaml) -> Option<Vec<String>> {
     let norm = |s: &str| {
         let items = Value::Str(s.to_string()).as_list();
@@ -355,9 +324,6 @@ fn normal_tags(v: &Yaml) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The front matter before and after means the same, as a real YAML parser
-/// reads it: every key has the same value. The one exception is `tags` when
-/// a tags rule is on: those need the same tags once written one way.
 pub(super) fn same_meaning(before: &str, after: &str, o: &Options) -> bool {
     let (Some(a), Some(b)) = (real_map(before), real_map(after)) else { return false };
     let tags_rule = o.tags_format != TagsFormat::Keep || o.tags_case != TagsCase::Keep;

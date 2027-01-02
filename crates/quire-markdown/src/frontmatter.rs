@@ -1,33 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A deliberately small YAML-subset front-matter reader and writer.
-//!
-//! Supports what note apps actually write: `key: value`, quoted strings,
-//! inline lists `key: [a, b]` and maps `key: {a: 1}`, block lists (`key:`
-//! then `- item` lines), nested maps (`author:` then indented `name: Ada`)
-//! and block scalars (`key: |`). Lists of maps and other shapes are kept as
-//! their raw text (shown read-only) rather than rejected.
-//!
-//! Writers change only the lines of the field they touch:
-//! [`set_field_path`], [`remove_field_path`], [`rename_field_path`] and
-//! [`edit_list_items`] leave every other byte of the note as it was.
-//!
-//! Where the block starts and ends is decided in one place, [`fences`]: any
-//! code that needs to know where front matter ends calls it, so the reader,
-//! the writers, the index, the linter and the spell checker always agree.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-/// A front-matter value. In JSON (agent change sets, view queries) it is a
-/// string, an array of strings or an object.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Str(String),
     List(Vec<String>),
-    /// A nested map (`author:` then indented `name: Ada`, or `{name: Ada}`).
     Map(BTreeMap<String, Self>),
 }
 
@@ -39,8 +21,6 @@ impl Value {
         }
     }
 
-    /// Strings are treated as one-element lists; comma-separated strings are split.
-    /// A map is not a list (empty).
     pub fn as_list(&self) -> Vec<String> {
         match self {
             Self::List(v) => v.clone(),
@@ -56,7 +36,6 @@ impl Value {
         }
     }
 
-    /// The value at a dotted path inside nested maps (`["author", "name"]`).
     pub fn at_path(&self, path: &[&str]) -> Option<&Self> {
         match path.split_first() {
             None => Some(self),
@@ -64,8 +43,6 @@ impl Value {
         }
     }
 
-    /// Every leaf under this value with its dotted path relative to it
-    /// (`("name", "Ada")`); a non-map is one leaf with an empty path.
     pub fn leaves(&self) -> Vec<(String, &Self)> {
         let mut out = Vec::new();
         walk_leaves("", self, &mut out);
@@ -88,7 +65,6 @@ fn walk_leaves<'a>(prefix: &str, v: &'a Value, out: &mut Vec<(String, &'a Value)
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FrontMatter {
     pub fields: BTreeMap<String, Value>,
-    /// Byte range of the whole block including `---` fences.
     pub range: Range<usize>,
 }
 
@@ -97,7 +73,6 @@ impl FrontMatter {
         self.fields.get(key)
     }
 
-    /// A value by dotted path: `get_path("author.name")`.
     pub fn get_path(&self, dotted: &str) -> Option<&Value> {
         if let Some(v) = self.fields.get(dotted) {
             return Some(v);
@@ -125,23 +100,17 @@ impl FrontMatter {
         ["aliases", "alias"].iter().filter_map(|k| self.get(k)).flat_map(Value::as_list).collect()
     }
 
-    /// The note's word-count goal (`goal: 1500`), shown in the status bar.
-    /// `None` unless it is a positive number.
     pub fn word_goal(&self) -> Option<usize> {
         self.get("goal").and_then(Value::as_str).and_then(parse_goal)
     }
 }
 
-/// A word-count goal: a positive number, digits optionally grouped with
-/// `,` or `_` (`1500`, `1,500`, `1500.0`), rounded to a whole word count.
-/// Anything else (text, zero, negative, `inf`) is no goal.
 pub fn parse_goal(s: &str) -> Option<usize> {
     let s: String = s.trim().chars().filter(|c| !matches!(c, ',' | '_')).collect();
     if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     let n = s.parse::<f64>().ok().filter(|n| n.is_finite())?.round();
-    // Below 2^52, so the cast is exact.
     (1.0..4_503_599_627_370_496.0).contains(&n).then_some(n as usize)
 }
 
@@ -156,8 +125,6 @@ fn unquote(s: &str) -> String {
     }
 }
 
-/// The inside of a double-quoted scalar: YAML's escapes (`\\n`, `\\t`,
-/// `\\"`, `\\uXXXX`, …). An unknown escape is kept as written.
 fn unescape_double(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
@@ -194,7 +161,6 @@ fn unescape_double(s: &str) -> String {
                     out.push(ch);
                     it = ahead;
                 } else {
-                    // Not a valid escape: the backslash stays as written.
                     out.push('\\');
                 }
                 continue;
@@ -209,20 +175,12 @@ fn unescape_double(s: &str) -> String {
     out
 }
 
-// ------------------------------------------------------------------ reader
-
-/// One line of the front-matter body.
 #[derive(Debug, Clone, Copy)]
 struct Line<'a> {
-    /// Byte offset of the line in the source.
     start: usize,
-    /// Byte offset just after the line, its newline included.
     end: usize,
-    /// Leading spaces (and tabs, which YAML forbids but people type).
     indent: usize,
-    /// The line without indentation, trailing whitespace or newline.
     text: &'a str,
-    /// The line without its newline.
     full: &'a str,
 }
 
@@ -240,59 +198,38 @@ impl Line<'_> {
     }
 }
 
-/// How a field is written, so writers can keep its style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
-    /// `key: value`
     Scalar,
-    /// `key: [a, b]`
     FlowList,
-    /// `key: {a: 1}`
     FlowMap,
-    /// `key:` then `- a` lines
     BlockList,
-    /// `key:` then indented `k: v` lines
     BlockMap,
-    /// `key: |` then text
     BlockScalar,
-    /// A list of maps or deeper nesting, kept as text
     Raw,
-    /// `key:` with nothing under it
     Empty,
 }
 
 #[derive(Debug, Clone)]
 struct Entry {
     key: String,
-    /// Index of the key's line.
     line: usize,
-    /// One past the last line that belongs to the field.
     end: usize,
     indent: usize,
     value: Value,
     shape: Shape,
-    /// The fields of a block map.
     children: Vec<Self>,
-    /// A flow value nested past [`MAX_NESTING`]: its deep part is kept as text.
     capped: bool,
 }
 
 impl Entry {
-    /// Whether the value is text the reader could not take apart (a list of
-    /// maps, or nesting past the limit): writers must not go through it.
     fn opaque(&self) -> bool {
         self.shape == Shape::Raw || self.capped
     }
 }
 
-/// An edit that would have to go through or rewrite a value kept as text.
-///
-/// Such a value (maps nested more than 64 deep, a list of maps) is not
-/// read into fields, so writing a field inside it would re-emit it from
-/// what was read and lose or change text. The note is left as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
-    /// The dotted path asked for.
     pub path: String,
 }
 
@@ -308,22 +245,16 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// The parsed block with positions, for writers.
 #[derive(Debug)]
 struct Doc<'a> {
     lines: Vec<Line<'a>>,
     entries: Vec<Entry>,
-    /// Byte offset of the closing fence line.
     close: usize,
-    /// End of the block (after the closing fence and its newline).
     block_end: usize,
     nl: &'static str,
-    /// Indentation step of nested maps (2 unless the file says otherwise).
     unit: usize,
 }
 
-/// Split `key: value`. `strict` requires `: ` or a trailing `:` (YAML);
-/// otherwise a bare `key:value` also counts, as Quire has always read it.
 fn split_key(text: &str, strict: bool) -> Option<(String, &str)> {
     if let Some(q) = text.chars().next().filter(|c| *c == '"' || *c == '\'') {
         let close = text[1..].find(q)? + 1;
@@ -340,8 +271,6 @@ fn split_key(text: &str, strict: bool) -> Option<(String, &str)> {
     Some((key.to_string(), text[at + 1..].trim()))
 }
 
-/// Split a flow collection's inside at top-level commas, respecting quotes
-/// and nested brackets. Returns trimmed parts with their byte ranges in `s`.
 fn split_flow(s: &str) -> Vec<(Range<usize>, &str)> {
     fn push<'a>(s: &'a str, a: usize, b: usize, out: &mut Vec<(Range<usize>, &'a str)>) {
         let part = &s[a..b];
@@ -370,12 +299,8 @@ fn split_flow(s: &str) -> Vec<(Range<usize>, &str)> {
     out
 }
 
-/// How deeply nested maps are read: deeper ones are kept as text. A note
-/// from anywhere (a synced or shared vault, an import) must not be able to
-/// exhaust the stack of whoever reads its properties.
 const MAX_NESTING: usize = 64;
 
-/// A value written on one line.
 fn parse_inline(v: &str) -> (Value, Shape, bool) {
     let mut capped = false;
     let (value, shape) = parse_inline_at(v, 0, &mut capped);
@@ -419,8 +344,6 @@ fn next_content(lines: &[Line<'_>], mut i: usize) -> Option<usize> {
     None
 }
 
-/// A block list starting at `j`: plain items give a list; maps or nesting
-/// keep the block's text. Returns the value, its shape and the end line.
 fn parse_seq(lines: &[Line<'_>], j: usize) -> (Value, Shape, usize) {
     let item_indent = lines[j].indent;
     let (mut items, mut complex, mut k, mut last) = (Vec::new(), false, j, j);
@@ -454,8 +377,6 @@ fn parse_seq(lines: &[Line<'_>], j: usize) -> (Value, Shape, usize) {
     }
 }
 
-/// The fields at `indent` starting at line `i`. Returns them and the line
-/// where the block ended.
 fn parse_entries(lines: &[Line<'_>], i: usize, indent: usize) -> (Vec<Entry>, usize) {
     parse_entries_at(lines, i, indent, 0)
 }
@@ -473,7 +394,6 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
         }
         let split = (l.indent == indent && !l.is_item()).then(|| split_key(l.text, false)).flatten();
         let Some((key, val)) = split else {
-            // A stray deeper line or an item without a key: belongs to the field above.
             if let Some(prev) = out.last_mut() {
                 let prev: &mut Entry = prev;
                 prev.end = i + 1;
@@ -521,7 +441,6 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
                     i = end;
                 }
                 Some(j) if lines[j].indent > indent && depth + 1 >= MAX_NESTING => {
-                    // Too deep to read as fields: the block's text, as written.
                     let mut last = j;
                     let mut k = j;
                     while k < lines.len() && (lines[k].is_blank_or_comment() || lines[k].indent > indent) {
@@ -558,45 +477,23 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
     (out, i)
 }
 
-/// Where a note's front matter is. Found by [`fences`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fences {
-    /// The opening `---` line with its line break: `0..4`, or `0..5` with CRLF.
     pub open: Range<usize>,
-    /// The closing line with its line break, if it has one.
     pub close: Range<usize>,
-    /// The opening line's line break, which writers use inside the block.
     pub nl: &'static str,
 }
 
 impl Fences {
-    /// The lines between the fences.
     pub const fn inner(&self) -> Range<usize> {
         self.open.end..self.close.start
     }
 
-    /// Where the body starts: just after the closing line.
     pub const fn body_start(&self) -> usize {
         self.close.end
     }
 }
 
-/// Where the front matter at the start of `src` is: the one rule for every
-/// reader and writer of front matter in Quire.
-///
-/// - **Opens:** the first line of the file is exactly `---`, ended by `\n`
-///   or `\r\n`. Nothing may come before it or after it on the line: a
-///   byte-order mark, a space, a blank line first or `---  ` means the note
-///   has no front matter.
-/// - **Closes:** at the first later line that is `---` or `...` once its
-///   line break and any trailing white space are taken off. A line that is
-///   indented (`  ---`) or longer (`----`, `--- x`) does not close it. The
-///   closing line may be the last line, with no line break.
-/// - **Unclosed:** with no closing line the note has no front matter, and
-///   the whole file is body.
-///
-/// [`is_opening_line`] and [`is_closing_line`] are the same tests, for code
-/// that reads one line at a time.
 pub fn fences(src: &str) -> Option<Fences> {
     let open_end = src.find('\n')? + 1;
     let first = &src[..open_end];
@@ -614,15 +511,10 @@ pub fn fences(src: &str) -> Option<Fences> {
     None
 }
 
-/// Whether `line`, a note's first line, opens front matter: `---` and its
-/// line break (`\n` or `\r\n`), or a line given without its break. See
-/// [`fences`].
 pub fn is_opening_line(line: &str) -> bool {
     matches!(line, "---" | "---\n" | "---\r\n" | "---\r")
 }
 
-/// Whether `line`, inside front matter, closes it: `---` or `...` once its
-/// line break and trailing white space are taken off. See [`fences`].
 pub fn is_closing_line(line: &str) -> bool {
     matches!(line.trim_end(), "---" | "...")
 }
@@ -645,7 +537,6 @@ fn parse_doc(src: &str) -> Option<Doc<'_>> {
     Some(Doc { lines, entries, close: f.close.start, block_end: f.close.end, nl: f.nl, unit })
 }
 
-/// Parse front matter at the very start of `src`, if present.
 pub fn parse(src: &str) -> Option<FrontMatter> {
     let doc = parse_doc(src)?;
     let mut fields = BTreeMap::new();
@@ -655,25 +546,16 @@ pub fn parse(src: &str) -> Option<FrontMatter> {
     Some(FrontMatter { fields, range: 0..doc.block_end })
 }
 
-/// Every top-level field in the order written, a key written twice included.
-///
-/// [`parse`] keeps the last of two fields with the same key. Code that must
-/// fail safe on a repeated key (any `trust: untrusted` wins) reads them all
-/// here. Empty without front matter.
 pub fn fields_in_order(src: &str) -> Vec<(String, Value)> {
     parse_doc(src).map_or_default(|doc| doc.entries.into_iter().map(|e| (e.key, e.value)).collect())
 }
 
-// ------------------------------------------------------------------ writer
-
-/// A front-matter edit: replace `range` (bytes of the source) with `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     pub range: Range<usize>,
     pub text: String,
 }
 
-/// Inferred type of a property, for the properties panel and views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Date,
@@ -681,7 +563,6 @@ pub enum Kind {
     Bool,
     List,
     Text,
-    /// Nested fields (`author.name`).
     Map,
 }
 
@@ -694,7 +575,6 @@ impl Value {
         }
     }
 
-    /// One-line display form: lists joined with ", ", maps in YAML flow form.
     pub fn display(&self) -> String {
         match self {
             Self::Str(s) => s.clone(),
@@ -703,7 +583,6 @@ impl Value {
         }
     }
 
-    /// YAML flow form: `a`, `[a, b]`, `{k: v, n: [x]}`.
     pub fn flow(&self) -> String {
         match self {
             Self::Str(s) => yaml_scalar(s),
@@ -729,7 +608,6 @@ pub fn kind_of(s: &str) -> Kind {
     }
 }
 
-/// `YYYY-MM-DD`, optionally followed by a time.
 pub fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 10
@@ -741,13 +619,6 @@ pub fn is_date(s: &str) -> bool {
         && (b.len() == 10 || matches!(b[10], b'T' | b' '))
 }
 
-/// Quote a scalar only when YAML would misread it.
-///
-/// A value with a line break or another control character is always
-/// written on one line, double-quoted with escapes (`\\n`), so it can't
-/// end the front matter or start another field. A value that starts or ends
-/// with white space is quoted, so it reads back as it was given: a plain
-/// scalar loses that white space.
 pub fn yaml_scalar(s: &str) -> String {
     if s.chars().any(needs_escape) {
         let mut q = String::with_capacity(s.len() + 2);
@@ -778,19 +649,8 @@ pub fn yaml_scalar(s: &str) -> String {
     if risky { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) } else { s.to_string() }
 }
 
-/// The deepest block nesting [`load_yaml`] reads.
 pub const MAX_YAML_DEPTH: usize = 64;
 
-/// Whether `text` nests block collections no deeper than [`MAX_YAML_DEPTH`].
-///
-/// A cheap pass over the lines, with no recursion, made before the text goes
-/// to `yaml-rust2`, which limits flow nesting (`[[[…`) but not block
-/// nesting: `- - - …` or ever deeper indentation makes it, and the values it
-/// builds, recurse until the stack is gone, and a stack overflow aborts the
-/// whole app. Depth is the number of indentation levels in force plus the
-/// `-`, `?` or `:` indicators that open a collection on the same line.
-/// Block scalars and multi-line strings count like any other line, so a
-/// pathological one is refused too: refusing is the safe side.
 pub fn yaml_depth_ok(text: &str) -> bool {
     let mut stack: Vec<usize> = Vec::new();
     for line in text.lines() {
@@ -823,8 +683,6 @@ pub fn yaml_depth_ok(text: &str) -> bool {
     true
 }
 
-/// Read `text` as YAML with `yaml-rust2`, after [`yaml_depth_ok`]. Every
-/// place that hands user YAML to that parser goes through here.
 pub fn load_yaml(text: &str) -> Result<Vec<yaml_rust2::Yaml>, String> {
     if !yaml_depth_ok(text) {
         return Err("it is nested too deeply to read".into());
@@ -833,8 +691,6 @@ pub fn load_yaml(text: &str) -> Result<Vec<yaml_rust2::Yaml>, String> {
     yaml_rust2::YamlLoader::load_from_str(text).map_err(|e| e.to_string())
 }
 
-/// Whether the front matter at the start of `src` is valid YAML, read by a
-/// real YAML parser (the reader here is lenient). `None` without front matter.
 pub fn yaml_valid(src: &str) -> Option<bool> {
     let fm = parse(src)?;
     let block = &src[..fm.range.end];
@@ -844,11 +700,6 @@ pub fn yaml_valid(src: &str) -> Option<bool> {
     Some(load_yaml(&lines.concat()).is_ok())
 }
 
-/// Like [`yaml_scalar`], for a value that is text (a tag).
-///
-/// A word that YAML would read as a boolean, number, date or null is quoted,
-/// and so is one with a character that ends an item in a flow list (`,` `[`
-/// `]` `{` `}`).
 pub fn yaml_text_scalar(s: &str) -> String {
     let t = s.trim();
     let lower = t.to_ascii_lowercase();
@@ -862,18 +713,14 @@ pub fn yaml_text_scalar(s: &str) -> String {
     if typed && !t.chars().any(needs_escape) { format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")) } else { yaml_scalar(t) }
 }
 
-/// Characters a scalar can't hold as they are: line breaks (including
-/// Unicode's) and other control characters.
 fn needs_escape(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}')
 }
 
-/// A key as it can be written: control characters become spaces.
 fn clean_key(k: &str) -> String {
     k.chars().map(|c| if needs_escape(c) { ' ' } else { c }).collect::<String>().trim().to_string()
 }
 
-/// `key: value` line(s) for a field, with trailing newline.
 pub fn format_field(key: &str, value: &Value) -> String {
     match value {
         Value::Str(s) => format!("{key}: {}\n", yaml_scalar(s)),
@@ -882,7 +729,6 @@ pub fn format_field(key: &str, value: &Value) -> String {
     }
 }
 
-/// A field at `indent` with nested maps in block form.
 fn format_entry(key: &str, value: &Value, indent: usize, unit: usize, nl: &str) -> String {
     let pad = " ".repeat(indent);
     let key = yaml_scalar(key);
@@ -898,7 +744,6 @@ fn format_entry(key: &str, value: &Value, indent: usize, unit: usize, nl: &str) 
     }
 }
 
-/// `a:` / `  b:` / `    c: value` for a path that doesn't exist yet.
 fn format_chain(path: &[&str], value: &Value, indent: usize, unit: usize, nl: &str) -> String {
     match path {
         [] => String::new(),
@@ -909,7 +754,6 @@ fn format_chain(path: &[&str], value: &Value, indent: usize, unit: usize, nl: &s
     }
 }
 
-/// List items for a flow list, quoting any that contain a comma.
 fn flow_items(items: &[String]) -> String {
     items.iter().map(|i| flow_item(i)).collect::<Vec<_>>().join(", ")
 }
@@ -919,12 +763,10 @@ fn flow_item(i: &str) -> String {
     if (q.contains(',') || q.contains(['[', ']', '{', '}'])) && !q.starts_with('"') { format!("\"{q}\"") } else { q }
 }
 
-/// Bytes of an entry's lines.
 fn entry_range(doc: &Doc<'_>, e: &Entry) -> Range<usize> {
     doc.lines[e.line].start..doc.lines[e.end - 1].end
 }
 
-/// Follow `path` down the block. Returns the entries on the way (the last is the leaf).
 fn find_path<'d>(doc: &'d Doc<'_>, path: &[&str]) -> Option<Vec<&'d Entry>> {
     let mut entries = &doc.entries;
     let mut chain = Vec::new();
@@ -941,13 +783,11 @@ fn find_path<'d>(doc: &'d Doc<'_>, path: &[&str]) -> Option<Vec<&'d Entry>> {
     Some(chain)
 }
 
-/// Replace `range` with `text`, keeping a missing final newline missing.
 fn replace_lines(src: &str, range: Range<usize>, text: String, nl: &str) -> Edit {
     let text = if src[range.clone()].ends_with('\n') { text } else { text.trim_end_matches(nl).to_string() };
     Edit { range, text }
 }
 
-/// Set (add or replace) a top-level field, preserving everything else in the block.
 pub fn set_field(src: &str, key: &str, value: &Value) -> Edit {
     let key = clean_key(key);
     let key = key.as_str();
@@ -963,7 +803,6 @@ pub fn set_field(src: &str, key: &str, value: &Value) -> Edit {
     }
 }
 
-/// Insert `key: value` into a map in place.
 fn set_in_map(m: &mut BTreeMap<String, Value>, path: &[&str], value: Value) {
     match path {
         [] => {}
@@ -982,15 +821,6 @@ fn set_in_map(m: &mut BTreeMap<String, Value>, path: &[&str], value: Value) {
     }
 }
 
-/// Set a field at a path (`["author", "name"]`), creating missing parents.
-///
-/// Only the leaf's line or lines change (or, when a parent is written
-/// inline as `{…}`, that parent's line); every other byte stays.
-///
-/// [`Refused`] when the path runs through a value the reader keeps as text
-/// (maps nested past 64 levels, a list of maps): writing inside it would
-/// rewrite that text from what was read. Replacing such an entry as a whole
-/// (a path that ends at it) is allowed.
 pub fn set_field_path(src: &str, path: &[&str], value: &Value) -> Result<Edit, Refused> {
     if path.iter().any(|k| k.chars().any(needs_escape)) {
         let clean: Vec<String> = path.iter().map(|k| clean_key(k)).collect();
@@ -1019,11 +849,9 @@ pub fn set_field_path(src: &str, path: &[&str], value: &Value) -> Result<Edit, R
             entries = &e.children;
             continue;
         }
-        // Text kept as it was written can't be rewritten from what was read.
         if e.opaque() {
             return Err(Refused { path: path.join(".") });
         }
-        // The parent is written inline or isn't a map yet: rewrite it whole.
         let mut merged = match &e.value {
             Value::Map(m) => m.clone(),
             _ => BTreeMap::new(),
@@ -1040,22 +868,13 @@ pub fn set_field_path(src: &str, path: &[&str], value: &Value) -> Result<Edit, R
     Ok(Edit { range: insert_at..insert_at, text: String::new() })
 }
 
-/// Remove a top-level field; `None` when it isn't there. Removing the last
-/// field removes the whole block.
 pub fn remove_field(src: &str, key: &str) -> Option<Edit> {
     remove_field_path(src, &[key.trim()]).ok().flatten()
 }
 
-/// Remove a field at a path; `None` when it isn't there. A nested map left
-/// empty is written `key: {}`; removing the last top-level field removes the
-/// whole block.
-///
-/// [`Refused`] when the path runs through text the reader keeps as it was
-/// written (see [`set_field_path`]); the note is left alone.
 pub fn remove_field_path(src: &str, path: &[&str]) -> Result<Option<Edit>, Refused> {
     let Some(doc) = parse_doc(src) else { return Ok(None) };
     let (nl, unit) = (doc.nl, doc.unit);
-    // Inside an inline map: rewrite that line.
     for depth in 0..path.len() {
         let Some(chain) = find_path(&doc, &path[..=depth]) else { return Ok(None) };
         let e = chain[depth];
@@ -1104,8 +923,6 @@ fn remove_in_map(m: &mut BTreeMap<String, Value>, path: &[&str]) -> Option<()> {
     }
 }
 
-/// Rename the key at `path` to `new_key`, keeping its value's bytes.
-/// `None` when the field isn't there; [`Refused`] as for [`set_field_path`].
 pub fn rename_field_path(src: &str, path: &[&str], new_key: &str) -> Result<Option<Edit>, Refused> {
     let Some(doc) = parse_doc(src) else { return Ok(None) };
     let new_key = clean_key(new_key);
@@ -1117,7 +934,6 @@ pub fn rename_field_path(src: &str, path: &[&str], new_key: &str) -> Result<Opti
             if e.opaque() {
                 return Err(Refused { path: path.join(".") });
             }
-            // Inside an inline map: rewrite its line.
             let Value::Map(mut m) = e.value.clone() else { return Ok(None) };
             if rename_in_map(&mut m, &path[depth + 1..], new_key).is_none() {
                 return Ok(None);
@@ -1160,7 +976,6 @@ fn rename_in_map(m: &mut BTreeMap<String, Value>, path: &[&str], new_key: &str) 
     }
 }
 
-/// What to do with one list item in [`edit_list_items`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemChange {
     Keep,
@@ -1168,9 +983,6 @@ pub enum ItemChange {
     Remove,
 }
 
-/// Change the items of a list field (block list, `[a, b]`, or `a, b`)
-/// without touching other items' bytes. `f` sees each item unquoted.
-/// `None` when the field isn't there or nothing changed.
 pub fn edit_list_items(src: &str, path: &[&str], mut f: impl FnMut(&str) -> ItemChange) -> Option<Edit> {
     let doc = parse_doc(src)?;
     let e = *find_path(&doc, path)?.last()?;
@@ -1261,7 +1073,6 @@ pub fn edit_list_items(src: &str, path: &[&str], mut f: impl FnMut(&str) -> Item
     }
 }
 
-/// `- first line` then the rest of `item`'s lines lined up under it, at `indent`.
 fn block_item(item: &str, indent: usize, nl: &str) -> String {
     let pad = " ".repeat(indent);
     let mut out = String::new();
@@ -1272,13 +1083,6 @@ fn block_item(item: &str, indent: usize, nl: &str) -> String {
     out
 }
 
-/// Add one item to the end of a list field, as a block list item (`- …`).
-///
-/// `item` may span lines (`start: …` / `end: …` for a list of maps): the
-/// first line follows `- ` and the others line up under it. Existing items
-/// keep their bytes; a missing field, an empty one (`key:` or `key: []`) or
-/// a flow list (`key: [a, b]`) is written as a block list. `None` when the
-/// field holds something other than a list.
 pub fn append_list_item(src: &str, key: &str, item: &str) -> Option<Edit> {
     let key = clean_key(key);
     let Some(doc) = parse_doc(src) else {
@@ -1292,7 +1096,6 @@ pub fn append_list_item(src: &str, key: &str, item: &str) -> Option<Edit> {
     match e.shape {
         Shape::BlockList | Shape::Raw => {
             let indent = doc.lines[e.line + 1..e.end].iter().find(|l| l.is_item()).map_or(e.indent + doc.unit, |l| l.indent);
-            // After the last line that belongs to the list (blank lines stay where they are).
             let last = doc.lines[e.line..e.end].iter().rev().find(|l| !l.is_blank_or_comment()).map_or(range.end, |l| l.end);
             let text = block_item(item, indent, nl);
             let text = if src[..last].ends_with('\n') { text } else { format!("{nl}{text}") };
@@ -1320,15 +1123,12 @@ pub fn append_list_item(src: &str, key: &str, item: &str) -> Option<Edit> {
     }
 }
 
-/// The raw text of every line of a field (`key:` and what belongs to it), for
-/// shapes the reader keeps as text (lists of maps). `None` when it isn't there.
 pub fn field_text<'a>(src: &'a str, key: &str) -> Option<&'a str> {
     let doc = parse_doc(src)?;
     let e = doc.entries.iter().rev().find(|e| e.key == key)?;
     Some(&src[entry_range(&doc, e)])
 }
 
-/// Byte offset of the `:` after a line's key.
 fn split_key_offset(text: &str) -> Option<usize> {
     let t = text.trim_start();
     let lead = text.len() - t.len();
@@ -1340,7 +1140,6 @@ fn split_key_offset(text: &str) -> Option<usize> {
     t.find(": ").or_else(|| t.ends_with(':').then(|| t.len() - 1)).or_else(|| t.find(':')).map(|i| lead + i)
 }
 
-/// Every key path in the block, depth first (`["author"]`, `["author", "name"]`).
 pub fn key_paths(src: &str) -> Vec<Vec<String>> {
     fn walk(prefix: &[String], entries: &[Entry], out: &mut Vec<Vec<String>>) {
         for e in entries {
@@ -1371,13 +1170,11 @@ mod tests {
 
     #[test]
     fn values_with_edge_spaces_read_back_as_given() {
-        // D5: " A" was written `a: A` and read back as "A"; it is quoted now.
         for v in [" A", "A ", "  ", " a: b ", "\u{a0}x"] {
             let out = set_field("body\n", "a", &Value::Str(v.into())).apply("body\n");
             assert_eq!(parse(&out).unwrap().get("a"), Some(&Value::Str(v.into())), "{v:?} -> {out:?}");
         }
         assert_eq!(set_field("", "a", &Value::Str(" A".into())).apply(""), "---\na: \" A\"\n---\n");
-        // Values without edge spaces are written as before.
         assert_eq!(yaml_scalar("A"), "A");
         assert_eq!(yaml_scalar("x: y"), "\"x: y\"");
     }
@@ -1389,14 +1186,10 @@ mod tests {
         let keys: Vec<&str> = all.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["trust", "name", "trust"]);
         assert_eq!(all[0].1, Value::Str("untrusted".into()));
-        // `parse` keeps the last one.
         assert_eq!(parse(src).unwrap().get("trust"), Some(&Value::Str("trusted".into())));
         assert_eq!(fields_in_order("no front matter"), []);
     }
 
-    /// A hostile note (synced, shared or imported) nests maps tens of
-    /// thousands deep: reading its properties must neither exhaust the
-    /// stack nor take quadratic time. Deep parts are kept as text.
     #[test]
     fn deeply_nested_properties_are_read_without_exhausting_the_stack() {
         let flow = format!("---\ntitle: ok\nk: {}x{}\n---\nbody\n", "{a: ".repeat(100_000), "}".repeat(100_000));
@@ -1423,7 +1216,6 @@ mod tests {
             .join()
             .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        // Ordinary nesting is unchanged.
         let fm = parse("---\na:\n  b:\n    c: 1\nd: {e: {f: 2}}\n---\n").unwrap();
         assert_eq!(fm.fields["a"].flow(), "{b: {c: 1}}");
         assert_eq!(fm.fields["d"].flow(), "{e: {f: 2}}");
@@ -1461,7 +1253,6 @@ mod tests {
         assert!(remove_field(src, "nope").is_none());
         assert_eq!(set_field("body", "k", &Value::Str("Plan: v2".into())).apply("body"), "---\nk: \"Plan: v2\"\n---\nbody");
         assert_eq!(remove_field("---\nk: v\n---\nbody", "k").unwrap().apply("---\nk: v\n---\nbody"), "body");
-        // Round trip through the parser.
         for tricky in ["a: b # c", "say \"hi\": now", "back\\slash: x"] {
             let out = set_field(src, "note", &Value::Str(tricky.into())).apply(src);
             assert_eq!(parse(&out).unwrap().get("note").and_then(Value::as_str), Some(tricky));
@@ -1471,21 +1262,18 @@ mod tests {
     #[test]
     fn appends_list_items_keeping_other_bytes() {
         let entry = "start: 2026-11-06T10:00:00+01:00\nend: 2026-11-06T10:30:00+01:00";
-        // A list of maps (kept as text by the reader) gets one more item.
         let src = "---\ntype: task\ntime_entries:\n    - start: 2026-11-05T09:00:00+01:00   # morning\n      end: 2026-11-05T09:20:00+01:00\ndue: 2026-11-30\n---\nbody\n";
         let out = append_list_item(src, "time_entries", entry).unwrap().apply(src);
         assert_eq!(
             out,
             "---\ntype: task\ntime_entries:\n    - start: 2026-11-05T09:00:00+01:00   # morning\n      end: 2026-11-05T09:20:00+01:00\n    - start: 2026-11-06T10:00:00+01:00\n      end: 2026-11-06T10:30:00+01:00\ndue: 2026-11-30\n---\nbody\n"
         );
-        // Missing: a new block list before the closing fence.
         let src = "---\ntype: task\n---\nbody\n";
         let out = append_list_item(src, "time_entries", entry).unwrap().apply(src);
         assert_eq!(
             out,
             "---\ntype: task\ntime_entries:\n  - start: 2026-11-06T10:00:00+01:00\n    end: 2026-11-06T10:30:00+01:00\n---\nbody\n"
         );
-        // Empty and flow lists become block lists; CRLF stays CRLF.
         let src = "---\r\ntags: []\r\nk: v\r\n---\r\n";
         assert_eq!(append_list_item(src, "tags", "a").unwrap().apply(src), "---\r\ntags:\r\n  - a\r\nk: v\r\n---\r\n");
         let src = "---\ntags: [x, \"y, z\"]\n---\n";
@@ -1560,7 +1348,6 @@ mod tests {
         assert_eq!(fm.get("summary"), Some(&s(evil)), "{out}");
         assert!(out.ends_with("---\nbody\n"), "{out}");
         assert_eq!(out.matches("\n---\n").count(), 1, "one closing fence: {out}");
-        // Nested fields, list items, other line breaks and control characters too.
         for v in ["a\r\n---\r\nb: c", "x\u{2028}y", "tab\there", "back\\slash \"q\"\n- item", "nul\u{0}"] {
             let out = set_field_path(src, &["author", "name"], &s(v)).unwrap().apply(src);
             let fm = parse(&out).unwrap();
@@ -1569,11 +1356,9 @@ mod tests {
             let out = set_field(src, "aliases", &Value::List(vec![v.to_string(), "b".into()])).apply(src);
             assert_eq!(parse(&out).unwrap().aliases(), [v.trim().to_string(), "b".to_string()], "{out}");
         }
-        // A key can't carry a line break either.
         let out = set_field(src, "k\ntags", &s("x")).apply(src);
         assert_eq!(parse(&out).unwrap().tags(), ["a"], "{out}");
         assert_eq!(parse(&out).unwrap().get("k tags"), Some(&s("x")), "{out}");
-        // Escapes written by other tools read as YAML says.
         let fm = parse("---\nq: \"a\\nb \\u00e9 \\\\ \\\" C:\\q\"\n---\n").unwrap();
         assert_eq!(fm.get("q"), Some(&s("a\nb é \\ \" C:\\q")));
     }
@@ -1595,7 +1380,6 @@ mod tests {
         assert_eq!(key_paths(NESTED).len(), 10);
     }
 
-    /// Lines of `after` that aren't in `before`, and vice versa.
     fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
         let b: Vec<&str> = before.split_inclusive('\n').collect();
         let a: Vec<&str> = after.split_inclusive('\n').collect();
@@ -1611,22 +1395,16 @@ mod tests {
         assert_eq!(changed_lines(NESTED, &out), (vec!["  name: Ada\n".into()], vec!["  name: Ada Lovelace\n".into()]));
         assert_eq!(parse(&out).unwrap().get_path("author.name"), Some(&s("Ada Lovelace")));
 
-        // A new leaf goes at the end of its map, at its siblings' indent.
         let out = set_field_path(NESTED, &["author", "address", "zip"], &s("N1")).unwrap().apply(NESTED);
         assert!(out.contains("    city: London\n    zip: N1\n\ntags:"), "{out}");
-        // Missing parents are created.
         let out = set_field_path(NESTED, &["review", "by", "name"], &s("Bo")).unwrap().apply(NESTED);
         assert!(out.contains("title: T\nreview:\n  by:\n    name: Bo\n---\n"), "{out}");
         assert_eq!(parse(&out).unwrap().get_path("review.by.name"), Some(&s("Bo")));
-        // An inline map keeps its line and form.
         let out = set_field_path(NESTED, &["meta", "rev"], &s("3")).unwrap().apply(NESTED);
         assert_eq!(changed_lines(NESTED, &out).1, vec!["meta: {by: [x, y], rev: 3}\n".to_string()]);
-        // A scalar parent becomes a map.
         let out = set_field_path(NESTED, &["title", "main"], &s("T")).unwrap().apply(NESTED);
         assert_eq!(parse(&out).unwrap().get_path("title.main"), Some(&s("T")));
-        // No front matter yet.
         assert_eq!(set_field_path("body", &["a", "b"], &s("c")).unwrap().apply("body"), "---\na:\n  b: c\n---\nbody");
-        // A map value is written as a block.
         let out = set_field_path(NESTED, &["author", "address"], &map(&[("city", s("Paris")), ("cc", s("FR"))])).unwrap().apply(NESTED);
         assert!(out.contains("  address:\n    cc: FR\n    city: Paris\n\n"), "{out}");
     }
@@ -1679,7 +1457,6 @@ mod tests {
         assert_eq!(parse(&out).unwrap().get_path("a.c"), Some(&s("2")));
     }
 
-    /// Seeded random edits never change lines outside the edited field.
     #[test]
     fn random_path_edits_keep_other_lines() {
         let mut seed = 0x9e37_79b9_u64;
@@ -1704,15 +1481,12 @@ mod tests {
             let Some(edit) = edit else { continue };
             src = edit.apply(&src);
             let fm = parse(&src).expect("still front matter");
-            // Bytes outside the edit are unchanged.
             assert_eq!(&src[..edit.range.start], &before[..edit.range.start]);
             assert_eq!(&src[edit.range.start + edit.text.len()..], &before[edit.range.end..]);
             assert!(src.ends_with("---\nbody\n"));
             let _ = fm;
         }
     }
-
-    // ---- text kept as written (nesting past the limit, lists of maps)
 
     fn flow_note(n: usize) -> String {
         format!("---\nz: 1\nk: {}x{}\ny: 2\n---\nbody\n", "{a: ".repeat(n), "}".repeat(n))
@@ -1733,8 +1507,6 @@ mod tests {
         (0..depth).map(|d| format!("k{d}")).collect()
     }
 
-    /// The reviewers' D-L3 / S-L3: an edit through a capped entry used to
-    /// drop its deep part (10616 -> 4498 bytes) or re-quote it as a string.
     #[test]
     fn set_remove_and_rename_through_a_capped_flow_map_are_refused() {
         let src = flow_note(100);
@@ -1745,13 +1517,10 @@ mod tests {
         let err = set_field_path(&src, &p, &s("v")).unwrap_err();
         assert_eq!(err.path, "k.a.b");
         assert!(err.to_string().contains("k.a.b") && err.to_string().contains("the note is unchanged"), "{err}");
-        // A flow map that is only just under the limit is still edited as before.
         let ok = format!("---\nk: {}x{}\n---\n", "{a: ".repeat(10), "}".repeat(10));
         assert!(set_field_path(&ok, &["k", "a", "b"], &s("v")).is_ok());
-        // Whole-entry edits still work: they replace the entry on purpose.
         let out = set_field(&src, "k", &s("new")).apply(&src);
         assert_eq!(out, src.replace(&format!("k: {}x{}", "{a: ".repeat(100), "}".repeat(100)), "k: new"));
-        // The capped entry sits among other keys: editing those keeps its bytes.
         let out = set_field_path(&src, &["z"], &s("9")).unwrap().apply(&src);
         assert_eq!(out, src.replacen("z: 1", "z: 9", 1));
         let out = remove_field(&src, "y").unwrap().apply(&src);
@@ -1771,7 +1540,6 @@ mod tests {
                 assert!(rename_field_path(&src, &pr, "other").is_err(), "rename below k{}", depth - 1);
             }
         }
-        // Down to the last readable level it works and keeps the capped text.
         let mut p = block_path(63);
         p.push("newkey".into());
         let pr: Vec<&str> = p.iter().map(String::as_str).collect();
@@ -1780,11 +1548,9 @@ mod tests {
         assert!(out.contains("leaf: 1\n") && out.len() > src.len(), "the capped text stays");
         let leaf = format!("{}leaf: 1\n", " ".repeat(200));
         assert!(out.contains(&leaf));
-        // The capped entry itself can be renamed or removed as one whole.
         let p63 = block_path(64);
         let pr: Vec<&str> = p63.iter().map(String::as_str).collect();
         assert!(rename_field_path(&src, &pr, "renamed").unwrap().is_some());
-        // Other keys: the capped bytes are identical.
         let out = set_field(&src, "z", &s("2")).apply(&src);
         assert_eq!(out, src.replacen("z: 1", "z: 2", 1));
     }
@@ -1799,8 +1565,6 @@ mod tests {
         assert_eq!(out, src.replace("z: 1", "z: 2"));
     }
 
-    /// Every writer that touches front matter leaves a capped entry's bytes
-    /// as they were when it edits something else.
     #[test]
     fn every_writer_keeps_capped_entries_byte_identical() {
         use crate::linter::{Cx, Options, lint};
@@ -1812,7 +1576,6 @@ mod tests {
                 }
                 assert!(out.ends_with("body\n"), "{what}");
             };
-            // Property edits (the panel, MCP, CLI, templates and tasks all use these).
             keeps(&set_field(&src, "z", &s("2")).apply(&src), "set_field");
             keeps(&set_field(&src, "new", &s("v")).apply(&src), "set_field (new key)");
             keeps(&set_field_path(&src, &["z"], &s("2")).unwrap().apply(&src), "set_field_path");
@@ -1824,7 +1587,6 @@ mod tests {
                 &edit_list_items(&with_list, &["tags"], |_| ItemChange::Replace("c".into())).unwrap().apply(&with_list),
                 "edit_list_items",
             );
-            // Tidy and the linter, with every front-matter rule on.
             let opts =
                 Options { front_matter: true, tags_format: crate::linter::TagsFormat::Keep, date_modified: true, ..Options::default() };
             let out = lint(&src, &opts, &Cx { stamp: "2026-11-10T09:30", edited: true });
@@ -1838,7 +1600,6 @@ mod tests {
         }
     }
 
-    /// A hostile note can't push the property editor off a normal stack.
     #[test]
     fn deep_edits_run_on_a_small_stack() {
         let notes = [flow_note(20_000), block_note(1000)];
@@ -1857,8 +1618,6 @@ mod tests {
             .unwrap();
     }
 
-    // ---- yaml-rust2 and nesting (S-L1)
-
     #[test]
     fn yaml_depth_is_measured_without_recursion() {
         assert!(yaml_depth_ok("a: 1\nb:\n  - x\n  - y: [1, 2]\n    z: {a: b}\n"));
@@ -1873,18 +1632,13 @@ mod tests {
             maps.push_str("k:\n");
         }
         assert!(!yaml_depth_ok(&maps));
-        // A comment or a blank line is no level; a document break starts over.
         assert!(yaml_depth_ok(&format!("{}\n# c\n\n---\n{}", "k:\n".repeat(50), "k:\n".repeat(50))));
     }
 
-    /// Lists, maps, flow, and a mix, 100,000 deep, on a normal-size stack: a
-    /// stack overflow aborts the whole test run, so passing means every
-    /// YAML entry point returned.
     #[test]
     fn deep_yaml_reaches_no_recursive_parser() {
         use crate::linter::{Cx, Options, lint};
         let n = 100_000;
-        // Block maps can't be 100,000 deep (the indentation alone would be 5 GB): 1,000 is 0.5 MB.
         let maps: String = (0..1000).map(|d| " ".repeat(d) + "k:\n").collect();
         let bodies = [
             maps,
@@ -1901,8 +1655,6 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn(move || {
-                // Only the front-matter rules: the other rules scan the whole text, and a
-                // line of 100,000 `[` is slow for them (a separate matter from the YAML parser).
                 let opts = Options {
                     heading_increment: false,
                     heading_style: crate::linter::HeadingStyle::Keep,

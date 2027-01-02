@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Examples for each rule, then property tests over generated notes:
-//! linting twice is linting once, no rule ever needs the safety net, code
-//! and math and unreadable front matter come out as they went in, and CRLF
-//! stays CRLF.
 
 use super::*;
 
@@ -40,7 +36,6 @@ fn trailing_spaces_keep_line_breaks_and_leave_code() {
         o.two_space_linebreak = TwoSpace::Strip;
     });
     let out = lint("a  \nb\n", &strip, &Cx::default());
-    // Taking a hard break away changes the note: the safety net refuses it.
     assert_eq!(out.text, "a  \nb\n");
     assert_eq!(out.reverted, vec!["trailing-spaces"]);
 }
@@ -52,7 +47,6 @@ fn headings_never_skip_a_level_and_keep_the_outline() {
     assert_eq!(run("# A\n## B\n", &o), "# A\n## B\n");
     let o = only(|o| o.heading_start = 2);
     assert_eq!(run("#### A\n\n##### B\n\n#### C\n", &o), "## A\n\n### B\n\n## C\n");
-    // Headings in code stay.
     assert_eq!(run("# A\n\n```\n#### x\n```\n", &only(|o| o.heading_increment = true)), "# A\n\n```\n#### x\n```\n");
 }
 
@@ -67,7 +61,6 @@ fn setext_and_closed_headings_become_atx() {
 fn list_markers_are_the_same_but_adjacent_lists_are_not_merged() {
     let o = only(|o| o.list_marker = ListMarker::Dash);
     assert_eq!(run("* a\n* b\n  + c\n", &o), "- a\n- b\n  - c\n");
-    // Two bullet lists side by side stay two lists.
     assert_eq!(run("- a\n\n* b\n", &o), "- a\n\n* b\n");
     assert_eq!(run("1. a\n2. b\n", &o), "1. a\n2. b\n");
     assert_eq!(run("* * *\n", &o), "* * *\n");
@@ -77,9 +70,7 @@ fn list_markers_are_the_same_but_adjacent_lists_are_not_merged() {
 fn list_indent_follows_each_level() {
     let o = only(|o| o.list_indent = ListIndent::Two);
     assert_eq!(run("- a\n    - b\n        - c\n", &o), "- a\n  - b\n    - c\n");
-    // Under a numbered item a child needs the number's width.
     assert_eq!(run("1. a\n    - b\n", &o), "1. a\n   - b\n");
-    // Continuation lines move with their item.
     assert_eq!(run("- a\n    - b\n      more\n", &o), "- a\n  - b\n    more\n");
     let o = only(|o| o.list_indent = ListIndent::Four);
     assert_eq!(run("- a\n  - b\n    text\n", &o), "- a\n    - b\n      text\n");
@@ -124,10 +115,8 @@ fn blank_lines_around_blocks_and_in_runs() {
         "text\n\n# H\n\ntext\n\n- a\n- b\ntext2\n\n```\ncode\n```\n\nafter\n"
     );
     assert_eq!(run("\n\na\n\n\n\nb\n", &o), "a\n\nb\n");
-    // Blank lines in code stay; a lazy line after a list item stays part of it.
     assert_eq!(run("```\na\n\n\n\nb\n```\n", &o), "```\na\n\n\n\nb\n```\n");
     assert_eq!(run("- a\nlazy\n", &o), "- a\nlazy\n");
-    // Right after front matter nothing is added.
     assert_eq!(run("---\na: 1\n---\n# H\n", &o), "---\na: 1\n---\n# H\n");
 }
 
@@ -150,7 +139,6 @@ fn line_endings_stay_unless_asked() {
     assert_eq!(run(src, &lf), "# A\ntext  \n* b\n* c\n");
     let crlf = only(|o| o.line_endings = LineEndings::Crlf);
     assert_eq!(run("a\nb\n", &crlf), "a\r\nb\r\n");
-    // Lines added to a CRLF file are CRLF too.
     assert_eq!(run("a\r\n# H\r\nb\r\n", &Options::default()), "a\r\n\r\n# H\r\n\r\nb\r\n");
 }
 
@@ -162,12 +150,10 @@ fn front_matter_is_tidied_ordered_and_left_alone_when_odd() {
     });
     let src = "---\nzeta:   9  \nalias: x\n# why\ntags: [b, a]\ntitle:  \"T\"\n---\nbody\n";
     assert_eq!(run(src, &o), "---\ntitle: \"T\"\n# why\ntags: [b, a]\nzeta: 9\nalias: x\n---\nbody\n");
-    // Unreadable front matter is untouched, whatever the rules say.
     let odd = "---\n: broken\n\t- x   \n---\n\n\n\nbody  \n";
     let out = lint(odd, &Options::default(), &Cx::default());
     assert!(out.text.starts_with("---\n: broken\n\t- x   \n---\n"), "{:?}", out.text);
     assert!(!out.notes.is_empty(), "{:?}", out.notes);
-    // A block scalar keeps its trailing spaces.
     let sc = "---\nnote: |\n  keep   \n  this\nb: 1  \n---\n";
     assert_eq!(run(sc, &only(|o| o.front_matter = true)), "---\nnote: |\n  keep   \n  this\nb: 1\n---\n");
 }
@@ -179,7 +165,6 @@ fn tags_are_written_one_way() {
         o.tags_case = TagsCase::Lower;
     });
     assert_eq!(run("---\ntags: Alpha, beta gamma, alpha\n---\n", &o), "---\ntags:\n  - alpha\n  - beta-gamma\n---\n");
-    // `#Alpha` after `tags:` is a YAML comment, not a tag: left alone.
     let comment = "---\ntags: #Alpha, beta gamma, alpha\n---\n";
     assert_eq!(run(comment, &o), comment);
     let flow = only(|o| o.tags_format = TagsFormat::Flow);
@@ -194,22 +179,17 @@ fn date_modified_is_set_when_the_note_changes_or_is_edited() {
         o.trailing_spaces = true;
     });
     let cx = Cx { stamp: "2026-11-10T09:30", edited: false };
-    // Nothing else changed: the note is left as it is.
     let same = lint("a\n", &o, &cx);
     assert_eq!(same.text, "a\n");
-    // Something changed: the property is added, and a second run adds nothing.
     let one = lint("a   \n", &o, &cx);
     assert_eq!(one.text, "---\nmodified: 2026-11-10T09:30\n---\n\na\n");
     assert_eq!(lint(&one.text, &o, &cx).text, one.text);
-    // Edited by hand: set even if nothing else changed; an existing key is updated in place.
     let edited = lint("---\nmodified: 2020-01-01\ntitle: T\n---\nx\n", &o, &Cx { edited: true, ..cx });
     assert_eq!(edited.text, "---\nmodified: 2026-11-10T09:30\ntitle: T\n---\nx\n");
 }
 
 #[test]
 fn a_loose_opener_is_left_alone() {
-    // `---  ` is not front matter for Quire's reader (`frontmatter::fences`),
-    // but trimming it would make it so: the note keeps its bytes.
     let src = "---  \nb:   1\ntags:  [x]\n---\nbody   \n";
     let o = only(|o| {
         o.date_modified = true;
@@ -240,9 +220,6 @@ fn a_lone_cr_file_is_left_alone() {
     assert!(!out.notes.is_empty(), "{:?}", out.notes);
 }
 
-// ---------------------------------------------------------------- properties
-
-/// A small deterministic generator (xorshift), so a failure names its seed.
 struct Rng(u64);
 
 impl Rng {
@@ -362,7 +339,6 @@ fn make_note(r: &mut Rng) -> String {
     if r.chance(35) {
         s = s.replace('\n', "\r\n");
     } else if r.chance(5) {
-        // Mixed endings.
         s = s.replacen('\n', "\r\n", 2);
     }
     s
@@ -428,9 +404,6 @@ fn no_rule_needs_the_safety_net() {
     }
 }
 
-/// Only whitespace and markup change: the parser's view of the note, with
-/// text compared without its whitespace and code and math compared exactly,
-/// is the same before and after (front matter and heading levels aside).
 #[test]
 fn only_whitespace_and_markup_change() {
     let mut r = Rng(0x2545_F491_4F6C_DD1D);
@@ -447,9 +420,6 @@ fn only_whitespace_and_markup_change() {
     }
 }
 
-/// Code, math and HTML come out byte for byte (list re-indenting aside,
-/// which moves a whole item, code included, and is covered by the check
-/// above, since code is compared exactly there).
 #[test]
 fn code_math_and_html_are_untouched() {
     let blocks = ["```\ncode   \n  # not heading\n* not list\n[[ a ]] *b*\n```", "$$\nx *  y_1   \n$$", "<div>\n* x   \n*y*\n</div>"];
@@ -458,7 +428,6 @@ fn code_math_and_html_are_untouched() {
         let mut note = String::new();
         let mut kept: Vec<&str> = Vec::new();
         for _ in 0..=r.below(6) {
-            // An unclosed fence would swallow what follows it.
             let piece = loop {
                 let p = *r.pick(PIECES);
                 if !p.contains("unclosed") {
@@ -474,7 +443,6 @@ fn code_math_and_html_are_untouched() {
                 note.push_str("\n\n");
             }
         }
-        // Top-level blocks only: list re-indenting is checked above.
         let mut o = make_options(&mut r);
         o.list_indent = ListIndent::Keep;
         let out = lint(&note, &o, &cx(false));
@@ -511,7 +479,6 @@ fn unreadable_front_matter_is_untouched() {
             note.push('\n');
         }
         let mut o = make_options(&mut r);
-        // Changing every line ending is the one thing asked for by name.
         o.line_endings = LineEndings::Keep;
         let out = lint(&note, &o, &cx(true));
         assert!(out.text.starts_with(&format!("{odd}\n")), "case {case}: front matter changed\n{:?}", out.text);
@@ -545,7 +512,6 @@ fn tags_with_comments_flow_syntax_or_lookalikes_are_not_corrupted() {
     ] {
         assert_eq!(run(src, &o), src, "{src:?}");
     }
-    // A quoted `"true"` stays text; so do numbers, dates and words with a comma.
     let list = only(|o| o.tags_format = TagsFormat::List);
     assert_eq!(
         run("---\ntags: [\"true\", \"123\", \"2024-01-01\", \"a,b\", \"null\"]\n---\n", &list),
@@ -553,7 +519,6 @@ fn tags_with_comments_flow_syntax_or_lookalikes_are_not_corrupted() {
     );
     let flow = only(|o| o.tags_format = TagsFormat::Flow);
     assert_eq!(run("---\ntags:\n  - \"a,b\"\n  - c\n---\n", &flow), "---\ntags: [\"a,b\", c]\n---\n");
-    // A real tag list of booleans is not text.
     let src = "---\ntags: [true, x]\n---\n";
     assert_eq!(run(src, &list), src);
 }
@@ -586,8 +551,6 @@ fn emphasis_rule_leaves_wikilink_targets_alone() {
     let src = "see [[a *b* c]] and *d*\n";
     assert_eq!(run(src, &o), "see [[a *b* c]] and _d_\n");
 }
-
-// ---- front matter grammar: the YAML means the same after tidying
 
 fn yaml_value(r: &mut Rng, anchors: &mut Vec<&'static str>) -> String {
     let plain = ["x", "Hello world", "2026-11-05", "42", "true", "null", "~", "a:b", "it's", "[[Note]]"];
@@ -705,7 +668,6 @@ fn yaml_means_the_same_after_tidying() {
         let before = real_front(&note);
         let after = real_front(&out.text);
         if before.is_none() {
-            // Not valid YAML to begin with: the front matter is left as it was.
             assert!(out.text.starts_with(note.split("---").take(2).collect::<Vec<_>>().join("---").as_str()) || out.text == note);
             continue;
         }
@@ -740,7 +702,6 @@ fn a_date_format_cannot_inject_front_matter() {
     let o = only(|o| o.date_modified = true);
     let out = lint("a\n", &o, &Cx { stamp: "2026\nevil: 1", edited: true });
     assert!(!out.text.contains("evil"), "{:?}", out.text);
-    // A stamp with a colon and a space is quoted.
     let out = lint("a\n", &o, &Cx { stamp: "x: y", edited: true });
     assert!(out.text.contains("modified: \"x: y\""), "{:?}", out.text);
 }

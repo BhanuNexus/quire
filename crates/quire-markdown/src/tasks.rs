@@ -1,25 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task metadata written after a task's text.
-//!
-//! Dates, recurrence, priority and reminders, in the Obsidian Tasks emoji
-//! format (`📅 2026-12-01`) or as Dataview fields (`[due:: 2026-12-01]`),
-//! plus Day Planner time blocks at the start (`14:00 - 15:30 Write report`).
-//! See `docs/design/0.9.md` §E.2 and docs/formats/tasks.md.
-//!
-//! Fields are read from the end of the line, the way Obsidian Tasks reads
-//! them: everything before the first field is the description. Fields Quire
-//! doesn't use (`🆔`, `⛔`, `🏁`, `❌`, other `[key:: value]`) are skipped over
-//! and kept as they are when a line is rewritten.
-//!
-//! [`extract`](crate::extract()) calls [`parse_meta`] for every task. Dates
-//! stay strings here; `quire-plan` parses them.
 
 use std::ops::Range;
 
 use crate::Task;
 
-/// A field Quire reads and writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     Due,
@@ -36,7 +21,6 @@ impl Field {
     pub const ALL: [Self; 8] =
         [Self::Priority, Self::Recurrence, Self::Created, Self::Start, Self::Scheduled, Self::Due, Self::Reminder, Self::Done];
 
-    /// The emoji written for the field (priority has one per level).
     pub const fn emoji(self) -> &'static str {
         match self {
             Self::Due => "📅",
@@ -50,7 +34,6 @@ impl Field {
         }
     }
 
-    /// The Dataview key written for the field.
     pub const fn dataview_key(self) -> &'static str {
         match self {
             Self::Due => "due",
@@ -69,7 +52,6 @@ impl Field {
     }
 }
 
-/// How fields are written: `📅 2026-12-01` or `[due:: 2026-12-01]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
     #[default]
@@ -78,17 +60,14 @@ pub enum Format {
 }
 
 impl Format {
-    /// From the `tasks.format` setting.
     pub fn from_setting(s: &str) -> Self {
         if s.eq_ignore_ascii_case("dataview") { Self::Dataview } else { Self::Emoji }
     }
 }
 
-/// Priority emoji, highest first. `0` is 🔺 highest, `4` ⏬ lowest; no emoji is normal.
 pub const PRIORITY_EMOJI: [&str; 5] = ["🔺", "⏫", "🔼", "🔽", "⏬"];
 const PRIORITY_WORDS: [&str; 5] = ["highest", "high", "medium", "low", "lowest"];
 
-/// Sort rank of a priority: highest 0 … normal 3 … lowest 5.
 pub const fn priority_rank(p: Option<u8>) -> u8 {
     match p {
         Some(n @ 0..=2) => n,
@@ -97,36 +76,28 @@ pub const fn priority_rank(p: Option<u8>) -> u8 {
     }
 }
 
-/// The word for a priority (`high`), or `normal`.
 pub fn priority_word(p: Option<u8>) -> &'static str {
     p.and_then(|n| PRIORITY_WORDS.get(n as usize).copied()).unwrap_or("normal")
 }
 
-/// Priority from a word or emoji (`high`, `⏫`); `None` for `normal` and
-/// for words that aren't priorities (see [`is_priority`]).
 pub fn parse_priority(s: &str) -> Option<u8> {
     let s = s.trim().trim_end_matches('\u{fe0f}');
     PRIORITY_WORDS.iter().position(|w| w.eq_ignore_ascii_case(s)).or_else(|| PRIORITY_EMOJI.iter().position(|e| *e == s)).map(|i| i as u8)
 }
 
-/// Whether `s` names a priority, `normal` included.
 pub fn is_priority(s: &str) -> bool {
     let t = s.trim();
     parse_priority(t).is_some() || t.eq_ignore_ascii_case("normal") || t.eq_ignore_ascii_case("none")
 }
 
-/// One field found in a task line. Ranges are bytes of the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldSpan {
-    /// `None` for fields Quire keeps but doesn't use, and for tags among the fields.
     pub field: Option<Field>,
-    /// The whole field, `📅 2026-12-01` or `[due:: 2026-12-01]`.
     pub range: Range<usize>,
     pub value: String,
     pub format: Format,
 }
 
-/// Emoji of Obsidian Tasks fields Quire doesn't use but keeps.
 const OTHER_EMOJI: [&str; 4] = ["🆔", "⛔", "🏁", "❌"];
 
 fn emoji_field(e: &str) -> Option<Field> {
@@ -160,7 +131,6 @@ fn is_iso_date(s: &str) -> bool {
     crate::frontmatter::is_date(s) && s.len() == 10
 }
 
-/// `HH:MM` (one or two hour digits).
 fn is_time(s: &str) -> bool {
     let Some((h, m)) = s.split_once(':') else { return false };
     (1..=2).contains(&h.len())
@@ -171,7 +141,6 @@ fn is_time(s: &str) -> bool {
         && m.parse::<u8>().is_ok_and(|m| m < 60)
 }
 
-/// A reminder value: a date, a date and time (`2026-11-30 09:00` or `…T09:00`).
 fn is_reminder(s: &str) -> bool {
     if is_iso_date(s) {
         return true;
@@ -179,7 +148,6 @@ fn is_reminder(s: &str) -> bool {
     s.len() > 11 && is_iso_date(&s[..10]) && matches!(s.as_bytes()[10], b' ' | b'T') && is_time(&s[11..])
 }
 
-/// A `^block-id` at the end of the text, kept after the fields.
 fn block_id_start(s: &str) -> Option<usize> {
     let t = s.trim_end();
     let caret = t.rfind('^')?;
@@ -188,10 +156,8 @@ fn block_id_start(s: &str) -> Option<usize> {
     (before_ok && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(caret)
 }
 
-/// The field ending at `end` in `line`, if one does.
 fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSpan> {
     let s = &line[start_limit..end];
-    // Dataview `[key:: value]` or `(key:: value)`.
     if let Some(close) = s.chars().last().filter(|c| *c == ']' || *c == ')') {
         let open = if close == ']' { '[' } else { '(' };
         if let Some(o) = s.rfind(open) {
@@ -214,7 +180,6 @@ fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSp
             }
         }
     }
-    // A priority emoji alone.
     let trimmed = s.trim_end_matches('\u{fe0f}');
     for (i, e) in PRIORITY_EMOJI.iter().enumerate() {
         if trimmed.ends_with(e) {
@@ -227,7 +192,6 @@ fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSp
             });
         }
     }
-    // A tag among the fields.
     if let Some(sp) = s.rfind([' ', '\t'])
         && s[sp + 1..].starts_with('#')
         && s.len() > sp + 2
@@ -235,7 +199,6 @@ fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSp
     {
         return Some(FieldSpan { field: None, range: start_limit + sp + 1..end, value: s[sp + 2..].to_string(), format: Format::Emoji });
     }
-    // An emoji field: find the last field emoji before `end`.
     let mut best: Option<(usize, &str)> = None;
     for e in ["📅", "📆", "🗓", "⏳", "⌛", "🛫", "✅", "➕", "🔁", "⏰"].into_iter().chain(OTHER_EMOJI) {
         if let Some(p) = s.rfind(e)
@@ -256,8 +219,6 @@ fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSp
     valid.then(|| FieldSpan { field, range: start_limit + p..end, value, format: Format::Emoji })
 }
 
-/// The fields at the end of a task line, in line order. `body` is where the
-/// text after `- [ ] ` starts (fields are never read before it).
 pub fn field_spans(line: &str, body: usize) -> Vec<FieldSpan> {
     let mut end = line.trim_end().len();
     if let Some(b) = block_id_start(&line[body.min(end)..end]) {
@@ -267,12 +228,11 @@ pub fn field_spans(line: &str, body: usize) -> Vec<FieldSpan> {
     while end > body {
         let Some(f) = field_ending_at(line, body, end) else { break };
         if f.range.start <= body && f.field.is_none() {
-            break; // a lone tag is the description
+            break;
         }
         end = line[..f.range.start].trim_end().len();
         out.push(f);
     }
-    // Tags with no field before them belong to the description.
     while out.last().is_some_and(|f| f.field.is_none() && line[f.range.clone()].starts_with('#')) {
         out.pop();
     }
@@ -280,23 +240,16 @@ pub fn field_spans(line: &str, body: usize) -> Vec<FieldSpan> {
     out
 }
 
-/// Where the text after `- [ ] ` starts, given the `[` offset in the line.
 fn body_start(line: &str, marker: usize) -> usize {
     let after = (marker + 3).min(line.len());
     after + line[after..].len() - line[after..].trim_start().len()
 }
 
-/// Fill `task`'s metadata fields from its source line.
-///
-/// `line` is the whole line the task's checkbox is on, `marker` the byte
-/// offset of `[ ]` within it. The fields are taken out of `task.text` (tags
-/// among them stay).
 pub fn parse_meta(line: &str, marker: usize, task: &mut Task) {
     if marker + 3 > line.len() || !line.is_char_boundary(marker) {
         return;
     }
     let body = body_start(line, marker);
-    // Day Planner time block at the start.
     let rest = &line[body..];
     if let Some((block, len)) = time_block(rest) {
         task.time_block = Some(block);
@@ -304,7 +257,6 @@ pub fn parse_meta(line: &str, marker: usize, task: &mut Task) {
             task.text = t.trim_start().to_string();
         }
     }
-    // A trailing `^block-id` isn't part of the description.
     let content = line.trim_end();
     if let Some(b) = block_id_start(&content[body.min(content.len())..]) {
         let id = &content[body + b..];
@@ -334,7 +286,6 @@ pub fn parse_meta(line: &str, marker: usize, task: &mut Task) {
             None => {}
         }
     }
-    // The description is what's left of the text once the fields are out.
     let meta = &line[first.range.start..meta_end];
     let text = task.text.trim_end();
     let mut desc = if let Some(t) = text.strip_suffix(meta.trim_end()) {
@@ -357,17 +308,12 @@ pub fn parse_meta(line: &str, marker: usize, task: &mut Task) {
     task.text = desc;
 }
 
-/// The Day Planner time (`14:00 - 15:30`, `9:00`) at the start of a task's
-/// text, as written.
 pub fn time_block_text(s: &str) -> Option<&str> {
     time_block(s).map(|(_, len)| s[..len].trim_end())
 }
 
-/// `14:00 - 15:30 ` or `9:00 ` at the start of the text: (start, end) and
-/// the bytes it takes. A lone time has an empty end.
 fn time_block(s: &str) -> Option<((String, String), usize)> {
     let first = s.split_whitespace().next()?;
-    // `14:00-15:30`
     if let Some((a, b)) = first.split_once('-')
         && is_time(a)
         && is_time(b)
@@ -387,11 +333,9 @@ fn time_block(s: &str) -> Option<((String, String), usize)> {
         let used = used + s[used..].len() - s[used..].trim_start().len();
         return Some(((first.into(), end.into()), used));
     }
-    // A lone time needs text after it.
     (!t.is_empty()).then(|| ((first.into(), String::new()), s.len() - t.len()))
 }
 
-/// The text of `field` as written in `format`.
 pub fn format_field(field: Field, value: &str, format: Format) -> String {
     match (format, field) {
         (Format::Emoji, Field::Priority) => parse_priority(value).map_or_else(String::new, |p| PRIORITY_EMOJI[p as usize].to_string()),
@@ -401,11 +345,6 @@ pub fn format_field(field: Field, value: &str, format: Format) -> String {
     }
 }
 
-/// Set, change or (with `None`) remove one field of a task line, keeping
-/// every other byte.
-///
-/// An existing field keeps its style; a new one is written in `format`,
-/// after the other fields (before a `^block-id`).
 pub fn set_field(line: &str, marker: usize, field: Field, value: Option<&str>, format: Format) -> String {
     let body = body_start(line, marker);
     let spans = field_spans(line, body);
@@ -414,7 +353,6 @@ pub fn set_field(line: &str, marker: usize, field: Field, value: Option<&str>, f
     match (existing, new_text) {
         (Some(e), Some(t)) => format!("{}{t}{}", &line[..e.range.start], &line[e.range.end..]),
         (Some(e), None) => {
-            // Take one space with it.
             let (mut a, mut b) = (e.range.start, e.range.end);
             if line[..a].ends_with(' ') {
                 a -= 1;
@@ -437,7 +375,6 @@ pub fn set_field(line: &str, marker: usize, field: Field, value: Option<&str>, f
     }
 }
 
-/// The key of a Dataview span (`[time:: 1h]` → `time`).
 fn span_key<'a>(line: &'a str, s: &FieldSpan) -> Option<&'a str> {
     if s.format != Format::Dataview {
         return None;
@@ -446,16 +383,11 @@ fn span_key<'a>(line: &'a str, s: &FieldSpan) -> Option<&'a str> {
     inner.split_once("::").map(|(k, _)| k.trim())
 }
 
-/// The value of any Dataview field among a task line's fields
-/// (`[time:: 1h25m]`), by key, ignoring case.
 pub fn inline_field(line: &str, marker: usize, key: &str) -> Option<String> {
     let body = body_start(line, marker);
     field_spans(line, body).into_iter().find(|s| span_key(line, s).is_some_and(|k| k.eq_ignore_ascii_case(key))).map(|s| s.value)
 }
 
-/// Set or (with `None`) remove a Dataview field `[key:: value]` on a task
-/// line, keeping every other byte. A new field goes after the others
-/// (before a `^block-id`).
 pub fn set_inline_field(line: &str, marker: usize, key: &str, value: Option<&str>) -> String {
     let body = body_start(line, marker);
     let spans = field_spans(line, body);
@@ -491,7 +423,6 @@ pub fn set_inline_field(line: &str, marker: usize, key: &str, value: Option<&str
     }
 }
 
-/// The line with its checkbox set to done (`[x]`) or open (`[ ]`).
 pub fn set_done(line: &str, marker: usize, done: bool) -> String {
     if marker + 3 > line.len() || !line.is_char_boundary(marker) || !line[marker..].starts_with('[') {
         return line.to_string();
@@ -499,7 +430,6 @@ pub fn set_done(line: &str, marker: usize, done: bool) -> String {
     format!("{}[{}]{}", &line[..marker], if done { 'x' } else { ' ' }, &line[marker + 3..])
 }
 
-/// Byte offset of `[` in a task line (`- [ ]`, `* [x]`, `1. [ ]`, `> - [ ]`).
 pub fn marker_in_line(line: &str) -> Option<usize> {
     let mut rest = line;
     let mut at = 0;
@@ -574,10 +504,8 @@ mod tests {
         assert_eq!(t.text, "Ship it");
         assert_eq!((t.due.as_deref(), t.priority, t.recurrence.as_deref()), (Some("2026-12-01"), Some(3), Some("every week")));
         assert_eq!(t.reminder.as_deref(), Some("2026-11-30 08:15"));
-        // Unused Obsidian Tasks fields and tags between fields are skipped over.
         let t = parse("- [ ] Call Bo #work 📅 2026-12-01 🆔 abc #home ⛔ xyz ^blk-1");
         assert_eq!((t.text.as_str(), t.due.as_deref()), ("Call Bo #work #home", Some("2026-12-01")));
-        // An emoji in the description with no valid value stays text.
         let t = parse("- [ ] Buy a 📅 calendar");
         assert_eq!((t.text.as_str(), t.due, t.meta_range), ("Buy a 📅 calendar", None, None));
         let t = parse("- [ ] Read #book");
@@ -623,7 +551,6 @@ mod tests {
         assert_eq!(marker_in_line("> 1. [ ] quoted"), Some(5));
         assert_eq!(marker_in_line("- not a task"), None);
         assert_eq!(marker_in_line("-[ ] no space"), None);
-        // Writing a field then reading it back.
         for f in Field::ALL {
             let v = match f {
                 Field::Recurrence => "every week",
@@ -670,7 +597,6 @@ mod tests {
         assert_eq!(set_inline_field("- [ ] Plain", 2, "time", Some("5m")), "- [ ] Plain [time:: 5m]");
         assert_eq!(set_inline_field("- [ ] Id ^x1", 2, "time", Some("5m")), "- [ ] Id [time:: 5m] ^x1");
         assert_eq!(set_inline_field("- [ ] Dates 📅 2026-11-20", 2, "time", Some("5m")), "- [ ] Dates 📅 2026-11-20 [time:: 5m]");
-        // The parsed task is unchanged apart from the field.
         let t = parse("- [ ] Dates 📅 2026-11-20 [time:: 5m] [estimate:: 1h]");
         assert_eq!((t.text.as_str(), t.due.as_deref()), ("Dates", Some("2026-11-20")));
         assert_eq!((t.time_spent.as_deref(), t.estimate.as_deref()), (Some("5m"), Some("1h")));

@@ -6,13 +6,10 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 pub struct Heading {
     pub level: u8,
     pub text: String,
-    /// Byte offset of the heading's first character.
     pub offset: usize,
-    /// URL-style anchor (`#my-heading`), unique within the document.
     pub anchor: String,
 }
 
-/// GitHub-style slug: lowercase, alphanumerics kept, spaces → `-`.
 pub fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.trim().chars().flat_map(char::to_lowercase) {
@@ -34,8 +31,6 @@ pub fn outline(src: &str) -> Vec<Heading> {
     o.out
 }
 
-/// Builds the outline from parser events, so `extract` gets it from the
-/// parse it already does (a second parse was 7% of indexing, 0.10 perf).
 #[derive(Debug, Default)]
 pub(crate) struct Outliner {
     pub(crate) out: Vec<Heading>,

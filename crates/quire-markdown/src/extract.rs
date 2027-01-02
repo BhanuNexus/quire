@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One pass that pulls out everything the index and UI need to know about a note.
 
 use std::ops::Range;
 
@@ -13,27 +12,19 @@ use crate::scan::{Inline, scan_with};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkKind {
-    /// `[[Note]]`
     Wiki,
-    /// `![[Note]]`
     Embed,
-    /// `[text](Note.md)` — relative link to a note or file.
     Relative,
-    /// `[text](https://…)`
     External,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub kind: LinkKind,
-    /// Note name for internal links (no `.md`), URL for external ones.
     pub target: String,
     pub heading: Option<String>,
     pub display: String,
     pub range: Range<usize>,
-    /// 0.12 typed links: the normalized name of the inline field
-    /// (`parent:: [[X]]`, `[supports:: [[Y]]]`) or front-matter property
-    /// (`up: "[[X]]"`) the link is in. See [`crate::fields`].
     pub field: Option<String>,
 }
 
@@ -43,39 +34,22 @@ impl Link {
     }
 }
 
-/// A checklist item. The metadata fields come from the text after the task
-/// (`📅 2026-12-01`, `[due:: …]`); see [`crate::tasks`]. Dates are kept as
-/// written (`YYYY-MM-DD`); `quire-plan` interprets them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Task {
     pub done: bool,
     pub text: String,
-    /// Byte offset of the `[ ]` marker.
     pub offset: usize,
-    /// 📅 / `[due:: …]`
     pub due: Option<String>,
-    /// ⏳ / `[scheduled:: …]`
     pub scheduled: Option<String>,
-    /// 🛫 / `[start:: …]`
     pub start: Option<String>,
-    /// ✅ / `[completion:: …]`
     pub done_on: Option<String>,
-    /// ➕ / `[created:: …]`
     pub created: Option<String>,
-    /// 🔁 rule as written (`every month on the 1st`).
     pub recurrence: Option<String>,
-    /// As in Obsidian Tasks: 0 = highest (🔺), 1 = high (⏫), 2 = medium
-    /// (🔼), 3 = low (🔽), 4 = lowest (⏬); `None` = normal.
     pub priority: Option<u8>,
-    /// ⏰ date and time as written.
     pub reminder: Option<String>,
-    /// Day-planner block `14:00 - 15:30` (start, end).
     pub time_block: Option<(String, String)>,
-    /// Byte range (in the source) of the trailing metadata fields.
     pub meta_range: Option<Range<usize>>,
-    /// Time spent, `[time:: 1h25m]` (0.11; a task note keeps time entries instead).
     pub time_spent: Option<String>,
-    /// Time estimate, `[estimate:: 2h]`.
     pub estimate: Option<String>,
 }
 
@@ -92,16 +66,13 @@ pub struct Extracted {
     pub front_matter: Option<FrontMatter>,
     pub headings: Vec<Heading>,
     pub links: Vec<Link>,
-    /// Unique tags, inline and front matter, without `#`, in first-seen order.
     pub tags: Vec<String>,
     pub tasks: Vec<Task>,
     pub stats: Stats,
-    /// Plain prose (no markup), for search and intelligence.
     pub plain: String,
 }
 
 impl Extracted {
-    /// Best title: front-matter `title`, else first H1.
     pub fn title(&self) -> Option<&str> {
         self.front_matter
             .as_ref()
@@ -116,7 +87,6 @@ fn is_external(url: &str) -> bool {
     url.contains("://") || url.starts_with("mailto:") || url.starts_with("tel:")
 }
 
-/// Turn `folder/My%20Note.md#part` into (`folder/My Note`, Some("part")).
 pub fn internal_target(dest: &str) -> (String, Option<String>) {
     let (path, heading) = match dest.split_once('#') {
         Some((p, h)) => (p, Some(percent_decode(h))),
@@ -127,7 +97,6 @@ pub fn internal_target(dest: &str) -> (String, Option<String>) {
     (path, heading.filter(|h| !h.is_empty()))
 }
 
-/// Replace `[[Target#h|Alias]]` with its display text (`Alias`, else `Target`).
 fn strip_wikilinks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -220,7 +189,6 @@ pub fn extract(src: &str) -> Extracted {
 
     out.headings = outliner.out;
 
-    // Callout markers (`[!tip]-`) and paragraph ids (`^id`) aren't prose.
     if out.plain.contains("[!") || out.plain.contains('^') {
         out.plain = out
             .plain
@@ -248,7 +216,6 @@ pub fn extract(src: &str) -> Extracted {
             Inline::Highlight { .. } => {}
         }
     }
-    // 0.12: links in front-matter properties, and the type of links in inline fields.
     if let Some(fm) = &out.front_matter {
         out.links.extend(crate::fields::front_matter_links(src, fm.range.end));
     }
@@ -257,7 +224,6 @@ pub fn extract(src: &str) -> Extracted {
     let mut seen = std::collections::HashSet::new();
     out.tags = tags.into_iter().filter(|t| seen.insert(t.to_lowercase())).collect();
 
-    // Wikilink syntax leaks into plain text as `[[x|y]]`; keep only what readers see.
     out.plain = strip_wikilinks(&out.plain);
     let words = out.plain.unicode_words().count();
     out.stats = Stats { words, chars: src.chars().count(), lines: src.lines().count(), reading_minutes: words.div_ceil(230) };

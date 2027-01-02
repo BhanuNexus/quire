@@ -1,24 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Formatting for the toolbar and the Format commands (0.11).
-//!
-//! Every function works on all selections at once (multiple cursors) and
-//! returns one [`Transaction`] with the selections after it, so a button
-//! press is one undo step. The toggles read the Markdown around each
-//! selection: bolding bold text unbolds it, a caret inside `**word**`
-//! unbolds the word, and a caret inside a plain word bolds the word.
-//! Text is only ever wrapped or unwrapped, never dropped: the only
-//! characters added or taken away are markers, and whole fence lines.
-//! Which markers pair up is the Markdown parser's call, so stars in code,
-//! math or `2*3` are never touched. Positions are chars, clamped to the
-//! text.
 
 use quire_text::{Assoc, Buffer, Change, Selection, Transaction, multi};
 
-/// The edit and the selections after it (primary not singled out).
 pub type Edit = (Transaction, Vec<Selection>);
 
-/// Inline formatting that wraps text in markers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inline {
     Bold,
@@ -30,7 +16,6 @@ pub enum Inline {
 }
 
 impl Inline {
-    /// The marker Quire writes.
     pub const fn marker(self) -> &'static str {
         match self {
             Self::Bold => "**",
@@ -43,15 +28,12 @@ impl Inline {
     }
 }
 
-/// Line formatting (lists).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Bullet,
     Numbered,
 }
 
-/// Where a selection end lands: `pos` in the old text mapped through the
-/// edit (`assoc` decides the side of an insertion there), plus `offset`.
 #[derive(Debug, Clone, Copy)]
 struct Target {
     pos: usize,
@@ -67,7 +49,6 @@ const fn plus(pos: usize, assoc: Assoc, offset: usize) -> Target {
     Target { pos, assoc, offset }
 }
 
-/// Changes for all selections, and where each selection goes.
 #[derive(Default)]
 struct Plan {
     changes: Vec<Change>,
@@ -75,8 +56,6 @@ struct Plan {
 }
 
 impl Plan {
-    /// Add one selection's changes, unless they overlap changes already
-    /// taken (two carets in the same word): then only the selection moves.
     fn push(&mut self, changes: Vec<Change>, anchor: Target, head: Target) {
         let clash = changes.iter().any(|c| {
             self.changes.iter().any(|o| {
@@ -105,8 +84,6 @@ impl Plan {
     }
 }
 
-/// A selection keeps its direction: (anchor target, head target) from
-/// (start target, end target).
 const fn directed(sel: Selection, start: Target, end: Target) -> (Target, Target) {
     if sel.head >= sel.anchor { (start, end) } else { (end, start) }
 }
@@ -119,17 +96,11 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '-' || c == '_'
 }
 
-/// Whether markers put at `a` and `b` would run into the same character
-/// next to them (a backtick next to two more makes a fence, `~~` next to
-/// `~~` makes `~~~~`).
 fn glued_to(line: &[char], a: usize, b: usize, m: &str) -> bool {
     let c = m.chars().next();
     a.checked_sub(1).and_then(|i| line.get(i)).copied() == c || line.get(b).copied() == c
 }
 
-/// The marker to wrap `line[a..b]` in: italic is `_`, except next to a
-/// letter, digit or `_`, where `_` wouldn't be emphasis (`snake_case`), so
-/// it is `*`.
 fn wrap_marker(kind: Inline, line: &[char], a: usize, b: usize) -> &'static str {
     let glued = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
     let edge = |i: usize| line.get(i) == Some(&'_');
@@ -141,8 +112,6 @@ fn wrap_marker(kind: Inline, line: &[char], a: usize, b: usize) -> &'static str 
     }
 }
 
-/// Code, math, strike and highlight markers can't touch the same character
-/// (`` ` `` + `` `x` `` would make a fence, `$` + `$x$` display math).
 fn clashes(kind: Inline, line: &[char], a: usize, b: usize) -> bool {
     if matches!(kind, Inline::Bold | Inline::Italic) {
         return false;
@@ -151,10 +120,6 @@ fn clashes(kind: Inline, line: &[char], a: usize, b: usize) -> bool {
     glued_to(line, a, b, kind.marker()) || (b > a && (line.get(a).copied() == c || line.get(b - 1).copied() == c))
 }
 
-// ------------------------------------------------------------ inline spans
-
-/// A marked span on a line: opening marker at `open..open + len`, closing
-/// at `close..close + len` (line columns).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
     open: usize,
@@ -171,15 +136,7 @@ impl Span {
     }
 }
 
-/// What the Markdown parser found in the whole text, in chars: the
-/// formatted spans (only these are ever unwrapped) and the verbatim ranges
-/// (code, math, HTML, link destinations), where nothing is wrapped.
-///
-/// Pairing markers by hand got code spans, math, escapes and literal
-/// stars (`2*3`) wrong and unwrapped spans that weren't there (0.11
-/// review H3).
 struct Marks {
-    /// (kind, start, end, marker length), absolute chars.
     spans: Vec<(Inline, usize, usize, usize)>,
     verbatim: Vec<std::ops::Range<usize>>,
 }
@@ -221,13 +178,11 @@ impl Marks {
         Self { spans, verbatim }
     }
 
-    /// `pos` is strictly inside a verbatim range (code, math, …).
     fn in_verbatim(&self, pos: usize) -> bool {
         let i = self.verbatim.partition_point(|r| r.end <= pos);
         self.verbatim.get(i).is_some_and(|r| r.start < pos)
     }
 
-    /// Spans of `kind` that lie on the line `ls..le`, in line columns.
     fn on_line(&self, kind: Inline, ls: usize, le: usize) -> Vec<Span> {
         self.spans
             .iter()
@@ -237,9 +192,6 @@ impl Marks {
     }
 }
 
-/// The marker length of a parsed span at `st..en`, or `None` when its
-/// ends aren't markers Quire can take away (or, for `*`, are inside a
-/// word: `2*3 and 4*5` is read as literal stars).
 fn marker_len(chars: &[char], kind: Inline, st: usize, en: usize) -> Option<usize> {
     let run = |c: char| chars.get(st..en).map_or(0, |s| s.iter().take_while(|x| **x == c).count());
     let len = match kind {
@@ -272,7 +224,6 @@ fn marker_len(chars: &[char], kind: Inline, st: usize, en: usize) -> Option<usiz
     Some(len)
 }
 
-/// Columns where a line's text starts after list, task, quote and heading markers.
 fn content_start(line: &[char]) -> usize {
     let s: String = line.iter().collect();
     let mut col = 0;
@@ -302,8 +253,6 @@ fn content_start(line: &[char]) -> usize {
     }
 }
 
-/// One line's part of an inline toggle: the span around `a..b` (columns),
-/// if there is one.
 fn span_around(spans: &[Span], a: usize, b: usize) -> Option<Span> {
     spans.iter().copied().find(|s| {
         let (cs, ce) = s.content();
@@ -311,8 +260,6 @@ fn span_around(spans: &[Span], a: usize, b: usize) -> Option<Span> {
     })
 }
 
-/// Selections clamped to the text, with no end between a `\r` and its
-/// `\n` (0.11 review L4: such positions made the toggles panic).
 fn prep(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
     let len = buf.len_chars();
     let fix = |p: usize| {
@@ -323,7 +270,6 @@ fn prep(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
     multi::normalize(sels.iter().map(|s| Selection::new(fix(s.anchor), fix(s.head))).collect())
 }
 
-/// Toggle inline formatting on every selection.
 pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<Edit> {
     let mut plan = Plan::default();
     let m = kind.marker();
@@ -346,7 +292,6 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
         let ls = buf.line_to_char(l1);
         let line = chars_of(buf, l1);
         let (a, b) = ((s - ls).min(line.len()), (e - ls).min(line.len()));
-        // Unwrap the span the selection is in (or is).
         if let Some(sp) = span_around(&marks.on_line(kind, ls, ls + line.len()), a, b) {
             let changes = vec![Change::new(ls + sp.open, ls + sp.open + sp.len, ""), Change::new(ls + sp.close, ls + sp.end(), "")];
             let (cs, ce) = sp.content();
@@ -355,14 +300,11 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
             plan.push(changes, an, hd);
             continue;
         }
-        // Inside code or math, or on a fence line: markers there would be
-        // literal text, or stop the fence being one.
         if marks.in_verbatim(s) || marks.in_verbatim(e) || fence_line(&buf.line(l1)).is_some() {
             plan.push(Vec::new(), at(sel.anchor, Assoc::After), at(sel.head, Assoc::After));
             continue;
         }
         if s == e {
-            // Between an empty pair (`****`): take the pair out.
             if a >= ml
                 && line.get(a - ml..a).is_some_and(|x| x.iter().copied().eq(m.chars()))
                 && line.get(a..a + ml).is_some_and(|x| x.iter().copied().eq(m.chars()))
@@ -370,7 +312,6 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
                 plan.push(vec![Change::new(s - ml, s + ml, "")], at(s - ml, Assoc::Before), at(s - ml, Assoc::Before));
                 continue;
             }
-            // In a word: the word.
             let mut ws = a;
             while ws > 0 && is_word(line[ws - 1]) {
                 ws -= 1;
@@ -395,7 +336,6 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
             }
             continue;
         }
-        // Wrap, leaving out spaces at the edges (`**word** ` not `**word **`).
         let mut ta = a;
         let mut tb = b;
         while ta < tb && line[ta].is_whitespace() {
@@ -426,9 +366,6 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
     plan.finish()
 }
 
-/// Inline formatting over several lines: each line's text is wrapped on
-/// its own (Markdown emphasis doesn't cross paragraphs). All wrapped
-/// already: unwrap them all.
 fn inline_lines(buf: &Buffer, marks: &Marks, sel: Selection, kind: Inline, plan: &mut Plan) {
     let m = kind.marker();
     let (s, e) = (sel.start(), sel.end());
@@ -444,7 +381,6 @@ fn inline_lines(buf: &Buffer, marks: &Marks, sel: Selection, kind: Inline, plan:
         while b > a && line[b - 1].is_whitespace() {
             b -= 1;
         }
-        // Code and math lines (fenced blocks too) are left as they are.
         if a < b && !marks.in_verbatim(ls + a) && !marks.in_verbatim(ls + b) && !clashes(kind, &line, a, b) {
             let m = if wrap_marker(kind, &line, a, b) == "*" { "*" } else { m };
             segments.push((ls, a, b, m, span_around(&marks.on_line(kind, ls, ls + line.len()), a, b)));
@@ -472,8 +408,6 @@ fn inline_lines(buf: &Buffer, marks: &Marks, sel: Selection, kind: Inline, plan:
     plan.push(changes, an, hd);
 }
 
-/// The whole lines a selection touches (a selection ending at column 0
-/// leaves that line out).
 fn lines_of(buf: &Buffer, sel: Selection) -> std::ops::RangeInclusive<usize> {
     let first = buf.char_to_line(sel.start());
     let mut last = buf.char_to_line(sel.end());
@@ -483,22 +417,14 @@ fn lines_of(buf: &Buffer, sel: Selection) -> std::ops::RangeInclusive<usize> {
     first..=last
 }
 
-/// The line break to write after line `l`: its own, or else the one the
-/// text's first line has (`\r\n` text stays `\r\n`).
 fn line_break(buf: &Buffer, l: usize) -> &'static str {
     let crlf = |l: usize| buf.char_at(buf.line_range(l).end) == Some('\r');
     let own = l + 1 < buf.len_lines();
     if (own && crlf(l)) || (!own && buf.len_lines() > 1 && crlf(0)) { "\r\n" } else { "\n" }
 }
 
-/// Fenced blocks, paired from the top of the text: (opening line, closing
-/// line, fence family). A fence line holds only the fence (```` ``` ```` or
-/// `~~~`, three or more, with an optional info string on the opener) or
-/// only `$$`; a line that merely starts with one (`$$a$$ is the sum`) is
-/// text (0.11 review H3).
 struct Fences(Vec<(usize, usize, &'static str)>);
 
-/// A fence line: (family, char, run length, has an info string).
 fn fence_line(line: &str) -> Option<(&'static str, char, usize, bool)> {
     let indent = line.chars().take_while(|c| *c == ' ').count();
     if indent > 3 {
@@ -538,14 +464,11 @@ impl Fences {
         Self(out)
     }
 
-    /// The block of `family` that opens on `open` and closes on `close`.
     fn pair(&self, open: usize, close: usize, family: &str) -> bool {
         self.0.iter().any(|&(o, c, f)| o == open && c == close && f == family)
     }
 }
 
-/// Take a fenced block's opening and closing lines out, with their line
-/// breaks (so `\r\n` stays `\r\n`).
 fn unfence(buf: &Buffer, open: usize, close: usize) -> Vec<Change> {
     let line_with_break = |l: usize| {
         let s = buf.line_to_char(l);
@@ -554,7 +477,6 @@ fn unfence(buf: &Buffer, open: usize, close: usize) -> Vec<Change> {
     let a = line_with_break(open);
     let mut z = line_with_break(close);
     if close + 1 >= buf.len_lines() && close > open + 1 {
-        // The last line has no break of its own: take the one before it.
         z.start = buf.line_range(close - 1).end;
     }
     if z.start <= a.end {
@@ -563,13 +485,10 @@ fn unfence(buf: &Buffer, open: usize, close: usize) -> Vec<Change> {
     vec![Change::new(a.start, a.end, ""), Change::new(z.start, z.end, "")]
 }
 
-/// Wrap whole lines in a fence (```` ``` ```` or `$$`), or take the fences
-/// away when the lines are a fenced block or its inside.
 fn fence_block(buf: &Buffer, fences: &Fences, sel: Selection, fence: &str) -> (Vec<Change>, Target, Target) {
     let lines = lines_of(buf, sel);
     let (first, last) = (*lines.start(), *lines.end());
     if first < last && fences.pair(first, last, fence) {
-        // A whole block selected: remove its fences.
         let changes = unfence(buf, first, last);
         let (an, hd) = directed(sel, at(sel.start(), Assoc::After), at(sel.end(), Assoc::Before));
         return (changes, an, hd);
@@ -587,8 +506,6 @@ fn fence_block(buf: &Buffer, fences: &Fences, sel: Selection, fence: &str) -> (V
         let t = plus(start, Assoc::Before, fence.chars().count() + nl.chars().count());
         return (changes, t, t);
     }
-    // Inside the fences: past the opener at the line's start, before the
-    // closer at its end.
     let inside = |p: usize| {
         let p = p.clamp(start, end);
         at(p, if p == end { Assoc::Before } else { Assoc::After })
@@ -596,9 +513,6 @@ fn fence_block(buf: &Buffer, fences: &Fences, sel: Selection, fence: &str) -> (V
     (changes, inside(sel.anchor), inside(sel.head))
 }
 
-// ------------------------------------------------------------ lines
-
-/// Every line any selection touches, in order, once.
 fn all_lines(buf: &Buffer, sels: &[Selection]) -> Vec<usize> {
     let mut v: Vec<usize> = sels.iter().flat_map(|s| lines_of(buf, *s)).collect();
     v.sort_unstable();
@@ -606,7 +520,6 @@ fn all_lines(buf: &Buffer, sels: &[Selection]) -> Vec<usize> {
     v
 }
 
-/// Map every selection through line edits (prefixes at line starts).
 fn line_edit(sels: &[Selection], changes: Vec<Change>) -> Option<Edit> {
     let mut plan = Plan { changes, sels: Vec::new() };
     for s in multi::normalize(sels.to_vec()) {
@@ -615,7 +528,6 @@ fn line_edit(sels: &[Selection], changes: Vec<Change>) -> Option<Edit> {
     plan.finish()
 }
 
-/// The lines to format: blank lines are left alone when there are others.
 fn content_lines(buf: &Buffer, sels: &[Selection]) -> Vec<usize> {
     let lines = all_lines(buf, sels);
     let filled: Vec<usize> = lines.iter().copied().filter(|l| !buf.line(*l).trim().is_empty()).collect();
@@ -627,8 +539,6 @@ fn heading_level(line: &str) -> usize {
     if hashes > 0 && hashes <= 6 && (line[hashes..].starts_with(' ') || line.len() == hashes) { hashes } else { 0 }
 }
 
-/// Set the heading level of every selected line (0 makes paragraphs).
-/// Lines all at `level` already go back to paragraphs.
 pub fn set_heading(buf: &Buffer, sels: &[Selection], level: u8) -> Option<Edit> {
     let sels = &prep(buf, sels);
     let lines = content_lines(buf, sels);
@@ -649,8 +559,6 @@ pub fn set_heading(buf: &Buffer, sels: &[Selection], level: u8) -> Option<Edit> 
     line_edit(sels, changes)
 }
 
-/// Bulleted or numbered list on every selected line, or back to plain
-/// lines when they all are that list already. Tasks become bullets.
 pub fn toggle_list(buf: &Buffer, sels: &[Selection], kind: List) -> Option<Edit> {
     use crate::editing::{Prefix, parse_prefix};
     let sels = &prep(buf, sels);
@@ -688,7 +596,6 @@ pub fn toggle_list(buf: &Buffer, sels: &[Selection], kind: List) -> Option<Edit>
     line_edit(sels, changes)
 }
 
-/// `- [ ]` on lines that aren't tasks; a task's box is ticked or cleared.
 pub fn toggle_task(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let sels = &prep(buf, sels);
     let mut changes = Vec::new();
@@ -701,7 +608,6 @@ pub fn toggle_task(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     line_edit(sels, changes)
 }
 
-/// `> ` on every selected line, or off when they all have it.
 pub fn toggle_quote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let sels = &prep(buf, sels);
     let lines = all_lines(buf, sels);
@@ -718,20 +624,16 @@ pub fn toggle_quote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     line_edit(sels, changes)
 }
 
-/// A callout (`> [!note]`) around the selected lines, or the lines back
-/// out of one when the selection starts at its first line.
 pub fn toggle_callout(buf: &Buffer, sels: &[Selection], kind: &str) -> Option<Edit> {
     let mut plan = Plan::default();
     for sel in prep(buf, sels) {
         let lines = lines_of(buf, sel);
         let (first, last) = (*lines.start(), *lines.end());
-        // The callout the first line is in: its header is above, on quoted lines.
         let mut h = first;
         while h > 0 && buf.line(h).starts_with('>') && crate::callout::parse_header(&buf.line(h)).is_none() {
             h -= 1;
         }
         if crate::callout::parse_header(&buf.line(h)).is_some() {
-            // Take the header line out and unquote the callout's lines.
             let mut changes = vec![Change::new(buf.line_to_char(h), buf.line_to_char(h + 1).min(buf.len_chars()), "")];
             let mut l = h + 1;
             while l < buf.len_lines() && buf.line(l).starts_with('>') {
@@ -766,9 +668,6 @@ pub fn toggle_callout(buf: &Buffer, sels: &[Selection], kind: &str) -> Option<Ed
     plan.finish()
 }
 
-// ------------------------------------------------------------ links and inserts
-
-/// `[text](url)` spans on a line: (start, text start, text end, end) columns.
 fn md_links(line: &[char]) -> Vec<(usize, usize, usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -789,7 +688,6 @@ fn md_links(line: &[char]) -> Vec<(usize, usize, usize, usize)> {
     out
 }
 
-/// `[[…]]` spans on a line (not embeds): (start, end) columns.
 fn wikilinks(line: &[char]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -814,9 +712,6 @@ fn looks_like_url(t: &str) -> bool {
         && !t.contains(char::is_whitespace)
 }
 
-/// A Markdown link: `[selection]()` with the caret in the parentheses,
-/// `[](url)` for a selected URL, or the link back to its text when the
-/// selection is in one.
 pub fn toggle_link(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     for sel in prep(buf, sels) {
@@ -843,7 +738,6 @@ pub fn toggle_link(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     plan.finish()
 }
 
-/// `[[selection]]`, or the link back to its text when the selection is in one.
 pub fn toggle_wikilink(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     for sel in prep(buf, sels) {
@@ -871,9 +765,6 @@ pub fn toggle_wikilink(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     plan.finish()
 }
 
-/// Insert a block on lines of its own after each selection's line (or on
-/// the line itself when it's empty). `select` is the part of `block` to
-/// select afterwards (char range in `block`).
 fn insert_block(buf: &Buffer, sels: &[Selection], block: &str, select: std::ops::Range<usize>, gap_after: bool) -> Option<Edit> {
     let mut plan = Plan::default();
     for sel in prep(buf, sels) {
@@ -892,18 +783,14 @@ fn insert_block(buf: &Buffer, sels: &[Selection], block: &str, select: std::ops:
     plan.finish()
 }
 
-/// A two-column table with "Column 1" selected.
 pub fn insert_table(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     insert_block(buf, sels, "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |", 2..10, true)
 }
 
-/// A horizontal rule on its own line, with a blank line above so the line
-/// before doesn't become a heading.
 pub fn insert_rule(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     insert_block(buf, sels, "---", 3..3, false)
 }
 
-/// ```` ``` ```` fences around the selected lines (or off), or an empty block.
 pub fn toggle_code_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     let fences = Fences::of(buf);
@@ -914,7 +801,6 @@ pub fn toggle_code_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     plan.finish()
 }
 
-/// `$$` fences around the selected lines (or off), or an empty block.
 pub fn toggle_math_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     let fences = Fences::of(buf);
@@ -925,7 +811,6 @@ pub fn toggle_math_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     plan.finish()
 }
 
-/// The next free footnote number in the text.
 fn next_footnote(buf: &Buffer) -> u64 {
     let text = buf.to_string();
     let mut max = 0;
@@ -940,15 +825,12 @@ fn next_footnote(buf: &Buffer) -> u64 {
     max + 1
 }
 
-/// A footnote reference after each selection (`[^1]`) and its definition
-/// at the end of the note. With one caret, it moves to the definition.
 pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let sels = prep(buf, sels);
     let first = next_footnote(buf);
     let len = buf.len_chars();
     let text = buf.to_string();
     let last_is_def = text.trim_end().lines().last().is_some_and(|l| l.starts_with("[^"));
-    // A blank line before the first definition, unless the note ends with definitions.
     let mut lead = if text.is_empty() || (text.ends_with('\n') && (last_is_def || text.ends_with("\n\n"))) {
         ""
     } else if text.ends_with('\n') || last_is_def || text.ends_with("\n\n") {
@@ -956,7 +838,6 @@ pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     } else {
         "\n\n"
     };
-    // References first, then definitions: inserts at the same place keep this order.
     let mut plan = Plan::default();
     let mut defs = Vec::new();
     for (i, sel) in sels.iter().enumerate() {
@@ -977,8 +858,6 @@ pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 mod tests {
     use super::*;
 
-    /// `text` with `|` for carets and `[` `]` around selections (anchor at
-    /// `[`): apply `f` and show the result the same way.
     fn check(text: &str, f: impl Fn(&Buffer, &[Selection]) -> Option<Edit>) -> String {
         let mut plain = String::new();
         let mut sels = Vec::new();
@@ -1115,7 +994,6 @@ mod tests {
         assert_eq!(check("«a»", toggle_math_block), "$$\n«a»\n$$");
     }
 
-    // 0.11 review H3 and L4/L5: toggles never drop or garble text.
     #[test]
     fn a_line_that_starts_with_a_fence_is_text() {
         let math = |b: &Buffer, s: &[Selection]| toggle_inline(b, s, Inline::Math);
@@ -1194,7 +1072,6 @@ mod tests {
 
     #[test]
     fn strictly_inside_a_verbatim_range_is_what_the_old_scan_said() {
-        // Sorted, merged ranges as `Marks::of` has them, every position, the old test beside the new.
         let ranges = vec![0..3, 5..6, 8..20, 22..23, 30..40];
         let marks = Marks { spans: Vec::new(), verbatim: ranges.clone() };
         for pos in 0..45 {

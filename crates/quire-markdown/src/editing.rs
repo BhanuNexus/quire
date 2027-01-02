@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Smart edits. Each returns `Some(Transaction)` when it applies, or `None` so
-//! the frontend falls back to its default behaviour. All positions are chars.
 
 use quire_text::{Buffer, Change, Selection, Transaction};
 
@@ -17,11 +15,9 @@ pub enum Prefix {
 pub struct LinePrefix {
     pub indent: String,
     pub kind: Prefix,
-    /// Length in chars of indent + marker (+ trailing space).
     pub len: usize,
 }
 
-/// Recognise a list/task/quote prefix at the start of `line`.
 pub fn parse_prefix(line: &str) -> Option<LinePrefix> {
     let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
     let rest = &line[indent.len()..];
@@ -68,7 +64,6 @@ fn next_marker(p: &LinePrefix) -> String {
     format!("{}{m}", p.indent)
 }
 
-/// Enter inside a list/task/quote: continue it, or end it on an empty item.
 pub fn on_enter(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     if !sel.is_empty() {
         return None;
@@ -83,7 +78,6 @@ pub fn on_enter(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     }
     let content_empty = text.chars().skip(prefix.len).all(char::is_whitespace);
     if content_empty {
-        // Leave the list: clear the marker, keep the caret on this line.
         return Some(Transaction::replace(line_start, range.end, "").with_selection(Selection::cursor(line_start)));
     }
     let insert = format!("\n{}", next_marker(&prefix));
@@ -94,14 +88,12 @@ pub fn on_enter(buf: &Buffer, sel: Selection) -> Option<Transaction> {
 fn lines_of(buf: &Buffer, sel: Selection) -> std::ops::RangeInclusive<usize> {
     let first = buf.char_to_line(sel.start());
     let mut last = buf.char_to_line(sel.end());
-    // A selection ending at column 0 doesn't include that line.
     if last > first && sel.end() == buf.line_to_char(last) {
         last -= 1;
     }
     first..=last
 }
 
-/// Tab / Shift-Tab on list items or multi-line selections.
 pub fn indent(buf: &Buffer, sel: Selection, unit: &str, outdent: bool) -> Option<Transaction> {
     let lines = lines_of(buf, sel);
     let multi = lines.start() != lines.end();
@@ -135,7 +127,6 @@ pub fn indent(buf: &Buffer, sel: Selection, unit: &str, outdent: bool) -> Option
     Some(tx.with_selection(mapped))
 }
 
-/// Cycle a line: plain → `- [ ] ` task → done `[x]` → open `[ ]`.
 #[expect(clippy::unnecessary_wraps, reason = "all smart edits return Option so callers can treat them uniformly")]
 pub fn toggle_task(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     let line = buf.char_to_line(sel.head);
@@ -163,7 +154,6 @@ pub fn toggle_task(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     Some(tx.with_selection(mapped))
 }
 
-/// Wrap/unwrap the selection with `marker` (`**`, `_`, `` ` ``, `==`, `~~`).
 pub fn toggle_wrap(buf: &Buffer, sel: Selection, marker: &str) -> Transaction {
     let m = marker.chars().count();
     let (s, e) = (sel.start(), sel.end());
@@ -185,7 +175,6 @@ pub fn toggle_wrap(buf: &Buffer, sel: Selection, marker: &str) -> Transaction {
     tx.with_selection(Selection::new(s + m, e + m))
 }
 
-/// Set the current line's heading level (0 = paragraph). Same level toggles off.
 pub fn set_heading(buf: &Buffer, sel: Selection, level: u8) -> Transaction {
     let line = buf.char_to_line(sel.head);
     let start = buf.line_to_char(line);
@@ -200,7 +189,6 @@ pub fn set_heading(buf: &Buffer, sel: Selection, level: u8) -> Transaction {
     tx.with_selection(mapped)
 }
 
-/// Toggle a line prefix such as `> ` on every selected line.
 pub fn toggle_line_prefix(buf: &Buffer, sel: Selection, prefix: &str) -> Transaction {
     let lines: Vec<usize> = lines_of(buf, sel).collect();
     let all_have = lines.iter().all(|&l| buf.line(l).starts_with(prefix));

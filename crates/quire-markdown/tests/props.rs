@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Property tests (proptest) for the front-matter reader and writers, for
-//! tidying, and for the text scanners (inlines, citations, tables), which must
-//! finish and must not panic on any text.
-//!
-//! Proptest shrinks a failure to a small input and saves its seed in
-//! `props.proptest-regressions` beside this file; that file is committed, so
-//! every case found once replays on every run. A run is 256 cases a property
-//! (about a second); `PROPTEST_CASES=50000` makes it a cheap fuzzer.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -30,13 +22,10 @@ fn key() -> impl Strategy<Value = String> {
     "[a-z][a-z0-9_]{0,7}"
 }
 
-/// A one-line value; the characters YAML makes awkward are well
-/// represented, and so are leading and trailing spaces (D5).
 fn scalar() -> impl Strategy<Value = String> {
     "[ a-zA-Z0-9:#'\"\\[\\]{}&*!|>%@,.-]{0,26}"
 }
 
-/// A note: front matter built through the writer itself, then a body.
 fn note() -> impl Strategy<Value = String> {
     (prop::collection::btree_map(key(), scalar(), 0..6), "(# T\n\n)?[a-z \n]{0,40}").prop_map(|(fields, body)| {
         let mut src = body;
@@ -56,8 +45,6 @@ fn body_of(src: &str) -> &str {
 }
 
 proptest! {
-    /// `set_field` changes the one field and nothing else, the value reads
-    /// back exactly as given, and the body is byte-identical.
     #[test]
     fn set_field_changes_only_its_field(src in note(), k in key(), v in scalar()) {
         let before = fields_of(&src);
@@ -73,7 +60,6 @@ proptest! {
         prop_assert_eq!(body_of(&out), body_of(&src));
     }
 
-    /// Adding a field and removing it again gives the fields back.
     #[test]
     fn set_then_remove_restores_the_fields(src in note(), k in key(), v in scalar()) {
         prop_assume!(!fields_of(&src).contains_key(&k));
@@ -85,10 +71,6 @@ proptest! {
         prop_assert_eq!(fields_of(&without), fields_of(&src), "{:?} -> {:?} -> {:?}", src, with, without);
     }
 
-    /// Tidying is idempotent on any text. (Whether a rule needed the safety
-    /// net is not asserted: `trailing-spaces` gives up on a code span that
-    /// crosses a line, found by this test at 30,000 cases; see
-    /// docs/design/0.14-health-fm.md.)
     #[test]
     fn tidy_is_idempotent(text in "(?s)[-a-z0-9 #*_`>\\[\\]()|:~=\r\n]{0,200}") {
         let (o, cx) = (Options::default(), Cx { stamp: "2026-11-10T09:30", edited: false });
@@ -97,7 +79,6 @@ proptest! {
         prop_assert_eq!(&twice.text, &once.text);
     }
 
-    /// Readers and writers return, never panic, on arbitrary text.
     #[test]
     fn front_matter_functions_are_total(body in "(?s).{0,300}", k in "(?s).{0,8}") {
         let src = format!("---\n{body}");
@@ -108,9 +89,6 @@ proptest! {
     }
 }
 
-/// Runs `f` on its own thread and fails the test, instead of hanging it, when
-/// it does not finish: a scanner that loops forever is a bug, and without this
-/// only a job's timeout would say so.
 fn finishes<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -122,12 +100,10 @@ fn finishes<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     rx.recv_timeout(Duration::from_secs(20)).expect("a scanner did not finish in 20 s: it loops forever (or panicked)")
 }
 
-/// Text rich in the characters the scanners look at.
 fn markup() -> impl Strategy<Value = String> {
     "(?s)[-a-z0-9 #@=!|:\\[\\]()`$<>{}.,_*\n日é]{0,160}"
 }
 
-/// Ranges that are in order, do not overlap, and lie on character boundaries.
 fn well_formed(src: &str, ranges: &[Range<usize>]) -> Result<(), String> {
     let mut end = 0;
     for r in ranges {
@@ -140,8 +116,6 @@ fn well_formed(src: &str, ranges: &[Range<usize>]) -> Result<(), String> {
 }
 
 proptest! {
-    /// Scanning for wikilinks, tags and highlights, and for citations, finishes and
-    /// returns ordered, separate ranges on character boundaries, for any text.
     #[test]
     fn scanning_inlines_and_citations_finishes_and_stays_in_bounds(src in markup()) {
         let text = src.clone();
@@ -153,7 +127,6 @@ proptest! {
         prop_assert_eq!(well_formed(&src, &cites), Ok(()));
     }
 
-    /// The same on text that is not the small alphabet: anything at all.
     #[test]
     fn scanning_finishes_on_any_text(src in "(?s).{0,200}") {
         let text = src.clone();
@@ -161,8 +134,6 @@ proptest! {
         prop_assert!(a <= src.len() && b <= src.len());
     }
 
-    /// Formatting the table under the caret finishes wherever the caret is, moves it
-    /// to a place in the new text, and a second pass changes nothing.
     #[test]
     fn formatting_a_table_finishes_and_is_stable(src in "(?s)[-a-z |:\\\\\n日]{0,120}", at in 0usize..130) {
         let text = src.clone();

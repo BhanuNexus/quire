@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Pipe-table auto-formatting (Typora/Obsidian "format table").
 
 use quire_text::{Buffer, Selection, Transaction};
 use unicode_width::UnicodeWidthStr;
@@ -60,7 +59,6 @@ fn pad(s: &str, width: usize, align: Align) -> String {
     }
 }
 
-/// Reformat table lines. Returns `None` if they are not a GFM table.
 pub fn format(lines: &[&str]) -> Option<Vec<String>> {
     if lines.len() < 2 {
         return None;
@@ -100,7 +98,6 @@ pub fn format(lines: &[&str]) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Format the table under the caret. The caret stays in the same cell.
 pub fn format_at(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     let line = buf.char_to_line(sel.head);
     let is_row = |l: usize| buf.line(l).trim_start().starts_with('|');
@@ -123,7 +120,6 @@ pub fn format_at(buf: &Buffer, sel: Selection) -> Option<Transaction> {
     let end = buf.line_range(last).end;
     let joined = formatted.join("\n");
 
-    // Which cell was the caret in?
     let col = sel.head - buf.line_range(line).start;
     let cell_idx = originals[line - first].chars().take(col).filter(|&c| c == '|').count().max(1);
     let row_off: usize = formatted[..line - first].iter().map(|r| r.chars().count() + 1).sum();
@@ -146,7 +142,6 @@ mod tests {
 
     #[test]
     fn centres_a_column_and_puts_the_odd_space_on_the_right() {
-        // Widths 5 and 3. "Item" has one spare space, "ab" three, "1" two.
         let out = format(&["|Item|Qty|", "|:-:|:-:|", "|Ropes|1|", "|ab|22|"]).unwrap();
         assert_eq!(out, vec!["| Item  | Qty |", "| :---: | :-: |", "| Ropes |  1  |", "|  ab   | 22  |"]);
     }
@@ -155,7 +150,6 @@ mod tests {
     fn a_column_is_at_least_three_wide_and_grows_with_its_widest_cell() {
         let out = format(&["|a|abc|abcd|", "|-|:-:|--:|", "|x|y|z|"]).unwrap();
         assert_eq!(out, vec!["| a   | abc | abcd |", "| --- | :-: | ---: |", "| x   |  y  |    z |"]);
-        // Wide characters count by their display width (two columns each).
         let out = format(&["|日本|b|", "|-|-|", "|c|d|"]).unwrap();
         assert_eq!(out, vec!["| 日本 | b   |", "| ---- | --- |", "| c    | d   |"]);
     }
@@ -166,9 +160,6 @@ mod tests {
         assert_eq!(out[2], "| x   |     |     |");
     }
 
-    /// Reformats `text` with the caret at the start, in the middle and at the end of every
-    /// cell, and checks the caret is still on the same row, in the same cell, just after the
-    /// cell's opening `| `.
     fn caret_stays_in_its_cell(text: &str) {
         let mut line_start = 0;
         for (n, line) in text.split('\n').enumerate() {
@@ -201,7 +192,6 @@ mod tests {
 
     #[test]
     fn format_at_keeps_the_caret_in_every_cell_of_every_row() {
-        // Surrounded by text, at the very start of the buffer, at the very end, and alone.
         caret_stays_in_its_cell("intro\n|a|bb|\n|-|-|\n|ccc|日本|\n|é|dddd|\nafter");
         caret_stays_in_its_cell("|a|bb|\n|-|-|\n|ccc|日本|\n|é|dddd|\nafter");
         caret_stays_in_its_cell("intro\n\n|a|bb|\n|-|-|\n|ccc|日本|\n|é|dddd|");

@@ -1,45 +1,27 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Pandoc-style citations (`docs/design/0.9.md` §G.3): `[@key]`, `[@key, p. 4]`,
-//! `[see @a; @b]`, `[-@key]` (without the author) and `@key` in prose.
-//!
-//! [`scan`] finds them outside code, math, HTML and link targets.
-//! [`render`] rewrites the ones whose keys a [`Formatter`] knows into
-//! author-date text and adds a `## References` list; unknown keys stay as
-//! written, so nothing is lost.
 
 use std::ops::Range;
 
-/// One work cited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiteItem {
     pub key: String,
-    /// Text before the key inside brackets (`see`).
     pub prefix: String,
-    /// Text after the key (`p. 4`), without the separating comma.
     pub locator: String,
-    /// `-@key`: the author is already named in the sentence.
     pub suppress_author: bool,
 }
 
-/// A citation as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Citation {
-    /// Byte range in the source, brackets included.
     pub range: Range<usize>,
     pub items: Vec<CiteItem>,
-    /// `@key` in prose (author named in the text) rather than `[@key]`.
     pub in_text: bool,
 }
 
-/// Whether `c` may be part of a key (Pandoc: alphanumerics, `_`, and
-/// internal punctuation `:.#$%&-+?<>~/`).
 fn key_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '#' | '$' | '%' | '&' | '-' | '+' | '?' | '<' | '>' | '~' | '/')
 }
 
-/// The key at the start of `s` (after `@`): `{braced}` or bare, without
-/// trailing punctuation. Returns the key and its length in bytes.
 fn key_at(s: &str) -> Option<(String, usize)> {
     if let Some(rest) = s.strip_prefix('{') {
         let end = rest.find('}')?;
@@ -51,7 +33,6 @@ fn key_at(s: &str) -> Option<(String, usize)> {
         return None;
     }
     let mut end = s.find(|c: char| !key_char(c)).unwrap_or(s.len());
-    // Trailing punctuation ends a sentence, not the key.
     while end > 0 {
         let last = s[..end].chars().next_back()?;
         if last.is_alphanumeric() || last == '_' {
@@ -62,7 +43,6 @@ fn key_at(s: &str) -> Option<(String, usize)> {
     (end > 0).then(|| (s[..end].to_string(), end))
 }
 
-/// Parse the inside of `[...]` as citation items, if it is one.
 fn bracket_items(inner: &str) -> Option<Vec<CiteItem>> {
     let mut items = Vec::new();
     for part in inner.split(';') {
@@ -74,7 +54,6 @@ fn bracket_items(inner: &str) -> Option<Vec<CiteItem>> {
             prefix.pop();
             prefix = prefix.trim().to_string();
         }
-        // `foo@bar` inside a word is an address, not a citation.
         if part[..at].chars().next_back().is_some_and(char::is_alphanumeric) {
             return None;
         }
@@ -86,15 +65,12 @@ fn bracket_items(inner: &str) -> Option<Vec<CiteItem>> {
     (!items.is_empty()).then_some(items)
 }
 
-/// Every citation in `src`, in order, outside code, math, HTML, front
-/// matter and link targets.
 pub fn scan(src: &str) -> Vec<Citation> {
     if !src.contains('@') {
         return Vec::new();
     }
     let verbatim = crate::scan::verbatim_ranges(src);
     let skip = |at: usize| crate::scan::covering(&verbatim, at).is_some();
-    // The `]]` after each `[[` is looked for once however many `[[` ask (docs/design/0.14-index-startup.md §3.7).
     let mut cursor = crate::scan::Cursor::new(src);
     let bytes = src.as_bytes();
     let mut out = Vec::new();
@@ -102,7 +78,6 @@ pub fn scan(src: &str) -> Vec<Citation> {
     while i < src.len() {
         let b = bytes[i];
         if b == b'[' && !skip(i) {
-            // `[[wikilinks]]` are not citations.
             if src[i..].starts_with("[[") {
                 i = cursor.close_at(i + 2).map_or(i + 2, |c| c + 2);
                 continue;
@@ -111,7 +86,6 @@ pub fn scan(src: &str) -> Vec<Citation> {
                 && let Some(items) = bracket_items(&src[i + 1..i + 1 + close])
             {
                 let end = i + close + 2;
-                // `[@key](url)` is a link whose text starts with @.
                 if !src[end..].starts_with('(') {
                     out.push(Citation { range: i..end, items, in_text: false });
                     i = end;
@@ -125,7 +99,6 @@ pub fn scan(src: &str) -> Vec<Citation> {
             {
                 let mut end = i + 1 + len;
                 let mut locator = String::new();
-                // `@key [p. 33]`: a locator for an in-text citation.
                 let rest = &src[end..];
                 if let Some(l) = rest.strip_prefix(" [")
                     && let Some(c) = l.find(']')
@@ -148,12 +121,10 @@ pub fn scan(src: &str) -> Vec<Citation> {
     out
 }
 
-/// The citation at byte `at` (for hover, Ctrl+click and completion).
 pub fn at(src: &str, at: usize) -> Option<Citation> {
     scan(src).into_iter().find(|c| c.range.start <= at && at <= c.range.end)
 }
 
-/// The keys cited in `src`, first use first, each once.
 pub fn keys(src: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in scan(src) {
@@ -166,17 +137,11 @@ pub fn keys(src: &str) -> Vec<String> {
     out
 }
 
-/// What [`render`] needs to know about the library.
 pub trait Formatter {
-    /// Whether `key` is in the library.
     fn has(&self, key: &str) -> bool;
-    /// `Lovelace` or `Lovelace and Babbage` or `Lovelace et al.`.
     fn authors(&self, key: &str) -> String;
-    /// `1843`, `1843a` or `n.d.`.
     fn year(&self, key: &str) -> String;
-    /// The reference-list entry, Markdown.
     fn reference(&self, key: &str) -> String;
-    /// The order of the reference list: a sort key.
     fn sort_key(&self, key: &str) -> String;
 }
 
@@ -198,8 +163,6 @@ fn item_text(f: &dyn Formatter, i: &CiteItem) -> String {
     s
 }
 
-/// A citation as author-date text: `(Lovelace 1843, p. 4; Babbage 1864)`,
-/// or `Lovelace (1843)` in prose.
 pub fn format_citation(f: &dyn Formatter, c: &Citation) -> String {
     if c.in_text {
         let i = &c.items[0];
@@ -209,12 +172,6 @@ pub fn format_citation(f: &dyn Formatter, c: &Citation) -> String {
     format!("({})", c.items.iter().map(|i| item_text(f, i)).collect::<Vec<_>>().join("; "))
 }
 
-/// `src` with known citations formatted and a reference list at the end.
-///
-/// The list goes under an existing `References` or `Bibliography` heading
-/// when the note ends with one, else under a new `## References`. Unknown
-/// keys and citations in code stay as written. Returns `src` unchanged when
-/// nothing is cited.
 pub fn render(src: &str, f: &dyn Formatter) -> String {
     let cites = scan(src);
     let known: Vec<&Citation> = cites.iter().filter(|c| c.items.iter().all(|i| f.has(&i.key))).collect();
@@ -256,7 +213,6 @@ pub fn render(src: &str, f: &dyn Formatter) -> String {
     out
 }
 
-/// Keep Markdown from reading formatted text as emphasis or links.
 fn escape_md(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -272,7 +228,6 @@ fn escape_md(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// `scan` as it was before the point lookup (a scan of every range for every `[` and `@`), the oracle.
     mod old {
         use super::super::*;
 
@@ -288,7 +243,6 @@ mod tests {
             while i < src.len() {
                 let b = bytes[i];
                 if b == b'[' && !skip(i) {
-                    // `[[wikilinks]]` are not citations.
                     if src[i..].starts_with("[[") {
                         i += src[i + 2..].find("]]").map_or(2, |e| e + 4);
                         continue;
@@ -297,7 +251,6 @@ mod tests {
                         && let Some(items) = bracket_items(&src[i + 1..i + 1 + close])
                     {
                         let end = i + close + 2;
-                        // `[@key](url)` is a link whose text starts with @.
                         if !src[end..].starts_with('(') {
                             out.push(Citation { range: i..end, items, in_text: false });
                             i = end;
@@ -311,7 +264,6 @@ mod tests {
                     {
                         let mut end = i + 1 + len;
                         let mut locator = String::new();
-                        // `@key [p. 33]`: a locator for an in-text citation.
                         let rest = &src[end..];
                         if let Some(l) = rest.strip_prefix(" [")
                             && let Some(c) = l.find(']')
@@ -456,11 +408,9 @@ mod tests {
             ("[[a]][@ada]", &[(5, 11)][..]),
             ("[[a]] @ada", &[(6, 10)][..]),
             ("[[note]]\n[[other]] [@ada] [[x]] @babbage1864", &[(19, 25), (32, 44)][..]),
-            // Inside a wikilink, `@` and `[@key]` are not citations.
             ("[[@ada]] x", &[][..]),
             ("[[a@b]] x", &[][..]),
             ("[[x [@ada]] y", &[][..]),
-            // No closing `]]`: only the `[[` is skipped.
             ("[[unclosed [@ada]", &[(11, 17)][..]),
             ("[[ [@ada] @babbage1864", &[(3, 9), (10, 22)][..]),
         ] {
@@ -486,7 +436,6 @@ mod tests {
 
     #[test]
     fn a_citation_inside_a_wikilink_is_skipped_up_to_the_closing_brackets() {
-        // The scan resumes after the `]]`, not at the last bytes of the link, where the `@k` starts.
         assert_eq!(scan("[[a @k]]"), []);
         let v = scan("[[a @k]] @j");
         assert_eq!(v.len(), 1);

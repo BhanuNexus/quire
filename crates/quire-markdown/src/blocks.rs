@@ -1,29 +1,19 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Fast block scan and windowed highlighting for very large documents.
-//!
-//! Highlighting a 10 MB note takes ~400 ms, far over a frame. The editor only
-//! needs styles for what is on screen, but Markdown is contextual: a line
-//! inside a fenced code block looks like prose on its own. So we scan once for
-//! the spans that change meaning far away (fenced code, front matter), then
-//! highlight the visible window widened to a safe block boundary.
 
 use std::ops::Range;
 
 use crate::syntax::{StyleRun, highlight};
 
-/// Byte ranges of fenced code blocks and front matter, sorted. Each range
-/// starts at a line start and ends after its closing line (or at EOF).
 pub fn verbatim_blocks(src: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut pos = 0;
     let bytes = src.as_bytes();
-    // Front matter.
     if let Some(f) = crate::frontmatter::fences(src) {
         out.push(0..f.body_start());
         pos = f.body_start();
     }
-    let mut open: Option<(usize, u8, usize)> = None; // (start, fence char, fence len)
+    let mut open: Option<(usize, u8, usize)> = None;
     while pos < src.len() {
         let end = memchr_newline(bytes, pos).map_or(src.len(), |i| i + 1);
         let line = &src[pos..end];
@@ -36,7 +26,6 @@ pub fn verbatim_blocks(src: &str) -> Vec<Range<usize>> {
                 if n >= 3 {
                     match open {
                         None => {
-                            // Backtick fences can't have backticks in the info string.
                             if !(ch == b'`' && rest[n..].contains(&b'`')) {
                                 open = Some((pos, ch, n));
                             }
@@ -67,7 +56,6 @@ fn containing(blocks: &[Range<usize>], pos: usize) -> Option<&Range<usize>> {
     blocks.get(i).filter(|b| b.start <= pos)
 }
 
-/// How far to look for a paragraph break before giving up.
 const SEARCH_LIMIT: usize = 64 * 1024;
 
 fn floor_boundary(src: &str, mut i: usize) -> usize {
@@ -77,8 +65,6 @@ fn floor_boundary(src: &str, mut i: usize) -> usize {
     i
 }
 
-/// Style runs covering `window` (absolute byte offsets), computed from a
-/// slice widened to block boundaries. `blocks` comes from [`verbatim_blocks`].
 pub fn highlight_window(src: &str, window: Range<usize>, blocks: &[Range<usize>]) -> Vec<StyleRun> {
     let mut start = floor_boundary(src, window.start.min(src.len()));
     let mut end = floor_boundary(src, window.end.min(src.len()));
@@ -87,7 +73,6 @@ pub fn highlight_window(src: &str, window: Range<usize>, blocks: &[Range<usize>]
     } else {
         let lo = floor_boundary(src, start.saturating_sub(SEARCH_LIMIT));
         start = src[lo..start].rfind("\n\n").map_or(lo, |i| lo + i + 2);
-        // Never start inside a block we skipped over.
         if let Some(b) = containing(blocks, start) {
             start = b.start;
         }
@@ -135,7 +120,6 @@ mod tests {
     fn window_matches_full_highlight() {
         let full = highlight(DOC);
         let blocks = verbatim_blocks(DOC);
-        // Every line-aligned window must agree with the full parse.
         let starts: Vec<usize> = std::iter::once(0).chain(DOC.match_indices('\n').map(|(i, _)| i + 1)).filter(|&i| i < DOC.len()).collect();
         for (i, &s) in starts.iter().enumerate() {
             let e = starts.get(i + 2).copied().unwrap_or(DOC.len());
@@ -151,14 +135,11 @@ mod tests {
     }
 }
 
-/// A block drawn as a picture in live preview: display math (`$$ … $$`) or
-/// a ```` ```mermaid ```` diagram. Lines are zero-based and inclusive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Figure {
     pub first_line: usize,
     pub last_line: usize,
     pub kind: FigureKind,
-    /// The math or diagram source, without delimiters.
     pub source: String,
 }
 
@@ -168,8 +149,6 @@ pub enum FigureKind {
     Diagram,
 }
 
-/// Display math and Mermaid blocks in `src`, outside other code blocks and
-/// front matter. An unclosed block (still being typed) isn't one.
 pub fn figures(src: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     if !src.contains("$$") && !src.contains("mermaid") {
@@ -190,7 +169,6 @@ pub fn figures(src: &str) -> Vec<Figure> {
     while i < lines.len() {
         let (start, text) = lines[i];
         let t = text.trim();
-        // A fenced block: mermaid, or skipped whole.
         if let Some(block) = verbatim.iter().find(|r| r.start == start) {
             let mut j = i;
             while j + 1 < lines.len() && lines[j + 1].0 < block.end {
@@ -209,7 +187,6 @@ pub fn figures(src: &str) -> Vec<Figure> {
             continue;
         }
         if let Some(rest) = t.strip_prefix("$$") {
-            // `$$x$$` on one line.
             if let Some(inner) = rest.strip_suffix("$$")
                 && !inner.trim().is_empty()
             {
@@ -217,7 +194,6 @@ pub fn figures(src: &str) -> Vec<Figure> {
                 i += 1;
                 continue;
             }
-            // Over several lines, closed by a line ending in `$$` (within 200 lines).
             let mut body = vec![rest];
             let mut j = i + 1;
             let mut closed = false;
@@ -263,7 +239,6 @@ mod figure_tests {
             (f[2].first_line, f[2].last_line, f[2].kind, f[2].source.as_str()),
             (13, 16, FigureKind::Diagram, "graph TD\n  A --> B")
         );
-        // Still typing: no closing fence yet.
         assert_eq!(figures("```mermaid\ngraph TD\n"), []);
     }
 }

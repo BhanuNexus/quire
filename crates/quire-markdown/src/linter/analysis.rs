@@ -1,17 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What the linter needs to know about a note: where each line starts, which
-//! lines are code, math, HTML or front matter (never touched), and where
-//! headings, list items and emphasis are. It all comes from the same
-//! `CommonMark` parse the rest of Quire uses, so "inside a code block" means
-//! the same thing everywhere.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, MetadataBlockKind, Parser, Tag, TagEnd};
 
-/// One line: bytes `start..end` are its text, `end..next` its line ending.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Line {
     pub start: usize,
@@ -43,23 +37,17 @@ pub(super) struct Heading {
     pub last: usize,
     pub level: u8,
     pub setext: bool,
-    /// Not inside a block quote or a list item.
     pub top: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Item {
     pub line: usize,
-    /// Byte offset of the marker.
     pub marker: usize,
     pub ordered: bool,
     pub last: usize,
-    /// Index of the enclosing item, if any.
     pub parent: Option<usize>,
-    /// Only items and lists around it (no block quote): safe to re-indent.
     pub plain: bool,
-    /// The list this item belongs to sits next to another bullet list, so
-    /// changing its marker could merge the two.
     pub list_adjacent: bool,
 }
 
@@ -71,7 +59,6 @@ pub(super) enum Kind {
     Other,
 }
 
-/// A block directly in the document (not in a quote or an item).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Block {
     pub kind: Kind,
@@ -87,23 +74,15 @@ pub(super) struct Emph {
 
 pub(super) struct Analysis {
     pub lines: Vec<Line>,
-    /// Code, HTML, display math and front matter lines.
     pub protected: Vec<bool>,
-    /// First and last line of well-formed front matter.
     pub front: Option<(usize, usize)>,
     pub headings: Vec<Heading>,
     pub items: Vec<Item>,
     pub blocks: Vec<Block>,
-    /// Lines that end in a hard break (two or more spaces).
     pub hard_breaks: HashSet<usize>,
     pub emphasis: Vec<Emph>,
-    /// Inline code, inline math, inline HTML and link destinations.
     pub inline_protected: Vec<Range<usize>>,
-    /// The parser found a metadata block that doesn't start the note (a
-    /// `---` line near the start can do this). Code can then look like text,
-    /// so the linter leaves such a note alone.
     pub stray_metadata: bool,
-    /// `[[...]]` spans (found by text, so also inside code; harmless there).
     pub wikilinks: Vec<Range<usize>>,
 }
 
@@ -112,10 +91,8 @@ impl Analysis {
         self.lines.partition_point(|l| l.next <= byte).min(self.lines.len().saturating_sub(1))
     }
 
-    /// The line a range's last byte is on (a trailing newline belongs to its line).
     fn last_line(&self, text: &str, r: &Range<usize>) -> usize {
         let mut end = r.end.max(r.start + 1) - 1;
-        // Ranges often end after the newline; a CR before it is part of the ending.
         while end > r.start && matches!(text.as_bytes().get(end), Some(b'\n' | b'\r')) {
             end -= 1;
         }
@@ -136,7 +113,6 @@ pub(super) fn options() -> pulldown_cmark::Options {
     crate::options()
 }
 
-// Containers: (is_item_or_quote, last block kind inside it, last list index in it).
 struct Container {
     item: Option<usize>,
     quote: bool,
@@ -170,7 +146,6 @@ pub(super) fn analyze(text: &str) -> Analysis {
     }
 
     let mut stack = vec![Container { item: None, quote: false, last_list: None, last_was_list: false }];
-    // For each list (in order): item indices that belong to it.
     let mut list_items: Vec<Vec<usize>> = Vec::new();
     let mut list_stack: Vec<usize> = Vec::new();
     let mut heading_start: Option<(Range<usize>, u8)> = None;
@@ -204,7 +179,6 @@ pub(super) fn analyze(text: &str) -> Analysis {
                     }
                     Tag::HtmlBlock => protect(&mut a, &range),
                     Tag::CodeBlock(_) => {
-                        // Blank lines at the end of an unclosed fence are code too.
                         let (f, l) = (a.line_of(range.start), a.line_of(range.end.max(1) - 1));
                         for p in &mut a.protected[f..=l.max(f)] {
                             *p = true;
@@ -223,15 +197,11 @@ pub(super) fn analyze(text: &str) -> Analysis {
                         let idx = list_items.len();
                         list_items.push(Vec::new());
                         list_stack.push(idx);
-                        // A bullet list right after another bullet list in the
-                        // same container (nothing between them).
                         if let Some(c) = stack.last_mut() {
                             if let (true, Some((prev, prev_bullet))) = (c.last_was_list, c.last_list)
                                 && prev_bullet
                                 && bullet
                             {
-                                // Mark both as adjacent through a sentinel: items of
-                                // both lists get the flag below.
                                 list_items[idx].push(usize::MAX);
                                 list_items[prev].push(usize::MAX);
                             }
@@ -243,8 +213,6 @@ pub(super) fn analyze(text: &str) -> Analysis {
                         }
                     }
                     Tag::Item => {
-                        // The parser's range starts after the parent's indent (or at the line break before
-                        // a tab-indented item); the marker comes after the rest.
                         let marker = range.start + text[range.start..].len() - text[range.start..].trim_start().len();
                         let line = a.line_of(marker);
                         let parent = stack.iter().rev().find_map(|c| c.item);
@@ -270,7 +238,6 @@ pub(super) fn analyze(text: &str) -> Analysis {
                     }
                     Tag::FootnoteDefinition(_) | Tag::DefinitionListDefinition => {
                         block(Kind::Other, &mut a, &mut stack);
-                        // Lists inside keep their indentation: like a quote, not ours to move.
                         stack.push(Container { item: None, quote: true, last_list: None, last_was_list: false });
                     }
                     Tag::Paragraph | Tag::Table(_) | Tag::DefinitionList => {
@@ -301,15 +268,12 @@ pub(super) fn analyze(text: &str) -> Analysis {
             },
             Event::InlineMath(_) | Event::Code(_) | Event::InlineHtml(_) => a.inline_protected.push(range),
             Event::DisplayMath(_) | Event::Html(_) => protect(&mut a, &range),
-            // The break is the trailing spaces before the newline; a backslash break has no
-            // spaces and isn't ours to touch.
             Event::HardBreak if text.get(range.clone()).is_some_and(|t| t.starts_with("  ")) => {
                 a.hard_breaks.insert(a.line_of(range.start));
             }
             _ => {}
         }
     }
-    // Adjacent bullet lists: flag the items of both.
     for items in &list_items {
         if items.contains(&usize::MAX) {
             for &i in items.iter().filter(|i| **i != usize::MAX) {
@@ -317,8 +281,6 @@ pub(super) fn analyze(text: &str) -> Analysis {
             }
         }
     }
-    // Wikilink targets are names, not prose: no rule may edit inside `[[...]]`.
-    // The cursor finds each line end and each `]]` once however many `[[` ask (docs/design/0.14-index-startup.md §3.7).
     let mut cursor = crate::scan::Cursor::new(text);
     for (start, _) in text.match_indices("[[") {
         let line_end = cursor.line_end(start + 2);
@@ -330,13 +292,7 @@ pub(super) fn analyze(text: &str) -> Analysis {
     a
 }
 
-/// The whitespace-insensitive shape of a note, for checking that a rule
-/// changed only whitespace and markup: the parser's events with positions
-/// dropped, text with its whitespace removed (code, math and HTML kept
-/// exactly) and front matter left out. `levels`: whether heading levels
-/// count (they don't for the rules that change them on purpose).
 pub(super) fn signature(text: &str, levels: bool) -> Vec<String> {
-    // Line endings aren't part of the shape (the parser splits CRLF text differently).
     let text = &text.replace("\r\n", "\n");
     let mut out = Vec::new();
     let mut run = String::new();
@@ -390,8 +346,6 @@ mod tests {
     use super::analyze;
     use std::ops::Range;
 
-    /// The wikilink spans as they were found before the cursor: a search for the line
-    /// end and the `]]` from every `[[`. The oracle for the new one.
     fn old_wikilinks(text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         for (start, _) in text.match_indices("[[") {
