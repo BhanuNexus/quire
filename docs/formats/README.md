@@ -16,7 +16,7 @@ who may change its format. The rules come from the 0.9 design (§1 P1–P5,
   leaves them in place.
 * **Atomic.** Vault files are written through `Storage::write_bytes_atomic`
   (temporary file, then rename). Files in the config folder go through
-  `quire_app::atomic::write`. Logs are appended with `Storage::append_line`,
+  `quire_base::fs::write_atomic`. Logs are appended with `Storage::append_line`,
   which locks the file around one write of one line.
 * **Edition independent.** Quire and Quire Lite read and write every file
   here. A feature missing from Lite shows what it can and never drops data.
@@ -84,14 +84,14 @@ F0 is the foundation step, after which its files are frozen).
 | `<config>/session.json` (`positions`) | JSON | [editor-state.md](editor-state.md#sessionjson) | WS-F | written |
 | `.quire/shared/vault.toml` `[sort]`, `[order]`, `[icons]`, `[tags]`, `[git]` | TOML sections | [editor-state.md](editor-state.md#vaulttoml-sections) | WS-F | read and written |
 | `<data_dir>/models/…` (`installed.toml`), the catalog, `cache/vectors-<model>.f16`, `cache/ocr/` | TOML format 1, binary, JSON format 1 | [model-catalog.md](model-catalog.md) | WS-D | written |
-| engine stdio | JSON lines, protocol 1 | [engine-protocol.md](engine-protocol.md) | WS-D | in use |
+| engine stdio | JSON lines, protocol 2 | [engine-protocol.md](engine-protocol.md) | WS-D | in use |
 | `.quire/agent/conversations/<id>.json` | JSON, format 1 | [conversations.md](conversations.md) | WS-D | written |
 | `wiki/index.md` (between `quire:index` markers), `wiki/log.md` | Markdown | [wiki-index-log.md](wiki-index-log.md) | WS-D | written |
 | `<config>/mcp/tokens.json`, `<config>/mcp/consent/<id>.json` | JSON, format 1 | [mcp.md](mcp.md) | WS-B | written |
 | `<config>/vaults/<key>/mrtr.key` | 32 random bytes | [mcp.md](mcp.md#configvaultsvault-keymrtrkey) | WS-B | written |
 | Quire Sync: `/v1/info` (0.14: `features`), batch push (0.14), `actor`, `space.json` `min_reader`, `config.json` `shared_state` | protocol 2 (batch push: protocol 3 with the `batch-push` feature) | [sync-protocol.md](sync-protocol.md) | WS-B | in use |
 | `.quire/cache/**` | rebuildable; formats are private to their job | — | the job's owner | — |
-| `.quire/cache/**` from 0.14: the header of every cache file | binary, `QUIRECA2` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each 0.14 cache |
+| the header of the manifest and index files in `.quire/cache/` | binary, `QUIRECA2` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each of them |
 | `.quire/cache/manifest` | cache container, kind 1, format 2 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |
 | `.quire/cache/index/` (`records.idx`, `r-*.seg`, `writer.lock`) | cache container, kinds 2 and 3, format 2 | [index-cache.md](index-cache.md) | 0.14 index | written by the index worker of the one process holding `writer.lock` |
 | `.quire/sync/state.d/` (`state-partial.d/`, `state-shared.d/`): checkpoint, journal, base packs | JSON format 1, JSONL, binary | [sync-state.md](sync-state.md) | 0.14 sync | written and read (replaces 0.13's `state.json`, migrated once) |

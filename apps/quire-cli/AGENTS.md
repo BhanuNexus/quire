@@ -11,8 +11,8 @@ that name. `current_exe` then gives `quire` on Linux, so a path that is written 
 
 ## Adding a command
 - `src/commands/` has one module per area, each with a `COMMANDS` table; declare the module in `mod.rs` and add its table to `all`.
-- `usage` is what people read in `--help`, which is built from the tables; `rank` is the place in it, 0.8 commands first.
-  [test] `help_lists_every_0_8_command_in_0_8_order`
+- `usage` is what people read in `--help`, which is built from the tables; `rank` is the place in it, everyday commands first.
+  [test] `help_starts_with_the_everyday_commands_and_names_are_unique`
 - The flags that take a value are found by reading the usage texts, so write a value as a placeholder (`N`, `<vault>`, `30d`,
   `real|words`). [test] `no_cache_is_taken_where_it_is_a_word_of_its_own`
 
@@ -55,9 +55,9 @@ that name. `current_exe` then gives `quire` on Linux, so a path that is written 
 - `sync allow-deletes` approves exactly the set it showed, and is refused if the set changed meanwhile. [review only]
 
 ### Other commands
-- `ai download` and `ai install` turn on-device AI on for that model only, before anything downloads, and nothing ticked under
-  0.9 to 0.13 wakes. The model is chosen only once it is installed and verified. Voice needs the experimental switch.
-  [test] `the_model_is_switched_only_after_a_verified_download`, `a_download_over_0_13_settings_turns_on_only_its_own_capability`
+- `ai download` and `ai install` turn on-device AI on for that model only, before anything downloads, and nothing ticked while
+  it was off wakes. The model is chosen only once it is installed and verified. Voice needs the experimental switch.
+  [test] `the_model_is_switched_only_after_a_verified_download`, `a_download_with_the_pack_off_turns_on_only_its_own_capability`
 - `export` cleans the note's own HTML (no scripts, event handlers or `javascript:` links), so the page is safe to open.
 - `pdf` writes inside the vault first, so images resolve the same way, then copies: the target may be on another disk.
 - `remind` holds its lock from reading the list of shown reminders to saving it, and lets go before notifying, which can wait.
@@ -71,6 +71,6 @@ that name. `current_exe` then gives `quire` on Linux, so a path that is written 
 - `bench --suite` prints the `docs/design/0.9.md` §9 measures as JSON lines for the CI `perf` job; the budgets are in
   `packaging/perf-check.py`. Builds are cold: the startup cache would make them warm. `QUIRE_BENCH_MCP_NOTES` sets the size of the
   `mcp` vault (the budgets are for 10,000); `QUIRE_BENCH_PDFS` names a folder of PDFs to add to `pdf`.
-- `bench vault --profile words` is the vault the numbers before 0.14 were measured on. Generators are seeded: same vault every run.
+- `bench vault --profile words` is the vault the sync budgets were set on. Generators are seeded: same vault every run.
 - `bench sync-013` writes the sync record as 0.13 kept it, so the next pass migrates it (`docs/design/0.14-sync-speed.md` §2).
 - `eval --embedder mock` hashes words, it is no trained model. Measure a real one before trusting a threshold.

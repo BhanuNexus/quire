@@ -59,7 +59,7 @@ impl FileSecrets {
 
     fn store(&self, m: &BTreeMap<String, String>) -> Result<(), String> {
         let s = toml::to_string(m).map_err(|e| e.to_string())?;
-        crate::atomic::write(&self.path, s.as_bytes(), true).map_err(|e| e.to_string())
+        quire_base::fs::write_atomic(&self.path, s.as_bytes(), quire_base::fs::Options::SECRET).map_err(|e| e.to_string())
     }
 }
 

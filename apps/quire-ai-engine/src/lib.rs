@@ -12,9 +12,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use quire_ai::protocol::{
-    EmbedParams, EmbedResult, GenUsage, GenerateParams, HelloParams, HelloResult, LoadParams, LoadResult, LoadedModel,
-    MIN_PROTOCOL_VERSION, ModelKind, OcrLine, OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams,
-    TranscribeResult, code, method,
+    EmbedParams, EmbedResult, GenUsage, GenerateParams, HelloParams, HelloResult, LoadParams, LoadResult, LoadedModel, ModelKind, OcrLine,
+    OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams, TranscribeResult, code, method,
 };
 use serde_json::{Value, json};
 
@@ -202,18 +201,11 @@ fn control(
 
 fn hello(req: &Request, greeted: &mut bool) -> Reply {
     match serde_json::from_value::<HelloParams>(req.params.clone()) {
-        Ok(h) if h.app_version != env!("CARGO_PKG_VERSION") || !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&h.protocol) => {
-            Reply::err(
-                req.id,
-                code::VERSION_MISMATCH,
-                format!(
-                    "engine {} (protocol {PROTOCOL_VERSION}), app {} (protocol {})",
-                    env!("CARGO_PKG_VERSION"),
-                    h.app_version,
-                    h.protocol
-                ),
-            )
-        }
+        Ok(h) if h.app_version != env!("CARGO_PKG_VERSION") || h.protocol != PROTOCOL_VERSION => Reply::err(
+            req.id,
+            code::VERSION_MISMATCH,
+            format!("engine {} (protocol {PROTOCOL_VERSION}), app {} (protocol {})", env!("CARGO_PKG_VERSION"), h.app_version, h.protocol),
+        ),
         Ok(_) => {
             *greeted = true;
             let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -467,11 +459,16 @@ mod tests {
         let r = call(r#"{"id":2,"method":"hello","params":{"app_version":"0.0.1","protocol":1}}"#, &mut greeted).unwrap();
         assert_eq!(r.error.unwrap().code, code::VERSION_MISMATCH);
         assert!(!greeted);
-        let newer = format!(r#"{{"id":2,"method":"hello","params":{{"app_version":"{}","protocol":99}}}}"#, env!("CARGO_PKG_VERSION"));
-        assert_eq!(call(&newer, &mut greeted).unwrap().error.unwrap().code, code::VERSION_MISMATCH, "a protocol from the future");
-        let hello = format!(r#"{{"id":3,"method":"hello","params":{{"app_version":"{}","protocol":1}}}}"#, env!("CARGO_PKG_VERSION"));
+        let hello_with = |protocol: u32| {
+            format!(r#"{{"id":3,"method":"hello","params":{{"app_version":"{}","protocol":{protocol}}}}}"#, env!("CARGO_PKG_VERSION"))
+        };
+        for other in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+            assert_eq!(call(&hello_with(other), &mut greeted).unwrap().error.unwrap().code, code::VERSION_MISMATCH, "protocol {other}");
+        }
+        assert!(!greeted);
+        let hello = hello_with(PROTOCOL_VERSION);
         let h: HelloResult = serde_json::from_value(call(&hello, &mut greeted).unwrap().result.unwrap()).unwrap();
-        assert_eq!(h.protocol, PROTOCOL_VERSION, "protocol 1, from before `transcribe`, is accepted");
+        assert_eq!(h.protocol, PROTOCOL_VERSION);
         assert!(h.devices.contains(&"cpu".to_string()));
         assert!(call(r#"{"id":4,"method":"embed","params":{}}"#, &mut greeted).is_none(), "model work is queued");
         assert!(matches!(rx.try_recv(), Ok(Work::Job(_))));

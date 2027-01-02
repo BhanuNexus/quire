@@ -360,10 +360,10 @@ mod tests {
     fn a_leftover_temporary_file_of_another_device_is_never_written_into() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("space.json");
-        let name_every_device_used_before_0_13_2 = dir.path().join("space.tmp");
-        fs::write(&name_every_device_used_before_0_13_2, b"another device's half").unwrap();
+        let a_temporary_file_with_a_shared_name = dir.path().join("space.tmp");
+        fs::write(&a_temporary_file_with_a_shared_name, b"another device's half").unwrap();
         write_atomic(&f, b"mine", Options::EXISTING_FOLDER).unwrap();
-        assert_eq!(fs::read(&name_every_device_used_before_0_13_2).unwrap(), b"another device's half");
+        assert_eq!(fs::read(&a_temporary_file_with_a_shared_name).unwrap(), b"another device's half");
         assert_eq!(fs::read(&f).unwrap(), b"mine");
     }
 

@@ -1,8 +1,8 @@
-# Cache container: every file under `.quire/cache/` from 0.14
+# Cache container: the header of files under `.quire/cache/`
 
-One header in front of every 0.14 cache file, so one rule decides when a cache
+One header in front of every vault manifest and index cache file, so one rule decides when a cache
 is thrown away. Design: [../design/0.14-architecture.md](../design/0.14-architecture.md) §3.
-Owner: architecture (`quire_base::cache`). Caches written before 0.14
+Owner: architecture (`quire_base::cache`). The other caches
 (`pdf-text/`, `claims/`, `served/`, `vectors-<model>.f16`) keep their own formats.
 
 ```
@@ -23,9 +23,7 @@ Lite build.
 The hash covers every header field but itself (magic through `body_len`,
 flags included) and then the body, so a flipped bit in `kind`, `format`,
 `builder` or `body_len` is caught as damage to the body is. One hash instead
-of a separate header checksum: one field, one check. `QUIRECA1`, an
-unreleased layout whose hash covered the body only, is a wrong magic: never
-trusted, always replaced.
+of a separate header checksum: one field, one check.
 
 ## Reading
 
