@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Flashcard review sessions (`docs/design/0.9.md` §E.6).
-//!
-//! Cards come from notes tagged `#flashcards` or with `srs: true`. Each
-//! answer is appended to this device's log in `.quire/shared/srs/`; card
-//! state is replayed from every device's log. When a card's question is
-//! edited (it vanishes and a similar one appears in the same note) its
-//! history carries over, recorded as a rename in the log.
-//!
-//! Kept in `ws.features.srs`.
 
 use quire_base::dates;
 use std::cell::RefCell;
@@ -23,29 +14,23 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// New cards brought into one session at most.
 pub const NEW_PER_SESSION: usize = 20;
-/// Questions at least this alike count as the same card after an edit.
 pub const RENAME_SIMILARITY: f64 = 0.8;
 
-/// A card and the note it's in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeckCard {
     pub path: NotePath,
     pub card: Card,
 }
 
-/// A review in progress.
 #[derive(Debug, Clone)]
 pub struct Session {
     pub title: String,
     pub cards: Vec<DeckCard>,
-    /// Indexes into `cards`, next first.
     pub queue: VecDeque<usize>,
     pub revealed: bool,
     pub reviewed: u32,
     pub again: u32,
-    /// Total at the start, for "3 of 12".
     pub total: usize,
 }
 
@@ -57,7 +42,6 @@ impl Session {
 
 type Loaded = (Vec<ReviewEvent>, HashMap<String, CardState>);
 
-/// State for this feature.
 #[derive(Debug, Default)]
 pub struct SrsState {
     loaded: bool,
@@ -66,12 +50,10 @@ pub struct SrsState {
     pub states: HashMap<String, CardState>,
     cards: RefCell<Option<(u64, Rc<Vec<DeckCard>>)>>,
     pub session: Option<Session>,
-    /// Cards per note at the last look, to notice edited questions.
     known: HashMap<NotePath, Vec<(String, String)>>,
     known_version: u64,
 }
 
-/// Whether a note's cards are reviewed.
 fn is_deck(r: &quire_index::NoteRecord) -> bool {
     r.has_tag("flashcards")
         || quire_index::views::property(r, "srs").and_then(quire_markdown::Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("true"))
@@ -81,7 +63,6 @@ fn log_path(ws: &Workspace) -> NotePath {
     NotePath::new(format!("{SRS_DIR}/{}.jsonl", ws.device().id))
 }
 
-/// Every device's log, merged and replayed.
 fn read_logs(vault: &quire_vault::Vault, own: &NotePath) -> Loaded {
     let storage = vault.storage();
     let files = storage.list_under(SRS_DIR).unwrap_or_default();
@@ -91,7 +72,6 @@ fn read_logs(vault: &quire_vault::Vault, own: &NotePath) -> Loaded {
         .filter_map(|p| storage.read(p).ok())
         .map(|t| parse_log(&t))
         .collect();
-    // A log the listing can't see (in-memory vaults): this device's.
     if !files.contains(own)
         && let Ok(t) = storage.read(own)
     {
@@ -102,7 +82,6 @@ fn read_logs(vault: &quire_vault::Vault, own: &NotePath) -> Loaded {
     (events, states)
 }
 
-/// Read every device's log and replay it (now).
 pub(crate) fn load(ws: &mut Workspace) {
     let Some(vault) = ws.vault().cloned() else { return };
     let (events, states) = read_logs(&vault, &log_path(ws));
@@ -113,7 +92,6 @@ pub(crate) fn load(ws: &mut Workspace) {
     st.loading = None;
 }
 
-/// Start reading the logs off the UI thread, once.
 pub(crate) fn ensure_loaded(ws: &mut Workspace) {
     if ws.features.srs.loaded || ws.features.srs.loading.is_some() {
         return;
@@ -135,7 +113,6 @@ pub(crate) fn ensure_loaded(ws: &mut Workspace) {
     }
 }
 
-/// The logs have been read: take them. True when they just arrived.
 pub(crate) fn poll_load(ws: &mut Workspace) -> bool {
     let Some(slot) = &ws.features.srs.loading else { return false };
     let Some((events, states)) = slot.lock().ok().and_then(|mut s| s.take()) else { return false };
@@ -155,7 +132,6 @@ impl SrsState {
 }
 
 impl Workspace {
-    /// Every card in deck notes, cached until the index changes.
     pub fn srs_cards(&self) -> Rc<Vec<DeckCard>> {
         let version = self.index.version();
         if let Some((v, c)) = self.features.srs.cards.borrow().as_ref()
@@ -177,7 +153,6 @@ impl Workspace {
         out
     }
 
-    /// (due reviews, new cards) now.
     pub fn srs_due_counts(&self) -> (usize, usize) {
         let end = end_of_today_ms();
         let cards = self.srs_cards();
@@ -186,7 +161,6 @@ impl Workspace {
         (due, new)
     }
 
-    /// Start reviewing: every due card, or one note's. False when nothing is due.
     pub fn srs_start(&mut self, note: Option<&NotePath>) -> bool {
         if !self.features.srs.loaded {
             load(self);
@@ -202,7 +176,6 @@ impl Workspace {
                 Some(_) => {}
             }
         }
-        // Most overdue first, then new cards in note order.
         due.sort_by_key(|i| self.features.srs.states.get(&cards[*i].card.id).map_or(0, |s| s.due));
         new.truncate(NEW_PER_SESSION);
         let queue: VecDeque<usize> = due.into_iter().chain(new).collect();
@@ -215,7 +188,6 @@ impl Workspace {
         true
     }
 
-    /// When the current card would come back for each answer (ms from now).
     pub fn srs_preview(&self) -> Option<[i64; 4]> {
         let c = self.features.srs.session.as_ref()?.current()?;
         Some(quire_plan::srs::preview(&c.card.id, self.features.srs.states.get(&c.card.id), now_ms()))
@@ -227,7 +199,6 @@ impl Workspace {
         }
     }
 
-    /// Answer the current card: log it, update its state, move on.
     pub fn srs_answer(&mut self, rating: Rating) {
         let Some(card) = self.features.srs.session.as_ref().and_then(Session::current).cloned() else { return };
         let at = now_ms();
@@ -249,7 +220,6 @@ impl Workspace {
             s.reviewed += 1;
             if rating == Rating::Again {
                 s.again += 1;
-                // Back at the end of this session.
                 if let Some(i) = i {
                     s.queue.push_back(i);
                 }
@@ -257,7 +227,6 @@ impl Workspace {
         }
     }
 
-    /// Stop reviewing.
     pub fn srs_end(&mut self) {
         if let Some(s) = self.features.srs.session.take()
             && s.reviewed > 0
@@ -266,7 +235,6 @@ impl Workspace {
         }
     }
 
-    /// Give the active note's cards `^id`s, keeping their history.
     pub fn srs_add_ids(&mut self) -> usize {
         let Some(doc) = self.active_doc() else { return 0 };
         let (text, path) = (doc.text().to_string(), doc.path.clone());
@@ -279,7 +247,6 @@ impl Workspace {
         let note = path.as_ref().map_or_default(|p| p.as_str().to_string());
         for (old, new) in &add.renames {
             if self.features.srs.states.contains_key(old) {
-                // Not in the log: the cards stay as they are, or their schedule is gone at the next start.
                 if let Err(e) = rename_card(self, old, new, &ReviewEvent::rename(old, new, &note, at, &device)) {
                     self.notify(NoticeLevel::Error, format!("Didn't give the cards ids: their review history couldn't be saved ({e})"));
                     return 0;
@@ -304,13 +271,11 @@ fn rename_card(ws: &mut Workspace, old: &str, new: &str, ev: &ReviewEvent) -> Re
     Ok(())
 }
 
-/// Unix ms at the end of today, local time.
 pub fn end_of_today_ms() -> i64 {
     let today = dates::today();
     dates::local_single(today.at(23, 59, 59, 0)).map_or_else(now_ms, |t| t.timestamp().as_millisecond())
 }
 
-/// After the index changes: carry history over to edited questions.
 pub(crate) fn track_edits(ws: &mut Workspace) {
     let version = ws.index.version();
     if !ws.features.srs.loaded || ws.features.srs.known_version == version {
@@ -344,7 +309,6 @@ pub(crate) fn track_edits(ws: &mut Workspace) {
     if renames.is_empty() {
         return;
     }
-    // Written to the review log in one order, whatever the hash order of `now`.
     renames.sort();
     let at = now_ms();
     let device = ws.device().id.clone();
@@ -395,7 +359,6 @@ mod tests {
         w.srs_end();
         let log = w.vault().unwrap().read(&log_path(&w)).unwrap();
         assert_eq!(log.lines().count(), 3);
-        // Replaying the log gives the same states.
         let before = w.features.srs.states.clone();
         load(&mut w);
         assert_eq!(w.features.srs.states, before);

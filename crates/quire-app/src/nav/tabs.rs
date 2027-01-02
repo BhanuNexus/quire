@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tab modes and where you were in each note (`docs/design/0.9.md` §F.3).
-//!
-//! In reuse mode (the default) a note opened with a single click takes over
-//! the "preview" tab, shown in italics, instead of adding a tab; editing it,
-//! double-clicking it or opening it with Ctrl+click or a middle click keeps
-//! it. In new mode every note gets its own tab.
 
 use std::time::{Duration, Instant};
 
@@ -16,10 +10,8 @@ use crate::session::{MAX_POSITIONS, Position, Session, stash_positions, trim_pos
 use crate::workspace::Workspace;
 use quire_text::vim::Marks;
 
-/// How often changed positions are handed to the session save.
 pub(super) const STASH_EVERY: Duration = Duration::from_secs(2);
 
-/// Switching notes (or turning Vim keys off) returns Vim to Normal mode.
 pub(super) fn track_vim_doc(ws: &mut Workspace) {
     let active = ws.active_doc().map(|d| d.id);
     let active_path = ws.active_doc().and_then(|d| d.path.clone());
@@ -31,7 +23,6 @@ pub(super) fn track_vim_doc(ws: &mut Workspace) {
         return;
     }
     if st.vim_doc != active {
-        // Each note keeps its own marks.
         let old = st.vim.swap_marks(Marks::default());
         if let Some(id) = st.vim_doc {
             st.vim_marks.insert(id, old);
@@ -44,7 +35,6 @@ pub(super) fn track_vim_doc(ws: &mut Workspace) {
             st.vim.swap_marks(saved.unwrap_or_default());
         }
     }
-    // The open note's marks go into the session with its position.
     if let Some(path) = &active_path {
         let list = st.vim.marks.list();
         let stored = st.positions.get(path.as_str()).map(|p| p.marks.as_slice());
@@ -54,19 +44,16 @@ pub(super) fn track_vim_doc(ws: &mut Workspace) {
             st.positions_dirty = true;
         }
     }
-    // `>` and `<` shift by the editor's indent.
     if st.vim.indent != ws.settings.indent_unit {
         st.vim.indent.clone_from(&ws.settings.indent_unit);
     }
 }
 
-/// Keep the preview tab: newly opened notes replace it in reuse mode.
 pub(super) fn track_tabs(ws: &mut Workspace) -> bool {
     let ids: Vec<DocId> = ws.docs.iter().map(|d| d.id).collect();
     let reuse = ws.settings.editing.tab_mode != "new";
     let st = &mut ws.features.nav;
     if let Some(p) = st.preview {
-        // Gone, or edited (which keeps it).
         match ws.docs.iter().find(|d| d.id == p) {
             Some(d) if d.revision() == st.preview_rev && !d.is_dirty() => {}
             _ => st.preview = None,
@@ -99,7 +86,6 @@ pub(super) fn track_tabs(ws: &mut Workspace) -> bool {
     changed
 }
 
-/// Close the preview tab `old` and put `new` where it was.
 fn replace_tab(ws: &mut Workspace, old: DocId, new: DocId) {
     let Some(old_pos) = ws.docs.iter().position(|d| d.id == old) else { return };
     let was_active = ws.active_doc().map(|d| d.id);
@@ -109,12 +95,10 @@ fn replace_tab(ws: &mut Workspace, old: DocId, new: DocId) {
     let at = old_pos.min(ws.docs.len());
     ws.docs.insert(at, doc);
     ws.features.nav.known.retain(|k| *k != old);
-    // Whatever was active stays active.
     let active = if was_active == Some(old) { Some(new) } else { was_active };
     ws.active = active.and_then(|a| ws.docs.iter().position(|d| d.id == a)).or(Some(at));
 }
 
-/// Keep a tab: it stops being the preview tab.
 pub fn pin(ws: &mut Workspace, id: DocId) {
     if ws.features.nav.preview == Some(id) {
         ws.features.nav.preview = None;
@@ -127,7 +111,6 @@ pub(super) fn load_positions(ws: &mut Workspace) {
     }
 }
 
-/// Remember where you are in a note (the editor calls this as you move).
 pub fn remember_position(ws: &mut Workspace, id: DocId, caret: usize, scroll: f32) {
     let Some(path) = ws.docs.iter().find(|d| d.id == id).and_then(|d| d.path.as_ref()) else { return };
     let st = &mut ws.features.nav;
@@ -145,9 +128,6 @@ pub fn remember_position(ws: &mut Workspace, id: DocId, caret: usize, scroll: f3
     }
 }
 
-/// When a note is shown for the first time: put the caret where it was last
-/// time (unless something already placed it) and return the scroll offset to
-/// restore, if the caret is where it was.
 pub fn restore_position(ws: &mut Workspace, id: DocId) -> Option<f32> {
     let doc = ws.docs.iter_mut().find(|d| d.id == id)?;
     let pos = ws.features.nav.positions.get(doc.path.as_ref()?.as_str())?.clone();
@@ -158,7 +138,6 @@ pub fn restore_position(ws: &mut Workspace, id: DocId) -> Option<f32> {
     (doc.selection().head == pos.caret).then_some(pos.scroll)
 }
 
-/// Hand changed positions to the session save now and then.
 pub(super) fn track_positions(ws: &mut Workspace, now: Instant) {
     let st = &mut ws.features.nav;
     if !st.positions_dirty || st.last_stash.is_some_and(|t| now.duration_since(t) < STASH_EVERY) {
@@ -192,7 +171,6 @@ mod tests {
         ws.tick(Instant::now());
         assert_eq!(titles(&ws), ["B"], "B took A's tab");
         assert_eq!(ws.active_doc().map(crate::Document::title).as_deref(), Some("B"));
-        // Editing keeps a tab.
         let id = ws.active_doc().unwrap().id;
         ws.insert_text("more ");
         ws.tick(Instant::now());
@@ -200,12 +178,10 @@ mod tests {
         ws.open_note(&"C.md".into());
         ws.tick(Instant::now());
         assert_eq!(titles(&ws), ["B", "C"]);
-        // Ctrl+click or a middle click: its own tab.
         ws.features.nav.open_pinned = true;
         ws.open_note(&"D.md".into());
         ws.tick(Instant::now());
         assert_eq!(titles(&ws), ["B", "C", "D"]);
-        // Opening an open note switches to it.
         ws.open_note(&"B.md".into());
         ws.tick(Instant::now());
         assert_eq!(ws.active_doc().map(|d| d.id), Some(id));
@@ -236,7 +212,6 @@ mod tests {
         let id = ws.open_note(&"A.md".into()).unwrap();
         assert_eq!(restore_position(&mut ws, id), Some(340.0));
         assert_eq!(ws.active_doc().unwrap().selection(), Selection::cursor(12));
-        // A jump that already placed the caret wins.
         ws.close(id);
         let id = ws.open_note(&"A.md".into()).unwrap();
         ws.jump_to_byte(3);

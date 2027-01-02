@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! PDFs in the vault (`docs/design/0.9.md` §G.2). Kept in `ws.features.pdf`.
-//!
-//! * **Search.** A background job reads each PDF's text (cached in
-//!   `.quire/cache/pdf-text/<sha256>.json`) and gives it to the index as an
-//!   attachment, one string per page, so search can say "paper.pdf p. 3".
-//!   Pages that are only a picture are queued for OCR when on-device OCR is
-//!   on (`ai_local.ocr`); [`take_ocr_requests`] and [`ocr_result`] are the
-//!   hand-over to the OCR engine.
-//! * **Highlights** live in `<stem> (annotations).md` beside the PDF
-//!   (`quire_pdf::annot`); [`add_highlight`] and friends edit that note.
-//! * **Links** `[[paper.pdf#page=3&annot=h7f3a]]` open the viewer at the
-//!   highlight (full edition) or the annotation note at `^h7f3a` (Lite).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -27,19 +15,15 @@ use serde::{Deserialize, Serialize};
 use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// The cache folder for extracted text.
 pub const CACHE_DIR: &str = ".quire/cache/pdf-text";
 
-/// What the cache keeps per PDF (docs/formats/pdf-annotations.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedText {
     pub format: u32,
     pub sha256: String,
     pub pages: Vec<String>,
-    /// 1-based pages that are only a picture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_only: Vec<u32>,
-    /// 1-based pages whose text came from OCR.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ocr: Vec<u32>,
     #[serde(flatten)]
@@ -50,8 +34,6 @@ pub fn cache_path(sha256: &str) -> NotePath {
     NotePath::new(format!("{CACHE_DIR}/{sha256}.json"))
 }
 
-/// A page waiting for OCR: the PDF and the page (0-based), as the engine's
-/// `ocr` request takes them (`quire_ai::protocol::PdfPage`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrRequest {
     pub path: NotePath,
@@ -59,28 +41,21 @@ pub struct OcrRequest {
     pub sha256: String,
 }
 
-/// Where to go when a PDF opens (a deep link), for the viewer to take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Jump {
     pub path: NotePath,
-    /// 1-based.
     pub page: Option<u32>,
     pub annot: Option<String>,
 }
 
-/// State for this feature.
 #[derive(Default)]
 pub struct PdfState {
     queue_tx: Option<Sender<NotePath>>,
     done_rx: Option<Receiver<Done>>,
-    /// Needs the vault, which is set after `vault_opened`: done on the next tick.
     needs_start: bool,
-    /// PDFs and their text, as last sent to the index.
     pub texts: std::collections::HashMap<NotePath, CachedText>,
     pub ocr_queue: VecDeque<OcrRequest>,
-    /// A deep link waiting for the viewer.
     pub jump: Option<Jump>,
-    /// Bumped whenever an annotation note changes, so open viewers re-read it.
     pub annotations_generation: u64,
 }
 
@@ -90,7 +65,6 @@ impl std::fmt::Debug for PdfState {
     }
 }
 
-/// A finished extraction.
 struct Done {
     path: NotePath,
     text: Result<CachedText, String>,
@@ -104,9 +78,6 @@ fn is_pdf(p: &NotePath) -> bool {
     p.as_str().to_ascii_lowercase().ends_with(".pdf")
 }
 
-/// Start the text job and queue every PDF in the vault. 0.12: the vault is
-/// listed on a thread of its own, after the deferred start (it was one of
-/// the two walks of the vault before the first frame).
 fn start(ws: &mut Workspace) {
     let Some(vault) = ws.vault.clone() else { return };
     let (qtx, qrx) = crossbeam_channel::unbounded();
@@ -134,7 +105,6 @@ fn start(ws: &mut Workspace) {
 }
 
 pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
-    // Not before the vault's deferred start (after the first frame).
     if !ws.deferred_start && std::mem::take(&mut ws.features.pdf.needs_start) {
         start(ws);
     }
@@ -193,7 +163,6 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     }
 }
 
-/// Queue every scanned page not read yet (after on-device OCR is turned on).
 pub fn queue_ocr(ws: &mut Workspace) {
     let mut q: Vec<OcrRequest> = Vec::new();
     #[expect(clippy::iter_over_hash_type, reason = "sorted right below")]
@@ -210,18 +179,16 @@ pub fn queue_ocr(ws: &mut Workspace) {
     }
 }
 
-/// Pages waiting for OCR (taken by the on-device OCR job).
 pub fn take_ocr_requests(ws: &mut Workspace, max: usize) -> Vec<OcrRequest> {
     let n = max.min(ws.features.pdf.ocr_queue.len());
     ws.features.pdf.ocr_queue.drain(..n).collect()
 }
 
-/// Text recognized on a page: kept in the cache and sent to the index.
 pub fn ocr_result(ws: &mut Workspace, req: &OcrRequest, text: &str) {
     let Some(vault) = ws.vault.clone() else { return };
     let Some(t) = ws.features.pdf.texts.get_mut(&req.path) else { return };
     if t.sha256 != req.sha256 {
-        return; // the PDF changed meanwhile
+        return;
     }
     let i = req.page as usize;
     if let Some(slot) = t.pages.get_mut(i) {
@@ -248,7 +215,6 @@ fn read_cache(vault: &Vault, sha: &str) -> Option<CachedText> {
     (t.format == 1 && t.sha256 == sha).then_some(t)
 }
 
-/// One PDF being read, page by page across steps.
 struct Current {
     path: NotePath,
     sha: String,
@@ -257,7 +223,6 @@ struct Current {
     image_only: Vec<u32>,
 }
 
-/// The `pdf-text` job: reads PDFs' text off the UI thread, a few pages a step.
 struct PdfTextJob {
     queue: Receiver<NotePath>,
     pending: VecDeque<NotePath>,
@@ -267,7 +232,6 @@ struct PdfTextJob {
 
 impl PdfTextJob {
     fn begin(&mut self, vault: &Vault, path: NotePath) -> Option<Done> {
-        // Gone again (a temporary file): nothing to say.
         let Ok(bytes) = vault.storage().read_bytes(&path) else { return None };
         let sha = quire_pdf::sha256_hex(&bytes);
         if let Some(t) = read_cache(vault, &sha) {
@@ -296,7 +260,6 @@ impl Job for PdfTextJob {
         if cx.cancel.is_cancelled() {
             return Step::Done;
         }
-        // Several changes to one file in a row: read it once.
         for p in self.queue.try_iter() {
             if !self.pending.contains(&p) {
                 self.pending.push_back(p);
@@ -338,10 +301,6 @@ impl Job for PdfTextJob {
     }
 }
 
-// ---------------------------------------------------------------- without a workspace
-
-/// The text of the PDF at `path`, from the cache or read now (and cached).
-/// `None` when the file is gone or isn't a PDF Quire can read.
 pub fn read_text(vault: &Vault, path: &NotePath) -> Option<CachedText> {
     let bytes = vault.storage().read_bytes(path).ok()?;
     let sha = quire_pdf::sha256_hex(&bytes);
@@ -363,9 +322,6 @@ pub fn read_text(vault: &Vault, path: &NotePath) -> Option<CachedText> {
     Some(t)
 }
 
-/// Give `index` the text of every PDF in `vault` (for the CLI and the MCP
-/// server, which have no background jobs; the app uses the `pdf-text`
-/// job). Returns how many PDFs were sent.
 pub fn index_pdfs(vault: &Vault, index: &quire_index::IndexService) -> usize {
     let mut n = 0;
     for p in vault.storage().list().unwrap_or_default().into_iter().filter(is_pdf) {
@@ -377,10 +333,6 @@ pub fn index_pdfs(vault: &Vault, index: &quire_index::IndexService) -> usize {
     n
 }
 
-/// How far a background pass over a vault's PDFs has got.
-///
-/// The MCP server and `quire-cli serve` answer at once and say so in search
-/// results while it runs.
 #[derive(Debug, Default)]
 pub struct PdfIndexing {
     total: AtomicUsize,
@@ -389,8 +341,6 @@ pub struct PdfIndexing {
 }
 
 impl PdfIndexing {
-    /// `(done, total)` while PDFs are still being read; `None` once every
-    /// PDF is searchable. `total` is 0 until the vault has been listed.
     pub fn in_progress(&self) -> Option<(usize, usize)> {
         if self.finished.load(Ordering::Acquire) {
             return None;
@@ -398,18 +348,11 @@ impl PdfIndexing {
         Some((self.done.load(Ordering::Acquire), self.total.load(Ordering::Acquire)))
     }
 
-    /// The pass is over (or there is nothing to read).
     pub fn finish(&self) {
         self.finished.store(true, Ordering::Release);
     }
 }
 
-/// Read the text of every PDF in `vault` on a background thread.
-///
-/// The text comes from the cache when it has it. Each PDF goes to `sink`,
-/// which sends it to an index and returns `false` to stop early (the server
-/// is gone). `progress` counts a PDF once `sink` has taken it, or once it
-/// turned out to have no text.
 pub fn index_pdfs_in_background(vault: Vault, progress: Arc<PdfIndexing>, mut sink: impl FnMut(AttachmentText) -> bool + Send + 'static) {
     let after = Arc::clone(&progress);
     let run = move || {
@@ -431,12 +374,10 @@ pub fn index_pdfs_in_background(vault: Vault, progress: Arc<PdfIndexing>, mut si
         task();
     };
     if std::thread::Builder::new().name("pdf-text".into()).spawn(run).is_err() {
-        // No thread: PDFs stay out of search rather than block start-up.
         after.finish();
     }
 }
 
-/// A PDF changed or went away: update `index` (the MCP server's watcher).
 pub fn pdf_changed(vault: &Vault, index: &quire_index::IndexService, path: &NotePath) {
     if !is_pdf(path) {
         return;
@@ -447,10 +388,6 @@ pub fn pdf_changed(vault: &Vault, index: &quire_index::IndexService, path: &Note
     }
 }
 
-// ---------------------------------------------------------------- annotation notes
-
-/// Write `text` to the note at `path`: through the open document when there
-/// is one (so Undo works and nothing races), else to the file.
 pub fn write_note(ws: &mut Workspace, path: &NotePath, text: &str) -> Result<(), String> {
     if let Some(i) = ws.docs.iter().position(|d| d.path.as_ref() == Some(path)) {
         let doc = &mut ws.docs[i];
@@ -458,7 +395,6 @@ pub fn write_note(ws: &mut Workspace, path: &NotePath, text: &str) -> Result<(),
         if &*old == text {
             return Ok(());
         }
-        // Replace only what differs, so the caret and undo stay sensible.
         let prefix = old.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
         let prefix = (0..=prefix).rev().find(|i| old.is_char_boundary(*i) && text.is_char_boundary(*i)).unwrap_or(0);
         let max_suffix = old.len().min(text.len()) - prefix;
@@ -479,7 +415,6 @@ pub fn write_note(ws: &mut Workspace, path: &NotePath, text: &str) -> Result<(),
     Ok(())
 }
 
-/// The current text of a note: the open document's, else the file's.
 pub fn read_note(ws: &Workspace, path: &NotePath) -> Option<String> {
     if let Some(d) = ws.docs.iter().find(|d| d.path.as_ref() == Some(path)) {
         return Some(d.text().to_string());
@@ -487,13 +422,10 @@ pub fn read_note(ws: &Workspace, path: &NotePath) -> Option<String> {
     ws.vault.as_ref()?.read(path).ok()
 }
 
-/// The highlights of a PDF (from its annotation note).
 pub fn highlights(ws: &Workspace, pdf: &NotePath) -> Vec<annot::Entry> {
     read_note(ws, &annot::note_for(pdf)).map_or_default(|t| annot::entries(&t))
 }
 
-/// Add a highlight to the PDF's annotation note (made when missing).
-/// Returns its id.
 pub fn add_highlight(ws: &mut Workspace, pdf: &NotePath, a: &PdfAnchor, quote: &str, comment: &str) -> Result<String, String> {
     let note_path = annot::note_for(pdf);
     let current = read_note(ws, &note_path).unwrap_or_else(|| {
@@ -507,7 +439,6 @@ pub fn add_highlight(ws: &mut Workspace, pdf: &NotePath, a: &PdfAnchor, quote: &
     Ok(id)
 }
 
-/// Change a highlight's comment.
 pub fn set_comment(ws: &mut Workspace, pdf: &NotePath, id: &str, comment: &str) -> Result<(), String> {
     let note_path = annot::note_for(pdf);
     let current = read_note(ws, &note_path).ok_or("The annotation note is missing")?;
@@ -515,7 +446,6 @@ pub fn set_comment(ws: &mut Workspace, pdf: &NotePath, id: &str, comment: &str) 
     write_note(ws, &note_path, &text)
 }
 
-/// Remove a highlight.
 pub fn remove_highlight(ws: &mut Workspace, pdf: &NotePath, id: &str) -> Result<(), String> {
     let note_path = annot::note_for(pdf);
     let current = read_note(ws, &note_path).ok_or("The annotation note is missing")?;
@@ -523,9 +453,6 @@ pub fn remove_highlight(ws: &mut Workspace, pdf: &NotePath, id: &str) -> Result<
     write_note(ws, &note_path, &text)
 }
 
-/// Re-anchor every highlight when the PDF changed since they were made.
-/// Returns the ids that couldn't be found ("detached"), or `None` when
-/// nothing needed doing.
 pub fn reanchor_all(ws: &mut Workspace, pdf: &NotePath, sha256: &str, pages: &[quire_pdf::PageText]) -> Option<Vec<String>> {
     let note_path = annot::note_for(pdf);
     let current = read_note(ws, &note_path)?;
@@ -545,9 +472,6 @@ pub fn reanchor_all(ws: &mut Workspace, pdf: &NotePath, sha256: &str, pages: &[q
             None => detached.push(e.id.clone()),
         }
     }
-    // The note says it matches this version only once every highlight was
-    // found in it: detached ones keep their old place and are looked for
-    // (and listed as detached) again next time.
     if detached.is_empty() {
         text = annot::set_pdf_sha(&text, sha256);
     }
@@ -559,8 +483,6 @@ pub fn reanchor_all(ws: &mut Workspace, pdf: &NotePath, sha256: &str, pages: &[q
     Some(detached)
 }
 
-/// `[[paper.pdf#page=3&annot=h7f3a]]`: open the PDF there. In Lite (no
-/// viewer) the annotation note opens at the highlight, or the page is said.
 pub fn open_link(ws: &mut Workspace, path: &NotePath, fragment: Option<&str>) {
     let (page, annot_id) = fragment.map_or_default(annot::parse_fragment);
     if quire_pdf::CAN_RENDER {
@@ -606,7 +528,6 @@ mod tests {
         assert!(note.starts_with("---\nannotates: \"[[rope.pdf]]\"\npdf_sha256: "), "{note}");
         assert!(note.contains(&format!("[[rope.pdf#page=2&annot={id}]]")));
         assert_eq!(highlights(&ws, &pdf)[0].comment, "Nice");
-        // With the note open, edits go through the document.
         let doc = ws.open_note(&annot::note_for(&pdf)).unwrap();
         set_comment(&mut ws, &pdf, &id, "Better").unwrap();
         assert_eq!(annot::entries(&ws.doc(doc).unwrap().text())[0].comment, "Better");
@@ -642,12 +563,10 @@ mod tests {
         let id = add_highlight(&mut ws, &pdf, &a, "Ropes", "").unwrap();
         let sha = |ws: &Workspace| annot::pdf_sha(&read_note(ws, &annot::note_for(&pdf)).unwrap());
         let old = sha(&ws);
-        // The PDF changed and the highlight's text is gone from it.
         let gone = [page("Nothing about it here")];
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &gone), Some(vec![id.clone()]));
         assert_eq!(sha(&ws), old, "the note doesn't claim to match the new file");
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &gone), Some(vec![id]), "listed as detached again");
-        // Once every highlight is found, the new version is recorded.
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &[page("Ropes are here")]), Some(vec![]));
         assert_eq!(sha(&ws).as_deref(), Some("new"));
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &[page("Ropes are here")]), None);

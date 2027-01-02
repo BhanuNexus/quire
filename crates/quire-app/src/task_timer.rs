@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task notes and the task timer in the workspace (design 0.11-tasks).
-//!
-//! * The timer: one per device, in `<config>/task-timer.json` (shared with
-//!   `quire-cli tasks start|stop`), so it survives a restart. Stopping it
-//!   writes one time entry to the task through the same write path as any
-//!   other edit (an undoable edit in an open note, else an atomic write with
-//!   history before and after).
-//! * Pomodoro: the timer counts down 25/5 (`[tasks.pomodoro]`); each work
-//!   session is recorded when it ends, and a desktop notification says
-//!   what's next.
-//! * Task notes: "New task…", ticking a task note (recurring ones move to
-//!   their next date), and the weekly time report.
 
 use std::path::{Path, PathBuf};
 
@@ -24,16 +12,12 @@ use quire_vault::{NotePath, VaultPrefs};
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// Sessions shorter than this aren't logged (a timer started by mistake).
 pub const MIN_SECONDS: i64 = 60;
 
-/// A session longer than this (8 hours) isn't logged without asking.
 pub const LONG_SECONDS: i64 = 8 * 3600;
 
-/// The timer file under the config folder.
 pub const TIMER_FILE: &str = "task-timer.json";
 
-/// The timer file: `None` in tests unless one is set.
 pub fn default_timer_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -41,11 +25,6 @@ pub fn default_timer_path() -> Option<PathBuf> {
     crate::settings::config_dir().map(|d| d.join(TIMER_FILE))
 }
 
-/// Read the timer file: `Ok(None)` when there is none.
-///
-/// A file that can't be read as a timer is moved aside to `task-timer.json.bad` (so the next
-/// start doesn't overwrite the running session's start time) and the
-/// error says so (0.11 review L9).
 pub fn load_running(path: &Path) -> Result<Option<Running>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -68,7 +47,6 @@ pub fn load_running(path: &Path) -> Result<Option<Running>, String> {
     }
 }
 
-/// Write (or with `None` remove) the timer file.
 pub fn save_running(path: &Path, r: Option<&Running>) -> std::io::Result<()> {
     match r {
         Some(r) => {
@@ -85,22 +63,18 @@ pub fn save_running(path: &Path, r: Option<&Running>) -> std::io::Result<()> {
     }
 }
 
-/// `[tasks]` in the vault's prefs.
 pub fn prefs(vault: &quire_vault::Vault) -> TaskPrefs {
     VaultPrefs::load(vault).section::<TaskPrefs>("tasks")
 }
 
-/// Now, in the local offset.
 pub fn now() -> Zoned {
     dates::now_local()
 }
 
-/// The timer file's modification time (`None` when there is none).
 fn mtime(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Show a desktop notification (not in tests, nor with `QUIRE_NO_NOTIFICATIONS`).
 fn desktop_notify(summary: &str, body: &str) {
     if cfg!(test) || std::env::var_os("QUIRE_NO_NOTIFICATIONS").is_some() {
         return;
@@ -109,35 +83,22 @@ fn desktop_notify(summary: &str, body: &str) {
     let _ = notify_rust::Notification::new().summary(summary).body(body).appname("Quire").show();
 }
 
-/// The timer and task prefs, kept in `ws.features.tasks.timer`.
-///
-/// The file is the source of truth: `quire-cli tasks start|stop` and other
-/// windows change it too, so it is read again whenever its modification
-/// time changes, and every change to it is a compare-and-swap (0.11 review
-/// M2).
 #[derive(Debug, Default)]
 pub struct TimerState {
     loaded: bool,
-    /// Where the timer lives; `None` keeps it in memory (tests).
     pub file: Option<PathBuf>,
     running: Option<Running>,
     prefs: Option<TaskPrefs>,
-    /// A timer from another vault (it can't be stopped from here).
     pub elsewhere: Option<Running>,
-    /// The file's modification time when it was last read or written.
     seen: Option<std::time::SystemTime>,
-    /// When the file was last checked (at most twice a second while idle).
     checked: Option<std::time::Instant>,
 }
 
 impl TimerState {
-    /// A state that keeps its timer in `file` (tests, and the CLI).
     pub fn with_file(file: PathBuf) -> Self {
         Self { file: Some(file), ..Self::default() }
     }
 
-    /// Replace `expected` with `new` in the file, unless the file no
-    /// longer holds `expected` (another window or the CLI changed it).
     fn swap(&mut self, expected: Option<&Running>, new: Option<&Running>) -> Result<(), String> {
         let Some(f) = self.file.clone() else {
             self.running = new.cloned();
@@ -159,7 +120,6 @@ impl TimerState {
     }
 }
 
-/// The weekday's Monday.
 pub fn monday_of(d: Date) -> Date {
     dates::plus_days(d, -dates::from_monday(d.weekday()))
 }
@@ -169,8 +129,6 @@ impl Workspace {
         &self.features.tasks.timer
     }
 
-    /// Read the timer file when it changed since it was last read (or
-    /// first, per vault). Returns whether the timer changed.
     pub(crate) fn timer_load(&mut self) -> bool {
         let root = self.vault_root().map(|p| p.to_string_lossy().into_owned());
         let st = &mut self.features.tasks.timer;
@@ -205,7 +163,6 @@ impl Workspace {
         before != (st.running.clone(), st.elsewhere.clone())
     }
 
-    /// [`Self::timer_load`] at most twice a second (the tick).
     fn timer_poll(&mut self) -> bool {
         let st = &self.features.tasks.timer;
         if st.loaded && st.checked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
@@ -215,7 +172,6 @@ impl Workspace {
         self.timer_load()
     }
 
-    /// The timer's task follows a rename or move of its note.
     pub(crate) fn timer_path_moved(&mut self, old: &NotePath, new: &NotePath) {
         self.timer_load();
         let Some(r) = self.features.tasks.timer.running.clone() else { return };
@@ -235,7 +191,6 @@ impl Workspace {
         }
     }
 
-    /// The vault's `[tasks]` prefs (read once per vault; [`Self::reload_task_prefs`] after a change).
     pub fn task_prefs(&self) -> TaskPrefs {
         if let Some(p) = &self.timer_state().prefs {
             return p.clone();
@@ -248,7 +203,6 @@ impl Workspace {
         self.features.tasks.timer.prefs = p;
     }
 
-    /// Save `[tasks]` to vault.toml.
     pub fn set_task_prefs(&mut self, p: &TaskPrefs) -> Result<(), String> {
         let vault = self.vault().cloned().ok_or("No vault is open")?;
         let mut file = VaultPrefs::load(&vault);
@@ -258,13 +212,10 @@ impl Workspace {
         Ok(())
     }
 
-    /// The running timer in this vault.
     pub fn timer(&self) -> Option<&Running> {
         self.timer_state().running.as_ref()
     }
 
-    /// Whether the task on `path` is the one being timed: an inline task
-    /// by its words (`line`), else the note.
     pub fn is_timing(&self, path: &NotePath, line: Option<&str>) -> bool {
         self.timer().is_some_and(|r| {
             r.unlogged.is_none()
@@ -276,8 +227,6 @@ impl Workspace {
         })
     }
 
-    /// The task at byte `offset` of `path` (an inline task's line), else the
-    /// note: what the ▶ buttons of the agenda and boards time.
     pub fn task_ref(&self, path: &NotePath, offset: Option<usize>, title: &str) -> TaskRef {
         let locked = self.locked_folder_of(path).is_some();
         if let Some(off) = offset
@@ -295,8 +244,6 @@ impl Workspace {
         TaskRef::note(path.as_str(), &title)
     }
 
-    /// The task at the caret: the inline task on its line, else the note
-    /// itself when it's a task note.
     pub fn task_at_caret(&self) -> Option<TaskRef> {
         let doc = self.active_doc()?;
         let path = doc.path.clone()?;
@@ -315,8 +262,6 @@ impl Workspace {
         task_note::is_task_note(&props, &self.task_prefs().tag).then(|| TaskRef::note(path.as_str(), &title))
     }
 
-    /// Start timing `task` (a running timer for another task stops and is
-    /// recorded first). `pomodoro`: count down work and break sessions.
     pub fn start_timer(&mut self, task: TaskRef, pomodoro: bool) -> bool {
         self.timer_load();
         if let Some(other) = &self.features.tasks.timer.elsewhere {
@@ -354,11 +299,6 @@ impl Workspace {
         true
     }
 
-    /// Stop the timer and record its session. Returns the minutes recorded.
-    ///
-    /// The entry is written first and the timer cleared after; when the
-    /// entry can't be written, the session is kept, unlogged, to be logged
-    /// to another task or discarded (0.11 review M1).
     pub fn stop_timer(&mut self) -> Option<u32> {
         self.timer_load();
         let r = self.features.tasks.timer.running.clone()?;
@@ -366,10 +306,8 @@ impl Workspace {
         self.log_session(&r, &task)
     }
 
-    /// Log the running (or unlogged) session `r` to `task`, then clear it.
     fn log_session(&mut self, r: &Running, task: &TaskRef) -> Option<u32> {
         let Some(entry) = r.stop(&now()) else {
-            // A pomodoro break: nothing to log.
             if let Err(e) = self.features.tasks.timer.swap(Some(r), None) {
                 self.notify(NoticeLevel::Warn, e);
                 self.timer_load();
@@ -387,13 +325,11 @@ impl Workspace {
             self.notify(NoticeLevel::Info, format!("Stopped “{}”: under a minute isn't logged", r.task.title));
             return Some(0);
         }
-        // A timer left running over a weekend: ask before logging it all (0.11 review L12).
         if r.unlogged.is_none() && entry.seconds(&now()) > LONG_SECONDS {
             let why = format!("it ran {}; was it left running? “Try again” logs it all", time::format_duration(minutes));
             self.keep_unlogged(r, &entry, &why);
             return None;
         }
-        // The file must still hold this timer (the CLI may have logged it).
         if self.timer_load() || self.features.tasks.timer.running.as_ref().is_none_or(|now_r| !now_r.same_timer(r)) {
             self.notify(NoticeLevel::Warn, "The timer was changed in another window or by quire-cli; nothing was logged here");
             return None;
@@ -413,7 +349,6 @@ impl Workspace {
         }
     }
 
-    /// Keep a session that couldn't be logged in the timer file.
     fn keep_unlogged(&mut self, r: &Running, entry: &TimeEntry, why: &str) {
         let mut kept = r.clone();
         kept.keep_unlogged(entry);
@@ -429,7 +364,6 @@ impl Workspace {
         self.notify(NoticeLevel::Warn, msg);
     }
 
-    /// Log the unlogged session to `task` (`None`: try its own task again).
     pub fn log_unlogged_to(&mut self, task: Option<TaskRef>) -> bool {
         self.timer_load();
         let Some(r) = self.timer().filter(|r| r.unlogged.is_some()).cloned() else {
@@ -440,7 +374,6 @@ impl Workspace {
         self.log_session(&r, &task).is_some()
     }
 
-    /// Throw the unlogged session away.
     pub fn discard_unlogged(&mut self) -> bool {
         self.timer_load();
         let Some(r) = self.timer().filter(|r| r.unlogged.is_some()).cloned() else { return false };
@@ -457,8 +390,6 @@ impl Workspace {
         }
     }
 
-    /// Start or stop the timer on the task at the caret. With an unlogged
-    /// session, the caret's task is where it goes.
     pub fn toggle_timer_at_caret(&mut self, pomodoro: bool) -> bool {
         self.timer_load();
         let task = self.task_at_caret();
@@ -480,8 +411,6 @@ impl Workspace {
         self.start_timer(task, pomodoro)
     }
 
-    /// Write one session to its task (front matter or `[time:: …]`), or
-    /// say why it can't be.
     pub fn record_time(&mut self, task: &TaskRef, entry: &TimeEntry) -> Result<(), String> {
         let path = NotePath::new(&task.path);
         let Some(src) = self.note_text_now(&path) else {
@@ -502,12 +431,10 @@ impl Workspace {
         self.write_note_with_history(&path, &src, &out, crate::history_ops::now_ms()).map(|_| ())
     }
 
-    /// [`Self::note_text_now`] for the rest of the crate.
     pub(crate) fn note_text_now_pub(&self, path: &NotePath) -> Option<String> {
         self.note_text_now(path)
     }
 
-    /// A note's text now: the open document's, else the file's.
     fn note_text_now(&self, path: &NotePath) -> Option<String> {
         if let Some(d) = self.docs.iter().find(|d| d.path.as_ref() == Some(path)) {
             return Some(d.text().to_string());
@@ -515,29 +442,22 @@ impl Workspace {
         self.vault()?.read(path).ok()
     }
 
-    /// Seconds on the status-bar clock, and the pomodoro phase if any.
     pub fn timer_clock(&self) -> Option<(i64, Option<Phase>)> {
         let r = self.timer()?;
         let prefs = self.task_prefs().pomodoro;
         Some((r.clock_seconds(&now(), &prefs), r.pomodoro.as_ref().map(|p| p.phase)))
     }
 
-    /// Move a pomodoro on; record finished work and say what's next.
-    /// Returns whether anything changed.
     pub(crate) fn timer_tick(&mut self) -> bool {
-        // 0.12: nothing before the first frame (the app opens its vault deferred).
         if self.deferred_start {
             return false;
         }
         let reread = self.timer_poll();
         let Some(before) = self.features.tasks.timer.running.clone() else { return reread };
-        // Read only while a timer runs: the vault's prefs aren't cached, so
-        // this read the vault's prefs file every frame.
         let prefs = self.task_prefs().pomodoro;
         let mut r = before.clone();
         let Some(t) = r.advance(&now(), &prefs) else { return reread };
         let Transition { finished, next, record, stopped } = t;
-        // The entry first, then the timer file.
         if let Some(e) = &record
             && let Err(why) = self.record_time(&before.task, e)
         {
@@ -550,7 +470,6 @@ impl Workspace {
             self.timer_load();
             return true;
         }
-        // Never a locked note's words in an OS notification (0.11 review S-M5).
         let path = NotePath::new(&before.task.path);
         let title = if self.locked_folder_of(&path).is_some() {
             quire_plan::timer::locked_title(&before.task.path)
@@ -570,15 +489,11 @@ impl Workspace {
         true
     }
 
-    /// Make a task note in the vault's task folder and open it.
     pub fn new_task(&mut self, t: &NewTask, open: bool) -> Option<NotePath> {
         let folder = self.task_prefs().folder;
         self.new_task_in(t, &folder, None, open)
     }
 
-    /// [`Self::new_task`] in `folder`. `name`: the file's name when it
-    /// mustn't be the title (a task note in a locked folder: names are
-    /// visible there, so they don't repeat the task's words).
     pub(crate) fn new_task_in(&mut self, t: &NewTask, folder: &str, name: Option<&str>, open: bool) -> Option<NotePath> {
         let title = quire_vault::sanitize_title(name.unwrap_or(&t.title));
         if title.trim().is_empty() {
@@ -600,7 +515,6 @@ impl Workspace {
         if open {
             self.create_note_at(&path, &text, Some(text.len()))?;
         } else {
-            // Never over a file that appeared since `unique_path` looked (0.11 review L8).
             match vault.write_if(&path, None, &text) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -615,7 +529,6 @@ impl Workspace {
                     return None;
                 }
             }
-            // A locked note's text never goes to the plain index.
             if !locked {
                 self.index.upsert(path.clone(), text);
             }
@@ -624,8 +537,6 @@ impl Workspace {
         Some(path)
     }
 
-    /// Tick or untick a task note: status and completion date, or a
-    /// recurring note's next dates. Front-matter lines it doesn't change keep their bytes.
     pub fn toggle_task_note(&mut self, path: &NotePath) -> bool {
         let Some(src) = self.note_text_now(path) else { return false };
         let props = quire_markdown::frontmatter::parse(&src).map_or_default(|f| f.fields);
@@ -633,7 +544,6 @@ impl Workspace {
         self.apply_property_changes(path, &src, &changes)
     }
 
-    /// Set a task note's property (kanban and agenda edits), under the name the note already uses.
     pub fn set_task_property(&mut self, path: &NotePath, prop: task_note::Prop, value: Option<Value>) -> bool {
         let Some(src) = self.note_text_now(path) else { return false };
         let props = quire_markdown::frontmatter::parse(&src).map_or_default(|f| f.fields);
@@ -641,7 +551,6 @@ impl Workspace {
         self.apply_property_changes(path, &src, &[(key, value)])
     }
 
-    /// Apply front-matter changes as one write with history.
     pub fn apply_property_changes(&mut self, path: &NotePath, src: &str, changes: &[(String, Option<Value>)]) -> bool {
         let mut out = src.to_string();
         for (k, v) in changes {
@@ -662,15 +571,12 @@ impl Workspace {
         }
     }
 
-    /// Every task note, read with the vault's prefs: (path, note).
     pub fn task_notes(&self) -> Vec<(NotePath, task_note::TaskNote)> {
         let prefs = self.task_prefs();
         let offset = dates::now_local().offset().seconds();
-        // 0.12: with the task notes of unlocked folders (memory only).
         let mut v: Vec<(NotePath, task_note::TaskNote)> = self.with_notes(|ix| {
             ix.records().filter_map(|r| task_note::read(&r.properties, &r.title, &prefs, offset).map(|n| (r.path.clone(), n))).collect()
         });
-        // Open first, then by date (due, else scheduled; undated last), then by title.
         v.sort_by(|(pa, a), (pb, b)| {
             let key = |n: &task_note::TaskNote| {
                 (
@@ -685,7 +591,6 @@ impl Workspace {
         v
     }
 
-    /// Time per task note and day in the week holding `day`.
     pub fn week_report(&self, day: Date) -> WeekReport {
         let notes = self.task_notes();
         let items: Vec<(String, String, Vec<TimeEntry>)> =
@@ -694,7 +599,6 @@ impl Workspace {
     }
 }
 
-/// Whether two folder paths are the same folder.
 fn same_folder(a: &str, b: &str) -> bool {
     let canon = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p));
     a == b || canon(a) == canon(b)
@@ -704,7 +608,6 @@ fn same_folder(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// `minutes` ago, in the local zone.
     fn ago(minutes: i64) -> Zoned {
         dates::plus_seconds(&now(), -60 * minutes).unwrap()
     }
@@ -722,8 +625,6 @@ mod tests {
         w
     }
 
-    /// A timer started in one session is still running in the next (a
-    /// restart), and stopping it there writes one entry to the note.
     #[test]
     fn a_timer_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -731,13 +632,11 @@ mod tests {
         let mut a = ws_in(dir.path(), &[("Tasks/Write report.md", note)]);
         let task = TaskRef::note("Tasks/Write report.md", "Write report");
         assert!(a.start_timer(task, false));
-        // Pretend it started 25 minutes ago.
         let file = dir.path().join("config").join(TIMER_FILE);
         let mut r = load_running(&file).unwrap().unwrap();
         r.started = time::format_instant(&ago(25));
         save_running(&file, Some(&r)).unwrap();
         drop(a);
-        // A new workspace (the app restarted) finds it.
         let mut b = ws_in(dir.path(), &[]);
         b.timer_load();
         assert_eq!(b.timer().map(|r| r.task.title.as_str()), Some("Write report"));
@@ -750,7 +649,6 @@ mod tests {
         let props = quire_markdown::frontmatter::parse(&text).unwrap().fields;
         let n = task_note::read(&props, "x", &TaskPrefs::default(), dates::now_local().offset().seconds()).unwrap();
         assert_eq!(n.spent(&now()), 25);
-        // A timer from another vault is left alone.
         let other = Running::new("/somewhere/else".into(), TaskRef::note("A.md", "A"), &now(), false);
         save_running(&file, Some(&other)).unwrap();
         let mut c = ws_in(dir.path(), &[]);
@@ -769,7 +667,6 @@ mod tests {
                 ("Tasks/Gym.md", "---\ntype: task\nstatus: todo\nrecurrence: every week\ndue: 2026-11-02\n---\n# Gym\n"),
             ],
         );
-        // Inline: the caret's task.
         w.open_note(&NotePath::new("Day.md")).unwrap();
         w.jump_to_byte(10);
         let t = w.task_at_caret().unwrap();
@@ -777,11 +674,8 @@ mod tests {
         let e = time::session(ago(20), now());
         assert_eq!(w.record_time(&t, &e), Ok(()));
         assert!(w.active_doc().unwrap().text().contains("- [ ] Call Bo [time:: 30m]"));
-        // 0.11 loose end: the write didn't move the caret to the next line (it stays on the task's line).
         assert_eq!(w.active_doc().unwrap().caret_line_col().0, 2, "the caret stays on the task's line");
-        // A pomodoro whose work ended records 25 minutes and starts a break.
         w.start_timer(TaskRef::note("Tasks/Gym.md", "Gym"), true);
-        // (Started 26 minutes ago, in the timer file the app reads.)
         let file = dir.path().join("config").join(TIMER_FILE);
         let mut st = load_running(&file).unwrap().unwrap();
         let earlier = time::format_instant(&ago(26));
@@ -794,19 +688,13 @@ mod tests {
         assert_eq!(w.timer().unwrap().pomodoro.as_ref().unwrap().phase, Phase::ShortBreak);
         let gym = w.vault().unwrap().read(&NotePath::new("Tasks/Gym.md")).unwrap();
         assert!(gym.contains("time_entries:\n  - start: "), "{gym}");
-        // Ticking a recurring task note moves it on.
         assert!(w.toggle_task_note(&NotePath::new("Tasks/Gym.md")));
         let gym = w.vault().unwrap().read(&NotePath::new("Tasks/Gym.md")).unwrap();
         assert!(gym.contains("due: 2026-11-09\n") && gym.contains("status: todo\n") && gym.contains("complete_instances: ["), "{gym}");
-        // New task notes go to the task folder.
         let p = w.new_task(&NewTask { title: "Plan trip".into(), due: Some("2026-12-01".into()), ..NewTask::default() }, false).unwrap();
         assert_eq!(p.as_str(), "Tasks/Plan trip.md");
         w.index().flush();
         assert!(w.task_notes().iter().any(|(path, n)| *path == p && n.task.due.as_deref() == Some("2026-12-01")));
-        // The report follows the entry that was actually written, so the test
-        // does not depend on when it runs. Minutes are floored per day, so an
-        // entry that straddles a week boundary may lose up to a minute of its
-        // 25 (pure boundary cases are pinned in `quire-plan`).
         let gym_note = w.task_notes().into_iter().find(|(path, _)| path.as_str() == "Tasks/Gym.md").unwrap().1;
         assert_eq!(gym_note.entries.len(), 1);
         let entry = &gym_note.entries[0];
@@ -821,8 +709,6 @@ mod tests {
         }
     }
 
-    /// The running timer started `minutes` ago, as another process would
-    /// write it (later than the app's own write, so it reads it again).
     fn started_ago(file: &Path, minutes: i64) {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let mut r = load_running(file).unwrap().unwrap();
@@ -830,8 +716,6 @@ mod tests {
         save_running(file, Some(&r)).unwrap();
     }
 
-    /// 0.11 review M1: when the entry can't be written, the session is
-    /// kept (unlogged) and can be logged to another task; nothing is lost.
     #[test]
     fn a_session_that_cant_be_logged_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -844,13 +728,11 @@ mod tests {
         let kept = load_running(&file).unwrap().unwrap();
         assert!(kept.unlogged.is_some(), "the session is kept in the timer file");
         assert_eq!(std::fs::read_to_string(dir.path().join("vault/Tasks/A.md")).unwrap(), note, "A unchanged");
-        // A new timer waits until it is logged or discarded.
         assert!(!w.start_timer(TaskRef::note("Tasks/B.md", "B"), false));
         assert!(w.log_unlogged_to(Some(TaskRef::note("Tasks/B.md", "B"))));
         let b = std::fs::read_to_string(dir.path().join("vault/Tasks/B.md")).unwrap();
         assert!(b.contains("time_entries:\n  - start: "), "{b}");
         assert!(!file.exists() && w.timer().is_none());
-        // A moved note: the timer follows a rename in the app.
         assert!(w.start_timer(TaskRef::note("Tasks/B.md", "B"), false));
         started_ago(&file, 10);
         w.timer_load();
@@ -858,7 +740,6 @@ mod tests {
         w.rename_active("C").unwrap();
         assert_eq!(w.timer().map(|r| r.task.path.as_str()), Some("Tasks/C.md"));
         assert_eq!(w.stop_timer(), Some(10));
-        // A note deleted behind its back: kept, then discarded on request.
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
         started_ago(&file, 5);
         w.timer_load();
@@ -869,8 +750,6 @@ mod tests {
         assert!(!file.exists());
     }
 
-    /// 0.11 review L12: a plain timer left running for hours isn't logged
-    /// without asking; "Try again" logs it.
     #[test]
     fn a_very_long_session_asks_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -886,27 +765,21 @@ mod tests {
         assert!(a.contains("time_entries:"), "{a}");
     }
 
-    /// 0.11 review M2: the app reads the timer file again when the CLI (or
-    /// another window) changed it, and never logs a session twice or drops
-    /// the other's.
     #[test]
     fn the_app_and_the_cli_share_the_timer() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = ws_in(dir.path(), &[("Tasks/A.md", "---\ntype: task\n---\n# A\n"), ("Tasks/B.md", "---\ntype: task\n---\n# B\n")]);
         let file = dir.path().join("config").join(TIMER_FILE);
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
-        // The CLI stopped it (logged A) and started B.
         std::thread::sleep(std::time::Duration::from_millis(20));
         let root = w.vault_root().unwrap().to_string_lossy().into_owned();
         let b = Running::new(root, TaskRef::note("Tasks/B.md", "B"), &ago(3), false);
         save_running(&file, Some(&b)).unwrap();
-        // Stopping in the app stops B (what the file says), not A again.
         assert_eq!(w.stop_timer(), Some(3));
         let a = std::fs::read_to_string(dir.path().join("vault/Tasks/A.md")).unwrap();
         assert!(!a.contains("time_entries"), "A wasn't logged by the app: {a}");
         let bt = std::fs::read_to_string(dir.path().join("vault/Tasks/B.md")).unwrap();
         assert!(bt.contains("time_entries"), "{bt}");
-        // The CLI stopped it: the app sees no timer.
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::remove_file(&file).unwrap();
@@ -914,7 +787,6 @@ mod tests {
         assert!(w.timer().is_none());
     }
 
-    /// 0.11 review L9: a damaged timer file is kept aside, not overwritten.
     #[test]
     fn a_damaged_timer_file_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -927,8 +799,6 @@ mod tests {
         assert_eq!(load_running(&file), Ok(None));
     }
 
-    /// 0.11 review M7 and S-M5: a task in a locked note is timed by its
-    /// line; the timer file and messages name only the note.
     #[test]
     fn a_locked_task_is_timed_without_its_words() {
         let dir = tempfile::tempdir().unwrap();

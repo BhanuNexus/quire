@@ -1,38 +1,20 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! First-run AI choice (`docs/design/0.9.md` §7.1).
-//!
-//! * A new install shows the two-step dialog once, right after the tour.
-//! * Someone upgrading from 0.8 (the tour was done before this version
-//!   started) gets a dismissible card above the note instead, never a dialog.
-//!
-//! Choosing does what it says and nothing more: "No AI" changes nothing,
-//! "Use a provider" opens the provider form, "On this computer" turns the
-//! chosen capabilities on and starts their downloads only on "Download now".
-//!
-//! Kept in `ws.features.onboarding`.
 
 use crate::Command;
 use crate::workspace::{UiRequest, Workspace};
 
-/// State for this feature.
 #[derive(Debug, Default)]
 pub struct OnboardingState {
-    /// Whether this run started with the tour already done (an upgrade or a
-    /// later start), decided on the first tick.
     started_after_tour: Option<bool>,
-    /// The dialog was asked for in this run.
     asked: bool,
 }
 
-/// The on-device capabilities a person can pick (step 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DeviceChoice {
     pub embeddings: bool,
-    /// The multilingual embedder instead of the English one.
     pub multilingual: bool,
     pub llm: bool,
-    /// Catalog id of the language model size.
     pub llm_size: LlmSize,
     pub ocr: bool,
 }
@@ -44,12 +26,6 @@ pub enum LlmSize {
     Better,
 }
 
-/// The suggested size: Balanced with 8 GB of memory or more, otherwise (or
-/// when the memory can't be read) Small. 0.10 measured about 1.3 GB in use
-/// for Balanced after a 256-token prompt and 1.65 GB after 1,024 (5.1 GB and
-/// out of memory with candle's own model), and 1.35 and 1.86 GB for Small,
-/// whose weights the engine still repacks for speed
-/// (docs/formats/model-catalog.md).
 impl Default for LlmSize {
     fn default() -> Self {
         Self::for_memory_gb(memory_gb())
@@ -70,8 +46,6 @@ impl LlmSize {
     }
 }
 
-/// This computer's memory in GB, rounded; `None` when it can't be read.
-/// Read once per run (on Windows it asks another program).
 pub fn memory_gb() -> Option<u64> {
     static GB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *GB.get_or_init(|| memory_bytes().map(|b| (b + (1 << 29)) >> 30))
@@ -91,14 +65,11 @@ fn memory_bytes() -> Option<u64> {
     }
 }
 
-/// `MemTotal:` from `/proc/meminfo`, in bytes.
 fn parse_meminfo(info: &str) -> Option<u64> {
     let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some(kb * 1024)
 }
 
-/// Windows without unsafe code: ask PowerShell (CIM), then `wmic` (older
-/// systems; removed from the newest), with no console window.
 fn windows_memory() -> Option<u64> {
     let run = |program: &str, args: &[&str]| -> Option<String> {
         #[expect(clippy::disallowed_methods, reason = "reads the memory size on Windows (PowerShell, then wmic), with fixed arguments")]
@@ -122,13 +93,10 @@ fn windows_memory() -> Option<u64> {
     .or_else(|| run("wmic", &["ComputerSystem", "get", "TotalPhysicalMemory", "/value"]).as_deref().and_then(parse_wmic_bytes))
 }
 
-/// PowerShell prints the number alone (`17079209984`).
 fn parse_powershell_bytes(out: &str) -> Option<u64> {
     out.lines().map(str::trim).find(|l| !l.is_empty())?.parse().ok().filter(|&b| b > 0)
 }
 
-/// `wmic … /value` prints `TotalPhysicalMemory=17079209984` among blank lines
-/// (UTF-16 turned into text by the caller, so stray NULs are dropped).
 fn parse_wmic_bytes(out: &str) -> Option<u64> {
     out.lines()
         .find_map(|l| l.trim().trim_matches('\0').strip_prefix("TotalPhysicalMemory="))
@@ -139,7 +107,6 @@ fn parse_wmic_bytes(out: &str) -> Option<u64> {
 }
 
 impl DeviceChoice {
-    /// Catalog ids to download for this choice.
     pub fn models(self) -> Vec<&'static str> {
         let mut v = Vec::new();
         if self.embeddings {
@@ -155,7 +122,6 @@ impl DeviceChoice {
     }
 }
 
-/// Once per run: after the tour of a new install, ask for the AI choice.
 pub(crate) fn tick(ws: &mut Workspace) {
     let tour_done = ws.settings.tour_done;
     let has_vault = ws.vault().is_some();
@@ -168,26 +134,21 @@ pub(crate) fn tick(ws: &mut Workspace) {
     ws.request_ui(UiRequest::Feature(Command::AiSetup));
 }
 
-/// The upgrade card shows: 0.8 users who haven't chosen or dismissed it.
 pub fn show_upgrade_card(ws: &Workspace) -> bool {
     let o = &ws.settings.onboarding;
     ws.features.onboarding.started_after_tour == Some(true) && !o.ai_done && !o.upgrade_card_done && ws.vault().is_some()
 }
 
 impl Workspace {
-    /// Step 1: "No AI". Nothing changes.
     pub fn onboarding_no_ai(&mut self) {
         self.finish_onboarding("off");
     }
 
-    /// Step 1: "Use a provider" (the provider form follows).
     pub fn onboarding_provider(&mut self) {
         let device = matches!(self.settings.onboarding.ai_choice.as_str(), "device" | "both");
         self.finish_onboarding(if device { "both" } else { "cloud" });
     }
 
-    /// Step 2: turn on what was ticked; `download` starts the downloads now
-    /// ("Download now"), otherwise they wait for Settings → AI ("Later").
     pub fn onboarding_device(&mut self, choice: DeviceChoice, download: bool) {
         let a = &mut self.settings.ai_local;
         a.engine |= choice.embeddings || choice.llm || choice.ocr;
@@ -213,15 +174,12 @@ impl Workspace {
         self.apply_ai_settings();
     }
 
-    /// "On this computer" through the pack dialog (0.14): turn the pack on
-    /// with what was ticked and record the choice.
     pub fn onboarding_pack(&mut self, choice: &crate::ai::pack::PackChoice) {
         let cloud = matches!(self.settings.onboarding.ai_choice.as_str(), "cloud" | "both");
         self.finish_onboarding(if cloud { "both" } else { "device" });
         self.pack_turn_on(choice);
     }
 
-    /// The upgrade card's ✕.
     pub fn dismiss_upgrade_card(&mut self) {
         self.settings.onboarding.upgrade_card_done = true;
         self.save_settings();
@@ -264,9 +222,6 @@ mod tests {
         assert!(!show_upgrade_card(&up));
     }
 
-    /// Someone who chose "On this computer" (or both) before on-device AI
-    /// became experimental keeps that choice through a load and a save, and
-    /// through choosing a provider.
     #[test]
     fn an_earlier_device_choice_is_kept() {
         let dir = tempfile::tempdir().unwrap();

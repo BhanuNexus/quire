@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Projects: notes in `Projects/` tagged `#project`.
-//!
-//! A project has `status`, `due` and `owner` properties, so it shows up on
-//! the project board (a `quire-view` kanban). There's no separate database:
-//! it's all Markdown.
 
 use quire_markdown::frontmatter::{self, Value};
 use quire_text::Selection;
@@ -14,25 +9,20 @@ use crate::DocId;
 use crate::workspace::{NoticeLevel, Workspace};
 
 pub const PROJECTS_FOLDER: &str = "Projects";
-/// Used when the vault has no `Templates/Project.md`.
 pub const PROJECT_TEMPLATE: &str =
     "---\ntags: [project]\nstatus: planned\n---\n# {{title}}\n\n## Goal\n{{cursor}}\n\n## Tasks\n- [ ] \n\n## Notes\n";
 pub const BOARD_TEMPLATE: &str = "# Projects\n\nEvery note tagged `#project` appears here. Drag a card by its handle to change its status; click a title to open it.\n\n```quire-view\nfrom: \"#project\"\nlayout: kanban\ngroup: status\ncolumns: [planned, active, done]\nfields: [title, due, owner]\n```\n\n## Open projects by due date\n\n```quire-view\nfrom: \"#project\"\nwhere: status != done\nsort: due asc\nlayout: table\nfields: [title, status, due, owner, open_tasks]\n```\n";
 pub const STATUSES: [&str; 3] = ["planned", "active", "done"];
 
-/// What the "New project" dialog collects.
 #[derive(Debug, Clone, Default)]
 pub struct NewProject {
     pub name: String,
     pub status: String,
-    /// `YYYY-MM-DD` or empty.
     pub due: String,
     pub owner: String,
 }
 
 impl Workspace {
-    /// Create `Projects/<name>.md`, open it with the caret under "Goal", and
-    /// add a project board to the folder if it has none.
     pub fn new_project(&mut self, p: &NewProject) -> Result<DocId, String> {
         let name = p.name.trim();
         if quire_vault::sanitize_title(name).is_empty() {
@@ -46,7 +36,6 @@ impl Workspace {
         let tpl_path = NotePath::join(&vault.config.templates_folder, "Project.md");
         let mut tpl = vault.read(&tpl_path).unwrap_or_else(|_| PROJECT_TEMPLATE.to_string());
 
-        // Properties go into the template before expansion, so {{cursor}} stays put.
         let fm = frontmatter::parse(&tpl);
         let mut tags = fm.as_ref().map_or_default(quire_markdown::FrontMatter::tags);
         if !tags.iter().any(|t| t.eq_ignore_ascii_case("project")) {
@@ -75,8 +64,6 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Create `Projects/Board.md` unless some note in Projects/ already has a
-    /// view. Returns true if it was created.
     fn ensure_project_board(&self) -> bool {
         let Some(vault) = self.vault.clone() else { return false };
         let prefix = format!("{PROJECTS_FOLDER}/");
@@ -98,7 +85,6 @@ impl Workspace {
         }
     }
 
-    /// New "Untitled" note inside `folder` (named from its first line).
     pub fn new_note_in(&mut self, folder: &str) -> Result<DocId, String> {
         let folder = folder.trim().trim_matches('/');
         if folder.split('/').any(|seg| seg.is_empty() || seg != quire_vault::sanitize_title(seg) || seg.starts_with('.'))
@@ -116,7 +102,6 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Folders for pickers (folders that contain notes).
     pub fn folders(&self) -> Vec<String> {
         self.vault.as_ref().map_or_default(quire_vault::Vault::folders)
     }
@@ -146,18 +131,15 @@ mod tests {
             text.starts_with("---\ntags: [project]\nstatus: active\ndue: 2026-12-15\nowner: Asha\n---\n# Website relaunch\n"),
             "{text}"
         );
-        // Caret sits under "## Goal", where {{cursor}} was.
         let doc = w.active_doc().unwrap();
         let caret = doc.selection().head;
         let line = doc.buffer().char_to_line(caret);
         assert_eq!(doc.buffer().line(line - 1).trim_end(), "## Goal");
         assert_eq!(doc.buffer().line(line).trim_end(), "");
         assert!(v.read(&NotePath::new("Projects/Board.md")).unwrap().contains("layout: kanban"));
-        // The board shows the project.
         w.index().flush();
         let r = w.run_view("from: \"#project\"\nlayout: kanban", None);
         assert_eq!(r.as_ref().as_ref().unwrap().rows[0].group, "active");
-        // A second project doesn't add a second board.
         w.new_project(&NewProject { name: "Hiring".into(), ..Default::default() }).unwrap();
         assert!(!v.exists(&NotePath::new("Projects/Board 1.md")));
         assert!(v.read(&NotePath::new("Projects/Hiring.md")).unwrap().contains("status: planned"));

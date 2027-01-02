@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Suggestions while typing: `[[` offers notes to link, `#` offers tags, and
-//! `/` at the start of a word offers blocks to insert (headings, lists,
-//! tables, views, templates…).
-//!
-//! The frontend asks [`Workspace::suggestions`] each frame and shows a small
-//! list at the caret; [`Workspace::accept_suggestion`] makes the edit.
 
 use quire_base::dates;
 use quire_text::{EditKind, Selection, Transaction};
@@ -13,20 +7,14 @@ use quire_vault::{NotePath, TemplateVars, expand_template};
 
 use crate::workspace::Workspace;
 
-/// What was typed that opened the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SuggestKind {
-    /// `[[query` → a note to link.
     Link,
-    /// `#query` → a tag.
     Tag,
-    /// `/query` → a block to insert.
     Slash,
-    /// `[@query` → a work in the bibliography (`citations.rs`).
     Cite,
 }
 
-/// Where the trigger is: chars `start..end` (end is the caret) get replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SuggestContext {
     pub kind: SuggestKind,
@@ -38,10 +26,7 @@ pub struct SuggestContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestItem {
     pub label: String,
-    /// Shown dimmed after the label (a folder, a count, an example).
     pub detail: String,
-    /// What replaces the trigger. `{|}` marks where the caret goes (the end
-    /// if absent).
     pub insert: String,
 }
 
@@ -54,31 +39,24 @@ pub struct Suggestions {
 const CARET: &str = "{|}";
 const MAX_ITEMS: usize = 8;
 
-/// The trigger right before the caret on this line, if any. `before` is the
-/// line's text up to the caret; returns the kind, the char column where the
-/// trigger starts, and the query typed after it.
 pub fn detect(before: &str) -> Option<(SuggestKind, usize, String)> {
     let chars: Vec<char> = before.chars().collect();
     let n = chars.len();
-    // [[query — no closing brackets, alias or heading part yet.
     if let Some(open) = before.rfind("[[") {
         let query = &before[open + 2..];
         if !query.contains(['[', ']', '|', '#']) && query.chars().count() <= 80 {
             return Some((SuggestKind::Link, before[..open].chars().count(), query.to_string()));
         }
     }
-    // Walk back over the word being typed.
     let mut i = n;
     while i > 0 && is_word_char(chars[i - 1]) {
         i -= 1;
     }
     let boundary = |at: usize| at == 0 || chars[at - 1].is_whitespace() || chars[at - 1] == '(';
-    // #tag (not `##`, not inside a word like `C#`).
     if i > 0 && chars[i - 1] == '#' && boundary(i - 1) {
         let query: String = chars[i..].iter().collect();
         return Some((SuggestKind::Tag, i - 1, query));
     }
-    // /command, optionally with spaces ("/heading 2"), at a word start.
     let mut j = n;
     while j > 0 && (chars[j - 1].is_alphanumeric() || chars[j - 1] == ' ') {
         j -= 1;
@@ -96,8 +74,6 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
 
-/// How well `label` matches `query`: every query word must start a word in
-/// the label, or appear in it. Lower is better.
 fn rank(label: &str, query: &str) -> Option<usize> {
     let label = label.to_lowercase();
     let mut score = 0;
@@ -110,12 +86,10 @@ fn rank(label: &str, query: &str) -> Option<usize> {
     Some(score)
 }
 
-/// What the slash menu inserts. `own_line` ones start on a line of their own.
 struct SlashItem {
     label: &'static str,
     keywords: &'static str,
     insert: &'static str,
-    /// What it looks like, shown beside the label.
     hint: &'static str,
     own_line: bool,
 }
@@ -158,7 +132,6 @@ const SLASH_ITEMS: &[SlashItem] = &[
 ];
 
 impl Workspace {
-    /// What to offer at the caret right now, if anything.
     pub fn suggestions(&self) -> Option<Suggestions> {
         let doc = self.active_doc()?;
         let sel = doc.selection();
@@ -169,7 +142,6 @@ impl Workspace {
         let line = buf.char_to_line(sel.head);
         let line_start = buf.line_to_char(line);
         let before = buf.slice(line_start..sel.head);
-        // `[@` completes citation keys from the bibliography.
         if let Some((col, query, items)) = crate::citations::suggestions(self, &before)
             && !in_code(&doc.text(), line)
         {
@@ -178,7 +150,6 @@ impl Workspace {
                 items,
             });
         }
-        // 0.12: after `parent:: ` (a field that holds links), notes to link.
         if let Some((field, col, query)) = crate::links_state::field_value_query(&before)
             && self.is_link_field(&field)
             && !in_code(&doc.text(), line)
@@ -192,12 +163,10 @@ impl Workspace {
             return None;
         }
         let at_line_start = before.chars().take(col).all(char::is_whitespace);
-        // A link the user already closed (or that came with "]]") is replaced whole.
         let after = buf.slice(sel.head..buf.line_range(line).end);
         let end = if kind == SuggestKind::Link && after.starts_with("]]") { sel.head + 2 } else { sel.head };
         let context = SuggestContext { kind, start: line_start + col, end, query };
         let items = match kind {
-            // 0.12: `[[` at the start of a line also offers the vault's typed fields (`up:: [[…]]`).
             SuggestKind::Link if at_line_start && context.query.is_empty() => {
                 let mut items = self.link_items("");
                 items.extend(self.typed_field_items());
@@ -212,8 +181,6 @@ impl Workspace {
     }
 
     fn link_items(&self, query: &str) -> Vec<SuggestItem> {
-        // With display titles on, a note whose title differs from its file
-        // name is linked as `[[name|Title]]`, so the text reads as it shows.
         let titled = self.settings.editing.display_titles;
         let item = |p: &NotePath, title: &str| SuggestItem {
             label: if title.is_empty() { p.stem().to_string() } else { title.to_string() },
@@ -227,7 +194,6 @@ impl Workspace {
         let ix = self.index().read();
         let active = self.active_doc().and_then(|d| d.path.clone());
         let mut items: Vec<SuggestItem> = if query.trim().is_empty() {
-            // Recent notes first, then any others.
             let mut paths = self.recent_notes(MAX_ITEMS);
             let more: Vec<NotePath> = ix.quick_open("", MAX_ITEMS * 2).into_iter().map(|h| h.path).collect();
             for p in more {
@@ -245,7 +211,6 @@ impl Workspace {
                 .collect()
         };
         let q = query.trim();
-        // A name that links to an existing note (accents and case ignored) isn't offered as new.
         let exists = ix.resolve(q, active.as_ref()).is_some()
             || ix.records().any(|r| r.path.stem().eq_ignore_ascii_case(q) || r.title.eq_ignore_ascii_case(q));
         if !q.is_empty() && !exists {
@@ -258,7 +223,6 @@ impl Workspace {
         items
     }
 
-    /// `up:: [[…]]` for the typed fields this vault uses, most used first.
     fn typed_field_items(&self) -> Vec<SuggestItem> {
         let ix = self.index().read();
         ix.relations()
@@ -274,7 +238,6 @@ impl Workspace {
     }
 
     fn tag_items(&self, query: &str) -> Vec<SuggestItem> {
-        // Accents and case are ignored: `#cafe` offers `#café`.
         let q = quire_index::tokenize::fold_str(&query.to_lowercase());
         let mut tags: Vec<(usize, String, usize)> = self
             .index()
@@ -284,7 +247,6 @@ impl Workspace {
             .filter(|(t, _)| *t != query.to_lowercase())
             .filter_map(|(t, n)| {
                 let at = if q.is_empty() { Some(0) } else { quire_index::tokenize::fold_str(&t).find(&q) }?;
-                // Prefix matches first, then the most used.
                 Some((usize::from(at > 0), t, n))
             })
             .collect();
@@ -316,7 +278,6 @@ impl Workspace {
         }
         offer("Today's date".into(), "date now day", date.clone(), date);
         offer("Current time".into(), "time now clock", dates::fmt_zoned(&now, "%H:%M"), dates::fmt_zoned(&now, "%H:%M"));
-        // The vault's templates, expanded in place.
         for t in self.templates() {
             let Some(text) = self.vault().and_then(|v| v.read(&t).ok()) else { continue };
             let title = self.active_doc().map_or_default(crate::document::Document::title);
@@ -335,7 +296,6 @@ impl Workspace {
         out.into_iter().map(|(_, i)| i).take(MAX_ITEMS + 4).collect()
     }
 
-    /// Replace the trigger with item `i`. Returns false if the text moved on.
     pub fn accept_suggestion(&mut self, s: &Suggestions, i: usize) -> bool {
         let Some(item) = s.items.get(i) else { return false };
         let still_there = self.suggestions().is_some_and(|now| now.context == s.context);
@@ -353,7 +313,6 @@ impl Workspace {
     }
 }
 
-/// Whether `line` is inside a fenced code block.
 fn in_code(text: &str, line: usize) -> bool {
     let mut open = false;
     for l in text.lines().take(line) {
@@ -413,7 +372,6 @@ mod tests {
         assert_eq!(s.items[0].insert, "[[Rope]]");
         assert!(w.accept_suggestion(&s, 0));
         assert!(w.active_doc().unwrap().text().ends_with("parent:: [[Rope]]"));
-        // A field that holds no links in this vault offers nothing.
         type_at_end(&mut w, "\nstatus:: dr");
         assert!(w.suggestions().is_none());
         type_at_end(&mut w, "\n[[");
@@ -438,7 +396,6 @@ mod tests {
         assert!(w.accept_suggestion(&s, 0));
         assert_eq!(w.active_doc().unwrap().text().as_ref(), "# Today\nSee [[Rope Notes]]");
         assert!(w.suggestions().is_none());
-        // Undo brings back what was typed.
         w.active_doc_mut().unwrap().undo();
         assert!(w.active_doc().unwrap().text().ends_with("[[rope"));
     }
@@ -455,7 +412,6 @@ mod tests {
         assert_eq!(d.text().as_ref(), "# N\n```\n\n```");
         assert_eq!(d.selection().head, "# N\n```\n".chars().count());
 
-        // Mid-line, a block starts on a new line; "/link" then offers notes.
         type_at_end(&mut w, "\ntext /check");
         let s = w.suggestions().unwrap();
         assert_eq!(s.items[0].label, "Checklist");
@@ -481,7 +437,6 @@ mod tests {
         assert!(w.suggestions().is_none(), "no suggestions inside code blocks");
     }
 
-    /// 0.12 verify: accents are optional in link and tag suggestions (as in search and quick open).
     #[test]
     fn suggestions_ignore_accents() {
         let mut w = ws(&[("Café Notes.md", "# Café Notes\n#café #crème/brûlée\n"), ("N.md", "# N\n")]);
@@ -489,7 +444,6 @@ mod tests {
         type_at_end(&mut w, "[[cafe");
         let s = w.suggestions().unwrap();
         assert_eq!(s.items[0].insert, "[[Café Notes]]");
-        // The whole name without its accent is that note, not a new one.
         type_at_end(&mut w, " notes");
         let s = w.suggestions().unwrap();
         assert_eq!(s.items[0].insert, "[[Café Notes]]");

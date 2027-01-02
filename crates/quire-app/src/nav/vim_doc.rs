@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What Vim keys do to documents and the workspace: `:` commands, undo and
-//! redo with Vim's cursor, one undo step per insert session, and search.
-//! The state machine itself is `quire_text::vim`; the editor view feeds it.
 
 use quire_text::vim::{Ex, Host, Substitute, diff_span, undo_cursor, vim_to_regex};
 use quire_text::{Buffer, Change, EditKind, Selection, Transaction};
@@ -11,12 +8,8 @@ use crate::document::Document;
 use crate::find::{FindOptions, compile};
 use crate::workspace::Workspace;
 
-/// Notes bigger than this keep an insert session as the editor recorded it
-/// (several undo steps) rather than walking back through them.
 const COLLAPSE_MAX_CHARS: usize = 2_000_000;
 
-/// Search with Vim patterns (as regular expressions; plain text when the
-/// pattern isn't a valid one). `from` is a char index; the search wraps.
 pub(super) fn search(buf: &Buffer, pattern: &str, from: usize, backward: bool) -> Option<usize> {
     if pattern.is_empty() {
         return None;
@@ -34,8 +27,6 @@ pub(super) fn search(buf: &Buffer, pattern: &str, from: usize, backward: bool) -
     Some(buf.byte_to_char(*hit))
 }
 
-/// A [`Host`] for the editor: search with regular expressions, display
-/// rows from the editor's layout (`rows`), and its page height.
 pub struct VimHost<'a> {
     pub rows: Option<&'a mut dyn FnMut(usize, bool) -> Option<usize>>,
     pub page: usize,
@@ -55,8 +46,6 @@ impl Host for VimHost<'_> {
     }
 }
 
-/// `u` and Ctrl-R, `n` times: the cursor goes where Vim puts it (the first
-/// changed line). Returns a message when there is nothing to undo or redo.
 pub fn vim_undo(doc: &mut Document, n: usize, redo: bool) -> Option<String> {
     for i in 0..n {
         let before = doc.buffer().clone();
@@ -65,8 +54,6 @@ pub fn vim_undo(doc: &mut Document, n: usize, redo: bool) -> Option<String> {
         if !done {
             return (i == 0).then(|| if redo { "Already at newest change" } else { "Already at oldest change" }.to_string());
         }
-        // Undo restores the cursor from before the change; redo leaves it
-        // after, so the cursor from before the redo stands in.
         let uh = if redo { before.line_col(cursor_before) } else { doc.buffer().line_col(doc.selection().head) };
         let cur = undo_cursor(&before, doc.buffer(), uh);
         doc.set_selection(Selection::cursor(cur));
@@ -74,11 +61,6 @@ pub fn vim_undo(doc: &mut Document, n: usize, redo: bool) -> Option<String> {
     None
 }
 
-/// Make an insert session one undo step.
-///
-/// Undo back to `base` (the text when the session began, at revision
-/// `base_rev`) and apply the session's net change as a single edit. Leaves
-/// the history alone if it can't get back.
 pub fn collapse_insert(doc: &mut Document, base: &Buffer, base_rev: u64) {
     if doc.revision() <= base_rev + 1 || doc.buffer().len_chars() > COLLAPSE_MAX_CHARS {
         return;
@@ -106,7 +88,6 @@ pub fn collapse_insert(doc: &mut Document, base: &Buffer, base_rev: u64) {
     doc.apply_own(Transaction::replace(s, old_end, target.slice(s..new_end)).with_selection(sel), EditKind::Other);
 }
 
-/// `:s` on the active note: Vim's pattern and replacement as regular expressions.
 fn substitute(ws: &mut Workspace, s: &Substitute) {
     let opts = FindOptions { case_sensitive: !s.ignore_case, whole_word: false, regex: true, match_accents: true };
     let re = match compile(&s.regex_pattern(), opts) {
@@ -125,7 +106,6 @@ fn substitute(ws: &mut Workspace, s: &Substitute) {
     for l in s.lines.clone().filter(|l| *l < buf.len_lines()) {
         let r = buf.line_range(l);
         let line = buf.slice(r.clone());
-        // `replacen` with 0 replaces every match.
         let n = usize::from(!s.global);
         let hits = re.find_iter(&line).take(if s.global { usize::MAX } else { 1 }).count();
         if hits == 0 {
@@ -156,7 +136,6 @@ fn substitute(ws: &mut Workspace, s: &Substitute) {
     }
 }
 
-/// A `:` command from the Vim command line.
 pub fn vim_ex(ws: &mut Workspace, ex: &Ex) {
     let active = ws.active_doc().map(|d| (d.id, d.path.is_some()));
     let save = |ws: &mut Workspace| match active {

@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Properties (front matter) editing and `quire-view` evaluation.
 
 use quire_base::dates;
 use std::cell::RefCell;
@@ -14,11 +13,9 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// Inserted by "Insert view": a starting point that works in any vault.
 pub const VIEW_TEMPLATE: &str =
     "```quire-view\nfrom: all\nwhere: status exists\nsort: title\nlayout: table\nfields: [title, status, tags]\n```\n";
 
-/// A property shown in the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Property {
     pub key: String,
@@ -26,8 +23,6 @@ pub struct Property {
     pub kind: Kind,
 }
 
-/// Parse what the user typed in a property field. `[a, b]` or a value for a
-/// field that is already a list becomes a list.
 pub fn parse_input(text: &str, was_list: bool) -> Value {
     let t = text.trim();
     if let Some(inner) = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
@@ -43,7 +38,6 @@ fn split_list(s: &str) -> Vec<String> {
     s.split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()
 }
 
-/// Memoized view results, keyed by the notes' version and spec text.
 type ViewKey = (String, Option<NotePath>);
 type ViewEntry = ((u64, u64), String, Rc<Result<ViewResult, String>>);
 
@@ -53,19 +47,16 @@ pub struct ViewCache {
 }
 
 impl ViewCache {
-    /// Forget every result (a locked folder locked: rows may hold its text).
     pub(crate) fn clear(&self) {
         self.entries.borrow_mut().clear();
     }
 }
 
 impl Workspace {
-    /// Front-matter fields of the active note, in file order.
     pub fn active_properties(&self) -> Vec<Property> {
         let Some(doc) = self.active_doc() else { return Vec::new() };
         let text = doc.text();
         let Some(fm) = frontmatter::parse(&text) else { return Vec::new() };
-        // Keep the author's order rather than the map's.
         let mut keys: Vec<(usize, &String)> =
             fm.fields.keys().map(|k| (text[..fm.range.end].find(&format!("\n{k}:")).unwrap_or(usize::MAX), k)).collect();
         keys.sort();
@@ -78,12 +69,10 @@ impl Workspace {
         let (s, e) = (buf.byte_to_char(edit.range.start), buf.byte_to_char(edit.range.end));
         let head = doc.selection().head;
         let new_len = edit.text.chars().count();
-        // Keep the caret on the same body text.
         let caret = if head >= e { head - (e - s) + new_len } else { head.min(s + new_len) };
         doc.apply(Transaction::replace(s, e, edit.text).with_selection(Selection::cursor(caret)), EditKind::Other).is_ok()
     }
 
-    /// Set a property on the active note (an undoable edit).
     pub fn set_property(&mut self, key: &str, value: &Value) -> bool {
         let key = key.trim();
         if key.is_empty() || key.contains(':') {
@@ -95,8 +84,6 @@ impl Workspace {
         self.apply_fm_edit_active(edit)
     }
 
-    /// Set a field inside a nested map of the active note (`["author",
-    /// "name"]`): only that line changes, as an undoable edit.
     pub fn set_property_path(&mut self, path: &[&str], value: &Value) -> bool {
         if path.iter().any(|k| k.trim().is_empty() || k.contains(':')) {
             self.notify(NoticeLevel::Warn, "Property names can't be empty or contain “:”");
@@ -112,7 +99,6 @@ impl Workspace {
         }
     }
 
-    /// Remove a field inside a nested map of the active note.
     pub fn remove_property_path(&mut self, path: &[&str]) -> bool {
         let Some(doc) = self.active_doc() else { return false };
         match frontmatter::remove_field_path(&doc.text(), path) {
@@ -133,8 +119,6 @@ impl Workspace {
         }
     }
 
-    /// Set a property on any note (kanban drag). Open notes get an undoable
-    /// edit and save; closed notes are rewritten with history snapshots.
     pub fn set_note_property(&mut self, path: &NotePath, key: &str, value: &Value) -> bool {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(path)) {
             let prev = self.active;
@@ -162,9 +146,7 @@ impl Workspace {
         }
     }
 
-    /// Evaluate a view spec (memoized until the index changes).
     pub fn run_view(&self, spec: &str, from: Option<&NotePath>) -> Rc<Result<ViewResult, String>> {
-        // 0.12: notes of unlocked folders are in views too (memory only).
         let version = self.notes_version();
         let today = dates::today_ymd();
         let key = (spec.to_string(), from.cloned());
@@ -249,9 +231,6 @@ mod tests {
         assert!(w.run_view("layout: pie", None).is_err());
     }
 
-    /// The reviewers' D-L3: a path through a property kept as text (maps
-    /// nested past 64, a list of maps) is refused with a notice, and the note
-    /// does not change.
     #[test]
     fn a_property_path_through_text_kept_as_written_is_refused() {
         let mut w = ws();
@@ -272,7 +251,6 @@ mod tests {
         assert!(!w.remove_property_path(&["list", "name"]));
         assert_eq!(&*w.active_doc().unwrap().text(), deep.as_str(), "the note is unchanged");
         assert!(w.notices(std::time::Duration::from_mins(1)).any(|n| n.text.contains("keeps as text")), "the error is shown");
-        // Other properties still edit, and the deep text stays.
         assert!(w.set_property("status", &Value::Str("done".into())));
         let text = w.active_doc().unwrap().text().to_string();
         assert_eq!(text, deep.replacen("status: todo", "status: done", 1));

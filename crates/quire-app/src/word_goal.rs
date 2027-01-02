@@ -1,36 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A note's word-count goal in the status bar (issue #16).
-//!
-//! `goal: 1500` in a note's properties shows as `640 / 1,500 words · 43%`,
-//! and "✓ goal" once it is reached. Words are counted as everywhere else
-//! ([`quire_markdown::Stats`]).
 
 use quire_intel::format_number;
 
-/// What the status bar shows when the goal is reached (in the success
-/// colour), if the font has the check mark; [`REACHED_TEXT`] otherwise.
 pub const REACHED: &str = "✓ goal";
-/// [`REACHED`] without the check mark.
 pub const REACHED_TEXT: &str = "goal reached";
 
-/// The word count part of the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordCount {
-    /// `640 words`, `640 / 1,500 words · 43%`, or `1,520 / 1,500 words`
-    /// once the goal is reached (then [`REACHED`] follows it).
     pub text: String,
-    /// The note has a goal and at least that many words.
     pub reached: bool,
 }
 
-/// A whole number with thousands grouped (`1,500`), as the calculator writes it.
 pub fn count(n: usize) -> String {
     format_number(n as f64)
 }
 
-/// How far `words` is towards `goal`, rounded, but never 100% before the
-/// goal is reached.
 pub fn percent(words: usize, goal: usize) -> usize {
     let goal = goal.max(1) as u128;
     let p = (words as u128 * 100 + goal / 2) / goal;
@@ -38,7 +23,6 @@ pub fn percent(words: usize, goal: usize) -> usize {
     usize::try_from(p).unwrap_or(usize::MAX)
 }
 
-/// The status bar's word count for `words` and the note's goal, if any.
 pub fn word_count(words: usize, goal: Option<usize>) -> WordCount {
     match goal.filter(|g| *g > 0) {
         None => WordCount { text: format!("{} words", count(words)), reached: false },

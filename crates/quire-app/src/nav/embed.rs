@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Notes edited inside another note's `![[embed]]` (`docs/design/0.9.md` §F.2).
-//!
-//! An embed edits the target note's own [`Document`]: the open tab when the
-//! note is open, otherwise a hidden document kept here (the workspace has no
-//! hidden documents of its own). Hidden documents autosave like tabs, keep
-//! their own undo history, take in changes made elsewhere, and hand over to a
-//! tab when the note is opened.
 
 use std::time::{Duration, Instant};
 
@@ -16,12 +9,9 @@ use quire_vault::{NotePath, VaultEvent};
 use crate::document::{DocId, Document};
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// Hidden documents' ids have this bit set, so they never meet a tab's id.
 pub const EMBED_DOC_BIT: u64 = 1 << 62;
-/// A clean hidden document no embed has shown for this long is dropped.
 const FORGET_AFTER: Duration = Duration::from_mins(1);
 
-/// The document to edit `path` through: its tab if open, else a hidden one.
 pub fn embed_doc(ws: &mut Workspace, path: &NotePath) -> Option<DocId> {
     if let Some(d) = ws.docs.iter().find(|d| d.path.as_ref() == Some(path)) {
         return Some(d.id);
@@ -57,12 +47,10 @@ fn touch(ws: &mut Workspace, id: DocId, now: Instant) {
     }
 }
 
-/// The document behind an embed, to read.
 pub fn embed_doc_ref(ws: &Workspace, id: DocId) -> Option<&Document> {
     ws.docs.iter().find(|d| d.id == id).or_else(|| ws.features.nav.hidden.iter().find(|d| d.id == id))
 }
 
-/// The document behind an embed, to edit.
 pub fn embed_doc_mut(ws: &mut Workspace, id: DocId) -> Option<&mut Document> {
     if ws.docs.iter().any(|d| d.id == id) {
         return ws.docs.iter_mut().find(|d| d.id == id);
@@ -70,7 +58,6 @@ pub fn embed_doc_mut(ws: &mut Workspace, id: DocId) -> Option<&mut Document> {
     ws.features.nav.hidden.iter_mut().find(|d| d.id == id)
 }
 
-/// Save the document behind an embed now.
 pub fn save_embedded(ws: &mut Workspace, id: DocId) -> bool {
     if ws.docs.iter().any(|d| d.id == id) {
         return ws.save(id);
@@ -89,9 +76,6 @@ fn save_hidden(ws: &mut Workspace, id: DocId) -> bool {
     {
         ws.history.keep_first(&vault, &path, &orig, now - 1);
     }
-    // Written only over what this note last read or wrote, as a tab save is
-    // (`Workspace::save`): a change that landed meanwhile (sync, another
-    // program) and wasn't taken in yet is never overwritten.
     let written = match doc.disk_text() {
         Some(b) if vault.locked_folder(&path).is_some() => crate::secure_state::save_locked(&vault, &path, &b, &text),
         Some(b) => vault.storage().write_bytes_if(
@@ -112,8 +96,6 @@ fn save_hidden(ws: &mut Workspace, id: DocId) -> bool {
             true
         }
         Ok(false) => {
-            // The other version is a version too: keep it before anything
-            // else happens, then take it in (merged, or kept beside ours).
             if let Ok(theirs) = vault.read(&path) {
                 ws.history.keep(&vault, &path, &theirs, now, true);
                 absorb_hidden(ws, &path, &theirs);
@@ -127,9 +109,6 @@ fn save_hidden(ws: &mut Workspace, id: DocId) -> bool {
     }
 }
 
-/// A change made elsewhere to a note edited through an embed, taken in:
-/// reloaded, or merged with the edits here. Edits that can't be merged are
-/// kept, and the other version stays in version history.
 fn absorb_hidden(ws: &mut Workspace, p: &NotePath, content: &str) {
     let Some(i) = ws.features.nav.hidden.iter().position(|d| d.path.as_ref() == Some(p)) else { return };
     let doc = &mut ws.features.nav.hidden[i];
@@ -156,8 +135,6 @@ fn absorb_hidden(ws: &mut Workspace, p: &NotePath, content: &str) {
     }
 }
 
-/// Save every hidden document with unsaved edits (quitting, switching
-/// vaults, "save all").
 pub(super) fn save_all_hidden(ws: &mut Workspace) {
     let dirty: Vec<DocId> = ws.features.nav.hidden.iter().filter(|d| d.is_dirty() && d.path.is_some()).map(|d| d.id).collect();
     for id in dirty {
@@ -165,12 +142,6 @@ pub(super) fn save_all_hidden(ws: &mut Workspace) {
     }
 }
 
-/// Quitting: save the notes again, and name those still unsaved.
-///
-/// A change from elsewhere is merged in by the first refused save and written
-/// by the second, so saving is repeated while notes wait. Returns the titles
-/// (tabs and embeds) of the notes whose edits still were not written, and
-/// the scratchpad's if its text can't be saved.
 pub fn unsaved_after_retry(ws: &mut Workspace) -> Vec<String> {
     for _ in 0..3 {
         let waiting = ws.docs.iter().chain(ws.features.nav.hidden.iter()).any(|d| d.is_dirty() && d.path.is_some());
@@ -185,7 +156,6 @@ pub fn unsaved_after_retry(ws: &mut Workspace) -> Vec<String> {
     left
 }
 
-/// Autosave hidden documents, hand them over to tabs, forget idle ones.
 pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if ws.features.nav.hidden.is_empty() {
         return false;
@@ -203,7 +173,6 @@ pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     for id in due {
         changed |= save_hidden(ws, id);
     }
-    // The note was opened in a tab: the tab takes over.
     let opened: Vec<(DocId, NotePath)> = ws
         .features
         .nav
@@ -250,7 +219,6 @@ pub(super) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     ws.features.nav.hidden.iter().filter(|d| d.is_dirty()).filter_map(Document::last_edit).map(|t| t + delay).min()
 }
 
-/// A note behind an embed changed on disk: take the change in.
 pub(super) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     match ev {
         VaultEvent::Changed(p) => {
@@ -258,7 +226,6 @@ pub(super) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
                 return;
             }
             let Some(content) = ws.vault().and_then(|v| v.read(p).ok()) else { return };
-            // Their version is a version too (a sync version may exist nowhere else).
             if let Some(vault) = ws.vault().cloned()
                 && ws.features.nav.hidden.iter().any(|d| d.path.as_ref() == Some(p) && d.is_dirty() && !d.matches_disk(&content))
             {
@@ -294,11 +261,9 @@ mod tests {
         d.apply(Transaction::insert(9, "more "), EditKind::Other).unwrap();
         assert!(save_embedded(&mut ws, t));
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "# T\n\nbodymore \n");
-        // Undo in the embed undoes the embedded note, not the host.
         assert!(embed_doc_mut(&mut ws, t).unwrap().undo());
         assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "# T\n\nbody\n");
         assert!(!ws.doc(host).unwrap().is_dirty());
-        // Autosave.
         ws.tick(Instant::now() + Duration::from_secs(5));
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "# T\n\nbody\n");
     }
@@ -311,7 +276,6 @@ mod tests {
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(3, " two"), EditKind::Other).unwrap();
         ws.shutdown();
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one two\n");
-        // "Save all" (and so a vault switch, which saves all first) too.
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(7, " three"), EditKind::Other).unwrap();
         ws.save_all();
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one two three\n");
@@ -335,11 +299,9 @@ mod tests {
         ws.open_note(&"Host.md".into()).unwrap();
         let t = embed_doc(&mut ws, &NotePath::new("Target.md")).unwrap();
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(3, " here"), EditKind::Other).unwrap();
-        // Sync lands another line before the watcher reports it.
         ws.vault().unwrap().write(&"Target.md".into(), "one\n\ntwo there\n").unwrap();
         assert!(!save_embedded(&mut ws, t), "the checked write refuses");
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one\n\ntwo there\n", "theirs untouched");
-        // Different lines: both changes are in the embed now, and the next save keeps both.
         assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "one here\n\ntwo there\n");
         assert!(save_embedded(&mut ws, t));
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one here\n\ntwo there\n");
@@ -385,7 +347,6 @@ mod tests {
         let t = embed_doc(&mut ws, &NotePath::new("Target.md")).unwrap();
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(3, " here"), EditKind::Other).unwrap();
         ws.vault().unwrap().write(&"Target.md".into(), "one\n\ntwo there\n").unwrap();
-        // The quit's single save is refused and merges; the retry writes the merge.
         assert_eq!(unsaved_after_retry(&mut ws), Vec::<String>::new());
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one here\n\ntwo there\n");
     }

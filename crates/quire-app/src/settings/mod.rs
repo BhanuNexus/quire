@@ -1,24 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Device-local settings: `<config>/settings.toml`.
-//!
-//! [`Settings`] holds the 0.8 keys at the top level. Each 0.9 feature area
-//! has its own table in its own file (`[onboarding]` in `onboarding.rs`, and
-//! so on), so features never edit a shared struct. Table names must not
-//! collide with top-level keys or their aliases (`editor`, `assistant`): a
-//! collision would make the file unreadable to older versions. Keys a
-//! version doesn't know are kept (`other`), so 0.9 and later can share one file.
-//!
-//! Quire 0.8 reads the file but drops every key it doesn't know when it
-//! saves. So 0.9 also writes what 0.8 doesn't know to a sidecar,
-//! `settings.v09.toml` next to it, and marks the main file `written_by =
-//! "0.9"`. A file without that mark was last saved by 0.8: tables it lacks
-//! are taken back from the sidecar (docs/formats/settings.md).
 
 mod agent_panel;
 mod ai_local;
 mod appearance;
-// 0.11 editor
 pub mod commands;
 mod editing;
 mod jobs;
@@ -26,7 +11,6 @@ mod mcp_http;
 mod onboarding;
 mod security;
 mod tasks;
-// 0.11 editor
 pub mod toolbar;
 mod trust;
 mod voice;
@@ -36,7 +20,6 @@ use std::path::{Path, PathBuf};
 pub use agent_panel::AgentPanelSettings;
 pub use ai_local::{AiLocalSettings, EXPERIMENTAL_ENV, PackPick};
 pub use appearance::AppearanceSettings;
-// 0.11 editor
 pub use commands::{CommandSettings, Macro};
 pub use editing::EditingSettings;
 pub use jobs::JobSettings;
@@ -45,7 +28,6 @@ pub use onboarding::OnboardingSettings;
 pub use security::SecuritySettings;
 use serde::{Deserialize, Serialize};
 pub use tasks::TaskSettings;
-// 0.11 editor
 pub use toolbar::{ToolbarItem, ToolbarSettings};
 pub use trust::TrustSettings;
 pub use voice::VoiceSettings;
@@ -64,56 +46,34 @@ pub enum Theme {
 pub struct Settings {
     pub theme: Theme,
     pub font_size: f32,
-    /// Maximum text column width in characters (readable line length).
     pub line_width: u32,
     pub indent_unit: String,
-    /// Autosave after this many ms of idle typing.
     pub autosave_ms: u64,
-    /// Files bigger than this open in plain mode.
     pub large_file_kb: usize,
     pub show_preview: bool,
     pub show_sidebar: bool,
     pub show_insights: bool,
-    /// `@tomorrow` becomes `[[2026-11-02]]` (true) or `2026-11-02` (false).
     pub dates_as_links: bool,
-    /// Evaluate `expr =` lines on Enter.
     pub inline_calculator: bool,
     pub last_vault: Option<PathBuf>,
-    /// `"local"` (offline, default), `"anthropic"`, or `"openai"` — any
-    /// OpenAI-compatible server, including Ollama and LM Studio.
     #[serde(alias = "assistant")]
     pub ai_provider: String,
-    /// Empty means the provider's default (see `ai::default_base_url`).
     pub ai_base_url: String,
-    /// Empty means the provider's default model.
     #[serde(alias = "assistant_model")]
     pub ai_model: String,
-    /// `"lsa"` (built-in, no download) or `"endpoint"` (neural, via `/v1/embeddings`).
     pub embeddings: String,
     pub embed_model: String,
-    /// Empty means: the AI base URL for OpenAI-compatible providers, else local Ollama.
     pub embed_base_url: String,
-    /// `"fast"` (virtualized, multi-cursor) or `"classic"` (egui `TextEdit`).
     pub editor: String,
-    /// Show images under lines that embed them.
     pub inline_images: bool,
-    /// Hide Markdown syntax (`**`, `#`, `[[ ]]`…) except on the line being edited.
     pub live_preview: bool,
-    /// The first-run tour has been shown (or skipped).
     pub tour_done: bool,
-    /// Ask GitHub once a day whether a newer release exists (opt-in).
     pub check_updates: bool,
-    /// Unix time of the last update check.
     pub last_update_check: i64,
-    /// A release the user chose to skip.
     pub skip_update_version: String,
-    /// The quick-capture shortcut works from any app while Quire runs.
     pub capture_shortcut: bool,
-    /// Underline misspelled words.
     pub spell_check: bool,
-    /// Dictionary for spell checking (`en_US`, `en_GB`, or one installed on the system).
     pub spell_language: String,
-    // ---- 0.9 tables, one per feature area (see the module docs).
     pub onboarding: OnboardingSettings,
     pub ai_local: AiLocalSettings,
     pub agent_panel: AgentPanelSettings,
@@ -123,16 +83,10 @@ pub struct Settings {
     pub tasks: TaskSettings,
     pub appearance: AppearanceSettings,
     pub jobs: JobSettings,
-    /// 0.10: voice notes.
     pub voice: VoiceSettings,
-    /// 0.11: locked folders.
     pub security: SecuritySettings,
-    /// 0.11 editor: shortcuts, pinned commands and macros.
     pub commands: CommandSettings,
-    /// 0.11 editor: the formatting toolbar.
     pub toolbar: ToolbarSettings,
-    /// Settings this version doesn't know (written by a newer version, or
-    /// the other edition), kept as they are so saving doesn't drop them.
     #[serde(flatten)]
     pub other: toml::Table,
 }
@@ -190,10 +144,8 @@ pub fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("dev", "Quire", "Quire").map(|d| d.config_dir().to_path_buf())
 }
 
-/// The settings generation written as `written_by`.
 const WRITTEN_BY: &str = "0.9";
 
-/// The keys Quire 0.8.0 knows (and so keeps when it saves), aliases included.
 const KEYS_08: &[&str] = &[
     "theme",
     "font_size",
@@ -247,12 +199,10 @@ pub(crate) fn use_test_dir(dir: &Path) {
     TEST_DIR.set(Some(dir.to_path_buf()));
 }
 
-/// The sidecar of `path`: what only 0.9 and later know.
 pub fn sidecar_path(path: &Path) -> PathBuf {
     path.with_file_name("settings.v09.toml")
 }
 
-/// Whether `written_by` names a version before 0.9 (or is missing).
 fn older_than_09(written_by: Option<&toml::Value>) -> bool {
     let Some(v) = written_by.and_then(toml::Value::as_str) else { return true };
     let mut parts = v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0));
@@ -261,23 +211,14 @@ fn older_than_09(written_by: Option<&toml::Value>) -> bool {
 }
 
 impl Settings {
-    /// The settings file. Unit tests get none, so they never touch real settings.
     pub fn path() -> Option<PathBuf> {
         state_dir().map(|d| d.join("settings.toml"))
     }
 
-    /// Settings from `path`; defaults if it's missing. A file that can't be
-    /// read as settings is copied to `settings.toml.unreadable` first, so the
-    /// next save doesn't silently replace what was in it.
-    ///
-    /// When the file was last saved by Quire 0.8 (no `written_by`), the
-    /// tables and keys it dropped are restored from the sidecar.
     pub fn load_from(path: &Path) -> Self {
         Self::load_from_reporting(path).0
     }
 
-    /// [`Settings::load_from`], and what to tell the person when the file
-    /// couldn't be read as settings (defaults are used, and a copy is kept).
     pub fn load_from_reporting(path: &Path) -> (Self, Option<String>) {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -314,13 +255,10 @@ impl Settings {
         Self::load_reporting().0
     }
 
-    /// [`Settings::load`], and what to tell the person when the file couldn't
-    /// be read (see [`Settings::load_from_reporting`]).
     pub fn load_reporting() -> (Self, Option<String>) {
         Self::path().map_or_default(|p| Self::load_from_reporting(&p))
     }
 
-    /// Write the settings, and the sidecar with what Quire 0.8 would drop.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         let mut newer: toml::Table = toml::Table::try_from(self).map_err(std::io::Error::other)?;
@@ -353,7 +291,6 @@ mod tests {
     fn settings_from_another_version_or_edition_survive_a_save() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
-        // Written by a newer Quire: a key and a table this one doesn't know.
         std::fs::write(&p, "font_size = 18.0\nfuture_option = true\n\n[future_section]\nlevel = 3\n").unwrap();
         let mut s = Settings::load_from(&p);
         assert_eq!(s.font_size, 18.0);
@@ -386,12 +323,10 @@ mod tests {
         for kept in ["FutureCommand", "future = 1", "color = \"red\"", "shape = \"round\""] {
             assert!(text.contains(kept), "{kept} in {text}");
         }
-        // No `items` key: the default buttons.
         assert!(Settings::default().toolbar.items().len() > 10);
         assert_eq!(Settings::default().toolbar.floating_items().len(), toolbar::FLOATING_ITEMS.len());
     }
 
-    /// 0.12: the floating toolbar has its own buttons, stored apart.
     #[test]
     fn the_floating_toolbar_has_its_own_buttons() {
         let dir = tempfile::tempdir().unwrap();
@@ -414,7 +349,6 @@ mod tests {
         std::fs::write(&p, "font_size = \"not a number\"\n").unwrap();
         let (s, problem) = Settings::load_from_reporting(&p);
         assert_eq!(s.font_size, Settings::default().font_size);
-        // Said to the person (a notice in the desktop app, stderr in the CLI).
         let problem = problem.expect("the problem is reported");
         assert!(problem.contains("default settings") && problem.contains("settings.toml.unreadable"), "{problem}");
         assert_eq!(Settings::load_from_reporting(&dir.path().join("missing.toml")).1, None);
@@ -438,7 +372,6 @@ mod tests {
         let partial = Settings::load_from(&p);
         assert_eq!(partial.font_size, 20.0);
         assert_eq!(partial.autosave_ms, 800);
-        // Settings written by earlier versions keep working.
         std::fs::write(&p, "assistant = \"anthropic\"\nassistant_model = \"claude-x\"\n").unwrap();
         let old = Settings::load_from(&p);
         assert_eq!((old.ai_provider.as_str(), old.ai_model.as_str()), ("anthropic", "claude-x"));
