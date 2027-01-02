@@ -280,7 +280,7 @@ jobs:
           # The desktop entry lists Markdown files and takes a file argument
           # (CI's packaging job validates the entry and the AppStream file).
           grep -q '^MimeType=text/markdown;' /usr/share/applications/io.github.bhanunexus.Quire.desktop
-          grep -q '^Exec=quire %f$' /usr/share/applications/io.github.bhanunexus.Quire.desktop
+          grep -q '^Exec=quire %u$' /usr/share/applications/io.github.bhanunexus.Quire.desktop
           appimage=(dist/Quire-*-linux-"$ARCH".AppImage)
           APPIMAGE_EXTRACT_AND_RUN=1 "./${appimage[0]}" --version
           tar -xzf dist/Quire-*-linux-"$ARCH".tar.gz -C "$RUNNER_TEMP"

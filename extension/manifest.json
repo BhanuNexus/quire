@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Quire Clipper",
+  "version": "0.1.0",
+  "description": "Save the page you are reading, or the part you selected, as a note in Quire.",
+  "homepage_url": "https://github.com/BhanuNexus/quire",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA62SGY3TRqlHobs/UPlwwqlEfOaySwhUM1Sy61YadC9puiPV/CHOoU5APGXdD7kQv5gT1LMPrbKiiuJ4yy2v7cBvG86PPocySyc3lmUUEP+RQ2YNqmmRmKlq//MRbij6QzoZ53p8WgzDbv6LjeDgoVRUzul1ACwWDx0hhYHwxep3ddZdNjrY2ZZVANqBzemsXLXZxlBQbs9r2rneSgzATHHdvSwmOhLdtNlvWpukyqRn/JASDGevmR+Ty+vphwjhv032BbFaBfU64SAkKAfH2NWFGJXRfjV1m7Vqd0PoCb4Slw69zS8+DmCBiEMRYozsLl0SoXIZeUT9RQwAwWfYW2wIDAQAB",
+  "minimum_chrome_version": "121",
+  "icons": { "16": "icons/quire-16.png", "32": "icons/quire-32.png", "48": "icons/quire-48.png", "128": "icons/quire-128.png" },
+  "action": {
+    "default_title": "Save to Quire",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/quire-16.png", "32": "icons/quire-32.png", "48": "icons/quire-48.png" }
+  },
+  "background": { "service_worker": "background.js", "scripts": ["background.js"], "type": "module" },
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "storage", "contextMenus"],
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+Q" } }
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "clipper@quire.bhanunexus.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["websiteContent", "browsingActivity"] }
+    }
+  }
+}

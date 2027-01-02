@@ -56,6 +56,7 @@ pub enum Command {
     FormatTable,
     InsertLink,
     CopyParagraphLink,
+    CopyNoteLink,
     FollowLink,
     InsertDate,
     InsertView,
@@ -441,6 +442,7 @@ commands! {
     FormatTable,      "Format", "Format table",                   [cmd_shift("T")], true;
     InsertLink,       "Format", "Insert [[link]]",                [cmd("Backslash")], true;
     CopyParagraphLink,"Note",   "Copy link to this paragraph",    [cmd_alt("L")], true;
+    CopyNoteLink,     "Note",   "Copy link for other apps",       [], true;
     FollowLink,       "Go",     "Follow link under caret",        [alt("Enter")], true;
     InsertDate,       "Format", "Insert today's date",            [cmd_shift("D")], true;
     InsertView,       "Format", "Insert view (table, board, calendar)", [], true;

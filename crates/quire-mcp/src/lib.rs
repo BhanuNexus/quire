@@ -49,6 +49,7 @@ pub(crate) fn schema_text(text: &str) -> serde_json::Value {
 
 pub mod bounds;
 pub mod capture;
+pub mod clip;
 pub mod consent;
 pub mod edit;
 pub mod eval;

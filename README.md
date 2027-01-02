@@ -141,6 +141,8 @@ cargo build --release -p quire-desktop --no-default-features   # ~45 MiB; the fu
 | Callouts & paragraph links | Obsidian callouts (`> [!tip] Title`) as coloured boxes everywhere; `[[Note#^id]]` links to a paragraph; Ctrl+Alt+L copies one |
 | Spelling | Red underlines, suggestions on right-click, a personal dictionary; English built in, other Hunspell dictionaries picked up from your system |
 | Quick capture | Ctrl+Alt+Space (⌘⇧Space) from any app adds a timestamped line to today's note; `quire-cli capture` too |
+| Web clipper | A browser extension saves the page you are reading, or your selection, as a note with its images and address ([set it up](extension/README.md)) |
+| Links from other apps | `quire://note/Plan.md` opens that note ([forms](docs/design/0.15-clipper.md)); "Copy link for other apps" makes one |
 | PDF export | Ctrl+Alt+E or `quire-cli pdf`: a typeset PDF with callouts, code, tables, images, math and diagrams |
 | Copy as HTML | "Copy as HTML" (command palette, or right-click a note or tab) puts the note, or the selected part, on the clipboard as formatted HTML with the Markdown as plain text, so a paste into mail or a document keeps headings, callouts, tables, drawings, and (full edition) math and diagrams as pictures. Images point at the files on this computer (`file://`); links to other notes become their text. `quire-cli html <vault> <note>` prints the same HTML |
 | Graph view | Your notes and links as a map, around the open note or the whole vault (Ctrl+G) |

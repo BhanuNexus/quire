@@ -8,6 +8,7 @@
 
 pub mod agent_state;
 pub mod ai;
+pub mod app_links;
 pub mod ask_state;
 pub mod assistant_state;
 pub mod atomic;
@@ -16,6 +17,7 @@ pub mod bases;
 pub mod canvas_state;
 pub mod capture;
 pub mod citations;
+pub mod clipper;
 pub mod commands;
 pub mod connections;
 pub mod copy_html;
@@ -36,12 +38,14 @@ pub mod geo;
 pub mod git;
 pub mod git_trust;
 pub mod graph;
+pub mod handoff;
 pub mod history_ops;
 // 0.12 switching tools: imports with a record, and the Markdown linter's app side.
 pub mod import_run;
 pub mod jobs;
 pub mod keymap;
 // 0.12: typed links and hierarchy.
+pub mod known_vaults;
 pub mod links_state;
 pub mod links_web;
 mod manifest_verify;
