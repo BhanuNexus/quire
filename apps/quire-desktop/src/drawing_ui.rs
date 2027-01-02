@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Excalidraw drawings as pictures (0.10): `![[Plan.excalidraw]]` in a
-//! note and its preview, drawing files on a canvas, and a drawing note
-//! shown as Markdown. Drawings are edited in `drawing_edit` (0.13).
-//!
-//! An egui image loader draws `.excalidraw` and `.excalidraw.md` files to
-//! pixels in both editions: `quire_canvas::excalidraw` turns the drawing
-//! into paths and text, `vello_cpu` (already part of egui) fills and
-//! strokes them, and the text is the bundled fonts' outlines. Pictures are
-//! cached by the file's content, so an unchanged drawing is drawn once.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -30,17 +21,11 @@ use vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
-/// Pixels per drawing unit (sharp on high-density screens).
 const SCALE: f64 = 2.0;
-/// The largest picture side, in pixels.
 const MAX_SIDE: f64 = 4096.0;
 
-/// What a reader of a drawing note shown as Markdown is told.
 pub(crate) const NOTICE: &str = "Excalidraw drawing, shown as Markdown. Its picture:";
 
-// ---------------------------------------------------------------- rendering
-
-/// Glyph outlines into a path, flipping y and moving to the pen position.
 struct Pen<'a> {
     path: &'a mut BezPath,
     x: f64,
@@ -69,7 +54,6 @@ impl OutlinePen for Pen<'_> {
     }
 }
 
-/// A line of text as one path, its start at `x` (or centred / ended there by `anchor`).
 fn text_path(font: &FontRef<'_>, text: &str, size: f64, x: f64, baseline: f64, anchor: &str) -> BezPath {
     let px = Size::new(size as f32);
     let loc = LocationRef::default();
@@ -109,7 +93,6 @@ fn bez(segs: &[Seg]) -> BezPath {
     p
 }
 
-/// Paint `img` (straight RGBA) over premultiplied pixels, scaled into `dst`.
 fn blit(px: &mut [u8], w: usize, h: usize, img: &image::RgbaImage, dst: (f64, f64, f64, f64)) {
     let (x0, y0, dw, dh) = dst;
     if dw < 1.0 || dh < 1.0 || img.width() == 0 || img.height() == 0 {
@@ -133,8 +116,6 @@ fn blit(px: &mut [u8], w: usize, h: usize, img: &image::RgbaImage, dst: (f64, f6
     }
 }
 
-/// Draw a scene: (width, height, straight RGBA). `image` gives an
-/// embedded picture by file id.
 pub(crate) fn render(scene: &Scene, image: &dyn Fn(&str) -> Option<image::RgbaImage>) -> (usize, usize, Vec<u8>) {
     let (x0, y0, x1, y1) = excalidraw::bounds(scene).unwrap_or((0.0, 0.0, 100.0, 60.0));
     let (x0, y0) = (x0 - excalidraw::PAD, y0 - excalidraw::PAD);
@@ -173,7 +154,6 @@ pub(crate) fn render(scene: &Scene, image: &dyn Fn(&str) -> Option<image::RgbaIm
                 }
             }
             Op::Image { file_id, x, y, w: iw, h: ih } => {
-                // Draw what's below, then the picture over it, then go on.
                 let Some(img) = image(&file_id) else { continue };
                 ctx.flush();
                 ctx.render_with(&mut pixmap, &mut res, over);
@@ -190,11 +170,8 @@ pub(crate) fn render(scene: &Scene, image: &dyn Fn(&str) -> Option<image::RgbaIm
     (usize::from(w), usize::from(h), rgba)
 }
 
-/// The open vault's folder, for the picture loader (which is given file
-/// paths, not the workspace). Set every frame by the app.
 static VAULT_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
 
-/// The open vault changed (or none is open).
 pub(crate) fn set_vault_root(root: Option<std::path::PathBuf>) {
     let same = VAULT_ROOT.read().is_ok_and(|r| *r == root);
     if !same && let Ok(mut r) = VAULT_ROOT.write() {
@@ -202,12 +179,6 @@ pub(crate) fn set_vault_root(root: Option<std::path::PathBuf>) {
     }
 }
 
-/// A picture inside a drawing: a `data:` URL, or a file in the vault (for
-/// `[[attachments/x.png]]`, next to the drawing or in a folder above it).
-/// A vault file passes the same checks as everywhere else
-/// (`quire_app::drawings::embedded_file_at`): a picture, inside the vault
-/// even through symlinks, never in a hidden folder. A drawing outside the
-/// open vault embeds no files.
 fn load_file(f: &FileRef, drawing: &Path, root: Option<&Path>) -> Option<image::RgbaImage> {
     use base64::Engine as _;
     let bytes = match f {
@@ -226,16 +197,9 @@ fn load_file(f: &FileRef, drawing: &Path, root: Option<&Path>) -> Option<image::
     decode_picture(&bytes, MAX_PICTURE_SIDE)
 }
 
-/// The largest picture side a drawing may embed, in pixels (0.13 security
-/// review M3: a tiny PNG can claim 20000×1 or 16000×8000).
 pub(crate) const MAX_PICTURE_SIDE: u32 = 8192;
-/// The most memory a picture may take to decode.
 const MAX_PICTURE_BYTES: u64 = 64 << 20;
 
-/// Decode a picture safely: its size is read first, and a picture with a
-/// side over [`MAX_PICTURE_SIDE`] or over 64 MiB decoded is refused, never
-/// decoded. One larger than `fit` on a side (the GPU's largest texture) is
-/// scaled down to fit.
 pub(crate) fn decode_picture(bytes: &[u8], fit: u32) -> Option<image::RgbaImage> {
     let (w, h) = picture_size(bytes)?;
     if w == 0 || h == 0 || w > MAX_PICTURE_SIDE || h > MAX_PICTURE_SIDE || u64::from(w) * u64::from(h) * 4 > MAX_PICTURE_BYTES {
@@ -253,18 +217,15 @@ pub(crate) fn decode_picture(bytes: &[u8], fit: u32) -> Option<image::RgbaImage>
     Some(img.to_rgba8())
 }
 
-/// A picture's size, from its header (nothing is decoded).
 pub(crate) fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
-/// A drawing file as a picture.
 pub(crate) fn picture(text: &str, path: &Path) -> Result<ColorImage, String> {
     let root = VAULT_ROOT.read().ok().and_then(|r| r.clone());
     picture_in(text, path, root.as_deref())
 }
 
-/// [`picture`] for a drawing in the vault at `root`.
 pub(crate) fn picture_in(text: &str, path: &Path, root: Option<&Path>) -> Result<ColorImage, String> {
     let scene = excalidraw::parse(text)?;
     let files = scene.files.clone();
@@ -273,15 +234,11 @@ pub(crate) fn picture_in(text: &str, path: &Path, root: Option<&Path>) -> Result
         .with_source_size(egui::Vec2::new(w as f32 / SCALE as f32, h as f32 / SCALE as f32)))
 }
 
-// ---------------------------------------------------------------- the loader
-
 #[derive(Default)]
 pub(crate) struct DrawingLoader {
-    /// Pictures by the drawing's content hash.
     cache: Mutex<HashMap<u64, Arc<ColorImage>>>,
 }
 
-/// Install the loader (once, at start).
 pub(crate) fn install(ctx: &Context) {
     ctx.add_image_loader(Arc::new(DrawingLoader::default()));
 }
@@ -324,14 +281,10 @@ impl ImageLoader for DrawingLoader {
     }
 }
 
-// ---------------------------------------------------------------- in the app
-
 thread_local! {
-    /// When each shown drawing last changed, to redraw it after an edit elsewhere.
     static SEEN: std::cell::RefCell<HashMap<String, Option<std::time::SystemTime>>> = std::cell::RefCell::new(HashMap::new());
 }
 
-/// The picture of a drawing file, at its own size or smaller to fit.
 fn show_picture(ui: &mut Ui, abs: &Path, max_w: f32, max_h: f32) {
     let uri = format!("file://{}", abs.display());
     let modified = std::fs::metadata(abs).and_then(|m| m.modified()).ok();
@@ -342,7 +295,6 @@ fn show_picture(ui: &mut Ui, abs: &Path, max_w: f32, max_h: f32) {
     ui.add(egui::Image::new(uri).fit_to_original_size(1.0).max_width(max_w).max_height(max_h));
 }
 
-/// A `.excalidraw.md` note is open: its picture above the text.
 pub(crate) fn banner_available(ws: &Workspace) -> bool {
     ws.active_doc().and_then(|d| d.path.as_ref()).is_some_and(|p| excalidraw::is_drawing(p.as_str()))
 }
@@ -363,8 +315,6 @@ pub(crate) fn banner(ui: &mut Ui, ws: &mut Workspace, _st: &mut crate::registry:
     PanelOut::default()
 }
 
-/// A drawing in a locked folder, decrypted in memory, as PNG bytes (for
-/// `locked_media`, which shows pictures of unlocked folders from memory).
 pub(crate) fn locked_png(ws: &Workspace, path: &NotePath) -> Option<Vec<u8>> {
     let text = quire_app::drawings::read_drawing(ws, path).ok()?;
     let root = ws.vault_root().map(Path::to_path_buf);
@@ -397,7 +347,6 @@ mod tests {
         let img = picture(SHAPES, Path::new("/nowhere/shapes.excalidraw")).unwrap();
         let [w, h] = img.resolution();
         assert!(w > 800 && h > 600, "{w}×{h}: two pixels a unit");
-        // Background, then the filled diamond's green, the dashed red ellipse, and dark ink.
         let at = |x: usize, y: usize| img.pixels()[y * w + x];
         assert_eq!(at(2, 2), egui::Color32::from_rgb(255, 249, 219), "the background colour");
         let has = |pred: &dyn Fn(egui::Color32) -> bool| img.pixels().iter().any(|p| pred(*p));
@@ -407,10 +356,8 @@ mod tests {
         assert!(has(&|p| p.b() > 230 && p.r() < 100 && p.g() > 120 && p.g() < 160), "the embedded blue picture");
     }
 
-    /// Security review M3: a picture that claims a huge size is refused
-    /// before it is decoded, and a big one is scaled to fit a texture.
     #[test]
-    fn huge_pictures_are_refused_or_scaled() {
+    fn a_picture_claiming_a_huge_size_is_refused_before_decoding_and_a_big_one_is_scaled() {
         let png = |w: u32, h: u32| {
             let mut out = Vec::new();
             image::RgbaImage::new(w, h).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();

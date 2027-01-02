@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Editing embeds in place (`docs/design/0.9.md` §F.2).
-//!
-//! A line that is only `![[Note]]`, `![[Note#Heading]]` or `![[Note#^id]]`
-//! gets the embedded text under it, editable. Edits go to the embedded note
-//! itself (its tab, or a hidden document that autosaves), as edits of the
-//! section's range, so the note is saved and undo inside the embed undoes
-//! that note. One level only: an embed's own embeds are plain text there, and
-//! a note embedding itself (or a note that embeds it back) shows a link.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -17,24 +9,20 @@ use quire_app::text::{EditKind, Selection, Transaction};
 use quire_app::vault::NotePath;
 use quire_app::{DocId, Workspace, nav};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{radius, stroke};
 use crate::highlight::HighlightCache;
 use crate::theme::{FontSupport, Palette};
 
-/// Sections longer than this are shown with a link instead of an editor.
 const MAX_EDIT_BYTES: usize = 64 * 1024;
-/// The embedded text scrolls past this height.
 const MAX_HEIGHT: f32 = 520.0;
 
-/// An embed on a line: the note and the part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Embed {
     pub target: String,
-    /// `Heading` or `^id`.
     pub section: Option<String>,
 }
 
-/// `![[Note]]` (with `#Heading`, `#^id` or `|alias`) alone on a line, not an image.
 pub(crate) fn embed_on_line(line: &str) -> Option<Embed> {
     let t = line.trim();
     let inner = t.strip_prefix("![[")?.strip_suffix("]]")?;
@@ -46,7 +34,6 @@ pub(crate) fn embed_on_line(line: &str) -> Option<Embed> {
         Some((t, s)) => (t.trim(), Some(s.trim().to_string()).filter(|s| !s.is_empty())),
         None => (inner, None),
     };
-    // Other files (PDFs, canvases) aren't edited here.
     if target.is_empty()
         || target.rsplit_once('.').is_some_and(|(_, ext)| !ext.eq_ignore_ascii_case("md") && ext.len() <= 5 && !ext.contains(' '))
     {
@@ -55,14 +42,10 @@ pub(crate) fn embed_on_line(line: &str) -> Option<Embed> {
     Some(Embed { target: target.to_string(), section })
 }
 
-/// The byte range of a section of `text`: the whole note, a heading and
-/// what's under it (to the next heading of its level or higher), or a
-/// paragraph with a `^id`.
 pub(crate) fn section_range(text: &str, section: Option<&str>) -> Option<Range<usize>> {
     let Some(sec) = section else { return Some(0..text.len()) };
     if let Some(id) = sec.strip_prefix('^') {
         let mut r = quire_app::markdown::callout::find_block(text, id)?;
-        // A heading right above the paragraph is a block of its own.
         while let Some(nl) = text[r.clone()].find('\n') {
             let first = text[r.start..r.start + nl].trim_start();
             if !(first.starts_with('#') && first.trim_start_matches('#').starts_with(' ')) {
@@ -77,38 +60,38 @@ pub(crate) fn section_range(text: &str, section: Option<&str>) -> Option<Range<u
     let i = headings.iter().position(|h| h.anchor == slug || h.text.eq_ignore_ascii_case(sec))?;
     let level = headings[i].level;
     let end = headings[i + 1..].iter().find(|h| h.level <= level).map_or(text.len(), |h| h.offset);
-    // Drop the blank lines before the next heading, keep one line break.
     let body = &text[headings[i].offset..end];
     let trimmed = body.trim_end_matches(['\n', '\r', ' ', '\t']);
     let keep = if trimmed.len() < body.len() { trimmed.len() + 1 } else { trimmed.len() };
     Some(headings[i].offset..headings[i].offset + keep.min(body.len()))
 }
 
-/// Common prefix and suffix in chars: (start, old end, new end).
-fn diff(old: &str, new: &str) -> (usize, usize, usize) {
+struct ChangedChars {
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+}
+
+fn changed_chars(old: &str, new: &str) -> ChangedChars {
     let p = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
     let max = old.chars().count().min(new.chars().count()) - p;
     let s = old.chars().rev().zip(new.chars().rev()).take(max).take_while(|(a, b)| a == b).count();
-    (p, old.chars().count() - s, new.chars().count() - s)
+    ChangedChars { start: p, old_end: old.chars().count() - s, new_end: new.chars().count() - s }
 }
 
-/// The widget-side copy of one embed.
 struct Mirror {
     doc: DocId,
     rev: u64,
-    /// Char range of the section in the note.
     range: Range<usize>,
     text: String,
     highlight: HighlightCache,
 }
 
-/// Every embed on screen, by (host note, line).
 #[derive(Default)]
 pub(crate) struct EmbedEditors {
     mirrors: HashMap<(DocId, usize), Mirror>,
 }
 
-/// Where an embed is drawn and how big it was last time.
 pub(crate) struct Place {
     pub host: DocId,
     pub host_path: Option<NotePath>,
@@ -117,26 +100,19 @@ pub(crate) struct Place {
     pub size: f32,
 }
 
-/// What happened in an embed this frame.
 #[derive(Default)]
 pub(crate) struct EmbedOut {
-    /// Height used under the line.
     pub height: f32,
-    /// Open this note (the label was clicked, or it can't be edited here).
     pub open: Option<NotePath>,
-    /// The embedded editor has the keyboard.
     pub focused: bool,
-    /// Escape: give the keyboard back to the note.
     pub leave: bool,
 }
 
 impl EmbedEditors {
-    /// Drop embeds of notes that are gone, and of lines no longer shown.
     pub(crate) fn retain(&mut self, keep: impl Fn(DocId, usize) -> bool) {
         self.mirrors.retain(|(d, l), _| keep(*d, *l));
     }
 
-    /// Draw the embed `e` under a line of the host note.
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -163,13 +139,11 @@ impl EmbedEditors {
                 ui.label(RichText::new(format!("“{}” doesn't exist yet", e.target)).size(at.size * 0.8).color(pal.muted));
                 return;
             };
-            // A note embedding itself, or one that embeds it back: a link.
             let cycle = at.host_path.as_ref() == Some(&path) || at.host_path.as_ref().is_some_and(|h| embeds(ws, &path, h));
             let header = ui.horizontal(|ui| {
                 let verb = if cycle { "Embeds" } else { "Editing" };
                 ui.label(RichText::new(verb).size(at.size * 0.72).color(pal.muted));
-                let link = ui
-                    .add(egui::Label::new(RichText::new(&label).size(at.size * 0.72).italics().color(pal.link)).sense(egui::Sense::click()))
+                let link = text_button(ui, egui::Label::new(RichText::new(&label).size(at.size * 0.72).italics().color(pal.link)), pal)
                     .on_hover_text("Open this note")
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 link.clicked()
@@ -202,7 +176,6 @@ impl EmbedEditors {
                 text: String::new(),
                 highlight: HighlightCache::default(),
             });
-            // The note changed (here, elsewhere, undo): show it as it is now.
             if m.rev != rev || m.doc != doc_id || m.range != range {
                 m.text = text[bytes].to_string();
                 m.rev = rev;
@@ -212,7 +185,6 @@ impl EmbedEditors {
             let id = egui::Id::unique(("quire-embed", at.host.0, at.line));
             let focused = ui.ctx().memory(|mem| mem.has_focus(id));
             out.focused = focused;
-            // Undo and redo here are the embedded note's.
             if focused {
                 let (undo, redo, esc) = ui.ctx().input_mut(|i| {
                     let mac = cfg!(target_os = "macos");
@@ -230,7 +202,6 @@ impl EmbedEditors {
                             ws.notify(quire_app::NoticeLevel::Info, if undo { "Nothing to undo in this embed" } else { "Nothing to redo" });
                         }
                     }
-                    // Next frame shows the note as it is after undo.
                     ui.ctx().request_repaint();
                 }
             }
@@ -255,19 +226,25 @@ impl EmbedEditors {
                         .show(ui)
                 })
                 .inner;
+            (*resp.response).clone().named("Text of the embedded note");
             if resp.response.changed() {
                 let old = &text[section_range(&text, e.section.as_deref()).unwrap_or(0..0)];
-                let (s, oe, ne) = diff(old, &m.text);
-                let inserted: String = m.text.chars().skip(s).take(ne - s).collect();
-                let start = m.range.start;
-                let caret = resp.cursor_range.map_or(start + ne, |c| start + c.primary.index.0);
-                let kind = if oe == s && inserted.chars().count() == 1 && inserted != "\n" { EditKind::Insert } else { EditKind::Other };
-                let tx = Transaction::replace(start + s, start + oe, inserted).with_selection(Selection::cursor(caret));
+                let changed = changed_chars(old, &m.text);
+                let inserted: String = m.text.chars().skip(changed.start).take(changed.new_end - changed.start).collect();
+                let section_start = m.range.start;
+                let caret = resp.cursor_range.map_or(section_start + changed.new_end, |c| section_start + c.primary.index.0);
+                let kind = if changed.old_end == changed.start && inserted.chars().count() == 1 && inserted != "\n" {
+                    EditKind::Insert
+                } else {
+                    EditKind::Other
+                };
+                let tx = Transaction::replace(section_start + changed.start, section_start + changed.old_end, inserted)
+                    .with_selection(Selection::cursor(caret));
                 if let Some(d) = nav::embed_doc_mut(ws, doc_id)
                     && d.apply(tx, kind).is_ok()
                 {
                     m.rev = d.revision();
-                    m.range = start..start + m.text.chars().count();
+                    m.range = section_start..section_start + m.text.chars().count();
                 }
             }
         });
@@ -276,7 +253,6 @@ impl EmbedEditors {
     }
 }
 
-/// Whether the note at `from` embeds `to` (one level: enough to stop a loop).
 fn embeds(ws: &Workspace, from: &NotePath, to: &NotePath) -> bool {
     let ix = ws.index().read();
     let Some(src) = ix.source(from) else { return false };
@@ -307,6 +283,7 @@ mod tests {
         assert_eq!(&t[section_range(t, Some("^x1")).unwrap()], "sea ^x1");
         assert_eq!(section_range(t, None), Some(0..t.len()));
         assert_eq!(section_range(t, Some("Nope")), None);
-        assert_eq!(diff("abc", "abXc"), (2, 2, 3));
+        let changed = changed_chars("abc", "abXc");
+        assert_eq!((changed.start, changed.old_end, changed.new_end), (2, 2, 3));
     }
 }

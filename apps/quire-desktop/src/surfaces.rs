@@ -1,67 +1,46 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Surfaces: editors for files that aren't Markdown notes (a canvas, a PDF,
-//! an Obsidian `.base`). The app keeps open surfaces beside the note tabs,
-//! shows their tabs in the tab bar, and gives the active one the central
-//! panel. `registry::open_surface` picks the surface for a file.
 
 use egui::RichText;
 use quire_app::Workspace;
 use quire_app::vault::NotePath;
 
+use crate::design::access::Access;
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
-/// An editor for one file.
 pub(crate) trait Surface {
-    /// The file it shows.
     fn path(&self) -> &NotePath;
-    /// Tab title.
     fn title(&self) -> String {
         self.path().file_name().to_string()
     }
-    /// Draw into the central panel.
     fn show(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut;
-    /// It has done its job and its tab goes away (a locked note's lock
-    /// screen, once the note is open).
     fn done(&self) -> bool {
         false
     }
-    /// Once a frame while another tab is shown: work that mustn't wait for
-    /// the tab to be shown again (a drawing's autosave, 0.13).
     fn tick(&mut self, ws: &mut Workspace) {
         let _ = ws;
     }
-    /// Its tab is closed, or the app quits: write what isn't written yet.
     fn close(&mut self, ws: &mut Workspace) {
         let _ = ws;
     }
-    /// Edits that are not written yet (after [`Self::close`] failed to
-    /// write them): its tab stays open rather than losing them.
     fn unsaved(&self) -> bool {
         false
     }
-    /// The person chose to lose the unsaved edits: forget them, so nothing
-    /// writes them later (its drop too).
     fn discard(&mut self) {}
-    /// A name to offer for "Save a copy as…": beside the file, `(copy)`
-    /// before its extension.
     fn suggested_copy(&self) -> NotePath {
         let path = self.path();
         let ext = path.file_name().rsplit_once('.').map_or(String::new(), |(_, e)| format!(".{e}"));
         NotePath::join(path.folder(), &format!("{} (copy){ext}", path.stem()))
     }
-    /// Write the edits to a new file, `to`, instead (when the file itself
-    /// can't be written). `Err` says why not.
     fn save_copy_as(&mut self, ws: &mut Workspace, to: &NotePath) -> Result<(), String> {
         let _ = (ws, to);
         Err("This can't be saved as a copy".into())
     }
 }
 
-/// For a file Quire can't edit yet: say so, and offer the system's viewer.
 #[expect(dead_code, reason = "every registered file type has an editor now; kept for the next one")]
 pub(crate) struct SystemViewer {
     path: NotePath,
@@ -95,33 +74,25 @@ impl Surface for SystemViewer {
     }
 }
 
-/// Open surfaces and which one has the central panel.
 #[derive(Default)]
 pub(crate) struct Surfaces {
     pub open: Vec<Box<dyn Surface>>,
-    /// Index into `open`; `None` shows the notes.
     pub active: Option<usize>,
-    /// A tab whose changes can't be written, and the person closing it.
     stuck: Option<Stuck>,
 }
 
-/// The "can't be saved" window of one tab.
 struct Stuck {
     path: NotePath,
-    /// The name typed for "Save a copy".
     copy: String,
     error: Option<String>,
-    /// "Close without saving" was pressed: asking once more.
     confirm: bool,
 }
 
 impl Surfaces {
-    /// What is still unsaved, by title: asked about at quit.
     pub(crate) fn unsaved_titles(&self) -> Vec<String> {
         self.open.iter().filter(|s| s.unsaved()).map(|s| s.title()).collect()
     }
 
-    /// Show `s` (or the already open surface for the same file).
     pub(crate) fn open(&mut self, s: Box<dyn Surface>) {
         let i = self.open.iter().position(|o| o.path() == s.path()).unwrap_or_else(|| {
             self.open.push(s);
@@ -130,8 +101,6 @@ impl Surfaces {
         self.active = Some(i);
     }
 
-    /// Tabs for open surfaces, drawn after the note tabs. A click makes a
-    /// surface active; clicking a note tab makes notes active again.
     pub(crate) fn tab_strip(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
         if self.open.is_empty() {
             return;
@@ -150,8 +119,6 @@ impl Surfaces {
         if let Some(i) = close {
             self.open[i].close(ws);
             if self.open[i].unsaved() {
-                // The write failed (the person was told why): the tab stays,
-                // with a way out that says what is lost or kept.
                 let path = self.open[i].path().clone();
                 let copy = self.open[i].suggested_copy().to_string();
                 self.stuck = Some(Stuck { path, copy, error: None, confirm: false });
@@ -163,7 +130,6 @@ impl Surfaces {
         self.stuck_window(ui.ctx(), ws, pal);
     }
 
-    /// The window for a tab whose changes can't be written.
     fn stuck_window(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) {
         let Some(st) = &mut self.stuck else { return };
         let Some(i) = self.open.iter().position(|o| *o.path() == st.path) else {
@@ -204,7 +170,7 @@ impl Surfaces {
                 .wrap(),
             );
             ui.add_space(space::SNUG);
-            ui.add(egui::TextEdit::singleline(&mut st.copy).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut st.copy).desired_width(f32::INFINITY)).named("Name of the copy");
             if let Some(e) = &st.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }
@@ -239,7 +205,6 @@ impl Surfaces {
         }
     }
 
-    /// The app is quitting: every surface writes what isn't written yet.
     pub(crate) fn close_all(&mut self, ws: &mut Workspace) {
         for s in &mut self.open {
             s.close(ws);
@@ -252,9 +217,6 @@ impl Surfaces {
         self.stuck = None;
     }
 
-    /// Once a frame: every surface not shown does its background work; one
-    /// done goes away, and of two open on the same file (a drawing that
-    /// followed a rename to a file open in another tab) the shown one stays.
     pub(crate) fn tick_hidden(&mut self, ws: &mut Workspace) {
         for (i, s) in self.open.iter_mut().enumerate() {
             if self.active != Some(i) {
@@ -280,7 +242,6 @@ impl Surfaces {
         }
     }
 
-    /// Draw the active surface; false when notes have the central panel.
     pub(crate) fn show_active(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> Option<PanelOut> {
         let i = self.active?;
         let s = self.open.get_mut(i)?;

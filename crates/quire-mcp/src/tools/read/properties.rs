@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `properties`: front-matter properties across notes.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -38,12 +35,21 @@ fn value_type(v: &FmValue) -> &'static str {
     }
 }
 
+const MAX_EXAMPLES: usize = 5;
+const MAX_EXAMPLE_BYTES: usize = 80;
+
+#[derive(Default)]
+struct KeyUse {
+    notes: usize,
+    types: BTreeSet<&'static str>,
+    examples: Vec<String>,
+}
+
 fn properties(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let only = opt(a, "key").map(|k| k.to_lowercase());
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
-    let mut keys: BTreeMap<String, (usize, BTreeSet<&'static str>, Vec<String>)> = BTreeMap::new();
-    // In path order, so `limit` and the examples are the same on every call.
+    let mut keys: BTreeMap<String, KeyUse> = BTreeMap::new();
     let mut notes: Vec<_> = ix.records().filter(|r| vis.allows_with_tags(&r.path, &r.tags)).collect();
     notes.sort_unstable_by(|x, y| x.path.cmp(&y.path));
     for r in notes {
@@ -51,37 +57,34 @@ fn properties(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             if only.as_ref().is_some_and(|o| *o != k.to_lowercase()) {
                 continue;
             }
-            // A key seen before is found without copying it.
-            let e = match keys.get_mut(k.as_str()) {
-                Some(e) => e,
+            let key_use = match keys.get_mut(k.as_str()) {
+                Some(known) => known,
                 None => keys.entry(k.clone()).or_default(),
             };
-            e.0 += 1;
-            e.1.insert(value_type(v));
-            // Only while there is room for another example.
-            if e.2.len() < 5 {
+            key_use.notes += 1;
+            key_use.types.insert(value_type(v));
+            if key_use.examples.len() < MAX_EXAMPLES {
                 let ex = match v {
                     FmValue::Str(s) => s.clone(),
                     FmValue::List(l) => format!("[{}]", l.join(", ")),
                     FmValue::Map(_) => "{…}".into(),
                 };
-                if !e.2.contains(&ex) && ex.len() <= 80 {
-                    e.2.push(ex);
+                if !key_use.examples.contains(&ex) && ex.len() <= MAX_EXAMPLE_BYTES {
+                    key_use.examples.push(ex);
                 }
             }
         }
     }
-    // By key name (the cursor's key).
     let rows: Vec<_> = keys.into_iter().collect();
     drop(ix);
     let fingerprint = bounds::fingerprint("p", a);
     let limit = int(a, "limit", 100, 1, 500);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
-    let render = |(k, (n, t, ex)): &(String, (usize, BTreeSet<&'static str>, Vec<String>))| json!({"key": k, "count": n, "types": t, "examples": ex});
+    let render = |(k, u): &(String, KeyUse)| json!({"key": k, "count": u.notes, "types": u.types, "examples": u.examples});
     let Some(page) = bounds::keyset(&rows, |(k, _)| k.clone(), render, a, &fingerprint, limit, budget) else { return stale(&fingerprint) };
     let mut text = String::new();
-    for (k, (n, types, ex)) in &rows[page.range.clone()] {
-        writeln!(text, "- {k}: {n} notes, {} (e.g. {})", types.iter().copied().collect::<Vec<_>>().join("/"), ex.join("; "))
+    for (k, KeyUse { notes, types, examples }) in &rows[page.range.clone()] {
+        writeln!(text, "- {k}: {notes} notes, {} (e.g. {})", types.iter().copied().collect::<Vec<_>>().join("/"), examples.join("; "))
             .expect("a String takes any text");
     }
     if page.items.is_empty() {

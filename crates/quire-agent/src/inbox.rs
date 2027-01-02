@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The inbox: everything waiting for the person (`docs/design/0.9.md` §A.5,
-//! docs/formats/inbox.md).
-//!
-//! Proposals come from the proposal store. Every other item is a file
-//! `.quire/agent/inbox/<fingerprint>.json`; the fingerprint is a stable hash
-//! of the item's kind and subject, so producers can [`InboxStore::upsert`]
-//! the same finding again without duplicates. Dismissals are appended to
-//! `dismissed.jsonl` and hide that fingerprint until the item's content changes.
 
 use std::sync::Arc;
 
@@ -42,7 +34,6 @@ pub enum Verdict {
     Tension,
 }
 
-/// Why a note looks stale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum StaleReason {
@@ -72,7 +63,6 @@ fn anchor_key(a: &Anchor) -> String {
 }
 
 impl InboxItem {
-    /// What the item is about; equal keys are the same finding.
     pub fn subject_key(&self) -> String {
         match self {
             Self::Proposal(p) => format!("proposal:{}", p.id),
@@ -91,18 +81,15 @@ impl InboxItem {
         }
     }
 
-    /// 16 hex characters; the item's file name.
     pub fn fingerprint(&self) -> String {
         ContentHash::of(&self.subject_key()).hex()[..16].to_string()
     }
 
-    /// Hash of the whole item: a dismissal lasts while this stays the same.
     pub fn content_hash(&self) -> ContentHash {
         ContentHash::of(&serde_json::to_string(self).unwrap_or_default())
     }
 }
 
-/// A stored item with its bookkeeping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredItem {
     pub format: u32,
@@ -155,9 +142,6 @@ impl InboxStore {
         (s.format <= INBOX_FORMAT).then_some(s)
     }
 
-    /// Add or refresh a finding. Returns its fingerprint, or `None` when the
-    /// person dismissed this very finding (same content) before. Proposals
-    /// aren't stored here; they are listed from the proposal store.
     pub fn upsert(&self, item: InboxItem) -> Option<String> {
         let fingerprint = item.fingerprint();
         if matches!(item, InboxItem::Proposal(_)) {
@@ -186,7 +170,6 @@ impl InboxStore {
         Some(fingerprint)
     }
 
-    /// Stored findings (not proposals), newest first.
     pub fn stored(&self) -> Vec<StoredItem> {
         let mut v: Vec<StoredItem> = self
             .vault
@@ -201,7 +184,6 @@ impl InboxStore {
         v
     }
 
-    /// Everything to show: pending proposals first, then findings.
     pub fn items(&self) -> Vec<InboxItem> {
         let proposals = ProposalStore::new(self.vault.clone());
         let pending = ProposalFilter::pending();
@@ -215,8 +197,6 @@ impl InboxStore {
             .collect()
     }
 
-    /// The person dismissed a finding: remove it and remember not to show it
-    /// again until it changes.
     pub fn dismiss(&self, fingerprint: &str) -> Result<(), String> {
         let Some(s) = self.load(fingerprint) else { return Ok(()) };
         let d = Dismissal { v: 1, fingerprint: fingerprint.to_string(), subject: s.subject, at: self.clock.now_ms() };
@@ -225,7 +205,6 @@ impl InboxStore {
         self.resolve(fingerprint)
     }
 
-    /// The finding no longer applies (fixed): remove it without remembering.
     pub fn resolve(&self, fingerprint: &str) -> Result<(), String> {
         match self.vault.storage().remove(&Self::file(fingerprint)) {
             Ok(()) | Err(quire_vault::VaultError::NotFound(_)) => Ok(()),

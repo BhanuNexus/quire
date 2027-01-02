@@ -79,16 +79,19 @@ caller reviews again.
 
 A hunk is hidden (in review, after a rebase, and dropped when the agent
 amends) when its id was decided, or when it only brings back a decided
-change at the same place: every line it adds matches a line that change
-added, every line it removes matches a line that change would have
-replaced, at similarity ≥ 0.85 (normalised Levenshtein; lines under 20
-characters must be equal apart from closing punctuation), and one of its
-replaced lines or its context matches that change's. Rejections always
+change at the same place. Every line it adds must be a line that change
+added, and every line it removes a line that change would have replaced:
+only letter case, spacing and closing punctuation may differ, so a line
+with another word, digit or date is shown. Similarity only finds the
+place: one of its replaced lines or its context must be the same as one
+of that change's, or close to it (normalised Levenshtein ≥ 0.85, both
+lines at least 20 characters, and at most 200 lines in each of the two
+changes; above that only the same line counts). Rejections always
 count; acceptances only when made on another device (until the note with
 that text arrives). A hunk that adds or removes anything else is shown.
 Hidden hunks keep the current lines. When the agent amends, a rejected
-line inside a bigger hunk is taken out of its text (back to the line it
-replaced), and the rest stays. A new proposal by the same agent for the
+line inside a bigger hunk of at most 200 lines is taken out of its text,
+back to the line it replaced, and the rest stays. A new proposal by the same agent for the
 same note starts with the rejected content of its proposals resolved in the
 last 30 days; a change left with nothing is settled as `rejected` at once.
 

@@ -1,20 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Mermaid diagrams you can move around (0.11): in notes and in the
-//! preview, drag to pan, Ctrl+wheel (or a pinch) to zoom, double-click to
-//! reset; the buttons on the corner zoom, reset, show the diagram full
-//! screen (where the wheel zooms) and, in the editor, open its source.
-//! 0.12: a zoomed diagram is drawn again at the zoom's scale (once the zoom
-//! rests), so it stays sharp past 2×.
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 use crate::typeset_ui::{Job, Out, Picture};
 
-/// How a diagram is shown: zoom and where its top-left is, from the frame's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Pan {
     pub zoom: f32,
@@ -31,7 +25,6 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
 
 impl Pan {
-    /// Zoom by `factor` keeping the point `at` (in the frame) still.
     pub(crate) fn zoom_at(&mut self, factor: f32, at: Vec2) {
         let z = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let k = z / self.zoom;
@@ -39,7 +32,6 @@ impl Pan {
         self.zoom = z;
     }
 
-    /// Keep at least a part of the picture (`size` at zoom 1) in a frame of `frame`.
     pub(crate) fn keep_in(&mut self, size: Vec2, frame: Vec2) {
         let shown = size * self.zoom;
         let margin = Vec2::splat(40.0).min(shown).min(frame);
@@ -52,24 +44,15 @@ impl Pan {
     }
 }
 
-/// How long the zoom has to rest before a diagram is drawn again at it.
 const REDRAW_AFTER: f64 = 0.25;
 
-/// What a zoomed diagram is drawn with (egui's temporary data, per diagram).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Sharp {
-    /// The scale step the zoom asks for, and since when (egui time).
     want: Option<f32>,
     since: f64,
-    /// The last step drawn and shown (the engine keeps its picture).
     shown: Option<f32>,
 }
 
-/// 0.12: the texture to draw `pic` with when it shows at `factor` times
-/// its size in points. A zoomed diagram is drawn again at the zoom's scale
-/// step ([`crate::typeset_ui::zoom_bucket`]) once the zoom has rested for
-/// [`REDRAW_AFTER`]; until then the sharpest picture drawn so far is
-/// stretched. The engine keeps a few such pictures (bounded).
 fn sharp_texture(ctx: &egui::Context, id: Id, pic: &Picture, job: &Job, factor: f32) -> egui::TextureId {
     let key = id.with("sharp");
     let mut st: Sharp = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
@@ -94,7 +77,6 @@ fn sharp_texture(ctx: &egui::Context, id: Id, pic: &Picture, job: &Job, factor: 
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(REDRAW_AFTER - waited));
         }
-        // Meanwhile: the step shown before, if the engine still has it.
         if texture == pic.texture.id()
             && let Some(prev) = st.shown
             && let Out::Ready(p) = crate::typeset_ui::request_zoomed(ctx, job, prev)
@@ -106,10 +88,8 @@ fn sharp_texture(ctx: &egui::Context, id: Id, pic: &Picture, job: &Job, factor: 
     texture
 }
 
-/// What a click on a diagram's buttons asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
-    /// Show the source (the editor puts the caret in the block).
     Edit,
 }
 
@@ -119,12 +99,10 @@ fn key(source: &str) -> Id {
 
 const FULLSCREEN: &str = "quire-diagram-fullscreen";
 
-/// The diagram the full-screen button asked for, once (the app opens it).
 pub(crate) fn take_fullscreen(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(Id::unique(FULLSCREEN)))
 }
 
-/// A small square button drawn on the picture; true when clicked.
 fn corner_button(ui: &Ui, r: Rect, id: Id, text: &str, tip: &str, pal: &Palette) -> bool {
     let resp = ui.interact(r, id, Sense::click()).on_hover_text(tip);
     let fill = if resp.hovered() { pal.hover } else { pal.panel };
@@ -132,16 +110,15 @@ fn corner_button(ui: &Ui, r: Rect, id: Id, text: &str, tip: &str, pal: &Palette)
     p.rect_filled(r, radius::CHIP, fill.gamma_multiply(0.95));
     p.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
     p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(font::SMALL), pal.text);
-    resp.clicked()
+    resp.pressable(ui, tip, pal).clicked()
 }
 
-/// Draw `pic` (the picture of `source`) in `frame` with pan and zoom, and
-/// handle the pointer over it. `editable`: offer "Edit source".
 pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Palette, editable: bool) -> Option<Asked> {
     let id = key(source);
     let ctx = ui.ctx();
     let mut pan: Pan = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    let resp = ui.interact(frame, id.with("area"), Sense::click_and_drag());
+    let resp =
+        ui.interact(frame, id.with("area"), Sense::click_and_drag()).drawing_surface("Diagram: drag to move, scroll with Ctrl to zoom");
     let hovered = resp.hovered() || ui.rect_contains_pointer(frame);
     if resp.dragged() {
         pan.offset += resp.drag_delta();
@@ -161,7 +138,6 @@ pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Pale
         pan = Pan::default();
     }
     pan.keep_in(frame.size(), frame.size());
-    // The picture, cut to its frame.
     let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
     let shown = Rect::from_min_size(frame.min + pan.offset, frame.size() * pan.zoom);
     let job = Job::Diagram { source: source.to_string(), dark: pal.dark };
@@ -171,7 +147,6 @@ pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Pale
         painter.rect_stroke(frame, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
     }
     let mut asked = None;
-    // Buttons on the top-right corner while the pointer is over the diagram.
     if hovered || !pan.is_default() {
         let s = 22.0;
         let mut x = frame.right() - s - 4.0;
@@ -204,7 +179,6 @@ pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Pale
     asked
 }
 
-/// A diagram full screen.
 pub(crate) struct DiagramOverlay {
     source: String,
     pan: Pan,
@@ -241,12 +215,12 @@ impl OverlayView for DiagramOverlay {
             let frame = Rect::from_min_max(Pos2::new(area.left() + 24.0, bar.bottom() + 16.0), area.max - Vec2::splat(24.0));
             match out {
                 Out::Ready(p) => {
-                    // Fit the window at zoom 1.
                     let fit = (frame.width() / p.size.x).min(frame.height() / p.size.y).min(4.0);
                     let base = p.size * fit;
-                    // Centred in the window at zoom 1.
                     let origin = frame.min + ((frame.size() - base) / 2.0).max(Vec2::ZERO);
-                    let resp = ui.interact(frame, Id::unique("quire-diagram-full-area"), Sense::click_and_drag());
+                    let resp = ui
+                        .interact(frame, Id::unique("quire-diagram-full-area"), Sense::click_and_drag())
+                        .drawing_surface("Diagram: drag to move, scroll to zoom");
                     if resp.dragged() {
                         self.pan.offset += resp.drag_delta();
                     }
@@ -308,7 +282,6 @@ mod tests {
         let mut p = Pan::default();
         p.zoom_at(2.0, Vec2::new(100.0, 50.0));
         assert_eq!(p.zoom, 2.0);
-        // The point that was at (100, 50) of the picture is still under the pointer.
         assert_eq!(p.offset + Vec2::new(100.0, 50.0) * 2.0, Vec2::new(100.0, 50.0));
         p.zoom_at(100.0, Vec2::ZERO);
         assert_eq!(p.zoom, MAX_ZOOM);
@@ -317,7 +290,6 @@ mod tests {
         assert!(far.offset.x <= 260.0 && far.offset.y >= -160.0, "some of the picture stays in view: {far:?}");
     }
 
-    /// 0.12: the stretched picture while zooming, a sharper one once the zoom rests.
     #[cfg(feature = "typeset")]
     #[test]
     fn a_zoomed_diagram_is_drawn_again_once_the_zoom_rests() {
@@ -352,7 +324,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             t += 0.05;
         }
-        // Zooming on to another step: the sharp picture stays until the new one is drawn.
         let sharp = at(t, 4.0);
         assert_eq!(at(t + 0.01, 7.0), sharp);
     }

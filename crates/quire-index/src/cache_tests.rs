@@ -257,7 +257,7 @@ fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
     };
     let index = RwLock::new(Index::new());
     let shared = Shared::default();
-    let (_c, parse, texts) = load_cached(&v, Manifest::open(&v), crate::relations::LinkConfig::default(), &index, &shared);
+    let (_c, parse, texts) = load_cached(&v, Manifest::open(&v), crate::relations::LinkConfig::default(), &index, &shared).expect("listed");
     assert!(parse.is_empty(), "every note comes from the cache");
     assert_eq!(texts.len(), 2, "two segments, their texts not decoded yet");
     {
@@ -304,7 +304,7 @@ fn a_flush_stopped_anywhere_costs_parses_never_results() {
         let index = RwLock::new(Index::new());
         let shared = Shared::default();
         let cfg = crate::relations::LinkConfig::default();
-        let (mut c, parse, _texts) = load_cached(&v, m, cfg, &index, &shared);
+        let (mut c, parse, _texts) = load_cached(&v, m, cfg, &index, &shared).expect("listed");
         assert_eq!(parse.len(), st::SEGMENT_NOTES + 21);
         let full = |c: &mut Cached, index: &RwLock<Index>| {
             let mut ix = index.write().expect("lock");
@@ -626,6 +626,89 @@ impl quire_vault::Storage for NoListing {
     }
     fn remove(&self, path: &NotePath) -> quire_vault::Result<()> {
         self.0.remove(path)
+    }
+}
+
+struct DriveThatGoesAway {
+    inner: Arc<dyn quire_vault::Storage>,
+    gone: AtomicBool,
+}
+
+impl DriveThatGoesAway {
+    fn check(&self) -> quire_vault::Result<()> {
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(quire_vault::VaultError::Watch("the drive went away".into()));
+        }
+        Ok(())
+    }
+}
+
+impl quire_vault::Storage for DriveThatGoesAway {
+    fn list(&self) -> quire_vault::Result<Vec<NotePath>> {
+        self.check()?;
+        self.inner.list()
+    }
+    fn list_stat(&self) -> quire_vault::Result<Vec<(NotePath, Option<quire_vault::FileStat>)>> {
+        self.check()?;
+        self.inner.list_stat()
+    }
+    fn read_bytes(&self, path: &NotePath) -> quire_vault::Result<Vec<u8>> {
+        self.inner.read_bytes(path)
+    }
+    fn write_bytes_atomic(&self, path: &NotePath, bytes: &[u8]) -> quire_vault::Result<()> {
+        self.inner.write_bytes_atomic(path, bytes)
+    }
+    fn rename(&self, from: &NotePath, to: &NotePath) -> quire_vault::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn trash(&self, path: &NotePath) -> quire_vault::Result<()> {
+        self.inner.trash(path)
+    }
+    fn exists(&self, path: &NotePath) -> bool {
+        self.inner.exists(path)
+    }
+    fn modified(&self, path: &NotePath) -> quire_vault::Result<SystemTime> {
+        self.inner.modified(path)
+    }
+    fn absolute(&self, path: &NotePath) -> Option<std::path::PathBuf> {
+        self.inner.absolute(path)
+    }
+    fn list_under(&self, folder: &str) -> quire_vault::Result<Vec<NotePath>> {
+        self.inner.list_under(folder)
+    }
+    fn remove(&self, path: &NotePath) -> quire_vault::Result<()> {
+        self.inner.remove(path)
+    }
+}
+
+#[test]
+fn a_vault_that_cant_be_listed_keeps_the_index_and_says_so() {
+    let dir = tempfile::tempdir().expect("temp");
+    drop(vault_of(dir.path(), 8));
+    let inner = Arc::clone(Vault::open_local(dir.path()).expect("vault").storage());
+    let drive = Arc::new(DriveThatGoesAway { inner, gone: false.into() });
+    let v = Vault::new(Arc::<DriveThatGoesAway>::clone(&drive));
+    let gone = |is: bool| drive.gone.store(is, Ordering::SeqCst);
+    let reloads: [fn(&IndexService, &Vault); 2] = [|svc, v| svc.load(v.clone()), |svc, v| svc.load_cached(v.clone(), Manifest::open(v))];
+    for reload in reloads {
+        gone(false);
+        let svc = IndexService::spawn();
+        reload(&svc, &v);
+        svc.flush();
+        assert_eq!((svc.read().len(), svc.take_listing_failure()), (8, None));
+        gone(true);
+        reload(&svc, &v);
+        svc.flush();
+        assert_eq!((svc.read().len(), svc.note_count()), (8, 8), "a failed listing isn't an empty vault");
+        assert!(svc.load_report().listing_failure.is_some());
+        assert!(svc.take_listing_failure().is_some_and(|why| why.contains("the drive went away")));
+        assert_eq!(svc.take_listing_failure(), None, "told once");
+        drop(svc);
+        let first_load = IndexService::spawn();
+        reload(&first_load, &v);
+        first_load.flush();
+        assert_eq!(first_load.read().len(), 0);
+        assert!(first_load.take_listing_failure().is_some(), "nothing to keep, so it has to be said");
     }
 }
 

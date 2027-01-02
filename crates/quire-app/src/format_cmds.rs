@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Format commands and the toolbar's buttons (0.11).
-//!
-//! One table from command to Markdown-aware edit (`quire_markdown::format`),
-//! used for the note's selection here and for every cursor by the desktop's
-//! fast editor. Each edit is one undo step.
 
 use quire_markdown::format::{self, Edit, Inline, List};
 use quire_markdown::table;
@@ -13,7 +8,6 @@ use quire_text::{Buffer, EditKind, Selection};
 use crate::commands::Command;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// Whether `cmd` is a formatting edit [`edit`] knows.
 pub const fn handles(cmd: Command) -> bool {
     use Command as C;
     matches!(
@@ -46,8 +40,6 @@ pub const fn handles(cmd: Command) -> bool {
     )
 }
 
-/// The edit `cmd` makes on `sels` (all cursors), or `None` when it has
-/// nothing to do there.
 pub fn edit(cmd: Command, buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     use Command as C;
     let heading = |level| format::set_heading(buf, sels, level);
@@ -73,7 +65,6 @@ pub fn edit(cmd: Command, buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
         C::NumberedList => format::toggle_list(buf, sels, List::Numbered),
         C::InsertCallout => format::toggle_callout(buf, sels, "note"),
         C::InsertTable => {
-            // In a table already: tidy it (Format table) instead.
             let primary = *sels.last()?;
             if buf.line(buf.char_to_line(primary.head)).trim_start().starts_with('|') {
                 let tx = table::format_at(buf, primary)?;
@@ -90,8 +81,6 @@ pub fn edit(cmd: Command, buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     }
 }
 
-/// Run a formatting command on the active note's selection. The desktop
-/// runs them on every cursor itself (`FastEditor::format`).
 pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     let doc = ws.active_doc_mut()?;
     let sel = doc.selection();

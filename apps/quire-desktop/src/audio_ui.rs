@@ -1,28 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Voice notes in the editor (0.10): a line that only embeds a recording
-//! (`![[Voice note 2026-11-05 153012.wav]]`) gets a small player under it
-//! instead of looking like a link.
-//!
-//! The full edition plays WAV recordings in place through `cpal` (already
-//! there for recording): the file is decoded with `quire_ai::wav`,
-//! resampled to the speaker's rate and played once. Every edition offers
-//! "Open in system player", which also plays formats Quire doesn't decode
-//! (MP3, M4A, Ogg).
 
 use std::path::Path;
 
 use egui::{Rect, RichText, Stroke, UiBuilder};
 use quire_app::Workspace;
 
+use crate::design::access::keep_clicks_from_what_is_below;
 use crate::design::tokens::{font, inset, radius, stroke};
 use crate::theme::Palette;
 
-/// Audio files a note may embed.
 const AUDIO: &[&str] = &["wav", "mp3", "m4a", "ogg", "oga", "opus", "flac", "aac", "webm"];
 
-/// The target of a line that only embeds an audio file (`![[x.wav]]`,
-/// `![](x.mp3)`), if it is one.
 pub(crate) fn audio_embed(line: &str) -> Option<&str> {
     let t = line.trim();
     let target = match t.strip_prefix("![[").and_then(|r| r.strip_suffix("]]")) {
@@ -34,13 +23,11 @@ pub(crate) fn audio_embed(line: &str) -> Option<&str> {
     (AUDIO.iter().any(|a| a.eq_ignore_ascii_case(ext)) && !target.contains("://")).then_some(target)
 }
 
-/// "0:07", "1:02:03".
 pub(crate) fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0).round() as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// A WAV file's length from its header (no decoding), for the label.
 pub(crate) fn wav_seconds(bytes: &[u8]) -> Option<f32> {
     if bytes.get(0..4) != Some(b"RIFF".as_slice()) || bytes.get(8..12) != Some(b"WAVE".as_slice()) {
         return None;
@@ -60,10 +47,9 @@ pub(crate) fn wav_seconds(bytes: &[u8]) -> Option<f32> {
     Some(data? as f32 / per_second? as f32)
 }
 
-/// The player under one embed line, in `rect` (one row). Returns its height.
 pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, pal: &Palette, key: egui::Id) -> f32 {
     let path = ws.attachment_path(target);
-    let _ = ui.interact(rect, key.with("cover"), egui::Sense::click());
+    keep_clicks_from_what_is_below(ui, rect, key.with("cover"));
     let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     egui::Frame::NONE
         .fill(pal.bg)
@@ -88,7 +74,6 @@ pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, p
     rect.height()
 }
 
-/// " · 0:12" for a WAV file (cached per file and size), else "".
 fn length_label(ui: &egui::Ui, path: &Path) -> String {
     let size = std::fs::metadata(path).map_or_default(|m| m.len());
     let key = egui::Id::unique(("quire-audio-len", path.to_path_buf(), size));
@@ -119,7 +104,6 @@ mod player {
     use crate::design::tokens::font;
     use crate::theme::Palette;
 
-    /// The recording playing now (one at a time, on the UI thread).
     struct Playing {
         path: PathBuf,
         _stream: cpal::Stream,
@@ -192,7 +176,6 @@ mod player {
         .map_err(|e| format!("the speaker can't be used: {e}"))
     }
 
-    /// ▶ Play / ■ Stop for a WAV file, and where it is while playing.
     pub(super) fn controls(ui: &mut egui::Ui, path: &Path, pal: &Palette) {
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
             return;
@@ -230,7 +213,6 @@ mod player {
             if let Some((p, e)) = f
                 && p == path
             {
-                // Short, so the row keeps its name and "Open in system player".
                 ui.label(RichText::new("Can't play here").size(font::CAPTION).color(pal.warn)).on_hover_text(e);
             }
         });
@@ -243,7 +225,6 @@ mod player {
 
     use crate::theme::Palette;
 
-    /// Quire Lite plays recordings in the system's player only.
     pub(super) fn controls(_ui: &mut egui::Ui, _path: &Path, _pal: &Palette) {}
 }
 

@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Quick capture: a thought, appended to today's daily note with the time.
 
 use quire_base::dates::{self, Zoned};
 use quire_text::{EditKind, Transaction};
@@ -9,8 +8,6 @@ use quire_vault::{NotePath, Vault};
 use crate::Workspace;
 use crate::workspace::NoticeLevel;
 
-/// `text` as a list item stamped with the time: `- 14:05 text`, with any
-/// further lines indented under it.
 pub fn capture_entry(text: &str, at: &Zoned) -> String {
     let mut lines = text.trim().lines();
     let first = lines.next().unwrap_or_default();
@@ -22,11 +19,6 @@ pub fn capture_entry(text: &str, at: &Zoned) -> String {
     out
 }
 
-/// Where `entry` goes in `existing`: a byte range to replace and the text to put there.
-///
-/// Under a `Log`, `Inbox`, `Captures` or `Journal` heading if the note has
-/// one (taking the place of an empty `- ` bullet the template left),
-/// otherwise at the end.
 pub fn placement(existing: &str, entry: &str) -> (std::ops::Range<usize>, String) {
     const SECTIONS: [&str; 5] = ["log", "inbox", "captures", "capture", "journal"];
     let mut lines: Vec<(usize, &str)> = Vec::new();
@@ -45,7 +37,6 @@ pub fn placement(existing: &str, entry: &str) -> (std::ops::Range<usize>, String
         let end = lines[h + 1..].iter().position(|(_, l)| heading(l).is_some_and(|(lv, _)| lv <= level)).map_or(lines.len(), |k| h + 1 + k);
         let last = (h + 1..end).rev().find(|&k| !lines[k].1.trim().is_empty());
         return match last {
-            // The template's empty bullet: fill it in.
             Some(k) if lines[k].1.trim() == "-" => {
                 let (start, l) = lines[k];
                 let body = l.trim_end_matches(['\n', '\r']);
@@ -68,7 +59,6 @@ pub fn placement(existing: &str, entry: &str) -> (std::ops::Range<usize>, String
     (end..end, format!("{sep}{entry}\n"))
 }
 
-/// `existing` with `entry` placed by [`placement`].
 pub fn append_entry(existing: &str, entry: &str) -> String {
     let (range, text) = placement(existing, entry);
     let mut out = existing.to_string();
@@ -76,8 +66,6 @@ pub fn append_entry(existing: &str, entry: &str) -> String {
     out
 }
 
-/// Append to today's daily note on disk (creating it from the daily
-/// template if needed). For the command line, where no note is open.
 pub fn capture_to_vault(vault: &Vault, text: &str, at: &Zoned) -> Result<NotePath, String> {
     if text.trim().is_empty() {
         return Err("nothing to capture".into());
@@ -88,15 +76,11 @@ pub fn capture_to_vault(vault: &Vault, text: &str, at: &Zoned) -> Result<NotePat
     Ok(path)
 }
 
-/// [`capture_to_vault`] at the current local time.
 pub fn capture_now(vault: &Vault, text: &str) -> Result<NotePath, String> {
     capture_to_vault(vault, text, &dates::now_local())
 }
 
 impl Workspace {
-    /// Add `text` to today's daily note without switching notes. If the note
-    /// is open, the text goes into the open document (undoable, saved as
-    /// usual), so nothing typed there is overwritten.
     pub fn capture(&mut self, text: &str) -> Option<NotePath> {
         if text.trim().is_empty() {
             return None;
@@ -114,7 +98,6 @@ impl Workspace {
         if let Some(doc) = self.docs.iter_mut().find(|d| d.path.as_ref() == Some(&path)) {
             let (range, insert) = placement(&doc.text(), &entry);
             let (a, b) = (doc.byte_to_char(range.start), doc.byte_to_char(range.end));
-            // No explicit selection: the caret moves with the text around it.
             if doc.apply(Transaction::replace(a, b, insert), EditKind::Other).is_err() {
                 return None;
             }
@@ -148,12 +131,10 @@ mod tests {
         assert_eq!(append_entry("# Day", "- x"), "# Day\n- x\n");
         assert_eq!(append_entry("# Day\n", "- x"), "# Day\n- x\n");
         assert_eq!(append_entry("", "- x"), "- x\n");
-        // Into the Log section, filling the template's empty bullet.
         let daily = "# 2026-11-02\n\n## Log\n- \n\n## Tasks\n- [ ] \n";
         assert_eq!(append_entry(daily, "- 09:05 a"), "# 2026-11-02\n\n## Log\n- 09:05 a\n\n## Tasks\n- [ ] \n");
         let once = append_entry(daily, "- 09:05 a");
         assert_eq!(append_entry(&once, "- 09:06 b"), "# 2026-11-02\n\n## Log\n- 09:05 a\n- 09:06 b\n\n## Tasks\n- [ ] \n");
-        // A Log heading with nothing under it, at the end of the note.
         assert_eq!(append_entry("# Day\n## Inbox", "- x"), "# Day\n## Inbox\n- x");
     }
 
@@ -162,19 +143,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ws = Workspace::new(crate::Settings::default());
         ws.open_vault(dir.path()).unwrap();
-        // Not open: written to disk.
         let p = ws.capture("first thought").unwrap();
         let on_disk = ws.vault().unwrap().read(&p).unwrap();
         assert!(on_disk.contains("first thought"), "{on_disk}");
         assert!(ws.active_doc().is_none_or(|d| d.path.as_ref() != Some(&p)), "doesn't switch notes");
-        // Open with unsaved typing: goes into the document, typing kept.
         ws.open_note(&p).unwrap();
         let end = ws.active_doc().unwrap().buffer().len_chars();
         ws.active_doc_mut().unwrap().apply(Transaction::insert(end, "typed\n"), EditKind::Other).unwrap();
         ws.capture("second thought").unwrap();
         let text = ws.active_doc().unwrap().text().to_string();
         assert!(text.contains("typed\n") && text.contains("second thought") && text.contains("first thought"), "{text}");
-        // The caret stays with the text it was in, even when the entry lands above it.
         let doc = ws.active_doc_mut().unwrap();
         let typed_at = doc.text().find("typed").unwrap();
         let c = doc.byte_to_char(typed_at);
@@ -184,7 +162,6 @@ mod tests {
         let caret_byte = doc.buffer().char_to_byte(doc.selection().head);
         assert_eq!(&doc.text()[caret_byte..caret_byte + 5], "typed");
         assert!(ws.capture("   ").is_none());
-        // Command line path.
         let p2 = capture_to_vault(ws.vault().unwrap(), "from the terminal", &dates::now_local()).unwrap();
         assert_eq!(p, p2);
     }

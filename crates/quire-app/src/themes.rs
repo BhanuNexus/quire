@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Theme files, accent colour, icons and tag colours (`docs/design/0.9.md` §F.4).
-//!
-//! A theme is data: a TOML file with colour tokens for light and dark and
-//! optional fonts (docs/formats/themes.md). No expressions, no imports.
-//! Unknown keys are ignored and a missing token keeps the built-in colour, so
-//! a theme written for a newer Quire still works. A theme that can't be read
-//! leaves the built-in theme in place and says why once.
-//!
-//! Folder icons and tag colours live in the vault (`.quire/shared/vault.toml`,
-//! `[icons]` and `[tags.colors]`) so they travel with it; note icons come
-//! from front matter (`icon: 📘`).
-//!
-//! Kept in `ws.features.themes`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -23,10 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// An sRGB colour with alpha.
 pub type Rgba = [u8; 4];
 
-/// Every colour token a theme may set, in the order Settings lists them.
 pub const TOKENS: &[&str] = &[
     "bg",
     "panel",
@@ -58,10 +43,8 @@ pub const TOKENS: &[&str] = &[
     "added",
 ];
 
-/// The newest theme format this version reads fully.
 pub const THEME_FORMAT: i64 = 1;
 
-/// Themes that come with Quire: (name, file).
 pub const BUNDLED: &[(&str, &str)] = &[
     ("Paper", include_str!("../themes/paper.toml")),
     ("Nord", include_str!("../themes/nord.toml")),
@@ -69,7 +52,6 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("High contrast", include_str!("../themes/high-contrast.toml")),
 ];
 
-/// Fonts a theme asks for, by file name in `<config>/fonts/`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThemeFonts {
     pub ui: String,
@@ -77,18 +59,15 @@ pub struct ThemeFonts {
     pub mono: String,
 }
 
-/// A parsed theme: the tokens it sets for each side.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Theme {
     pub name: String,
     pub light: BTreeMap<String, Rgba>,
     pub dark: BTreeMap<String, Rgba>,
     pub fonts: ThemeFonts,
-    /// What couldn't be used (a bad colour, a token on the wrong side).
     pub warnings: Vec<String>,
 }
 
-/// `#RGB`, `#RRGGBB` or `#RRGGBBAA`.
 pub fn parse_color(s: &str) -> Option<Rgba> {
     let h = s.trim().strip_prefix('#')?;
     if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -106,7 +85,6 @@ pub fn parse_color(s: &str) -> Option<Rgba> {
     }
 }
 
-/// `#RRGGBB` (or `#RRGGBBAA` when not opaque).
 pub fn format_color(c: Rgba) -> String {
     if c[3] == 255 {
         format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
@@ -124,7 +102,7 @@ fn side(t: Option<&toml::Value>, which: &str, warnings: &mut Vec<String>) -> BTr
     };
     for (k, v) in table {
         if !TOKENS.contains(&k.as_str()) {
-            continue; // a token from a newer Quire, or a typo: ignored
+            continue;
         }
         match v.as_str().and_then(parse_color) {
             Some(c) => {
@@ -136,7 +114,6 @@ fn side(t: Option<&toml::Value>, which: &str, warnings: &mut Vec<String>) -> BTr
     out
 }
 
-/// Read a theme file. Errors only when nothing usable is in it.
 pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
     let v: toml::Table = toml::from_str(text).map_err(|e| format!("{name} can't be read: {}", e.message()))?;
     let mut warnings = Vec::new();
@@ -158,7 +135,6 @@ pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
     Ok(Theme { name: name.to_string(), light, dark, fonts, warnings })
 }
 
-/// `<config>/themes/`.
 pub fn themes_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -166,7 +142,6 @@ pub fn themes_dir() -> Option<PathBuf> {
     crate::settings::config_dir().map(|d| d.join("themes"))
 }
 
-/// `<config>/fonts/`.
 pub fn fonts_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -174,17 +149,13 @@ pub fn fonts_dir() -> Option<PathBuf> {
     crate::settings::config_dir().map(|d| d.join("fonts"))
 }
 
-/// A theme that can be chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeInfo {
-    /// What `appearance.theme_file` holds: a bundled theme's name, or a file
-    /// name in the themes folder (`my theme.toml`).
     pub id: String,
     pub label: String,
     pub bundled: bool,
 }
 
-/// Bundled themes, then the files in `dir`.
 pub fn list_in(dir: Option<&Path>) -> Vec<ThemeInfo> {
     let mut out: Vec<ThemeInfo> =
         BUNDLED.iter().map(|(n, _)| ThemeInfo { id: (*n).to_string(), label: (*n).to_string(), bundled: true }).collect();
@@ -208,7 +179,6 @@ pub fn list() -> Vec<ThemeInfo> {
     list_in(themes_dir().as_deref())
 }
 
-/// Load a theme by its id (see [`ThemeInfo::id`]); `""` is the built-in theme.
 pub fn load_in(dir: Option<&Path>, id: &str) -> Result<Option<Theme>, String> {
     let id = id.trim();
     if id.is_empty() {
@@ -232,7 +202,6 @@ pub fn load(id: &str) -> Result<Option<Theme>, String> {
     load_in(themes_dir().as_deref(), id)
 }
 
-/// Write the built-in colours as a theme file to start from.
 pub fn template(light: &[(&str, Rgba)], dark: &[(&str, Rgba)]) -> String {
     let mut s = String::from(
         "# A Quire theme. Colours are #RRGGBB (or #RRGGBBAA). Leave a token out to keep\n\
@@ -250,9 +219,6 @@ pub fn template(light: &[(&str, Rgba)], dark: &[(&str, Rgba)]) -> String {
     s
 }
 
-// ------------------------------------------------------------ vault: icons and tag colours
-
-/// `[tags]` in vault.toml (`[tags.colors] project = "#4C8BF5"`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TagsPrefs {
@@ -261,29 +227,20 @@ pub struct TagsPrefs {
     pub other: toml::Table,
 }
 
-/// `[icons]` in vault.toml: folder (`"Projects/"`) → emoji.
 pub type IconPrefs = BTreeMap<String, String>;
 
-/// State for this feature.
 #[derive(Debug, Default)]
 pub struct ThemesState {
-    /// The theme in use (`None`: built-in).
     pub current: Option<Arc<Theme>>,
-    /// Why the chosen theme isn't in use.
     pub error: Option<String>,
-    /// The `appearance.theme_file` the above is for.
     loaded_for: Option<String>,
-    /// Bumped when the theme or accent changes: the frontend rebuilds colours.
     pub generation: u64,
     accent_for: Option<String>,
-    /// Tag → colour, from the vault.
     pub tag_colors: BTreeMap<String, Rgba>,
-    /// Folder (`"Projects/"`) → icon, from the vault.
     pub folder_icons: IconPrefs,
 }
 
 impl ThemesState {
-    /// The colour for a tag (`project/x` uses `project`'s if it has none).
     pub fn tag_color(&self, tag: &str) -> Option<Rgba> {
         let tag = tag.trim_start_matches('#').to_lowercase();
         let mut t = tag.as_str();
@@ -295,14 +252,12 @@ impl ThemesState {
         }
     }
 
-    /// The icon for a folder (`"Projects/"` or `"Projects"`).
     pub fn folder_icon(&self, folder: &str) -> Option<&str> {
         let key = format!("{}/", folder.trim_end_matches('/'));
         self.folder_icons.get(&key).map(String::as_str).filter(|s| !s.is_empty())
     }
 }
 
-/// Load the chosen theme when the setting changes; say once if it can't be used.
 pub(crate) fn tick(ws: &mut Workspace) -> bool {
     let want = ws.settings.appearance.theme_file.clone();
     let accent = ws.settings.appearance.accent.clone();
@@ -340,17 +295,14 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
     changed
 }
 
-/// Load the theme and accent the settings name now (Settings calls this).
 pub fn apply_settings(ws: &mut Workspace) -> bool {
     tick(ws)
 }
 
-/// Read the theme file again next time (after it was edited).
 pub fn forget(ws: &mut Workspace) {
     ws.features.themes.loaded_for = None;
 }
 
-/// Read `[icons]` and `[tags.colors]` from the vault's preferences.
 pub(crate) fn read_prefs(ws: &mut Workspace, prefs: &quire_vault::VaultPrefs) {
     let tags: TagsPrefs = prefs.section("tags");
     let st = &mut ws.features.themes;
@@ -358,7 +310,6 @@ pub(crate) fn read_prefs(ws: &mut Workspace, prefs: &quire_vault::VaultPrefs) {
     st.folder_icons = prefs.section("icons");
 }
 
-/// Set (or with `None` clear) a tag's colour in vault.toml.
 pub fn set_tag_color(ws: &mut Workspace, tag: &str, color: Option<Rgba>) -> Result<(), String> {
     let tag = tag.trim_start_matches('#').to_lowercase();
     crate::nav::edit_prefs(ws, |p| {
@@ -371,7 +322,6 @@ pub fn set_tag_color(ws: &mut Workspace, tag: &str, color: Option<Rgba>) -> Resu
     })
 }
 
-/// Set (or with an empty icon clear) a folder's icon in vault.toml.
 pub fn set_folder_icon(ws: &mut Workspace, folder: &str, icon: &str) -> Result<(), String> {
     let key = format!("{}/", folder.trim_end_matches('/'));
     let icon = icon.trim().to_string();
@@ -386,7 +336,6 @@ pub fn set_folder_icon(ws: &mut Workspace, folder: &str, icon: &str) -> Result<(
     })
 }
 
-/// A note's icon: `icon:` in its front matter.
 pub fn note_icon(ws: &Workspace, path: &quire_vault::NotePath) -> Option<String> {
     let ix = ws.index().read();
     let rec = ix.get(path)?;
@@ -397,9 +346,6 @@ pub fn note_icon(ws: &Workspace, path: &quire_vault::NotePath) -> Option<String>
     }
 }
 
-/// Unpack a file the app bundles gzipped (0.13.1: Quire Lite's fonts, as
-/// `quire-spell` bundles its dictionaries). A bundled file always unpacks;
-/// a broken one is a build mistake the tests catch.
 pub fn unpack_bundled(gz: &[u8]) -> Vec<u8> {
     use std::io::Read as _;
     let mut out = Vec::with_capacity(gz.len() * 2);
@@ -489,7 +435,6 @@ mod tests {
         assert!(!tick(&mut ws), "said once");
     }
 
-    /// TOML nested 100,000 deep: arrays, inline tables, and a mix.
     fn deep_toml_inputs() -> Vec<String> {
         let n = 100_000;
         vec![
@@ -500,7 +445,6 @@ mod tests {
         ]
     }
 
-    /// A theme file nested 100,000 deep is an error, not a stack overflow.
     #[test]
     fn theme_toml_nested_100000_deep_is_refused_without_overflowing_the_stack() {
         std::thread::Builder::new()

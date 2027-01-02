@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Wiring settings + secrets to the assistant, the semantic embedder and the
-//! on-device models (`docs/design/0.9.md` §D.1–§D.3).
-//!
-//! Nothing on this computer runs or downloads until the person turns a
-//! capability on *and* its model is installed (they pressed Download, or
-//! installed it from a file). The engine process starts on the first
-//! request from one of those models.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -51,7 +44,6 @@ fn or_default(v: &str, d: &str) -> String {
     if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() }
 }
 
-/// The base URL and model actually used for the configured provider.
 pub fn resolved(settings: &Settings) -> (String, String) {
     let p = settings.ai_provider.as_str();
     (or_default(&settings.ai_base_url, default_base_url(p)), or_default(&settings.ai_model, default_model(p)))
@@ -64,28 +56,23 @@ pub fn embed_base_url(settings: &Settings) -> String {
     if settings.ai_provider == "openai" { resolved(settings).0 } else { default_base_url("openai").to_string() }
 }
 
-// ------------------------------------------------------------------ models
-
-/// What Quire says while on-device AI is off (the experimental switch,
-/// `docs/design/0.9.md` §D.1): onboarding, Settings → AI and refused downloads.
 pub const ON_DEVICE_LATER: &str =
     "On-device AI is off. Turn it on in Settings → AI → On this computer: nothing is downloaded until you do.";
 
-/// Whether on-device AI is offered (the experimental switch or
-/// `QUIRE_EXPERIMENTAL_ON_DEVICE=1`).
 pub fn on_device(settings: &Settings) -> bool {
     settings.ai_local.on_device()
 }
 
-/// `<data_dir>/models` (device-local, never in the vault). `QUIRE_MODELS_DIR` overrides it.
+const MODELS_DIR_ENV: &str = "QUIRE_MODELS_DIR";
+const ENGINE_STATUS_MAX_AGE: Duration = Duration::from_secs(3);
+
 pub fn models_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("QUIRE_MODELS_DIR") {
+    if let Some(d) = std::env::var_os(MODELS_DIR_ENV) {
         return Some(PathBuf::from(d));
     }
     directories::ProjectDirs::from("dev", "Quire", "Quire").map(|d| d.data_dir().join("models"))
 }
 
-/// The catalog built into this version.
 pub fn catalog() -> &'static Catalog {
     static C: OnceLock<Catalog> = OnceLock::new();
     C.get_or_init(Catalog::builtin)
@@ -102,20 +89,16 @@ fn setup(settings: &Settings) -> Option<LocalSetup> {
     })
 }
 
-/// The engine settings local models are made with (`None` without a data folder).
 pub fn local_setup(settings: &Settings) -> Option<LocalSetup> {
     setup(settings)
 }
 
-/// The one engine this process talks to (shared by search, chat and OCR).
 pub fn engine(settings: &Settings) -> Engine {
     static E: OnceLock<Engine> = OnceLock::new();
     let e = E.get_or_init(|| Engine::new(EngineConfig::default()));
     let found = Engine::find_with_source(models_dir().as_deref());
-    // A downloaded engine must still be the file that was verified, and one
-    // next to the app the file this build was packaged with.
-    let binary = catalog().get(ENGINE_ID).and_then(|en| en.other.get(BINARY_SHA256)).and_then(toml::Value::as_str);
-    let sha256 = found.as_ref().and_then(|(_, src)| src.required_sha256(quire_ai::catalog::bundled_engine_sha256(), binary));
+    let downloaded_sha256 = catalog().get(ENGINE_ID).and_then(|en| en.other.get(BINARY_SHA256)).and_then(toml::Value::as_str);
+    let sha256 = found.as_ref().and_then(|(_, src)| src.required_sha256(quire_ai::catalog::bundled_engine_sha256(), downloaded_sha256));
     let (path, source) = found.map_or((None, None), |(p, s)| (Some(p), Some(s)));
     let cfg = EngineConfig { path, source, sha256, threads: settings.ai_local.threads, ..EngineConfig::default() };
     if e.config() != cfg {
@@ -124,19 +107,14 @@ pub fn engine(settings: &Settings) -> Engine {
     e.clone()
 }
 
-/// The engine is installed (downloaded, or found next to the app or at
-/// `QUIRE_AI_ENGINE` in development).
 pub fn engine_installed() -> bool {
     Engine::find(models_dir().as_deref()).is_some()
 }
 
-/// Where the engine in use comes from: packaged with Quire (the full
-/// edition), downloaded, or `QUIRE_AI_ENGINE`. `None` while there is none.
 pub fn engine_source() -> Option<EngineSource> {
     Engine::find_with_source(models_dir().as_deref()).map(|(_, s)| s)
 }
 
-/// Whether a model's files are on this computer and verified.
 pub fn installed(entry: &CatalogEntry) -> bool {
     if entry.purpose == Purpose::Engine {
         return engine_installed();
@@ -144,7 +122,6 @@ pub fn installed(entry: &CatalogEntry) -> bool {
     models_dir().is_some_and(|d| Manifest::load(&d).is_installed(&d, entry))
 }
 
-/// The on-device language model, when it is on and installed.
 pub fn device_chat(settings: &Settings) -> Option<(Arc<LocalChat>, Tier)> {
     let a = &settings.ai_local;
     if !a.llm_on() {
@@ -159,8 +136,6 @@ pub fn device_chat(settings: &Settings) -> Option<(Arc<LocalChat>, Tier)> {
     Some((Arc::new(chat), tier))
 }
 
-/// The configured cloud or server provider as a chat model (with tools and
-/// streaming), if there is one.
 pub fn provider_chat(settings: &Settings) -> Option<Arc<dyn ChatModel>> {
     let (base, model) = resolved(settings);
     match settings.ai_provider.as_str() {
@@ -176,15 +151,10 @@ pub fn provider_chat(settings: &Settings) -> Option<Arc<dyn ChatModel>> {
     }
 }
 
-/// The chat model features use: the provider, else the on-device model.
-/// `None` means no AI (features fall back to what works offline). The CLI
-/// and the MCP server's `ask` use this too.
 pub fn chat_model(settings: &Settings) -> Option<Arc<dyn ChatModel>> {
     provider_chat(settings).or_else(|| device_chat(settings).map(|(c, _)| c as Arc<dyn ChatModel>))
 }
 
-/// The model the agent panel uses, its provider key (`anthropic`,
-/// `openai`, `device`) and, on this computer, its tier.
 pub fn panel_chat(settings: &Settings) -> Option<(Arc<dyn ChatModel>, String, Option<Tier>)> {
     let provider = || provider_chat(settings).map(|m| (m, settings.ai_provider.clone(), None));
     let device = || device_chat(settings).map(|(m, t)| (m as Arc<dyn ChatModel>, "device".to_string(), Some(t)));
@@ -194,7 +164,6 @@ pub fn panel_chat(settings: &Settings) -> Option<(Arc<dyn ChatModel>, String, Op
     }
 }
 
-/// "this computer", "cloud", "your server".
 pub const fn locality_words(l: Locality) -> &'static str {
     match l {
         Locality::Cloud => "cloud",
@@ -204,7 +173,6 @@ pub const fn locality_words(l: Locality) -> &'static str {
 }
 
 pub(crate) fn make_assistant(settings: &Settings) -> Arc<dyn LanguageModel> {
-    // The secret store (OS keychain) is only touched when a provider is configured.
     let (base, model) = resolved(settings);
     match settings.ai_provider.as_str() {
         "anthropic" => {
@@ -224,7 +192,6 @@ pub(crate) fn make_assistant(settings: &Settings) -> Arc<dyn LanguageModel> {
     Arc::new(LocalModel)
 }
 
-/// Where API keys are stored on this machine.
 pub fn secret_store_kind() -> String {
     secrets::store().kind()
 }
@@ -233,25 +200,14 @@ pub fn has_api_key(provider: &str) -> bool {
     secrets::api_key(secrets::store().as_ref(), provider).is_some()
 }
 
-// ------------------------------------------------------------------ on-device state
-
-/// Where a model stands, for Settings → AI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelState {
-    /// This build has no verified hash for it.
     Unavailable,
     NotInstalled,
     Queued,
-    Downloading {
-        done: u64,
-        total: u64,
-        bytes_per_s: f64,
-    },
+    Downloading { done: u64, total: u64, bytes_per_s: f64 },
     Verifying,
-    Paused {
-        done: u64,
-        total: u64,
-    },
+    Paused { done: u64, total: u64 },
     Ready,
     Failed(String),
 }
@@ -270,20 +226,16 @@ enum DlMsg {
     Finished(String, Result<(), DownloadError>),
 }
 
-/// On-device AI state: downloads in progress and the engine's
-/// status. Kept in `ws.features.ai`; the settings are `ws.settings.ai_local`.
 #[derive(Default)]
 pub struct LocalAiState {
     downloads: BTreeMap<String, Dl>,
     queue: VecDeque<String>,
     active: Option<(String, Control)>,
     rx: Option<Receiver<DlMsg>>,
-    /// Installed models, re-read after downloads and deletions.
     installed: Option<BTreeMap<String, bool>>,
     snapshot: Option<(Instant, EngineSnapshot)>,
     status_rx: Option<Receiver<EngineSnapshot>>,
     pub(crate) ocr: ocr::OcrState,
-    /// Voice notes (0.10).
     pub voice: crate::voice::VoiceState,
 }
 
@@ -298,17 +250,13 @@ impl LocalAiState {
         self.installed.get_or_insert_with(|| catalog().models.iter().map(|m| (m.id.clone(), installed(m))).collect())
     }
 
-    /// Something is downloading or queued (the frontend repaints for progress).
     pub fn busy(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty()
     }
 }
 
 impl Workspace {
-    /// Re-read AI settings and keys: swap the assistant, the semantic
-    /// embedder and the chat model background jobs use.
     pub fn apply_ai_settings(&mut self) {
-        // 0.11: the vault's "AI off" wins over the settings.
         if crate::secure_state::ai_off(self) {
             self.features.secure.reapply_ai_switch();
             self.apply_ai_switch();
@@ -321,15 +269,12 @@ impl Workspace {
         self.refresh_job_chat();
     }
 
-    /// Use `chat` as the chat model features use (embedders and tests; the
-    /// app builds it from the AI settings).
     pub fn set_chat_model(&mut self, chat: Option<Arc<dyn ChatModel>>) {
         self.chat = chat;
         self.chat_generation += 1;
         self.refresh_job_chat();
     }
 
-    /// Give background jobs the current chat model.
     pub(crate) fn refresh_job_chat(&self) {
         if let (Some(vault), Some(agent)) = (&self.vault, &self.agent) {
             self.jobs.set_context(Some(crate::jobs::JobCx {
@@ -344,7 +289,6 @@ impl Workspace {
     }
 
     pub(crate) fn apply_embedder(&self) {
-        // 0.11: with AI off for the vault, no embedder at all (nothing is sent).
         if crate::secure_state::ai_off(self) {
             self.index.set_embedder(None);
             return;
@@ -362,7 +306,6 @@ impl Workspace {
             let entry = entry.clone();
             let model = entry.id.clone();
             let make: quire_index::EmbedderSetup = Arc::new(move || {
-                // Vectors are cached as f16 by the embedder itself.
                 let emb = LocalEmbedder::new(engine.clone(), &entry, &setup, cache_dir.as_deref());
                 (Arc::new(emb) as Arc<dyn quire_index::semantic::Embedder>, VectorCache::in_memory(&model))
             });
@@ -395,7 +338,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Check the configured provider in the background.
     pub fn test_ai_connection(&self) -> Receiver<Result<String, String>> {
         let (tx, rx) = bounded(1);
         let provider = self.settings.ai_provider.clone();
@@ -417,9 +359,6 @@ impl Workspace {
         rx
     }
 
-    // -------------------------------------------------------------- downloads
-
-    /// Where a model stands.
     pub fn model_state(&mut self, id: &str) -> ModelState {
         let Some(entry) = catalog().get(id) else { return ModelState::Unavailable };
         match self.features.ai.downloads.get(id) {
@@ -443,12 +382,8 @@ impl Workspace {
         if partial > 0 { ModelState::Paused { done: partial, total: entry.size() } } else { ModelState::NotInstalled }
     }
 
-    /// Start (or resume, or queue) downloading a model, and the engine first
-    /// when it isn't installed. Only ever called when the person asks.
     pub fn ai_download(&mut self, id: &str) {
         let Some(entry) = catalog().get(id) else { return };
-        // The pack's models need the pack on; voice models still need the
-        // experimental switch (`docs/design/0.14-local-ai.md` §3.8).
         let allowed =
             if entry.purpose == Purpose::Transcribe { self.settings.ai_local.on_device() } else { self.settings.ai_local.pack_on() };
         if !allowed {
@@ -492,8 +427,6 @@ impl Workspace {
             let ctl = ctl.clone();
             let id = id.clone();
             std::thread::Builder::new().name("quire-model-download".into()).spawn(move || {
-                // The dialog's free-space rule for every download (a Settings
-                // row's Download button too), checked here, off the UI thread.
                 let have = quire_ai::download::partial_bytes(&dir, &entry);
                 let r = match pack::check_space(entry.size().saturating_sub(have), pack::free_disk_bytes(&dir)) {
                     Err(why) => Err(DownloadError::Refused(why)),
@@ -504,7 +437,6 @@ impl Workspace {
                 crate::dropped::unheard(tx.send(DlMsg::Finished(id, r)));
             })
         };
-        // Without its thread the download would show as running forever.
         if let Err(e) = spawned {
             st.downloads.insert(id, Dl::Failed(format!("couldn't start the download: {e}")));
             return;
@@ -514,7 +446,6 @@ impl Workspace {
         st.rx = Some(rx);
     }
 
-    /// Stop a download, keeping what arrived (Download resumes it).
     pub fn ai_pause(&mut self, id: &str) {
         let st = &mut self.features.ai;
         if let Some((a, ctl)) = &st.active
@@ -527,7 +458,6 @@ impl Workspace {
         }
     }
 
-    /// Stop a download and delete what arrived.
     pub fn ai_cancel(&mut self, id: &str) {
         let st = &mut self.features.ai;
         if let Some((a, ctl)) = &st.active
@@ -547,7 +477,6 @@ impl Workspace {
         st.installed = None;
     }
 
-    /// Delete a model's files (the engine stops using it first).
     pub fn ai_delete(&mut self, id: &str) {
         let e = engine(&self.settings);
         if id == ENGINE_ID {
@@ -565,7 +494,6 @@ impl Workspace {
         self.apply_ai_settings();
     }
 
-    /// "Install from file…": files downloaded elsewhere, matched by hash.
     pub fn ai_install_files(&mut self, paths: &[PathBuf]) {
         let Some(dir) = models_dir() else { return };
         let results = quire_ai::download::install_from_files(catalog(), paths, &dir);
@@ -589,7 +517,6 @@ impl Workspace {
         self.apply_ai_settings();
     }
 
-    /// The engine's status for Settings (refreshed in the background every few seconds).
     pub fn ai_engine_status(&mut self) -> EngineSnapshot {
         let st = &mut self.features.ai;
         if let Some(rx) = &st.status_rx
@@ -598,7 +525,7 @@ impl Workspace {
             st.snapshot = Some((Instant::now(), s));
             st.status_rx = None;
         }
-        let stale = st.snapshot.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3));
+        let stale = st.snapshot.as_ref().is_none_or(|(t, _)| t.elapsed() > ENGINE_STATUS_MAX_AGE);
         if stale && st.status_rx.is_none() {
             let e = engine(&self.settings);
             let (tx, rx) = bounded(1);
@@ -614,7 +541,6 @@ impl Workspace {
         st.snapshot.as_ref().map_or_else(|| engine(&self.settings).snapshot(), |(_, s)| s.clone())
     }
 
-    /// Stop the engine (Settings → AI); it starts again when needed.
     pub fn ai_stop_engine(&mut self) {
         let e = engine(&self.settings);
         e.stop();
@@ -622,7 +548,6 @@ impl Workspace {
         self.features.ai.snapshot = None;
     }
 
-    /// Drain download progress (from `assistant_state::tick`). True to repaint.
     pub(crate) fn ai_tick(&mut self) -> bool {
         let Some(rx) = self.features.ai.rx.clone() else { return self.features.ai.status_rx.is_some() };
         let mut changed = false;
@@ -702,13 +627,10 @@ mod tests {
         assert_eq!(embed_base_url(&s), "http://localhost:11434");
     }
 
-    /// On-device AI is experimental in 0.9.0: with every capability turned
-    /// on in settings.toml but the switch off, nothing on-device is used,
-    /// downloaded or spawned, and the keys keep their values.
     #[test]
     fn on_device_ai_is_off_until_the_experimental_switch() {
         if std::env::var_os(crate::settings::EXPERIMENTAL_ENV).is_some() {
-            return; // the switch is on for this process
+            return;
         }
         let mut s = Settings::default();
         assert!(!s.ai_local.experimental && !on_device(&s), "off by default");
@@ -731,13 +653,10 @@ mod tests {
         }
         assert!(w.jobs.statuses().iter().all(|j| j.id != "ocr"), "no OCR job");
         assert!(!engine(&w.settings).is_running(), "no engine process");
-        // Meaning search falls back to the built-in index.
         w.index().flush_semantic();
-        assert!(w.index().semantic().is_some_and(|sem| sem.embedder_name().contains("latent")));
+        assert!(w.index().semantic().is_some_and(|sem| sem.embedder_name().contains("latent")), "meaning search uses the built-in index");
         assert_eq!(w.settings.ai_local, s.ai_local, "the choices are kept");
 
-        // The switch brings back today's behaviour: the language model is
-        // asked for again (still absent without its files).
         w.settings.ai_local.experimental = true;
         assert!(w.settings.ai_local.on_device() && w.settings.ai_local.llm_on() && w.settings.ai_local.ocr_on());
     }

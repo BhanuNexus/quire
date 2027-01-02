@@ -1,44 +1,27 @@
-//! What a vault's sync setup is: `SyncConfig` and its profiles, secrets,
-//! selection and targets, the keychain names, and the folder checks.
-
 use super::{
     Arc, Deserialize, DeviceId, Instant, KdfParams, ObjectStore, PARTIAL_DEVICE, Path, PathBuf, REMOTE_DEVICE, Serialize, SpaceId,
     VaultKey, folder, remote, secrets, sync_list,
 };
 
-/// What's stored in `.quire/sync/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
-    /// The server's address; empty when syncing through a folder.
     #[serde(default)]
     pub server: String,
-    /// The `Quire Sync` folder inside a synced folder, when syncing that way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
     pub space: SpaceId,
     pub device: DeviceId,
     pub device_name: String,
-    /// Also sync `.quire/shared/` (vault settings, agent policy, review
-    /// logs). On a server, turning it on raises the space's minimum so 0.8
-    /// clients stop. In a sync folder it travels in a lane of
-    /// its own that 0.8 never reads, so 0.8 devices keep syncing notes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_state: bool,
-    /// Selective sync: only these folders (`Work/`); empty means all.
-    /// Notes outside the selection are never written here, and never sent
-    /// as deleted (see [`Selection`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
-    /// Selective sync: never these folders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
-    /// 0.12: S3-compatible storage or a WebDAV folder, when syncing that way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteProfile>,
 }
 
-/// Where in S3-compatible storage or WebDAV a vault syncs (no secrets: the
-/// credentials are in the keychain, see [`RemoteSecret`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RemoteProfile {
@@ -60,7 +43,6 @@ pub enum RemoteProfile {
     },
 }
 
-/// The storage's credentials, as kept in the keychain (JSON).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RemoteSecret {
@@ -85,9 +67,6 @@ impl std::fmt::Debug for RemoteSecret {
     }
 }
 
-/// `url` without a `user:password@` part, for status lines. (Such an
-/// address is refused when sync is set up; this covers a hand-edited
-/// `config.json`.)
 fn without_userinfo(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -98,7 +77,6 @@ fn without_userinfo(url: &str) -> String {
 }
 
 impl RemoteProfile {
-    /// "S3 bucket notes at https://…", "WebDAV folder https://…".
     pub fn describe(&self) -> String {
         match self {
             Self::S3 { endpoint, bucket, prefix, .. } => {
@@ -109,7 +87,6 @@ impl RemoteProfile {
         }
     }
 
-    /// A client for the storage, checking the address and credentials' shape.
     pub fn open(&self, secret: &RemoteSecret) -> Result<Arc<dyn ObjectStore>, String> {
         use quire_sync::remote::Zeroizing;
         match (self, secret) {
@@ -153,22 +130,18 @@ impl RemoteSecret {
     }
 }
 
-/// Which folders a device syncs (`quire-cli sync --only/--exclude`), so a
-/// server can hold just the folders it needs.
-///
-/// A note outside the selection is never written, read or sent from this
-/// device: its absence here is never taken for a delete. A note moved out
-/// of the selection on another device leaves this one (to its trash); one
-/// moved into an unselected folder here is sent as a rename. Widening the
-/// selection fetches the notes it now includes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// Folder prefixes with a trailing `/`; empty: every folder.
     pub only: Vec<String>,
     pub exclude: Vec<String>,
 }
 
-/// A folder name as typed, as a prefix with a trailing `/`.
+const NO_FOLDER: &str = "\u{0}/";
+
+pub(super) fn check_passphrase(passphrase: &str) -> Result<(), String> {
+    if passphrase.chars().count() < 8 { Err("Use a passphrase of at least 8 characters".into()) } else { Ok(()) }
+}
+
 fn norm_folder(f: &String) -> Result<String, String> {
     let t = f.trim().trim_start_matches("./").trim_matches('/');
     if !quire_base::path::Rule::VaultFolder.accepts(t) {
@@ -184,18 +157,11 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 }
 
 impl Selection {
-    /// Folder names as typed (`Work`, `Work/`, `./Work`, `Projects/2026`).
-    /// Names are compared exactly, case included.
     pub fn new(only: &[String], exclude: &[String]) -> Result<Self, String> {
         let list = |v: &[String]| -> Result<Vec<String>, String> { Ok(sorted(v.iter().map(norm_folder).collect::<Result<Vec<_>, _>>()?)) };
         Ok(Self { only: list(only)?, exclude: list(exclude)? })
     }
 
-    /// [`Self::new`] for a selection already stored (maybe written by hand):
-    /// an entry that can't be used is dropped, with a warning, and the rest
-    /// still applies. Such an entry names no folder a vault can hold, so
-    /// dropping it changes nothing that would have synced. If every `only`
-    /// entry is unusable, nothing syncs (never everything) until it is fixed.
     pub fn lenient(only: &[String], exclude: &[String]) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let mut keep = |v: &[String], what: &str| {
@@ -210,8 +176,7 @@ impl Selection {
         };
         let mut sel = Self { only: keep(only, "only"), exclude: keep(exclude, "exclude") };
         if sel.only.is_empty() && !only.is_empty() {
-            // Nothing usable was asked for: hold nothing rather than everything.
-            sel.only = vec!["\u{0}/".into()];
+            sel.only = vec![NO_FOLDER.into()];
             warnings.push("Sync has no usable folder in its only list, so this device syncs nothing until it is fixed.".into());
         }
         (sel, warnings)
@@ -221,8 +186,6 @@ impl Selection {
         self.only.is_empty() && self.exclude.is_empty()
     }
 
-    /// Whether this device syncs `path`. Vault settings (`.quire/shared/`)
-    /// follow their own switch, not the selection.
     pub fn includes(&self, path: &str) -> bool {
         if path.starts_with(SHARED_PREFIX) {
             return true;
@@ -231,7 +194,6 @@ impl Selection {
             && !self.exclude.iter().any(|e| path.starts_with(e.as_str()))
     }
 
-    /// "only Work/, Projects/; not Work/Old/", or "everything".
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if !self.only.is_empty() {
@@ -244,31 +206,19 @@ impl Selection {
     }
 }
 
-/// The vault-settings folder that travels with Quire Sync when allowed.
 pub const SHARED_PREFIX: &str = ".quire/shared/";
-/// The largest file synced from it.
 pub(super) const MAX_SHARED_BYTES: u64 = 10 * 1024 * 1024;
-/// Review history shared between devices (0.10), inside the settings.
 pub(super) const SHARED_REVIEW_PREFIX: &str = ".quire/shared/agent/";
 
-/// Shown in the status bar and Settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SyncStatus {
-    /// Sync isn't set up for this vault.
     #[default]
     Off,
     Syncing,
-    /// Up to date as of this moment.
     Synced(Instant),
-    /// Can't reach the server or the sync folder; will keep trying.
     Offline(String),
-    /// Synced, but the sync folder has files that haven't downloaded yet.
     Waiting(String),
-    /// Something needs the user (wrong token, missing key…).
     Error(String),
-    /// Another Quire process syncs this vault on this device (the app,
-    /// `quire-cli serve --sync` or `sync watch`); this one waits and takes
-    /// over when it stops. Says so in words.
     Elsewhere(String),
 }
 
@@ -290,7 +240,6 @@ pub(super) fn sync_dir(root: &Path) -> PathBuf {
     root.join(".quire").join("sync")
 }
 
-/// How hard a passphrase is stretched (cheap in tests).
 pub(super) const KDF: KdfParams = if cfg!(test) { KdfParams::TEST } else { KdfParams::DEFAULT };
 
 pub(super) fn token_name(space: &SpaceId) -> String {
@@ -301,39 +250,25 @@ pub(super) fn key_name(space: &SpaceId) -> String {
     format!("sync-key-{space}")
 }
 
-/// The vault key in the keychain and its key epoch: the recovery key, or
-/// (0.13, after a device was removed) `e<epoch>:<recovery key>`.
 pub(super) fn parse_key(s: &str) -> Option<(u32, VaultKey)> {
-    let (epoch, rk) = match s.strip_prefix('e').and_then(|r| r.split_once(':')) {
-        Some((e, rk)) => (e.parse().ok()?, rk),
+    let (epoch, recovery_key) = match s.strip_prefix('e').and_then(|r| r.split_once(':')) {
+        Some((epoch, recovery_key)) => (epoch.parse().ok()?, recovery_key),
         None => (0, s),
     };
-    VaultKey::from_recovery_key(rk).ok().map(|k| (epoch, k))
+    VaultKey::from_recovery_key(recovery_key).ok().map(|key| (epoch, key))
 }
 
-/// The newest vault key this device has for `space`.
 pub(super) fn read_key(space: &SpaceId) -> Option<VaultKey> {
     secrets::store().get(&key_name(space)).and_then(|k| parse_key(&k)).map(|(_, k)| k)
 }
 
-/// Where a vault syncs, as chosen in Settings.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SyncTarget {
-    /// A folder another tool keeps the same on every device (the one the
-    /// user picked; Quire works in a `Quire Sync` folder inside it).
     Folder(PathBuf),
-    Server {
-        url: String,
-        token: String,
-    },
-    /// 0.12: S3-compatible storage or a WebDAV folder.
-    Remote {
-        profile: RemoteProfile,
-        secret: RemoteSecret,
-    },
+    Server { url: String, token: String },
+    Remote { profile: RemoteProfile, secret: RemoteSecret },
 }
 
-/// Without the server token (the storage secret hides itself).
 impl std::fmt::Debug for SyncTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -353,13 +288,10 @@ impl SyncTarget {
     }
 }
 
-/// Whether an S3 endpoint wants `bucket.host` URLs (AWS) rather than paths.
 pub fn s3_virtual_hosted_default(endpoint: &str, bucket: &str) -> bool {
     remote::S3Config::default_virtual_hosted(endpoint, bucket)
 }
 
-/// The place a vault syncs with, secrets included (for "Test connection"
-/// on a vault that's set up).
 pub fn sync_target_of(cfg: &SyncConfig) -> Result<SyncTarget, String> {
     let token = secrets::store().get(&token_name(&cfg.space));
     match (&cfg.remote, &cfg.folder) {
@@ -372,9 +304,6 @@ pub fn sync_target_of(cfg: &SyncConfig) -> Result<SyncTarget, String> {
     }
 }
 
-/// "Test connection": can Quire list, write, read and delete there, and
-/// does the storage support conditional writes. For S3 and WebDAV; folders
-/// and servers say whether they're reachable.
 pub fn sync_test(target: &SyncTarget) -> Result<String, String> {
     match target {
         SyncTarget::Remote { profile, secret } => {
@@ -388,17 +317,13 @@ pub fn sync_test(target: &SyncTarget) -> Result<String, String> {
     }
 }
 
-/// A vault that a new device can join.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncVaultInfo {
     pub space: SpaceId,
-    /// Unix seconds.
     pub created: i64,
-    /// "3 devices", "120 changes".
     pub detail: String,
 }
 
-/// Folders that a sync tool on this computer keeps in step, for one-click setup.
 pub fn suggested_sync_folders() -> Vec<(String, PathBuf)> {
     let Some(home) = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()) else { return Vec::new() };
     let mut out: Vec<(String, PathBuf)> = Vec::new();
@@ -408,7 +333,6 @@ pub fn suggested_sync_folders() -> Vec<(String, PathBuf)> {
         }
     };
     add("iCloud Drive", home.join("Library/Mobile Documents/com~apple~CloudDocs"));
-    // macOS puts Dropbox, Google Drive and OneDrive under CloudStorage.
     if let Ok(entries) = std::fs::read_dir(home.join("Library/CloudStorage")) {
         let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
@@ -431,10 +355,7 @@ pub fn suggested_sync_folders() -> Vec<(String, PathBuf)> {
     out
 }
 
-/// `p` with symlinks resolved (macOS's `/var` is `/private/var`), even when
-/// its last parts don't exist yet: the deepest existing folder is resolved
-/// and the rest appended, so two paths compare the same way.
-fn canonical(p: &Path) -> PathBuf {
+fn canonical_even_if_missing(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut cur = p;
     loop {
@@ -451,25 +372,22 @@ fn canonical(p: &Path) -> PathBuf {
     }
 }
 
-/// The `Quire Sync` folder for a picked folder, refusing ones that would
-/// sync the vault into itself.
 pub(super) fn sync_folder_root(chosen: &Path, vault_root: &Path) -> Result<PathBuf, String> {
     if !chosen.is_dir() {
         return Err(format!("{} isn't a folder on this computer", chosen.display()));
     }
     let root = folder::sync_root(chosen);
-    let (r, v) = (canonical(&root), canonical(vault_root));
-    if r.starts_with(&v) {
+    let (sync, vault) = (canonical_even_if_missing(&root), canonical_even_if_missing(vault_root));
+    if sync.starts_with(&vault) {
         return Err("Pick a folder outside this notes folder".into());
     }
-    if v.starts_with(&r) {
+    if vault.starts_with(&sync) {
         return Err("This notes folder is inside that sync folder; pick another one".into());
     }
     Ok(root)
 }
 
 impl SyncConfig {
-    /// Where this vault syncs, in words ("folder …", "server …", "S3 bucket …").
     pub fn transport_label(&self) -> String {
         match (&self.remote, &self.folder) {
             (Some(r), _) => r.describe(),
@@ -478,18 +396,16 @@ impl SyncConfig {
         }
     }
 
-    /// The folders this device syncs; see [`Selection::lenient`].
     pub fn selection(&self) -> Selection {
         self.selection_with_warnings().0
     }
 
-    /// [`Self::selection`] and what was dropped from it, in words.
     pub fn selection_with_warnings(&self) -> (Selection, Vec<String>) {
         Selection::lenient(&self.only, &self.exclude)
     }
 
     pub fn load(root: &Path) -> Option<Self> {
-        let s = std::fs::read_to_string(sync_dir(root).join("config.json")).ok()?;
+        let s = std::fs::read_to_string(sync_dir(root).join(super::CONFIG_FILE)).ok()?;
         let mut v: serde_json::Value = serde_json::from_str(&s).ok()?;
         for alias in [PARTIAL_DEVICE, REMOTE_DEVICE] {
             if let Some(o) = v.as_object_mut()
@@ -508,19 +424,15 @@ impl SyncConfig {
             && let Some(o) = v.as_object_mut()
             && let Some(d) = o.remove("device")
         {
-            // Quire 0.9 can't read this file then, so it shows sync as off
-            // for this vault rather than sync it from an empty state.
             o.insert(PARTIAL_DEVICE.into(), d);
         }
         if self.remote.is_some()
             && let Some(o) = v.as_object_mut()
             && let Some(d) = o.remove("device").or_else(|| o.remove(PARTIAL_DEVICE))
         {
-            // Quire 0.11 and older can't read this file then (they'd take
-            // it for a server with no address), so they show sync as off.
             o.insert(REMOTE_DEVICE.into(), d);
         }
         let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join("config.json"), text.as_bytes(), false).map_err(|e| e.to_string())
+        crate::atomic::write(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), false).map_err(|e| e.to_string())
     }
 }

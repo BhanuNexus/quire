@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Agent activity tab: a lane per agent, runs and their events (`docs/design/0.9.md` §A.9).
-//!
-//! Built from the ledger of this device and, with shared
-//! review history, of the other devices: a timeline with one lane per agent
-//! (grouped by device), then the runs, newest first, each opening to its
-//! events. A run from another device is undone here like one from this one.
-//! "Undo an agent's changes" plans a revert (a dry run listing every step)
-//! before anything is written; the undo keeps edits made since, and turns
-//! the ones it can't merge into a suggestion to review.
 
 use quire_base::dates;
 use std::collections::HashSet;
@@ -21,6 +12,7 @@ use quire_app::agent_state::{Bg, load_activity};
 use quire_app::vault::NotePath;
 use quire_app::workspace::{NoticeLevel, UiRequest};
 
+use crate::design::access::Access;
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::inbox_ui::review_ui::{added, short_time};
@@ -89,21 +81,17 @@ impl Since {
     }
 }
 
-/// UI state kept between frames (in [`FeatureUi`]).
 #[derive(Default)]
 pub(crate) struct ActivityUi {
     range: Range,
     expanded: HashSet<String>,
     agent: Option<String>,
     since: Since,
-    /// A plan being worked out, and the one to show.
     plan_bg: Bg<RevertPlan>,
     plan: Option<(RevertPlan, String)>,
-    /// Title of the plan being worked out.
     pending_title: String,
 }
 
-/// Whether the tab is offered.
 pub(crate) const fn available(ws: &Workspace) -> bool {
     ws.agent_store().is_some()
 }
@@ -179,14 +167,11 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     out
 }
 
-/// One row of the timeline: a device's caption, or an actor's lane on a device.
 enum Row<'a> {
     Device(&'a str),
     Lane { device: &'a str, actor: &'a str, label: &'a str },
 }
 
-/// The timeline's rows: one lane per actor, grouped by device (this device
-/// first) when runs came from other devices too.
 fn rows<'a>(runs: &[&'a Run]) -> Vec<Row<'a>> {
     let mut lanes: Vec<(&str, &str, &str)> =
         runs.iter().map(|r| (r.device_name.as_str(), r.actor_id.as_str(), r.actor_label.as_str())).collect();
@@ -205,8 +190,6 @@ fn rows<'a>(runs: &[&'a Run]) -> Vec<Row<'a>> {
     out
 }
 
-/// The timeline: one lane per actor (per device) over the chosen range.
-/// Returns the run clicked.
 fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette) -> Option<String> {
     let rows = rows(runs);
     let lane_h = 20.0;
@@ -218,7 +201,6 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
     let p = ui.painter_at(rect);
     let t0 = now - range.ms();
     let x_of = |t: i64| rect.left() + label_w + (w - label_w - 4.0) * ((t - t0) as f32 / range.ms() as f32).clamp(0.0, 1.0);
-    // Ticks: every 6 hours, every day, or every week.
     let step = match range {
         Range::Day => 6 * HOUR,
         Range::Week => DAY,
@@ -279,8 +261,6 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
     hit
 }
 
-/// While review history stays on each device, say where runs from other
-/// devices (an agent on a server) would come from.
 fn other_devices_note(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
     if ws.sync.config.is_some() && !ws.sync_shares_state() {
         ui.add_space(space::BASE);
@@ -346,7 +326,6 @@ fn summary(r: &Run) -> String {
 }
 
 fn selector_for(r: &Run) -> RevertSelector {
-    // Suggestions of the run that the person accepted are undone too.
     let proposals = Some(r.proposals()).filter(|p| !p.is_empty());
     match (&r.id, &r.batch) {
         (Some(run), _) => {
@@ -363,7 +342,6 @@ fn selector_for(r: &Run) -> RevertSelector {
     }
 }
 
-/// Whether the person accepted any of `r`'s suggestions (in `runs`).
 fn accepted_any(r: &Run, runs: &[Run]) -> bool {
     let mine = r.proposals();
     !mine.is_empty()
@@ -373,7 +351,6 @@ fn accepted_any(r: &Run, runs: &[Run]) -> bool {
 }
 
 fn start_plan(ws: &mut Workspace, a: &mut ActivityUi, sel: RevertSelector, title: String) {
-    // The plan works from the files: they must hold what is typed first.
     ws.save_open_notes();
     let Some(store) = ws.agent_store().cloned() else { return };
     a.plan = None;
@@ -423,8 +400,6 @@ fn run_card(ui: &mut egui::Ui, ws: &Workspace, a: &mut ActivityUi, r: &Run, runs
                         ws.request_ui(UiRequest::Feature(quire_app::Command::UndoAgentChanges));
                     }));
                 }
-                // The person's own batches (a tag or property rename): undone
-                // from the ledger, also after a restart.
                 if r.kind == ActorKind::Human
                     && r.writes() > 0
                     && let Some(b) = r.batch.clone()
@@ -488,15 +463,12 @@ fn run_card(ui: &mut egui::Ui, ws: &Workspace, a: &mut ActivityUi, r: &Run, runs
         });
 }
 
-/// "Undo an agent's changes" (Activity → the button, a run's "Revert run",
-/// or the command): pick an agent and a time, look at the plan, apply.
 pub(crate) struct RevertOverlay {
     a: ActivityUi,
     done: bool,
 }
 
 impl RevertOverlay {
-    /// The dialog, on a run's selection when one was asked for.
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let mut a = ActivityUi::default();
         if ws.features.agent.activity_loaded.is_none() && !ws.features.agent.activity_bg.busy() {
@@ -558,7 +530,6 @@ impl OverlayView for RevertOverlay {
     }
 }
 
-/// The dialog's body: the agent and time, and the plan once worked out.
 fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i64, pal: &Palette) {
     let mut agents: Vec<(String, String)> = ws
         .features
@@ -581,17 +552,27 @@ fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i
         ui.horizontal_wrapped(|ui| {
             ui.label("Everything");
             let who = agents.iter().find(|(id, _)| Some(id) == a.agent.as_ref()).map_or("", |(_, l)| l.as_str());
-            egui::ComboBox::from_id_salt("quire-revert-agent").selected_text(who).width(120.0).show_ui(ui, |ui| {
-                for (id, l) in &agents {
-                    ui.selectable_value(&mut a.agent, Some(id.clone()), l);
-                }
-            });
+            egui::ComboBox::from_id_salt("quire-revert-agent")
+                .selected_text(who)
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for (id, l) in &agents {
+                        ui.selectable_value(&mut a.agent, Some(id.clone()), l);
+                    }
+                })
+                .response
+                .named("Agent");
             ui.label("did");
-            egui::ComboBox::from_id_salt("quire-revert-since").selected_text(a.since.label()).width(150.0).show_ui(ui, |ui| {
-                for s in Since::ALL {
-                    ui.selectable_value(&mut a.since, s, s.label());
-                }
-            });
+            egui::ComboBox::from_id_salt("quire-revert-since")
+                .selected_text(a.since.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for s in Since::ALL {
+                        ui.selectable_value(&mut a.since, s, s.label());
+                    }
+                })
+                .response
+                .named("Since when");
         });
         let busy = a.plan_bg.busy();
         ui.horizontal_wrapped(|ui| {
@@ -633,7 +614,6 @@ fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i
     }
 }
 
-/// A sample for `layout_check`: a plan with many steps.
 #[cfg(test)]
 impl RevertOverlay {
     pub(crate) fn sample() -> Self {
@@ -651,7 +631,6 @@ impl RevertOverlay {
 
 fn apply_revert(ws: &mut Workspace, a: &mut ActivityUi, plan: &RevertPlan, title: &str) {
     let Some(store) = ws.agent_store().cloned() else { return };
-    // The files must hold the person's latest edits first.
     ws.save_all();
     let report = store.revert_apply(plan, title);
     let mut msg = format!("Undid {} change{}", report.applied, if report.applied == 1 { "" } else { "s" });

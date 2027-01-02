@@ -245,3 +245,27 @@ fn untrusted_notes_are_fenced_and_links_are_resolved() {
         assert!(host.read_text_file(&abs, None, None).is_err());
     }
 }
+
+#[test]
+fn an_answer_quire_did_not_offer_is_not_reported_as_allowed() {
+    use quire_assistant::acp::{AcpHost as _, PermissionOption};
+    let (tmp, _vault, agent) = vault();
+    let a = AcpAgent { command: "scripted-acp".into(), args: Vec::new(), label: "Scripted".into(), env: Vec::new() };
+    let option = |id: &str, kind: &str| PermissionOption { id: id.into(), name: id.into(), kind: kind.into() };
+    let req = PermissionRequest {
+        title: "Run rm -rf build".into(),
+        kind: "execute".into(),
+        detail: String::new(),
+        characters_not_shown: 0,
+        options: vec![option("always", "allow_always"), option("once", "allow_once")],
+    };
+    let mut events = Vec::new();
+    for (answer, accepted) in [("always", false), ("made up", false), ("once", true)] {
+        let mut ask = |_: &PermissionRequest, _: &CancelFlag| Some(answer.to_string());
+        let mut ev = |e: AcpEvent| events.push(e);
+        let mut host =
+            VaultHost { agent: &agent, actor: a.actor("d_test"), root: tmp.path().to_path_buf(), ask: &mut ask, events: &mut ev };
+        assert_eq!(host.permission(&req, &CancelFlag::new()).is_some(), accepted, "{answer}");
+        assert!(matches!(events.last(), Some(AcpEvent::Permission { allowed, .. }) if *allowed == accepted), "{answer}");
+    }
+}

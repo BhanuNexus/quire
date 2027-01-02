@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! An open document: buffer + history + selection + memoized derived data.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,13 +12,9 @@ use quire_vault::NotePath;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocId(pub u64);
 
-/// Derived data, valid for exactly one revision.
-/// The other side of an unresolved merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMerge {
-    /// The file's content as changed elsewhere.
     pub theirs: String,
-    /// Our text merged with theirs, with conflict markers.
     pub merged: String,
     pub conflicts: usize,
 }
@@ -34,7 +29,6 @@ struct Derived {
 
 pub struct Document {
     pub id: DocId,
-    /// `None` for an unsaved scratch document.
     pub path: Option<NotePath>,
     buffer: Buffer,
     history: History,
@@ -42,26 +36,14 @@ pub struct Document {
     revision: u64,
     saved_revision: u64,
     last_edit: Option<Instant>,
-    /// Content as last read from / written to disk, to recognise our own echoes.
     disk_text: Option<Rc<str>>,
-    /// Plain mode: no highlighting or derived data, for very large files.
     pub large: bool,
-    /// An external change arrived while we had unsaved edits.
     pub conflict: bool,
-    /// A change made elsewhere that conflicts with unsaved edits here.
     pub pending_merge: Option<PendingMerge>,
-    /// Created as "Untitled": the file takes its name from the first line
-    /// until the user renames it themselves.
     pub auto_name: bool,
     derived: RefCell<Derived>,
-    /// (revision after the edit, line deltas) for views that keep per-line state.
     line_log: Vec<(u64, Vec<LineDelta>)>,
-    /// Who the next save's version is from, when it isn't plain typing (a
-    /// person accepting an agent's suggestion). `Workspace::save` takes it
-    /// and writes it next to the history snapshot.
     pub next_save_provenance: Option<quire_agent::Provenance>,
-    /// After a failed save: when autosave tries again, and how many saves
-    /// failed in a row (the wait doubles, up to half a minute).
     pub(crate) save_retry: Option<(Instant, u32)>,
 }
 
@@ -90,8 +72,6 @@ impl Document {
         }
     }
 
-    /// Line-structure changes after revision `since`, oldest first. `None`
-    /// when the log no longer reaches back that far (rebuild from scratch).
     pub fn line_deltas_since(&self, since: u64) -> Option<Vec<LineDelta>> {
         if since == self.revision {
             return Some(Vec::new());
@@ -124,7 +104,6 @@ impl Document {
 
     pub fn set_selection(&mut self, sel: Selection) {
         if sel != self.selection {
-            // Moving the caret ends a typing burst.
             self.history.seal();
         }
         self.selection = sel.clamp(self.buffer.len_chars());
@@ -144,8 +123,6 @@ impl Document {
             None => "Scratchpad".into(),
         }
     }
-
-    // ------------------------------------------------------------- editing
 
     pub fn apply(&mut self, tx: Transaction, kind: EditKind) -> Result<(), TransactionError> {
         if tx.is_empty() {
@@ -209,7 +186,6 @@ impl Document {
         let mut deltas = Vec::new();
         for tx in &step.transactions {
             deltas.extend(tx.line_deltas(&self.buffer));
-            // History only holds transactions it produced against this buffer.
             let applied = tx.apply(&mut self.buffer);
             debug_assert!(applied.is_ok(), "{applied:?}");
         }
@@ -219,8 +195,6 @@ impl Document {
         true
     }
 
-    /// Adapter for widgets that edit a `String` directly (egui's TextEdit):
-    /// diff against the buffer and apply the minimal change.
     pub fn apply_widget_text(&mut self, new_text: &str, new_sel: Selection) {
         let old = self.text();
         if *old == *new_text {
@@ -229,7 +203,6 @@ impl Document {
         }
         let (start, old_end, new_end) = minimal_diff(&old, new_text);
         let inserted: String = new_text.chars().skip(start).take(new_end - start).collect();
-        // Only edits at the caret coalesce into a typing burst.
         let caret = self.selection.head;
         let kind = match (old_end - start, new_end - start) {
             (0, n) if n <= 2 && start == caret && !inserted.contains('\n') => EditKind::Insert,
@@ -240,14 +213,11 @@ impl Document {
         self.apply_own(tx, kind);
     }
 
-    /// Replace everything (external reload) as one undoable step.
     pub fn reload(&mut self, text: &str) {
         self.replace_minimally(text);
         self.mark_saved(text);
     }
 
-    /// Change the text to `new` with the smallest line edits, so the caret
-    /// and undo history stay meaningful. Undoable.
     pub fn replace_minimally(&mut self, new: &str) {
         let old = self.text();
         if *old == *new {
@@ -258,8 +228,6 @@ impl Document {
         self.apply_own(tx, EditKind::Other);
     }
 
-    /// Record what is on disk now without marking our edits saved (after a
-    /// merge, our text still has to be written).
     pub fn set_disk_base(&mut self, disk_text: &str) {
         self.disk_text = Some(Rc::from(disk_text));
     }
@@ -270,17 +238,13 @@ impl Document {
         self.conflict = false;
     }
 
-    /// Content as last read from or written to disk.
     pub fn disk_text(&self) -> Option<Rc<str>> {
         self.disk_text.clone()
     }
 
-    /// Whether `content` is what we last read or wrote (an echo of our own save).
     pub fn matches_disk(&self, content: &str) -> bool {
         self.disk_text.as_deref() == Some(content)
     }
-
-    // ------------------------------------------------------------- derived data
 
     fn derived(&self) -> std::cell::RefMut<'_, Derived> {
         let mut d = self.derived.borrow_mut();
@@ -290,12 +254,10 @@ impl Document {
         d
     }
 
-    /// Full text, materialised once per revision.
     pub fn text(&self) -> Rc<str> {
         self.derived().text.clone().expect("text is always set")
     }
 
-    /// Style runs for highlighting (empty in plain mode).
     pub fn style_runs(&self) -> Rc<Vec<StyleRun>> {
         let mut d = self.derived();
         if d.runs.is_none() {
@@ -318,22 +280,18 @@ impl Document {
         self.extracted().headings.clone()
     }
 
-    /// (line, column) of the caret, 1-based for display.
     pub fn caret_line_col(&self) -> (usize, usize) {
         let (l, c) = self.buffer.line_col(self.selection.head);
         (l + 1, c + 1)
     }
 
-    /// Byte offset → char offset helper for jumping to headings/search hits.
     pub fn byte_to_char(&self, byte: usize) -> usize {
         self.buffer.byte_to_char(byte)
     }
 }
 
-/// Common prefix/suffix diff in chars → (start, `old_end`, `new_end`).
 fn minimal_diff(old: &str, new: &str) -> (usize, usize, usize) {
     let prefix_bytes = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-    // Back up to a char boundary in both strings.
     let mut p = prefix_bytes;
     while !old.is_char_boundary(p) || !new.is_char_boundary(p) {
         p -= 1;

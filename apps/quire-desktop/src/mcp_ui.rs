@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Connections: connect AI apps to this vault (`docs/design/0.9.md` §7.2), the
-//! MCP server over HTTP, tokens, requests from apps that want access, and
-//! "Capture web page…".
-//!
-//! The HTTP server runs in the app while `[mcp_http] enabled` is on; this
-//! file gives `quire-app` the factory that starts it (registered when the
-//! UI state is first made, at start).
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -24,6 +17,7 @@ use quire_mcp::http::{HttpConfig, HttpServer};
 use quire_mcp::tokens::{Kind, Scopes, TokenStore, parse_expiry};
 use quire_mcp::{Server, ServerConfig};
 
+use crate::design::access::Access;
 use crate::design::parts::primary_button;
 use crate::design::tokens::{font, space};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -31,17 +25,14 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 pub(crate) struct McpUi {
     token_name: String,
     scope_propose: bool,
     scope_write: bool,
     scope_ask: bool,
     expiry: &'static str,
-    /// A token just made, shown once.
     new_token: Option<String>,
     message: Option<String>,
-    /// The person accepted that another address reaches the vault.
     network_ok: bool,
     bind_text: String,
     consent: Option<ConsentDialog>,
@@ -67,7 +58,6 @@ impl Default for McpUi {
     }
 }
 
-/// The HTTP server, as `quire-app` sees it.
 struct Host {
     _http: HttpServer,
     url: String,
@@ -109,19 +99,13 @@ fn start_host(s: &McpHttpSettings, v: HostVault) -> Result<Box<dyn McpHost>, Str
     cfg.bind = bind;
     cfg.public_url.clone_from(&s.public_url);
     let consent = cfg.consent.clone();
-    // Over HTTP, what a client may do depends on its token's scopes. The
-    // workspace's index, not a second one: each client searches it through
-    // its own view.
     quire_mcp::require_folder(&v.root)?;
     let watcher = VaultWatcher::start(&v.root.canonicalize().map_err(|e| e.to_string())?).ok();
-    // Without the keys of folders unlocked in the app: over HTTP a locked
-    // folder stays locked, as for `quire-cli serve`.
     let vault = v.vault.without_keys();
     let state_dir = quire_mcp::instructions::state_dir(&vault);
     let srv = Server::with_shared_index(
         vault,
         watcher,
-        // The built-in prompts and the person's AI for `ask` in model mode.
         ServerConfig {
             allow_write: true,
             prompts: quire_assistant::prompts::mcp_defs(),
@@ -135,7 +119,6 @@ fn start_host(s: &McpHttpSettings, v: HostVault) -> Result<Box<dyn McpHost>, Str
     Ok(Box::new(Host { url: http.urls().resource.clone(), _http: http, consent }))
 }
 
-/// Whether the tab is offered.
 pub(crate) fn available(ws: &Workspace) -> bool {
     ws.vault_root().is_some()
 }
@@ -146,20 +129,18 @@ fn section(ui: &mut egui::Ui, pal: &Palette, title: &str) {
     ui.add_space(space::TIGHT);
 }
 
-/// A command line with a Copy button.
 fn snippet(ui: &mut egui::Ui, pal: &Palette, label: &str, text: &str) {
     ui.label(RichText::new(label).color(pal.muted));
     ui.horizontal(|ui| {
         let mut shown = text.to_string();
         let w = (ui.available_width() - 70.0).max(120.0);
-        ui.add(TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(w).interactive(true));
+        ui.add(TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(w).interactive(true)).named("Text to copy");
         if ui.button("Copy").clicked() {
             ui.ctx().copy_text(text.to_string());
         }
     });
 }
 
-/// `quire-cli`, next to this app when it was installed with it.
 fn cli_path() -> String {
     let name = if cfg!(windows) { "quire-cli.exe" } else { "quire-cli" };
     std::env::current_exe()
@@ -176,7 +157,6 @@ fn quote(s: &str) -> String {
 pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let me = &mut st.mcp;
-    // An app asking to connect (the status bar's item opens this tab).
     if me.consent.is_none()
         && let Some(p) = ws.features.mcp.pending.first()
     {
@@ -236,12 +216,12 @@ fn body(
     changed |= ui.checkbox(&mut ws.settings.mcp_http.enabled, "Serve this vault over HTTP while Quire is open").changed();
     ui.horizontal(|ui| {
         ui.label("Port");
-        changed |= ui.add(egui::DragValue::new(&mut ws.settings.mcp_http.port).range(1024..=65535)).changed();
+        changed |= ui.add(egui::DragValue::new(&mut ws.settings.mcp_http.port).range(1024..=65535)).named("Port").changed();
         ui.label("Address");
         if me.bind_text.is_empty() {
             me.bind_text.clone_from(&ws.settings.mcp_http.bind);
         }
-        ui.add(TextEdit::singleline(&mut me.bind_text).desired_width(120.0));
+        ui.add(TextEdit::singleline(&mut me.bind_text).desired_width(120.0)).named("Address to listen on");
     });
     let wanted: Option<IpAddr> = me.bind_text.trim().parse().ok();
     match wanted {
@@ -274,6 +254,7 @@ fn body(
                     .hint_text("https://notes.example.com (behind a proxy or tunnel)")
                     .desired_width(320.0),
             )
+            .named("Public URL")
             .changed();
     });
     match (&ws.features.mcp.url(), &ws.features.mcp.error) {
@@ -376,7 +357,9 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
                 for (v, l) in [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year"), ("never", "never expires")] {
                     ui.selectable_value(&mut me.expiry, v, l);
                 }
-            });
+            })
+            .response
+            .named("When the token expires");
         if ui.button("Create token").clicked() {
             let mut scopes = vec!["notes:read"];
             if me.scope_propose {
@@ -405,7 +388,7 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
         ui.label(RichText::new("Copy it now: Quire shows it only once.").color(pal.warn));
         ui.horizontal(|ui| {
             let mut shown = t.clone();
-            ui.add(TextEdit::singleline(&mut shown).code_editor().desired_width(420.0));
+            ui.add(TextEdit::singleline(&mut shown).code_editor().desired_width(420.0)).named("New token");
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(t);
             }
@@ -419,7 +402,6 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
     }
 }
 
-/// "`<app>` wants to use your notes": approve or deny.
 pub(crate) struct ConsentDialog {
     prompt: ConsentPrompt,
     error: Option<String>,
@@ -431,7 +413,6 @@ impl ConsentDialog {
     }
 }
 
-/// One sentence about where agents may write in this vault.
 fn zones_sentence(ws: &Workspace) -> String {
     let policy = ws.agent_store().map_or_default(AgentStore::policy);
     let direct: Vec<String> = policy.zones.iter().filter(|z| z.mode == quire_app::agent::Mode::Direct).map(|z| z.path.clone()).collect();
@@ -507,7 +488,6 @@ impl OverlayView for ConsentDialog {
     }
 }
 
-/// "Capture web page…": a URL into `raw/`.
 #[derive(Default)]
 pub(crate) struct CaptureDialog {
     url: String,
@@ -517,7 +497,6 @@ pub(crate) struct CaptureDialog {
 }
 
 impl CaptureDialog {
-    /// The dialog for `Command::CaptureWebPage` (`registry::UiTarget::Overlay`).
     pub(crate) fn make(_ws: &mut Workspace) -> Box<dyn OverlayView> {
         Box::<Self>::default()
     }
@@ -609,7 +588,6 @@ impl OverlayView for CaptureDialog {
     }
 }
 
-/// Dialog `i` for `layout_check`, in its interesting states.
 #[cfg(test)]
 pub(crate) fn layout_sample(i: usize) -> crate::overlays::Overlay {
     use crate::overlays::Overlay;

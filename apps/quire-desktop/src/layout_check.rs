@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Every dialog keeps its size and stays on screen.
-//!
-//! An egui `Area` (and so a `Modal`) lays its contents out in the rect it
-//! measured last frame. A widget that fills the available height (a vertical
-//! separator, a scroll area that doesn't shrink, `available_size()`) then
-//! measures at least last frame's size plus spacing, so the dialog grows a
-//! little on every repaint: scrolling or moving the mouse made Version
-//! history creep off the screen. These tests run each overlay for many frames
-//! with scrolling and pointer movement, on a normal and a small window, and
-//! fail if any area changes size once settled or doesn't fit the window.
 
 use std::fmt::Write as _;
 
@@ -21,7 +11,6 @@ use crate::dialogs::{FolderMode, FolderState, HistoryState, ProjectState, Publis
 use crate::overlays::{Mode, Overlay};
 use crate::theme;
 
-/// `n` numbered lines (`{}` in `pattern` is the number).
 fn lines(n: u32, pattern: &str) -> String {
     (0..n).fold(String::new(), |mut s, i| {
         let _ = writeln!(s, "{}", pattern.replace("{}", &i.to_string()));
@@ -29,7 +18,6 @@ fn lines(n: u32, pattern: &str) -> String {
     })
 }
 
-/// The test workspace, with on-device AI's experimental switch on or off.
 pub(crate) fn workspace_with(experimental: bool) -> Workspace {
     let long: String = lines(300, "Line {} of a long note");
     let notes: Vec<(String, String)> = (0..40)
@@ -42,7 +30,6 @@ pub(crate) fn workspace_with(experimental: bool) -> Workspace {
     let mut ws = Workspace::new(settings);
     ws.attach_vault(Vault::in_memory(&files));
     ws.index().flush();
-    // Sixty versions, each further from the current text: a long list and a long diff.
     let path = NotePath::new("Long.md");
     let now = quire_base::time::now_ms();
     for i in 1..=60_u32 {
@@ -73,10 +60,10 @@ pub(crate) fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
         ("quick open", Overlay::palette(Mode::Notes)),
         ("tasks", Overlay::palette(Mode::Tasks)),
         ("new note from template", Overlay::palette(Mode::Templates)),
-        ("quick capture", Overlay::Capture { text: String::new(), focused: false, minimize: false }),
+        ("quick capture", Overlay::Capture { text: String::new(), focused: false, minimize_after: false }),
         (
             "quick capture: long text",
-            Overlay::Capture { text: lines(40, "Captured line {} with some words"), focused: false, minimize: true },
+            Overlay::Capture { text: lines(40, "Captured line {} with some words"), focused: false, minimize_after: true },
         ),
         ("rename", Overlay::Rename { input: "Long".into(), focused: false }),
         ("delete", Overlay::ConfirmDelete),
@@ -104,7 +91,6 @@ pub(crate) fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
     for (name, st) in SettingsState::every_tab() {
         v.push((name, Overlay::Settings(Box::new(st))));
     }
-    // Every feature dialog, from each feature area's block in the registry.
     v.extend(crate::registry::layout_samples(ws));
     for step in 0..crate::dialogs::TOUR_STEPS {
         v.push(("tour", Overlay::Tour { step }));
@@ -112,9 +98,6 @@ pub(crate) fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
     v
 }
 
-/// What kind of dialog `o` is: the variant's name, the palette's mode, or
-/// the type of a dialog in its own file. No `_` arm: a new variant of
-/// `Overlay` or `Mode` doesn't compile until it is named here.
 fn kind(o: &Overlay) -> String {
     let name = match o {
         Overlay::Palette { mode, .. } => match mode {
@@ -141,7 +124,6 @@ fn kind(o: &Overlay) -> String {
     name.to_string()
 }
 
-/// The names written in `enum <name> { … }` of `src`: one variant per line.
 fn variants(src: &str, name: &str) -> Vec<String> {
     let start = src.find(&format!("enum {name} {{")).unwrap_or_else(|| panic!("enum {name} is in the source"));
     let body = &src[start..];
@@ -153,7 +135,6 @@ fn variants(src: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every type in the crate's source with `impl OverlayView for <type>`.
 fn overlay_views(dir: &std::path::Path, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten() {
         let path = entry.path();
@@ -172,8 +153,6 @@ fn overlay_views(dir: &std::path::Path, out: &mut Vec<String>) {
     }
 }
 
-/// Every variant of `Overlay` (each palette mode on its own) and every
-/// `OverlayView` in the crate has at least one sample in [`overlays`].
 #[test]
 fn every_kind_of_dialog_has_a_sample() {
     let mut ws = workspace_with(false);
@@ -189,7 +168,6 @@ fn every_kind_of_dialog_has_a_sample() {
 }
 
 fn input(screen: Rect, frame: usize) -> RawInput {
-    // Wander the pointer over the dialog and scroll down, then back up.
     let t = frame as f32;
     let pos = Pos2::new(screen.center().x + (t * 37.0) % 300.0 - 150.0, screen.center().y + (t * 23.0) % 200.0 - 100.0);
     let mut events = vec![Event::PointerMoved(pos)];
@@ -210,8 +188,6 @@ fn dialogs_keep_their_size_and_fit_the_window() {
     check_dialogs(false, |_| true);
 }
 
-/// With on-device AI's experimental switch on, the dialogs that change
-/// with it (Set up AI and Settings) too.
 #[test]
 fn on_device_dialogs_keep_their_size_and_fit_the_window() {
     check_dialogs(true, |name| name.starts_with("set up AI") || name.starts_with("settings: "));
@@ -241,7 +217,6 @@ fn check_dialogs(experimental: bool, wanted: impl Fn(&str) -> bool) {
                 rects.sort_by_key(|(l, _)| l.id.value());
                 sizes.push(rects);
             }
-            // After a few frames to settle, nothing may change size.
             let settled = &sizes[10];
             'frames: for (frame, now) in sizes.iter().enumerate().skip(11) {
                 for (layer, r) in now {
@@ -259,7 +234,6 @@ fn check_dialogs(experimental: bool, wanted: impl Fn(&str) -> bool) {
                     }
                 }
             }
-            // And all of it on screen, so every button can be reached.
             if std::env::var("QUIRE_LAYOUT_DEBUG").is_ok() {
                 eprintln!("{name} {size:?} {:?}", sizes.last().unwrap().iter().map(|(_, r)| *r).collect::<Vec<_>>());
             }
@@ -274,9 +248,6 @@ fn check_dialogs(experimental: bool, wanted: impl Fn(&str) -> bool) {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Every registered panel tab (offered or not) draws without growing from
-/// frame to frame, in a narrow and a wide panel; the Settings tabs also with
-/// on-device AI's experimental switch on.
 #[test]
 fn feature_tabs_keep_their_size() {
     let mut failures = Vec::new();
@@ -316,8 +287,6 @@ fn feature_tabs_keep_their_size() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// 0.12: Home draws every section, with a full vault, at three window sizes
-/// without changing size from frame to frame or leaving the window.
 #[test]
 fn home_page_keeps_its_size() {
     use crate::surfaces::Surface;
@@ -356,8 +325,6 @@ fn home_page_keeps_its_size() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// 0.12: Settings → Toolbar while the small toolbar's own buttons are
-/// edited keeps its size, with the defaults and with a custom list.
 #[test]
 fn toolbar_settings_for_the_floating_bar_keep_their_size() {
     let tab = crate::registry::SETTINGS_TABS.iter().find(|t| t.id == "toolbar").expect("the Toolbar tab");
@@ -396,8 +363,6 @@ fn toolbar_settings_for_the_floating_bar_keep_their_size() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// 0.13: Settings → Links, with Dendron on and several custom types, keeps its size at
-/// two widths in both themes; what it saves survives a reload and leaves vault.toml's other text alone.
 #[test]
 fn links_settings_keep_their_size_and_save_what_they_show() {
     let tab = crate::registry::SETTINGS_TABS.iter().find(|t| t.id == "links").expect("the Links tab");
@@ -450,7 +415,6 @@ fn links_settings_keep_their_size_and_save_what_they_show() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Every piece of text drawn in `out`.
 fn drawn_text(out: &egui::FullOutput) -> String {
     fn walk(shape: &egui::Shape, into: &mut String) {
         match shape {
@@ -469,7 +433,6 @@ fn drawn_text(out: &egui::FullOutput) -> String {
     text
 }
 
-/// What Set up AI and Settings → AI show, with the pack off and on.
 fn on_device_screens(pack: bool) -> (String, String, Workspace) {
     let mut ws = workspace_with(false);
     ws.settings.ai_local.pack = pack;
@@ -504,16 +467,10 @@ fn on_device_screens(pack: bool) -> (String, String, Workspace) {
     (onboarding, settings, ws)
 }
 
-/// 0.14, the on-device AI pack (`docs/design/0.14-local-ai.md` §3.8): with
-/// the pack off, Set up AI offers "On this computer" (which opens the pack's
-/// dialog) and Settings → AI one "Turn on on-device AI…" button, no model
-/// rows, and nothing starts the engine. With it on, the rows are there,
-/// Qwen 3.5 among the writing models, and nothing says "Experimental" or
-/// "coming".
 #[test]
 fn on_device_rows_follow_the_pack() {
     if std::env::var_os(quire_app::settings::EXPERIMENTAL_ENV).is_some() {
-        return; // the switch is on for this process
+        return;
     }
     let (onboarding, settings, ws) = on_device_screens(false);
     assert!(
@@ -537,8 +494,6 @@ fn on_device_rows_follow_the_pack() {
     }
 }
 
-/// Settings → AI with the pack off says only what this build and computer
-/// offer, and offers the button only when something can be turned on.
 #[test]
 fn the_off_text_follows_what_can_be_offered() {
     use quire_app::ai::pack::{Offered, PACK_ROWS, PackKind, PackOffer, off_text};
@@ -593,9 +548,6 @@ fn the_off_text_follows_what_can_be_offered() {
     }
 }
 
-/// 0.11: the formatting toolbar keeps its size from frame to frame, wraps
-/// in a narrow window instead of overflowing, and the floating toolbar
-/// stays on screen wherever the selection is.
 #[test]
 fn toolbars_keep_their_size_and_fit_the_window() {
     let mut failures = Vec::new();
@@ -624,7 +576,6 @@ fn toolbars_keep_their_size_and_fit_the_window() {
         if sizes[10..].iter().any(|s| (s.y - sizes[10].y).abs() > 0.5 || s.x > width + 0.5) {
             failures.push(format!("toolbar at width {width}: {:?}", &sizes[10..]));
         }
-        // The floating toolbar near each corner of the window.
         for at in [Pos2::new(0.0, 0.0), Pos2::new(width - 2.0, 0.0), Pos2::new(width - 2.0, 580.0), Pos2::new(10.0, 300.0)] {
             let sel = Rect::from_min_size(at, Vec2::new(2.0, 18.0));
             let ctx = egui::Context::default();

@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Ask your notes" (`docs/design/0.9.md` §C.4): a question, optionally what you expect,
-//! the evidence grouped by topic, then the answer with its sources, or
-//! "Not found in your notes" with the nearest passages. An answer can be
-//! saved as a note whose citations Quire keeps checking.
-//!
-//! Moved out of `overlays.rs`; opened by `UiRequest::Ask`.
 
 use std::collections::HashSet;
 
@@ -15,25 +9,21 @@ use quire_app::ask_state::AskStep;
 use quire_app::intel::Source;
 use quire_app::vault::NotePath;
 
+use crate::design::access::text_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// Puts a sample state into the workspace (layout checks).
 type Preset = fn(&mut Workspace);
 
 pub(crate) struct AskOverlay {
     focused: bool,
-    /// Evidence groups opened up.
     expanded: HashSet<usize>,
     preset: Option<Preset>,
-    /// Where Save as note saves (read once: it looks at the agent policy).
     folder: &'static str,
 }
 
 impl AskOverlay {
-    /// The dialog for Ask (Ctrl+Shift+A): a fresh question, keeping the last
-    /// one's text so it can be refined.
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let before = ws.settings.trust.ask_before_tell;
         if ws.ask.answer.is_some() || ws.ask.step != AskStep::Question {
@@ -54,7 +44,6 @@ impl AskOverlay {
     }
 }
 
-/// `Note › Heading`.
 fn place(s: &Source) -> String {
     let stem = s.path.stem();
     match &s.heading {
@@ -63,10 +52,8 @@ fn place(s: &Source) -> String {
     }
 }
 
-/// One line of a passage, for lists.
 fn excerpt(s: &Source, n: usize) -> String {
     let mut body: String = s.body().split_whitespace().collect::<Vec<_>>().join(" ");
-    // The passage starts with its heading, already shown above it.
     for h in s.heading.iter().map(String::as_str).chain([s.path.stem()]) {
         if let Some(rest) = body.strip_prefix(h).filter(|r| r.starts_with(' ')) {
             body = rest.trim_start().to_string();
@@ -81,7 +68,6 @@ fn small(text: impl Into<String>, pal: &Palette) -> RichText {
     RichText::new(text).size(font::SMALL).color(pal.muted)
 }
 
-/// A passage the person can click to open.
 fn source_row(ui: &mut egui::Ui, s: &Source, quote: Option<&str>, pal: &Palette, open: &mut Option<(NotePath, usize)>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{}.", s.n)).size(font::SMALL).color(pal.muted));
@@ -108,7 +94,6 @@ impl OverlayView for AskOverlay {
         let mut insert = false;
         let mut save = false;
         if ws.ask.pending() {
-            // Often enough for the answer to read as it is written.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         crate::design::parts::dialog(ctx, "quire-ask", pal).show(ctx, |ui| {
@@ -180,8 +165,7 @@ impl OverlayView for AskOverlay {
                                             c.members.len(),
                                             if c.members.len() == 1 { "" } else { "s" }
                                         );
-                                        if ui
-                                            .add(egui::Label::new(RichText::new(head).color(pal.strong)).sense(egui::Sense::click()))
+                                        if text_button(ui, egui::Label::new(RichText::new(head).color(pal.strong)), pal)
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {
@@ -325,13 +309,11 @@ impl OverlayView for AskOverlay {
     }
 
     fn closed(&mut self, ws: &mut Workspace) {
-        // Closing stops an answer still being written.
         ws.stop_ask();
         ws.ask.open = false;
     }
 }
 
-/// Sample states for `layout_check`.
 #[cfg(test)]
 pub(crate) mod samples {
     use quire_app::Workspace;

@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Agenda (right panel and sidebar): reminders, overdue, today with its
-//! time blocks, and the next seven days (`docs/design/0.9.md` §E.2). Also draws task
-//! rows and the agenda and timeline layouts of `quire-view` blocks, the planning
-//! widgets under note lines, and hosts the planning dialogs.
-//!
-//! Registered in `registry.rs`.
 
 use egui::{Color32, Id, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use quire_app::Workspace;
@@ -16,32 +10,24 @@ use quire_app::tasks_state::{Action, PlanWidget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime, Time};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 #[derive(Default)]
 pub(crate) struct AgendaUi {
-    /// Sections the person folded.
     folded: std::collections::HashSet<&'static str>,
-    /// 0.11: list, board, calendar or time.
     mode: crate::task_ui::AgendaMode,
-    /// The calendar's month (year, month); `None` is this month.
     month: Option<(i32, u32)>,
-    /// The time report's week (a day in it); `None` is this week.
     week: Option<Date>,
 }
 
-/// Whether the tab is offered.
 pub(crate) fn available(ws: &Workspace) -> bool {
     ws.vault().is_some()
 }
 
-// ---------------------------------------------------------------- helpers
-
-/// A small priority mark: ▲ red for highest/high, ▲ for medium, ▼ for low.
 fn priority_mark(ui: &mut Ui, pal: &Palette, p: Option<u8>) {
     let (glyph, color, tip) = match p {
         Some(0) => ("▲", pal.danger, "highest priority"),
@@ -54,7 +40,6 @@ fn priority_mark(ui: &mut Ui, pal: &Palette, p: Option<u8>) {
     ui.label(RichText::new(glyph).size(font::CAPTION).color(color)).on_hover_text(tip);
 }
 
-/// "today", "tomorrow", "in 3 days", "2 days ago", "Mon 9".
 pub(crate) fn relative(date: Date, today: Date) -> String {
     match dates::days_between(today, date) {
         0 => "today".into(),
@@ -71,36 +56,47 @@ fn note_name(path: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// One task row: checkbox, priority, text (opens the note), details below.
-/// Returns (toggled, opened).
-/// `timer`: the workspace and note, for the ▶ timer button (0.11).
-fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, timer: Option<(&Workspace, &str)>) -> (bool, bool) {
-    let mut toggled = false;
-    let mut opened = false;
+#[derive(Default)]
+struct RowClicks {
+    toggled: bool,
+    opened: bool,
+}
+
+const fn is_task_note(task: &Task) -> bool {
+    const OFFSET_OF_THE_WHOLE_NOTE: usize = 0;
+    task.offset == OFFSET_OF_THE_WHOLE_NOTE
+}
+
+fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, timer: Option<(&Workspace, &str)>) -> RowClicks {
+    let mut clicks = RowClicks::default();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::TIGHT;
         if let Some((ws, path)) = timer.filter(|_| !task.done) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                // Clear of the scroll bar.
                 ui.add_space(space::ROOMY);
-                let line = (task.offset != 0).then_some((task.offset, task.text.as_str()));
+                let line = (!is_task_note(task)).then_some((task.offset, task.text.as_str()));
                 crate::task_ui::timer_button(ui, ws, pal, &NotePath::new(path), line, &task.text);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                    row_body(ui, pal, task, detail, strike, &mut toggled, &mut opened);
+                    row_body(ui, pal, task, detail, strike, &mut clicks);
                 });
             });
             return;
         }
-        row_body(ui, pal, task, detail, strike, &mut toggled, &mut opened);
+        row_body(ui, pal, task, detail, strike, &mut clicks);
     });
-    (toggled, opened)
+    clicks
 }
 
-fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, toggled: &mut bool, opened: &mut bool) {
+fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, clicks: &mut RowClicks) {
     {
         let mut done = task.done;
-        if ui.checkbox(&mut done, "").on_hover_text(if task.done { "Mark not done" } else { "Mark done" }).changed() {
-            *toggled = true;
+        if ui
+            .checkbox(&mut done, "")
+            .named(&format!("Done: {}", task.text))
+            .on_hover_text(if task.done { "Mark not done" } else { "Mark done" })
+            .changed()
+        {
+            clicks.toggled = true;
         }
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
@@ -114,13 +110,12 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
                 if strike || task.done {
                     text = text.strikethrough();
                 }
-                if ui
-                    .add(egui::Label::new(text).sense(Sense::click()))
+                if text_button(ui, egui::Label::new(text), pal)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Open the note at this task")
                     .clicked()
                 {
-                    *opened = true;
+                    clicks.opened = true;
                 }
                 if task.recurrence.is_some() {
                     ui.label(RichText::new("↻").size(font::SMALL).color(pal.muted))
@@ -134,7 +129,6 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
     }
 }
 
-/// A small triangle: down when open, right when folded (the UI font has no triangle glyphs).
 pub(crate) fn disclosure(ui: &mut Ui, open: bool, color: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), Sense::hover());
     let c = r.center();
@@ -165,7 +159,8 @@ fn fold_header(
         })
         .response
         .interact(Sense::click());
-    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    let name = format!("{} {title}, {count}", if open { "Hide" } else { "Show" });
+    if r.pressable(ui, &name, pal).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         if open {
             st.folded.insert(key);
         } else {
@@ -175,8 +170,6 @@ fn fold_header(
     ui.add_space(space::HAIR);
     open
 }
-
-// ---------------------------------------------------------------- the tab
 
 pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
@@ -204,7 +197,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             }
         });
     });
-    // 0.11: the running timer, and list / board / calendar / time.
     crate::task_ui::timer_strip(ui, ws, pal);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = space::TIGHT;
@@ -248,7 +240,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     }
     let task_notes: Vec<_> = ws.task_notes().into_iter().filter(|(_, n)| !n.task.done).collect();
     egui::ScrollArea::vertical().id_salt("quire-agenda").auto_shrink([false, false]).show(ui, |ui| {
-        // Reminders that came due (and missed ones).
         let reminders: Vec<_> = ws.features.tasks.reminders.active().into_iter().cloned().collect();
         let mut snooze = None;
         let mut dismiss = None;
@@ -257,7 +248,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = space::SNUG;
                     ui.label(RichText::new(r.at.render("%H:%M")).size(font::SMALL).color(pal.warn).monospace());
-                    let label = ui.add(egui::Label::new(RichText::new(&r.text).color(pal.text)).sense(Sense::click()));
+                    let label = text_button(ui, egui::Label::new(RichText::new(&r.text).color(pal.text)), pal);
                     if label.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the note at this task").clicked() {
                         open = Some((NotePath::new(&r.path), r.offset));
                     }
@@ -284,11 +275,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
         if !agenda.overdue.is_empty() && fold_header(ui, st, pal, "overdue", "Overdue", agenda.overdue.len(), Some(pal.danger)) {
             for i in &agenda.overdue {
                 let detail = format!("due {} · {}", relative(i.date, today), note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
@@ -301,11 +292,11 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 let when = if i.date < today { format!("scheduled {}", relative(i.date, today)) } else { i.when.label().to_string() };
                 let next = i.next.map_or_default(|n| format!(" · next {}", relative(n, today)));
                 let detail = format!("{when} · {}{next}", note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
@@ -329,16 +320,15 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 }
                 let next = i.next.map_or_default(|n| format!(" · then {}", relative(n, today)));
                 let detail = format!("{} · {}{next}", i.when.label(), note_name(&i.path));
-                let (t, o) = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
-                if t {
+                let clicks = task_row(ui, pal, &i.task, &detail, false, Some((&*ws, i.path.as_str())));
+                if clicks.toggled {
                     toggle = Some((NotePath::new(&i.path), i.task.clone()));
                 }
-                if o {
+                if clicks.opened {
                     open = Some((NotePath::new(&i.path), i.task.offset));
                 }
             }
         }
-        // 0.11: open task notes as cards.
         if !task_notes.is_empty() && fold_header(ui, st, pal, "task-notes", "Task notes", task_notes.len(), None)
             && let Some(p) = crate::task_ui::note_cards(ui, ws, pal, &task_notes)
         {
@@ -356,11 +346,9 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
     finish(ws, out, toggle, open)
 }
 
-/// Do what the tab asked for: tick a task, open a note.
 fn finish(ws: &mut Workspace, mut out: PanelOut, toggle: Option<(NotePath, Task)>, open: Option<(NotePath, usize)>) -> PanelOut {
     if let Some((path, task)) = toggle {
-        // A checkbox is never at byte 0 of a note; offset 0 is a task note (`type: task`).
-        if task.offset == 0 {
+        if is_task_note(&task) {
             ws.plan_request(Action::ToggleTaskNote { path, done: !task.done });
         } else {
             ws.toggle_task(&path, task.offset, &task.text);
@@ -375,9 +363,7 @@ fn finish(ws: &mut Workspace, mut out: PanelOut, toggle: Option<(NotePath, Task)
     out
 }
 
-/// A day's time blocks on a vertical hour scale. Returns a clicked block's task.
 fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block], now: Time) -> Option<(NotePath, usize)> {
-    // From the first block's hour to the last one's end.
     let first = blocks.iter().map(|b| b.start.hour() as u32).min().unwrap_or(8);
     let last = blocks.iter().map(|b| b.end.hour() as u32 + u32::from(b.end.minute() > 0)).max().unwrap_or(18).clamp(first + 1, 24);
     let hour_h = 34.0;
@@ -400,7 +386,6 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
         painter.line_segment([Pos2::new(rect.left() + label_w, y), Pos2::new(rect.right(), y)], Stroke::new(stroke::HAIRLINE, pal.border));
     }
     let mut clicked = None;
-    // Overlapping blocks share the width.
     let mut lanes: Vec<Time> = Vec::new();
     let lane_of: Vec<usize> = blocks
         .iter()
@@ -426,7 +411,7 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
         painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         let label = format!("{} {}", b.start.render("%H:%M"), b.task.text);
         let galley = painter.layout(
-            label,
+            label.clone(),
             egui::FontId::proportional(font::CAPTION),
             if b.task.done { pal.muted } else { pal.text },
             r.width() - 8.0,
@@ -434,6 +419,7 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
         painter.with_clip_rect(r).galley(Pos2::new(r.left() + 4.0, r.top() + 2.0), galley, pal.text);
         let resp = ui.interact(r, ui.scope_id().with(("quire-block", &b.path, b.task.offset)), Sense::click());
         if resp
+            .pressable(ui, &label, pal)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("{}–{} · {}", b.start.render("%H:%M"), b.end.render("%H:%M"), note_name(&b.path)))
             .clicked()
@@ -441,7 +427,6 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
             clicked = Some((NotePath::new(&b.path), b.task.offset));
         }
     }
-    // Now.
     if (first..last).contains(&(now.hour() as u32)) {
         let y = y_of(now);
         painter.line_segment(
@@ -453,11 +438,8 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
     clicked
 }
 
-// ---------------------------------------------------------------- views
-
 const MAX_ROWS: usize = 200;
 
-/// `from: tasks` rows and the agenda and timeline layouts of a quire-view.
 pub(crate) fn view(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: Id) {
     let what = if spec.tasks { "task" } else { "note" };
     let label = match spec.layout {
@@ -489,7 +471,6 @@ pub(crate) fn view(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, 
     };
     let rows = &r.rows[..r.rows.len().min(MAX_ROWS)];
     if !r.groups.is_empty() {
-        // One heading per group, its rows in their sorted order.
         for (n, g) in r.groups.iter().enumerate() {
             let shown = if g.is_empty() { "(none)" } else { g.trim_end_matches(".md") };
             heading(ui, shown, n == 0);
@@ -531,22 +512,22 @@ fn view_row(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, row: &V
             detail.extend(extra.iter().map(|s| (*s).to_string()));
             detail.push(note_name(row.path.as_str()).to_string());
             let _ = key;
-            let (toggled, opened) = task_row(ui, pal, &t.task, &detail.join(" · "), false, Some((ws, row.path.as_str())));
-            if toggled {
+            let clicks = task_row(ui, pal, &t.task, &detail.join(" · "), false, Some((ws, row.path.as_str())));
+            if clicks.toggled {
                 if t.is_note {
                     ws.plan_request(Action::ToggleTaskNote { path: row.path.clone(), done: !t.task.done });
                 } else {
                     ws.plan_request(Action::ToggleTask { path: row.path.clone(), offset: t.task.offset, text: t.task.text.clone() });
                 }
             }
-            if opened {
+            if clicks.opened {
                 ws.plan_request(Action::OpenAt { path: row.path.clone(), offset: t.task.offset });
             }
         }
         None => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("•").color(pal.muted));
-                let r = ui.add(egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate().sense(Sense::click()));
+                let r = text_button(ui, egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate(), pal);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                     ws.plan_request(Action::OpenAt { path: row.path.clone(), offset: 0 });
                 }
@@ -563,10 +544,6 @@ fn view_row(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, row: &V
     }
 }
 
-// ---------------------------------------------------------------- widgets
-
-/// The planning widgets under note lines: Dataview/Tasks results, Kanban boards,
-/// template fields to fill in.
 pub(crate) fn paint_widget(ui: &mut Ui, ws: &Workspace, id: WidgetId, pal: &Palette) -> (f32, Option<ActionId>) {
     let top = ui.min_rect().top();
     let action = match PlanWidget::decode(id) {
@@ -581,11 +558,7 @@ pub(crate) fn paint_widget(ui: &mut Ui, ws: &Workspace, id: WidgetId, pal: &Pale
     (ui.min_rect().bottom() - top + 6.0, action)
 }
 
-// ---------------------------------------------------------------- settings
-
-/// Settings → Planning: tasks, reminders, periodic notes, compatibility.
 pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
-    // The Settings dialog scrolls the tab.
     ui.scope(|ui| {
         ui.set_max_width(ui.available_width());
         ui.label(RichText::new("TASKS").size(font::CAPTION).color(pal.muted).strong());
@@ -610,10 +583,8 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, 
         if changed {
             ws.save_settings();
         }
-        // 0.10: reminders while Quire is closed.
         ui.add_space(space::TIGHT);
         crate::remind_ui::settings(ui, ws, pal);
-        // 0.11: task notes, statuses and the pomodoro.
         ui.add_space(space::ROOMY);
         crate::task_ui::settings(ui, ws, pal);
         ui.add_space(space::ROOMY);

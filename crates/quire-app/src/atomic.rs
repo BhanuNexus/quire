@@ -1,17 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Writing app state files so a crash or power cut leaves the old file or
-//! the new one, never half of each.
-//!
-//! [`write`](fn@write) and [`write_new_private`] moved to `quire_base::fs` (0.14), the
-//! one atomic writer of the workspace; they stay here for existing callers.
 
 use std::path::{Path, PathBuf};
 
 pub use quire_base::fs::{write, write_new_private};
 
-/// Keep a copy of a file Quire couldn't read (`name.unreadable`), so saving
-/// fresh state over it doesn't lose what was there. Returns the copy's path.
 pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
     let mut copy = path.as_os_str().to_owned();
     copy.push(".unreadable");

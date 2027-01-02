@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `view`: a note with line numbers, or part of one.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 

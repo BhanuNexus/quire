@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task notes and time tracking in the desktop app (0.11): the timer
-//! button on task rows and cards, "New task…", "Time this week", and the
-//! agenda's task-note cards, board and calendar.
 
 use egui::{Id, RichText, Sense, Stroke, Ui};
 use quire_app::Workspace;
@@ -13,13 +10,11 @@ use quire_app::tasks_state::Action;
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// ▶ (start the timer on this task) or ■ with the clock (stop it). `line`:
-/// an inline task's byte offset in the note and its words; `None` for a
-/// task note. With a session that couldn't be logged, "Log here".
 pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &NotePath, line: Option<(usize, &str)>, title: &str) {
     let task = || ws.task_ref(path, line.map(|l| l.0), title);
     if ws.timer().is_some_and(|r| r.unlogged.is_some()) {
@@ -60,8 +55,6 @@ pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &No
     }
 }
 
-/// The running timer at the top of the agenda: the task, the clock, stop.
-/// A session that couldn't be logged: try again, or discard it.
 pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     let (Some(r), Some((secs, phase))) = (ws.timer(), ws.timer_clock()) else { return };
     let unlogged = r.unlogged.is_some();
@@ -100,9 +93,6 @@ pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     ui.add_space(space::TIGHT);
 }
 
-// ---------------------------------------------------------------- "New task…"
-
-/// "New task…" (Alt+N, quick capture, the agenda): a task note's title and properties.
 #[derive(Default)]
 pub(crate) struct NewTaskDialog {
     title: String,
@@ -195,21 +185,28 @@ impl OverlayView for NewTaskDialog {
             ui.add_space(space::TIGHT);
             egui::Grid::new("quire-new-task-grid").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label("Status");
-                egui::ComboBox::from_id_salt("quire-new-task-status").selected_text(self.status.clone()).width(160.0).show_ui(ui, |ui| {
-                    for s in &prefs.statuses {
-                        ui.selectable_value(&mut self.status, s.clone(), s);
-                    }
-                });
+                egui::ComboBox::from_id_salt("quire-new-task-status")
+                    .selected_text(self.status.clone())
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for s in &prefs.statuses {
+                            ui.selectable_value(&mut self.status, s.clone(), s);
+                        }
+                    })
+                    .response
+                    .named("Status");
                 ui.end_row();
                 ui.label("Priority");
-                egui::ComboBox::from_id_salt("quire-new-task-priority").selected_text(self.priority.clone()).width(160.0).show_ui(
-                    ui,
-                    |ui| {
+                egui::ComboBox::from_id_salt("quire-new-task-priority")
+                    .selected_text(self.priority.clone())
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
                         for p in ["highest", "high", "medium", "normal", "low", "lowest"] {
                             ui.selectable_value(&mut self.priority, p.to_string(), p);
                         }
-                    },
-                );
+                    })
+                    .response
+                    .named("Priority");
                 ui.end_row();
                 for (label, field, hint) in [
                     ("Due", &mut self.due, "2026-11-20, today, tomorrow"),
@@ -262,9 +259,6 @@ impl OverlayView for NewTaskDialog {
     }
 }
 
-// ---------------------------------------------------------------- "Time this week"
-
-/// The weekly time report: task notes by day.
 pub(crate) struct TimeReportOverlay {
     day: Date,
 }
@@ -300,7 +294,6 @@ impl OverlayView for TimeReportOverlay {
     }
 }
 
-/// The report's table; returns a task to open.
 pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date) -> Option<NotePath> {
     let r = ws.week_report(*day);
     let monday = r.monday.unwrap_or(*day);
@@ -330,7 +323,6 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
         return None;
     }
     let today = dates::today();
-    // A narrow panel: each task with its week's total; the days are the bars below.
     if ui.available_width() < 520.0 {
         for row in &r.rows {
             ui.horizontal(|ui| {
@@ -338,7 +330,7 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
                     ui.add_space(space::BASE);
                     ui.label(RichText::new(format_duration(row.total)).monospace().strong().color(pal.strong));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let l = ui.add(egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate().sense(Sense::click()));
+                        let l = text_button(ui, egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate(), pal);
                         if l.on_hover_text(&row.path).clicked() {
                             open = Some(NotePath::new(&row.path));
                         }
@@ -360,7 +352,6 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
     open
 }
 
-/// The report as a table: tasks by day.
 fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date, today: Date, open: &mut Option<NotePath>) {
     egui::Grid::new("quire-time-grid").striped(true).num_columns(9).spacing([10.0, 4.0]).show(ui, |ui| {
         ui.label(RichText::new("Task").size(font::CAPTION).color(pal.muted).strong());
@@ -380,7 +371,7 @@ fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
         };
         for row in &r.rows {
             let title: String = row.title.chars().take(40).collect();
-            let l = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).extend().sense(Sense::click()));
+            let l = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).extend(), pal);
             if l.on_hover_text(&row.path).clicked() {
                 *open = Some(NotePath::new(&row.path));
             }
@@ -399,7 +390,6 @@ fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
     });
 }
 
-/// Bars: minutes per day of the week, with the day under each.
 fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date) {
     ui.add_space(space::SNUG);
     let max = r.days.iter().copied().max().unwrap_or(1).max(1);
@@ -422,10 +412,6 @@ fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
     }
 }
 
-// ---------------------------------------------------------------- agenda modes
-
-/// The agenda's view: the list (as before), task-note cards on a board by
-/// status, or a month calendar by scheduled and due dates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum AgendaMode {
     #[default]
@@ -435,7 +421,6 @@ pub(crate) enum AgendaMode {
     Time,
 }
 
-/// The mode switch.
 pub(crate) fn mode_switch(ui: &mut Ui, mode: &mut AgendaMode) {
     for (m, label, tip) in [
         (AgendaMode::List, "List", "Overdue, today and the next 7 days"),
@@ -447,15 +432,11 @@ pub(crate) fn mode_switch(ui: &mut Ui, mode: &mut AgendaMode) {
     }
 }
 
-/// The board of task notes (and open task lines with a status): a quire-view
-/// `from: tasks`, `layout: kanban`, grouped by status.
 pub(crate) fn board(ui: &mut Ui, ws: &Workspace, pal: &Palette) -> Option<NotePath> {
-    // 0.12: card order, colours and lanes as kept on this device.
     let spec_src = ws.agenda_board_spec();
     let Ok(spec) = views::parse(&spec_src) else { return None };
     let result = ws.run_view(&spec_src, None);
     let Ok(r) = result.as_ref() else { return None };
-    // Only task notes: lines in notes have no status beyond open and done.
     let mut r = r.clone();
     r.rows.retain(|x| x.task.as_ref().is_some_and(|t| t.is_note));
     r.total = r.rows.len();
@@ -478,7 +459,6 @@ pub(crate) fn board(ui: &mut Ui, ws: &Workspace, pal: &Palette) -> Option<NotePa
     }
 }
 
-/// A month of tasks by scheduled (⏳) and due (📅) dates; returns (note, offset) to open.
 pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (i32, u32)) -> Option<(NotePath, usize)> {
     let result = ws.run_view("from: tasks\nwhere: status != done\nfields: [text, due, scheduled]\n", None);
     let Ok(r) = result.as_ref() else { return None };
@@ -534,7 +514,7 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
                         } else {
                             pal.accent
                         });
-                        let l = ui.add(egui::Label::new(t).truncate().sense(Sense::click()));
+                        let l = text_button(ui, egui::Label::new(t).truncate(), pal);
                         if l.on_hover_text(format!("{} · {}", row.title, row.path.stem())).clicked() {
                             open = Some((row.path.clone(), row.task.as_ref().map_or(0, |t| if t.is_note { 0 } else { t.task.offset })));
                         }
@@ -551,8 +531,6 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
     open
 }
 
-/// Task notes as cards in the agenda list: status, priority, due, contexts,
-/// time spent against the estimate, and the timer.
 pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(NotePath, TaskNote)]) -> Option<NotePath> {
     let today = dates::today();
     let now = quire_app::task_timer::now();
@@ -564,15 +542,13 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
             .corner_radius(radius::CONTROL)
             .inner_margin(inset::CARD)
             .show(ui, |ui| {
-                // Clear of the scroll bar.
                 ui.set_width(ui.available_width() - 10.0);
                 ui.horizontal(|ui| {
                     let mut done = n.task.done;
-                    if ui.checkbox(&mut done, "").on_hover_text("Done").changed() {
+                    if ui.checkbox(&mut done, "").named(&format!("Done: {}", n.task.text)).on_hover_text("Done").changed() {
                         ws.plan_request(Action::ToggleTaskNote { path: path.clone(), done });
                     }
-                    let l =
-                        ui.add(egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate().sense(Sense::click()));
+                    let l = text_button(ui, egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate(), pal);
                     if l.on_hover_text(path.as_str()).clicked() {
                         open = Some(path.clone());
                     }
@@ -628,7 +604,6 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
     open
 }
 
-/// Settings → Planning: task notes and the pomodoro (`[tasks]` in the vault's vault.toml).
 pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     ui.label(RichText::new("TASK NOTES AND TIME").size(font::CAPTION).color(pal.muted).strong());
     ui.add(
@@ -689,10 +664,19 @@ pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Pomodoro");
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.work).range(1..=180).suffix(" min work")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.short_break).range(1..=60).suffix(" min break")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.long_break).range(1..=120).suffix(" min long break")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.long_every).range(0..=12).prefix("every ")).changed();
+        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.work).range(1..=180).suffix(" min work")).named("Minutes of work").changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.short_break).range(1..=60).suffix(" min break"))
+            .named("Minutes of a short break")
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.long_break).range(1..=120).suffix(" min long break"))
+            .named("Minutes of a long break")
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.long_every).range(0..=12).prefix("every "))
+            .named("Pomodoros before a long break")
+            .changed();
     });
     changed |= ui.checkbox(&mut p.pomodoro.auto_continue, "Start the next pomodoro when a break ends").changed();
     if changed && let Err(e) = ws.set_task_prefs(&p) {
@@ -700,7 +684,6 @@ pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     }
 }
 
-/// Spec text used by tests and the board (kept here so both agree).
 #[cfg(test)]
 pub(crate) fn board_spec() -> views::ViewSpec {
     views::parse("from: tasks\nlayout: kanban\ngroup: status\n").unwrap_or_default()
@@ -722,7 +705,6 @@ mod tests {
         assert!(NewTaskDialog::sample(true).task().unwrap_err().contains("soon"));
         let mut d = NewTaskDialog::sample(false);
         d.due = "tomorrow".into();
-        // The clock is read inside `task()`; bracket it so midnight between the reads can't fail this.
         let before = dates::today();
         let got = d.task().unwrap().due;
         let after = dates::today();

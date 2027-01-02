@@ -1,23 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Write contracts: what agent-written notes in a folder (or of a `type`)
-//! must look like (`docs/design/0.9.md` §A.7, docs/formats/policy.md).
-//!
-//! ```toml
-//! [[contract]]
-//! name = "concept pages"
-//! applies = { folder = "wiki/concepts/" }   # or { type = "concept" }
-//! required = ["type", "sources"]
-//! fields.type = { allowed = ["concept", "entity"] }
-//! fields.sources = { kind = "links", min = 1, must_resolve = true }
-//! fields.updated = { kind = "date" }
-//! body = { max_bytes = 20000, must_link_to_source = true }
-//! ```
-//!
-//! `submit` checks every agent write against the contracts that apply to
-//! the resulting text and refuses it with `contract_violation` (each broken
-//! rule named, so the agent can fix and retry). Lint reports the person's
-//! notes that break them, without refusing anything.
 
 use std::collections::BTreeMap;
 
@@ -34,9 +16,7 @@ pub enum FieldKind {
     Number,
     Bool,
     List,
-    /// Wikilinks (`[[Note]]`), one or a list.
     Links,
-    /// One of `allowed`.
     Enum,
 }
 
@@ -45,19 +25,15 @@ pub enum FieldKind {
 pub struct FieldRule {
     pub kind: Option<FieldKind>,
     pub allowed: Vec<String>,
-    /// For lists and links: the fewest items; for numbers: the smallest value.
     pub min: Option<f64>,
     pub max: Option<f64>,
-    /// Links must point at notes that exist.
     pub must_resolve: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Applies {
-    /// A folder prefix or glob (like a zone path).
     pub folder: Option<String>,
-    /// The front-matter `type`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
 }
@@ -66,7 +42,6 @@ pub struct Applies {
 #[serde(default)]
 pub struct BodyRule {
     pub max_bytes: Option<u64>,
-    /// The body links to at least one of the notes in `sources`.
     pub must_link_to_source: bool,
 }
 
@@ -84,7 +59,6 @@ pub struct Contract {
 }
 
 impl Contract {
-    /// A contract from its `[[contract]]` table.
     pub fn parse(t: &toml::Table) -> Result<Self, String> {
         let c: Self = toml::Value::Table(t.clone()).try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
         if c.name.trim().is_empty() {
@@ -93,9 +67,6 @@ impl Contract {
         Ok(c)
     }
 
-    /// Whether the contract covers the note at `path` with front-matter
-    /// `type` `kind`. A zone's `index.md` and `log.md` are structure, not
-    /// pages, and never covered.
     pub fn applies_to(&self, path: &str, kind: Option<&str>) -> bool {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         !matches!(name.as_str(), "index.md" | "log.md")
@@ -103,8 +74,6 @@ impl Contract {
             && self.applies.kind.as_deref().is_none_or(|k| kind.is_some_and(|t| t.trim().eq_ignore_ascii_case(k)))
     }
 
-    /// What `text` (the note at `path`) breaks. `resolves(target)` says
-    /// whether a link target names an existing note.
     pub fn check(&self, text: &str, resolves: &dyn Fn(&str) -> bool) -> Vec<Violation> {
         let fm = frontmatter::parse(text).unwrap_or_default();
         let mut out = Vec::new();
@@ -145,12 +114,10 @@ fn is_empty(v: &Value) -> bool {
     }
 }
 
-/// The text after the front matter.
 fn body_of(text: &str) -> &str {
     frontmatter::fences(text).map_or(text, |f| &text[f.body_start()..])
 }
 
-/// The `[[targets]]` in a property value (without `|alias` or `#heading`).
 pub fn links_in(v: &Value) -> Vec<String> {
     let items: Vec<String> = match v {
         Value::Str(s) => vec![s.clone()],
@@ -235,8 +202,6 @@ fn check_field(name: &str, rule: &FieldRule, value: &Value, resolves: &dyn Fn(&s
     out
 }
 
-/// The contracts in `tables`, and the ones that can't be read (name or
-/// position, and why).
 pub fn parse_all(tables: &[toml::Table]) -> (Vec<Contract>, Vec<String>) {
     let mut ok = Vec::new();
     let mut bad = Vec::new();
@@ -297,14 +262,11 @@ body = { max_bytes = 200, must_link_to_source = true }
 
     #[test]
     fn the_body_starts_where_the_reader_says() {
-        // Front matter closed with `...`, and a `---` rule in the body: the
-        // body is everything after `...` (it used to start after the rule).
         let c = concept();
         let resolves = |t: &str| t == "Paper";
         let dots = "---\ntype: concept\nsources: \"[[Paper]]\"\n...\nFrom [[Paper]].\n\n---\nshort\n";
         assert_eq!(body_of(dots), "From [[Paper]].\n\n---\nshort\n");
         assert_eq!(c.check(dots, &resolves), []);
-        // An empty block, and a `----` line that doesn't close it.
         assert_eq!(body_of("---\n---\nbody\n"), "body\n");
         assert_eq!(body_of("---\na: 1\n----\nb: 2\n---\nbody\n"), "body\n");
         assert_eq!(body_of("---\nunclosed\n"), "---\nunclosed\n");

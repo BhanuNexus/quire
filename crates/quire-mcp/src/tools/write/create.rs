@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `create`, which creates a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, Change, ChangeSet, ContentHash, Mode, Tool, ToolCx, ToolOutput, Value, WriteError, based_on_arg, json,

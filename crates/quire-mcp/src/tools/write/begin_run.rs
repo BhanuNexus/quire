@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `begin_run`, which starts a task (a run id).
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{Access, Annotations, CallExt, RunId, Tool, ToolCx, ToolOutput, Value, json, s, tool};
 

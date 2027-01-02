@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The editor's entry point into the workspace.
-//!
-//! Editor and navigation: Vim mode, tab modes, positions, sorting, the homepage, themes and git commands.
-//!
-//! `features.rs` calls the functions below for every Editor-owned command,
-//! every frame, every vault event and every decorated document; this file
-//! (and the modules it uses) belongs to that feature. State lives in
-//! `ws.features.nav` (and `ws.features.git`, `ws.features.themes`).
 
 mod browse;
 mod embed;
@@ -32,64 +24,41 @@ use crate::document::{DocId, Document};
 use crate::session::Positions;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// How often vault.toml is checked for changes made elsewhere.
-const PREFS_CHECK: Duration = Duration::from_secs(5);
-/// How long a Vim message stays in the status bar.
-const VIM_MESSAGE: Duration = Duration::from_secs(6);
+const PREFS_CHECK_EVERY: Duration = Duration::from_secs(5);
+const VIM_MESSAGE_SHOWN_FOR: Duration = Duration::from_secs(6);
 
-/// State of the editor feature, kept in `ws.features.nav`.
 #[derive(Default)]
 pub struct NavState {
-    /// Vim keys (when `editing.vim` is on).
     pub vim: VimState,
-    /// The note the Vim state belongs to; switching notes returns to Normal mode.
     vim_doc: Option<DocId>,
-    /// Vim marks of open notes other than the active one.
     vim_marks: std::collections::HashMap<DocId, quire_text::vim::Marks>,
-    /// A message from Vim (an error, "Pattern not found") and when it came.
     pub vim_message: Option<(String, Instant)>,
-    /// Reuse mode: the tab the next opened note replaces (shown in italics).
     pub preview: Option<DocId>,
-    /// The preview tab's revision when it opened; editing it pins it.
     preview_rev: u64,
-    /// Open notes seen last frame, to notice new ones.
     known: Vec<DocId>,
-    /// Set after the first frame of a vault (restored tabs are kept).
     started: bool,
-    /// The next note opened gets a tab of its own (Ctrl+click, middle-click,
-    /// double-click), even in reuse mode.
     pub open_pinned: bool,
     positions: Positions,
     positions_dirty: bool,
     last_stash: Option<Instant>,
-    /// Vault preferences the editor reads: manual order and sort modes.
     pub(crate) order: std::collections::BTreeMap<String, Vec<String>>,
     pub(crate) sort: std::collections::BTreeMap<String, String>,
-    /// Bumped when `order` or `sort` change, so a sorted file list can be
-    /// kept between frames.
     sort_generation: u64,
-    prefs_seen: Option<(Instant, Option<std::time::SystemTime>)>,
-    /// A folder link was followed: the sidebar shows this folder.
+    prefs_checked: Option<(Instant, Option<std::time::SystemTime>)>,
     pub reveal_folder: Option<String>,
-    /// Notes being edited in an embed that aren't open in a tab.
     pub(crate) hidden: Vec<Document>,
-    /// When an embed last showed each hidden note.
     pub(crate) hidden_seen: Vec<(DocId, Instant)>,
     next_hidden: u64,
-    /// Modified and created times for sorting, per index version.
     pub(crate) times: browse::TimesCache,
-    /// 0.11: a macro chosen in the palette, for the app to run.
     pub run_macro: Option<String>,
 }
 
 impl NavState {
-    /// Changes whenever a folder's sort mode or manual order changes.
     pub const fn sort_generation(&self) -> u64 {
         self.sort_generation
     }
 }
 
-/// Time-driven work; return true to repaint.
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let mut changed = crate::themes::tick(ws);
     if ws.vault().is_some() && !ws.features.nav.started {
@@ -101,15 +70,13 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     tabs::track_positions(ws, now);
     changed |= embed::tick(ws, now);
     changed |= crate::git::tick(ws, now);
-    if ws.features.nav.vim_message.as_ref().is_some_and(|(_, at)| now.duration_since(*at) > VIM_MESSAGE) {
+    if ws.features.nav.vim_message.as_ref().is_some_and(|(_, at)| now.duration_since(*at) > VIM_MESSAGE_SHOWN_FOR) {
         ws.features.nav.vim_message = None;
         changed = true;
     }
     changed
 }
 
-/// The first frame with a vault: what was restored stays open; with nothing
-/// restored, the homepage opens.
 fn start(ws: &mut Workspace) -> bool {
     let st = &mut ws.features.nav;
     st.started = true;
@@ -125,34 +92,27 @@ fn start(ws: &mut Workspace) -> bool {
     false
 }
 
-/// The earliest instant `tick` has work to do (reminders, debounces).
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let st = &ws.features.nav;
     [
-        st.vim_message.as_ref().map(|(_, at)| *at + VIM_MESSAGE),
+        st.vim_message.as_ref().map(|(_, at)| *at + VIM_MESSAGE_SHOWN_FOR),
         embed::next_deadline(ws),
         crate::git::next_deadline(ws),
-        st.positions_dirty.then(|| st.last_stash.map_or_else(Instant::now, |t| t + tabs::STASH_EVERY)),
+        st.positions_dirty.then(|| st.last_stash.map_or_else(Instant::now, |t| t + tabs::POSITIONS_STASHED_EVERY)),
     ]
     .into_iter()
     .flatten()
     .min()
 }
 
-/// Whether a Editor-owned command is ready to offer. Commands that aren't
-/// are hidden from the palette, the shortcut sheet and the keyboard, so a
-/// build looks like 0.8 until a feature lands.
 pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
     match cmd {
-        // Git commands only for a vault that is a git repository.
         Command::GitCommitNow | Command::GitPull | Command::GitPush => ws.features.git.repo,
-        // Trusting a repository: only one that was found and isn't trusted yet.
         Command::GitTrust => crate::git::untrusted(ws),
         _ => true,
     }
 }
 
-/// A Editor-owned command ([`Command::owner`]).
 pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     match cmd {
         Command::ToggleVim => {
@@ -169,15 +129,12 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
             ws.save_settings();
         }
         Command::OpenHomepage => open_homepage(ws, true),
-        // 0.11 editor: Settings → Commands, the attachment picker and the toolbar's keyboard focus are UI.
-        // The confirmation for trusting a git repository is a dialog.
         Command::ChooseTheme | Command::CustomizeCommands | Command::InsertAttachment | Command::FocusToolbar | Command::GitTrust => {
             return Some(UiRequest::Feature(cmd));
         }
         Command::GitCommitNow => crate::git::commit_now(ws),
         Command::GitPull => crate::git::pull(ws),
         Command::GitPush => crate::git::push(ws),
-        // 0.11 editor (formatting commands run in `format_cmds` before this).
         Command::ToggleToolbar => {
             ws.settings.toolbar.show = !ws.settings.toolbar.show;
             ws.save_settings();
@@ -187,7 +144,6 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     None
 }
 
-/// Open `editing.homepage` (a note path or name).
 fn open_homepage(ws: &mut Workspace, asked: bool) {
     let home = ws.settings.editing.homepage.trim().to_string();
     if home.is_empty() {
@@ -207,24 +163,19 @@ fn open_homepage(ws: &mut Workspace, asked: bool) {
     }
 }
 
-/// Decorations for `doc`, appended to `out`.
 pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decoration>) {
     let _ = (ws, doc, out);
 }
 
-/// A click on one of this feature's decoration actions.
 pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     let _ = (ws, ev);
 }
 
-/// A file changed in the vault (notes and attachments).
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     embed::vault_event(ws, ev);
     crate::git::vault_event(ws, ev);
 }
 
-/// A vault was opened: state starts fresh (start jobs here: `ws.jobs.add(...)`).
-/// Save the notes edited through embeds (not open in a tab).
 pub(crate) fn save_hidden_docs(ws: &mut Workspace) {
     embed::save_all_hidden(ws);
 }
@@ -238,7 +189,6 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
     ws.features.themes.folder_icons.clear();
 }
 
-/// Status-bar items, appended to `out`.
 pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
     use crate::commands::Owner;
     if ws.settings.editing.vim && ws.active_doc().is_some() {
@@ -260,16 +210,13 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
     crate::git::status(ws, out);
 }
 
-// ------------------------------------------------------------ vault preferences
-
-/// Re-read vault.toml when it changed on disk (another device, a hand edit).
 fn check_prefs(ws: &mut Workspace, now: Instant) -> bool {
-    if !ws.features.nav.started || ws.features.nav.prefs_seen.is_some_and(|(at, _)| now.duration_since(at) < PREFS_CHECK) {
+    if !ws.features.nav.started || ws.features.nav.prefs_checked.is_some_and(|(at, _)| now.duration_since(at) < PREFS_CHECK_EVERY) {
         return false;
     }
     let mtime = ws.vault().and_then(|v| v.storage().modified(&quire_vault::NotePath::new(quire_vault::prefs::VAULT_PREFS_PATH)).ok());
-    let before = ws.features.nav.prefs_seen.and_then(|(_, m)| m);
-    ws.features.nav.prefs_seen = Some((now, mtime));
+    let before = ws.features.nav.prefs_checked.and_then(|(_, m)| m);
+    ws.features.nav.prefs_checked = Some((now, mtime));
     if mtime != before {
         read_prefs(ws);
         return true;
@@ -277,7 +224,6 @@ fn check_prefs(ws: &mut Workspace, now: Instant) -> bool {
     false
 }
 
-/// Load the sections the editor uses from `.quire/shared/vault.toml`.
 fn read_prefs(ws: &mut Workspace) {
     let Some(vault) = ws.vault().cloned() else { return };
     let prefs = VaultPrefs::load(&vault);
@@ -286,10 +232,9 @@ fn read_prefs(ws: &mut Workspace) {
     crate::git::read_prefs(ws, &prefs);
     crate::links_state::read_prefs(ws, &prefs);
     let mtime = vault.storage().modified(&quire_vault::NotePath::new(quire_vault::prefs::VAULT_PREFS_PATH)).ok();
-    ws.features.nav.prefs_seen = Some((Instant::now(), mtime));
+    ws.features.nav.prefs_checked = Some((Instant::now(), mtime));
 }
 
-/// Change vault.toml: read it fresh, let `f` edit it, save it, and use it.
 pub fn edit_prefs(ws: &mut Workspace, f: impl FnOnce(&mut VaultPrefs) -> Result<(), quire_vault::PrefsError>) -> Result<(), String> {
     let Some(vault) = ws.vault().cloned() else { return Err("Open a vault first".into()) };
     let mut prefs = VaultPrefs::load(&vault);
@@ -299,7 +244,6 @@ pub fn edit_prefs(ws: &mut Workspace, f: impl FnOnce(&mut VaultPrefs) -> Result<
     Ok(())
 }
 
-/// Show a message from Vim in the status bar.
 pub fn vim_say(ws: &mut Workspace, msg: impl Into<String>) {
     ws.features.nav.vim_message = Some((msg.into(), Instant::now()));
 }
@@ -351,21 +295,25 @@ mod tests {
         assert!(ws.notices.len() > n, "says where to set one");
     }
 
+    fn ws_with_a_homepage() -> Workspace {
+        let mut settings = Settings::default();
+        settings.editing.homepage = "Home".into();
+        let mut ws = Workspace::new(settings);
+        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
+        ws.index().flush();
+        ws
+    }
+
     #[test]
     fn the_homepage_opens_when_nothing_was_restored() {
-        let mut s = Settings::default();
-        s.editing.homepage = "Home".into();
-        let mut ws = Workspace::new(s);
-        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
-        ws.index().flush();
+        let mut ws = ws_with_a_homepage();
         ws.tick(Instant::now());
         assert_eq!(ws.active_doc().and_then(|d| d.path.as_ref()).map(|p| p.as_str().to_string()), Some("Home.md".into()));
-        // Not when a session was restored.
-        let mut s = Settings::default();
-        s.editing.homepage = "Home".into();
-        let mut ws = Workspace::new(s);
-        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
-        ws.index().flush();
+    }
+
+    #[test]
+    fn the_homepage_stays_closed_when_a_session_was_restored() {
+        let mut ws = ws_with_a_homepage();
         ws.open_note(&"B.md".into());
         ws.tick(Instant::now());
         assert_eq!(ws.docs().len(), 1);

@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Git tab of the right panel (`docs/design/0.9.md` §F.5): the working tree, commit,
-//! pull and push, the vault's git settings, and the git history of the
-//! open note next to Quire's own version history; and the confirmation for
-//! trusting a repository, without which Quire runs no git in it.
 
 use egui::{RichText, Stroke, Ui};
 use quire_app::git::{self, GitPrefs, LogEntry};
 use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
+use crate::design::access::Access;
 use crate::design::parts::section_title;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -17,20 +14,14 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state of the Git tab.
 #[derive(Default)]
 pub(crate) struct GitUi {
-    /// The note whose history was asked for.
     log_for: Option<NotePath>,
-    /// The commit whose change is shown.
     open: Option<String>,
     show_files: bool,
-    /// Settings being edited (saved when they change).
     prefs: Option<GitPrefs>,
 }
 
-/// Offered for a vault in a git repository, trusted or not (an untrusted
-/// one shows why git is off and how to trust it).
 pub(crate) const fn available(ws: &Workspace) -> bool {
     ws.features.git.found.is_some()
 }
@@ -137,7 +128,11 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("after").size(font::SMALL));
             let mut mins = (p.commit_after_idle_s / 60).max(1);
-            if ui.add(egui::DragValue::new(&mut mins).range(1..=1440).suffix(" min")).changed() {
+            if ui
+                .add(egui::DragValue::new(&mut mins).range(1..=1440).suffix(" min"))
+                .named("Minutes without edits before a commit")
+                .changed()
+            {
                 p.commit_after_idle_s = mins * 60;
                 changed = true;
             }
@@ -146,7 +141,10 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
     });
     ui.horizontal(|ui| {
         ui.label(RichText::new("Message").size(font::SMALL));
-        let r = ui.add(egui::TextEdit::singleline(&mut p.message).desired_width(160.0)).on_hover_text("{{count}} is the number of files");
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut p.message).desired_width(160.0))
+            .named("Commit message")
+            .on_hover_text("{{count}} is the number of files");
         changed |= r.lost_focus() && p.message != current.message;
     });
     let sync = ws.sync.config.is_some();
@@ -185,7 +183,6 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
     }
 }
 
-/// The open note's git history (the Git tab and Version history → Git).
 pub(crate) fn history(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
     let Some(path) = ws.active_doc().and_then(|d| d.path.clone()) else { return };
     section(ui, pal, &format!("Git history of {}", path.stem()));
@@ -265,11 +262,8 @@ fn diff_view(ui: &mut Ui, ws: &Workspace, hash: &str, pal: &Palette) {
     }
 }
 
-/// "Trust this git repository?": what trusting means, and what the vault's
-/// own settings (which travel with it) will then make Quire do by itself.
 pub(crate) struct TrustDialog {
     root: String,
-    /// The git folder and common folder, when outside `root`.
     outside: Vec<String>,
     automatic: Vec<&'static str>,
     error: Option<String>,

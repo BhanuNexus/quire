@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The served-version cache (`docs/design/0.9.md` §B.2).
-//!
-//! Every text Quire hands an agent (`view`, `read_version`, resources) is kept by its hash in
-//! `.quire/cache/served/<hex>.md.gz`, so an edit made against an older
-//! version can be rebased or merged three-way. Shared by every process on
-//! the vault; at most 2,000 entries or 64 MB, each kept 7 days. History
-//! snapshots are the fallback.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,9 +11,8 @@ pub const SERVED_DIR: &str = ".quire/cache/served";
 const MAX_ENTRIES: usize = 2_000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const TTL: Duration = Duration::from_hours(7 * 24);
-/// Eviction runs every this many stores.
-const EVICT_EVERY: usize = 64;
-/// How many snapshots to check when the cache misses.
+const STORES_PER_EVICTION: usize = 64;
+const REWRITTEN_AFTER: Duration = Duration::from_hours(24);
 const HISTORY_LOOKBACK: usize = 60;
 
 pub struct ServedCache {
@@ -34,7 +26,6 @@ fn entry(hash: &ContentHash) -> NotePath {
 
 fn gzip(s: &str) -> Vec<u8> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    // Into memory: these cannot fail, and an empty entry would give a later merge a wrong base.
     e.write_all(s.as_bytes()).expect("compressing into memory cannot fail");
     e.finish().expect("compressing into memory cannot fail")
 }
@@ -50,7 +41,6 @@ impl ServedCache {
         Self { vault, stores: AtomicUsize::new(0) }
     }
 
-    /// Remember that `text` was served. Returns its version.
     pub fn store(&self, text: &str) -> ContentHash {
         let hash = ContentHash::of(text);
         let path = entry(&hash);
@@ -60,19 +50,17 @@ impl ServedCache {
             .modified(&path)
             .ok()
             .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age < Duration::from_hours(24));
+            .is_some_and(|age| age < REWRITTEN_AFTER);
         if !fresh {
-            // A failure only costs a later merge its base; the read still works.
-            #[expect(clippy::let_underscore_must_use, reason = "a cache, see above")]
+            #[expect(clippy::let_underscore_must_use, reason = "a cache: a failure only costs a later merge its base")]
             let _ = self.vault.storage().write_bytes_atomic(&path, &gzip(text));
-            if self.stores.fetch_add(1, Ordering::Relaxed).is_multiple_of(EVICT_EVERY) {
+            if self.stores.fetch_add(1, Ordering::Relaxed).is_multiple_of(STORES_PER_EVICTION) {
                 self.evict();
             }
         }
         hash
     }
 
-    /// The text of `version` of `path`: from the cache, else from history.
     pub fn get(&self, path: &NotePath, version: &ContentHash) -> Option<String> {
         if let Some(t) = self.vault.storage().read_bytes(&entry(version)).ok().and_then(|b| gunzip(&b))
             && ContentHash::of(&t) == *version
@@ -85,9 +73,9 @@ impl ServedCache {
             return Some(t);
         }
         for snap in self.vault.history(path).into_iter().take(HISTORY_LOOKBACK) {
-            // Provenance names the hash, so most snapshots needn't be unpacked.
-            let named = self.vault.read_provenance(&snap).and_then(|p| p.get("hash").and_then(|h| h.as_str()).map(str::to_string));
-            if named.as_deref().is_some_and(|h| h != version.as_str()) {
+            let hash_in_provenance =
+                self.vault.read_provenance(&snap).and_then(|p| p.get("hash").and_then(|h| h.as_str()).map(str::to_string));
+            if hash_in_provenance.as_deref().is_some_and(|h| h != version.as_str()) {
                 continue;
             }
             if let Ok(t) = self.vault.read_snapshot(&snap)
@@ -99,7 +87,6 @@ impl ServedCache {
         None
     }
 
-    /// Drop expired entries, then the oldest beyond the count and size limits.
     pub fn evict(&self) {
         let storage = self.vault.storage();
         let Ok(files) = storage.list_under(SERVED_DIR) else { return };
@@ -138,11 +125,9 @@ mod tests {
         let h1 = c.store("one\n");
         v.write(&NotePath::new("A.md"), "two\n").unwrap();
         assert_eq!(c.get(&NotePath::new("A.md"), &h1).as_deref(), Some("one\n"));
-        // Not served, but in history.
         v.snapshot(&NotePath::new("A.md"), "zero\n", 1, true).unwrap();
-        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("zero\n")).as_deref(), Some("zero\n"));
+        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("zero\n")).as_deref(), Some("zero\n"), "not served, but in history");
         assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("never\n")), None);
-        // The current text needs no cache.
-        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("two\n")).as_deref(), Some("two\n"));
+        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("two\n")).as_deref(), Some("two\n"), "the current text needs no cache");
     }
 }

@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The agent store: everything about non-human writers (`docs/design/0.9.md` §A).
-//!
-//! * [`actor`] — who did something, and provenance records
-//! * [`policy`] — zones, modes and hard rules
-//! * [`AgentStore::submit`] — the one write path: apply or propose
-//! * [`proposal`] — proposal files; [`ledger`] — the event log
-//! * [`inbox`] — findings waiting for the person; [`revert`] — undo plans
-//! * [`review`] — hunks and decisions; [`approval`] — what this device approved
-//! * [`contract`] — write contracts; [`lint`] — vault checks
-//! * [`fence`] — untrusted text in data blocks
-//! * [`instructions`] — `AGENTS.md`; [`watch`] — noticing other processes
-//! * [`shared`] — review history shared between devices (0.10)
-//! * [`Visibility`] — which indexed notes an agent may read, with no disk read per note (0.14)
-//!
-//! File formats are described in `docs/formats/`.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 #![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]
@@ -42,6 +27,8 @@ mod sessions;
 pub mod shared;
 mod statement;
 mod store;
+mod submit;
+mod vault_path;
 mod visibility;
 pub mod watch;
 
@@ -62,7 +49,8 @@ pub use revert::{RevertAction, RevertPlan, RevertReport, RevertSelector, RevertS
 pub use sessions::{Session, SessionReport};
 pub use shared::{ImportReport, device_label};
 pub use statement::{Statement, StatementId, statements};
-pub use store::{AgentStore, PolicyState, Resolved, canonical_path, resolve_at, resolve_in, vault_file, vault_file_at};
+pub use store::{AgentStore, PolicyState};
+pub use vault_path::{Resolved, canonical_path, resolve_at, resolve_in, vault_file, vault_file_at};
 pub use visibility::{Predicate, Visibility};
 
 #[cfg(test)]

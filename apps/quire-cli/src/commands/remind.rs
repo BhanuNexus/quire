@@ -52,6 +52,9 @@ fn remind(args: &[String]) -> Result<(), String> {
     let reminders_lock = remind_bg::lock(&root);
     let mut log = FiredLog::load(&root);
     let first = log.fresh;
+    if let Some(copy) = &log.damaged_copy {
+        eprintln!("quire: the record of shown reminders was damaged, so some may show again. The old file is {}", copy.display());
+    }
     let due = remind_bg::take_due(&all, &mut log, now);
     if !flag("--dry-run") {
         log.save(now).map_err(|e| e.to_string())?;

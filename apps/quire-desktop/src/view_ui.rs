@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Live `quire-view` results drawn under the block in the fast editor, and
-//! the properties section of the insights panel.
 
-use egui::{Id, RichText, Sense, Ui};
+use egui::{Id, RichText, Ui};
 use quire_app::DocId;
 use quire_app::Workspace;
 use quire_app::index::views::{Layout, ViewResult, ViewSpec};
@@ -12,31 +10,19 @@ use quire_app::properties::parse_input;
 use quire_app::vault::NotePath;
 use quire_base::dates;
 
+use crate::design::access::{Access, text_button};
 use crate::design::parts::close_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
-/// What the user did inside a rendered view.
 pub(crate) enum ViewAction {
     Open(NotePath),
-    /// Kanban drop: set `field` to `value` in the note.
-    Move {
-        path: NotePath,
-        field: String,
-        value: String,
-    },
-    /// A table cell was edited: set `field` from what was typed.
-    Edit {
-        path: NotePath,
-        field: String,
-        text: String,
-    },
+    Move { path: NotePath, field: String, value: String },
+    Edit { path: NotePath, field: String, text: String },
 }
 
-/// Fields computed from the note itself, shown read-only in tables.
 const COMPUTED: [&str; 11] = ["title", "name", "path", "file", "folder", "tags", "tasks", "open_tasks", "done_tasks", "words", "links"];
 
-/// The date format for views, set by the app each frame (`[editing] date_format`).
 pub(crate) fn date_format(ctx: &egui::Context) -> String {
     ctx.data(|d| d.get_temp::<String>(Id::unique("quire-date-format"))).unwrap_or_default()
 }
@@ -47,19 +33,21 @@ pub(crate) fn set_date_format(ctx: &egui::Context, format: &str) {
     }
 }
 
-/// A table cell that edits its property in place: click to type, Enter or
-/// clicking away saves, Escape cancels. Yes/no values are checkboxes.
 pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath, field: &str, cell: &str, act: &mut Option<ViewAction>) {
     let id = key.with(("cell", path.as_str(), field));
     if matches!(cell, "true" | "false") {
         let mut on = cell == "true";
-        if ui.checkbox(&mut on, "").on_hover_text(format!("{field} of {}", path.stem())).changed() {
+        if ui
+            .checkbox(&mut on, "")
+            .named(&format!("{field} of {}", path.stem()))
+            .on_hover_text(format!("{field} of {}", path.stem()))
+            .changed()
+        {
             *act = Some(ViewAction::Edit { path: path.clone(), field: field.to_string(), text: on.to_string() });
         }
         return;
     }
     let editing: Option<String> = ui.data(|d| d.get_temp::<String>(id));
-    // 0.12: dates in the chosen format; the file keeps ISO.
     let fmt = date_format(ui.ctx());
     let is_date = quire_app::markdown::frontmatter::is_date(cell.trim());
     let cell_shown = if is_date { quire_app::datefmt::display(cell, &fmt) } else { cell.to_string() };
@@ -67,8 +55,7 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
         None => {
             let shown =
                 if cell.is_empty() { RichText::new("—").color(pal.muted) } else { RichText::new(cell_shown.as_str()).color(pal.text) };
-            let r = ui
-                .add(egui::Label::new(shown.size(font::BODY)).truncate().sense(Sense::click()))
+            let r = text_button(ui, egui::Label::new(shown.size(font::BODY)).truncate(), pal)
                 .on_hover_cursor(egui::CursorIcon::Text)
                 .on_hover_text(format!("Click to edit {field}"));
             if r.clicked() {
@@ -77,16 +64,20 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
             }
         }
         Some(mut draft) => {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut draft).id(id.with("edit")).desired_width(ui.available_width()).font(egui::TextStyle::Body),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .id(id.with("edit"))
+                        .desired_width(ui.available_width())
+                        .font(egui::TextStyle::Body),
+                )
+                .named(field);
             let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             if escape {
                 ui.data_mut(|d| d.remove::<String>(id));
             } else if r.lost_focus() || enter {
                 ui.data_mut(|d| d.remove::<String>(id));
                 if draft.trim() != cell_shown {
-                    // A date field stays a date: text that isn't one is dropped.
                     let text =
                         if is_date && !draft.trim().is_empty() { quire_app::datefmt::parse(&draft, &fmt, cell) } else { Some(draft) };
                     if let Some(text) = text {
@@ -113,13 +104,12 @@ fn header(ui: &mut Ui, pal: &Palette, label: &str, r: &ViewResult) {
 }
 
 fn title_link(ui: &mut Ui, pal: &Palette, title: &str, path: &NotePath, act: &mut Option<ViewAction>) {
-    let r = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).truncate().sense(Sense::click()));
+    let r = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).truncate(), pal);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(path.as_str()).clicked() {
         *act = Some(ViewAction::Open(path.clone()));
     }
 }
 
-/// Draw a view; returns the action, if any. `key` makes widget ids stable.
 pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, from: Option<&NotePath>, key: Id) -> Option<ViewAction> {
     let mut act = None;
     let frame = egui::Frame::NONE
@@ -136,7 +126,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, f
                 ui.label(RichText::new(format!("View error: {e}")).color(pal.danger).size(font::SMALL));
             }
             Ok(r) => match spec.layout {
-                // 0.11: boards (task boards too) with order, swimlanes and colours; maps.
                 Layout::Kanban => {
                     let target = from.map(|n| quire_app::tasks_state::BoardTarget::Block { note: n.clone(), spec: spec_src.to_string() });
                     let b = crate::board_ui::Board { spec: &spec, result: r, target, from, key };
@@ -147,7 +136,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, f
                         act = Some(ViewAction::Open(p));
                     }
                 }
-                // Task rows, agenda and timeline layouts.
                 _ if spec.tasks => crate::agenda_ui::view(ui, ws, pal, &spec, r, key),
                 Layout::Agenda | Layout::Timeline => crate::agenda_ui::view(ui, ws, pal, &spec, r, key),
                 Layout::Table => table(ui, pal, &spec, r, key, &mut act),
@@ -155,7 +143,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec_src: &str, f
                 Layout::Calendar => calendar(ui, pal, r, key, &mut act),
             },
         }
-        // "+ New" for views with `new: Templates/…`.
         if let Ok(r) = result.as_ref() {
             crate::template_prompt_ui::new_button(ui, ws, pal, &spec, from, &r.groups, key);
         }
@@ -169,7 +156,6 @@ fn table(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, key: Id, a
         ui.label(RichText::new("No notes match.").color(pal.muted).size(font::SMALL));
         return;
     }
-    // 0.11: `group:` on a table gives one table per group, under its value.
     if spec.group.is_some() && !r.groups.is_empty() {
         for g in &r.groups {
             let rows: Vec<_> = r.rows.iter().filter(|x| x.group.eq_ignore_ascii_case(g)).cloned().collect();
@@ -246,12 +232,11 @@ fn list(ui: &mut Ui, pal: &Palette, spec: &ViewSpec, r: &ViewResult, act: &mut O
     }
 }
 
-/// Day of week, 0 = Monday (Sakamoto's method).
-fn weekday(y: i32, m: u32, d: u32) -> u32 {
-    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+fn days_after_monday(y: i32, m: u32, d: u32) -> u32 {
+    const MONTH_SHIFT: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if m < 3 { y - 1 } else { y };
-    let sun0 = (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32).rem_euclid(7) as u32;
-    (sun0 + 6) % 7
+    let days_after_sunday = (y + y / 4 - y / 100 + y / 400 + MONTH_SHIFT[(m - 1) as usize] + d as i32).rem_euclid(7) as u32;
+    (days_after_sunday + 6) % 7
 }
 
 fn days_in(y: i32, m: u32) -> u32 {
@@ -270,7 +255,6 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
     let today = dates::today_ymd();
     let parse = |s: &str| -> (i32, u32) { (s[..4].parse().unwrap_or(2026), s[5..7].parse().unwrap_or(1)) };
     let mem = key.with("month");
-    // Default: the month of the first upcoming dated note, else today.
     let default = r.rows.iter().filter_map(|x| x.date.clone()).filter(|d| *d >= today).min().map_or_else(|| parse(&today), |d| parse(&d));
     let (mut y, mut m) = ui.data(|d| d.get_temp::<(i32, u32)>(mem)).unwrap_or(default);
     ui.horizontal(|ui| {
@@ -292,7 +276,7 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
             ui.label(RichText::new(d).size(font::CAPTION).color(pal.muted));
         }
         ui.end_row();
-        let first = weekday(y, m, 1);
+        let first = days_after_monday(y, m, 1);
         for _ in 0..first {
             ui.label("");
         }
@@ -322,9 +306,6 @@ fn calendar(ui: &mut Ui, pal: &Palette, r: &ViewResult, key: Id, act: &mut Optio
     });
 }
 
-// ------------------------------------------------------------ properties
-
-/// The "Properties" section of the insights panel for the active note.
 pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: DocId) {
     let props = ws.active_properties();
     let date_fmt = ws.settings.editing.date_format.clone();
@@ -336,11 +317,9 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
     let mut remove_path: Option<Vec<String>> = None;
     for p in &props {
         if p.kind == Kind::Map {
-            // Nested fields: the map's name, then each field under it, edited in place.
             ui.horizontal(|ui| {
                 ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&p.key).size(font::SMALL).color(pal.muted)).truncate())
                     .on_hover_text(format!("{} · nested fields", p.key));
-                // Where the value boxes of the other rows are, so × lines up.
                 ui.add_space((ui.available_width() - 48.0).max(60.0) + 8.0);
                 if close_button(ui, "Remove these fields", pal).clicked() {
                     remove = Some(p.key.clone());
@@ -363,7 +342,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
                     let w = (ui.available_width() - 48.0).max(60.0);
                     let id = base.with(("draft", path.join(".")));
                     let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(w));
+                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(w)).named(&name);
                     if r.has_focus() {
                         ui.data_mut(|d| d.insert_temp(id, draft.clone()));
                     } else {
@@ -387,11 +366,10 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
                 .on_hover_text(format!("{} · {}", p.key, kind_name(p.kind)));
             let stored = p.value.display();
             let current = if p.kind == Kind::Date { quire_app::datefmt::display(&stored, &date_fmt) } else { stored.clone() };
-            // Leave room for the × button and TextEdit margins, so the panel doesn't grow.
             let w = (ui.available_width() - 48.0).max(60.0);
             if p.kind == Kind::Bool {
                 let mut on = current == "true";
-                if ui.checkbox(&mut on, "").changed() {
+                if ui.checkbox(&mut on, "").named(&p.key).changed() {
                     set = Some((p.key.clone(), quire_app::markdown::Value::Str(on.to_string())));
                 }
                 ui.add_space(w - 24.0);
@@ -416,7 +394,6 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
             }
         });
     }
-    // Add a property.
     let nk = base.with("new-key");
     let nv = base.with("new-value");
     let mut key = ui.data(|d| d.get_temp::<String>(nk)).unwrap_or_default();
@@ -462,9 +439,6 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
     }
 }
 
-/// What was typed into a property field as the value to store. A date
-/// typed in the chosen format (or as ISO) is stored as ISO; text that is
-/// no date in that format is refused with a message, so the field stays a date.
 fn typed_value(draft: &str, old: &quire_app::markdown::Value, stored: &str, date_fmt: &str) -> Result<quire_app::markdown::Value, String> {
     if old.kind() == Kind::Date && !draft.trim().is_empty() {
         return quire_app::datefmt::parse(draft, date_fmt, stored).map(quire_app::markdown::Value::Str).ok_or_else(|| {
@@ -475,7 +449,6 @@ fn typed_value(draft: &str, old: &quire_app::markdown::Value, stored: &str, date
     Ok(parse_input(draft, old.kind() == Kind::List))
 }
 
-/// The fields under a nested map, with their key paths (an empty map has none).
 fn map_leaves(prefix: &[String], v: &quire_app::markdown::Value, out: &mut Vec<(Vec<String>, quire_app::markdown::Value)>) {
     match v.as_map() {
         Some(m) => {
@@ -506,8 +479,8 @@ mod tests {
 
     #[test]
     fn calendar_math() {
-        assert_eq!(weekday(2026, 11, 1), 6, "Nov 1 2026 is a Sunday");
-        assert_eq!(weekday(2024, 2, 29), 3, "Thursday");
+        assert_eq!(days_after_monday(2026, 11, 1), 6, "Nov 1 2026 is a Sunday");
+        assert_eq!(days_after_monday(2024, 2, 29), 3, "Thursday");
         assert_eq!(days_in(2024, 2), 29);
         assert_eq!(days_in(2026, 2), 28);
     }

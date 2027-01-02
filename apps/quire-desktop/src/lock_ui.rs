@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Locked folders in the app (docs/design/0.11-secure.md): the dialogs to
-//! lock, unlock, change the passphrase and stop locking a folder; the
-//! recovery key, shown once; the lock screen a locked note opens to (a
-//! surface for `.qenc` files); and the bits the sidebar and search show.
 
 use egui::{RichText, TextEdit};
 use quire_app::vault::NotePath;
 use quire_app::vault::lock;
 use quire_app::{Command, Workspace};
 
+use crate::design::access::{Access, text_button};
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -26,11 +23,9 @@ enum Mode {
     Unlock,
     Change,
     Stop,
-    /// Show the recovery key again (asks for the passphrase).
     ShowKey,
 }
 
-/// The dialog for every locked-folder action.
 pub(crate) struct LockDialog {
     mode: Mode,
     folder: String,
@@ -43,24 +38,17 @@ pub(crate) struct LockDialog {
     error: Option<String>,
     started: bool,
     focused: bool,
-    /// After locking: (folder, recovery key), until the person confirms.
     shown_key: Option<(String, String)>,
     saved: bool,
-    /// The key is shown again on request, not right after locking.
     shown_again: bool,
-    /// Change mode: also give the folder a new key.
     new_key: bool,
-    /// The vault's locked folders as last read (one walk of the vault, not
-    /// one per frame); read again after anything that changes them.
     seen: Option<Seen>,
 }
 
-/// What the dialog needs to know about the vault's folders.
 #[derive(Default)]
 struct Seen {
     locked: Vec<quire_app::vault::LockedFolderState>,
     left: Vec<lock::PlainLeft>,
-    /// Folders that could be locked.
     lockable: Vec<String>,
 }
 
@@ -71,23 +59,19 @@ impl Seen {
         let locked = vault.locked_folders_in(&listing);
         let left = lock::plain_left_in(vault, &listing);
         let mut v: Vec<String> = vault.folders();
-        // Top-level folders too (a folder holding only subfolders).
         let tops: Vec<String> = v.iter().filter_map(|f| f.split('/').next().map(str::to_string)).collect();
         v.extend(tops);
         v.retain(|f| !locked.iter().any(|l| *f == l.folder.path || f.starts_with(&format!("{}/", l.folder.path))));
-        // Locked folders with plain files left: running it again finishes.
         v.extend(left.iter().map(|p| p.folder.clone()));
         v.sort_by_key(|f| f.to_lowercase());
         v.dedup();
         Self { locked, left, lockable: v }
     }
 
-    /// How many plain files sit next to an encrypted version in `folder`.
     fn conflicts(&self, folder: &str) -> usize {
         self.left.iter().filter(|l| l.folder == folder).map(|l| l.conflicts.len()).sum()
     }
 
-    /// Whether `folder` is remembered as locked but its key file is missing.
     fn key_missing(&self, folder: &str) -> bool {
         self.locked.iter().any(|f| f.folder.path == folder && f.key_missing)
     }
@@ -119,7 +103,6 @@ impl LockDialog {
         }
     }
 
-    /// The folder to start with: the active note's, or the first that fits.
     fn initial(ws: &Workspace, locked: bool) -> String {
         let here = ws.active_doc().and_then(|d| d.path.clone()).map(|p| p.folder().to_string()).filter(|f| !f.is_empty());
         if locked {
@@ -146,8 +129,6 @@ impl LockDialog {
 
     pub(crate) fn make_change(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let mut d = Self::new(Mode::Change, Self::initial(ws, true));
-        // A key change shows its new recovery key as soon as it has one,
-        // before the files are encrypted again.
         if let Some(k) = ws.take_recovery_key() {
             d.folder.clone_from(&k.0);
             d.shown_key = Some(k);
@@ -166,7 +147,6 @@ impl LockDialog {
     #[cfg(test)]
     pub(crate) fn sample(i: usize) -> Self {
         let modes = [Mode::Lock, Mode::Unlock, Mode::Change, Mode::Stop, Mode::Lock, Mode::ShowKey, Mode::Unlock];
-        // (Sample 2, the passphrase change, shows the "change the key" choice.)
         let mut d = Self::new(modes[i % modes.len()], "Journal".into());
         if i == 4 {
             d.shown_key = Some(("Journal".into(), "58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N0-ME2E".into()));
@@ -206,14 +186,16 @@ impl LockDialog {
         if !choices.contains(&self.folder) {
             self.folder.clone_from(&choices[0]);
         }
-        egui::ComboBox::from_id_salt("quire-lock-folder").width(w.min(320.0)).selected_text(format!("{}/", self.folder)).show_ui(
-            ui,
-            |ui| {
+        egui::ComboBox::from_id_salt("quire-lock-folder")
+            .width(w.min(320.0))
+            .selected_text(format!("{}/", self.folder))
+            .show_ui(ui, |ui| {
                 for c in &choices {
                     ui.selectable_value(&mut self.folder, c.clone(), format!("{c}/"));
                 }
-            },
-        );
+            })
+            .response
+            .named("Folder");
     }
 
     fn remember_box(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -264,9 +246,6 @@ impl LockDialog {
     }
 }
 
-/// Passphrases and keys typed or shown here are wiped when the dialog goes
-/// (egui's own text buffers may keep copies; memory isn't protected, see
-/// docs/design/0.11-secure.md).
 impl Drop for LockDialog {
     fn drop(&mut self) {
         use quire_app::vault::lock::zeroize::Zeroize as _;
@@ -282,10 +261,8 @@ impl Drop for LockDialog {
 impl OverlayView for LockDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        // A conversion this dialog started has finished.
         if self.started && ws.lock_job().is_none() {
             self.started = false;
-            // The conversion changed the folders: read them again.
             self.seen = Some(Seen::read(ws));
             if let Some(k) = ws.take_recovery_key() {
                 self.shown_key = Some(k);
@@ -321,7 +298,7 @@ impl OverlayView for LockDialog {
             let mut go = false;
             let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str| -> egui::Response {
                 ui.label(label);
-                ui.add(TextEdit::singleline(text).password(true).hint_text(hint).desired_width(w.min(360.0)))
+                ui.add(TextEdit::singleline(text).password(true).hint_text(hint).desired_width(w.min(360.0))).named(label)
             };
             let first = match self.mode {
                 Mode::Lock => {
@@ -333,7 +310,7 @@ impl OverlayView for LockDialog {
                 }
                 Mode::Unlock if self.use_recovery => {
                     ui.label("Recovery key");
-                    let r = ui.add(TextEdit::singleline(&mut self.recovery).hint_text("XXXX-XXXX-…").desired_width(w.min(420.0)));
+                    let r = ui.add(TextEdit::singleline(&mut self.recovery).hint_text("XXXX-XXXX-…").desired_width(w.min(420.0))).named("Recovery key");
                     if self.seen.as_ref().is_some_and(|s| s.key_missing(&self.folder)) {
                         ui.add(
                             egui::Label::new(
@@ -481,8 +458,6 @@ impl LockDialog {
         Ok(())
     }
 
-    /// Plain files next to their encrypted versions in the chosen folder:
-    /// both are kept, the plain one encrypted under a new name.
     fn conflicts_view(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
         let n = self.seen.as_ref().map_or(0, |s| s.conflicts(&self.folder));
         if n == 0 {
@@ -512,12 +487,9 @@ impl LockDialog {
     }
 }
 
-/// What "Change passphrase" doesn't change (security review S-M8).
 const OLD_KEY_FILES: &str = "A new passphrase alone keeps the folder's key: the recovery key keeps working, and so does an old copy of the key file \
 (in a backup, git history or a cloud folder's version history) with the old passphrase. If the passphrase or the recovery key leaked, also change the key.";
 
-/// What a `.qenc` file opens to: the folder's lock screen while it is
-/// locked; the note itself once it is unlocked.
 pub(crate) struct LockedSurface {
     path: NotePath,
     pass: String,
@@ -581,7 +553,9 @@ impl Surface for LockedSurface {
             ui.label(RichText::new("Locked").size(font::HEADING).color(pal.strong));
             ui.label(RichText::new(format!("{} is in {folder}/, a locked folder.", plain.stem())).color(pal.muted));
             ui.add_space(space::ROOMY);
-            let r = ui.add(TextEdit::singleline(&mut self.pass).password(true).hint_text("Passphrase").desired_width(260.0));
+            let r = ui
+                .add(TextEdit::singleline(&mut self.pass).password(true).hint_text("Passphrase").desired_width(260.0))
+                .named("Passphrase");
             if !self.focused {
                 r.request_focus();
                 self.focused = true;
@@ -611,13 +585,10 @@ impl Surface for LockedSurface {
     }
 }
 
-/// A locked folder's badge in the Files tab: 🔒 locked, 🔓 unlocked.
 pub(crate) fn folder_badge(ws: &Workspace, folder: &str) -> Option<&'static str> {
     ws.is_locked_folder(folder).then(|| if ws.is_unlocked(folder) { "🔓" } else { "🔒" })
 }
 
-/// Search results from unlocked locked folders, and a line for each folder
-/// that is locked (not searched). Returns a note to open.
 pub(crate) fn search_section(ui: &mut egui::Ui, ws: &Workspace, query: &str, pal: &Palette) -> Option<NotePath> {
     if query.trim().is_empty() {
         return None;
@@ -627,8 +598,7 @@ pub(crate) fn search_section(ui: &mut egui::Ui, ws: &Workspace, query: &str, pal
     for h in &hits {
         let r = ui
             .vertical(|ui| {
-                let t = ui
-                    .add(egui::Label::new(RichText::new(format!("🔓 {}", h.title)).strong().color(pal.strong)).sense(egui::Sense::click()));
+                let t = text_button(ui, egui::Label::new(RichText::new(format!("🔓 {}", h.title)).strong().color(pal.strong)), pal);
                 ui.add(egui::Label::new(RichText::new(&h.snippet).color(pal.muted)).wrap());
                 ui.add_space(space::SNUG);
                 t
@@ -644,7 +614,6 @@ pub(crate) fn search_section(ui: &mut egui::Ui, ws: &Workspace, query: &str, pal
     open
 }
 
-/// Notes of unlocked locked folders for quick open: (label, folder, path).
 pub(crate) fn quick_open(ws: &Workspace, query: &str) -> Vec<(String, String, NotePath)> {
     if query.trim().is_empty() {
         return Vec::new();
@@ -652,19 +621,12 @@ pub(crate) fn quick_open(ws: &Workspace, query: &str) -> Vec<(String, String, No
     ws.locked_quick_open(query, 10).into_iter().map(|h| (format!("🔓 {}", h.path.stem()), h.path.folder().to_string(), h.path)).collect()
 }
 
-/// Whether quick open should list this file (a `.qenc` of an unlocked
-/// folder is listed as its note instead).
 pub(crate) fn list_file(ws: &Workspace, p: &NotePath) -> bool {
     !(lock::is_encrypted_name(p.as_str()) && ws.locked_folder_cached(p).is_some_and(|f| ws.is_unlocked(&f)))
 }
 
-/// Asked when the window is closed while notes in locked folders have
-/// edits that can't be saved (their folder was locked, here or on another
-/// device, and Quire has no key): unlock to save them, or quit without them.
 pub(crate) struct QuitDialog {
     notes: Vec<String>,
-    /// Canvases, sketches and notes whose edits could not be written for
-    /// another reason (a full disk, a read-only folder, a conflict).
     files: Vec<String>,
 }
 

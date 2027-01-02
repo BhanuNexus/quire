@@ -33,7 +33,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Preview:** text in the preview has the size you chose for the editor, and headings stand out.
 - **First steps:** the start screen and the tour show which button comes next, and titles are bold across the app.
 - **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
-- **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
+- **Screen readers and keyboard:** list rows, tabs, icon buttons, text fields, lists to choose from, colours and calendar days now announce what they are, and the ones Quire draws itself show which has the keyboard focus.
 - **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
@@ -56,6 +56,13 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** when the old sync record can't be removed, stopping sync turns it off and says so, and setting it up again fails with the reason. Before, sync could stay set up after you stopped it, or never send notes the old record counted as synced.
 - **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
 - **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
+- **External agents:** the permission dialog says when a command or its details are too long to show whole, and how much is missing. An answer Quire turned down is no longer listed as allowed.
+- **Vaults that can't be listed:** when a vault's folder can't be read, for example on a drive that went away, Quire says so. Until now search and links came up empty, findings in the Inbox were closed, and a locked folder whose key file was gone could be forgotten.
+- **Saves at the same moment:** importing references, changing a property from a board or a table, and merging a conflict copy no longer overwrite a change another program saves to the same file meanwhile.
+- **Citations:** importing into a library Quire can't read stops and names the line, instead of adding references it may already have.
+- **Reminders:** a damaged record of the reminders already shown is kept beside the new one, and a record from a newer Quire is left alone.
+- **Sync:** when there are more vault settings than one pass sends, the next pass follows at once instead of at the next check.
+- **Canvas:** the pointer turns into a hand over a link in a card.
 
 ## [0.14.0] - 2027-01-02
 

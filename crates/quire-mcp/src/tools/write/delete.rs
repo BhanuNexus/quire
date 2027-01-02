@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `delete`, which deletes a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, Change, ChangeSet, ContentHash, Tool, ToolCx, ToolOutput, Value, existing, json, outcome_schema, props,

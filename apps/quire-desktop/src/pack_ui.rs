@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Turn on on-device AI…" (`docs/design/0.14-local-ai.md` §3.8): the pack
-//! dialog, opened from Settings → AI and from the first-run AI choice.
-//!
-//! It lists the pack's rows this build can download ([`PACK_ROWS`]): the
-//! writing model (Qwen 3.5 4B by default, 9B from 16 GB) and OCR, each with
-//! its size, then the total download, the free space in the models folder and
-//! the memory writing uses. Nothing is written or downloaded until "Download
-//! and turn on"; Cancel changes nothing.
-//!
-//! [`PACK_ROWS`]: quire_app::ai::pack::PACK_ROWS
 
 use crossbeam_channel::Receiver;
 use egui::RichText;
@@ -20,25 +10,20 @@ use crate::design::tokens::{font, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// The dialog.
 pub(crate) struct PackOverlay {
     offer: PackOffer,
     choice: PackChoice,
-    /// Free bytes in the models folder: read once, off the UI thread.
     free: Option<u64>,
     free_rx: Option<Receiver<Option<u64>>>,
-    /// Opened from the first-run choice: record it there too.
     onboarding: bool,
 }
 
 impl PackOverlay {
-    /// For `registry::UiTarget::Overlay` (`Command::AiPack`).
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let _ = ws;
         Box::new(Self::new(false))
     }
 
-    /// From the first-run AI choice.
     pub(crate) fn from_onboarding() -> Self {
         Self::new(true)
     }
@@ -54,7 +39,6 @@ impl PackOverlay {
         Self { offer, choice, free: None, free_rx: started.is_ok().then_some(rx), onboarding }
     }
 
-    /// A fixed offer for `layout_check` (rows as a release will have them).
     #[cfg(test)]
     pub(crate) fn sample(memory_gb: Option<u64>, lite: bool, free: Option<u64>, nothing: bool) -> Self {
         use quire_app::ai::pack::{Offered, PACK_ROWS};
@@ -85,7 +69,6 @@ impl PackOverlay {
     }
 }
 
-/// Sizes as the model pages show them: decimal GB, or MB below one GB.
 fn size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 { quire_ai::memory::gb(bytes) } else { format!("{} MB", bytes.div_ceil(1_000_000)) }
 }

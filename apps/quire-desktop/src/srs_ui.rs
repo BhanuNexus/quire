@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Flashcard review (`docs/design/0.9.md` §E.6): the question, Space for the answer, then
-//! 1–4 (Again, Hard, Good, Easy), each showing when the card comes back.
-//!
-//! Opened by "Review flashcards" (Ctrl+Alt+R) and "Review
-//! this note's flashcards"; shown from the Plan panel tab.
 
 use egui::{Key, Modifiers, RichText, Ui};
 use quire_app::Workspace;
@@ -15,7 +10,6 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// Review state kept in `FeatureUi` (the session itself is in the workspace).
 #[derive(Default)]
 pub(crate) struct ReviewUi {
     focused: bool,
@@ -24,17 +18,14 @@ pub(crate) struct ReviewUi {
 const KEYS: [Key; 4] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
 
 impl ReviewUi {
-    /// Draw as a modal; true when it should close.
     pub(crate) fn show_modal(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> bool {
         let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let has_card = ws.features.srs.session.as_ref().is_some_and(|s| s.current().is_some());
         let revealed = ws.features.srs.session.as_ref().is_some_and(|s| s.revealed);
-        // Keys: Space shows the answer; 1–4 answer; Enter = Good, or closes when done.
         let (space, enter, rating) = ctx.input_mut(|i| {
             let space = i.consume_key(Modifiers::NONE, Key::Space);
             let enter = i.consume_key(Modifiers::NONE, Key::Enter);
             let rating = KEYS.iter().position(|k| i.consume_key(Modifiers::NONE, *k));
-            // The same keys as typed text must not reach the note either.
             i.events.retain(|e| !matches!(e, egui::Event::Text(t) if matches!(t.as_str(), " " | "1" | "2" | "3" | "4")));
             (space, enter, rating)
         });
@@ -53,7 +44,6 @@ impl ReviewUi {
             let w = 620.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            // Keep the keyboard here, away from the note.
             let id = egui::Id::unique("quire-review-keys");
             let r = ui.interact(egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO), id, egui::Sense::focusable_noninteractive());
             if !self.focused || !r.has_focus() {
@@ -81,13 +71,11 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
             ui.label(RichText::new(format!("{} reviewed · {left} to go", s.reviewed)).size(font::SMALL).color(pal.muted));
         });
     });
-    // Progress.
     let done = s.reviewed as f32 / (s.reviewed as f32 + s.queue.len() as f32).max(1.0);
     ui.add(egui::ProgressBar::new(done).desired_height(4.0).fill(pal.accent));
     ui.add_space(space::ROOMY);
     let card_h = (screen_h * 0.42).clamp(150.0, 360.0);
     let Some(card) = s.current().cloned() else {
-        // Finished.
         egui::Frame::NONE.fill(pal.panel).corner_radius(radius::CARD).inner_margin(inset::DIALOG).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(card_h);
@@ -190,8 +178,6 @@ fn body(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, screen_h: f32) -> bool {
     close
 }
 
-/// The flashcard review (`Command::StartReview`, `Command::ReviewThisNote`,
-/// a note's "Review" button). The session is in the workspace.
 pub(crate) struct ReviewOverlay(pub ReviewUi, pub Option<quire_app::srs_state::Session>);
 
 impl OverlayView for ReviewOverlay {
@@ -211,12 +197,10 @@ impl OverlayView for ReviewOverlay {
 }
 
 impl ReviewOverlay {
-    /// For `registry::UiTarget::Overlay`: the command started the session.
     pub(crate) fn make(_ws: &mut Workspace) -> Box<dyn OverlayView> {
         Box::new(Self(ReviewUi::default(), None))
     }
 
-    /// A session with a long question, at the question, the answer or the end.
     #[cfg(test)]
     pub(crate) fn sample(revealed: bool, finished: bool) -> Self {
         use quire_app::markdown::srs::Card;

@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The wiki's upkeep as a background job (`docs/design/0.9.md` §D.7, §9):
-//!
-//! * `index`: 10 s after a page in `wiki/` changes, `wiki/index.md` is
-//!   regenerated between its markers and written as `job:index` (waiting
-//!   while the person has it open with unsaved edits);
-//! * `log`: agent runs that changed `wiki/` (once quiet for a minute) and
-//!   batches of accepted suggestions in `wiki/` get one line each in
-//!   `wiki/log.md`, written as `job:log`. Runs that wrote the log
-//!   themselves (ingest) are skipped.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +21,6 @@ struct Shared {
     index_open_dirty: AtomicBool,
 }
 
-/// The workspace's side: tell the job about changes.
 #[derive(Clone)]
 pub(crate) struct Handle(Arc<Shared>);
 
@@ -45,7 +35,6 @@ impl Handle {
     }
 }
 
-/// A run being watched until it goes quiet.
 struct RunSeen {
     last: i64,
     label: String,
@@ -56,9 +45,7 @@ struct RunSeen {
 pub(crate) struct WikiJob {
     shared: Arc<Shared>,
     device: String,
-    /// Ledger read up to here (Unix ms).
     seen_until: Option<i64>,
-    /// Entries already handled at exactly `seen_until` (several can share a millisecond).
     seen_at_edge: BTreeSet<String>,
     runs: BTreeMap<String, RunSeen>,
     lines: Vec<String>,
@@ -113,7 +100,6 @@ impl WikiJob {
 
     fn log(&mut self, cx: &JobCx) {
         let now = cx.agent.now_ms();
-        // Changes from before the vault was opened aren't logged.
         let since = *self.seen_until.get_or_insert(now - 1);
         let entries = cx.agent.log(&LedgerQuery { since: Some(since), ..LedgerQuery::default() });
         let mut accepted: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
@@ -267,7 +253,6 @@ mod tests {
         let index = cx.vault.read(&wiki::INDEX.into()).unwrap();
         assert!(index.contains("- [[Ropes]] — Ropes are trees."), "{index}");
 
-        // An agent run in wiki/ gets one log line once it has been quiet.
         let agent = Actor::agent("mcp:claude-code", "Claude Code", quire_agent::Via::McpStdio, "d_test");
         let run = quire_agent::RunId::new(cx.agent.now_ms());
         let cs = ChangeSet { run: Some(run), ..ChangeSet::one(Change::Create { path: "wiki/Gap.md".into(), text: "Gaps.".into() }) };

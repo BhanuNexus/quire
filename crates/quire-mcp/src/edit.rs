@@ -1,32 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The edits agents make, as pure functions of a note's text (`docs/design/0.9.md` §4.2).
-//!
-//! Most are *content-addressed* (they find their place by text: a string,
-//! a heading, the end of a section), so they can be re-applied to a newer
-//! version of the note when the agent's version is stale (`docs/design/0.9.md` §B.2). `insert`
-//! names a line number and can't be.
 
 use quire_app::markdown::{Value, frontmatter, outline};
 
-/// One edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditOp {
-    /// `str_replace`: `old` must occur exactly once.
     Replace { old: String, new: String },
-    /// Every occurrence of `old` (`str_replace` with `all: true`).
     ReplaceAll { old: String, new: String },
-    /// `insert`: new lines after line `line` (0 = top).
     Insert { line: usize, text: String },
-    /// `edit_section`: the section under a heading (`## Undo`, `Undo`) or a
-    /// block (`^id`).
     Section { target: String, content: String, mode: SectionMode },
-    /// `append`: at the end of the note, or of a section.
     Append { text: String, under: Option<String> },
-    /// `set_properties`.
     Properties { set: Vec<(String, Value)>, remove: Vec<String> },
-    /// `add_link` (0.12): a typed link to `target` in field `field`, in
-    /// the style the note already uses (front matter or inline field).
     TypedLink { field: String, target: String },
 }
 
@@ -37,22 +21,12 @@ pub enum SectionMode {
     Prepend,
 }
 
-/// Why an edit doesn't fit the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
-    NotUnique {
-        matches: usize,
-    },
+    NotUnique { matches: usize },
     NoMatch,
-    /// No heading or block like this; the headings that exist.
-    NoSection {
-        target: String,
-        available: Vec<String>,
-    },
-    BadLine {
-        line: usize,
-        total: usize,
-    },
+    NoSection { target: String, available: Vec<String> },
+    BadLine { line: usize, total: usize },
     Invalid(String),
 }
 
@@ -82,7 +56,6 @@ impl EditError {
 }
 
 impl EditOp {
-    /// Whether the edit finds its place by content, so it can move to a newer version.
     pub const fn content_addressed(&self) -> bool {
         !matches!(self, Self::Insert { .. })
     }
@@ -115,7 +88,7 @@ impl EditOp {
                 if *line > total {
                     return Err(EditError::BadLine { line: *line, total });
                 }
-                let at = if *line == 0 { 0 } else { starts.get(*line + 1).copied().unwrap_or(text.len()) };
+                let at = starts.get(*line).copied().unwrap_or(text.len());
                 let mut out = String::with_capacity(text.len() + add.len() + 2);
                 out.push_str(&text[..at]);
                 if !out.is_empty() && !out.ends_with('\n') {
@@ -141,9 +114,9 @@ impl EditOp {
                     return Err(EditError::Invalid(format!("“{field}” isn't a link type: use letters, digits, spaces, “-” or “_”.")));
                 }
                 let style = quire_app::markdown::fields::preferred_style(text);
-                // Already linked this way: no change.
                 match quire_app::markdown::fields::try_add_link(text, field, target, style) {
-                    Ok(edit) => Ok(edit.map_or_else(|| text.to_string(), |e| e.apply(text))),
+                    Ok(Some(edit)) => Ok(edit.apply(text)),
+                    Ok(None) => Ok(text.to_string()),
                     Err(why) => Err(EditError::Invalid(format!(
                         "Can't add a “{field}” link without rewriting what the note has there ({why}); change that property by hand."
                     ))),
@@ -168,19 +141,16 @@ impl EditOp {
     }
 }
 
-/// Byte offset of the start of each line (line 1 is index 1; index 0 is 0).
 fn line_starts(text: &str) -> Vec<usize> {
-    let mut v = vec![0, 0];
+    let mut v = vec![0];
     v.extend(text.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| i < text.len()));
     v
 }
 
-/// Lines in `text` (a final newline doesn't start another line).
 pub fn line_count(text: &str) -> usize {
     if text.is_empty() { 0 } else { text.lines().count() }
 }
 
-/// Insert `add` as whole lines at byte `at` (a line boundary or the end).
 fn append_at(text: &str, at: usize, add: &str) -> String {
     let (head, tail) = text.split_at(at);
     let mut out = String::with_capacity(text.len() + add.len() + 2);
@@ -196,14 +166,10 @@ fn append_at(text: &str, at: usize, add: &str) -> String {
     out
 }
 
-/// A section: the heading line (or block) and where its body ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
-    /// Start of the heading line (or of the block).
     start: usize,
-    /// Start of the body (after the heading line); equals `start` for blocks.
     body: usize,
-    /// End of the section (start of the next same-or-higher heading, or EOF).
     end: usize,
 }
 
@@ -211,7 +177,6 @@ fn line_end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |i| at + i + 1)
 }
 
-/// The headings of `text` as `## Text`.
 fn heading_list(text: &str) -> Vec<String> {
     outline(text).iter().map(|h| format!("{} {}", "#".repeat(usize::from(h.level)), h.text)).collect()
 }
@@ -243,7 +208,6 @@ fn find_section(text: &str, target: &str) -> Result<Span, EditError> {
     Ok(Span { start, body: line_end(text, start), end })
 }
 
-/// The paragraph (or list item line) ending with ` ^id`.
 fn find_block(text: &str, id: &str) -> Option<Span> {
     let marker = format!("^{id}");
     let mut offset = 0;
@@ -251,24 +215,7 @@ fn find_block(text: &str, id: &str) -> Option<Span> {
         let trimmed = line.trim_end();
         if trimmed.ends_with(&marker) && trimmed[..trimmed.len() - marker.len()].ends_with([' ', '\t']) {
             let end = offset + line.len();
-            // A list item or a heading is its own block; a paragraph starts after the blank line above.
-            let lead = trimmed.trim_start();
-            let start = if lead.starts_with(['-', '*', '+', '#', '>']) || lead.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                offset
-            } else {
-                let mut s = offset;
-                while s > 0 {
-                    let prev_start = text[..s - 1].rfind('\n').map_or(0, |n| n + 1);
-                    let prev = text[prev_start..s].trim();
-                    // A paragraph starts after a blank line, a heading, a list item or a fence.
-                    if prev.is_empty() || prev.starts_with(['#', '-', '*', '+', '>']) || prev.starts_with("```") || prev.starts_with("~~~")
-                    {
-                        break;
-                    }
-                    s = prev_start;
-                }
-                s
-            };
+            let start = if is_block_of_its_own(trimmed.trim_start()) { offset } else { paragraph_start(text, offset) };
             return Some(Span { start, body: start, end });
         }
         offset += line.len();
@@ -276,7 +223,26 @@ fn find_block(text: &str, id: &str) -> Option<Span> {
     None
 }
 
-/// The 1-based inclusive lines of a section (`## Undo`, `Undo`, `^id`).
+fn is_block_of_its_own(line: &str) -> bool {
+    line.starts_with(['-', '*', '+', '#', '>']) || line.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn paragraph_start(text: &str, last_line: usize) -> usize {
+    let mut start = last_line;
+    while start > 0 {
+        let above_start = text[..start - 1].rfind('\n').map_or(0, |n| n + 1);
+        if separates_paragraphs(text[above_start..start].trim()) {
+            break;
+        }
+        start = above_start;
+    }
+    start
+}
+
+fn separates_paragraphs(line: &str) -> bool {
+    line.is_empty() || line.starts_with(['#', '-', '*', '+', '>']) || line.starts_with("```") || line.starts_with("~~~")
+}
+
 pub fn section_lines(text: &str, target: &str) -> Result<(usize, usize), EditError> {
     let s = find_section(text, target)?;
     let line_of = |b: usize| text[..b].matches('\n').count() + 1;
@@ -293,19 +259,15 @@ fn edit_section(text: &str, target: &str, content: &str, mode: SectionMode) -> R
         body.push('\n');
     }
     if block && mode == SectionMode::Replace {
-        // Keep the block id so links to it still resolve.
-        let id = target.trim();
-        if !body.trim_end().ends_with(id) {
-            body = format!("{} {id}\n", body.trim_end());
-        }
+        body = with_block_id(body, target.trim());
     }
     let mut out = String::with_capacity(text.len() + body.len());
     match mode {
         SectionMode::Replace => {
             out.push_str(&text[..s.body]);
             out.push_str(&body);
-            // Keep a blank line before the next heading if there was one.
-            if !block && s.end < text.len() && !body.is_empty() && !body.ends_with("\n\n") && text[s.body..s.end].ends_with("\n\n") {
+            let had_blank_line_before_next_heading = !block && s.end < text.len() && text[s.body..s.end].ends_with("\n\n");
+            if had_blank_line_before_next_heading && !body.is_empty() && !body.ends_with("\n\n") {
                 out.push('\n');
             }
             out.push_str(&text[s.end..]);
@@ -320,7 +282,10 @@ fn edit_section(text: &str, target: &str, content: &str, mode: SectionMode) -> R
     Ok(out)
 }
 
-/// The end of a section's text, before trailing blank lines.
+fn with_block_id(body: String, id: &str) -> String {
+    if body.trim_end().ends_with(id) { body } else { format!("{} {id}\n", body.trim_end()) }
+}
+
 fn trim_blank_tail(text: &str, body: usize, end: usize) -> usize {
     let mut e = end;
     while e > body {

@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The linter's UI (0.12): Settings → Linter, and "Tidy notes in a folder…".
-//!
-//! The folder dialog reads and tidies every note on a thread (nothing is
-//! written), lists the notes that would change with a diff of each, and
-//! writes the ones you leave ticked in small steps, so the window stays
-//! alive. The result is one batch in the activity list: "Undo" puts every
-//! note back (a note you edited since is merged or left alone, never lost).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -21,16 +14,15 @@ use quire_app::switch_state::linter::{Options, RULES};
 use quire_app::switch_state::{DiffRow, FileLint, LintPlan, diff_rows, fixes_text, lint_options, lint_text};
 use quire_app::vault::NotePath;
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// Text being typed in Settings → Linter, kept until the box is left.
 #[derive(Default)]
 pub(crate) struct SwitchUi {
-    /// Home's view box (see `home_ui`).
     pub view: Option<String>,
     lint: Option<LintBuf>,
 }
@@ -69,11 +61,15 @@ fn choice<T: Copy + PartialEq>(
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
         let current = all.iter().find(|(v, _)| v == value).map_or("", |(_, t)| *t);
-        ComboBox::from_id_salt(("quire-lint-choice", label)).selected_text(names(current)).show_ui(ui, |ui| {
-            for (v, t) in all {
-                ui.selectable_value(value, *v, names(t));
-            }
-        });
+        ComboBox::from_id_salt(("quire-lint-choice", label))
+            .selected_text(names(current))
+            .show_ui(ui, |ui| {
+                for (v, t) in all {
+                    ui.selectable_value(value, *v, names(t));
+                }
+            })
+            .response
+            .named(label);
     });
 }
 
@@ -117,6 +113,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                     .hint_text("Archive, Templates")
                     .desired_width(ui.available_width().clamp(60.0, 220.0)),
             )
+            .named("Leave alone these folders")
             .lost_focus();
     });
     ui.label(RichText::new("A note with `lint: false` in its front matter is always left alone.").size(font::SMALL).color(pal.muted));
@@ -126,7 +123,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     ui.checkbox(&mut o.heading_increment, "Headings go down one level at a time").on_hover_text(rule_help("headings"));
     ui.horizontal_wrapped(|ui| {
         ui.label("The first heading is at most level");
-        ui.add(egui::DragValue::new(&mut o.heading_start).range(0..=6));
+        ui.add(egui::DragValue::new(&mut o.heading_start).range(0..=6)).named("Level of the first heading");
         ui.label(RichText::new("0 for any").size(font::SMALL).color(pal.muted));
     });
     choice(ui, "Underlined headings", &mut o.heading_style, quire_markdown_choices::HEADING_STYLE, &|t| {
@@ -151,7 +148,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     ui.checkbox(&mut o.blank_lines, "A blank line around headings, lists and code").on_hover_text(rule_help("blank-lines"));
     ui.horizontal_wrapped(|ui| {
         ui.label("At most this many blank lines in a row");
-        ui.add(egui::DragValue::new(&mut o.max_blank_lines).range(1..=5));
+        ui.add(egui::DragValue::new(&mut o.max_blank_lines).range(1..=5)).named("Most blank lines in a row");
     });
     ui.checkbox(&mut o.final_newline, "End the file with one line ending");
     choice(ui, "Emphasis", &mut o.emphasis, quire_markdown_choices::EMPHASIS, &|t| match t {
@@ -181,6 +178,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                     .hint_text("title, tags, created")
                     .desired_width(ui.available_width().clamp(60.0, 220.0)),
             )
+            .named("Keys in this order first")
             .lost_focus();
     });
     choice(ui, "The other keys", &mut o.front_matter_sort, quire_markdown_choices::SORT, &|t| {
@@ -196,9 +194,15 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     if o.date_modified {
         ui.horizontal_wrapped(|ui| {
             ui.label("Property");
-            left |= ui.add(TextEdit::singleline(&mut buf.key).desired_width(ui.available_width().clamp(60.0, 100.0))).lost_focus();
+            left |= ui
+                .add(TextEdit::singleline(&mut buf.key).desired_width(ui.available_width().clamp(60.0, 100.0)))
+                .named("Property")
+                .lost_focus();
             ui.label("format");
-            left |= ui.add(TextEdit::singleline(&mut buf.format).desired_width(ui.available_width().clamp(60.0, 140.0))).lost_focus();
+            left |= ui
+                .add(TextEdit::singleline(&mut buf.format).desired_width(ui.available_width().clamp(60.0, 140.0)))
+                .named("Format")
+                .lost_focus();
         });
     }
     if left {
@@ -211,7 +215,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             o.date_format = buf.format.trim().to_string();
         }
     }
-    // What the rules do, on a small note.
     ui.add_space(space::ROOMY);
     ui.label(RichText::new("Example").strong());
     let path: NotePath = "Example.md".into();
@@ -230,7 +233,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     out
 }
 
-/// The enums' choice lists, under short names.
 mod quire_markdown_choices {
     use quire_app::switch_state::linter::{
         Emphasis, HeadingStyle, LineEndings, ListIndent, ListMarker, Sort, TagsCase, TagsFormat, TwoSpace,
@@ -246,8 +248,6 @@ mod quire_markdown_choices {
     pub(super) const TAGS_CASE: &[(TagsCase, &str)] = TagsCase::ALL;
 }
 
-// ------------------------------------------------------------------ the folder dialog
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Choose,
@@ -257,7 +257,6 @@ enum Stage {
     Done,
 }
 
-/// "Tidy notes in a folder…".
 pub(crate) struct LintFolderDialog {
     stage: Stage,
     folder: String,
@@ -274,7 +273,6 @@ pub(crate) struct LintFolderDialog {
 
 impl LintFolderDialog {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
-        // The open note's folder is the likely one.
         let folder = ws
             .active_doc()
             .and_then(|d| d.path.as_ref())
@@ -361,7 +359,6 @@ impl OverlayView for LintFolderDialog {
             self.stage = Stage::Review;
         }
         if self.stage == Stage::Writing {
-            // A few notes a frame, so the window keeps drawing.
             if ws.lint_apply_step(&self.to_write, 20) {
                 self.batch = ws.last_lint_batch().map(|(id, _)| id);
                 self.stage = Stage::Done;
@@ -371,7 +368,6 @@ impl OverlayView for LintFolderDialog {
         if self.rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        // Enter in the folder box previews.
         let mut go_read = self.stage == Stage::Choose && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut go_write = false;
         let mut undo = false;
@@ -514,8 +510,6 @@ impl LintFolderDialog {
         });
         let n = plan.files.len();
         let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        // The list above, the diff of the chosen note below: side by side
-        // the list's scroll area measured wider than its column.
         let list_h = (body_h * 0.4).max(56.0);
         let diff_h = (body_h - list_h - 22.0).max(40.0);
         egui::ScrollArea::vertical().id_salt("quire-lint-files").max_height(list_h).auto_shrink([false, false]).show_rows(
@@ -525,8 +519,8 @@ impl LintFolderDialog {
             |ui, range| {
                 for i in range {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.ticked[i], "");
                         let p = &plan.files[i].path;
+                        ui.checkbox(&mut self.ticked[i], "").named(&format!("Tidy {}", p.as_str()));
                         let selected = self.shown == i;
                         let bg = ui.painter().add(egui::Shape::Noop);
                         let label = egui::Label::new(RichText::new(p.as_str()).size(font::SMALL).color(if selected {
@@ -534,9 +528,8 @@ impl LintFolderDialog {
                         } else {
                             pal.text
                         }))
-                        .truncate()
-                        .sense(egui::Sense::click());
-                        let r = ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(p.as_str());
+                        .truncate();
+                        let r = text_button(ui, label, pal).on_hover_text(p.as_str());
                         if selected {
                             ui.painter().set(bg, egui::Shape::rect_filled(r.rect.expand2(egui::vec2(4.0, 1.0)), radius::CHIP, pal.hover));
                         }

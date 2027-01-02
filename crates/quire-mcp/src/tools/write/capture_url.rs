@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `capture_url`, which captures a web page as a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -42,7 +39,6 @@ fn capture_url(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             if let SubmitOutcome::Applied { .. } = &done.outcome {
                 match cx.vault.read_regular(&done.path) {
                     Ok(Some(t)) => cx.upsert(done.path.clone(), t),
-                    // A link is not a note: never read through it.
                     Ok(None) => cx.remove(done.path.clone()),
                     Err(_) => {}
                 }

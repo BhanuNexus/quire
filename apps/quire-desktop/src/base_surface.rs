@@ -1,16 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian compatibility in the desktop (`docs/design/0.9.md` §E.5): `.base` files open
-//! as a view surface; Dataview and Tasks blocks show their results under
-//! the block; Kanban plugin boards show as a board whose cards you drag.
-//!
-//! Registered in `registry.rs` (`open_surface`, `paint_widget`).
 
 use quire_base::dates;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use egui::{Id, RichText, Sense, Ui};
+use egui::{Id, RichText, Ui};
 use quire_app::Workspace;
 use quire_app::bases::{Cell, Table};
 use quire_app::decor::ActionId;
@@ -21,14 +16,13 @@ use quire_app::vault::NotePath;
 use quire_import::obsidian::base::{self, Base, ViewKind};
 use quire_import::obsidian::kanban;
 
+use crate::design::access::text_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
 use crate::view_ui::ViewAction;
 
-/// Turn what a rendered view asks for into planning actions (views drawn here
-/// only see `&Workspace`).
 fn route(ws: &Workspace, a: ViewAction) {
     match a {
         ViewAction::Open(path) => ws.plan_request(Action::OpenAt { path, offset: 0 }),
@@ -45,9 +39,6 @@ fn route(ws: &Workspace, a: ViewAction) {
     }
 }
 
-// ---------------------------------------------------------------- Dataview / Tasks blocks
-
-/// A Dataview or Tasks block's results, shown under it.
 pub(crate) fn compat_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, block: usize, pal: &Palette) -> Option<ActionId> {
     let d = ws.doc(doc)?;
     let blocks = quire_app::tasks_state::compat_blocks(d);
@@ -86,15 +77,11 @@ pub(crate) fn compat_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, block: usiz
     action
 }
 
-// ---------------------------------------------------------------- Kanban boards
-
-/// A Kanban plugin board: columns from `##` headings, cards from list items.
 pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palette) -> Option<ActionId> {
     let d = ws.doc(doc)?;
     let board = kanban::parse(&d.text());
     let cards: usize = board.columns.iter().map(|c| c.cards.len()).sum();
     let mut action = None;
-    // Scoped to this widget, so a board shown twice (split panes) doesn't clash.
     let base = ui.scope_id();
     ui.horizontal(|ui| {
         ui.label(
@@ -110,7 +97,6 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
         return None;
     }
     let n = board.columns.len();
-    // Each column's frame adds 6 px a side; columns are 8 px apart.
     let col_w = ((ui.available_width() - 8.0 * (n as f32 - 1.0)) / n as f32 - 12.0).clamp(140.0, 240.0);
     let tallest = board.columns.iter().map(|c| c.cards.len()).max().unwrap_or(0).max(1);
     let col_h = 26.0 + tallest as f32 * 44.0;
@@ -119,7 +105,6 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
             for (ci, col) in board.columns.iter().enumerate() {
                 let frame = egui::Frame::NONE.fill(pal.panel).corner_radius(radius::CONTROL).inner_margin(inset::MENU);
                 let (_, dropped) = ui.dnd_drop_zone::<(usize, usize), ()>(frame, |ui| {
-                    // The row's layout is horizontal; a column stacks.
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
                         ui.set_min_height(col_h);
@@ -147,7 +132,6 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
                                         });
                                 })
                                 .response;
-                            // Dropped on a card: goes before it.
                             if let Some(p) = r.dnd_release_payload::<(usize, usize)>() {
                                 action = Some(kanban_move_action(p.0, p.1, ci, ki));
                             }
@@ -169,12 +153,17 @@ pub(crate) fn kanban_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palet
     action
 }
 
-// ---------------------------------------------------------------- `.base` surface
+const REREAD_AFTER: Duration = Duration::from_secs(2);
+const REREAD_AFTER_A_DROP: Duration = Duration::from_millis(300);
 
-/// What a worked-out table depends on: the index, the file, the view and the minute.
-type TableKey = (u64, u64, usize, i64);
+#[derive(PartialEq, Eq)]
+struct TableKey {
+    index_version: u64,
+    text_hash: u64,
+    view: usize,
+    minute: i64,
+}
 
-/// An Obsidian base, shown as its views.
 pub(crate) struct BaseSurface {
     path: NotePath,
     text: Option<String>,
@@ -189,15 +178,13 @@ impl BaseSurface {
         Self { path: path.clone(), text: None, base: None, view: 0, read_at: None, table: None }
     }
 
-    /// The view worked out (formulas, filters, summaries), cached until the
-    /// index, the file or the minute changes.
     fn table(&mut self, ws: &Workspace, base: &Base, view: usize) -> Rc<Table> {
         use std::hash::{Hash, Hasher};
         let now = dates::now_local().datetime();
         let minute = quire_base::time::now_ms() / 60_000;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.text.hash(&mut h);
-        let key = (ws.index().version(), h.finish(), view, minute);
+        let key = TableKey { index_version: ws.index().version(), text_hash: h.finish(), view, minute };
         match &self.table {
             Some((k, t)) if *k == key => Rc::clone(t),
             _ => {
@@ -208,9 +195,8 @@ impl BaseSurface {
         }
     }
 
-    /// Read the file again now and then (it may change on disk).
     fn refresh(&mut self, ws: &Workspace) {
-        if self.read_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        if self.read_at.is_some_and(|t| t.elapsed() < REREAD_AFTER) {
             return;
         }
         self.read_at = Some(Instant::now());
@@ -269,7 +255,6 @@ impl Surface for BaseSurface {
                 );
             }
             ui.add_space(space::SNUG);
-            // 0.11: boards and maps run the view's spec directly.
             if matches!(v.kind, ViewKind::Kanban | ViewKind::Map) {
                 let result = ws.run_view(&v.spec, None);
                 let spec = quire_app::index::views::parse(&v.spec).unwrap_or_default();
@@ -290,9 +275,8 @@ impl Surface for BaseSurface {
                             .inner
                     }
                 };
-                // The board may have written the file: read it again soon.
                 if ui.ctx().input(|i| i.pointer.any_released()) {
-                    self.read_at = Instant::now().checked_sub(Duration::from_millis(1700));
+                    self.read_at = Instant::now().checked_sub(REREAD_AFTER.saturating_sub(REREAD_AFTER_A_DROP));
                 }
                 match action {
                     Some(ViewAction::Open(p)) => {
@@ -339,11 +323,10 @@ fn count_line(ui: &mut Ui, pal: &Palette, t: &Table) {
     );
 }
 
-/// A worked-out cell: formulas read-only, properties edited in place, errors said in the cell.
 fn cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath, c: &Cell, act: &mut Option<ViewAction>) {
     match c {
         Cell::Name(title) => {
-            let r = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).truncate().sense(Sense::click()));
+            let r = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).truncate(), pal);
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(path.as_str()).clicked() {
                 *act = Some(ViewAction::Open(path.clone()));
             }
@@ -359,7 +342,6 @@ fn cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath, c: &Cell, act: &mu
     }
 }
 
-/// A table view with formula columns and a row of summaries.
 fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewAction> {
     let mut act = None;
     count_line(ui, pal, t);
@@ -379,7 +361,6 @@ fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewActi
                 ui.end_row();
                 let mut last_group: Option<&str> = None;
                 for row in t.rows.iter().take(MAX_ROWS) {
-                    // 0.11 `groupBy`: a heading row where the group changes.
                     if !t.groups.is_empty() && last_group != Some(row.group.as_str()) {
                         last_group = Some(row.group.as_str());
                         let n = t.rows.iter().filter(|r| r.group == row.group).count();
@@ -417,7 +398,6 @@ fn base_table(ui: &mut Ui, pal: &Palette, t: &Table, key: Id) -> Option<ViewActi
     act
 }
 
-/// A cards view: one card per note, its columns under the title, and the summaries under the cards.
 fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
     count_line(ui, pal, t);
     let mut act = None;
@@ -437,10 +417,10 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
                         for (h, c) in t.headings.iter().zip(&row.cells) {
                             match c {
                                 Cell::Name(title) => {
-                                    let r = ui.add(
-                                        egui::Label::new(RichText::new(title).size(font::BODY).color(pal.accent))
-                                            .truncate()
-                                            .sense(Sense::click()),
+                                    let r = text_button(
+                                        ui,
+                                        egui::Label::new(RichText::new(title).size(font::BODY).color(pal.accent)).truncate(),
+                                        pal,
                                     );
                                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                                         act = Some(ViewAction::Open(row.path.clone()));
@@ -479,7 +459,6 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
     act
 }
 
-/// Rows drawn at most (a base over a big vault).
 const MAX_ROWS: usize = 300;
 
 #[cfg(test)]

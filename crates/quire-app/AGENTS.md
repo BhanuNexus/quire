@@ -34,7 +34,7 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 - Call `process::exit`, start another program, or build an HTTP client by hand (`quire_base::net`). [lint] `clippy.toml`
 
 ## Where things go
-- A command: a `Command` variant and a `COMMANDS` row in `commands.rs`, its handler in `Workspace::run` (`workspace.rs`) or a
+- A command: a `Command` variant and a `COMMANDS` row in `commands.rs`, its handler in `Workspace::run` (`workspace/run.rs`) or a
   `*_state.rs` module. A setting: a table in `settings/<table>.rs`. Details: `docs/howto.md`.
 - Sync glue is `vault_sync/` (`config`, `state`, `store`, `session`, `worker`, `deletes`, `setup`, `workspace`, `harden`). Each
   child does `use super::*;` and `mod.rs` re-exports it, so `quire_app::vault_sync::X` paths hold.
@@ -47,5 +47,6 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 - A persisted-format change: `docs/formats/<file>.md` and a fixture of the old format. A user-visible change: a changelog bullet.
 
 ## Read first (only when changing that area)
+- `DECISIONS.md` beside this file: git trust, HTML cleaning, secrets, locked folders, sync, AI, imports, keys, reminders, saves.
 - Sync glue: `docs/howto.md` "Change sync", `docs/design/0.12-sync.md` (current), `docs/design/0.14-health-split.md` (the file layout).
 - Locked folders: `docs/design/0.11-secure.md` (current). Saves and quit: `docs/design/0.13.2-ui.md` (record: the code wins).

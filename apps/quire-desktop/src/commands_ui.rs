@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Commands and Settings → Toolbar (0.11).
-//!
-//! Commands: search every command, change its shortcuts (conflicts are
-//! checked for Windows, macOS and Linux, `AltGr` included), reset one or all,
-//! pin commands to the top of the palette, and make macros: a name and a
-//! list of commands run in order (no scripting), which can have shortcuts,
-//! be pinned and be toolbar buttons. Toolbar: the buttons, their order,
-//! icons and labels. Everything is stored in the device's settings.
 
 use egui::{Key, RichText, Ui};
 use quire_app::keymap::{self, Action, Conflict, Keymap};
@@ -22,22 +14,54 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// Settings → Commands state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnKeys {
+    Replace,
+    Keep,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OtherCommands {
+    LoseTheKeys,
+    KeepTheKeys,
+}
+
+#[derive(Clone)]
+struct PendingShortcut {
+    action: Action,
+    combo: KeyCombo,
+    own_keys: OwnKeys,
+    conflicts: Vec<Conflict>,
+}
+
+enum RowEdit {
+    MoveUp,
+    MoveDown,
+    Remove,
+}
+
+impl RowEdit {
+    fn apply<T>(&self, rows: &mut Vec<T>, row: usize) {
+        match self {
+            Self::MoveUp => rows.swap(row, row - 1),
+            Self::MoveDown => rows.swap(row, row + 1),
+            Self::Remove => {
+                rows.remove(row);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct CommandsUi {
     query: String,
-    /// Waiting for keys for this action; `add` keeps its other shortcuts.
-    recording: Option<(Action, bool)>,
-    /// Keys pressed that conflict with something: assign anyway or cancel.
-    pending: Option<(Action, KeyCombo, bool, Vec<Conflict>)>,
-    /// Settings → Toolbar: what to look for among the commands to add.
+    recording: Option<(Action, OwnKeys)>,
+    pending: Option<PendingShortcut>,
     add_pick: String,
-    /// Settings → Toolbar: which bar's buttons are being edited (0.12).
     bar: Bar,
 }
 
 impl CommandsUi {
-    /// Settings → Toolbar edits the small toolbar's buttons (layout checks).
     #[cfg(test)]
     pub(crate) const fn edit_floating_bar(&mut self) {
         self.bar = Bar::Floating;
@@ -46,9 +70,6 @@ impl CommandsUi {
 
 const RECORDING: &str = "quire-recording-keys";
 
-/// Whether Settings → Commands is waiting for a shortcut (this frame or
-/// the last): Escape then cancels the recording instead of closing
-/// Settings, and Ctrl+C/V/X arrive as keys.
 pub(crate) fn recording(ctx: &egui::Context) -> bool {
     let now = ctx.cumulative_frame_nr();
     ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(RECORDING))).is_some_and(|f| now.saturating_sub(f) <= 1)
@@ -62,11 +83,9 @@ fn note(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
 }
 
-/// The shortcut being pressed now, if a key (not just a modifier) went down.
 fn pressed_combo(ui: &Ui) -> Option<Result<KeyCombo, String>> {
     ui.input(|i| {
         i.events.iter().find_map(|e| match e {
-            // Modifiers alone (Ctrl, Shift, Alt, Super) wait for the key they go with.
             egui::Event::Key {
                 key:
                     Key::ShiftLeft
@@ -93,7 +112,6 @@ fn pressed_combo(ui: &Ui) -> Option<Result<KeyCombo, String>> {
     })
 }
 
-/// Settings → Commands.
 pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     commands_tab(ui, ws, &mut st.commands, pal);
     PanelOut::default()
@@ -108,17 +126,11 @@ fn key_chips(ui: &mut Ui, keys: &[KeyCombo], pal: &Palette, mac: bool) {
     }
 }
 
-/// The shortest shortcut of `cmd` as this platform writes it (`"Ctrl+W"`,
-/// `"⌘W"`), or "" when it has none: for hover text, menus and help, so they
-/// follow a rebound key and the platform's own default.
 pub(crate) fn keys_of(ws: &Workspace, cmd: Command) -> String {
     let mac = cfg!(target_os = "macos");
     Keymap::of_command(&ws.settings.commands, cmd).iter().map(|k| k.label(mac)).min_by_key(|l| l.chars().count()).unwrap_or_default()
 }
 
-/// `text` with each `{CommandId}` replaced by that command's shortcut
-/// (`"no key"` when it has none): for help text written once for all
-/// platforms.
 pub(crate) fn fill_keys(ws: &Workspace, text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -138,13 +150,11 @@ pub(crate) fn fill_keys(ws: &Workspace, text: &str) -> String {
     out
 }
 
-/// `" (Ctrl+W)"`, or "" when `cmd` has no shortcut: to put after a sentence.
 pub(crate) fn keys_paren(ws: &Workspace, cmd: Command) -> String {
     let k = keys_of(ws, cmd);
     if k.is_empty() { k } else { format!(" ({k})") }
 }
 
-/// The recording, conflict and buttons part of one command's (or macro's) row.
 fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap, action: &Action, pal: &Palette) {
     let mac = cfg!(target_os = "macos");
     let keys = keymap.keys(action);
@@ -159,15 +169,15 @@ fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keyma
         if ui.small_button("Cancel").clicked() || escape {
             st.recording = None;
         } else if let Some(got) = pressed_combo(ui) {
-            let add = st.recording.take().is_some_and(|(_, add)| add);
+            let own_keys = st.recording.take().map_or(OwnKeys::Replace, |(_, own_keys)| own_keys);
             match got {
                 Ok(combo) => {
                     let conflicts = keymap.conflicts(&combo, action);
                     ui.ctx().request_repaint();
                     if conflicts.iter().any(Conflict::blocks) {
-                        st.pending = Some((action.clone(), combo, add, conflicts));
+                        st.pending = Some(PendingShortcut { action: action.clone(), combo, own_keys, conflicts });
                     } else {
-                        assign(ws, keymap, action, combo, add, false);
+                        assign(ws, keymap, action, combo, own_keys, OtherCommands::KeepTheKeys);
                         for c in conflicts {
                             ws.notify(quire_app::workspace::NoticeLevel::Info, c.describe());
                         }
@@ -180,12 +190,12 @@ fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keyma
     }
     key_chips(ui, &keys, pal, mac);
     if ui.small_button("Change").on_hover_text("Replace this command's shortcuts with new keys").clicked() {
-        st.recording = Some((action.clone(), false));
+        st.recording = Some((action.clone(), OwnKeys::Replace));
         st.pending = None;
         ui.ctx().request_repaint();
     }
     if !keys.is_empty() && ui.small_button("+").on_hover_text("Add another shortcut").clicked() {
-        st.recording = Some((action.clone(), true));
+        st.recording = Some((action.clone(), OwnKeys::Keep));
         st.pending = None;
         ui.ctx().request_repaint();
     }
@@ -200,14 +210,12 @@ fn shortcut_controls(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keyma
     }
 }
 
-/// Give `action` the keys `combo` (added to its others, or instead of
-/// them). With `steal`, other commands lose those keys.
-fn assign(ws: &mut Workspace, keymap: &Keymap, action: &Action, combo: KeyCombo, add: bool, steal: bool) {
-    let mut keys = if add { keymap.keys(action) } else { Vec::new() };
+fn assign(ws: &mut Workspace, keymap: &Keymap, action: &Action, combo: KeyCombo, own_keys: OwnKeys, others: OtherCommands) {
+    let mut keys = if own_keys == OwnKeys::Keep { keymap.keys(action) } else { Vec::new() };
     if !keys.contains(&combo) {
         keys.push(combo);
     }
-    if steal {
+    if others == OtherCommands::LoseTheKeys {
         for (k, other) in keymap.bindings() {
             if *k == combo && other != action {
                 let left: Vec<KeyCombo> = keymap.keys(other).into_iter().filter(|o| *o != combo).collect();
@@ -256,8 +264,7 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
         let names: Vec<String> = actions.iter().map(Action::title).collect();
         ui.label(RichText::new(format!("{} runs only the first of: {}", k.label(mac), names.join(", "))).size(font::SMALL).color(pal.warn));
     }
-    // A shortcut that conflicts: assign anyway, or not.
-    if let Some((action, combo, add, conflicts)) = st.pending.clone() {
+    if let Some(PendingShortcut { action, combo, own_keys, conflicts }) = st.pending.clone() {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.label(RichText::new(format!("{} for “{}”", combo.label(mac), action.title().trim_end_matches('…'))).strong());
             for c in &conflicts {
@@ -266,11 +273,11 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
             ui.horizontal_wrapped(|ui| {
                 let taken = conflicts.iter().any(|c| matches!(c, Conflict::Taken(_)));
                 if taken && ui.button("Use it here and remove it there").clicked() {
-                    assign(ws, &keymap, &action, combo, add, true);
+                    assign(ws, &keymap, &action, combo, own_keys, OtherCommands::LoseTheKeys);
                     st.pending = None;
                 }
                 if ui.button("Use it anyway").clicked() {
-                    assign(ws, &keymap, &action, combo, add, false);
+                    assign(ws, &keymap, &action, combo, own_keys, OtherCommands::KeepTheKeys);
                     st.pending = None;
                 }
                 if ui.button("Cancel").clicked() {
@@ -304,10 +311,10 @@ fn commands_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &Pale
     }
 }
 
-/// The first matches of a search as "+ name" buttons: the id of the one
-/// clicked. With no search, `hint` says how to find one.
-fn adder(ui: &mut Ui, matching: &[(String, String)], empty: bool, hint: &str, pal: &Palette) -> Option<String> {
-    if empty {
+const CHOICES_SHOWN: usize = 8;
+
+fn adder(ui: &mut Ui, matching: &[(String, String)], nothing_typed: bool, hint: &str, pal: &Palette) -> Option<String> {
+    if nothing_typed {
         note(ui, pal, hint);
         return None;
     }
@@ -317,19 +324,22 @@ fn adder(ui: &mut Ui, matching: &[(String, String)], empty: bool, hint: &str, pa
     }
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
-        for (id, label) in matching.iter().take(8) {
+        for (id, label) in matching.iter().take(CHOICES_SHOWN) {
             if ui.small_button(format!("+ {label}")).clicked() {
                 picked = Some(id.clone());
             }
         }
-        if matching.len() > 8 {
-            ui.label(RichText::new(format!("and {} more: type more of the name", matching.len() - 8)).size(font::SMALL).color(pal.muted));
+        if matching.len() > CHOICES_SHOWN {
+            ui.label(
+                RichText::new(format!("and {} more: type more of the name", matching.len() - CHOICES_SHOWN))
+                    .size(font::SMALL)
+                    .color(pal.muted),
+            );
         }
     });
     picked
 }
 
-/// Rename every reference to a macro (keys, pins, toolbar buttons).
 fn rename_macro(ws: &mut Workspace, old: &str, new: &str) {
     let (old_id, new_id) = (macro_id(old), macro_id(new));
     let s = &mut ws.settings;
@@ -348,7 +358,6 @@ fn rename_macro(ws: &mut Workspace, old: &str, new: &str) {
     }
 }
 
-/// Every command, for pickers: (id, "Category: Title").
 fn command_choices(ws: &Workspace) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = COMMANDS
         .iter()
@@ -371,7 +380,6 @@ fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap,
         "A macro runs commands one after another, each its own undo step. It stops at a command that opens a dialog. \
          Type in the search box to narrow the list of commands to add.",
     );
-    // The step picker lists what the search box matches (everything when it's empty).
     let q = st.query.trim().to_lowercase();
     let choices: Vec<(String, String)> = command_choices(ws)
         .into_iter()
@@ -408,31 +416,24 @@ fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap,
                 shortcut_controls(ui, ws, st, keymap, &action, pal);
             });
             let steps = ws.settings.commands.macros[i].steps.clone();
-            let mut op: Option<(usize, i32)> = None;
+            let mut edit: Option<(usize, RowEdit)> = None;
             for (j, step) in steps.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("{}.", j + 1)).color(pal.muted));
                     ui.label(choice_label(&all_choices, step));
                     if j > 0 && ui.small_button("↑").clicked() {
-                        op = Some((j, -1));
+                        edit = Some((j, RowEdit::MoveUp));
                     }
                     if j + 1 < steps.len() && ui.small_button("↓").clicked() {
-                        op = Some((j, 1));
+                        edit = Some((j, RowEdit::MoveDown));
                     }
                     if close_button(ui, "Remove", pal).clicked() {
-                        op = Some((j, 0));
+                        edit = Some((j, RowEdit::Remove));
                     }
                 });
             }
-            if let Some((j, d)) = op {
-                let s = &mut ws.settings.commands.macros[i].steps;
-                match d {
-                    0 => {
-                        s.remove(j);
-                    }
-                    -1 => s.swap(j, j - 1),
-                    _ => s.swap(j, j + 1),
-                }
+            if let Some((j, edit)) = edit {
+                edit.apply(&mut ws.settings.commands.macros[i].steps, j);
             }
             if let Some(id) = adder(ui, &choices, q.is_empty(), "Type in the search box above to find a command to add.", pal) {
                 ws.settings.commands.macros[i].steps.push(id);
@@ -458,9 +459,6 @@ fn macros(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, keymap: &Keymap,
     }
 }
 
-// ------------------------------------------------------------ Settings → Toolbar
-
-/// Settings → Toolbar.
 pub(crate) fn toolbar_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     toolbar_settings(ui, ws, &mut st.commands, pal);
     PanelOut::default()
@@ -486,7 +484,7 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
     let bar = st.bar;
     let mut items = ws.settings.toolbar.items_of(bar);
     let before = items.clone();
-    let mut op: Option<(usize, i32)> = None;
+    let mut edit: Option<(usize, RowEdit)> = None;
     let n = items.len();
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal_wrapped(|ui| {
@@ -505,13 +503,13 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
                 ui.add(egui::Label::new(crate::toolbar_ui::title(item)).truncate());
             }
             if i > 0 && ui.small_button("↑").clicked() {
-                op = Some((i, -1));
+                edit = Some((i, RowEdit::MoveUp));
             }
             if i + 1 < n && ui.small_button("↓").clicked() {
-                op = Some((i, 1));
+                edit = Some((i, RowEdit::MoveDown));
             }
             if close_button(ui, "Remove", pal).clicked() {
-                op = Some((i, 0));
+                edit = Some((i, RowEdit::Remove));
             }
         });
         if !item.is_separator() {
@@ -525,18 +523,11 @@ fn toolbar_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut CommandsUi, pal: &
             });
         }
     }
-    if let Some((i, d)) = op {
-        match d {
-            0 => {
-                items.remove(i);
-            }
-            -1 => items.swap(i, i - 1),
-            _ => items.swap(i, i + 1),
-        }
+    if let Some((i, edit)) = edit {
+        edit.apply(&mut items, i);
     }
     ui.add_space(space::SNUG);
     let mut choices = vec![(SEPARATOR.to_string(), "Separator".to_string())];
-    // The heading menu opens a menu, which the small bar can't hold open.
     if bar == Bar::Main {
         choices.push((crate::toolbar_ui::HEADING_MENU.to_string(), "Heading level menu".to_string()));
     }
@@ -569,7 +560,7 @@ mod tests {
         let mut ws = Workspace::new(quire_app::Settings::default());
         let km = Keymap::new(&ws.settings.commands);
         let ctrl_i = KeyCombo::parse("Ctrl+I").unwrap();
-        assign(&mut ws, &km, &Action::Command(Command::Bold), ctrl_i, false, true);
+        assign(&mut ws, &km, &Action::Command(Command::Bold), ctrl_i, OwnKeys::Replace, OtherCommands::LoseTheKeys);
         let km = Keymap::new(&ws.settings.commands);
         assert_eq!(km.keys_of(Command::Bold), vec![ctrl_i]);
         assert!(km.keys_of(Command::Italic).is_empty(), "taken from Italic");
@@ -580,7 +571,6 @@ mod tests {
     fn hints_name_the_keys_in_effect() {
         let mut ws = Workspace::new(quire_app::Settings::default());
         let mac = cfg!(target_os = "macos");
-        // The shortest of a command's keys: Ctrl+K, not Ctrl+Shift+P.
         assert_eq!(keys_of(&ws, Command::CommandPalette), if mac { "⌘K" } else { "Ctrl+K" });
         assert_eq!(keys_paren(&ws, Command::QuickCapture), "", "no key, no parentheses");
         ws.settings.commands.keys.insert("VaultReplace".into(), vec!["F7".into()]);

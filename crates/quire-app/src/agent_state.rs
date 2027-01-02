@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The agent store's entry point into the workspace.
-//!
-//! Agent store and review: the inbox, hunk review in the editor, agent activity and revert.
-//!
-//! `features.rs` calls the functions below for every Agent-owned command,
-//! every frame, every vault event and every decorated document; this file
-//! (and the modules it uses) belongs to that feature. State lives in
-//! `ws.features.agent`.
-//!
-//! * [`review`] — a proposal under review in the editor
-//! * [`inbox`] — what the Inbox tab shows, loaded off the UI thread
-//! * [`lint`] — the vault lint job
-//! * [`activity`] — the agent activity timeline and "undo an agent's changes"
 
 #[path = "inbox.rs"]
 pub mod inbox;
@@ -39,10 +26,18 @@ use crate::decor::{ActionId, Decoration, DecorationEvent, StatusItem, Tone, Widg
 use crate::document::{DocId, Document};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// Widget ids of the "suggested changes here" bar under a note's first line.
 pub const TITLE_WIDGET: u64 = 0xFFFF_0000;
+const TITLE_WIDGET_KIND_BITS: u64 = !0xFFFF;
+const TITLE_WIDGET_INDEX_BITS: u64 = 0xFFFF;
 
-/// A result computed on a worker thread.
+const ACTIVITY_DAYS_SHOWN: i64 = 30;
+
+const INBOX_DELAY_AFTER_OPENING: Duration = Duration::from_millis(300);
+const INBOX_DELAY_AFTER_DECIDING: Duration = Duration::from_millis(50);
+const INBOX_DELAY_AFTER_STORE_CHANGE: Duration = Duration::from_millis(200);
+const INBOX_DELAY_AFTER_NOTE_CHANGE: Duration = Duration::from_millis(300);
+const LOADING_POLL: Duration = Duration::from_millis(100);
+
 pub struct Bg<T> {
     rx: Option<Receiver<T>>,
 }
@@ -54,7 +49,6 @@ impl<T> Default for Bg<T> {
 }
 
 impl<T: Send + 'static> Bg<T> {
-    /// Start `f` unless one is already running.
     pub fn start(&mut self, f: impl FnOnce() -> T + Send + 'static) {
         if self.rx.is_some() {
             return;
@@ -91,23 +85,16 @@ impl<T: Send + 'static> Bg<T> {
     }
 }
 
-/// The agent activity timeline's data.
 pub mod activity {
     use quire_agent::{ActorKind, LedgerEntry, LedgerQuery, Op};
 
-    /// Events of one actor that belong together: one run, one batch, or
-    /// one burst of work (gaps under 10 minutes).
     #[derive(Debug, Clone)]
     pub struct Run {
         pub actor_id: String,
         pub actor_label: String,
         pub kind: ActorKind,
-        /// The device it ran on (its id), and that device's name when the
-        /// run came from another device (shared review history); empty
-        /// for this device.
         pub device: String,
         pub device_name: String,
-        /// The run id, when the agent gave one.
         pub id: Option<quire_agent::RunId>,
         pub batch: Option<String>,
         pub start: i64,
@@ -116,7 +103,6 @@ pub mod activity {
     }
 
     impl Run {
-        /// Notes written (not proposed or read).
         pub fn writes(&self) -> usize {
             self.events.iter().filter(|e| matches!(e.op, Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert)).count()
         }
@@ -128,15 +114,13 @@ pub mod activity {
         }
     }
 
-    const GAP_MS: i64 = 10 * 60 * 1000;
+    const LONGEST_PAUSE_IN_A_RUN_MS: i64 = 10 * 60 * 1000;
+    const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
-    /// The runs in `entries` (oldest first), newest run first. Entries
-    /// with no device are this device's.
     pub fn runs(entries: Vec<LedgerEntry>) -> Vec<Run> {
         runs_on(entries, "", &std::collections::BTreeMap::new())
     }
 
-    /// [`runs`], with runs from devices other than `here` named from `names`.
     pub fn runs_on(entries: Vec<LedgerEntry>, here: &str, names: &std::collections::BTreeMap<String, String>) -> Vec<Run> {
         let mut out: Vec<Run> = Vec::new();
         for e in entries.into_iter().filter(|e| !matches!(e.op, Op::Batch | Op::Carry | Op::Check)) {
@@ -147,7 +131,7 @@ pub mod activity {
                     && match (&e.run, &e.batch) {
                         (Some(run), _) => r.id.as_ref() == Some(run),
                         (None, Some(b)) => r.batch.as_ref() == Some(b),
-                        (None, None) => r.id.is_none() && r.batch.is_none() && e.at - r.end < GAP_MS,
+                        (None, None) => r.id.is_none() && r.batch.is_none() && e.at - r.end < LONGEST_PAUSE_IN_A_RUN_MS,
                     }
             });
             match same {
@@ -177,10 +161,8 @@ pub mod activity {
         out
     }
 
-    /// The ledger of the last `days` days, as runs.
     pub fn load(store: &quire_agent::AgentStore, days: i64) -> Vec<Run> {
-        let since = store.now_ms() - days * 86_400_000;
-        // Every device's runs (shared review history), each on its own lanes.
+        let since = store.now_ms() - days * MS_PER_DAY;
         runs_on(store.log(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }), &store.device().id, &store.device_names())
     }
 
@@ -196,13 +178,12 @@ pub mod activity {
             let there = Actor::agent("mcp:claude-code", "Claude Code", Via::McpHttp, "d_srv");
             let mut a = LedgerEntry::new(here, Op::Write, at).path(&"A.md".into());
             let mut b = LedgerEntry::new(there, Op::Write, at + 1_000).path(&"B.md".into());
-            // The same client key and no run id, a second apart: still two runs.
             a.run = None;
             b.run = None;
             let mut c = LedgerEntry::new(Actor::agent("mcp:x", "X", Via::McpHttp, "d_gone"), Op::Write, at + 2_000);
             c.run = Some(RunId::new(at));
             let runs = super::runs_on(vec![a, b, c], "d_desk", &names);
-            assert_eq!(runs.len(), 3);
+            assert_eq!(runs.len(), 3, "one client key without a run id, on two devices, is two runs");
             let by: Vec<(&str, &str)> = runs.iter().map(|r| (r.device.as_str(), r.device_name.as_str())).collect();
             assert!(by.contains(&("", "")), "this device: {by:?}");
             assert!(by.contains(&("d_srv", "home server")), "{by:?}");
@@ -211,8 +192,6 @@ pub mod activity {
     }
 }
 
-/// "Claude", or "Claude · on “home server” (self-reported name, device
-/// d_…)" for a suggestion made on another device.
 fn reviewer_label(p: &quire_agent::Proposal) -> String {
     match p.origin() {
         Some((id, name)) => format!("{} · on {}", p.actor.label, quire_agent::device_label(id, name)),
@@ -220,45 +199,33 @@ fn reviewer_label(p: &quire_agent::Proposal) -> String {
     }
 }
 
-/// State of the agent store feature, kept in `ws.features.agent`.
 #[derive(Default)]
 pub struct AgentState {
-    /// The proposal under review in the editor.
     pub review: Option<ReviewSession>,
-    /// What the Inbox shows.
     pub inbox: InboxData,
     pub loader: InboxLoader,
     watcher: Option<AgentWatcher>,
     started: bool,
-    /// Decided hunks the editor might undo.
     pub(crate) accept_undo: Vec<AcceptRecord>,
-    /// (document, revision) last checked for undone accepts.
     undo_checked: Option<(DocId, u64)>,
     pub lint: Arc<lint::LintShared>,
-    /// The agent instructions note was edited here and not yet saved.
-    instructions_dirty: bool,
-    /// The activity timeline, loaded when the tab is shown.
+    has_unsaved_instruction_edits: bool,
     pub activity: Vec<activity::Run>,
     pub activity_bg: Bg<Vec<activity::Run>>,
     pub activity_loaded: Option<Instant>,
-    /// What the "Undo an agent's changes" dialog opens on (a run's "Revert
-    /// run"): the selection and the plan's title. Taken by the dialog.
     pub revert_preset: Option<(quire_agent::RevertSelector, String)>,
 }
 
 impl AgentState {
-    /// Load the inbox again shortly (after decisions here).
     pub fn reload_inbox_soon(&mut self) {
-        self.loader.request(Duration::from_millis(50));
+        self.loader.request(INBOX_DELAY_AFTER_DECIDING);
     }
 
-    /// Whether a lint check reports only as a warning (not in the badge).
     fn warn_only(c: LintCheck, prefs: &quire_agent::lint::LintPrefs) -> bool {
         prefs.level(c) != Level::On
     }
 }
 
-/// Time-driven work; return true to repaint.
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if ws.agent_store().is_none() {
         return false;
@@ -266,8 +233,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let mut changed = false;
     if !ws.features.agent.started {
         ws.features.agent.started = true;
-        // After the first frame: nothing here reads the disk on the UI thread.
-        ws.features.agent.loader.request(Duration::from_millis(300));
+        ws.features.agent.loader.request(INBOX_DELAY_AFTER_OPENING);
     }
     if ws.features.agent.watcher.is_none()
         && ws.features.agent.inbox.loaded_at_ms > 0
@@ -276,11 +242,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         ws.features.agent.watcher = AgentWatcher::start(&root).ok();
     }
     if ws.features.agent.watcher.as_ref().is_some_and(AgentWatcher::take) {
-        // Another process wrote a proposal, a finding or the policy.
-        ws.features.agent.loader.request(Duration::from_millis(200));
-        // A decision made here (a rejection changes no note) or an agent's
-        // new suggestion: let the other devices know without waiting for
-        // the next poll, when review history travels with sync.
+        ws.features.agent.loader.request(INBOX_DELAY_AFTER_STORE_CHANGE);
         if ws.sync_shares_state() {
             ws.sync_nudge();
         }
@@ -301,7 +263,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         changed = true;
     }
     changed |= ws.refresh_review_hunks(false);
-    // Undoing an accepted hunk in the editor brings the suggestion back.
     if let Some(r) = ws.features.agent.review.as_ref().and_then(|r| r.doc)
         && let Some(rev) = ws.doc(r).map(Document::revision)
         && ws.features.agent.undo_checked != Some((r, rev))
@@ -324,8 +285,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     changed
 }
 
-/// The person edited the agent instructions in Quire and saved them: that's
-/// an approval on this device.
 fn approve_own_instruction_edits(ws: &mut Workspace) {
     let Some((dirty, text)) = ws
         .docs()
@@ -333,14 +292,14 @@ fn approve_own_instruction_edits(ws: &mut Workspace) {
         .find(|d| d.path.as_ref().is_some_and(quire_agent::instructions::is_instructions_name))
         .map(|d| (d.is_dirty(), d.text()))
     else {
-        ws.features.agent.instructions_dirty = false;
+        ws.features.agent.has_unsaved_instruction_edits = false;
         return;
     };
     if dirty {
-        ws.features.agent.instructions_dirty = true;
+        ws.features.agent.has_unsaved_instruction_edits = true;
         return;
     }
-    if std::mem::take(&mut ws.features.agent.instructions_dirty)
+    if std::mem::take(&mut ws.features.agent.has_unsaved_instruction_edits)
         && let Some(store) = ws.agent_store()
         && let Some(i) = store.instructions().filter(|i| !i.approved && *i.text == *text)
     {
@@ -352,11 +311,9 @@ fn approve_own_instruction_edits(ws: &mut Workspace) {
     }
 }
 
-/// The earliest instant `tick` has work to do (reminders, debounces).
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let a = &ws.features.agent;
-    let busy = (a.loader.loading() || a.activity_bg.busy()).then(|| Instant::now() + Duration::from_millis(100));
-    // A long note under review is rebased after a pause in typing.
+    let busy = (a.loader.loading() || a.activity_bg.busy()).then(|| Instant::now() + LOADING_POLL);
     let settle = a
         .review
         .as_ref()
@@ -367,12 +324,8 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     [a.loader.deadline(), busy, settle].into_iter().flatten().min()
 }
 
-/// Whether a Agent-owned command is ready to offer. Commands that aren't
-/// are hidden from the palette, the shortcut sheet and the keyboard, so a
-/// build looks like 0.8 until a feature lands.
 pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
     match cmd {
-        // Review keys work only while reviewing, so they never take a key from typing.
         Command::NextHunk
         | Command::PrevHunk
         | Command::AcceptHunk
@@ -389,7 +342,6 @@ pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
     }
 }
 
-/// A Agent-owned command ([`Command::owner`]).
 pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     use Command as C;
     let reviewing = ws.features.agent.review.is_some();
@@ -398,8 +350,6 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
             ws.notify(NoticeLevel::Info, "No suggested changes are being reviewed. Open one from the Inbox (Alt+I).");
             None
         }
-        // The editor scrolls to the hunk (the review asks for it); the
-        // review banner above the note shows where you are.
         C::NextHunk | C::PrevHunk => {
             ws.review_step(if cmd == C::NextHunk { 1 } else { -1 });
             None
@@ -456,15 +406,13 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     }
 }
 
-/// Load the activity timeline (30 days) off the UI thread.
 pub fn load_activity(ws: &mut Workspace) {
     if let Some(store) = ws.agent_store().cloned() {
-        ws.features.agent.activity_bg.start(move || activity::load(&store, 30));
+        ws.features.agent.activity_bg.start(move || activity::load(&store, ACTIVITY_DAYS_SHOWN));
     }
 }
 
-/// `lines` moved by the edits since the hunks were worked out.
-fn shift(line: usize, deltas: &[quire_text::LineDelta]) -> usize {
+fn moved_line(line: usize, deltas: &[quire_text::LineDelta]) -> usize {
     let mut l = line;
     for d in deltas {
         if l >= d.start_line + d.old_lines {
@@ -476,7 +424,6 @@ fn shift(line: usize, deltas: &[quire_text::LineDelta]) -> usize {
     l
 }
 
-/// Decorations for `doc`, appended to `out`.
 pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decoration>) {
     let a = &ws.features.agent;
     if let Some(r) = a.review.as_ref().filter(|r| r.doc == Some(doc.id)) {
@@ -484,7 +431,7 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
         let gen_ = r.generation & 0xFF_FFFF;
         let last = doc.buffer().len_lines().saturating_sub(1);
         for (k, h) in r.hunks.iter().enumerate() {
-            let (s, e) = (shift(h.range_in_current.start as usize, &deltas), shift(h.range_in_current.end as usize, &deltas));
+            let (s, e) = (moved_line(h.range_in_current.start as usize, &deltas), moved_line(h.range_in_current.end as usize, &deltas));
             if e > s {
                 out.push(Decoration::tint(s..e, if h.conflict { Tone::Conflict } else { Tone::Removed }));
                 out.push(Decoration::strike(s..e));
@@ -496,7 +443,6 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
         }
         return;
     }
-    // A note with suggestions waiting: say so under its first line.
     let Some(path) = &doc.path else { return };
     if let Some(i) = a.inbox.pending.iter().position(|p| {
         p.pending_changes()
@@ -507,11 +453,13 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
     }
 }
 
-/// A click on one of this feature's decoration actions.
+fn proposal_of_title_widget(id: u64) -> Option<usize> {
+    (id & TITLE_WIDGET_KIND_BITS == TITLE_WIDGET).then(|| usize::try_from(id & TITLE_WIDGET_INDEX_BITS).unwrap_or(usize::MAX))
+}
+
 pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     let ActionId { id, .. } = ev.action;
-    if id & 0xFFFF_0000 == TITLE_WIDGET && id >> 32 == 0 {
-        let i = usize::try_from(id & 0xFFFF).unwrap_or(usize::MAX);
+    if let Some(i) = proposal_of_title_widget(id) {
         let target = ws.features.agent.inbox.pending.get(i).map(|p| p.id.clone());
         let path = ws.doc(ev.doc).and_then(|d| d.path.clone());
         if let Some(pid) = target {
@@ -535,7 +483,6 @@ pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     }
 }
 
-/// A file changed in the vault (notes and attachments).
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     match ev {
         VaultEvent::Changed(p) => {
@@ -543,7 +490,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
             if quire_agent::instructions::is_instructions_name(p)
                 || ws.features.agent.inbox.pending.iter().any(|x| x.summary().files.contains(p))
             {
-                ws.features.agent.loader.request(Duration::from_millis(300));
+                ws.features.agent.loader.request(INBOX_DELAY_AFTER_NOTE_CHANGE);
             }
         }
         VaultEvent::Removed(p) => {
@@ -553,7 +500,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
                     ws.notify(NoticeLevel::Info, line);
                 }
             }
-            ws.features.agent.loader.request(Duration::from_millis(300));
+            ws.features.agent.loader.request(INBOX_DELAY_AFTER_NOTE_CHANGE);
             if ws.features.agent.review.as_ref().is_some_and(|r| r.path.as_ref() == Some(p)) {
                 ws.reload_review();
             }
@@ -564,8 +511,6 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     }
 }
 
-/// The workspace renamed or moved a note (the one rename hook in
-/// `workspace.rs`): waiting proposals follow it.
 pub(crate) fn path_changed(ws: &mut Workspace, from: &NotePath, to: &NotePath) {
     if let Some(store) = ws.agent_store().cloned() {
         store.rename_hook(from, to);
@@ -583,14 +528,12 @@ pub(crate) fn path_changed(ws: &mut Workspace, from: &NotePath, to: &NotePath) {
     }
 }
 
-/// A vault was opened: state starts fresh (start jobs here: `ws.jobs.add(...)`).
 pub(crate) fn vault_opened(ws: &mut Workspace) {
     ws.features.agent = AgentState::default();
     let shared = Arc::clone(&ws.features.agent.lint);
     ws.jobs.add(Box::new(lint::LintJob::new(shared)));
 }
 
-/// Status-bar items, appended to `out`.
 pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
     let a = &ws.features.agent;
     if let Some(r) = &a.review {

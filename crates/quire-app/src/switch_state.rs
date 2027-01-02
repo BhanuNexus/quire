@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 switching tools: the entry module.
-//!
-//! * **Tidy (the Markdown linter).** The options live in `vault.toml`
-//!   `[lint.format]` (`docs/formats/lint-format.md`). "Tidy this note" is
-//!   one undo step in the editor; "Tidy notes in a folder" plans off the UI
-//!   thread ([`plan_folder`]), shows a diff, and writes each note through
-//!   the safe write path with history, as one undoable batch
-//!   ([`Workspace::lint_apply_step`]).
-//! * **Home.** The sections come from `[home]` (`docs/formats/home.md`). The
-//!   data ([`HomeData`]) is worked out only while Home is on screen, from
-//!   queries the app already keeps (recent notes, the agenda, the inbox),
-//!   and cached; the page opens at start only when the setting says so, and
-//!   only after the first frame.
-//! * **Import records.** "Undo the last import" ([`crate::import_run`]).
-//!
-//! Nothing here runs before the first frame, and nothing walks the vault on
-//! the UI thread.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -24,22 +7,22 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use quire_base::dates::{self, Date};
+use quire_base::dates;
 pub use quire_markdown::linter;
 use quire_markdown::linter::{Cx, Options, Outcome};
 use quire_vault::{NotePath, Vault, VaultEvent, VaultPrefs};
 use serde::{Deserialize, Serialize};
 
-use crate::bookmarks::{Bookmark, NamedBookmark};
+use crate::bookmarks::Bookmark;
 use crate::commands::Command;
 use crate::decor::{Decoration, DecorationEvent, StatusItem};
 use crate::document::Document;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-// ------------------------------------------------------------------ settings
+mod home;
+pub use home::*;
+use home::{HomeCache, StatsCache};
 
-/// `vault.toml` `[lint]`: the format rules are in `[lint.format]`; the keys
-/// the vault check owns (`exclude`, a level per check) pass through.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct LintSection {
@@ -48,76 +31,6 @@ struct LintSection {
     other: toml::Table,
 }
 
-/// The Home page's sections, in the order they appear unless `[home] sections` says otherwise.
-pub const HOME_SECTIONS: &[(&str, &str)] = &[
-    ("recent", "Recent notes"),
-    ("pinned", "Bookmarks"),
-    ("tasks", "Today"),
-    ("view", "View"),
-    ("inbox", "Inbox"),
-    ("capture", "Quick capture"),
-    ("daily", "Daily note"),
-    ("random", "Random note"),
-    ("stats", "Writing"),
-];
-
-/// `vault.toml` `[home]`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
-pub struct HomeConfig {
-    /// Show Home when the app starts.
-    pub open_on_start: bool,
-    /// Section ids, in order (see [`HOME_SECTIONS`]); unknown ids are ignored.
-    pub sections: Vec<String>,
-    /// Rows in "Recent notes".
-    pub recent: usize,
-    /// Bookmarks, as [`crate::bookmarks::Bookmark`] writes them.
-    pub pinned: Vec<String>,
-    /// For the "view" section: a `quire-view` spec (`from: #project`…), or the path of a `.base` file.
-    pub view: String,
-    /// Which view of the `.base` file (0 is the first).
-    pub base_view: usize,
-    /// Words a day to aim for; 0 for no goal.
-    pub word_goal: usize,
-    #[serde(flatten)]
-    pub other: toml::Table,
-}
-
-impl Default for HomeConfig {
-    fn default() -> Self {
-        Self {
-            open_on_start: false,
-            sections: HOME_SECTIONS.iter().map(|(id, _)| (*id).to_string()).filter(|id| id != "view").collect(),
-            recent: 8,
-            pinned: Vec::new(),
-            view: String::new(),
-            base_view: 0,
-            word_goal: 0,
-            other: toml::Table::new(),
-        }
-    }
-}
-
-impl HomeConfig {
-    /// The sections to draw, known ids only, once each.
-    pub fn active_sections(&self) -> Vec<&'static str> {
-        let mut out: Vec<&'static str> = Vec::new();
-        for s in &self.sections {
-            if let Some((id, _)) = HOME_SECTIONS.iter().find(|(id, _)| id == s)
-                && !out.contains(id)
-            {
-                out.push(id);
-            }
-        }
-        out
-    }
-
-    pub fn shows(&self, id: &str) -> bool {
-        self.sections.iter().any(|s| s == id)
-    }
-}
-
-/// What the app reads from `vault.toml` for these features, once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SwitchPrefs {
     pub lint: Options,
@@ -129,57 +42,35 @@ fn read_prefs(vault: &Vault) -> SwitchPrefs {
     SwitchPrefs { lint: p.section::<LintSection>("lint").format, home: p.section::<HomeConfig>("home") }
 }
 
-// --------------------------------------------------------------------- state
-
-fn home_titles(ix: &quire_index::Index, paths: impl Iterator<Item = NotePath>) -> Vec<HomeNote> {
-    paths.filter_map(|p| Some(HomeNote { title: ix.get(&p)?.title.clone(), path: p })).collect()
-}
-
-type StatsCache = RefCell<Option<(((u64, u64), Date), HomeStats)>>;
-type HomeCache = RefCell<Option<(HomeKey, Rc<HomeData>)>>;
-
-/// This feature's state, in [`crate::features::Features`].
 #[derive(Default)]
 pub struct SwitchState {
-    /// Frames since the vault opened; nothing is read before the second.
     frames: u8,
     start_checked: bool,
     prefs: RefCell<Option<Rc<SwitchPrefs>>>,
     stats: StatsCache,
-    /// Today's word-count baseline (day, words), once read or written: its
-    /// file is read once a day, not on every index change.
     baseline: RefCell<Option<(String, usize)>>,
     home: HomeCache,
-    /// A folder tidy being written, one chunk per frame.
     pub apply: Option<LintApply>,
 }
 
-/// A note that tidying would change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLint {
     pub path: NotePath,
     pub before: String,
     pub after: String,
-    /// Rule ids that changed it.
     pub rules: Vec<&'static str>,
 }
 
-/// What a folder plan found.
 #[derive(Debug, Clone, Default)]
 pub struct LintPlan {
     pub files: Vec<FileLint>,
-    /// Notes looked at.
     pub checked: usize,
-    /// Left alone, with why (excluded, `lint: false`, unsaved edits).
     pub skipped: usize,
-    /// Rules that were undone because they would have changed more than whitespace and markup.
     pub reverted: Vec<(NotePath, &'static str)>,
-    /// Notes whose line endings or front matter the linter could not work with.
     pub notes: Vec<(NotePath, String)>,
     pub cancelled: bool,
 }
 
-/// A folder tidy in progress.
 #[derive(Debug, Clone)]
 pub struct LintApply {
     pub id: String,
@@ -190,10 +81,7 @@ pub struct LintApply {
     pub failed: usize,
 }
 
-/// Today's date as `[lint.format] date-format` writes it.
-fn stamp_now(format: &str) -> String {
-    // A format with a line break or another control character, or one that opens
-    // with `:`, could write more than a value into the front matter: not used.
+fn modified_stamp_now(format: &str) -> String {
     let mut s = dates::format(format, &dates::local_moment(&dates::now_local())).unwrap_or_default();
     if !Options::date_format_ok(format) || s.is_empty() {
         s = dates::now_fmt("%Y-%m-%dT%H:%M");
@@ -201,29 +89,23 @@ fn stamp_now(format: &str) -> String {
     s
 }
 
-/// Tidy `text` for the note at `path` (excluded or opted-out notes come back unchanged).
 pub fn lint_text(opts: &Options, path: &NotePath, text: &str, edited: bool) -> Outcome {
     let unchanged = || Outcome { text: text.to_string(), ..Outcome::default() };
     if skip_reason(opts, path, text).is_some() {
         return unchanged();
     }
-    let stamp = if opts.date_modified { stamp_now(&opts.date_format) } else { String::new() };
+    let stamp = if opts.date_modified { modified_stamp_now(&opts.date_format) } else { String::new() };
     linter::lint(text, opts, &Cx { stamp: &stamp, edited })
 }
 
-/// Why the note isn't tidied, if it isn't.
 fn skip_reason(opts: &Options, path: &NotePath, text: &str) -> Option<&'static str> {
     if opts.exclude.iter().any(|z| quire_agent::policy::path_in_zone(z, path.as_str())) {
         return Some("in an excluded folder");
     }
-    let off = quire_markdown::frontmatter::parse(text).and_then(|fm| fm.get("lint").and_then(|v| v.as_str().map(str::to_ascii_lowercase)));
-    off.filter(|v| matches!(v.as_str(), "false" | "no" | "off")).map(|_| "has `lint: false`")
+    let lint = quire_markdown::frontmatter::parse(text).and_then(|fm| fm.get("lint").and_then(|v| v.as_str().map(str::to_ascii_lowercase)));
+    lint.is_some_and(|v| matches!(v.as_str(), "false" | "no" | "off")).then_some("has `lint: false`")
 }
 
-/// Which notes under `folder` (all of them for `""`) tidying would change.
-///
-/// Runs on a thread of the caller's: it reads each note once and holds nothing.
-/// `skip` are notes with unsaved edits open (their text isn't on disk yet).
 pub fn plan_folder<S: std::hash::BuildHasher>(
     vault: &Vault,
     folder: &str,
@@ -268,17 +150,15 @@ pub fn plan_folder<S: std::hash::BuildHasher>(
     plan
 }
 
-/// Whether the note's bytes are UTF-8 (a BOM aside). Reading others replaces
-/// what it can't decode, and writing that back would lose it. Notes in a
-/// locked folder aren't tidied in batches, so only plain files are looked at.
+const UTF8_BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 fn is_utf8_note(vault: &Vault, path: &NotePath) -> bool {
     if vault.locked_folder(path).is_some() {
         return true;
     }
-    vault.storage().read_bytes(path).is_ok_and(|b| std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b)).is_ok())
+    vault.storage().read_bytes(path).is_ok_and(|b| std::str::from_utf8(b.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(&b)).is_ok())
 }
 
-/// "3 fixes (trailing spaces, blank lines)".
 pub fn fixes_text(rules: &[&str]) -> String {
     let names: Vec<&str> = rules.iter().map(|id| linter::RULES.iter().find(|r| r.id == *id).map_or(*id, |r| r.title)).collect();
     format!(
@@ -288,31 +168,28 @@ pub fn fixes_text(rules: &[&str]) -> String {
     )
 }
 
-/// A unified diff of the change, as `git diff` prints it (two lines of context).
+const DIFF_CONTEXT_LINES: usize = 2;
+
 pub fn unified_diff(path: &NotePath, before: &str, after: &str) -> String {
     let name = path.as_str();
     similar::TextDiff::from_lines(before, after)
         .unified_diff()
-        .context_radius(2)
+        .context_radius(DIFF_CONTEXT_LINES)
         .header(&format!("a/{name}"), &format!("b/{name}"))
         .to_string()
 }
 
-/// One line of a diff as the preview shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRow {
-    /// `' '` for context, `'-'` removed, `'+'` added, `'~'` for a gap between changes.
     pub tag: char,
     pub text: String,
 }
 
-/// The changed lines with two lines of context, and a gap row between changes far apart.
-/// At most `max` rows (the preview shows a note's start of change, not all of it).
 pub fn diff_rows(before: &str, after: &str, max: usize) -> Vec<DiffRow> {
     use similar::ChangeTag;
     let diff = similar::TextDiff::from_lines(before, after);
     let mut rows = Vec::new();
-    for (i, group) in diff.grouped_ops(2).iter().enumerate() {
+    for (i, group) in diff.grouped_ops(DIFF_CONTEXT_LINES).iter().enumerate() {
         if i > 0 {
             rows.push(DiffRow { tag: '~', text: String::new() });
         }
@@ -333,17 +210,10 @@ pub fn diff_rows(before: &str, after: &str, max: usize) -> Vec<DiffRow> {
     rows
 }
 
-/// `[lint.format]` for the vault at hand (the CLI has no workspace).
 pub fn lint_options(vault: &Vault) -> Options {
     read_prefs(vault).lint
 }
 
-/// Write a tidied note that isn't open anywhere.
-///
-/// History before and after
-/// (the new version with provenance), and only over the text the change was
-/// made from. `Ok(false)` when the note changed meanwhile and nothing was
-/// written. Without the version from before, nothing is written either.
 pub fn write_tidied(vault: &Vault, path: &NotePath, before: &str, after: &str, device: &str, now_ms: i64) -> Result<bool, String> {
     if !is_utf8_note(vault, path) {
         return Err(format!("{} isn't UTF-8 text; it was left alone", path.stem()));
@@ -359,79 +229,7 @@ pub fn write_tidied(vault: &Vault, path: &NotePath, before: &str, after: &str, d
     Ok(true)
 }
 
-// ------------------------------------------------------------------ Home data
-
-/// A note in a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HomeNote {
-    pub path: NotePath,
-    pub title: String,
-}
-
-/// A task for today's list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HomeTask {
-    pub path: NotePath,
-    pub text: String,
-    /// `overdue since 2026-11-01`, `today`, `14:00–15:30`.
-    pub when: String,
-}
-
-/// Counts for "Writing".
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HomeStats {
-    pub notes: usize,
-    pub words: usize,
-    pub open_tasks: usize,
-    /// Words now minus words when Home was first drawn today on this device (can be negative).
-    pub words_today: i64,
-}
-
-/// What Home shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HomeData {
-    pub recent: Vec<HomeNote>,
-    pub pinned: Vec<NamedBookmark>,
-    /// Pinned paths that no longer exist.
-    pub missing_pins: Vec<String>,
-    pub overdue: Vec<HomeTask>,
-    pub today: Vec<HomeTask>,
-    /// Suggested changes waiting for a decision, by title.
-    pub suggestions: Vec<String>,
-    /// Checks and other inbox items waiting.
-    pub other_waiting: usize,
-    pub daily: Option<NotePath>,
-    pub daily_exists: bool,
-    pub stats: HomeStats,
-}
-
-/// What a cached [`HomeData`] was made from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct HomeKey {
-    version: (u64, u64),
-    today: Date,
-    prefs: usize,
-    recent: Vec<NotePath>,
-    inbox: (usize, usize, i64),
-    active: Option<NotePath>,
-}
-
-/// Caps so a huge agenda can't make Home heavy.
-const MAX_TASK_ROWS: usize = 200;
-const MAX_RECENT: usize = 50;
-
-const BASELINE_FILE: &str = "home-stats.json";
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Baseline {
-    day: String,
-    words: usize,
-}
-
 impl Workspace {
-    // ------------------------------------------------------------- settings
-
-    /// The vault's `[lint.format]` and `[home]`, read once per vault.
     pub fn switch_prefs(&self) -> Rc<SwitchPrefs> {
         if let Some(p) = self.features.switch.prefs.borrow().as_ref() {
             return Rc::clone(p);
@@ -472,11 +270,7 @@ impl Workspace {
         self.save_switch_prefs(&p)
     }
 
-    // ----------------------------------------------------------------- tidy
-
-    /// Notes the linter never touches, however it is asked: templates (they are
-    /// patterns, not notes) and notes in locked folders.
-    fn lint_blocked(&self, path: &NotePath) -> Option<&'static str> {
+    fn never_tidied_because(&self, path: &NotePath) -> Option<&'static str> {
         let vault = self.vault.as_ref()?;
         if vault.is_template(path) {
             Some("a template")
@@ -487,7 +281,6 @@ impl Workspace {
         }
     }
 
-    /// Tidy the active note: one undo step.
     pub fn lint_active_note(&mut self) {
         let opts = self.switch_prefs().lint.clone();
         let Some(doc) = self.active_doc() else { return };
@@ -496,7 +289,7 @@ impl Workspace {
             return;
         };
         let (text, dirty) = (doc.text(), doc.is_dirty());
-        if let Some(why) = self.lint_blocked(&path) {
+        if let Some(why) = self.never_tidied_because(&path) {
             self.notify(NoticeLevel::Info, format!("“{}” isn't tidied: it is {why}", path.stem()));
             return;
         }
@@ -505,7 +298,7 @@ impl Workspace {
             return;
         }
         let out = lint_text(&opts, &path, &text, dirty);
-        for (_, msg) in out.notes.iter().map(|n| (&path, n)) {
+        for msg in &out.notes {
             self.notify(NoticeLevel::Info, msg.clone());
         }
         if out.text == *text {
@@ -520,7 +313,6 @@ impl Workspace {
         self.notify(NoticeLevel::Info, format!("Tidied: {}. Undo with Ctrl+Z", fixes_text(&rules)));
     }
 
-    /// Before an explicit Save: tidy the note when `[lint.format] on-save` is on.
     pub(crate) fn lint_before_save(&mut self, id: crate::document::DocId) {
         let Some(doc) = self.doc(id) else { return };
         if !doc.is_dirty() || !doc.path.as_ref().is_some_and(NotePath::is_markdown) {
@@ -531,7 +323,7 @@ impl Workspace {
             return;
         }
         let (Some(path), text) = (doc.path.clone(), doc.text()) else { return };
-        if self.lint_blocked(&path).is_some() {
+        if self.never_tidied_because(&path).is_some() {
             return;
         }
         let out = lint_text(&opts, &path, &text, true);
@@ -542,12 +334,10 @@ impl Workspace {
         }
     }
 
-    /// Notes with unsaved edits (a folder tidy leaves them alone).
     pub fn unsaved_notes(&self) -> HashSet<NotePath> {
         self.docs.iter().filter(|d| d.is_dirty()).filter_map(|d| d.path.clone()).collect()
     }
 
-    /// Start writing a plan: the title is what the batch is called in the activity list.
     pub fn lint_apply_begin(&mut self, folder: &str) {
         let now = crate::history_ops::now_ms();
         let title = if folder.is_empty() { "Tidy notes".to_string() } else { format!("Tidy notes in {folder}") };
@@ -561,13 +351,10 @@ impl Workspace {
         });
     }
 
-    /// Write up to `limit` more notes of `files`; true when all are written (the batch is then
-    /// in the undo list).
     pub fn lint_apply_step(&mut self, files: &[FileLint], limit: usize) -> bool {
         let Some(mut st) = self.features.switch.apply.take() else { return true };
         let end = (st.next + limit).min(files.len());
         for f in &files[st.next..end] {
-            // Only over what the plan was made from; a note changed since is left as it is.
             let Some(current) = self.note_text(&f.path) else { continue };
             if current != f.before {
                 st.failed += 1;
@@ -599,14 +386,10 @@ impl Workspace {
         true
     }
 
-    /// The id of the newest tidy batch of this session, for "Undo".
     pub fn last_lint_batch(&self) -> Option<(String, String)> {
         self.features.meta.batches.iter().rev().find(|b| b.title.starts_with("Tidy notes")).map(|b| (b.id.clone(), b.title.clone()))
     }
 
-    // --------------------------------------------------------------- import
-
-    /// Undo the newest import that wasn't undone (what it created and nobody edited goes to the trash).
     pub fn undo_last_import(&mut self) {
         let Some(vault) = self.vault.clone() else { return };
         let Some(rec) = crate::import_run::list(&vault).into_iter().find(|r| r.undone_ms.is_none()) else {
@@ -616,15 +399,11 @@ impl Workspace {
         self.undo_import(&rec.id);
     }
 
-    /// Undo one import by id. Returns what was trashed and what stayed (edited since).
     pub fn undo_import(&mut self, id: &str) -> Option<crate::import_run::UndoPlan> {
         let vault = self.vault.clone()?;
-        // Typing that autosave hasn't written yet must reach the file first: then
-        // the note differs from what the import wrote, and stays.
         self.save_open_notes();
         match crate::import_run::undo(&vault, id, crate::history_ops::now_ms()) {
             Ok((rec, plan)) => {
-                // Close tabs of notes that went away (never one with unsaved text); the index follows.
                 for p in &plan.trash {
                     if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(p) && !d.is_dirty()) {
                         self.docs.remove(i);
@@ -651,179 +430,8 @@ impl Workspace {
             }
         }
     }
-
-    // ----------------------------------------------------------------- home
-
-    /// A note picked at random (not the open one, not a template).
-    pub fn random_note(&self) -> Option<NotePath> {
-        let active = self.active_doc().and_then(|d| d.path.clone());
-        let vault = self.vault.as_ref()?;
-        let pool: Vec<NotePath> =
-            self.index.read().paths().into_iter().filter(|p| Some(p) != active.as_ref() && !vault.is_template(p)).collect();
-        if pool.is_empty() {
-            return None;
-        }
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let seed = t.as_nanos() ^ (t.as_millis() << 17);
-        pool.get(usize::try_from(seed % pool.len() as u128).unwrap_or(0)).cloned()
-    }
-
-    fn baseline_path(&self) -> Option<std::path::PathBuf> {
-        if cfg!(test) {
-            return None;
-        }
-        Some(quire_agent::approval::default_state_dir(self.vault_root()?)?.join(BASELINE_FILE))
-    }
-
-    /// Notes, words and open tasks; cached per notes version and day.
-    /// `None` while the index worker holds the write lock (a frame never waits).
-    fn home_stats(&self, today: Date) -> Option<HomeStats> {
-        let key = (self.notes_version(), today);
-        if let Some((k, s)) = self.features.switch.stats.borrow().as_ref()
-            && *k == key
-        {
-            return Some(s.clone());
-        }
-        let (notes, words, open_tasks, plain_words) = self.try_with_notes(|n| {
-            let (mut notes, mut words, mut open_tasks) = (0, 0, 0);
-            for r in n.records() {
-                notes += 1;
-                words += r.stats.words;
-                open_tasks += r.tasks.iter().filter(|t| !t.done).count();
-            }
-            // The baseline is written to disk and compared across sessions, so it counts only
-            // the notes of the vault index: a locked folder's words never reach the file, and
-            // unlocking or locking a folder doesn't move "today".
-            let plain_words: usize = n.main().records().map(|r| r.stats.words).sum();
-            (notes, words, open_tasks, plain_words)
-        })?;
-        let base = self.word_baseline(today, plain_words);
-        let stats =
-            HomeStats { notes, words, open_tasks, words_today: i64::try_from(plain_words).unwrap_or(0) - i64::try_from(base).unwrap_or(0) };
-        *self.features.switch.stats.borrow_mut() = Some((key, stats.clone()));
-        Some(stats)
-    }
-
-    /// This device's word count from the first time Home was drawn today:
-    /// read from its file (or written with `words_now`) once a day.
-    fn word_baseline(&self, today: Date, words_now: usize) -> usize {
-        let day = dates::ymd(today);
-        if let Some((d, w)) = self.features.switch.baseline.borrow().as_ref()
-            && *d == day
-        {
-            return *w;
-        }
-        let file = self.baseline_path();
-        let known = file
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str::<Baseline>(&t).ok())
-            .filter(|b| b.day == day);
-        let base = known.map_or_else(
-            || {
-                if let Some(p) = &file {
-                    if let Some(dir) = p.parent() {
-                        #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let json = serde_json::to_string(&Baseline { day: day.clone(), words: words_now }).unwrap_or_default();
-                    #[expect(clippy::let_underscore_must_use, reason = "not saved, today's word count starts again at the next start")]
-                    let _ = crate::atomic::write(p, json.as_bytes(), false);
-                }
-                words_now
-            },
-            |b| b.words,
-        );
-        *self.features.switch.baseline.borrow_mut() = Some((day, base));
-        base
-    }
-
-    /// What Home shows now. Cheap when nothing changed (it is called every frame while Home is open).
-    pub fn home_data(&self) -> Rc<HomeData> {
-        let prefs = self.switch_prefs();
-        let cfg = &prefs.home;
-        let today = dates::today();
-        // Never wait for the index worker on a frame: while it applies a batch, keep what Home showed.
-        let Some(recent) = self.recent_with_active(cfg.recent.clamp(1, MAX_RECENT)) else {
-            return self.features.switch.home.borrow().as_ref().map_or_default(|(_, d)| Rc::clone(d));
-        };
-        let agent = &self.features.agent.inbox;
-        let pending: Vec<&quire_agent::Proposal> =
-            agent.pending.iter().filter(|p| !agent.snoozed(&crate::agent_state::inbox::proposal_fingerprint(p))).collect();
-        let key = HomeKey {
-            version: self.notes_version(),
-            today,
-            prefs: Rc::as_ptr(&prefs) as usize,
-            recent,
-            inbox: (pending.len(), agent.findings.len(), agent.loaded_at_ms),
-            active: self.active_doc().and_then(|d| d.path.clone()),
-        };
-        if let Some((k, d)) = self.features.switch.home.borrow().as_ref()
-            && *k == key
-        {
-            return Rc::clone(d);
-        }
-        let vault = self.vault.as_ref();
-        // 0.13.1: the reads below don't wait for the index worker either; while it
-        // applies a batch Home keeps what it showed and reads again next frame.
-        let keep = || self.features.switch.home.borrow().as_ref().map_or_default(|(_, d)| Rc::clone(d));
-        let mut data = HomeData::default();
-        {
-            let Some(ix) = self.index.try_read() else { return keep() };
-            data.recent = home_titles(&ix, key.recent.iter().cloned());
-            if cfg.shows("pinned") {
-                let title_of = |note: &NotePath| ix.get(note).map(|record| record.title.clone());
-                for entry in &cfg.pinned {
-                    let bookmark = Bookmark::from_entry(entry);
-                    match bookmark.name(title_of) {
-                        Some(name) => data.pinned.push(NamedBookmark { bookmark, name }),
-                        None => data.missing_pins.push(bookmark.location()),
-                    }
-                }
-            }
-        }
-        if cfg.shows("tasks") {
-            let Some(agenda) = self.try_agenda() else { return keep() };
-            let row = |i: &quire_plan::agenda::AgendaItem, when: String| HomeTask {
-                path: NotePath::new(&i.path),
-                text: i.task.text.clone(),
-                when,
-            };
-            data.overdue =
-                agenda.overdue.iter().take(MAX_TASK_ROWS).map(|i| row(i, format!("overdue since {}", dates::ymd(i.date)))).collect();
-            data.today = agenda.today.iter().take(MAX_TASK_ROWS).map(|i| row(i, "today".into())).collect();
-            for b in agenda.blocks.iter().take(MAX_TASK_ROWS) {
-                data.today.push(HomeTask {
-                    path: NotePath::new(&b.path),
-                    text: b.task.text.clone(),
-                    when: format!("{}–{}", dates::fmt_time(b.start, "%H:%M"), dates::fmt_time(b.end, "%H:%M")),
-                });
-            }
-        }
-        if cfg.shows("inbox") {
-            data.suggestions = pending.iter().map(|p| p.summary().title).take(5).collect();
-            data.other_waiting = agent.findings.iter().filter(|f| !agent.snoozed(&f.fingerprint)).count();
-        }
-        if cfg.shows("daily")
-            && let Some(v) = vault
-        {
-            let p = v.daily_path(today);
-            data.daily_exists = v.exists(&p);
-            data.daily = Some(p);
-        }
-        if cfg.shows("stats") {
-            let Some(stats) = self.home_stats(today) else { return keep() };
-            data.stats = stats;
-        }
-        let data = Rc::new(data);
-        *self.features.switch.home.borrow_mut() = Some((key, Rc::clone(&data)));
-        data
-    }
 }
 
-// ---------------------------------------------------------- feature plumbing
-
-/// After the first frame: open Home if `[home] open-on-start` says so.
 pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
     if ws.features.switch.start_checked || ws.vault.is_none() {
         return false;
@@ -933,11 +541,9 @@ pub(crate) mod tests {
         let plan = plan_folder(&vault, "", &Options::default(), &HashSet::new(), &AtomicBool::new(false));
         assert!(plan.files.iter().all(|f| f.path != bad), "{plan:?}");
         assert!(plan.notes.iter().any(|(p, _)| *p == bad));
-        // Nor through a write with a plan made some other way.
         let before = vault.read(&bad).expect("read");
         assert!(write_tidied(&vault, &bad, &before, "na\u{FFFD}ve\n", "dev", 1).is_err());
         assert_eq!(vault.storage().read_bytes(&bad).expect("bytes"), bytes);
-        // A plain UTF-8 note, with a BOM, still goes through.
         assert!(plan.files.iter().any(|f| f.path == NotePath::new("A.md")));
     }
 

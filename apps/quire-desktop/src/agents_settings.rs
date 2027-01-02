@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Agents: zones, connected clients, the external agent, activity logging (`docs/design/0.9.md` §7.2).
-//!
-//! Edits `.quire/shared/agent-policy.toml` in place (comments
-//! and anything Quire doesn't know survive) and approves the result on this
-//! device. A policy changed elsewhere is shown with what it would allow and
-//! waits for approval here.
 
 use egui::{RichText, Stroke};
 use quire_app::Workspace;
@@ -14,24 +8,21 @@ use quire_app::agent::policy_edit::PolicyDoc;
 use quire_app::agent::{ActorKind, Policy};
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::access::Access;
 use crate::design::parts::{close_button, section_title};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// A change to the policy file, made after drawing.
 type PolicyEdit = Box<dyn FnOnce(&mut PolicyDoc)>;
-/// Something to do with the workspace after drawing.
 type Later = Box<dyn FnOnce(&mut Workspace)>;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 pub(crate) struct AgentsSettingsUi {
     new_folder: String,
     new_role: ZoneRole,
     error: Option<String>,
     show_file: bool,
-    /// 0.11: the Connections view instead of the rules.
     connections: bool,
     pub(crate) conn: crate::connections_ui::ConnectionsUi,
 }
@@ -49,7 +40,6 @@ impl Default for AgentsSettingsUi {
     }
 }
 
-/// Whether the tab is offered.
 pub(crate) const fn available(ws: &Workspace) -> bool {
     ws.agent_store().is_some()
 }
@@ -58,7 +48,6 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str) {
     section_title(ui, title, pal);
 }
 
-/// What a client's own `default` means, in the list's words.
 const CLIENT_MODES: [(Option<Mode>, &str); 4] = [
     (None, "Follows the zones"),
     (Some(Mode::Propose), "Suggestions only"),
@@ -71,7 +60,6 @@ const DEFAULT_MODES: [(Mode, &str); 4] =
 
 pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let st = &mut st.agents_settings;
-    // 0.11: "Agent connections…" opens this tab on its Connections view.
     if std::mem::take(&mut ws.features.secure.show_connections) {
         st.connections = true;
     }
@@ -103,7 +91,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     let mut edit: Option<PolicyEdit> = None;
     let mut after: Option<Later> = None;
     let mut run = None;
-    // The Settings dialog scrolls the tab.
     ui.scope(|ui| {
         ui.set_width(ui.available_width());
         if let Some(e) = &st.error {
@@ -166,7 +153,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         heading(ui, pal, "Zones");
         ui.add(egui::Label::new(RichText::new(shown.sentence()).color(pal.text)).wrap());
         ui.add_space(space::TIGHT);
-        // Path and role side by side when there's room, else one under the other.
         let narrow = ui.available_width() < 380.0;
         let combo_w = (ui.available_width() - 40.0).clamp(100.0, 210.0);
         let row = |ui: &mut egui::Ui, label: &mut dyn FnMut(&mut egui::Ui), control: &mut dyn FnMut(&mut egui::Ui)| {
@@ -198,7 +184,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                             for r in ZoneRole::ALL {
                                 ui.selectable_value(&mut role, r, r.label());
                             }
-                        });
+                        }).response.named(&format!("What agents may do in {}", z.path));
                     });
                 },
             );
@@ -222,7 +208,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                         for (mode, l) in DEFAULT_MODES {
                             ui.selectable_value(&mut m, mode, format!("Agents {}", l.to_lowercase()));
                         }
-                    });
+                    }).response.named("What agents may do everywhere else");
                 });
             },
         );
@@ -242,7 +228,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                     for f in &free {
                         ui.selectable_value(&mut st.new_folder, (*f).clone(), format!("{f}/"));
                     }
-                });
+                }).response.named("Folder for a new zone");
             });
             if !st.new_folder.is_empty() {
                 ui.horizontal(|ui| {
@@ -250,7 +236,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                         for r in ZoneRole::ALL {
                             ui.selectable_value(&mut st.new_role, r, r.label());
                         }
-                    });
+                    }).response.named("What agents may do in the new zone");
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Add zone").clicked() {
@@ -319,7 +305,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     PanelOut { run, ..PanelOut::default() }
 }
 
-/// Agents this vault knows: from the policy, the activity log and the inbox.
 fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pal: &Palette, edit: &mut Option<PolicyEdit>) {
     let mut known: Vec<(String, String)> = shown.clients.keys().map(|k| (k.clone(), k.clone())).collect();
     for r in ws.features.agent.activity.iter().filter(|r| r.kind == ActorKind::Agent) {
@@ -352,11 +337,16 @@ fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pa
             let mut mode = entry.and_then(|c| c.default);
             ui.add_enabled_ui(can_edit, |ui| {
                 let text = CLIENT_MODES.iter().find(|(m, _)| *m == mode).map_or("Custom", |(_, l)| l);
-                egui::ComboBox::from_id_salt(("quire-client-mode", &key)).selected_text(text).width(140.0).show_ui(ui, |ui| {
-                    for (m, l) in CLIENT_MODES {
-                        ui.selectable_value(&mut mode, m, l);
-                    }
-                });
+                egui::ComboBox::from_id_salt(("quire-client-mode", &key))
+                    .selected_text(text)
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for (m, l) in CLIENT_MODES {
+                            ui.selectable_value(&mut mode, m, l);
+                        }
+                    })
+                    .response
+                    .named(&format!("What {key} may do"));
             });
             if mode != entry.and_then(|c| c.default) {
                 let k = key.clone();
@@ -389,8 +379,16 @@ fn copy_row(ui: &mut egui::Ui, text: &str, pal: &Palette) {
         .corner_radius(radius::CHIP)
         .inner_margin(inset::MENU)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).monospace().size(font::CAPTION).color(pal.text)).wrap().selectable(true));
+            let mut read_only = text;
+            ui.add(
+                egui::TextEdit::multiline(&mut read_only)
+                    .font(egui::FontId::monospace(font::CAPTION))
+                    .text_color(pal.text)
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(1)
+                    .desired_width(f32::INFINITY),
+            )
+            .named("Text to copy");
         });
     if ui.small_button("Copy").clicked() {
         ui.ctx().copy_text(text.to_string());

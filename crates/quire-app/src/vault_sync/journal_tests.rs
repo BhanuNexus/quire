@@ -1,9 +1,6 @@
-//! The sync record on disk: commits reopen to what was committed, every
-//! crash point of `docs/design/0.14-sync-speed.md` §3.5 leaves the old or
-//! the new record, damage is kept aside and said, and 0.13's `state.json`
-//! migrates and comes back.
-
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::Path;
 
 use quire_sync::bases::{KeptCopy13, LeftCopy13, State13, Tracked13};
@@ -49,14 +46,12 @@ fn tracked(path: &str, text: &str, bases: &mut PackBases) -> Tracked {
     }
 }
 
-/// Some note text of about `n` bytes.
 fn text(rng: &mut Rng, n: usize) -> String {
     let mut out: String = (0..n / 8).map(|_| format!("w{:05} ", rng.next() % 100_000)).collect::<Vec<_>>().concat();
     out.push('\n');
     out
 }
 
-/// No folder is locked.
 fn none(_: &str) -> bool {
     false
 }
@@ -69,7 +64,6 @@ fn open(root: &Path) -> Opened {
     Journal::open(root, NAME).unwrap()
 }
 
-/// Every note text `state` needs is there.
 fn assert_texts(state: &SyncState, bases: &PackBases, texts: &BTreeMap<Print, String>) {
     for p in live_prints(state) {
         assert_eq!(bases.get(&p).unwrap().as_ref(), texts.get(&p), "the text of {p:?}");
@@ -83,7 +77,6 @@ fn dir_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     })
 }
 
-/// A random change to `state`, its texts put in `bases`.
 fn change(rng: &mut Rng, state: &mut SyncState, bases: &mut PackBases, texts: &mut BTreeMap<Print, String>) {
     let ids: Vec<FileId> = state.files.keys().cloned().collect();
     match rng.below(6) {
@@ -135,7 +128,6 @@ fn random_commits_reopen_to_what_was_committed() {
             o.journal.commit(&state, i64::from(round), &none).unwrap();
             if rng.below(4) == 0 {
                 drop(o);
-                // A power cut after a commit returned loses nothing.
                 power_cut();
                 o = open(root);
                 assert_eq!(o.state, state, "seed {seed} round {round}");
@@ -144,7 +136,6 @@ fn random_commits_reopen_to_what_was_committed() {
             }
             assert_texts(&state, &o.bases, &texts);
         }
-        // The packs stay within twice the live bytes and one pack.
         let live: u64 = live_prints(&state).iter().map(|p| encode_record(*p, &texts[p]).len() as u64).sum();
         let on_disk: u64 = dir_files(root).iter().filter(|(n, _)| is_pack(n)).map(|(_, b)| b.len() as u64).sum();
         assert!(on_disk <= 2 * live + PACK_LIMIT, "seed {seed}: {on_disk} bytes of packs for {live} live");
@@ -162,7 +153,6 @@ fn a_commit_with_nothing_new_writes_nothing() {
     assert!(o.journal.commit(&state, 0, &none).unwrap());
     let before = dir_files(dir.path());
     assert!(!o.journal.commit(&state, 0, &none).unwrap());
-    // A base put again (the same text pulled again) changes nothing either.
     o.bases.put(Print::of("a\n"), "a\n").unwrap();
     assert!(!o.journal.commit(&state, 0, &none).unwrap());
     assert_eq!(dir_files(dir.path()), before);
@@ -172,8 +162,6 @@ fn a_commit_with_nothing_new_writes_nothing() {
     assert_eq!(dir_files(dir.path()), before, "opening a good record changes nothing");
 }
 
-/// A 0.13 `state.json` with kept copies, left copies, skipped notes and
-/// deletes sent.
 fn fixture_013(cursor: u64) -> (State13, Vec<u8>) {
     let t = |path: &str, base: &str| Tracked13 {
         path: path.into(),
@@ -222,7 +210,6 @@ fn a_013_state_migrates_once_and_reads_back_equal() {
     assert!(o.notices.is_empty(), "{:?}", o.notices);
     assert!(!sync_dir(dir.path()).join(NAME).exists(), "the 0.13 file is gone once migrated");
     assert!(o.state.files.values().all(|t| t.disk.is_none()), "every note is read once by the first pass");
-    // Every text, back from the packs, equals the 0.13 file's.
     assert_eq!(State13::from_state(&o.state, &o.bases), Some(old));
     assert_eq!(peek(dir.path(), NAME), want);
     drop(o);
@@ -241,7 +228,6 @@ fn an_older_quire_syncing_the_same_vault_is_named() {
     s.cursor = 50;
     o.journal.commit(&s, 0, &none).unwrap();
     drop(o);
-    // A downgrade and back: the older Quire started afresh and saved its own.
     put_013(dir.path(), &fixture_013(2).1);
     let o = open(dir.path());
     assert_eq!(o.state.cursor, 2, "the older file wins");
@@ -272,7 +258,6 @@ fn every_crash_or_error_during_a_migration_leaves_one_valid_state() {
                 break;
             }
             drop(r);
-            // The power goes too: only what was flushed stays.
             power_cut();
             let o = open(dir.path());
             assert_eq!(o.state, want, "step {n} crash {crash}");
@@ -282,9 +267,6 @@ fn every_crash_or_error_during_a_migration_leaves_one_valid_state() {
     }
 }
 
-/// A record with notes in several packs, then a change that drops most of
-/// them (so packs are compacted) and adds new texts, with a fault at
-/// every step in turn.
 #[test]
 fn every_crash_or_error_during_a_commit_leaves_the_old_or_the_new_state() {
     for crash in [true, false] {
@@ -321,7 +303,6 @@ fn every_crash_or_error_during_a_commit_leaves_the_old_or_the_new_state() {
                 break;
             }
             if !crash {
-                // Not a crash: the session goes on, and its next commit holds.
                 if r.is_err() {
                     o.journal.commit(&new, 0, &none).unwrap();
                 }
@@ -351,7 +332,6 @@ fn every_crash_during_a_checkpoint_leaves_the_old_or_the_new_state() {
         let mut state = SyncState::default();
         let mut texts = BTreeMap::new();
         let mut rng = Rng(3);
-        // Grow the journal to just under its limit.
         let mut i = 0;
         loop {
             let t = text(&mut rng, 40);
@@ -360,13 +340,12 @@ fn every_crash_during_a_checkpoint_leaves_the_old_or_the_new_state() {
             i += 1;
             let before = o.journal.generation;
             o.journal.commit(&state, 0, &none).unwrap();
-            if o.journal.generation == before && o.journal.log_len > JOURNAL_MIN * 3 / 4 {
+            if o.journal.generation == before && o.journal.log_len > SMALLEST_JOURNAL_TO_FOLD * 3 / 4 {
                 break;
             }
         }
         let old = state.clone();
         let generation = o.journal.generation;
-        // The next notes, their texts put before the fault is set.
         let mut more = Vec::new();
         for _ in 0..50 {
             let t = text(&mut rng, 40);
@@ -403,7 +382,6 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
     let dir = tempfile::tempdir().unwrap();
     let mut o = open(dir.path());
     let mut state = SyncState::default();
-    // Three versions of a secret note, each committed, and other notes.
     for v in 1..=3 {
         let t = format!("secret day, version {v}\n");
         state.files.insert(FileId("s".into()), tracked("Journal/Day.md", &t, &mut o.bases));
@@ -417,30 +395,23 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
         String::from_utf8_lossy(&raw).contains(needle) || pack_texts(root, NAME).iter().any(|t| t.contains(needle))
     };
     assert!(raw_has(dir.path(), "secret day"));
-    // A record kept aside as damaged earlier, with its packs.
     let aside = state_dir(dir.path(), NAME).with_file_name("state.d.unreadable");
     std::fs::create_dir_all(&aside).unwrap();
     std::fs::copy(state_dir(dir.path(), NAME).join("bases-000001.pack"), aside.join("bases-000001.pack")).unwrap();
-    // And a damaged 0.13 record kept aside, which holds note texts.
     let legacy_aside = sync_dir(dir.path()).join("state.json.unreadable");
     std::fs::write(&legacy_aside, b"{\"files\":{\"s\":{\"base\":\"secret day, version 1\n\"").unwrap();
-    // Leftovers under the other two records' names go too.
     let partial_aside = sync_dir(dir.path()).join("state-partial.json.unreadable-2");
     std::fs::write(&partial_aside, b"secret day, an older copy").unwrap();
     let shared_aside = state_dir(dir.path(), "state-shared.json").with_file_name("state-shared.d.unreadable");
     std::fs::create_dir_all(&shared_aside).unwrap();
     std::fs::copy(aside.join("bases-000001.pack"), shared_aside.join("bases-000001.pack")).unwrap();
-    // No purge yet: it stays (an ordinary commit never deletes it).
     state.cursor += 1;
     o.journal.commit(&state, 0, &none).unwrap();
     assert!(legacy_aside.exists());
-    // The folder is locked: the scrub clears the base and names it.
     let secret = state.files[&FileId("s".into())].base;
     let generation = o.journal.generation;
     state.files.get_mut(&FileId("s".into())).unwrap().base = Print::of("");
     assert!(o.journal.commit(&state, 0, &|p: &str| p.starts_with("Journal/")).unwrap());
-    // A purge commit is a checkpoint: no journal line older than it keeps
-    // the locked note's print.
     assert_eq!(o.journal.generation, generation + 1);
     let record: String = dir_files(dir.path())
         .into_iter()
@@ -458,13 +429,10 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
     for i in 0..5 {
         assert_eq!(o.bases.get(&Print::of(&format!("plain {i} 3\n"))).unwrap().as_deref(), Some(format!("plain {i} 3\n").as_str()));
     }
-    // A purge with nothing to purge (shared text) keeps it.
     drop(o);
     let o = open(dir.path());
     assert_eq!(o.state, state);
 }
-
-// ------------------------------------------------------------------ damage
 
 fn committed_record(root: &Path) -> (SyncState, BTreeMap<Print, String>) {
     let mut o = open(root);
@@ -497,8 +465,6 @@ fn a_record_that_cant_be_read_now_is_an_error_and_nothing_changes() {
     committed_record(dir.path());
     let ck = only(dir.path(), "checkpoint-");
     let bytes = std::fs::read(&ck).unwrap();
-    // A checkpoint that can't be read (a folder in its place stands for a
-    // permission or disk error).
     std::fs::remove_file(&ck).unwrap();
     std::fs::create_dir_all(&ck).unwrap();
     let before = dir_files(dir.path());
@@ -535,7 +501,6 @@ fn a_damaged_newest_checkpoint_falls_back_to_the_one_before() {
     let (state, texts) = committed_record(dir.path());
     let ck = only(dir.path(), "checkpoint-");
     let n: u32 = numbered(&ck.file_name().unwrap().to_string_lossy(), "checkpoint-", ".json").unwrap();
-    // A newer checkpoint written over the same record, then damaged.
     let good = std::fs::read(&ck).unwrap();
     let newer = state_dir(dir.path(), NAME).join(checkpoint_name(n + 1));
     std::fs::write(&newer, &good[..good.len() - 9]).unwrap();
@@ -577,7 +542,6 @@ fn a_bad_journal_line_before_good_ones_stops_there_and_is_said() {
     bad[1] = &broken;
     std::fs::write(&j, bad.concat()).unwrap();
     let o = open(dir.path());
-    // The state up to the bad line: the first commit's and the first line's.
     assert!(o.state.files.len() < 6 && !o.state.files.is_empty(), "{}", o.state.files.len());
     assert!(o.notices.iter().any(|m| m.contains("Part of sync's record")), "{:?}", o.notices);
     assert!(
@@ -608,8 +572,6 @@ fn a_damaged_pack_record_is_a_missing_base_and_said_once() {
     assert_eq!(got.iter().filter(|g| g.is_none()).count(), 1, "one base is missing, the others are there");
     assert!(o.bases.take_notice().is_some());
     assert!(o.bases.take_notice().is_none(), "said once");
-    // The damaged record names nothing now: the same text, put again, is
-    // written again and found.
     let missing = live_prints(&state).into_iter().find(|p| o.bases.get(p).unwrap().is_none()).unwrap();
     let text = (0..6).map(|i| format!("note {i}\n")).find(|t| Print::of(t) == missing).unwrap();
     let mut o = o;
@@ -618,7 +580,6 @@ fn a_damaged_pack_record_is_a_missing_base_and_said_once() {
     drop(o);
     let o = open(dir.path());
     assert_eq!(o.bases.get(&missing).unwrap().as_deref(), Some(text.as_str()));
-    // A short pack: its records past the end are missing, not an error.
     std::fs::write(&pack, &bytes[..10]).unwrap();
     let o = open(dir.path());
     assert!(live_prints(&state).iter().all(|p| o.bases.get(p).is_ok()));
@@ -671,7 +632,7 @@ fn a_pack_whose_delete_failed_is_deleted_at_the_next_commit() {
     let mut o = open(dir.path());
     let left = state_dir(dir.path(), NAME).join(pack_name(90));
     std::fs::write(&left, b"compacted, then its delete failed").unwrap();
-    o.journal.unremoved.insert(90);
+    o.journal.packs_to_delete.insert(90);
     state.cursor += 1;
     o.journal.commit(&state, 0, &none).unwrap();
     assert!(!left.exists(), "deleted by the next commit, not only the next open");
@@ -684,7 +645,6 @@ fn a_write_that_wrote_nothing_keeps_its_pack() {
     let mut state = SyncState::default();
     state.files.insert(FileId("a".into()), tracked("A.md", "a\n", &mut o.bases));
     o.journal.commit(&state, 0, &none).unwrap();
-    // A full disk: three writes refused outright, nothing landed.
     for _ in 0..3 {
         inject(Some(0), false);
         assert!(o.bases.put(Print::of("b\n"), "b\n").is_err());
@@ -703,7 +663,6 @@ fn a_write_that_wrote_nothing_keeps_its_pack() {
 fn a_record_is_renamed_over_one_left_under_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
     committed_record(dir.path());
-    // 0.14 with a selection, then 0.13 (its own file), then 0.14 again.
     let stale = state_dir(dir.path(), "state-partial.json");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join(checkpoint_name(4)), b"an old record").unwrap();
@@ -712,7 +671,6 @@ fn a_record_is_renamed_over_one_left_under_the_new_name() {
     assert!(!state_dir(dir.path(), NAME).exists());
     assert!(!sync_dir(dir.path()).join("state-partial.json").exists(), "the stale 0.13 file under the new name went");
     assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
-    // Nothing to rename: nothing removed.
     rename_record(dir.path(), NAME, "state-partial.json").unwrap();
     assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
 }

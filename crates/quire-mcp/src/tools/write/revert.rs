@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `revert`, which undoes the changes of an actor or a run.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, NotePath, RevertSelector, RunId, SubmitOutcome, Tool, ToolCx, ToolOutput, Value, json, list, opt,
@@ -56,8 +53,6 @@ fn revert(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         ..RevertSelector::default()
     };
     let plan = cx.agent.revert_plan(&sel);
-    // Only the notes this client may see; the undo itself is built by the
-    // store (three-way, against what is on disk now).
     let visible_paths: Vec<NotePath> = plan.steps.iter().filter(|st| visible(cx, &st.path)).map(|st| st.path.clone()).collect();
     let Some(first) = visible_paths.first().cloned() else {
         let why = plan.note.unwrap_or_else(|| format!("No changes match ({} events found).", plan.events.len()));
@@ -70,7 +65,6 @@ fn revert(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let n = visible_paths.len();
     sel.paths = Some(visible_paths);
     let title = format!("Undo {n} change{} by {}", if n == 1 { "" } else { "s" }, sel.actor.as_deref().unwrap_or(""));
-    // An undo by an agent is always a suggestion, even in agent zones.
     match cx.agent.propose_revert(&sel, cx.actor, &title) {
         Ok(Some(id)) => outcome(&first, &SubmitOutcome::Proposed { id, amended: false }, json!({"changes": n})),
         Ok(None) => ToolOutput::Err {

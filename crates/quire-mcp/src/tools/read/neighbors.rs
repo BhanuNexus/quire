@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `neighbors`: links in and out of a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -30,6 +27,11 @@ pub(super) fn register() -> Box<dyn Tool> {
     )
 }
 
+struct Found {
+    depth: usize,
+    place: usize,
+}
+
 fn neighbors(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let start = match existing(cx, a, "path") {
         Ok(p) => p,
@@ -43,7 +45,6 @@ fn neighbors(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         "out" => (false, true),
         _ => (true, true),
     };
-    // 0.12: only links of these types (`untyped` for plain ones).
     let types: Option<BTreeSet<String>> = {
         let t: BTreeSet<String> = list(a, "type").iter().map(|x| quire_app::markdown::fields::normalize_key(x)).collect();
         (!t.is_empty()).then_some(t)
@@ -51,17 +52,13 @@ fn neighbors(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let keep = |field: Option<&String>| types.as_ref().is_none_or(|t| t.contains(field.map_or("untyped", String::as_str)));
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
-    // Every note within `depth` is found, for `total`, but only the first `limit` (in the order
-    // found) get a row, and only edges between those and the start are kept: the work done under
-    // the index's read lock for notes that are not shown is a path and a number each.
-    // Note -> (depth, place in the order found; the start is 0).
-    let mut seen: HashMap<NotePath, (usize, usize)> = HashMap::from([(start.clone(), (0, 0))]);
+    let mut seen: HashMap<NotePath, Found> = HashMap::from([(start.clone(), Found { depth: 0, place: 0 })]);
     let mut queue = VecDeque::from([start.clone()]);
     let mut order: Vec<NotePath> = Vec::new();
     let mut raw: Vec<(NotePath, NotePath, &str, Option<&String>)> = Vec::new();
     while let Some(p) = queue.pop_front() {
-        let (d, at) = seen[&p];
-        if d >= depth {
+        let Found { depth: p_depth, place: p_place } = seen[&p];
+        if p_depth >= depth {
             continue;
         }
         let mut next: Vec<(&NotePath, bool, &str, Option<&String>)> = Vec::new();
@@ -80,15 +77,16 @@ fn neighbors(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             if !vis.allows(n) {
                 continue;
             }
-            let n_at = if let Some((_, place)) = seen.get(n) {
-                *place
+            let n_place = if let Some(found) = seen.get(n) {
+                found.place
             } else {
                 order.push(n.clone());
-                seen.insert(n.clone(), (d + 1, order.len()));
+                seen.insert(n.clone(), Found { depth: p_depth + 1, place: order.len() });
                 queue.push_back(n.clone());
                 order.len()
             };
-            if at <= limit && n_at <= limit {
+            let both_get_a_row = p_place <= limit && n_place <= limit;
+            if both_get_a_row {
                 let (from, to) = if incoming { (n.clone(), p.clone()) } else { (p.clone(), n.clone()) };
                 raw.push((from, to, context, field));
             }
@@ -100,10 +98,9 @@ fn neighbors(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         .take(limit)
         .map(|n| {
             let title = ix.get(n).map_or_else(|| n.stem().to_string(), |r| r.title.clone());
-            json!({"path": n, "title": title, "depth": seen[n].0})
+            json!({"path": n, "title": title, "depth": seen[n].depth})
         })
         .collect();
-    // Within `max_tokens`: the nodes first, then the edges between notes still shown.
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
     let node_texts: Vec<String> = nodes.iter().map(Value::to_string).collect();
     let kept = bounds::fit(node_texts.iter().map(String::as_str), budget);

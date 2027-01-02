@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Agents → Connections (0.11): every agent that has used this
-//! vault, its activity log, its permissions, limiting it to tags or
-//! folders, and revoking it in one click (`quire_app::connections`).
 
 use std::time::{Duration, Instant};
 
@@ -16,23 +13,25 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
-/// Something to do after drawing (a revoke, a restore).
 type Later = Box<dyn FnOnce(&mut Workspace, &mut ConnectionsUi)>;
 
-/// UI state, kept in the Agents tab's state.
+struct LimitsDraft {
+    connection: String,
+    tags: String,
+    folders: String,
+}
+
 pub(crate) struct ConnectionsUi {
     cache: Option<(Instant, Vec<Connection>)>,
-    /// The connection whose activity and permissions are open.
     open: Option<String>,
     kinds: [bool; 4],
     filter: String,
-    /// (key, tags, folders) being edited.
-    limits: Option<(String, String, String)>,
+    limits_draft: Option<LimitsDraft>,
 }
 
 impl Default for ConnectionsUi {
     fn default() -> Self {
-        Self { cache: None, open: None, kinds: [true; 4], filter: String::new(), limits: None }
+        Self { cache: None, open: None, kinds: [true; 4], filter: String::new(), limits_draft: None }
     }
 }
 
@@ -139,11 +138,11 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                     st.open = if open { None } else { Some(c.key.clone()) };
                 }
                 if ui.button("Limit to tags or folders…").clicked() {
-                    st.limits = Some((
-                        c.key.clone(),
-                        c.allow_tags.clone().unwrap_or_default().join(", "),
-                        c.allow_folders.clone().unwrap_or_default().join(", "),
-                    ));
+                    st.limits_draft = Some(LimitsDraft {
+                        connection: c.key.clone(),
+                        tags: c.allow_tags.clone().unwrap_or_default().join(", "),
+                        folders: c.allow_folders.clone().unwrap_or_default().join(", "),
+                    });
                 }
                 if c.revoked {
                     if ui.button("Restore access").on_hover_text("Other devices ask before they apply this.").clicked() {
@@ -172,7 +171,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
                     }
                 }
             });
-            if st.limits.as_ref().is_some_and(|(k, _, _)| *k == c.key) {
+            if st.limits_draft.as_ref().is_some_and(|l| l.connection == c.key) {
                 limits_editor(ui, ws, st, c, pal);
             }
             if st.open.as_deref() == Some(c.key.as_str()) {
@@ -188,7 +187,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
     out
 }
 
-/// Revoke: tokens deleted (HTTP), and the policy denies the key everywhere.
 fn revoke(ws: &mut Workspace, c: &Connection) {
     let Some(store) = ws.agent_store().cloned() else { return };
     let mut msg = Vec::new();
@@ -215,7 +213,7 @@ fn revoke(ws: &mut Workspace, c: &Connection) {
 }
 
 fn limits_editor(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi, c: &Connection, pal: &Palette) {
-    let Some((_, tags, folders)) = st.limits.as_mut() else { return };
+    let Some(LimitsDraft { tags, folders, .. }) = st.limits_draft.as_mut() else { return };
     ui.separator();
     ui.label(
         RichText::new("It sees only notes with one of these tags, or in one of these folders. Leave both empty for no limit.")
@@ -248,7 +246,7 @@ fn limits_editor(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi, 
         st.cache = None;
     }
     if save || cancel {
-        st.limits = None;
+        st.limits_draft = None;
     }
 }
 
@@ -301,9 +299,6 @@ mod tests {
 
     use super::*;
 
-    /// The Connections view with a few connections (one revoked, one
-    /// limited, one open on its activity) keeps its size, narrow and wide,
-    /// light and dark.
     #[test]
     fn connections_view_keeps_its_size() {
         let mut ws = Workspace::new(quire_app::Settings::default());

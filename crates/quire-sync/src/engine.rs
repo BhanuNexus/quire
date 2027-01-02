@@ -207,6 +207,19 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn add(&mut self, other: Self) {
+        let Self { pulled, pushed, merged, conflict_copies, kept_over_delete, held_back, skipped, notices, left } = other;
+        self.pulled += pulled;
+        self.pushed += pushed;
+        self.merged.extend(merged);
+        self.conflict_copies.extend(conflict_copies);
+        self.kept_over_delete.extend(kept_over_delete);
+        self.held_back.extend(held_back);
+        self.skipped.extend(skipped);
+        self.notices.extend(notices);
+        self.left += left;
+    }
+
     pub const fn changed_anything(&self) -> bool {
         self.pulled > 0 || self.pushed > 0
     }

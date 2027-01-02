@@ -5,7 +5,7 @@ One short section per job: where the code goes, what to register, which test mus
 ## Add a command
 
 - Add a variant to `Command` and a row to `COMMANDS` (`crates/quire-app/src/commands.rs`). That gives it a palette entry, a menu item and a line in the shortcut list. Pick its `Owner`.
-- Handle it in `Workspace::run` (`workspace.rs`) or in its feature's `*_state.rs` module. The handler goes in `quire-app`, never in `apps/quire-desktop`.
+- Handle it in `Workspace::run` (`workspace/run.rs`) or in its feature's `*_state.rs` module. The handler goes in `quire-app`, never in `apps/quire-desktop`.
 - Give it no default key unless `Keymap::conflicts` (`keymap.rs`) accepts it on all three platforms: AltGr (`Ctrl+Alt+<letter>` is a letter on German keyboards), Option on macOS, and reserved keys.
 - Tests that must pass: `shortcuts_are_unique` and `every_command_is_registered_once_with_an_owner` (`commands.rs`), and `every_default_shortcut_passes_the_conflict_checker` (`keymap.rs`), which fails on any conflict a new default key has.
 - A CLI subcommand is a different thing: a module in `apps/quire-cli/src/commands/` with a `COMMANDS` table, added to `all()` in its `mod.rs`.
@@ -21,7 +21,7 @@ One short section per job: where the code goes, what to register, which test mus
 
 ## Add a dialog
 
-- Implement `OverlayView` in its own `*_ui.rs` file under `apps/quire-desktop/src/`, and open it through `ui_target` in `registry.rs` (`UiTarget::Overlay`) from a command's `UiRequest::Feature`. Do not grow `dialogs.rs` for a new dialog.
+- Implement `OverlayView` in its own `*_ui.rs` file under `apps/quire-desktop/src/`, and open it through `ui_target` in `registry.rs` (`UiTarget::Overlay`) from a command's `UiRequest::Feature`. Do not grow `dialogs/` for a new dialog.
 - Add every interesting state (empty, long text, an error) to `layout_samples` (`registry.rs`). `every_kind_of_dialog_has_a_sample` (`layout_check.rs`) fails while a new `OverlayView` or `Overlay` variant has none.
 - Avoid vertical separators and `available_size()` that fill the height: a dialog then grows on every repaint (`layout_check.rs` explains). `cargo test -p quire-desktop layout_check` runs the check.
 - Build it from `crate::design::parts` and take every size from `crate::design::tokens` ([the design system](design/design-system.md)); `sizes_and_spaces_come_from_the_design_tokens` fails on a number. Look at it with `QUIRE_SHOTS=/tmp/shots QUIRE_SHOT=<name> cargo test -p quire-desktop photograph_every_screen`.

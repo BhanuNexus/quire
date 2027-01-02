@@ -1,23 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Dates as shown, apart from dates as stored (0.12).
-//!
-//! Property values that are dates (`2026-11-05`, or with a time:
-//! `2026-11-05T14:30`) always stay ISO in the file. `[editing] date_format`
-//! (a strftime format, empty for ISO) only changes what the Properties
-//! panel and view tables show and accept when you type. The computer's
-//! region settings play no part. Month and day names are English.
-//!
-//! A time that follows the date is shown after it (`5 Nov 2026 14:30`) and
-//! kept as it was when the date is edited.
 
 use quire_base::dates::{self, Date};
 use quire_markdown::frontmatter::is_date;
 
-/// The stored form.
 pub const ISO: &str = "%Y-%m-%d";
 
-/// Formats offered in Settings: (format, label).
 pub const PRESETS: [(&str, &str); 6] = [
     ("", "As stored (ISO)"),
     ("%d.%m.%Y", "Day.Month.Year"),
@@ -40,12 +28,8 @@ fn print(d: Date, format: &str) -> Option<String> {
     dates::format(format, &dates::Moment::date(d)).ok()
 }
 
-/// Whether `format` is a date format that can be printed (no time fields, no
-/// unknown `%` codes) that shows the day, the month and the year: changing
-/// any one of them changes the text.
-///
-/// The answer depends only on `format` and the tables draw many dates a
-/// frame, so it is remembered per format (a handful at most).
+const MAX_REMEMBERED_FORMATS: usize = 32;
+
 pub fn valid(format: &str) -> bool {
     thread_local! {
         static SEEN: std::cell::RefCell<std::collections::HashMap<String, bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
@@ -56,8 +40,7 @@ pub fn valid(format: &str) -> bool {
     let verdict = compute_valid(format);
     SEEN.with(|m| {
         let mut m = m.borrow_mut();
-        // A format being typed in Settings makes many; don't keep them all.
-        if m.len() >= 32 {
+        if m.len() >= MAX_REMEMBERED_FORMATS {
             m.clear();
         }
         m.insert(format.to_string(), verdict);
@@ -71,14 +54,11 @@ fn compute_valid(format: &str) -> bool {
     base.is_some() && [at(2026, 11, 6), at(2026, 12, 5), at(2027, 11, 5)].iter().all(|o| o.is_some() && *o != base)
 }
 
-/// Whether a date shown in `format` can be typed back (`%A` alone can't).
 pub fn round_trips(format: &str) -> bool {
     let d = dates::ymd_opt(2026, 11, 5).unwrap_or_default();
     print(d, format).is_some_and(|s| dates::parse_date(&s, format) == Ok(d))
 }
 
-/// `value` as shown. A value that isn't a date, and an empty or invalid
-/// `format`, give `value` unchanged.
 pub fn display(value: &str, format: &str) -> String {
     if format.trim().is_empty() || !valid(format) {
         return value.to_string();
@@ -92,8 +72,6 @@ pub fn display(value: &str, format: &str) -> String {
     shown
 }
 
-/// A time of day as stored after a date: `14:30`, `14:30:05`, `14:30:05.250`,
-/// optionally with a zone (`Z`, `+01:00`, `-0500`, `+01`).
 fn is_time(s: &str) -> bool {
     let b = s.as_bytes();
     let digits = |from: usize, n: usize| b.get(from..from + n).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
@@ -121,10 +99,6 @@ fn is_time(s: &str) -> bool {
     }
 }
 
-/// What was typed into a date field, as the ISO text to store.
-///
-/// `previous` is the stored value: its time is kept unless a time was typed. ISO is
-/// always accepted. `None` when the text isn't a date in `format`.
 pub fn parse(typed: &str, format: &str, previous: &str) -> Option<String> {
     let t = typed.trim();
     if is_date(t) && date_part(t).is_some() {
@@ -133,7 +107,6 @@ pub fn parse(typed: &str, format: &str, previous: &str) -> Option<String> {
     if format.trim().is_empty() || !valid(format) {
         return None;
     }
-    // A trailing time (`14:30`, `14:30:05`) is split off.
     let (text, time) = match t.rsplit_once(' ') {
         Some((head, tail)) if is_time(tail) => (head.trim(), Some(tail)),
         _ => (t, None),
@@ -142,7 +115,6 @@ pub fn parse(typed: &str, format: &str, previous: &str) -> Option<String> {
     let mut iso = dates::fmt_date(date, ISO);
     let kept = date_part(previous).map(|(_, t)| t).filter(|t| !t.is_empty());
     if let Some(time) = time.or(kept) {
-        // The separator the stored value had (`T` or a space) stays.
         iso.push(if previous.trim().get(10..).is_some_and(|r| r.starts_with(' ')) { ' ' } else { 'T' });
         iso.push_str(time);
     }
@@ -161,7 +133,6 @@ mod tests {
         assert_eq!(display("2026-11-05", "%A, %-d %B %Y"), "Thursday, 5 November 2026");
         assert_eq!(display("2026-11-05T14:30", "%m/%d/%Y"), "11/05/2026 14:30");
         assert_eq!(display("2026-11-05 09:00:00", "%d/%m/%Y"), "05/11/2026 09:00:00");
-        // Not dates, and bad formats, are left alone.
         assert_eq!(display("soon", "%d.%m.%Y"), "soon");
         assert_eq!(display("2026-13-45", "%d.%m.%Y"), "2026-13-45");
         assert_eq!(display("2026-11-05", "%H:%M"), "2026-11-05", "a time format shows no date");
@@ -173,10 +144,8 @@ mod tests {
     fn typing_goes_back_to_iso() {
         assert_eq!(parse("05.11.2026", "%d.%m.%Y", "2026-11-01").as_deref(), Some("2026-11-05"));
         assert_eq!(parse("5 Nov 2026", "%-d %b %Y", "").as_deref(), Some("2026-11-05"));
-        // The stored time stays; a typed time wins.
         assert_eq!(parse("06.11.2026", "%d.%m.%Y", "2026-11-05T14:30").as_deref(), Some("2026-11-06T14:30"));
         assert_eq!(parse("06.11.2026 08:15", "%d.%m.%Y", "2026-11-05T14:30").as_deref(), Some("2026-11-06T08:15"));
-        // ISO is always accepted, whatever the format.
         assert_eq!(parse("2026-11-07", "%d.%m.%Y", "").as_deref(), Some("2026-11-07"));
         assert_eq!(parse("2026-11-07", "", "").as_deref(), Some("2026-11-07"));
         assert_eq!(parse("11/05/2026", "%d.%m.%Y", ""), None);
@@ -189,11 +158,9 @@ mod tests {
         for stored in ["2026-11-05T14:30+01:00", "2026-11-05T14:30:05Z", "2026-11-05T14:30:05.250-0500", "2026-11-05 14:30+01"] {
             let shown = display(stored, "%d.%m.%Y");
             assert!(shown.starts_with("05.11.2026 "), "{shown}");
-            // Typing the shown text back, with the day changed, keeps the time and its zone.
             let typed = shown.replacen("05.11", "06.11", 1);
             let want = stored.replacen("2026-11-05", "2026-11-06", 1);
             assert_eq!(parse(&typed, "%d.%m.%Y", stored), Some(want), "{stored}");
-            // Unedited text parses to the same thing it came from.
             assert_eq!(parse(&shown, "%d.%m.%Y", stored).as_deref(), Some(stored));
         }
         assert_eq!(parse("06.11.2026 14:3", "%d.%m.%Y", ""), None);

@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Planning → "Remind me even when Quire is closed" (0.10):
-//! installs or removes the per-user job that runs `quire-cli remind`
-//! (`quire_app::remind_bg`), and says exactly what is installed where.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -14,19 +11,15 @@ use quire_app::remind_bg::{self, Backend, Env};
 use crate::design::tokens::font;
 use crate::theme::Palette;
 
-/// What Settings knows about the job for the open vault.
 struct State {
     vault: PathBuf,
     backend: Backend,
     installed: bool,
-    /// What is (or would be) installed, line by line.
     lines: Vec<String>,
-    /// The last install or removal: (message, went wrong).
     message: Option<(String, bool)>,
 }
 
 thread_local! {
-    /// Checked once per vault (it runs `systemctl` or `crontab`), not every frame.
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
@@ -65,7 +58,6 @@ fn toggle(st: &mut State, on: bool) {
     match result {
         Ok(plan) => {
             st.installed = on;
-            // Off: show what turning it on would install again.
             st.lines = if on {
                 remind_bg::describe(st.backend, &plan)
             } else {
@@ -78,7 +70,6 @@ fn toggle(st: &mut State, on: bool) {
     }
 }
 
-/// The setting, its explanation, and what is installed where.
 pub(crate) fn settings(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     let Some(vault) = ws.vault_root().map(Path::to_path_buf) else { return };
     STATE.with_borrow_mut(|cell| {

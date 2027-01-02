@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Rename, merge or delete tags and properties across the vault, with a
-//! preview of every note that changes (`docs/design/0.9.md` §E.1).
-//!
-//! Opened by "Rename tag…" and "Rename property…"; shown
-//! as a dialog (`registry::UiTarget::Overlay`).
 
 use std::collections::HashSet;
 
@@ -13,6 +8,7 @@ use quire_app::Workspace;
 use quire_app::meta_refactor::MetaOp;
 use quire_app::vault::NotePath;
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -26,29 +22,26 @@ enum Act {
     Delete,
 }
 
-/// (index version, properties?, names with counts).
-type Names = (u64, bool, Vec<(String, usize)>);
+struct Names {
+    index_version: u64,
+    of_properties: bool,
+    with_counts: Vec<(String, usize)>,
+}
 
-/// The dialog's state, kept in `FeatureUi`.
 #[derive(Default)]
 pub(crate) struct RefactorUi {
     started: bool,
     props: bool,
     act: Act,
     filter: String,
-    /// The tags or keys chosen (one, or several to merge).
     picked: Vec<String>,
-    /// For "change a value": the value to change.
     value: String,
     target: String,
     skip: HashSet<NotePath>,
     open: HashSet<NotePath>,
-    /// The batch just applied (for Undo).
     applied: Option<String>,
     focus_target: bool,
-    /// Tags or keys with counts, for the index version they came from.
     names: Option<Names>,
-    /// Work the preview out as it opens (`layout_check` samples).
     preview_on_open: bool,
 }
 
@@ -74,14 +67,12 @@ impl RefactorUi {
             && (self.act != Act::Merge || self.picked.len() > 1 || !self.target.trim().is_empty())
     }
 
-    /// Changing the question drops the preview.
     fn reset_preview(&mut self, ws: &mut Workspace) {
         ws.features.meta.preview = None;
         self.skip.clear();
         self.open.clear();
     }
 
-    /// Draw as a modal; true when it should close.
     pub(crate) fn show_modal(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> bool {
         if self.preview_on_open {
             self.preview_on_open = false;
@@ -137,7 +128,7 @@ impl RefactorUi {
             changed |= ui.selectable_value(&mut self.act, Act::Delete, "Delete").changed();
         });
         if changed {
-            if self.names.as_ref().is_some_and(|n| n.1 != self.props) {
+            if self.names.as_ref().is_some_and(|n| n.of_properties != self.props) {
                 self.picked.clear();
             }
             if !self.props && self.act == Act::Value {
@@ -149,11 +140,10 @@ impl RefactorUi {
             self.reset_preview(ws);
         }
         ui.add_space(space::TIGHT);
-        // The names to pick from.
         let version = ws.index().version();
-        if self.names.as_ref().is_none_or(|(v, p, _)| *v != version || *p != self.props) {
-            let list = if self.props { ws.all_property_keys() } else { ws.all_tags() };
-            self.names = Some((version, self.props, list));
+        if self.names.as_ref().is_none_or(|n| n.index_version != version || n.of_properties != self.props) {
+            let with_counts = if self.props { ws.all_property_keys() } else { ws.all_tags() };
+            self.names = Some(Names { index_version: version, of_properties: self.props, with_counts });
         }
         let what = if self.props { "property" } else { "tag" };
         let multi = self.act == Act::Merge;
@@ -167,7 +157,6 @@ impl RefactorUi {
         });
         let q = self.filter.trim().trim_start_matches('#').to_lowercase();
         let mut pick: Option<String> = None;
-        // Heights scale with the window so the dialog always fits.
         let spare = (screen_h - 360.0).max(0.0);
         let names_h = (spare * 0.35).clamp(48.0, 130.0);
         egui::ScrollArea::vertical()
@@ -176,7 +165,7 @@ impl RefactorUi {
             .min_scrolled_height(names_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let names = self.names.as_ref().map_or_default(|n| n.2.as_slice());
+                let names = self.names.as_ref().map_or_default(|n| n.with_counts.as_slice());
                 ui.horizontal_wrapped(|ui| {
                     let mut shown = 0;
                     for (name, n) in names.iter().filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q)).take(400) {
@@ -214,7 +203,6 @@ impl RefactorUi {
             }
             self.reset_preview(ws);
         }
-        // The new name or value.
         if self.act == Act::Value
             && let Some(key) = self.picked.first().cloned()
         {
@@ -225,7 +213,6 @@ impl RefactorUi {
                     .width(200.0)
                     .selected_text(if self.value.is_empty() { "Pick a value".to_string() } else { self.value.clone() })
                     .show_ui(ui, |ui| {
-                        // Worked out only while the menu is open.
                         let values = ws.property_values(&key);
                         for (v, n) in values.iter().take(200) {
                             if ui.selectable_label(self.value == *v, format!("{v}  ({n})")).clicked() {
@@ -234,7 +221,9 @@ impl RefactorUi {
                                 ws.features.meta.preview = None;
                             }
                         }
-                    });
+                    })
+                    .response
+                    .named("Value");
             });
         }
         let mut go = false;
@@ -283,8 +272,6 @@ impl RefactorUi {
             ws.meta_preview(op);
         }
         ui.separator();
-        // The preview.
-        // The preview and the undo list share a fixed height, so the dialog doesn't jump.
         let batches: Vec<(String, String, usize, i64)> =
             ws.features.meta.batches.iter().rev().take(3).map(|b| (b.id.clone(), b.title.clone(), b.files.len(), b.at_ms)).collect();
         let undo_h = if batches.is_empty() { 0.0 } else { 30.0 + 26.0 * batches.len() as f32 };
@@ -334,7 +321,7 @@ impl RefactorUi {
                         for e in edits.iter().take(1000) {
                             ui.horizontal(|ui| {
                                 let mut on = !self.skip.contains(&e.path);
-                                if ui.checkbox(&mut on, "").changed() {
+                                if ui.checkbox(&mut on, "").named(&format!("Change {}", e.path)).changed() {
                                     if on {
                                         self.skip.remove(&e.path);
                                     } else {
@@ -344,7 +331,7 @@ impl RefactorUi {
                                 let open = self.open.contains(&e.path);
                                 crate::agenda_ui::disclosure(ui, open, pal.faint);
                                 let label = RichText::new(e.path.as_str().trim_end_matches(".md")).color(pal.text);
-                                if ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text("Show the changes").clicked() {
+                                if text_button(ui, egui::Label::new(label), pal).on_hover_text("Show the changes").clicked() {
                                     if open {
                                         self.open.remove(&e.path);
                                     } else {
@@ -401,7 +388,6 @@ impl RefactorUi {
         if used < want {
             ui.add_space(want - used);
         }
-        // Undo.
         if !batches.is_empty() {
             ui.separator();
             ui.label(RichText::new("DONE THIS SESSION").size(font::CAPTION).color(pal.muted).strong());
@@ -428,7 +414,6 @@ impl RefactorUi {
     }
 }
 
-/// A name with its count, the count fainter.
 fn chip(ui: &Ui, pal: &Palette, name: &str, n: usize) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::default();
@@ -437,7 +422,6 @@ fn chip(ui: &Ui, pal: &Palette, name: &str, n: usize) -> egui::text::LayoutJob {
     job
 }
 
-/// A note's changed lines.
 fn diff(ui: &mut Ui, pal: &Palette, e: &quire_app::meta_refactor::FileEdit) {
     let frame = egui::Frame::NONE.fill(pal.code_bg).corner_radius(radius::CHIP).inner_margin(inset::CONTROL);
     frame.show(ui, |ui| {
@@ -453,7 +437,6 @@ fn diff(ui: &mut Ui, pal: &Palette, e: &quire_app::meta_refactor::FileEdit) {
     });
 }
 
-/// The dialog (`Command::RenameTag`, `Command::RenameProperty`).
 pub(crate) struct RefactorOverlay(pub RefactorUi);
 
 impl OverlayView for RefactorOverlay {
@@ -467,13 +450,10 @@ impl OverlayView for RefactorOverlay {
 }
 
 impl RefactorOverlay {
-    /// For `registry::UiTarget::Overlay`: it starts on what the command
-    /// found at the caret (`features.tasks.refactor_start`).
     pub(crate) fn make(_ws: &mut Workspace) -> Box<dyn OverlayView> {
         Box::new(Self(RefactorUi::default()))
     }
 
-    /// The dialog on a tag or a property value, with or without its preview.
     #[cfg(test)]
     pub(crate) fn sample(props: bool, preview: bool) -> Self {
         let mut st = RefactorUi { started: true, props, preview_on_open: preview, ..RefactorUi::default() };

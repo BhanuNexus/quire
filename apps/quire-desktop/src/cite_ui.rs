@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Citations in the desktop (`docs/design/0.9.md` §G.3): the "Insert citation" picker,
-//! the "Import bibliography" dialog with its dry run, and Settings →
-//! Citations (library files, the PDF export's style, a watched file).
-//!
-//! Registered in `registry.rs` (`ui_target`, `SETTINGS_TABS`,
-//! `layout_samples`).
 
 use std::sync::Arc;
 
@@ -25,19 +19,16 @@ fn year(r: &Reference) -> &str {
     if r.year.is_empty() { "n.d." } else { &r.year }
 }
 
-/// "Insert citation…": find a work and put `[@key]` at the caret.
 pub(crate) struct CitePicker {
     query: String,
     locator: String,
     pick: usize,
     focused: bool,
-    /// For layout samples: a library of its own.
     library: Option<Arc<Library>>,
 }
 
 impl CitePicker {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
-        // On a citation: start from its key.
         let query = citations::at_caret(ws).and_then(|(c, _)| c.items.first().map(|i| i.key.clone())).unwrap_or_default();
         Box::new(Self { query, locator: String::new(), pick: 0, focused: false, library: None })
     }
@@ -55,7 +46,6 @@ impl CitePicker {
         Self { query: String::new(), locator: "p. 4".into(), pick: 0, focused: true, library }
     }
 
-    /// Insert at the caret: inside an open `[@…]` add `; @key`, else `[@key]`.
     fn insert(ws: &mut Workspace, key: &str, locator: &str) {
         let loc = if locator.trim().is_empty() { String::new() } else { format!(", {}", locator.trim()) };
         let inside = citations::at_caret(ws).is_some_and(|(c, _)| !c.in_text)
@@ -169,15 +159,12 @@ impl OverlayView for CitePicker {
     }
 }
 
-/// "Import bibliography…": choose a file, see what would change, import.
 #[derive(Default)]
 pub(crate) struct ImportDialog {
     error: Option<String>,
     watch: bool,
     chosen: Option<std::path::PathBuf>,
-    /// A path typed or pasted (when there's no file dialog, or it's quicker).
     typed: String,
-    /// For layout samples.
     sample_plan: Option<citations::PendingImport>,
 }
 
@@ -300,12 +287,10 @@ impl OverlayView for ImportDialog {
     }
 }
 
-/// Settings → Citations is offered once a vault is open.
 pub(crate) fn settings_available(ws: &Workspace) -> bool {
     ws.vault().is_some()
 }
 
-/// Settings → Citations.
 pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let prefs = ws.features.citations.prefs.clone();
@@ -425,7 +410,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut Feat
     out
 }
 
-/// `~/x` as a path under the home folder; other paths as they are.
 fn expand_home(path: &str) -> std::path::PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME").map_or_else(|| std::path::PathBuf::from(path), |h| std::path::PathBuf::from(h).join(rest)),

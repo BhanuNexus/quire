@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Boards (0.11): the kanban layout of `quire-view` blocks, `.base` kanban
-//! views and the agenda's task board.
-//!
-//! * Drag a card by its handle to another column (its group property
-//!   changes) or to another place in its column (the hand-placed order is
-//!   kept in the view or base, not in the notes: `order.<column>` or
-//!   `cardOrder`).
-//! * Swimlanes: rows of columns by a second property.
-//! * Coloured columns: right-click a column's heading.
-//! * Cards edit their status, priority and due date in place (front-matter
-//!   edits, or the task line's fields).
-//! * "+" in a column makes a note from the view's template, or a task note,
-//!   with the column's value set.
 
 use egui::{Color32, Id, Rect, RichText, Sense, Stroke, Ui};
 use quire_app::Workspace;
@@ -24,11 +11,11 @@ use quire_app::tasks_state::{Action, BoardSetting, BoardTarget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 use crate::view_ui::ViewAction;
 
-/// Named column colours (and any `#rrggbb`).
 pub(crate) const COLORS: [(&str, u32); 9] = [
     ("red", 0x00e5_484d),
     ("orange", 0x00f7_6b15),
@@ -41,7 +28,6 @@ pub(crate) const COLORS: [(&str, u32); 9] = [
     ("gray", 0x008b_8d98),
 ];
 
-/// A colour by name or `#rrggbb`.
 pub(crate) fn color(name: &str) -> Option<Color32> {
     let n = name.trim().to_ascii_lowercase();
     if let Some((_, rgb)) = COLORS.iter().find(|(c, _)| *c == n || (n == "grey" && *c == "gray")) {
@@ -52,35 +38,29 @@ pub(crate) fn color(name: &str) -> Option<Color32> {
     Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-/// What's dragged: one card.
 #[derive(Clone, Debug)]
 struct CardDrag {
     id: String,
     path: NotePath,
     group: String,
     lane: String,
-    /// An inline task: (offset, text, done).
     inline: Option<(usize, String, bool)>,
     is_task_note: bool,
 }
 
-/// The status values a column can take for a task board.
 fn task_columns(ws: &Workspace, r: &ViewResult) -> Vec<String> {
     let prefs = ws.task_prefs();
     prefs.columns(r.groups.iter().map(String::as_str).filter(|g| !g.is_empty()))
 }
 
-/// Where a board's settings go, and what it may change.
 pub(crate) struct Board<'a> {
     pub spec: &'a ViewSpec,
     pub result: &'a ViewResult,
     pub target: Option<BoardTarget>,
-    /// The note holding the view (for "+ New" in its folder).
     pub from: Option<&'a NotePath>,
     pub key: Id,
 }
 
-/// What a card's drop means, worked out after the frame's drawing.
 struct Drop {
     card: CardDrag,
     column: String,
@@ -88,14 +68,12 @@ struct Drop {
     index: usize,
 }
 
-/// Draw a board. Returns a note to open, or a note's group value to change.
 pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) -> Option<ViewAction> {
     let spec = b.spec;
     let r = b.result;
     let field = spec.group.clone().unwrap_or_else(|| "status".into());
     let mut open = None;
     let tasks = spec.tasks;
-    // Columns: the view's (and for a task board grouped by status, the vault's statuses).
     let mut columns = if r.groups.is_empty() { vec![String::new()] } else { r.groups.clone() };
     if tasks && field == "status" {
         columns = task_columns(ws, r);
@@ -103,7 +81,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
             columns.push(String::new());
         }
     } else if field == "status" && spec.columns.is_empty() {
-        // Statuses in the vault's order (`[tasks] statuses`), others after.
         let order = ws.task_prefs().statuses;
         let pos = |g: &String| order.iter().position(|s| s.eq_ignore_ascii_case(g)).unwrap_or(order.len());
         columns.sort_by_key(|g| (g.is_empty(), pos(g)));
@@ -174,7 +151,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
                                 Stroke::new(stroke::STRONG, tint),
                             );
                         }
-                        // A line where the card would land.
                         if let Some(p) = ui.ctx().pointer_hover_pos().filter(|p| zone.response.rect.contains(*p))
                             && egui::DragAndDrop::has_payload_of_type::<CardDrag>(ui.ctx())
                         {
@@ -205,7 +181,6 @@ fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
-/// "Lanes: …": swimlanes by a property, written to the view.
 fn lanes_menu(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, target: &BoardTarget, key: Id) {
     let current = spec.lanes.clone();
     let mut options: Vec<String> = ["priority", "status", "tags"].map(String::from).to_vec();
@@ -231,10 +206,11 @@ fn lanes_menu(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, targe
                     ws.plan_request(Action::ViewSetting { target: target.clone(), setting: BoardSetting::Lanes(Some(o.clone())) });
                 }
             }
-        });
+        })
+        .response
+        .named("Swimlanes");
 }
 
-/// A column's heading: name and count, a colour menu (right-click), and "+".
 fn column_header(
     ui: &mut Ui,
     ws: &Workspace,
@@ -248,9 +224,10 @@ fn column_header(
     let name = if g.is_empty() { "(none)".to_string() } else { g.to_string() };
     let new_id = b.key.with(("new-in", g, lane.unwrap_or("")));
     ui.horizontal(|ui| {
-        let head = ui.add(
-            egui::Label::new(RichText::new(format!("{name} · {count}")).size(font::SMALL).color(tint.unwrap_or(pal.muted)).strong())
-                .sense(Sense::click()),
+        let head = text_button(
+            ui,
+            egui::Label::new(RichText::new(format!("{name} · {count}")).size(font::SMALL).color(tint.unwrap_or(pal.muted)).strong()),
+            pal,
         );
         if let Some(t) = &b.target {
             head.on_hover_text("Right-click for the column's colour").context_menu(|ui| {
@@ -274,7 +251,6 @@ fn column_header(
                 }
             });
         }
-        // A template, a task board, or a view of a folder (a plain note there).
         let can_new = b.spec.new.is_some()
             || (b.spec.tasks && b.spec.group.as_deref().unwrap_or("status") == "status")
             || (!b.spec.tasks && crate::template_prompt_ui::folder_of(b.spec, b.from).is_some());
@@ -294,15 +270,15 @@ fn column_header(
             });
         }
     });
-    // The "+" form: a title, Enter makes it.
     let Some(mut draft) = ui.data(|d| d.get_temp::<String>(new_id)) else { return };
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut draft)
-            .id(new_id.with("t"))
-            .hint_text(if b.spec.tasks && b.spec.new.is_none() { "New task…" } else { "Title" })
-            .desired_width(f32::INFINITY),
-    );
-    // Focus the box once, when it opens (the editor would take the keys otherwise).
+    let r = ui
+        .add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(new_id.with("t"))
+                .hint_text(if b.spec.tasks && b.spec.new.is_none() { "New task…" } else { "Title" })
+                .desired_width(f32::INFINITY),
+        )
+        .named("Title of the new card");
     if ui.data_mut(|d| d.remove_temp::<bool>(new_id.with("fresh"))).is_some() {
         r.request_focus();
     }
@@ -340,7 +316,6 @@ fn column_header(
     }
 }
 
-/// One card. Returns its rect (for working out where a drop lands).
 fn card(
     ui: &mut Ui,
     ws: &Workspace,
@@ -386,7 +361,7 @@ fn card(
                 if done {
                     title = title.strikethrough().color(pal.muted);
                 }
-                let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
+                let r = text_button(ui, egui::Label::new(title).truncate(), pal);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                     *open = Some(row.path.clone());
                 }
@@ -405,7 +380,6 @@ fn card(
     resp.response.rect
 }
 
-/// A small clickable chip.
 fn chip(ui: &mut Ui, pal: &Palette, text: &str, color: Color32, hover: &str) -> egui::Response {
     let t = RichText::new(text).size(font::CAPTION).color(color);
     ui.add(
@@ -418,22 +392,18 @@ fn chip(ui: &mut Ui, pal: &Palette, text: &str, color: Color32, hover: &str) -> 
     .on_hover_text(hover)
 }
 
-/// The card's properties: status, priority and due edit in place; the
-/// view's other fields are shown.
 fn chips(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>, field: &str, row: &ViewRow) {
     let today = dates::today();
     let get = |name: &str| b.spec.fields.iter().position(|f| f == name).and_then(|i| row.cells.get(i)).filter(|c| !c.is_empty()).cloned();
     let (status, priority, due) = if let Some(t) = &row.task {
         (Some(t.status.clone()), Some(quire_app::markdown::tasks::priority_word(t.task.priority).to_string()), t.task.due.clone())
     } else {
-        // 0.12: a card may be a note of an unlocked folder.
         ws.with_notes(|ix| {
             let rec = ix.get(&row.path);
             let prop = |n: &str| rec.and_then(|r| quire_app::index::views::property(r, n)).map(Value::display).filter(|s| !s.is_empty());
             (prop("status"), prop("priority"), prop("due"))
         })
     };
-    // Status (unless the columns are the status).
     if field != "status"
         && let Some(s) = status
     {
@@ -523,7 +493,6 @@ fn chips(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>, field: &str,
     }
 }
 
-/// A popup under a chip while it's open.
 fn popup(r: &egui::Response, add: impl FnOnce(&mut Ui)) {
     egui::Popup::menu(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(140.0);
@@ -531,8 +500,6 @@ fn popup(r: &egui::Response, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Set a card's property: a task note's (under the name it uses), a task
-/// line's field, or a note's front matter.
 fn set(ws: &Workspace, row: &ViewRow, prop: Prop, key: &str, value: Option<String>) {
     match &row.task {
         Some(t) if t.is_note => ws.plan_request(Action::SetTaskProperty { path: row.path.clone(), prop, value: value.map(Value::Str) }),
@@ -541,7 +508,6 @@ fn set(ws: &Workspace, row: &ViewRow, prop: Prop, key: &str, value: Option<Strin
                 Prop::Priority => Field::Priority,
                 Prop::Due => Field::Due,
                 Prop::Status => {
-                    // A task line is open or done.
                     let done = value.as_deref().is_some_and(|v| ws.task_prefs().is_done(v));
                     if done != t.task.done {
                         ws.plan_request(Action::ToggleTask { path: row.path.clone(), offset: t.task.offset, text: t.task.text.clone() });
@@ -565,9 +531,6 @@ fn set(ws: &Workspace, row: &ViewRow, prop: Prop, key: &str, value: Option<Strin
     }
 }
 
-/// A card dropped: its group (and lane) change if it moved, and its place
-/// in the column is written to the view. A plain note's new group comes
-/// back as [`ViewAction::Move`].
 fn dropped(ws: &Workspace, b: &Board<'_>, field: &str, r: &ViewResult, d: &Drop) -> Option<ViewAction> {
     let c = &d.card;
     let moved = !c.group.eq_ignore_ascii_case(&d.column);
@@ -598,10 +561,8 @@ fn dropped(ws: &Workspace, b: &Board<'_>, field: &str, r: &ViewResult, d: &Drop)
             ws.plan_request(Action::SetProperty { path: c.path.clone(), key: lf.clone(), value: v });
         }
     }
-    // The order: the column's cards as shown (all lanes), with this one at its place.
     let Some(target) = &b.target else { return out };
     let in_col: Vec<&ViewRow> = r.rows.iter().filter(|x| x.group.eq_ignore_ascii_case(&d.column) && x.id != c.id).collect();
-    // `index` counts cards in the drop's lane; find the card it lands before.
     let lane_cards: Vec<&&ViewRow> = in_col.iter().filter(|x| d.lane.as_ref().is_none_or(|l| x.lane.eq_ignore_ascii_case(l))).collect();
     let before = lane_cards.get(d.index).map(|x| x.id.clone());
     let mut ids: Vec<String> = in_col.iter().map(|x| x.id.clone()).collect();

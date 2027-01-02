@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Drawing the scene in the editor: each element's shapes are tessellated
-//! once into a mesh (per element version and zoom) and kept; a frame only
-//! moves the meshes of the elements in view. While the zoom changes, the
-//! kept meshes are scaled, and tessellated again once it rests.
 
 use crate::design::tokens::{font, radius};
 use std::collections::HashMap;
@@ -14,19 +10,14 @@ use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Tex
 use quire_canvas::drawing::{self, El};
 use quire_canvas::excalidraw::{self, Element, Op, Rgba, Seg};
 
-/// One element, ready to draw.
 pub(super) struct Cached {
-    /// `version` and `versionNonce`: a change makes a new one.
     key: (u64, u64),
     pub el: Option<Element>,
-    /// The axis-aligned box in scene units (with the stroke).
     pub aabb: Rect,
     ops: Vec<Op>,
-    /// Paths tessellated at `zoom`, in scene units × `zoom`.
     mesh: Option<(f32, Arc<Mesh>)>,
 }
 
-/// The tessellated elements, by id.
 #[derive(Default)]
 pub(super) struct Cache {
     map: HashMap<String, Cached>,
@@ -41,17 +32,14 @@ fn color(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-/// A font for Excalidraw's font family numbers.
 pub(super) fn family(n: i64) -> FontFamily {
     match n {
-        // Cascadia, Comic Shanns: code.
         3 | 8 => FontFamily::Monospace,
         _ => FontFamily::Proportional,
     }
 }
 
 impl Cache {
-    /// The element's entry, made again when it changed.
     pub(super) fn get(&mut self, e: &El) -> Option<&mut Cached> {
         let id = e.str("id")?;
         let k = key(e);
@@ -72,7 +60,6 @@ impl Cache {
         self.map.get_mut(id)
     }
 
-    /// Forget elements no longer in the drawing.
     pub(super) fn retain(&mut self, ids: &std::collections::HashSet<&str>) {
         if self.map.len() > ids.len() + 64 {
             self.map.retain(|k, _| ids.contains(k.as_str()));
@@ -84,7 +71,6 @@ impl Cache {
     }
 }
 
-/// Flatten a path into polylines (one per sub-path) in scene units × `z`.
 fn flatten(segs: &[Seg], z: f32) -> Vec<(Vec<Pos2>, bool)> {
     let mut out: Vec<(Vec<Pos2>, bool)> = Vec::new();
     let mut cur: Vec<Pos2> = Vec::new();
@@ -148,7 +134,6 @@ fn is_convex(pts: &[Pos2]) -> bool {
     true
 }
 
-/// A concave polygon's fill, by ear clipping (closed lines drawn by hand).
 fn fill_concave(pts: &[Pos2], c: Color32, out: &mut Mesh) {
     let n = pts.len();
     if n < 3 {
@@ -197,7 +182,6 @@ fn in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
     !(neg && pos)
 }
 
-/// The element's paths as one mesh, at zoom `z` (positions: scene × `z`).
 fn tessellate(ops: &[Op], z: f32, tess: &mut Tessellator) -> Mesh {
     let mut mesh = Mesh::default();
     for op in ops {
@@ -238,18 +222,15 @@ fn tessellate(ops: &[Op], z: f32, tess: &mut Tessellator) -> Mesh {
     mesh
 }
 
-/// Append `src` to `dst`, scaled by `s` and moved by `o`.
 fn append(dst: &mut Mesh, src: &Mesh, s: f32, o: Vec2) {
     let base = dst.vertices.len() as u32;
     dst.vertices.extend(src.vertices.iter().map(|v| Vertex { pos: (v.pos.to_vec2() * s + o).to_pos2(), uv: v.uv, color: v.color }));
     dst.indices.extend(src.indices.iter().map(|i| i + base));
 }
 
-/// The view: scene units to screen points.
 #[derive(Clone, Copy)]
 pub(super) struct View {
     pub rect: Rect,
-    /// The scene point at the view's top-left corner.
     pub offset: Vec2,
     pub zoom: f32,
 }
@@ -264,22 +245,17 @@ impl View {
         (f64::from(v.x), f64::from(v.y))
     }
 
-    /// The scene area in view.
     pub(super) fn visible(self) -> Rect {
         Rect::from_min_size(self.offset.to_pos2(), self.rect.size() / self.zoom)
     }
 }
 
-/// What a frame drew (for tests and the frame-time readout).
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Drawn {
     pub elements: usize,
     pub tessellated: usize,
 }
 
-/// Draw the elements in view. `rest_zoom`: the zoom has settled, so meshes
-/// at another zoom are made again (else they're scaled). `image`: a picture's
-/// texture by file id. `faded`: elements drawn lighter (about to be erased).
 pub(super) fn draw(
     painter: &Painter,
     els: &[El],
@@ -386,7 +362,6 @@ pub(super) fn draw(
     drawn
 }
 
-/// A text element: each line at its place, rotated with the element.
 pub(super) fn draw_text(painter: &Painter, el: &Element, view: View, fade: bool) {
     let z = view.zoom;
     let size = (el.font_size as f32 * z).max(1.0);
@@ -427,7 +402,6 @@ mod tests {
 
     #[test]
     fn concave_fills_cover_the_polygon_once() {
-        // An L shape.
         let pts = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)].map(|(x, y)| Pos2::new(x, y));
         assert!(!is_convex(&pts));
         let mut m = Mesh::default();

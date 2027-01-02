@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `tags`: the vault's tags and their counts.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{Access, Annotations, BTreeMap, CallExt, Tool, ToolCx, ToolOutput, Value, bounds, int, json, more_line, s, stale, tool};
 
@@ -36,7 +33,6 @@ fn tags(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             if !prefix.is_empty() && !t.to_lowercase().starts_with(&prefix) {
                 continue;
             }
-            // A tag seen before is counted without copying it.
             match counts.get_mut(t.as_str()) {
                 Some(n) => *n += 1,
                 None => {
@@ -45,7 +41,6 @@ fn tags(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             }
         }
     }
-    // By name (the cursor's key); a count is data, so one that changes between pages repeats no row.
     let rows: Vec<(String, usize)> = counts.into_iter().collect();
     drop(ix);
     let fingerprint = bounds::fingerprint("g", a);

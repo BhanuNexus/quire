@@ -1,26 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reviewing and deciding proposals, and their lifecycle (`docs/design/0.9.md` §A.4).
-//!
-//! * [`AgentStore::review`] — the hunks of one file of a proposal, rebased
-//!   on the current text (the open note's buffer, or the file).
-//! * [`AgentStore::decide`] / [`AgentStore::decide_checked`] — apply
-//!   decisions to the current text and update the proposal. The caller puts
-//!   the returned text in place (in the editor, as one undoable edit);
-//!   [`AgentStore::accept_in_file`] does it for a note that isn't open.
-//! * [`AgentStore::resolve_change`] / [`AgentStore::resolve_proposal`] —
-//!   accept or reject whole changes (creates, renames, deletes, and edits of
-//!   notes that aren't open). "Accept all" never applies conflict hunks.
-//! * Lifecycle: expiry after 30 days, archive purge after 90, paths
-//!   following renames, and proposals whose note was deleted.
-//!
-//! Every decision rereads the proposal file and refuses to overwrite one
-//! that changed since the caller looked at it (another process decided):
-//! the caller reviews again.
 
 use quire_vault::{ContentHash, NotePath};
 
-use crate::actor::{Actor, Op, Provenance};
+use crate::actor::{Actor, DAY_MS, Op, Provenance};
 use crate::change::WriteError;
 use crate::ids::ProposalId;
 use crate::ledger::LedgerEntry;
@@ -32,40 +15,29 @@ use crate::proposal::{
 use crate::review::{self, ReviewCache};
 use crate::store::AgentStore;
 
-/// Pending proposals untouched for this long expire (archived, restorable).
-pub const EXPIRE_AFTER_MS: i64 = 30 * 86_400_000;
-/// Archived proposals are deleted after this long.
-pub const PURGE_AFTER_MS: i64 = 90 * 86_400_000;
+pub const EXPIRE_AFTER_MS: i64 = 30 * DAY_MS;
+pub const PURGE_AFTER_MS: i64 = 90 * DAY_MS;
+const KEEP_READS_MS: i64 = 30 * DAY_MS;
 
-/// Why a decision wasn't recorded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DecideError {
-    /// Someone (another window or process) decided on this proposal since
-    /// it was shown. Review it again.
     #[error("These suggestions changed while you were looking at them. Showing them again.")]
     Changed,
     #[error("{0}")]
     Write(#[from] WriteError),
 }
 
-/// What [`AgentStore::resolve_proposal`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolveReport {
-    /// Changes accepted or rejected.
     pub done: usize,
-    /// Edits of open notes, left for the editor to apply.
     pub left: Vec<NotePath>,
-    /// Changes that couldn't be applied, and why.
     pub failed: Vec<(NotePath, String)>,
-    /// Conflict hunks left waiting ("Accept all" doesn't apply them).
     pub conflicts_left: usize,
 }
 
-/// The base and new text a change's hunks come from, for `current`.
 fn texts(c: &ProposalChange, current: &str) -> Option<(String, String)> {
     match c.op {
         ChangeOp::Edit => Some((c.base_text()?, c.new_text.clone()?)),
-        // A create into a path that now exists is an edit of what is there.
         ChangeOp::Create => Some((current.to_string(), c.text.clone()?)),
         ChangeOp::Rename | ChangeOp::Delete => None,
     }
@@ -75,10 +47,6 @@ fn change_index(p: &Proposal, path: &NotePath) -> Option<usize> {
     p.changes.iter().position(|c| c.state.is_none() && matches!(c.op, ChangeOp::Edit | ChangeOp::Create) && c.path.as_ref() == Some(path))
 }
 
-/// What each hunk came to, from every device's decisions on it: one that
-/// wrote text somewhere (accepted or edited) wins over a rejection, since
-/// the note carries that text; among equals the earliest (time, device).
-/// The same on every device, whatever order the decisions arrived in.
 pub(crate) fn effective(decisions: &[HunkDecision]) -> Vec<&HunkDecision> {
     let mut by_hunk: std::collections::BTreeMap<&str, &HunkDecision> = std::collections::BTreeMap::new();
     for d in decisions {
@@ -95,7 +63,6 @@ pub(crate) fn effective(decisions: &[HunkDecision]) -> Vec<&HunkDecision> {
     by_hunk.into_values().collect()
 }
 
-/// The state of a change whose last hunk was just decided.
 pub(crate) fn final_state(decisions: &[HunkDecision]) -> ChangeState {
     let eff = effective(decisions);
     let accepted = eff.iter().any(|d| matches!(d.action, HunkAction::Accepted | HunkAction::Edited));
@@ -112,11 +79,6 @@ impl AgentStore {
         ProposalStore::new(self.vault().clone())
     }
 
-    /// Whether accepting change `c` of `p` may write where it says (0.10.1
-    /// security review #2): every path passes [`crate::vault_file`] (a
-    /// proposal can come from another device), and the zone isn't one the
-    /// proposing agent is denied (a person accepting doesn't widen what an
-    /// agent may touch: private zones stay private).
     fn may_accept(&self, p: &Proposal, c: &ProposalChange) -> Result<(), WriteError> {
         use crate::policy::{OpKind, Route};
         let op = match c.op {
@@ -126,7 +88,7 @@ impl AgentStore {
             ChangeOp::Delete => OpKind::Delete,
         };
         for path in c.paths() {
-            let r = crate::store::vault_file(self.vault(), &path)?;
+            let r = crate::vault_path::vault_file(self.vault(), &path)?;
             let (mode, zone) = self.effective(&p.actor, &r.path, op);
             if mode.route(op) == Route::Deny {
                 return Err(WriteError::PermissionDenied { path: r.path, zone, mode });
@@ -135,8 +97,6 @@ impl AgentStore {
         Ok(())
     }
 
-    /// The hunks of `path`'s change in proposal `id`, rebased on `current`.
-    /// Empty (but available) when the change is decided or isn't an edit.
     pub fn review(&self, id: &ProposalId, path: &NotePath, current: &str) -> Review {
         let Some(p) = self.proposal(id) else { return Review { hunks: Vec::new(), available: true } };
         let Some(c) = change_index(&p, path).map(|i| &p.changes[i]) else { return Review { hunks: Vec::new(), available: true } };
@@ -144,15 +104,11 @@ impl AgentStore {
         Review { hunks: self.visible_hunks(c, path, &base, current, &new), available: true }
     }
 
-    /// The hunks of change `c` still to decide for `current`: rebased, and
-    /// without those decided here or on another device, by id or by content.
     fn visible_hunks(&self, c: &ProposalChange, path: &NotePath, base: &str, current: &str, new: &str) -> Vec<crate::proposal::Hunk> {
         let all = review::review_hunks(path, base, current, new, c.review.as_ref());
         review::visible(current, all, &c.decisions, &c.decided, &self.device().id)
     }
 
-    /// The provenance of a version the person made by accepting `p`'s
-    /// suggestion (for `Document::next_save_provenance` and file writes).
     pub fn accepted_provenance(&self, p: &Proposal, text: &str) -> Provenance {
         let mut prov = Provenance::new(self.decider(), Op::Accept, text, self.now_ms());
         prov.accepted_from = Some(p.actor.clone());
@@ -163,8 +119,6 @@ impl AgentStore {
         prov
     }
 
-    /// Apply `decisions` to `current` and record them. Returns the text to
-    /// put in place of `current`. Unknown hunk ids are ignored.
     pub fn decide(&self, id: &ProposalId, path: &NotePath, decisions: &[HunkDecision], current: &str) -> Decided {
         match self.decide_checked(id, path, decisions, current, None) {
             Ok(d) => d,
@@ -174,8 +128,6 @@ impl AgentStore {
         }
     }
 
-    /// [`AgentStore::decide`], refusing when the proposal's `updated` isn't
-    /// `seen` any more (someone else decided since it was shown).
     pub fn decide_checked(
         &self,
         id: &ProposalId,
@@ -187,8 +139,6 @@ impl AgentStore {
         self.decide_inner(id, path, decisions, current, seen, |_, _| Ok((None, None)))
     }
 
-    /// Decide hunks of a note that isn't open: read it, apply, write it
-    /// (with history before and after, and provenance), record.
     pub fn accept_in_file(
         &self,
         id: &ProposalId,
@@ -196,8 +146,6 @@ impl AgentStore {
         decisions: &[HunkDecision],
         seen: Option<i64>,
     ) -> Result<Decided, DecideError> {
-        // Only a missing note is `NotFound`: a note that can't be read now (held
-        // open, no permission) says so, and is never taken for one that's gone.
         let current = self.vault().read(path).map_err(WriteError::from)?;
         self.decide_inner(id, path, decisions, &current, seen, |p, text| {
             if text == current {
@@ -205,7 +153,6 @@ impl AgentStore {
             }
             let now = self.now_ms();
             let vault = self.vault();
-            // Without the version from before, an undo couldn't bring it back: no write then.
             vault.snapshot(path, &current, now - 1, true)?;
             let before = self.newest_snapshot(path);
             self.write_over(path, Some(&current), text)?;
@@ -253,8 +200,6 @@ impl AgentStore {
         let applied = review::apply(current, &hunks, review::choices_from(&known));
         let prior = p.clone();
         let c = &mut p.changes[i];
-        // What each decided hunk held, for hunks the agent brings back
-        // reworded and for the other devices (shared review history).
         for d in &known {
             if let Some(h) = hunks.iter().find(|h| h.id == d.hunk) {
                 c.decided.push(review::DecidedContent::of(h, current, d.action, now, Some(&here)));
@@ -266,7 +211,6 @@ impl AgentStore {
             c.review = None;
         } else {
             if c.op == ChangeOp::Create {
-                // From now on it is an edit of the note that is there.
                 c.op = ChangeOp::Edit;
                 c.text = None;
             }
@@ -278,19 +222,15 @@ impl AgentStore {
         if let Some(s) = p.settled_status() {
             p.status = s;
         }
-        // The proposal first, then the note: a decision that lost a race
-        // with another process writes nothing.
         if !store.save_if(&p, loaded)? {
             return Err(DecideError::Changed);
         }
         let (snap_before, snap_after) = match commit(&prior, &applied.text) {
             Ok(snaps) => snaps,
             Err(e) => {
-                // The note couldn't be written: put the proposal back as it was.
                 let mut back = prior;
                 back.updated = now + 1;
-                // If even that fails, the note's write error below is still the one to report.
-                #[expect(clippy::let_underscore_must_use, reason = "see above")]
+                #[expect(clippy::let_underscore_must_use, reason = "the note's write error, returned next, is the one to report")]
                 let _ = store.save_if(&back, now);
                 return Err(e.into());
             }
@@ -328,8 +268,6 @@ impl AgentStore {
         })
     }
 
-    /// Set the state of a whole change (after the caller applied or dropped
-    /// it some other way, e.g. a rename done by the editor), and settle.
     pub fn mark_change(&self, id: &ProposalId, subject: &NotePath, state: ChangeState) -> Result<(), WriteError> {
         let store = self.proposals_store();
         let Some(mut p) = store.load(id) else { return Err(WriteError::NotFound { path: subject.clone() }) };
@@ -362,10 +300,6 @@ impl AgentStore {
         Ok(())
     }
 
-    /// Accept or reject one whole change of a proposal, by the path it is
-    /// about (the old path of a rename). Edits apply to the file on disk;
-    /// with `accept`, conflict hunks are left waiting. Returns the change's
-    /// state afterwards (`None`: conflict hunks still wait).
     pub fn resolve_change(&self, id: &ProposalId, subject: &NotePath, accept: bool) -> Result<Option<ChangeState>, WriteError> {
         let store = self.proposals_store();
         let Some(mut p) = store.load(id) else { return Err(WriteError::NotFound { path: subject.clone() }) };
@@ -422,7 +356,6 @@ impl AgentStore {
             }
             ChangeOp::Delete => {
                 let Ok(text) = vault.read(subject) else { return self.supersede(&store, &mut p, i).map(Some) };
-                // Without the version from before, an undo couldn't bring it back: no delete then.
                 vault.snapshot(subject, &text, now - 1, true)?;
                 let snap = self.newest_snapshot(subject);
                 self.trash_over(subject, &text)?;
@@ -447,7 +380,6 @@ impl AgentStore {
                 e.proposal = Some(p.id.clone());
                 e.from = Some(p.actor.id.clone());
                 self.record(&e);
-                // Other changes of this and other proposals follow the note.
                 for other in &mut p.changes {
                     for f in [&mut other.path, &mut other.from] {
                         if f.as_ref() == Some(subject) && other.state.is_none() && other.op != ChangeOp::Rename {
@@ -495,20 +427,13 @@ impl AgentStore {
         Ok(ChangeState::Superseded)
     }
 
-    /// Accept or reject every waiting change of a proposal. Edits of notes
-    /// for which `in_editor` is true are left for the caller (listed in the
-    /// report), so they go into the open note as an undoable edit.
     pub fn resolve_proposal(&self, id: &ProposalId, accept: bool, in_editor: &dyn Fn(&NotePath) -> bool) -> ResolveReport {
         let mut report = ResolveReport::default();
         let Some(p) = self.proposal(id) else { return report };
-        // Renames last, so edits find their notes where they are now.
-        let mut subjects: Vec<(bool, NotePath, bool)> = p
-            .pending_changes()
-            .filter_map(|c| Some((c.op == ChangeOp::Rename, c.subject()?.clone(), matches!(c.op, ChangeOp::Edit | ChangeOp::Create))))
-            .collect();
-        subjects.sort_by_key(|(rename, _, _)| *rename);
-        for (_, path, edit_like) in subjects {
-            if edit_like && in_editor(&path) && self.vault().exists(&path) {
+        let mut renames_last: Vec<(ChangeOp, NotePath)> = p.pending_changes().filter_map(|c| Some((c.op, c.subject()?.clone()))).collect();
+        renames_last.sort_by_key(|(op, _)| *op == ChangeOp::Rename);
+        for (op, path) in renames_last {
+            if matches!(op, ChangeOp::Edit | ChangeOp::Create) && in_editor(&path) && self.vault().exists(&path) {
                 report.left.push(path);
                 continue;
             }
@@ -524,8 +449,6 @@ impl AgentStore {
         report
     }
 
-    /// Rewrite paths in waiting proposals after a note moved (the
-    /// workspace's rename hook, and renames done through `submit`).
     pub fn rename_hook(&self, from: &NotePath, to: &NotePath) {
         let store = self.proposals_store();
         for mut p in store.list().into_iter().filter(|p| p.status == ProposalStatus::Pending) {
@@ -540,8 +463,10 @@ impl AgentStore {
             }
             if changed {
                 p.updated = self.now_ms().max(p.updated + 1);
-                // Not saved: the suggestion still names the old path, and accepting it says the note isn't there.
-                #[expect(clippy::let_underscore_must_use, reason = "see above")]
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a suggestion that keeps the old path says the note isn't there when it is accepted"
+                )]
                 let _ = store.save(&p);
             }
         }
@@ -557,8 +482,6 @@ impl AgentStore {
         }
     }
 
-    /// `path` was deleted: its waiting edits, renames and deletes no longer
-    /// apply. Returns one line per proposal affected, for a notice.
     pub fn note_removed(&self, path: &NotePath) -> Vec<String> {
         if self.vault().exists(path) {
             return Vec::new();
@@ -579,9 +502,6 @@ impl AgentStore {
         out
     }
 
-    /// Expire proposals waiting longer than 30 days (they stay restorable
-    /// in the archive) and delete archived ones older than 90. Returns how
-    /// many expired.
     pub fn expire(&self) -> usize {
         let store = self.proposals_store();
         let now = self.now_ms();
@@ -594,19 +514,14 @@ impl AgentStore {
             }
         }
         store.purge_archive(now - PURGE_AFTER_MS, now);
-        // Read events are kept for 30 days.
-        self.ledger().prune_reads(now - 30 * 86_400_000, now);
+        self.ledger().prune_reads(now - KEEP_READS_MS, now);
         n
     }
 
-    /// Bring back an archived proposal (an expired one) as waiting.
     pub fn restore_proposal(&self, id: &ProposalId) -> Result<(), WriteError> {
         self.proposals_store().restore(id, self.now_ms())
     }
 
-    /// Put a proposal back as it was before a decision the person undid in
-    /// the editor, if nothing else changed it since (`updated` is still
-    /// `updated_after`). True when it was put back.
     pub fn put_back(&self, prior: &Proposal, updated_after: i64) -> bool {
         let store = self.proposals_store();
         let now = self.now_ms();
@@ -639,7 +554,6 @@ impl AgentStore {
         true
     }
 
-    /// Resolved and expired proposals, newest first ("Show resolved").
     pub fn archived_proposals(&self) -> Vec<Proposal> {
         self.proposals_store().archived(self.now_ms())
     }
@@ -652,10 +566,8 @@ mod tests {
     use super::*;
     use crate::{Actor, Change, ChangeSet, DeviceInfo, FixedClock, SubmitOutcome, Via};
 
-    /// L5: the proposal is recorded before the note is written, and a note
-    /// that can't be written leaves the proposal as it was.
     #[test]
-    fn accepting_into_a_closed_note_records_the_proposal_first() {
+    fn a_proposal_is_recorded_before_its_note_is_written_and_restored_when_the_write_fails() {
         let vault = quire_vault::Vault::in_memory(&[("N.md", "a\nb\n")]);
         let store = AgentStore::open(&vault, DeviceInfo { id: "d".into(), name: "D".into() }, FixedClock::new(1_793_000_000_000));
         let agent = Actor::agent("mcp:x", "X", Via::McpStdio, "d");
@@ -672,14 +584,12 @@ mod tests {
         };
         let ds: Vec<HunkDecision> = r.hunks.iter().map(accept).collect();
         let loaded = store.proposal(&id).unwrap().updated;
-        // A failing write: nothing recorded, the proposal untouched.
         let e = store.decide_inner(&id, &path, &ds, "a\nb\n", Some(loaded), |_, _| Err(WriteError::Io("disk full".into())));
         assert!(matches!(e, Err(DecideError::Write(_))));
         let p = store.proposal(&id).unwrap();
         assert_eq!(p.status, ProposalStatus::Pending);
-        assert!(p.changes[0].decisions.is_empty(), "{:?}", p.changes[0].decisions);
+        assert!(p.changes[0].decisions.is_empty(), "nothing decided: {:?}", p.changes[0].decisions);
         assert!(!store.log(&crate::LedgerQuery::default()).iter().any(|e| e.op == Op::Accept));
-        // The write happens after the proposal is saved.
         let seen = p.updated;
         let saved_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&saved_first);
