@@ -96,7 +96,7 @@ quire/
 └── sample-vault/              # demo notes used by tests and screenshots
 ```
 
-The tree above is abridged. The table below is the **layer table**: all 23 workspace members with their layer and the workspace crates each depends on directly (normal and build dependencies, any feature, from `cargo metadata --no-deps`; **dev-dependencies are not counted**).
+The tree above is abridged. The table below is the **layer table**: all 24 workspace members with their layer and the workspace crates each depends on directly (normal and build dependencies, any feature, from `cargo metadata --no-deps`; **dev-dependencies are not counted**).
 
 **This table is the one place the layers are written down.** `packaging/check-layering.py` (CI's `packaging` job) reads it and compares it with `cargo metadata`, so a new crate, a new dependency or a wrong layer fails CI until the table is edited. The rules it enforces:
 
@@ -132,6 +132,7 @@ The layers (and the order of rows) go from the bottom up. The drawing in §2 is 
 | 9 | `quire-cli` | `apps/quire-cli` | headless Quire: search, import, export, tasks, sync, MCP, `serve` | quire-agent, quire-ai, quire-app, quire-assistant, quire-base, quire-import, quire-mcp, quire-pdf, quire-web |
 | 9 | `quire-desktop` | `apps/quire-desktop` | egui desktop app (draws and forwards input) | quire-ai, quire-app, quire-assistant, quire-base, quire-canvas, quire-import, quire-mcp, quire-pdf, quire-spell, quire-typeset |
 | 9 | `quire-sync-server` | `apps/quire-sync-server` | self-hostable sync server (sees only encrypted data) | quire-sync |
+| 9 | `xtask` | `tools/xtask` | checks for working on this repository (`cargo xtask`); never shipped | none |
 
 Same-layer edges (the only ones allowed; the check reads these lines):
 
