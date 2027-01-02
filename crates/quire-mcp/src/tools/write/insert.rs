@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `insert`, which inserts lines into a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, text_props, tool,

@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian Bases expressions: a `.base` file can come from another device, and
-//! its expressions run for every row on the UI thread. Parsing and evaluating any
-//! text must return (an error is fine) within the limits in `expr::limits`.
 #![no_main]
 
 use std::collections::BTreeMap;

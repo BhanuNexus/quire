@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `set_properties`, which sets front-matter properties.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, EXPECTED, EditOp, FmValue, Tool, ToolCx, ToolOutput, Value, edit, json, list, outcome_schema, props, tool,
@@ -29,7 +26,7 @@ fn set_properties(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let mut remove = list(a, "remove");
     if let Some(Value::Object(m)) = a.get("set") {
         for (k, v) in m {
-            match fm_value(v) {
+            match value_unless_null(v) {
                 Some(v) => set.push((k.clone(), v)),
                 None => remove.push(k.clone()),
             }
@@ -41,8 +38,7 @@ fn set_properties(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     edit(cx, ext, a, "set_properties", &EditOp::Properties { set, remove })
 }
 
-/// A JSON value as a front-matter value (`None` for null: remove).
-fn fm_value(v: &Value) -> Option<FmValue> {
+fn value_unless_null(v: &Value) -> Option<FmValue> {
     match v {
         Value::Null => None,
         Value::String(s) => Some(FmValue::Str(s.clone())),
@@ -57,6 +53,6 @@ fn fm_value(v: &Value) -> Option<FmValue> {
                 })
                 .collect(),
         )),
-        Value::Object(m) => Some(FmValue::Map(m.iter().filter_map(|(k, v)| Some((k.clone(), fm_value(v)?))).collect())),
+        Value::Object(m) => Some(FmValue::Map(m.iter().filter_map(|(k, v)| Some((k.clone(), value_unless_null(v)?))).collect())),
     }
 }

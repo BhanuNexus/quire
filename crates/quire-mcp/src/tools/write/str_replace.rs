@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `str_replace`, which replaces text in a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, flag, json, outcome_schema, req, text_props,
@@ -10,7 +7,6 @@ use super::{
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
-    // With `all`, the result says how many occurrences were replaced.
     let mut out = outcome_schema();
     out["properties"]["replacements"] = json!({"type": "integer"});
     tool(
