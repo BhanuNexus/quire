@@ -494,7 +494,7 @@ fn renaming_a_locked_note_updates_links_in_plain_notes() {
 
 fn open_in_a_fresh_process(root: &Path, local: &Path) -> Vault {
     let v = Vault::open_local(root).unwrap();
-    v.remember_locked_folders(Some(local));
+    v.remember_locked_folders(Some(local)).unwrap();
     v
 }
 
@@ -537,6 +537,49 @@ fn deleting_the_key_file_never_turns_a_locked_folder_plain() {
     drop(dir);
 }
 
+const UNREADABLE_RECORDS: [&str; 4] =
+    ["", "{ \"format\": 1, \"folders\": [", r#"{"format": 1}"#, r#"{"format": 2, "folders": {"Journal": "kept another way"}}"#];
+
+#[test]
+fn a_list_of_locked_folders_that_cannot_be_read_is_an_error_and_is_left_as_it_was() {
+    for text in UNREADABLE_RECORDS {
+        for damage_the_shared_one in [true, false] {
+            let (dir, root) = disk_with_journal();
+            let local = dir.path().join("device/locked-folders.json");
+            lock(&open_in_a_fresh_process(&root, &local));
+            std::fs::remove_file(root.join("Journal/quire-lock.json")).unwrap();
+            let damaged = if damage_the_shared_one { root.join(SHARED_RECORD) } else { local.clone() };
+            std::fs::write(&damaged, text).unwrap();
+            let v = Vault::open_local(&root).unwrap();
+            for opened in [v.remember_locked_records(Some(&local)), v.remember_locked_folders(Some(&local))] {
+                assert!(matches!(opened, Err(VaultError::UnreadableLockedFolders { .. })), "{text:?}: {opened:?}");
+            }
+            assert_eq!(std::fs::read_to_string(&damaged).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn a_list_of_locked_folders_damaged_while_the_vault_is_open_is_not_written_over() {
+    for text in UNREADABLE_RECORDS {
+        let (dir, root) = disk_with_journal();
+        let local = dir.path().join("device/locked-folders.json");
+        let v = open_in_a_fresh_process(&root, &local);
+        lock(&v);
+        std::fs::write(root.join(SHARED_RECORD), text).unwrap();
+        v.note_locked_folder("Journal").unwrap();
+        assert!(matches!(unlock_folder_permanently(&v, "Journal", Some(PASS)), Err(VaultError::UnreadableLockedFolders { .. })));
+        std::fs::create_dir_all(root.join("Work")).unwrap();
+        std::fs::write(root.join("Work/Plan.md"), "plan").unwrap();
+        assert!(matches!(lock_folder(&v, "Work", Some(PASS), Kdf::TEST, 1), Err(VaultError::UnreadableLockedFolders { .. })));
+        assert!(!root.join("Work/quire-lock.json").exists(), "nothing was started");
+        std::fs::remove_file(root.join("Journal/quire-lock.json")).unwrap();
+        assert!(v.remember_locked_folders(Some(&local)).is_err());
+        assert!(matches!(v.storage().write_atomic(&np("Journal/Later.md"), "plain"), Err(VaultError::Locked(_))));
+        assert_eq!(std::fs::read_to_string(root.join(SHARED_RECORD)).unwrap(), text);
+    }
+}
+
 #[test]
 fn a_planted_unlocking_file_is_not_an_unlock() {
     let (dir, root) = disk_with_journal();
@@ -570,7 +613,8 @@ fn a_folder_unlocked_for_good_elsewhere_is_forgotten_but_not_while_anything_is_l
     assert!(b.known_locked().contains("Journal"));
     let kf = std::fs::read(root.join("Journal/quire-lock.json")).unwrap();
     std::fs::remove_file(root.join("Journal/quire-lock.json")).unwrap();
-    assert_eq!(open_in_a_fresh_process(&root, &b_local).remember_locked_folders(Some(&b_local)), ["Journal"]);
+    let without_a_key_file = open_in_a_fresh_process(&root, &b_local).locked_folders();
+    assert!(without_a_key_file.iter().any(|f| f.folder.path == "Journal" && f.key_missing));
     std::fs::write(root.join("Journal/quire-lock.json"), kf).unwrap();
     unlock_folder_permanently(&a, "Journal", Some(PASS)).unwrap();
     let b = open_in_a_fresh_process(&root, &b_local);

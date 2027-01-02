@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use quire_markdown::{Extracted, Heading, Link, Stats, Task, Value, extract};
 use quire_vault::NotePath;
 
 use crate::plain::Plain;
-use crate::terms::TermId;
+use crate::terms::TermCounts;
 
 #[derive(Debug, Clone)]
 pub struct NoteRecord {
@@ -15,15 +16,20 @@ pub struct NoteRecord {
     pub title: String,
     pub aliases: Vec<String>,
     pub headings: Vec<Heading>,
-    pub links: Vec<Link>,
+    pub links: Vec<Arc<Link>>,
     pub tags: Vec<String>,
     pub tasks: Vec<Task>,
     pub stats: Stats,
     pub properties: BTreeMap<String, Value>,
     pub plain: Plain,
-    pub terms: Vec<(TermId, u32)>,
+    pub terms: TermCounts,
     pub(crate) content: Vec<(String, u32)>,
     pub(crate) search_terms: (Vec<(String, f32)>, f32),
+}
+
+fn without_spare_room<T>(mut items: Vec<T>) -> Vec<T> {
+    items.shrink_to_fit();
+    items
 }
 
 impl NoteRecord {
@@ -44,13 +50,13 @@ impl NoteRecord {
             name,
             title,
             aliases,
-            headings: ex.headings,
-            links: ex.links,
-            tags: ex.tags,
-            tasks: ex.tasks,
+            headings: without_spare_room(ex.headings),
+            links: without_spare_room(ex.links.into_iter().map(Arc::new).collect()),
+            tags: without_spare_room(ex.tags),
+            tasks: without_spare_room(ex.tasks),
             stats: ex.stats,
             plain,
-            terms: Vec::new(),
+            terms: TermCounts::default(),
             content,
         }
     }
@@ -61,5 +67,25 @@ impl NoteRecord {
             t.eq_ignore_ascii_case(tag)
                 || (t.len() > tag.len() && t[..tag.len()].eq_ignore_ascii_case(tag) && t.as_bytes()[tag.len()] == b'/')
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_indexed_note_keeps_no_spare_room() {
+        let src = "# A\n\n[[B]] [[C]] [[D]] #one #two #three\n\n- [ ] x\n- [ ] y\n- [ ] z\n\n## E\n\n## F\n";
+        let path = NotePath::new("A.md");
+        let mut ix = crate::Index::new();
+        ix.insert_record(NoteRecord::from_source(path.clone(), src), src.to_string());
+        let rec = ix.get(&path).expect("inserted");
+        let links = (rec.links.len(), rec.links.capacity());
+        let (tags, tasks) = ((rec.tags.len(), rec.tags.capacity()), (rec.tasks.len(), rec.tasks.capacity()));
+        let headings = (rec.headings.len(), rec.headings.capacity());
+        for (len, room) in [links, tags, tasks, headings] {
+            assert!(len >= 3 && len == room, "{len} items in room for {room}");
+        }
     }
 }

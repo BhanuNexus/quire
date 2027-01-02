@@ -50,6 +50,8 @@ pub enum VaultError {
     Locked(String),
     #[error("{path} can't be decrypted: {reason}")]
     Damaged { path: String, reason: String },
+    #[error("Quire can't tell which folders are locked, because its list of them, {path}, {reason}")]
+    UnreadableLockedFolders { path: String, reason: String },
 }
 
 pub type Result<T> = std::result::Result<T, VaultError>;

@@ -64,6 +64,10 @@ reads the vault through `quire-vault`. Designs: `docs/design/0.14-index-startup.
   Rows are compacted as they are embedded and the sketch is drawn by column, both to save memory. [review only]
 - `is_stopword` is a `match`: a binary search was a tenth of indexing. `FastHash` has no flood protection, as the keys are the
   person's own words. The hand-written codec decodes 4.5 times faster than `serde_json`. [review only]
+- Words are never removed, so their names share one string. `collect` into a `Vec` of smaller items keeps the old, larger room, so
+  a record gives spare room back. [test] `an_indexed_note_keeps_no_spare_room`
+- The fit multiplies one passage's row at a time; holding every row costs about 400 bytes a passage, twice over. [review only]
+- Each note's term ids are packed as gaps, since three lists of them were a quarter of the index. [test] `packed_terms_come_back_sorted_with_their_counts`
 - Background threads run at the lowest priority; failing to set it is harmless. [test] `a_thread_can_lower_its_own_priority`
 - Folding drops only marks of the diacritical blocks: Indic vowel signs, Hebrew and Arabic points and kana voicing change the
   word. [test] `folds_diacritics_and_special_letters`. nucleo leaves `Ł` and `ß`, so the folded path is matched and mapped back.

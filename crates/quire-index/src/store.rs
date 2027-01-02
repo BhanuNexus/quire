@@ -104,7 +104,7 @@ fn inflate(b: &[u8], len: usize) -> Option<Vec<u8>> {
 
 pub(crate) struct Entry<'a> {
     pub(crate) rec: &'a crate::NoteRecord,
-    pub(crate) content: &'a [(TermId, u32)],
+    pub(crate) content: Vec<(TermId, u32)>,
     pub(crate) bm25: Vec<(TermId, f32)>,
     pub(crate) len: f32,
     pub(crate) source: &'a str,
@@ -115,8 +115,8 @@ pub(crate) fn entry<'a>(ix: &'a Index, p: &NotePath) -> Option<Entry<'a>> {
     let source = ix.source(p)?;
     let ft = ix.fulltext();
     let doc = ft.doc_id(p)?;
-    let bm25 = ft.doc_terms(doc).iter().map(|t| (*t, ft.weight(*t, doc).unwrap_or(0.0))).collect();
-    Some(Entry { rec, content: &rec.terms, bm25, len: ft.doc_len(doc)?, source })
+    let bm25 = ft.doc_terms(doc).iter().map(|t| (t, ft.weight(t, doc).unwrap_or(0.0))).collect();
+    Some(Entry { rec, content: rec.terms.iter().collect(), bm25, len: ft.doc_len(doc)?, source })
 }
 
 pub(crate) fn encode_segment(ft: &FullText, entries: &[Entry<'_>]) -> Vec<u8> {

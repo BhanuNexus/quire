@@ -159,6 +159,14 @@ both records as soon as it opens a vault, before its first frame, and
 checks them against the disk (one listing of the vault) in the
 background; until then every recorded folder counts as locked.
 
+A record that is there but can't be read (damaged, such as by a merge
+conflict, or of a newer format) is never taken for an empty one, and Quire
+never writes over it: the vault doesn't open, and the error names the file
+and says what to do. If that happens while the vault is open, the folders
+known so far stay locked, and locking a folder or unlocking one for good is
+refused before it changes anything. Deleting the record is safe when every
+locked folder still has its key file: Quire then writes a new one.
+
 ## What a conversion keeps on this device
 
 * `.quire/lock/<folder id>.json`, while "Lock a folder" runs: for each file

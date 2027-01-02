@@ -852,7 +852,7 @@ fn loader(texts: &Pending) -> SourceLoader {
 }
 
 fn fill_texts(texts: &Pending, index: &RwLock<Index>, threads: usize) -> Vec<NotePath> {
-    type Decoded = (Vec<(NotePath, String, Vec<u32>)>, Vec<NotePath>);
+    type Decoded = (Vec<(NotePath, String, Box<[u32]>)>, Vec<NotePath>);
     let decoded: Vec<Option<Decoded>> = crate::store::pool(texts, threads, |(t, notes)| {
         let Some(all) = t.inflate() else { return (Vec::new(), notes.iter().map(|(p, _)| p.clone()).collect()) };
         let mut ok = Vec::with_capacity(notes.len());

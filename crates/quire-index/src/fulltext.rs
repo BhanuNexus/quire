@@ -8,7 +8,7 @@ use quire_vault::NotePath;
 
 use crate::record::NoteRecord;
 use crate::scope::DocStats;
-use crate::terms::{TermId, Terms};
+use crate::terms::{TermId, TermSet, Terms};
 use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place};
 use crate::words::{Compounds, each_index_token, each_word, query_tokens, split_joined};
 
@@ -195,7 +195,7 @@ impl Postings {
 pub struct FullText {
     terms: Terms,
     postings: Vec<Postings>,
-    doc_terms: Vec<Vec<TermId>>,
+    doc_terms: Vec<TermSet>,
     doc_len: Vec<f32>,
     ids: HashMap<NotePath, DocId>,
     paths: Vec<Option<NotePath>>,
@@ -249,8 +249,9 @@ impl FullText {
         self.paths.get(id.index()).and_then(Option::as_ref)
     }
 
-    pub fn doc_terms(&self, id: DocId) -> &[TermId] {
-        self.doc_terms.get(id.index()).map_or(&[], Vec::as_slice)
+    pub fn doc_terms(&self, id: DocId) -> &TermSet {
+        static NONE: std::sync::LazyLock<TermSet> = std::sync::LazyLock::new(TermSet::default);
+        self.doc_terms.get(id.index()).unwrap_or(&NONE)
     }
 
     pub fn doc_len(&self, id: DocId) -> Option<f32> {
@@ -303,7 +304,7 @@ impl FullText {
             let id = self.reusable_ids.pop().unwrap_or_else(|| {
                 let id = DocId(u32::try_from(self.paths.len()).expect("fewer than 2^32 documents"));
                 self.paths.push(None);
-                self.doc_terms.push(Vec::new());
+                self.doc_terms.push(TermSet::default());
                 self.doc_len.push(0.0);
                 id
             });
@@ -316,7 +317,7 @@ impl FullText {
             self.postings[tid.index()].set(id, f);
             terms.push(tid);
         }
-        self.doc_terms[id.index()] = terms;
+        self.doc_terms[id.index()] = TermSet::of(terms);
         self.doc_len[id.index()] = len.max(1.0);
         self.total_len += f64::from(len.max(1.0));
     }
@@ -324,7 +325,7 @@ impl FullText {
     fn unlink(&mut self, id: DocId) {
         let i = id.index();
         self.total_len -= f64::from(std::mem::take(&mut self.doc_len[i]));
-        for t in std::mem::take(&mut self.doc_terms[i]) {
+        for t in std::mem::take(&mut self.doc_terms[i]).iter() {
             let p = &mut self.postings[t.index()];
             p.remove(id);
             if p.is_empty() {

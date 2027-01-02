@@ -58,6 +58,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Pictures and links
 - A picture's size is read from its header and checked before it is decoded (a tiny PNG can claim 16000×8000), then scaled to the GPU's largest texture. [test] `a_picture_claiming_a_huge_size_is_refused_before_decoding_and_a_big_one_is_scaled`
+- A shown picture is held once, as its texture (`picture_textures.rs`): the file's bytes and the decoded copy are dropped after the upload, and above 128 MB the pictures off screen go, keeping their size so nothing moves while they load again. Animations keep their frames, and `.svg` sketches, drawn again at each size, stay with egui's own loader. [test] `a_picture_on_the_gpu_is_not_kept_decoded_as_well`, `pictures_not_shown_lately_make_room_and_keep_their_place`
 - A vault file a drawing embeds passes `quire_app::drawings::embedded_file_at`: a picture, inside the vault even through symlinks, never in a hidden folder. A drawing outside the vault embeds no files. [review only]
 - Pictures of locked folders live only in egui's memory (`bytes://quire-locked/`), and `locked_media::sweep` forgets them each frame once the folder locks. Nothing decrypted is written to disk. [test] `pictures_of_locked_folders_are_forgotten_when_they_lock`
 - Every request to open a link passes `links_out::filter`: only web and mail addresses go out, in parsed form; Quire's own folders go through `open_own_path`, allowed for one frame. [test] `only_web_mail_and_own_links_reach_the_system`

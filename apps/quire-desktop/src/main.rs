@@ -57,6 +57,7 @@ mod overlays;
 mod pack_ui;
 mod panels;
 mod pdf_ui;
+mod picture_textures;
 mod read_log_ui;
 mod registry;
 mod remind_ui;

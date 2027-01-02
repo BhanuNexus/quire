@@ -168,16 +168,13 @@ impl FastEditor {
     }
 
     pub(super) fn image_size(ui: &Ui, uri: &str, width: f32) -> Option<Vec2> {
+        let fitted = |s: Vec2| s * (width / s.x).min(MAX_IMAGE_HEIGHT / s.y).min(1.0);
         let img = egui::Image::new(uri.to_string());
         match img.load_for_size(ui.ctx(), Vec2::new(width, MAX_IMAGE_HEIGHT)) {
-            Ok(egui::load::TexturePoll::Ready { texture }) => {
-                let s = texture.size;
-                let scale = (width / s.x).min(MAX_IMAGE_HEIGHT / s.y).min(1.0);
-                Some(s * scale)
-            }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {
+            Ok(egui::load::TexturePoll::Ready { texture }) => Some(fitted(texture.size)),
+            Ok(egui::load::TexturePoll::Pending { size }) => {
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
-                Some(Vec2::new(width.min(120.0), 30.0))
+                Some(size.map_or_else(|| Vec2::new(width.min(120.0), 30.0), fitted))
             }
             Err(_) => None,
         }

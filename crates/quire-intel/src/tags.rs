@@ -15,8 +15,7 @@ pub fn suggest_tags(index: &Index, path: &NotePath, limit: usize) -> Vec<(String
     };
     let have: std::collections::HashSet<String> = rec.tags.iter().map(|t| t.to_lowercase()).collect();
     let total_terms: f32 = rec.terms.iter().map(|(_, n)| n).sum::<u32>().max(1) as f32;
-    let count_in_note =
-        |t: &str| index.term_id(t).and_then(|id| rec.terms.binary_search_by_key(&id, |(i, _)| *i).ok()).map_or(0, |k| rec.terms[k].1);
+    let count_in_note = |t: &str| index.term_id(t).map_or(0, |id| rec.terms.count_of(id));
     let mut score: HashMap<String, f32> = HashMap::new();
 
     for (tag, count) in index.tags() {

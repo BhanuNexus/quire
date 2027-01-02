@@ -12,7 +12,7 @@ use candle_nn::attention::{AttnMask, flash_attn};
 use crate::deltanet::{
     DeltaShape, PartialRotary, causal_conv_silu, gated_delta_rule, gated_rms_norm, l2_norm_rows, rms_norm_rows, sigmoid, silu, softplus,
 };
-use crate::qwen3::{Embed, Gguf, MatMul, Options};
+use crate::qwen3::{Embed, Gguf, KeyThenValuePerHead, MatMul, Options};
 
 pub const ARCH: &str = "qwen35";
 
@@ -284,30 +284,6 @@ struct DeltaLayer {
     tail: Vec<f32>,
 }
 
-struct KeyThenValuePerHead {
-    data: Vec<f32>,
-    len: usize,
-    stride: usize,
-}
-
-impl KeyThenValuePerHead {
-    fn push(&mut self, k: &[f32], v: &[f32], heads: usize, d: usize) {
-        let l = k.len() / (heads * d);
-        self.data.truncate(self.len * self.stride);
-        for t in 0..l {
-            for h in 0..heads {
-                self.data.extend_from_slice(&k[(t * heads + h) * d..][..d]);
-                self.data.extend_from_slice(&v[(t * heads + h) * d..][..d]);
-            }
-        }
-        self.len += l;
-    }
-
-    fn view(&self) -> &[f32] {
-        &self.data[..self.len * self.stride]
-    }
-}
-
 struct AttnLayer {
     query_with_gate_k_v: Proj,
     q_norm: Vec<f32>,
@@ -466,7 +442,7 @@ impl Qwen35 {
                     q_norm: floats(&mut gg, &p("attn_q_norm.weight"), hp.head_dim)?,
                     k_norm: floats(&mut gg, &p("attn_k_norm.weight"), hp.head_dim)?,
                     out: weight(&mut gg, &p("attn_output.weight"), h, q)?,
-                    kv: KeyThenValuePerHead { data: Vec::new(), len: 0, stride: 2 * kv },
+                    kv: KeyThenValuePerHead::new(hp.kv_heads, hp.head_dim),
                 }))
             };
             layers.push(Layer {
@@ -497,8 +473,7 @@ impl Qwen35 {
     pub fn reserve(&mut self, tokens: usize) {
         for l in &mut self.layers {
             if let Mixer::Attn(a) = &mut l.mixer {
-                let want = tokens * a.kv.stride;
-                a.kv.data.reserve_exact(want.saturating_sub(a.kv.data.len()));
+                a.kv.hold_just(tokens);
             }
         }
     }
@@ -551,10 +526,7 @@ impl Qwen35 {
                     d.state.fill(0.0);
                     d.tail.fill(0.0);
                 }
-                Mixer::Attn(a) => {
-                    a.kv.len = 0;
-                    a.kv.data.clear();
-                }
+                Mixer::Attn(a) => a.kv.keep_first(0),
             }
         }
         self.pos = 0;
@@ -586,7 +558,7 @@ impl Qwen35 {
                         d.tail.copy_from_slice(tail);
                     }
                 }
-                Mixer::Attn(a) => a.kv.len = s.pos,
+                Mixer::Attn(a) => a.kv.keep_first(s.pos),
             }
         }
         self.pos = s.pos;
@@ -634,15 +606,13 @@ fn attn_forward(at: &mut AttnLayer, hp: &Hparams, rope: &PartialRotary, x: &[f32
     let mut k = rms_norm_rows(&k, &at.k_norm, hp.eps);
     rope.apply(&mut q, heads, hd, offset);
     rope.apply(&mut k, kvh, hd, offset);
-    at.kv.push(&k, &v, kvh, hd);
-    let len = at.kv.len;
+    at.kv.push(&k, &v);
+    let len = at.kv.len();
     let scale = 1.0 / (hd as f32).sqrt();
     let ctx = if l == 1 {
         causal_decode_f32_interleaved(&q, at.kv.view(), heads, kvh, hd, len, scale)?
     } else {
-        let kv = Tensor::from_slice(at.kv.view(), (len, kvh, 2 * hd), &Device::Cpu)?;
-        let kt = kv.narrow(2, 0, hd)?.unsqueeze(0)?.contiguous()?;
-        let vt = kv.narrow(2, hd, hd)?.unsqueeze(0)?.contiguous()?;
+        let (kt, vt) = at.kv.keys_and_values(&Device::Cpu)?;
         let qt = Tensor::from_slice(&q, (1, l, heads, hd), &Device::Cpu)?;
         flash_attn::<f32>(&qt, &kt, &vt, scale, AttnMask::causal_with_offset(offset), None, None)?.transpose(1, 2)?.contiguous()?
     };

@@ -77,8 +77,9 @@ enum Resp {
     },
 }
 
-fn worker(bytes: &[u8], rx: &Receiver<Req>, tx: &Sender<Resp>, ctx: &egui::Context) {
-    let doc = match PdfDoc::open(bytes.to_vec()) {
+fn worker(bytes: Vec<u8>, rx: &Receiver<Req>, tx: &Sender<Resp>, ctx: &egui::Context) {
+    let sha = quire_pdf::sha256_hex(&bytes);
+    let doc = match PdfDoc::open(bytes) {
         Ok(d) => d,
         Err(e) => {
             let _ = tx.send(Resp::Failed(e.to_string()));
@@ -89,7 +90,7 @@ fn worker(bytes: &[u8], rx: &Receiver<Req>, tx: &Sender<Resp>, ctx: &egui::Conte
     let pages: Vec<PageInfo> = (0..doc.page_count())
         .map(|i| doc.page_info(i).unwrap_or(PageInfo { width: 612.0, height: 792.0, to_view: [1.0, 0.0, 0.0, -1.0, 0.0, 792.0] }))
         .collect();
-    let _ = tx.send(Resp::Opened { pages, sha: quire_pdf::sha256_hex(bytes) });
+    let _ = tx.send(Resp::Opened { pages, sha });
     ctx.request_repaint();
     let mut texts: HashMap<usize, PageText> = HashMap::new();
     let text = |doc: &PdfDoc, page: usize, texts: &mut HashMap<usize, PageText>| -> PageText {
@@ -285,7 +286,7 @@ impl PdfSurface {
         let (rtx, rrx) = crossbeam_channel::unbounded();
         let c = ctx.clone();
         let spawned = std::thread::Builder::new().name("quire-pdf".into()).spawn(move || {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(&bytes, &qrx, &rtx, &c)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(bytes, &qrx, &rtx, &c)));
         });
         if spawned.is_err() {
             self.error = Some("couldn't start reading it".into());

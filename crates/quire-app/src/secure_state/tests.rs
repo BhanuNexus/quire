@@ -503,8 +503,8 @@ fn unlocked_notes_join_the_features_from_memory_only() {
     assert!(ws.start_timer(task, false));
     assert!(timer.exists());
     assert!(files_holding(&dir.path().join("config"), MARK).is_empty(), "{}", std::fs::read_to_string(&timer).unwrap());
-    let lint_notes = [quire_agent::lint::LintNote::from_source(np("Plain.md"), "# Plain\nLinks to [[Day]].\n".into())];
-    let found = crate::agent_state::lint::check_vault(&ws.vault().unwrap().without_keys(), &store, &lint_notes).unwrap();
+    let lint_notes = [quire_agent::lint::LintNote::from_source(np("Plain.md"), "# Plain\nLinks to [[Day]].\n")];
+    let found = crate::agent_state::lint::check_vault(&ws.vault().unwrap().without_keys(), &store, &lint_notes, &|_| None).unwrap();
     assert!(found.iter().all(|f| f.check != quire_agent::inbox::LintCheck::BrokenLink), "{found:?}");
     ws.save_all();
     ws.history.flush();

@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use quire_markdown::{Heading, Link, LinkKind, Stats, Task, Value};
 use quire_vault::NotePath;
 
 use crate::plain::Plain;
 use crate::record::NoteRecord;
+use crate::terms::TermCounts;
 
 #[derive(Debug, Default)]
 pub(crate) struct Writer {
@@ -85,6 +87,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) const fn is_empty(&self) -> bool {
         self.buf.is_empty()
+    }
+
+    pub(crate) fn u32(&mut self) -> Option<u32> {
+        u32::try_from(self.u64()?).ok()
     }
 
     pub(crate) fn u64(&mut self) -> Option<u64> {
@@ -180,6 +186,7 @@ impl<'a> Reader<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct Stored {
     pub(crate) rec: NoteRecord,
+    pub(crate) content: Vec<(u32, u32)>,
     pub(crate) bm25: Vec<(u32, f32)>,
     pub(crate) len: f32,
 }
@@ -381,7 +388,7 @@ fn encode_terms(w: &mut Writer, content: &[(u32, u32)], bm25: &[(u32, f32)]) {
     debug_assert_eq!(counts.count(), 0, "a content term that is no search term, or out of order");
 }
 
-type Terms = (Vec<(crate::TermId, u32)>, Vec<(u32, f32)>);
+type Terms = (Vec<(u32, u32)>, Vec<(u32, f32)>);
 
 fn decode_terms(r: &mut Reader<'_>, terms: usize) -> Option<Terms> {
     let n = r.count_of_items_at_least_a_byte_each()?;
@@ -406,7 +413,7 @@ fn decode_terms(r: &mut Reader<'_>, terms: usize) -> Option<Terms> {
         };
         bm25.push((t, weight));
         if let Some(c) = count {
-            content.push((crate::TermId(t), c));
+            content.push((t, c));
         }
     }
     (content.len() == n_content).then_some((content, bm25))
@@ -466,7 +473,7 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
     let title = r.string()?;
     let aliases = r.strings()?;
     let headings = r.list(decode_heading)?;
-    let links = r.list(decode_link)?;
+    let links = r.list(|r| decode_link(r).map(Arc::new))?;
     let tags = r.strings()?;
     let tasks = r.list(decode_task)?;
     let stats = Stats { words: r.usize()?, chars: r.usize()?, lines: r.usize()?, reading_minutes: r.usize()? };
@@ -490,11 +497,11 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
         stats,
         properties,
         plain,
-        terms: content,
+        terms: TermCounts::default(),
         content: Vec::new(),
         search_terms: (Vec::new(), 0.0),
     };
-    Some(Stored { rec, bm25, len })
+    Some(Stored { rec, content, bm25, len })
 }
 
 #[cfg(test)]
@@ -541,7 +548,7 @@ mod tests {
                 &rec.plain
             )
         );
-        let back: Vec<(String, u32)> = g.terms.iter().map(|(t, n)| (table[t.index()].to_string(), *n)).collect();
+        let back: Vec<(String, u32)> = got.content.iter().map(|(t, n)| (table[*t as usize].to_string(), *n)).collect();
         assert_eq!(back, rec.content);
         let back: Vec<(String, f32)> = got.bm25.iter().map(|(t, f)| (table[*t as usize].to_string(), *f)).collect();
         assert_eq!(back, rec.search_terms.0);
@@ -583,7 +590,7 @@ mod tests {
         let mut r = Reader::new(&w.buf);
         let (c, b) = decode_terms(&mut r, 5_000).expect("decodes");
         assert!(r.is_empty());
-        assert_eq!(c.iter().map(|(t, n)| (t.0, *n)).collect::<Vec<_>>(), content);
+        assert_eq!(c, content);
         assert_eq!(bits(&b), bits(&bm25));
         assert!(decode_terms(&mut Reader::new(&w.buf), 4_502).is_none(), "a term past the table");
         assert!(decode_terms(&mut Reader::new(&[2, 0, 1, 4, 0, 4]), 10).is_none(), "one term twice");

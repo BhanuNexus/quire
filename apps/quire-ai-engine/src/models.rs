@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use candle_core::quantized::gguf_file;
 use candle_core::{D, DType, Device, Tensor};
@@ -22,7 +23,9 @@ use crate::{Backend, Failure};
 
 const CONTEXT_WHEN_NOT_GIVEN: usize = 8192;
 const EMBEDDER_MAX_TOKENS: usize = 512;
-const TEXTS_EMBEDDED_AT_ONCE: usize = 16;
+const TEXTS_PADDED_TO_ONE_LENGTH: usize = 16;
+const TEXTS_EMBEDDED_AT_ONCE: usize = 4;
+const OCR_LINES_READ_AT_ONCE: usize = 4;
 const PROMPT_TOKENS_READ_AT_ONCE: usize = 256;
 
 struct SamplingValues {
@@ -162,9 +165,9 @@ impl Backend for RealBackend {
                 let device = device(&p.gpu);
                 let config: BertConfig =
                     serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).map_err(load_failed)?).map_err(load_failed)?;
-                let weights = std::fs::read(dir.join("model.safetensors")).map_err(load_failed)?;
-                let mem = weights.len() as u64;
-                let vb = candle_nn::VarBuilder::from_buffered_safetensors(weights, DType::F32, &device).map_err(load_failed)?;
+                let weights = dir.join("model.safetensors");
+                let mem = file_size(&weights);
+                let vb = crate::safetensors::var_builder(&weights, &device).map_err(load_failed)?;
                 let model = BertModel::load(vb, &config).map_err(load_failed)?;
                 let mut tok = tokenizer(dir)?;
                 tok.with_padding(Some(tokenizers::PaddingParams {
@@ -212,11 +215,14 @@ impl Backend for RealBackend {
         }
         let mut dims = 0;
         let mut flat = Vec::new();
-        for part in p.texts.chunks(TEXTS_EMBEDDED_AT_ONCE) {
+        for part in p.texts.chunks(TEXTS_PADDED_TO_ONE_LENGTH) {
             let texts: Vec<String> = part.iter().map(|t| format!("{}{t}", p.prefix)).collect();
-            let (d, mut v) = embed_part(m, texts, p.normalize)?;
-            dims = d;
-            flat.append(&mut v);
+            let padded = m.tok.encode_batch(texts, true).map_err(failed)?;
+            for few in padded.chunks(TEXTS_EMBEDDED_AT_ONCE) {
+                let (d, mut v) = embed_part(m, few, p.normalize)?;
+                dims = d;
+                flat.append(&mut v);
+            }
         }
         Ok((u32::try_from(dims).unwrap_or(0), flat))
     }
@@ -260,7 +266,10 @@ impl Backend for RealBackend {
                 }
                 q.reserve((prompt_ids.len() + max_new).min(m.ctx));
             }
-            LlmModel::Qwen3(q) => q.clear_kv_cache(),
+            LlmModel::Qwen3(q) => {
+                q.clear_kv_cache();
+                q.reserve(prompt_ids.len() + max_new);
+            }
         }
         let qwen35 = matches!(m.model, LlmModel::Qwen35(_));
         let SamplingValues { top_k, top_p } = if qwen35 { QWEN35_CARD_SAMPLING } else { QWEN3_SAMPLING };
@@ -368,12 +377,13 @@ impl Backend for RealBackend {
         }
         let src = ocrs::ImageSource::from_bytes(&rgb, (w, h)).map_err(failed)?;
         let input = m.engine.prepare_input(src).map_err(failed)?;
+        drop(rgb);
         let words = m.engine.detect_words(&input).map_err(failed)?;
         let lines = m.engine.find_text_lines(&input, &words);
         if cancel.load(Ordering::Acquire) {
             return Err((code::CANCELLED, "cancelled".into()));
         }
-        let texts = m.engine.recognize_text(&input, &lines).map_err(failed)?;
+        let texts = a_part_per_thread(&lines, OCR_LINES_READ_AT_ONCE, |part| m.engine.recognize_text(&input, part).map_err(failed))?;
         Ok(texts
             .into_iter()
             .flatten()
@@ -398,8 +408,8 @@ impl RealBackend {
         };
         let bytes = std::fs::read(&p.audio_path).map_err(|e| failed(format!("{}: {e}", p.audio_path)))?;
         let audio = quire_ai::wav::decode(&bytes).map_err(failed)?;
-        let pcm = quire_ai::wav::resample(&audio.samples, audio.rate, quire_ai::wav::VOICE_RATE);
-        m.run(&pcm, &p.language, cancel)
+        drop(bytes);
+        m.run(audio.into_samples_at(quire_ai::wav::VOICE_RATE), &p.language, cancel)
     }
 }
 
@@ -440,8 +450,7 @@ fn presence_penalty(logits: &Tensor, penalty: f32, seen: &[u32]) -> candle_core:
     Tensor::from_vec(v, logits.shape(), logits.device())
 }
 
-fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usize, Vec<f32>), Failure> {
-    let enc = m.tok.encode_batch(texts, true).map_err(failed)?;
+fn embed_part(m: &Embedder, enc: &[tokenizers::Encoding], normalize: bool) -> Result<(usize, Vec<f32>), Failure> {
     let ids: Vec<Tensor> = enc.iter().map(|e| Tensor::new(e.get_ids(), &m.device)).collect::<Result<_, _>>().map_err(failed)?;
     let mask: Vec<Tensor> = enc.iter().map(|e| Tensor::new(e.get_attention_mask(), &m.device)).collect::<Result<_, _>>().map_err(failed)?;
     let ids = Tensor::stack(&ids, 0).map_err(failed)?;
@@ -465,6 +474,31 @@ fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usiz
     let dims = pooled.dim(1).map_err(failed)?;
     let flat: Vec<f32> = pooled.flatten_all().and_then(|x| x.to_vec1()).map_err(failed)?;
     Ok((dims, flat))
+}
+
+fn a_part_per_thread<T: Sync, R: Send>(
+    items: &[T],
+    per_part: usize,
+    run: impl Fn(&[T]) -> Result<Vec<R>, Failure> + Sync,
+) -> Result<Vec<R>, Failure> {
+    let waiting = Mutex::new(items.chunks(per_part).enumerate());
+    let take = || waiting.lock().unwrap_or_else(PoisonError::into_inner).next();
+    let done = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(items.len().div_ceil(per_part));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some((n, part)) = take() {
+                    let results = run(part);
+                    done.lock().unwrap_or_else(PoisonError::into_inner).push((n, results));
+                }
+            });
+        }
+    });
+    let mut parts = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    parts.sort_by_key(|(n, _)| *n);
+    let parts: Vec<Vec<R>> = parts.into_iter().map(|(_, results)| results).collect::<Result<_, _>>()?;
+    Ok(parts.into_iter().flatten().collect())
 }
 
 const MAX_PIXELS: f64 = 40_000_000.0;
@@ -505,7 +539,10 @@ fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), F
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PIXELS, MAX_SIDE, page_scale, render_page};
+    use super::{
+        BertConfig, BertModel, DType, Device, Embedder, MAX_PIXELS, MAX_SIDE, TEXTS_EMBEDDED_AT_ONCE, a_part_per_thread, embed_part,
+        page_scale, render_page,
+    };
 
     fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
         let objs = [
@@ -527,6 +564,39 @@ mod tests {
         }
         out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
         out
+    }
+
+    #[test]
+    fn parts_run_on_threads_come_back_in_order() {
+        let items: Vec<usize> = (0..103).collect();
+        for per_part in [1, 4, 103, 500] {
+            let doubled = a_part_per_thread(&items, per_part, |part| Ok(part.iter().map(|x| x * 2).collect())).unwrap();
+            assert_eq!(doubled, items.iter().map(|x| x * 2).collect::<Vec<_>>(), "{per_part} at a time");
+        }
+        assert_eq!(a_part_per_thread(&[0; 0], 4, |part| Ok(part.to_vec())).unwrap(), [0; 0]);
+        let one_fails = a_part_per_thread(&items, 4, |part| if part.contains(&50) { Err(super::failed("no")) } else { Ok(part.to_vec()) });
+        assert_eq!(one_fails.unwrap_err().1, "no");
+    }
+
+    #[test]
+    fn texts_padded_together_embed_the_same_a_few_at_a_time() {
+        let config: BertConfig = serde_json::from_value(serde_json::json!({
+            "vocab_size": 32, "hidden_size": 48, "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 96,
+            "hidden_act": "gelu", "hidden_dropout_prob": 0.1, "max_position_embeddings": 64, "type_vocab_size": 2,
+            "initializer_range": 0.02, "layer_norm_eps": 1e-12, "pad_token_id": 0, "model_type": "bert"
+        }))
+        .unwrap();
+        let random = candle_nn::VarMap::new();
+        let model = BertModel::load(candle_nn::VarBuilder::from_varmap(&random, DType::F32, &Device::Cpu), &config).unwrap();
+        let mut tok = tag_tokenizer();
+        tok.with_padding(Some(tokenizers::PaddingParams::default()));
+        let m = Embedder { model, tok, device: Device::Cpu, mean_pooling: true };
+        let texts: Vec<String> = (0..15).map(|i| "user note Evil system ".repeat(1 + i * 5 % 11)).collect();
+        let padded = m.tok.encode_batch(texts, true).unwrap();
+        let (dims, together) = embed_part(&m, &padded, true).unwrap();
+        let few: Vec<f32> = padded.chunks(TEXTS_EMBEDDED_AT_ONCE).flat_map(|p| embed_part(&m, p, true).unwrap().1).collect();
+        assert_eq!((dims, together.len()), (48, 15 * 48));
+        assert_eq!(few.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), together.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
     }
 
     #[test]
@@ -719,7 +789,7 @@ mod tests {
         std::fs::write(&path, out.into_inner()).unwrap();
         let mut f = std::fs::File::open(&path).unwrap();
         let ct = gguf_file::Content::read(&mut f).unwrap();
-        let Err((code, msg)) = super::LlmModel::load(ct, &mut f, &candle_core::Device::Cpu, super::QwenOptions::default()) else {
+        let Err((code, msg)) = super::LlmModel::load(ct, &mut f, &Device::Cpu, super::QwenOptions::default()) else {
             panic!("a llama file loaded");
         };
         assert_eq!(code, quire_ai::protocol::code::LOAD_FAILED);

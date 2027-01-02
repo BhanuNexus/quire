@@ -60,7 +60,7 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
             quire_typeset::fonts::JETBRAINS_MONO_NL,
             quire_typeset::fonts::STIX_TWO_MATH,
         ] {
-            db.load_font_data(bytes.to_vec());
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes)));
         }
         db.set_sans_serif_family("Inter");
         db.set_monospace_family("JetBrains Mono NL");

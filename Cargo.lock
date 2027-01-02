@@ -6035,6 +6035,7 @@ version = "0.15.0"
 dependencies = [
  "crossbeam-channel",
  "flate2",
+ "hashbrown 0.17.2",
  "nucleo-matcher",
  "quire-base",
  "quire-markdown",

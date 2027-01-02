@@ -6,8 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-use super::{LockedFolder, folders_in, is_encrypted_name};
-use crate::{NotePath, Storage};
+use super::{KEY_FILE, LockedFolder, folders_in, is_encrypted_name};
+use crate::{NotePath, Result, Storage, VaultError, io_err};
 
 pub const SHARED_RECORD: &str = ".quire/shared/locked-folders.json";
 pub const LOCAL_RECORD: &str = "locked-folders.json";
@@ -31,11 +31,40 @@ struct Record {
 }
 
 impl Record {
-    fn parse(text: &str) -> Vec<KnownFolder> {
-        serde_json::from_str::<Self>(text)
-            .ok()
-            .filter(|r| r.format <= FORMAT)
-            .map_or_default(|r| r.folders.into_iter().filter(|f| valid_folder(&f.folder)).collect())
+    fn parse(text: &str) -> std::result::Result<Vec<KnownFolder>, String> {
+        let damaged = |e: serde_json::Error| {
+            format!(
+                "is damaged ({e}). Restore it from a backup. If every locked folder still has its {KEY_FILE}, \
+                 you can delete it instead, and Quire writes a new one."
+            )
+        };
+        let record: serde_json::Value = serde_json::from_str(text).map_err(damaged)?;
+        if record.get("format").and_then(serde_json::Value::as_u64).is_some_and(|f| f > u64::from(FORMAT)) {
+            return Err("was written by a newer Quire. Update Quire on this device.".into());
+        }
+        let record: Self = serde_json::from_value(record).map_err(damaged)?;
+        Ok(record.folders.into_iter().filter(|f| valid_folder(&f.folder)).collect())
+    }
+
+    fn parse_if_there(path: &str, text: Result<String>) -> Result<Vec<KnownFolder>> {
+        match text {
+            Ok(text) => Self::parse(&text).map_err(|reason| VaultError::UnreadableLockedFolders { path: path.to_string(), reason }),
+            Err(VaultError::NotFound(_)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn of_the_vault(storage: &dyn Storage) -> Result<Vec<KnownFolder>> {
+        Self::parse_if_there(SHARED_RECORD, storage.read(&NotePath::new(SHARED_RECORD)))
+    }
+
+    fn of_this_device(local: Option<&Path>) -> Result<Vec<KnownFolder>> {
+        let Some(local) = local else { return Ok(Vec::new()) };
+        let path = local.display().to_string();
+        let text = std::fs::read_to_string(local).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { VaultError::NotFound(path.clone()) } else { io_err(path.clone())(e) }
+        });
+        Self::parse_if_there(&path, text)
     }
 
     fn text(folders: &[KnownFolder]) -> String {
@@ -116,13 +145,16 @@ impl crate::Vault {
         &self.known
     }
 
-    pub fn remember_locked_folders(&self, local: Option<&Path>) -> Vec<String> {
-        self.remember_locked_folders_in(local, &self.storage.list().unwrap_or_default())
+    pub fn remember_locked_folders(&self, local: Option<&Path>) -> Result<()> {
+        match self.storage.list() {
+            Ok(listing) => self.remember_locked_folders_in(local, &listing),
+            Err(_) => self.remember_locked_records(local),
+        }
     }
 
-    pub fn remember_locked_records(&self, local: Option<&Path>) {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
-        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
+    pub fn remember_locked_records(&self, local: Option<&Path>) -> Result<()> {
+        let shared = Record::of_the_vault(self.storage.as_ref())?;
+        let mine = Record::of_this_device(local)?;
         {
             let mut st = self.known.0.write().unwrap_or_else(PoisonError::into_inner);
             for k in mine.into_iter().chain(shared) {
@@ -136,13 +168,14 @@ impl crate::Vault {
             }
         }
         self.storage.set_locked_folders(&self.known.refusing_plain_writes());
+        Ok(())
     }
 
-    pub fn remember_locked_folders_in(&self, local: Option<&Path>, listing: &[NotePath]) -> Vec<String> {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
+    pub fn remember_locked_folders_in(&self, local: Option<&Path>, listing: &[NotePath]) -> Result<()> {
+        let shared = Record::of_the_vault(self.storage.as_ref())?;
         let local = local.map(Path::to_path_buf).or_else(|| self.known.local());
         let local = local.as_deref();
-        let mine = local.and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
+        let mine = Record::of_this_device(local)?;
         let on_disk = folders_in(listing);
         let mut all: Vec<KnownFolder> = Vec::new();
         for f in on_disk.iter().filter(|f| !f.unlocking) {
@@ -174,14 +207,19 @@ impl crate::Vault {
                 st.local = local.map(Path::to_path_buf);
             }
         }
-        self.save_known(&shared, &mine);
-        all.iter()
-            .filter(|k| !on_disk.iter().any(|f| f.path == k.folder && (!f.unlocking || self.known.is_converting(&f.path))))
-            .map(|k| k.folder.clone())
-            .collect()
+        self.write_shared_record(&shared, &all);
+        self.write_local_record(&mine);
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
+        Ok(())
     }
 
-    pub fn note_locked_folder(&self, folder: &str) -> crate::Result<()> {
+    pub(crate) fn check_locked_records_are_readable(&self) -> Result<()> {
+        Record::of_the_vault(self.storage.as_ref())?;
+        Record::of_this_device(self.known.local().as_deref())?;
+        Ok(())
+    }
+
+    pub fn note_locked_folder(&self, folder: &str) -> Result<()> {
         let (f, kf) = self.key_file(folder)?;
         if f.unlocking {
             return Ok(());
@@ -211,40 +249,41 @@ impl crate::Vault {
     }
 
     fn save_known_over(&self, before: &[KnownFolder]) {
-        let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
-        let now = self.known.folders();
-        let only_other_devices_knew = |s: &&KnownFolder| !before.iter().any(|b| b.folder == s.folder);
-        let mut merged: Vec<KnownFolder> = shared.iter().filter(only_other_devices_knew).cloned().collect();
-        merged.retain(|m| !now.iter().any(|n| n.folder == m.folder));
-        merged.extend(now);
-        merged.sort_by(|a, b| a.folder.cmp(&b.folder));
-        let mine = self.known.local().and_then(|p| std::fs::read_to_string(p).ok()).map_or_default(|t| Record::parse(&t));
-        self.write_known(&shared, &merged, &mine);
-    }
-
-    fn save_known(&self, shared: &[KnownFolder], mine: &[KnownFolder]) {
-        let now = self.known.folders();
-        self.write_known(shared, &now, mine);
-    }
-
-    fn write_known(&self, shared_before: &[KnownFolder], shared_now: &[KnownFolder], mine_before: &[KnownFolder]) {
-        if shared_before != shared_now {
-            let p = NotePath::new(SHARED_RECORD);
-            let r = if shared_now.is_empty() { self.storage.remove(&p) } else { self.storage.write_atomic(&p, &Record::text(shared_now)) };
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: this process remembers the folder either way, and this device's own record \
-                          is the one nobody else can change"
-            )]
-            let _ = r;
+        if let Ok(shared) = Record::of_the_vault(self.storage.as_ref()) {
+            let now = self.known.folders();
+            let only_other_devices_knew = |s: &&KnownFolder| !before.iter().any(|b| b.folder == s.folder);
+            let mut merged: Vec<KnownFolder> = shared.iter().filter(only_other_devices_knew).cloned().collect();
+            merged.retain(|m| !now.iter().any(|n| n.folder == m.folder));
+            merged.extend(now);
+            merged.sort_by(|a, b| a.folder.cmp(&b.folder));
+            self.write_shared_record(&shared, &merged);
         }
+        if let Ok(mine) = Record::of_this_device(self.known.local().as_deref()) {
+            self.write_local_record(&mine);
+        }
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
+    }
+
+    fn write_shared_record(&self, before: &[KnownFolder], now: &[KnownFolder]) {
+        if before == now {
+            return;
+        }
+        let p = NotePath::new(SHARED_RECORD);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: this process remembers the folder either way, and this device's own record \
+                      is the one nobody else can change"
+        )]
+        let _ = if now.is_empty() { self.storage.remove(&p) } else { self.storage.write_atomic(&p, &Record::text(now)) };
+    }
+
+    fn write_local_record(&self, before: &[KnownFolder]) {
         let now = self.known.folders();
         if let Some(local) = self.known.local()
-            && mine_before != now.as_slice()
+            && before != now.as_slice()
         {
             #[expect(clippy::let_underscore_must_use, reason = "best effort: this process remembers the folder either way")]
             let _ = quire_base::fs::write_atomic(&local, Record::text(&now).as_bytes(), quire_base::fs::Options::STATE);
         }
-        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
     }
 }
