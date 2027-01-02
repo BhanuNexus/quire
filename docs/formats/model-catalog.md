@@ -49,8 +49,7 @@ next to the app instead.
 An engine packaged with the app (the full edition) has its own pin,
 `crates/quire-ai/engine.bundled.sha256`, written by the packaging scripts: the
 SHA-256 of the exact file next to the app, taken after `lipo` and signing, which
-change its bytes on macOS and Windows. A build with a download pin but without
-this one ignores an engine next to the app: an older version left it there.
+change its bytes on macOS and Windows.
 
 **Where `ram_mb` comes from.** Language models: the engine's memory on x86-64 with
 a prompt of about 2,000 tokens, from the measurements below. That is the file plus

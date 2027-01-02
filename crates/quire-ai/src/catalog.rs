@@ -124,7 +124,7 @@ impl Catalog {
 
     pub fn builtin() -> Self {
         let mut c = Self::parse(include_str!("catalog.toml")).unwrap_or(Self { format: CATALOG_FORMAT, models: Vec::new() });
-        c.models.insert(0, this_versions_engine());
+        c.models.insert(0, engine_entry(env!("CARGO_PKG_VERSION"), TARGET, ENGINE_PIN));
         c
     }
 
@@ -139,10 +139,6 @@ impl Catalog {
     pub fn of(&self, purpose: Purpose) -> impl Iterator<Item = &CatalogEntry> {
         self.models.iter().filter(move |m| m.purpose == purpose)
     }
-}
-
-pub fn this_versions_engine() -> CatalogEntry {
-    engine_entry(env!("CARGO_PKG_VERSION"), TARGET, ENGINE_PIN)
 }
 
 pub fn engine_entry(version: &str, target: &str, pin: &str) -> CatalogEntry {

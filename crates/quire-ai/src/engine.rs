@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use quire_intel::chat::CancelFlag;
 use serde_json::{Value, json};
 
-use crate::catalog::CatalogEntry;
 use crate::protocol::{HelloParams, HelloResult, LoadParams, LoadedModel, PROTOCOL_VERSION, Reply, Request, StatusResult, code, method};
 
 pub const ENGINE_BIN: &str = if cfg!(windows) { "quire-ai-engine.exe" } else { "quire-ai-engine" };
@@ -61,7 +60,7 @@ impl EngineSource {
     pub fn required_sha256(self, bundled: Option<&str>, binary: Option<&str>) -> Option<String> {
         let pin = match self {
             Self::Override => None,
-            Self::Bundled => bundled,
+            Self::Bundled => bundled.filter(|s| !s.is_empty()).or(binary),
             Self::Downloaded => binary,
         };
         pin.filter(|s| !s.is_empty()).map(str::to_ascii_lowercase)
@@ -144,8 +143,7 @@ impl Engine {
     pub fn find_with_source(models_dir: Option<&Path>) -> Option<(PathBuf, EngineSource)> {
         let from_env = std::env::var_os("QUIRE_AI_ENGINE").map(PathBuf::from);
         let exe = std::env::current_exe().ok();
-        let pins = EnginePins { bundled: crate::catalog::bundled_engine_sha256(), download: &crate::catalog::this_versions_engine() };
-        find_in(from_env, exe.as_deref().and_then(Path::parent), models_dir, &pins)
+        find_in(from_env, exe.as_deref().and_then(Path::parent), models_dir)
     }
 
     pub fn locate(models_dir: Option<&Path>) -> Self {
@@ -500,24 +498,7 @@ impl Engine {
     }
 }
 
-struct EnginePins<'a> {
-    bundled: Option<&'a str>,
-    download: &'a CatalogEntry,
-}
-
-impl EnginePins<'_> {
-    fn allow_an_engine_beside_the_app(&self) -> bool {
-        self.bundled.is_some() || !self.download.is_pinned()
-    }
-}
-
-fn find_in(
-    from_env: Option<PathBuf>,
-    exe_dir: Option<&Path>,
-    models_dir: Option<&Path>,
-    pins: &EnginePins<'_>,
-) -> Option<(PathBuf, EngineSource)> {
-    let exe_dir = exe_dir.filter(|_| pins.allow_an_engine_beside_the_app());
+fn find_in(from_env: Option<PathBuf>, exe_dir: Option<&Path>, models_dir: Option<&Path>) -> Option<(PathBuf, EngineSource)> {
     [
         from_env.map(|p| (p, EngineSource::Override)),
         exe_dir.map(|d| (d.join(ENGINE_BIN), EngineSource::Bundled)),
@@ -671,7 +652,6 @@ fn spawn(path: &Path, threads: u32, env: &[(String, String)]) -> Result<Proc, En
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::engine_entry;
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -726,9 +706,7 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         let from_env = env_dir.join(ENGINE_BIN);
-        let unpinned = engine_entry("0.14.0", "test-target", "");
-        let pins = EnginePins { bundled: None, download: &unpinned };
-        let find = || find_in(Some(from_env.clone()), Some(&app), Some(&models), &pins).map(|f| f.1);
+        let find = || find_in(Some(from_env.clone()), Some(&app), Some(&models)).map(|f| f.1);
         assert_eq!(find(), None);
         std::fs::write(models.join(crate::catalog::ENGINE_ID).join(ENGINE_BIN), b"downloaded").unwrap();
         assert_eq!(find(), Some(EngineSource::Downloaded));
@@ -739,32 +717,12 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_left_beside_a_build_packaged_without_one_is_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        let (app, models) = (dir.path().join("app"), dir.path().join("models"));
-        let downloaded = models.join(crate::catalog::ENGINE_ID);
-        for d in [&app, &downloaded] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        std::fs::write(app.join(ENGINE_BIN), b"left by the last version").unwrap();
-        let pinned = engine_entry("0.14.0", "test-target", &format!("{} 7000000", "a".repeat(64)));
-        let unpinned = engine_entry("0.14.0", "test-target", "");
-        let bundled = "b".repeat(64);
-        let find = |bundled, download| find_in(None, Some(&app), Some(&models), &EnginePins { bundled, download }).map(|f| f.1);
-        assert_eq!(find(None, &pinned), None);
-        assert_eq!(find(Some(bundled.as_str()), &pinned), Some(EngineSource::Bundled), "packaged with one");
-        assert_eq!(find(None, &unpinned), Some(EngineSource::Bundled), "a development build");
-        std::fs::write(downloaded.join(ENGINE_BIN), b"downloaded").unwrap();
-        assert_eq!(find(None, &pinned), Some(EngineSource::Downloaded), "the one left behind doesn't hide it");
-    }
-
-    #[test]
     fn a_bundled_engine_is_checked_against_a_pin_in_release_builds() {
         let (bundled, binary) = ("A".repeat(64), "b".repeat(64));
         let s = EngineSource::Bundled;
         assert_eq!(s.required_sha256(Some(&bundled), Some(&binary)), Some("a".repeat(64)), "the packaged file's own hash");
-        assert_eq!(s.required_sha256(None, Some(&binary)), None, "never the downloaded engine's");
-        assert_eq!(s.required_sha256(Some(""), Some(&binary)), None);
+        assert_eq!(s.required_sha256(None, Some(&binary)), Some(binary.clone()), "else the downloaded engine's");
+        assert_eq!(s.required_sha256(Some(""), Some(&binary)), Some(binary.clone()));
         assert_eq!(s.required_sha256(None, None), None, "development builds have no pin");
         assert_eq!(EngineSource::Downloaded.required_sha256(Some(&bundled), Some(&binary)), Some(binary.clone()));
         assert_eq!(EngineSource::Override.required_sha256(Some(&bundled), Some(&binary)), None);

@@ -20,10 +20,8 @@ Design: `docs/design/0.9.md` §D, `docs/design/0.14-local-ai.md`. Formats: `docs
 ## What may run or load
 - The engine is hashed before every start, not once: a file swapped with its modification time put back is caught.
   [test] `a_swapped_binary_is_refused_even_with_its_old_modification_time`
-- The engine next to the app must have the hash it was packaged with. [test] `a_bundled_engine_that_fails_its_check_is_never_started`
-- A release build packaged without an engine ignores one next to the app: it was left by an older version, and would hide the
-  downloaded one. To add one by hand, use "Install from file…" or `QUIRE_AI_ENGINE`.
-  [test] `an_engine_left_beside_a_build_packaged_without_one_is_ignored`
+- The engine next to the app must have the hash it was packaged with, or the downloaded engine's hash when the build was
+  packaged without one (an engine put next to Lite by hand). [test] `a_bundled_engine_that_fails_its_check_is_never_started`
 - `QUIRE_AI_ENGINE` is the person's own build and is not checked. Development builds have no pins and check nothing.
 - `verify_for_load` is the only check of model files at load: the engine is sent `sha256` and does not use it. Losing a
   stamp is harmless, as it only costs a hash at the next load. [test] `a_swapped_model_file_is_refused_before_it_loads`
