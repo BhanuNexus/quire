@@ -103,7 +103,7 @@ impl AgentStore {
                 self.notice_changes(session, |path| {
                     let waited = marked_at.zip(end.ran_since);
                     let typed_while_it_waited = waited.zip(self.changed_at(path)).is_some_and(|((marked_at, ran_since), changed_at)| {
-                        marked_at <= changed_at && changed_at < ran_since - HOOKS_START_THIS_LATE_MS
+                        marked_at - FILE_TIMES_ARE_THIS_COARSE_MS <= changed_at && changed_at < ran_since - HOOKS_START_THIS_LATE_MS
                     });
                     if typed_while_it_waited { Vec::new() } else { running.clone() }
                 });
