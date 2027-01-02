@@ -13,7 +13,7 @@ use quire_intel::chat::CancelFlag;
 
 #[test]
 #[ignore = "downloads the pinned OCR models (12 MB); the weekly Real servers workflow runs it"]
-fn the_pinned_models_download_and_read_printed_lines() {
+fn the_pinned_models_download_and_read_small_print_under_a_large_title() {
     let models = tempfile::tempdir().unwrap();
     let catalog = Catalog::builtin();
     let ocr_models = catalog.of(Purpose::Ocr).next().unwrap();
@@ -28,10 +28,10 @@ fn the_pinned_models_download_and_read_printed_lines() {
         fast_prompts: false,
         verify_files: true,
     };
-    let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/printed-lines.png");
+    let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/poster.png");
     let text = ocr_text(&LocalOcr::new(engine, ocr_models, &setup).image(&picture, &CancelFlag::new()).unwrap());
 
-    for line in ["Minutes of the spring meeting", "The library opens at nine on Monday", "Order forty chairs before the fair"] {
+    for line in ["SUMMER CONCERT", "Gates open at 6 pm on 12 May", "Tea is 2 euro and a cake is 3"] {
         assert!(text.contains(line), "{line} missing from: {text}");
     }
 }

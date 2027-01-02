@@ -378,9 +378,7 @@ impl Backend for RealBackend {
         }
         let src = ocrs::ImageSource::from_bytes(&rgb, (w, h)).map_err(failed)?;
         let input = m.engine.prepare_input(src).map_err(failed)?;
-        let mut words = m.engine.detect_words(&input).map_err(failed)?;
-        let text_height = typical_text_height(words.iter().map(|w| (w.width(), w.height())).collect());
-        words.retain(|w| !is_speck(w.width(), w.height(), text_height));
+        let words = m.engine.detect_words(&input).map_err(failed)?;
         let lines = m.engine.find_text_lines(&input, &words);
         if cancel.load(Ordering::Acquire) {
             return Err((code::CANCELLED, "cancelled".into()));
@@ -488,25 +486,6 @@ fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usiz
     Ok((dims, flat))
 }
 
-fn typical_text_height(word_sizes: Vec<(f32, f32)>) -> f32 {
-    let mut thickness_and_length: Vec<(f32, f32)> = word_sizes.into_iter().map(|(w, h)| (w.min(h), w.max(h))).collect();
-    thickness_and_length.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let half_of_all_text = thickness_and_length.iter().map(|(_, length)| length).sum::<f32>() / 2.0;
-    let mut length_so_far = 0.0;
-    thickness_and_length
-        .into_iter()
-        .find_map(|(thickness, length)| {
-            length_so_far += length;
-            (length_so_far >= half_of_all_text).then_some(thickness)
-        })
-        .unwrap_or(0.0)
-}
-
-fn is_speck(width: f32, height: f32, text_height: f32) -> bool {
-    const SMALLEST_LETTER_TO_TEXT_HEIGHT: f32 = 0.5;
-    width.max(height) < text_height * SMALLEST_LETTER_TO_TEXT_HEIGHT
-}
-
 /// The most pixels in a rendered page (40 million), and its longest side.
 const MAX_PIXELS: f64 = 40_000_000.0;
 const MAX_SIDE: f64 = 8_000.0;
@@ -551,7 +530,7 @@ fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), F
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PIXELS, MAX_SIDE, is_speck, page_scale, render_page, typical_text_height};
+    use super::{MAX_PIXELS, MAX_SIDE, page_scale, render_page};
 
     /// A one-page PDF with the given `/MediaBox` text and a valid xref table.
     fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
@@ -574,18 +553,6 @@ mod tests {
         }
         out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
         out
-    }
-
-    #[test]
-    fn specks_are_dropped_and_short_words_and_small_print_kept() {
-        let (long_words, specks) = (vec![(300.0, 40.0); 5], vec![(12.0, 9.0); 60]);
-        let text_height = typical_text_height(long_words.into_iter().chain(specks).collect());
-        assert_eq!(text_height, 40.0);
-        assert!(is_speck(12.0, 9.0, text_height));
-        for (width, height) in [(10.0, 38.0), (38.0, 10.0), (24.0, 24.0), (90.0, 18.0)] {
-            assert!(!is_speck(width, height, text_height), "{width}x{height}");
-        }
-        assert_eq!(typical_text_height(Vec::new()), 0.0);
     }
 
     #[test]
