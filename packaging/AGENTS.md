@@ -33,6 +33,7 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
   Apple chips, through Rosetta.
 - macOS: without a signing identity the app is ad-hoc signed; elsewhere than on the Mac that built it, Gatekeeper warns.
   `hdiutil create` fails with "Resource busy" on CI while Spotlight or XProtect holds the folder, hence the retries.
+  The size it works out for itself can be too small for the app ("No space left on device"), hence `-size`; free space packs to nothing.
 - Windows: `LICENSE.txt` gets CRLF so that Notepad and the licence page show its lines. `makensis` changes into the
   script's folder and wants native paths, hence the absolute paths and `cygpath`.
 - AppImage tools: change a version with the checksums of both architectures.

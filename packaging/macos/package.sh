@@ -86,16 +86,18 @@ staging="$(mktemp -d)"
 cp -R "$app" "$staging/"
 ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
+free_space_mib=64
+volume_mib=$(( $(du -sAm "$staging" | cut -f1) + free_space_mib ))
 made=""
 for attempt in 1 2 3 4 5; do
-  if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format ULMO "$dmg"; then
+  if hdiutil create -volname "$volume" -srcfolder "$staging" -size "${volume_mib}m" -ov -format ULMO "$dmg"; then
     made=1
     break
   fi
   echo "hdiutil create failed (attempt $attempt of 5); retrying in $((attempt * 5)) s" >&2
   sleep $((attempt * 5))
 done
-[[ -n "$made" ]] || { echo "hdiutil create failed 5 times" >&2; exit 1; }
+[[ -n "$made" ]] || { echo "hdiutil create failed 5 times" >&2; df -h "$out" "$staging" >&2; exit 1; }
 rm -rf "$staging"
 [[ "$identity" != "-" ]] && codesign --force --timestamp --sign "$identity" "$dmg"
 
