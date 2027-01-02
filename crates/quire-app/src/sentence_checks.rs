@@ -99,6 +99,13 @@ impl Workspace {
         self.sentence_origins().iter().filter(|sentence| sentence.trust == StatementTrust::Untrusted)
     }
 
+    pub fn sentences_touching(&self, bytes: &Range<usize>) -> &[StatementOrigin] {
+        let sentences = self.sentence_origins();
+        let first = sentences.partition_point(|sentence| sentence.range.end <= bytes.start);
+        let count = sentences[first..].partition_point(|sentence| sentence.range.start < bytes.end);
+        &sentences[first..first + count]
+    }
+
     pub fn follows_an_unchecked_sentence(&self, sentence: &StatementOrigin) -> bool {
         let sentences = self.sentence_origins();
         let place = sentences.partition_point(|other| other.range.start < sentence.range.start);
@@ -140,7 +147,16 @@ impl Workspace {
         }
     }
 
-    pub fn mark_range_checked(&mut self, range: Range<usize>) {
+    pub fn mark_words_checked(&mut self, range: Range<usize>, words_read: &str) {
+        let unchanged = self.active_doc().is_some_and(|doc| doc.text().get(range.clone()) == Some(words_read));
+        if unchanged {
+            self.mark_range_checked(range);
+        } else {
+            self.notify(NoticeLevel::Warn, "The note changed while you were reading. Read the sentence again, then check it.");
+        }
+    }
+
+    fn mark_range_checked(&mut self, range: Range<usize>) {
         let Some(id) = self.active_doc().map(|doc| doc.id) else { return };
         if let Err(why) = self.check_statements(id, range) {
             self.notify(NoticeLevel::Error, format!("Couldn't record your check: {why}"));
@@ -291,6 +307,22 @@ mod tests {
         ws.run(Command::UndoCheck);
         tick_until(&mut ws, has_unchecked);
         assert_eq!(ws.sentences_just_checked(), None);
+    }
+
+    #[test]
+    fn words_that_changed_while_being_read_are_not_checked() {
+        let mut ws = note_with_an_unchecked_claim();
+        tick_until(&mut ws, has_unchecked);
+        let range = ws.unchecked_sentences().last().unwrap().range.clone();
+        let changed = ws.active_doc().unwrap().text().replace("999", "111");
+        ws.active_doc_mut().unwrap().replace_minimally(&changed);
+
+        ws.mark_words_checked(range.clone(), CLAIM);
+        assert!(!ws.origins.is_working(), "no check was started");
+        assert!(ws.notices.last().unwrap().text.contains("changed"));
+
+        ws.mark_words_checked(range, &CLAIM.replace("999", "111"));
+        assert!(ws.origins.is_working());
     }
 
     #[test]

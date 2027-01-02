@@ -32,13 +32,19 @@ const LINE_BELOW_TEXT: f32 = 1.5;
 
 pub(crate) enum OriginAct {
     Open(NotePath),
-    Check(Range<usize>),
+    Check { range: Range<usize>, words_read: String },
+}
+
+impl OriginAct {
+    fn check(range: Range<usize>, text: &str) -> Option<Self> {
+        text.get(range.clone()).map(|words| Self::Check { range, words_read: words.to_string() })
+    }
 }
 
 pub(crate) fn apply(act: OriginAct, ws: &mut Workspace) {
     match act {
         OriginAct::Open(note) => ws.request_ui(UiRequest::OpenFile(note)),
-        OriginAct::Check(range) => ws.mark_range_checked(range),
+        OriginAct::Check { range, words_read } => ws.mark_words_checked(range, &words_read),
     }
 }
 
@@ -57,9 +63,10 @@ pub(crate) struct LineMark {
 pub(crate) fn mark_line(ui: &Ui, ws: &Workspace, doc: &Document, line: &LineOnScreen<'_>, pal: &Palette) -> Option<LineMark> {
     let chars = doc.buffer().line_range(line.number);
     let bytes = doc.buffer().char_to_byte(chars.start)..doc.buffer().char_to_byte(chars.end);
-    let here: Vec<&StatementOrigin> = sentences_touching(ws.unchecked_sentences(), &bytes).collect();
+    let on_line = ws.sentences_touching(&bytes);
+    let here: Vec<&StatementOrigin> = on_line.iter().filter(|sentence| sentence.trust == StatementTrust::Untrusted).collect();
     let first = here.first()?;
-    if here.len() < sentences_touching(ws.sentence_origins(), &bytes).count() {
+    if here.len() < on_line.len() {
         for sentence in &here {
             let column = |byte: usize| doc.byte_to_char(byte.clamp(bytes.start, bytes.end)) - chars.start;
             underline(ui, line, column(sentence.range.start)..column(sentence.range.end), pal);
@@ -73,13 +80,6 @@ pub(crate) fn mark_line(ui: &Ui, ws: &Workspace, doc: &Document, line: &LineOnSc
         egui::Popup::close_all(ui.ctx());
     }
     Some(LineMark { area: button.rect, act })
-}
-
-fn sentences_touching<'a>(
-    sentences: impl IntoIterator<Item = &'a StatementOrigin>,
-    bytes: &Range<usize>,
-) -> impl Iterator<Item = &'a StatementOrigin> {
-    sentences.into_iter().filter(|sentence| sentence.range.start < bytes.end && bytes.start < sentence.range.end)
 }
 
 fn mark_button(ui: &Ui, line: &LineOnScreen<'_>, id: Id, sentences: usize, continues: bool, pal: &Palette) -> Response {
@@ -137,7 +137,7 @@ fn popup_cards(ui: &mut Ui, ws: &Workspace, doc: &Document, sentences: &[&Statem
         if let [first, .., last] = sentences {
             ui.separator();
             if ui.button(format!("I checked all {}", sentences.len())).clicked() {
-                act = Some(OriginAct::Check(first.range.start..last.range.end));
+                act = OriginAct::check(first.range.start..last.range.end, &text);
             }
         }
     });
@@ -163,7 +163,7 @@ fn origin_card(ui: &mut Ui, ws: &Workspace, text: &str, sentence: &StatementOrig
     if sentence.trust == StatementTrust::Untrusted {
         let button = ui.add(primary_button("I checked this", pal)).on_hover_text("The mark goes, and returns if the sentence changes");
         if button.clicked() {
-            act = Some(OriginAct::Check(sentence.range.clone()));
+            act = OriginAct::check(sentence.range.clone(), text);
         }
     }
     act
