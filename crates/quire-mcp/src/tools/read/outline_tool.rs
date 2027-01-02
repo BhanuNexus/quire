@@ -64,7 +64,7 @@ fn outline_tool(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let fingerprint = bounds::fingerprint("o", a);
     let limit = int(a, "limit", 500, 1, 2000);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
-    let key = |r: &Value| bounds::num_key(r["line"].as_u64().unwrap_or(0));
+    let key = |r: &Value| bounds::sortable_number(r["line"].as_u64().unwrap_or(0));
     let Some(page) = bounds::keyset(&rows, key, Value::clone, a, &fingerprint, limit, budget) else { return stale(&fingerprint) };
     for t in &texts[page.range.clone()] {
         writeln!(out, "{t}").expect("a String takes any text");

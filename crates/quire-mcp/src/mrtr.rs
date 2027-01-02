@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 
 pub const STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const AAD: &[u8] = b"quire-mcp/mrtr/v1";
+const NONCE_BYTES: usize = 24;
+const TAG_BYTES: usize = 16;
+const MAX_DIFF_LINES_SHOWN: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatePayload {
@@ -63,8 +66,8 @@ impl Sealer {
     pub fn ephemeral() -> Self {
         let mut key = [0u8; 32];
         if quire_base::rand::fill(&mut key).is_err() {
-            let seed = format!("{:?}{:p}", std::time::SystemTime::now(), &key);
-            key.copy_from_slice(&Sha256::digest(seed.as_bytes()));
+            let unique_to_this_run = format!("{:?}{:p}", std::time::SystemTime::now(), &key);
+            key.copy_from_slice(&Sha256::digest(unique_to_this_run.as_bytes()));
         }
         Self { key }
     }
@@ -77,16 +80,19 @@ impl Sealer {
         }
         let s = Self::ephemeral();
         if let Some(dir) = path.parent() {
-            #[expect(clippy::let_underscore_must_use, reason = "the write below fails then, see there")]
+            #[expect(clippy::let_underscore_must_use, reason = "without the folder, writing the key fails too, and that is allowed")]
             let _ = std::fs::create_dir_all(dir);
         }
-        #[expect(clippy::let_underscore_must_use, reason = "see above")]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "states sealed with a key that was not kept don't open after a restart, and the client asks again"
+        )]
         let _ = quire_app::atomic::write(path, &s.key, true);
         s
     }
 
     pub fn seal(&self, p: &StatePayload) -> Result<String, quire_base::rand::NoRandomness> {
-        let nonce: [u8; 24] = quire_base::rand::bytes()?;
+        let nonce: [u8; NONCE_BYTES] = quire_base::rand::bytes()?;
         let plain = serde_json::to_vec(p).unwrap_or_default();
         let cipher = XChaCha20Poly1305::new((&self.key).into());
         let ct = cipher.encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: AAD }).unwrap_or_default();
@@ -98,10 +104,10 @@ impl Sealer {
     #[expect(clippy::map_err_ignore, reason = "every way a state fails to open is `Unreadable`: the client learns nothing more")]
     pub fn open(&self, state: &str, principal: &str, method: &str, digest: &str, now_ms: i64) -> Result<StatePayload, StateError> {
         let bytes = URL_SAFE_NO_PAD.decode(state.trim()).map_err(|_| StateError::Unreadable)?;
-        if bytes.len() < 24 + 16 {
+        if bytes.len() < NONCE_BYTES + TAG_BYTES {
             return Err(StateError::Unreadable);
         }
-        let (nonce, ct) = bytes.split_at(24);
+        let (nonce, ct) = bytes.split_at(NONCE_BYTES);
         let nonce = XNonce::try_from(nonce).map_err(|_| StateError::Unreadable)?;
         let cipher = XChaCha20Poly1305::new((&self.key).into());
         let plain = cipher.decrypt(&nonce, Payload { msg: ct, aad: AAD }).map_err(|_| StateError::Unreadable)?;
@@ -130,9 +136,9 @@ pub const APPROVE_KEY: &str = "approve";
 
 pub fn approval_request(path: &str, diff: &str) -> Value {
     let lines: Vec<&str> = diff.lines().collect();
-    let mut shown = lines.iter().take(40).copied().collect::<Vec<_>>().join("\n");
-    if lines.len() > 40 {
-        write!(shown, "\n… {} more lines; review the rest in Quire", lines.len() - 40).expect("a String takes any text");
+    let mut shown = lines.iter().take(MAX_DIFF_LINES_SHOWN).copied().collect::<Vec<_>>().join("\n");
+    if lines.len() > MAX_DIFF_LINES_SHOWN {
+        write!(shown, "\n… {} more lines; review the rest in Quire", lines.len() - MAX_DIFF_LINES_SHOWN).expect("a String takes any text");
     }
     json!({
         APPROVE_KEY: {
@@ -195,10 +201,10 @@ mod tests {
         assert_eq!(s.open(&state, &p.principal, "tools/call", &p.args_digest, 2_000), Err(StateError::Expired));
         let other = args_digest("append", &json!({"path": "B.md", "text": "x"}));
         assert_eq!(s.open(&state, &p.principal, "tools/call", &other, 500), Err(StateError::WrongRequest));
-        let mut bytes = URL_SAFE_NO_PAD.decode(&state).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        assert_eq!(s.open(&URL_SAFE_NO_PAD.encode(bytes), &p.principal, "tools/call", &p.args_digest, 500), Err(StateError::Unreadable));
+        let mut tampered = URL_SAFE_NO_PAD.decode(&state).unwrap();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert_eq!(s.open(&URL_SAFE_NO_PAD.encode(tampered), &p.principal, "tools/call", &p.args_digest, 500), Err(StateError::Unreadable));
         assert_eq!(Sealer::ephemeral().open(&state, &p.principal, "tools/call", &p.args_digest, 500), Err(StateError::Unreadable));
         assert_eq!(s.open("short", &p.principal, "tools/call", &p.args_digest, 500), Err(StateError::Unreadable));
     }
@@ -208,6 +214,12 @@ mod tests {
         let s = Sealer::ephemeral();
         let p = payload();
         assert_eq!(quire_base::rand::failing(|| s.seal(&p)), Err(quire_base::rand::NoRandomness));
+    }
+
+    #[test]
+    fn two_states_of_one_payload_never_share_a_nonce() {
+        let s = Sealer::ephemeral();
+        let p = payload();
         let (a, b) = (URL_SAFE_NO_PAD.decode(s.seal(&p).unwrap()).unwrap(), URL_SAFE_NO_PAD.decode(s.seal(&p).unwrap()).unwrap());
         assert_ne!(a[..24], b[..24]);
     }

@@ -10,7 +10,9 @@ use serde_json::Value;
 
 const MAX_DOC: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+const CACHE_WITHOUT_MAX_AGE: Duration = Duration::from_mins(5);
 const MAX_CACHE: Duration = Duration::from_hours(24);
+const MAX_NAME_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -37,13 +39,12 @@ impl Client {
             return true;
         }
         let Ok(asked) = HttpUrl::parse(uri) else { return false };
-        let loopback = |u: &HttpUrl| !u.https && matches!(u.host.as_str(), "127.0.0.1" | "::1" | "localhost");
-        loopback(&asked)
+        is_loopback_http(&asked)
             && self
                 .redirect_uris
                 .iter()
                 .filter_map(|r| HttpUrl::parse(r).ok())
-                .any(|r| loopback(&r) && r.host == asked.host && r.rest == asked.rest)
+                .any(|registered| is_loopback_http(&registered) && registered.host == asked.host && registered.rest == asked.rest)
     }
 }
 
@@ -53,6 +54,10 @@ pub struct Cache {
     entries: Mutex<HashMap<String, (Client, Instant)>>,
 }
 
+fn is_loopback_http(url: &HttpUrl) -> bool {
+    !url.https && matches!(url.host.as_str(), "127.0.0.1" | "::1" | "localhost")
+}
+
 fn max_age(cache_control: &str) -> Duration {
     let cc = cache_control.to_lowercase();
     if cc.contains("no-store") || cc.contains("no-cache") {
@@ -60,7 +65,7 @@ fn max_age(cache_control: &str) -> Duration {
     }
     cc.split(',')
         .find_map(|d| d.trim().strip_prefix("max-age=").and_then(|n| n.trim().parse::<u64>().ok()))
-        .map_or(Duration::from_mins(5), Duration::from_secs)
+        .map_or(CACHE_WITHOUT_MAX_AGE, Duration::from_secs)
         .min(MAX_CACHE)
 }
 
@@ -76,7 +81,7 @@ impl Cache {
             return Ok(c.clone());
         }
         let url = HttpUrl::parse(client_id).map_err(|e| format!("client_id must be an https URL ({e})"))?;
-        let loopback_http = self.policy.allow_http_loopback && !url.https && matches!(url.host.as_str(), "127.0.0.1" | "localhost" | "::1");
+        let loopback_http = self.policy.allow_http_loopback && is_loopback_http(&url);
         if !url.https && !loopback_http {
             return Err("client_id must be an https URL".into());
         }
@@ -108,7 +113,7 @@ impl Cache {
         let name = doc
             .get("client_name")
             .and_then(Value::as_str)
-            .map(|n| n.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+            .map(|n| n.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect::<String>())
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| host.clone());
         let client = Client { client_id: client_id.to_string(), name, host, host_path: format!("{}{path}", url.host), redirect_uris };

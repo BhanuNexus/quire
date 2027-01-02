@@ -79,7 +79,7 @@ fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput
     events.retain(|(_, v)| kinds.is_empty() || kinds.iter().any(|k| v["op"] == k.as_str()));
     let key = |(at, v): &(i64, Value)| {
         let part = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        let newest_first = bounds::num_key(u64::MAX - u64::try_from(*at).unwrap_or(0));
+        let newest_first = bounds::newest_first(*at);
         [newest_first, part("actor"), part("op"), part("path"), part("to"), part("proposal"), part("after")].join("\u{0}")
     };
     events.sort_by_cached_key(key);

@@ -11,7 +11,8 @@ pub const SERVED_DIR: &str = ".quire/cache/served";
 const MAX_ENTRIES: usize = 2_000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const TTL: Duration = Duration::from_hours(7 * 24);
-const EVICT_EVERY: usize = 64;
+const STORES_PER_EVICTION: usize = 64;
+const REWRITTEN_AFTER: Duration = Duration::from_hours(24);
 const HISTORY_LOOKBACK: usize = 60;
 
 pub struct ServedCache {
@@ -49,11 +50,11 @@ impl ServedCache {
             .modified(&path)
             .ok()
             .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age < Duration::from_hours(24));
+            .is_some_and(|age| age < REWRITTEN_AFTER);
         if !fresh {
-            #[expect(clippy::let_underscore_must_use, reason = "a cache, see above")]
+            #[expect(clippy::let_underscore_must_use, reason = "a cache: a failure only costs a later merge its base")]
             let _ = self.vault.storage().write_bytes_atomic(&path, &gzip(text));
-            if self.stores.fetch_add(1, Ordering::Relaxed).is_multiple_of(EVICT_EVERY) {
+            if self.stores.fetch_add(1, Ordering::Relaxed).is_multiple_of(STORES_PER_EVICTION) {
                 self.evict();
             }
         }
@@ -72,8 +73,9 @@ impl ServedCache {
             return Some(t);
         }
         for snap in self.vault.history(path).into_iter().take(HISTORY_LOOKBACK) {
-            let named = self.vault.read_provenance(&snap).and_then(|p| p.get("hash").and_then(|h| h.as_str()).map(str::to_string));
-            if named.as_deref().is_some_and(|h| h != version.as_str()) {
+            let hash_in_provenance =
+                self.vault.read_provenance(&snap).and_then(|p| p.get("hash").and_then(|h| h.as_str()).map(str::to_string));
+            if hash_in_provenance.as_deref().is_some_and(|h| h != version.as_str()) {
                 continue;
             }
             if let Ok(t) = self.vault.read_snapshot(&snap)
@@ -124,8 +126,8 @@ mod tests {
         v.write(&NotePath::new("A.md"), "two\n").unwrap();
         assert_eq!(c.get(&NotePath::new("A.md"), &h1).as_deref(), Some("one\n"));
         v.snapshot(&NotePath::new("A.md"), "zero\n", 1, true).unwrap();
-        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("zero\n")).as_deref(), Some("zero\n"));
+        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("zero\n")).as_deref(), Some("zero\n"), "not served, but in history");
         assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("never\n")), None);
-        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("two\n")).as_deref(), Some("two\n"));
+        assert_eq!(c.get(&NotePath::new("A.md"), &ContentHash::of("two\n")).as_deref(), Some("two\n"), "the current text needs no cache");
     }
 }

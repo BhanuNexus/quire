@@ -3,6 +3,9 @@
 
 use super::*;
 
+const MAX_PASSAGE_CHARS: usize = 1500;
+const NEAREST_SHOWN: usize = 3;
+
 pub(super) fn register() -> Box<dyn Tool> {
     let r = Annotations::READ;
     tool(
@@ -33,14 +36,14 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(_) => return ToolOutput::error("invalid_args", "`question` is empty."),
         Err(e) => return e,
     };
-    let k = int_any(a, &["limit", "k"], 6, 1, 20);
+    let limit = int_any(a, &["limit", "k"], 6, 1, 20);
     let model = s(a, "mode") == "model";
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
     let vis = cx.visibility();
     let ix = cx.index.scoped(vis.fingerprint(), vis.predicate());
     let sem = ix.semantic();
     let meaning_loading = ix.meaning_loading();
-    let mut sources = retrieve_in(&ix, &q, k);
+    let mut sources = retrieve_in(&ix, &q, limit);
     sources.retain(|src| visible(cx, &src.path));
     for (i, src) in sources.iter_mut().enumerate() {
         src.n = i + 1;
@@ -62,7 +65,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             c["trust"] = if untrusted { "untrusted" } else { "trusted" }.into();
             citations.push(c);
         }
-        let shown: String = body.chars().take(1500).collect();
+        let shown: String = body.chars().take(MAX_PASSAGE_CHARS).collect();
         let shown = if untrusted { fence_untrusted(&src.path, origin.as_deref(), &shown) } else { shown };
         write!(passages, "\n[{}] {} ({})\n{shown}\n", src.n, src.citation(), src.path).expect("a String takes any text");
     }
@@ -102,7 +105,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         (extractive, "extractive".to_string())
     };
     let mut text = answer.clone();
-    let nearest: Vec<Value> = if abstained { citations.iter().take(3).cloned().collect() } else { Vec::new() };
+    let nearest: Vec<Value> = if abstained { citations.iter().take(NEAREST_SHOWN).cloned().collect() } else { Vec::new() };
     if abstained {
         citations.clear();
         if !nearest.is_empty() {
@@ -130,7 +133,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     }
     let truncated = bounds::est_tokens(&text) > budget;
     if truncated {
-        let mut cut = (budget * 3).min(text.len());
+        let mut cut = (budget * bounds::EST_BYTES_PER_TOKEN).min(text.len());
         while !text.is_char_boundary(cut) {
             cut -= 1;
         }

@@ -12,6 +12,9 @@ use super::common::{existing, int, list, note_link, outcome_schema, req, s, tool
 use super::{Access, Annotations, CallExt, Tool, ToolCx, ToolOutput};
 use crate::edit::EditOp;
 
+const MAX_TRAIL_DEPTH: usize = 8;
+const MAX_TRAILS: usize = 32;
+
 pub fn tools() -> Vec<Box<dyn Tool>> {
     let r = Annotations::READ;
     vec![
@@ -147,15 +150,15 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let Some(page) = crate::bounds::keyset(&rows, key, Value::clone, a, &fingerprint, limit, budget) else {
         return super::read::stale_cursor(&fingerprint);
     };
-    let mut all_types: Vec<String> = Vec::new();
+    let mut types_in_visible_notes: Vec<String> = Vec::new();
     for r in ix.records().filter(|r| cx.visibility_in(&ix).allows_with_tags(&r.path, &r.tags)) {
         for f in r.links.iter().filter_map(|l| l.field.as_ref()) {
-            if !all_types.contains(f) {
-                all_types.push(f.clone());
+            if !types_in_visible_notes.contains(f) {
+                types_in_visible_notes.push(f.clone());
             }
         }
     }
-    all_types.sort();
+    types_in_visible_notes.sort();
     let mut text = format!("Links of {p} ({}):\n", page.total);
     for r in &page.items {
         let arrow = if r["direction"] == "in" { "←" } else { "→" };
@@ -167,7 +170,7 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         write!(text, "… {} more; call links again with cursor=\"{c}\"", page.more()).expect("a String takes any text");
     }
     let notes = page.items.iter().filter_map(|r| r["path"].as_str()).map(|q| note_link(&NotePath::new(q))).collect();
-    let st = json!({"path": p, "links": page.items, "types": all_types, "total": page.total, "truncated": page.truncated, "next_cursor": page.next_cursor});
+    let st = json!({"path": p, "links": page.items, "types": types_in_visible_notes, "total": page.total, "truncated": page.truncated, "next_cursor": page.next_cursor});
     ToolOutput::ok(text.trim_end().to_string(), st).with_links(notes)
 }
 
@@ -277,7 +280,7 @@ fn hierarchy(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         st["next"] = json!(step(true));
     }
     if want("trails") {
-        let trails: Vec<Vec<NotePath>> = rel.trails_where(&p, 8, 32, &|q| shown(cx, q));
+        let trails: Vec<Vec<NotePath>> = rel.trails_where(&p, MAX_TRAIL_DEPTH, MAX_TRAILS, &|q| shown(cx, q));
         for t in &trails {
             writeln!(text, "trail: {}", t.iter().map(NotePath::stem).collect::<Vec<_>>().join(" › ")).expect("a String takes any text");
         }

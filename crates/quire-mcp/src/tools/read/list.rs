@@ -67,9 +67,7 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let sort = s(a, "sort");
     let sort_key = |r: &&quire_app::index::NoteRecord| -> String {
         let lead = match sort.as_str() {
-            "modified" => {
-                bounds::num_key(u64::MAX - modified_ms(cx, ix.modified(&r.path), &r.path).map_or(0, |ms| u64::try_from(ms).unwrap_or(0)))
-            }
+            "modified" => bounds::newest_first(modified_ms(cx, ix.modified(&r.path), &r.path).unwrap_or(0)),
             "title" => r.title.to_lowercase(),
             _ => r.path.as_str().to_lowercase(),
         };

@@ -43,7 +43,7 @@ impl ReadCx<'_> {
     }
 
     fn guard(&self, p: &NotePath) -> Result<NotePath, ReadError> {
-        #[expect(clippy::map_err_ignore, reason = "see above")]
+        #[expect(clippy::map_err_ignore, reason = "a path the actor may not read doesn't exist for it, whatever the reason")]
         self.agent.guard(self.actor, p, OpKind::Read).map_err(|_| ReadError::NotFound)
     }
 }

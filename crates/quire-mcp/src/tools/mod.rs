@@ -272,26 +272,31 @@ pub fn schema(props: &Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-pub const REMOVED_TOOLS: &[(&str, &str, &str)] = &[
-    ("search_notes", "search", "ranks sections, not notes; each hit has a line range for `view`"),
-    ("read_note", "view", "takes `path`; long notes come in pages (`max_tokens`, `cursor`)"),
-    ("list_notes", "list", "`folder`, `tags`, `where`, `sort`, `limit`, `cursor`"),
-    ("backlinks", "neighbors", "with `direction: \"in\"`; each edge has the linking line as `context` (or use `links`)"),
-    ("ask_notes", "ask", ""),
-    ("list_tags", "tags", ""),
-    ("create_note", "create", "`path` is `folder/title.md`; it refuses to overwrite"),
-    ("append_to_note", "append", ""),
-    ("replace_in_note", "str_replace", "with `all: true` to replace every occurrence; there is no regex form"),
+pub struct RemovedTool {
+    pub old: &'static str,
+    pub use_instead: &'static str,
+}
+
+pub const REMOVED_TOOLS: &[RemovedTool] = &[
+    RemovedTool { old: "search_notes", use_instead: "search" },
+    RemovedTool { old: "read_note", use_instead: "view" },
+    RemovedTool { old: "list_notes", use_instead: "list" },
+    RemovedTool { old: "backlinks", use_instead: "neighbors" },
+    RemovedTool { old: "ask_notes", use_instead: "ask" },
+    RemovedTool { old: "list_tags", use_instead: "tags" },
+    RemovedTool { old: "create_note", use_instead: "create" },
+    RemovedTool { old: "append_to_note", use_instead: "append" },
+    RemovedTool { old: "replace_in_note", use_instead: "str_replace" },
 ];
 
 pub fn removed_tool(name: &str) -> Option<ToolOutput> {
-    let (old, new, _) = REMOVED_TOOLS.iter().find(|(old, ..)| *old == name)?;
+    let RemovedTool { old, use_instead } = REMOVED_TOOLS.iter().find(|t| t.old == name)?;
     Some(ToolOutput::Err {
         code: "not_found",
         message: format!(
-            "No tool called “{old}”: it was removed in Quire 0.14. Use `{new}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
+            "No tool called “{old}”: it was removed in Quire 0.14. Use `{use_instead}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
         ),
-        structured: json!({ "removed": old, "use": new }),
+        structured: json!({ "removed": old, "use": use_instead }),
     })
 }
 

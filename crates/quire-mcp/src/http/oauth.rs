@@ -19,6 +19,8 @@ use crate::consent::State as ConsentState;
 use crate::tokens::{SCOPE_NAMES, Scopes, hash};
 
 pub const CODE_TTL_MS: i64 = 60_000;
+const MAX_STATE_BYTES: usize = 512;
+const S256_CHALLENGE_CHARS: usize = 43;
 
 #[derive(Debug, Clone)]
 pub struct Code {
@@ -119,17 +121,14 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
         ))
         .into_response()
     };
-    if state.len() > 512 {
+    if state.len() > MAX_STATE_BYTES {
         return fail("invalid_request", "state is too long");
     }
     if get("response_type") != "code" {
         return fail("unsupported_response_type", "only response_type=code is supported");
     }
     let challenge = get("code_challenge");
-    if get("code_challenge_method") != "S256"
-        || challenge.len() != 43
-        || !challenge.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if get("code_challenge_method") != "S256" || !is_s256_challenge(challenge) {
         return fail("invalid_request", "PKCE with code_challenge_method=S256 is required");
     }
     if get("resource") != st.urls.resource {
@@ -142,17 +141,23 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
     let (cid, name, host, redirect, resource) =
         (client.client_id.clone(), client.name.clone(), client.host.clone(), redirect_uri.to_string(), st.urls.resource.clone());
     let (challenge, state_s, actor) = (challenge.to_string(), state.to_string(), client.actor());
-    let (Ok(raw), Ok(code)) = (quire_base::rand::bytes::<32>(), crate::consent::verify_code()) else {
+    let (Ok(random), Ok(code)) = (quire_base::rand::bytes::<32>(), crate::consent::verify_code()) else {
         return error_page("No randomness available.");
     };
-    let secret = URL_SAFE_NO_PAD.encode(raw);
-    let browser = hash(&secret);
+    let secret = URL_SAFE_NO_PAD.encode(random);
+    let browser_secret_hash = hash(&secret);
     let code2 = code.clone();
     let created = tokio::task::spawn_blocking(move || {
         let id = consent.create(&cid, &name, &host, &redirect, &names, &resource, now_ms())?;
         consent.annotate(
             &id,
-            &[("code_challenge", &challenge), ("oauth_state", &state_s), ("actor", &actor), ("browser", &browser), ("verify_code", &code2)],
+            &[
+                ("code_challenge", &challenge),
+                ("oauth_state", &state_s),
+                ("actor", &actor),
+                ("browser", &browser_secret_hash),
+                ("verify_code", &code2),
+            ],
         )?;
         Ok::<_, String>(id)
     })
@@ -255,10 +260,10 @@ pub(crate) async fn wait(State(st): State<Arc<HttpState>>, Query(q): Query<HashM
             if !tokio::task::spawn_blocking(move || consent.mark_used(&id2)).await.unwrap_or(false) {
                 return error_page("This request was already completed.");
             }
-            let Ok(raw) = quire_base::rand::bytes::<32>() else {
+            let Ok(random) = quire_base::rand::bytes::<32>() else {
                 return error_page("No randomness available.");
             };
-            let code = URL_SAFE_NO_PAD.encode(raw);
+            let code = URL_SAFE_NO_PAD.encode(random);
             let entry = Code {
                 client_id: r.client_id.clone(),
                 label: r.client_name.clone(),
@@ -280,6 +285,10 @@ pub(crate) async fn wait(State(st): State<Arc<HttpState>>, Query(q): Query<HashM
             )
         }
     }
+}
+
+fn is_s256_challenge(challenge: &str) -> bool {
+    challenge.len() == S256_CHALLENGE_CHARS && challenge.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn pkce_ok(verifier: &str, challenge: &str) -> bool {

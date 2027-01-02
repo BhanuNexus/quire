@@ -26,6 +26,11 @@ use crate::tools::{CallExt, Grant, ToolCx, ToolOutput, ToolRegistry};
 const TOOLS_TTL_MS: u64 = 300_000;
 const DISCOVER_TTL_MS: u64 = 60_000;
 const PUMP_EVERY: Duration = Duration::from_millis(150);
+const POLICY_CHECKED_EVERY_TICKS: u32 = 12;
+const MAX_CLIENT_NAME_CHARS: usize = 80;
+const MAX_CLIENT_VERSION_CHARS: usize = 40;
+const MAX_TRACE_CHARS: usize = 128;
+const EPOCH_NEVER_BOUND: u64 = u64::MAX;
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -108,6 +113,18 @@ pub enum Reply {
     Subscribe { response: Value, uri: String, subscribe: bool, sees: UriVisibility },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexOwner {
+    Server,
+    Workspace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReportedName {
+    FixFromNowOn,
+    OnlyForThisRequest,
+}
+
 pub(crate) struct Core {
     vault: Vault,
     index: Arc<IndexService>,
@@ -122,7 +139,7 @@ pub(crate) struct Core {
     policy_hash: Mutex<Option<ContentHash>>,
     stdio_clients: Mutex<HashMap<u64, Option<ClientInfo>>>,
     pub(crate) pdf_indexing: Arc<PdfIndexing>,
-    bound: Option<PathBuf>,
+    shared_index_folder: Option<PathBuf>,
 }
 
 pub const VAULT_OPENING: &str = "Quire is still opening the vault, so there is nothing to answer from yet. Try again in a moment.";
@@ -163,7 +180,7 @@ impl Server {
             index.load(vault.clone());
         }
         index.flush();
-        Ok(Self::with_index(vault, watcher, config, Arc::new(index), true))
+        Ok(Self::with_index(vault, watcher, config, Arc::new(index), IndexOwner::Server))
     }
 
     pub fn with_vault(vault: Vault, watcher: Option<VaultWatcher>, allow_write: bool) -> Self {
@@ -174,17 +191,17 @@ impl Server {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush_semantic();
-        Self::with_index(vault, watcher, config, Arc::new(index), true)
+        Self::with_index(vault, watcher, config, Arc::new(index), IndexOwner::Server)
     }
 
     pub fn with_shared_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>) -> Self {
-        Self::with_index(vault, watcher, config, index, false)
+        Self::with_index(vault, watcher, config, index, IndexOwner::Workspace)
     }
 
-    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, own_pdfs: bool) -> Self {
+    fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, owner: IndexOwner) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
-        let bound = (!own_pdfs).then(|| quire_app::index::vault_folder(&vault).unwrap_or_default());
+        let shared_index_folder = (owner == IndexOwner::Workspace).then(|| quire_app::index::vault_folder(&vault).unwrap_or_default());
         let core = Core {
             served: ServedCache::new(vault.clone()),
             vault,
@@ -199,11 +216,11 @@ impl Server {
             policy_hash: Mutex::new(None),
             stdio_clients: Mutex::new(HashMap::new()),
             pdf_indexing: Arc::default(),
-            bound,
+            shared_index_folder,
         };
         let s = Self { core: Arc::new(core) };
         s.core.policy_changed();
-        if own_pdfs {
+        if owner == IndexOwner::Server {
             s.index_pdfs();
         }
         s
@@ -252,14 +269,17 @@ impl Server {
 
     pub fn start_pump(&self) {
         let weak: Weak<Core> = Arc::downgrade(&self.core);
-        #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: without the thread, outside edits wait until the vault is read again"
+        )]
         let _ = std::thread::Builder::new().name("mcp-pump".into()).spawn(move || {
             let mut ticks = 0u32;
             while let Some(core) = weak.upgrade() {
                 core.refresh();
                 core.subs.flush(Instant::now());
                 ticks = ticks.wrapping_add(1);
-                if ticks.is_multiple_of(12) && core.policy_changed() {
+                if ticks.is_multiple_of(POLICY_CHECKED_EVERY_TICKS) && core.policy_changed() {
                     core.subs.tools_changed();
                 }
                 drop(core);
@@ -325,8 +345,8 @@ pub fn client_actor_id(key: &str) -> Result<String, String> {
 fn client_info(v: Option<&Value>) -> Option<ClientInfo> {
     let c = v?;
     Some(ClientInfo {
-        name: c.get("name")?.as_str()?.chars().take(80).collect(),
-        version: c.get("version").and_then(Value::as_str).unwrap_or_default().chars().take(40).collect(),
+        name: c.get("name")?.as_str()?.chars().take(MAX_CLIENT_NAME_CHARS).collect(),
+        version: c.get("version").and_then(Value::as_str).unwrap_or_default().chars().take(MAX_CLIENT_VERSION_CHARS).collect(),
         self_reported: true,
     })
 }
@@ -357,7 +377,7 @@ impl Core {
     }
 
     fn take_events(&self, events: Vec<VaultEvent>) {
-        let epoch = match &self.bound {
+        let epoch = match &self.shared_index_folder {
             Some(r) => match self.index.bound_to(r) {
                 Some(e) => Some(e),
                 None => return,
@@ -392,7 +412,7 @@ impl Core {
                     self.note_changed(&p, now);
                 }
                 VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-                    if self.bound.is_none() {
+                    if self.shared_index_folder.is_none() {
                         quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
                     }
                     self.subs.changed(&resources::uri_for_path(&p), now);
@@ -453,10 +473,10 @@ impl Core {
     }
 
     fn actor(&self, conn: &Conn, params: &Value) -> Actor {
-        self.actor_as(conn, params, true)
+        self.actor_as(conn, params, ReportedName::FixFromNowOn)
     }
 
-    fn actor_as(&self, conn: &Conn, params: &Value, pin: bool) -> Actor {
+    fn actor_as(&self, conn: &Conn, params: &Value, reported: ReportedName) -> Actor {
         let meta = params.get("_meta");
         let mut client =
             client_info(meta.and_then(|m| m.get(META_CLIENT_INFO).or_else(|| m.get("clientInfo")))).or_else(|| conn.client.clone());
@@ -470,7 +490,7 @@ impl Core {
                     let mut pinned = self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner);
                     client = match pinned.get(&conn.id) {
                         Some(first) => first.clone(),
-                        None if pin => pinned.entry(conn.id).or_insert_with(|| client.take()).clone(),
+                        None if reported == ReportedName::FixFromNowOn => pinned.entry(conn.id).or_insert_with(|| client.take()).clone(),
                         None => client.take(),
                     };
                     drop(pinned);
@@ -489,7 +509,7 @@ impl Core {
             }
         };
         a.client = client;
-        a.trace = meta.and_then(|m| m.get("traceparent")).and_then(Value::as_str).map(|s| s.chars().take(128).collect());
+        a.trace = meta.and_then(|m| m.get("traceparent")).and_then(Value::as_str).map(|s| s.chars().take(MAX_TRACE_CHARS).collect());
         a
     }
 
@@ -518,7 +538,7 @@ impl Core {
 
     fn instructions(&self, conn: &Conn, params: &Value) -> String {
         let grant = self.grant(conn);
-        let actor = self.actor_as(conn, params, false);
+        let actor = self.actor_as(conn, params, ReportedName::OnlyForThisRequest);
         let store = self.store(&actor, self.cap(conn));
         let n = self.visible_notes(&store, &actor);
         let mode = if grant.write {
@@ -559,7 +579,7 @@ impl Core {
     }
 
     fn handle(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
-        let Some(root) = &self.bound else { return self.handle_bound(msg, conn, cancel) };
+        let Some(root) = &self.shared_index_folder else { return self.handle_bound(msg, conn, cancel) };
         let id = msg.get("id").cloned();
         let epoch = self.index.bound_to(root);
         let reply = if epoch.is_some() { self.handle_bound(msg, conn, cancel) } else { Reply::None };
@@ -795,7 +815,7 @@ impl Core {
         let cap = self.cap(conn);
         let store = self.store(&actor, cap);
         let grant = self.grant(conn);
-        let epoch = self.bound.as_ref().map(|r| self.index.bound_to(r).unwrap_or(u64::MAX));
+        let epoch = self.shared_index_folder.as_ref().map(|r| self.index.bound_to(r).unwrap_or(EPOCH_NEVER_BOUND));
         let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write).with_epoch(epoch);
         let ext = CallExt {
             served: &self.served,

@@ -78,7 +78,7 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             "priority": t.priority, "recurrence": t.recurrence, "done": t.done})
     };
     let key = |(r, t): &(&quire_app::index::NoteRecord, &quire_app::markdown::extract::Task)| {
-        format!("{}\u{0}{}", r.path, bounds::num_key(t.offset as u64))
+        format!("{}\u{0}{}", r.path, bounds::sortable_number(t.offset as u64))
     };
     let fingerprint = bounds::fingerprint_canonical("t", a, &["tag"], &[("tags", json!(tags))]);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);

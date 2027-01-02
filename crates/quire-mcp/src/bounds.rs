@@ -6,17 +6,20 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 pub const DEFAULT_MAX_TOKENS: usize = 4_000;
+const MIN_MAX_TOKENS: usize = 100;
 pub const HARD_MAX_TOKENS: usize = 20_000;
+pub(crate) const EST_BYTES_PER_TOKEN: usize = 3;
+const MAX_U64_DIGITS: usize = 20;
 
 pub const fn est_tokens(s: &str) -> usize {
-    s.len().div_ceil(3)
+    s.len().div_ceil(EST_BYTES_PER_TOKEN)
 }
 
 pub fn max_tokens(args: &Value, default: usize) -> usize {
     args.get("max_tokens")
         .and_then(Value::as_u64)
         .map_or(default, |n| usize::try_from(n).unwrap_or(HARD_MAX_TOKENS))
-        .clamp(100, HARD_MAX_TOKENS)
+        .clamp(MIN_MAX_TOKENS, HARD_MAX_TOKENS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,13 +61,13 @@ pub fn fingerprint(tool: &str, args: &Value) -> String {
     format!("{tool}:{}", quire_app::vault::ContentHash::of(&key.to_string()).hex())
 }
 
-pub fn fingerprint_canonical(tool: &str, args: &Value, drop: &[&str], set: &[(&str, Value)]) -> String {
+pub fn fingerprint_canonical(tool: &str, args: &Value, old_names: &[&str], canonical: &[(&str, Value)]) -> String {
     let mut key = args.clone();
     if let Some(o) = key.as_object_mut() {
-        for d in drop {
-            o.remove(*d);
+        for name in old_names {
+            o.remove(*name);
         }
-        for (k, v) in set {
+        for (k, v) in canonical {
             o.insert((*k).to_string(), v.clone());
         }
     }
@@ -87,7 +90,7 @@ impl Page {
 }
 
 pub fn keyset<T>(
-    rows: &[T],
+    rows_sorted_by_unique_key: &[T],
     key: impl Fn(&T) -> String,
     render: impl Fn(&T) -> Value,
     args: &Value,
@@ -95,6 +98,7 @@ pub fn keyset<T>(
     limit: usize,
     budget: usize,
 ) -> Option<Page> {
+    let rows = rows_sorted_by_unique_key;
     let start = match args.get("cursor").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         None => 0,
         Some(c) => match Cursor::decode(c) {
@@ -113,8 +117,12 @@ pub fn keyset<T>(
     Some(Page { range: start..end, items: candidates.into_iter().take(n).collect(), total: rows.len(), truncated, next_cursor })
 }
 
-pub fn num_key(n: u64) -> String {
-    format!("{n:020}")
+pub fn sortable_number(n: u64) -> String {
+    format!("{n:0MAX_U64_DIGITS$}")
+}
+
+pub fn newest_first(unix_ms: i64) -> String {
+    sortable_number(u64::MAX - u64::try_from(unix_ms).unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,15 +195,15 @@ mod tests {
         let rows = ["a", "b", "c", "d", "e"];
         let first = page(&rows, None, 2);
         assert_eq!((first.items.clone(), first.total, first.truncated), (vec![json!("a"), json!("b")], 5, true));
-        let changed = ["a", "bb", "c", "d", "e"];
-        let second = page(&changed, first.next_cursor.as_deref(), 2);
+        let without_b_with_bb = ["a", "bb", "c", "d", "e"];
+        let second = page(&without_b_with_bb, first.next_cursor.as_deref(), 2);
         assert_eq!(second.items, vec![json!("bb"), json!("c")]);
-        let third = page(&changed, second.next_cursor.as_deref(), 2);
+        let third = page(&without_b_with_bb, second.next_cursor.as_deref(), 2);
         assert_eq!((third.items.clone(), third.truncated, third.next_cursor), (vec![json!("d"), json!("e")], false, None));
         assert!(keyset(&rows, |r| (*r).to_string(), |r| json!(r), &json!({"cursor": first.next_cursor}), "w", 2, 100).is_none(), "stale");
         let x = "x".repeat(900);
         let big = keyset(&[x.as_str(), "y"], |r| (*r).to_string(), |r| json!(r), &json!({}), "v", 10, 100).unwrap();
-        assert_eq!((big.items.len(), big.truncated), (1, true));
+        assert_eq!((big.items.len(), big.truncated), (1, true), "a huge row still makes a page of one");
         assert_eq!(page(&[], None, 3).items, Vec::<String>::new());
     }
 

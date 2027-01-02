@@ -33,7 +33,7 @@ fn vault_info(cx: &ToolCx<'_>, ext: &CallExt<'_>, _a: &Value) -> ToolOutput {
     drop(ix);
     let attachments = cx.vault.storage().list().map_or(0, |all| all.iter().filter(|p| !p.is_markdown() && vis.allows(p)).count());
     let policy = cx.agent.policy();
-    let probe = |prefix: &str| {
+    let mode_for_caller = |prefix: &str| {
         let p = NotePath::new(format!("{}quire-probe.md", prefix.trim_start_matches("./")));
         mode_name(vis.mode(&p, OpKind::Edit), vis.mode(&p, OpKind::Create))
     };
@@ -43,12 +43,12 @@ fn vault_info(cx: &ToolCx<'_>, ext: &CallExt<'_>, _a: &Value) -> ToolOutput {
         .filter(|z| !z.path.contains(['*', '?', '[']))
         .map(|z| {
             let role = serde_json::to_value(z.role).unwrap_or(Value::Null);
-            json!({"path": z.path, "role": role, "mode_for_you": probe(&z.path)})
+            json!({"path": z.path, "role": role, "mode_for_you": mode_for_caller(&z.path)})
         })
         .collect();
     let truncated = zones.len() > MAX_ZONES;
     zones.truncate(MAX_ZONES);
-    zones.push(json!({"path": "(everything else)", "role": "human", "mode_for_you": probe("")}));
+    zones.push(json!({"path": "(everything else)", "role": "human", "mode_for_you": mode_for_caller("")}));
     let instr = instructions::find(cx.vault).map(|(p, text)| {
         json!({"path": p, "approved": instructions::approved(ext.state_dir, &ContentHash::of(&text)), "uri": "quire://vault/instructions"})
     });

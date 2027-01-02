@@ -32,6 +32,7 @@ impl std::fmt::Debug for UriVisibility {
 }
 
 pub const MAX_URIS: usize = 200;
+const MAX_LEGACY_URIS: usize = MAX_URIS * 5;
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,7 +76,7 @@ impl Filter {
 struct Sub {
     handle: u64,
     conn: u64,
-    id: Option<Value>,
+    listen_request: Option<Value>,
     tools: bool,
     resources_list: bool,
     uris: HashSet<String>,
@@ -85,7 +86,7 @@ struct Sub {
 
 impl Sub {
     fn note(&self, method: &str, mut params: Value) -> Value {
-        if let Some(id) = &self.id {
+        if let Some(id) = &self.listen_request {
             params["_meta"] = json!({ META_SUBSCRIPTION: id });
         }
         json!({ "jsonrpc": "2.0", "method": method, "params": params })
@@ -119,7 +120,7 @@ impl Subscriptions {
         let sub = Sub {
             handle,
             conn,
-            id: Some(id),
+            listen_request: Some(id),
             tools: filter.tools,
             resources_list: filter.resources_list,
             uris: filter.uris.iter().cloned().collect(),
@@ -136,19 +137,28 @@ impl Subscriptions {
             return false;
         }
         let mut subs = self.subs();
-        if let Some(s) = subs.iter_mut().find(|s| s.conn == conn && s.id.is_none()) {
-            if s.uris.len() < MAX_URIS * 5 {
+        if let Some(s) = subs.iter_mut().find(|s| s.conn == conn && s.listen_request.is_none()) {
+            if s.uris.len() < MAX_LEGACY_URIS {
                 s.uris.insert(uri.to_string());
             }
             return true;
         }
         let handle = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        subs.push(Sub { handle, conn, id: None, tools: false, resources_list: false, uris: HashSet::from([uri.to_string()]), sink, sees });
+        subs.push(Sub {
+            handle,
+            conn,
+            listen_request: None,
+            tools: false,
+            resources_list: false,
+            uris: HashSet::from([uri.to_string()]),
+            sink,
+            sees,
+        });
         true
     }
 
     pub fn unsubscribe_legacy(&self, conn: u64, uri: &str) {
-        for s in self.subs().iter_mut().filter(|s| s.conn == conn && s.id.is_none()) {
+        for s in self.subs().iter_mut().filter(|s| s.conn == conn && s.listen_request.is_none()) {
             s.uris.remove(uri);
         }
     }
@@ -156,7 +166,7 @@ impl Subscriptions {
     pub fn cancel(&self, conn: u64, id: &Value) -> bool {
         let mut subs = self.subs();
         let before = subs.len();
-        subs.retain(|s| !(s.conn == conn && s.id.as_ref() == Some(id)));
+        subs.retain(|s| !(s.conn == conn && s.listen_request.as_ref() == Some(id)));
         subs.len() != before
     }
 
@@ -172,7 +182,7 @@ impl Subscriptions {
             gone
         };
         for s in gone {
-            if let Some(id) = &s.id {
+            if let Some(id) = &s.listen_request {
                 let result = modern_result(json!({ "_meta": { META_SUBSCRIPTION: id } }));
                 (s.sink)(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
             }
@@ -294,7 +304,7 @@ mod tests {
         hidden.lock().unwrap().push("quire://note/A.md".into());
         subs.changed("quire://note/A.md", t0);
         subs.flush(t0 + DEBOUNCE);
-        assert_eq!(got.lock().unwrap().len(), 1);
+        assert_eq!(got.lock().unwrap().len(), 1, "A.md was hidden after subscribing");
         subs.resources_list_changed(&["quire://note/B.md".into()]);
         assert_eq!(got.lock().unwrap().len(), 2, "visible changes are announced");
     }

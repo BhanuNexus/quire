@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use crate::tools::Grant;
 
 pub const TOKENS_FORMAT: u32 = 1;
-pub const ACCESS_TTL_MS: i64 = 3_600_000;
-pub const REFRESH_TTL_MS: i64 = 30 * 86_400_000;
-const TOUCH_EVERY_MS: i64 = 60_000;
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = 24 * HOUR_MS;
+pub const ACCESS_TTL_MS: i64 = HOUR_MS;
+pub const REFRESH_TTL_MS: i64 = 30 * DAY_MS;
+const LAST_USED_SAVED_EVERY_MS: i64 = MINUTE_MS;
 const PREFIX: &str = "qmcp_";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,9 +42,8 @@ impl Scopes {
                 other => return Err(format!("unknown scope {other} (use {})", SCOPE_NAMES.join(", "))),
             }
         }
-        if out.propose || out.write || out.ask {
-            out.read = true;
-        }
+        let includes_reading = out.propose || out.write || out.ask;
+        out.read |= includes_reading;
         if !out.read {
             return Err("no scopes given".into());
         }
@@ -301,7 +303,7 @@ impl TokenStore {
 
     pub fn refresh(&self, token: &str, client_id: &str, resource: &str, scopes: Option<Scopes>, now: i64) -> Result<Pair, String> {
         let h = hash(token);
-        let found = self.update(|list| {
+        let record_or_refusal = self.update(|list| {
             let Some(i) = list.iter().position(|r| r.hash == h && r.kind == Kind::Refresh) else {
                 return Ok(Err("invalid_grant".to_string()));
             };
@@ -319,7 +321,7 @@ impl TokenStore {
             list[i].used = true;
             Ok(Ok(list[i].clone()))
         })?;
-        let rec = found?;
+        let rec = record_or_refusal?;
         let scopes = scopes.unwrap_or_else(|| rec.scopes());
         self.issue_in(&rec.client, &rec.name, &rec.actor, scopes, &rec.resource, now, &rec.family)
     }
@@ -333,8 +335,8 @@ impl TokenStore {
         if rec.kind == Kind::Refresh || !rec.live(now) || (rec.kind == Kind::Access && rec.resource != resource) {
             return None;
         }
-        if rec.last_used.is_none_or(|t| now - t > TOUCH_EVERY_MS) {
-            #[expect(clippy::let_underscore_must_use, reason = "see above")]
+        if rec.last_used.is_none_or(|t| now - t > LAST_USED_SAVED_EVERY_MS) {
+            #[expect(clippy::let_underscore_must_use, reason = "only the time shown in Settings: the token works either way")]
             let _ = self.update(|list| {
                 if let Some(r) = list.iter_mut().find(|r| r.hash == h) {
                     r.last_used = Some(now);
@@ -396,9 +398,9 @@ pub fn parse_expiry(s: &str, now: i64) -> Result<Option<i64>, String> {
     let (n, unit) = s.split_at(s.len().saturating_sub(1));
     let n: i64 = n.parse().map_err(|e| format!("expiry like 30d, 12h or never, not {s} ({e})"))?;
     let ms = match unit {
-        "d" => 86_400_000,
-        "h" => 3_600_000,
-        "m" => 60_000,
+        "d" => DAY_MS,
+        "h" => HOUR_MS,
+        "m" => MINUTE_MS,
         _ => return Err(format!("expiry like 30d, 12h or never, not {s}")),
     };
     if n <= 0 {
@@ -475,8 +477,8 @@ mod tests {
         assert!(st.refresh(&p.refresh, cid, res, Some(Scopes::parse("notes:write").unwrap()), 1).is_err(), "can't widen");
         let p2 = st.refresh(&p.refresh, cid, res, None, 2).unwrap();
         assert!(st.authenticate(&p2.access, res, 3).is_some());
-        assert!(st.refresh(&p.refresh, cid, res, None, 4).is_err());
-        assert!(st.authenticate(&p2.access, res, 5).is_none());
+        assert!(st.refresh(&p.refresh, cid, res, None, 4).is_err(), "a refresh token works once");
+        assert!(st.authenticate(&p2.access, res, 5).is_none(), "a replay ends the family");
         assert!(st.refresh(&p2.refresh, cid, res, None, 5).is_err());
         let p3 = st.issue(cid, "App", "oauth:x", Scopes::parse("notes:read").unwrap(), res, 0).unwrap();
         st.revoke_token(&p3.refresh).unwrap();

@@ -7,6 +7,9 @@ pub const MODERN: &str = "2026-07-28";
 pub const LEGACY: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const SUPPORTED: &[&str] = &[MODERN, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+const FIRST_WITH_STRUCTURED_CONTENT: &str = "2025-06-18";
+const FIRST_WITH_ANNOTATIONS: &str = "2025-03-26";
+
 pub const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 pub const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
@@ -42,16 +45,16 @@ impl Era {
         }
     }
 
-    fn at_least(&self, v: &str) -> bool {
-        self.version() >= v
+    fn at_least(&self, iso_date: &str) -> bool {
+        self.version() >= iso_date
     }
 
     pub fn structured(&self) -> bool {
-        self.at_least("2025-06-18")
+        self.at_least(FIRST_WITH_STRUCTURED_CONTENT)
     }
 
     pub fn annotations(&self) -> bool {
-        self.at_least("2025-03-26")
+        self.at_least(FIRST_WITH_ANNOTATIONS)
     }
 }
 

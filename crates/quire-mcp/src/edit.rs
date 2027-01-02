@@ -88,7 +88,7 @@ impl EditOp {
                 if *line > total {
                     return Err(EditError::BadLine { line: *line, total });
                 }
-                let at = if *line == 0 { 0 } else { starts.get(*line + 1).copied().unwrap_or(text.len()) };
+                let at = starts.get(*line).copied().unwrap_or(text.len());
                 let mut out = String::with_capacity(text.len() + add.len() + 2);
                 out.push_str(&text[..at]);
                 if !out.is_empty() && !out.ends_with('\n') {
@@ -115,7 +115,8 @@ impl EditOp {
                 }
                 let style = quire_app::markdown::fields::preferred_style(text);
                 match quire_app::markdown::fields::try_add_link(text, field, target, style) {
-                    Ok(edit) => Ok(edit.map_or_else(|| text.to_string(), |e| e.apply(text))),
+                    Ok(Some(edit)) => Ok(edit.apply(text)),
+                    Ok(None) => Ok(text.to_string()),
                     Err(why) => Err(EditError::Invalid(format!(
                         "Can't add a “{field}” link without rewriting what the note has there ({why}); change that property by hand."
                     ))),
@@ -141,7 +142,7 @@ impl EditOp {
 }
 
 fn line_starts(text: &str) -> Vec<usize> {
-    let mut v = vec![0, 0];
+    let mut v = vec![0];
     v.extend(text.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| i < text.len()));
     v
 }
@@ -214,27 +215,32 @@ fn find_block(text: &str, id: &str) -> Option<Span> {
         let trimmed = line.trim_end();
         if trimmed.ends_with(&marker) && trimmed[..trimmed.len() - marker.len()].ends_with([' ', '\t']) {
             let end = offset + line.len();
-            let lead = trimmed.trim_start();
-            let start = if lead.starts_with(['-', '*', '+', '#', '>']) || lead.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                offset
-            } else {
-                let mut s = offset;
-                while s > 0 {
-                    let prev_start = text[..s - 1].rfind('\n').map_or(0, |n| n + 1);
-                    let prev = text[prev_start..s].trim();
-                    if prev.is_empty() || prev.starts_with(['#', '-', '*', '+', '>']) || prev.starts_with("```") || prev.starts_with("~~~")
-                    {
-                        break;
-                    }
-                    s = prev_start;
-                }
-                s
-            };
+            let start = if is_block_of_its_own(trimmed.trim_start()) { offset } else { paragraph_start(text, offset) };
             return Some(Span { start, body: start, end });
         }
         offset += line.len();
     }
     None
+}
+
+fn is_block_of_its_own(line: &str) -> bool {
+    line.starts_with(['-', '*', '+', '#', '>']) || line.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn paragraph_start(text: &str, last_line: usize) -> usize {
+    let mut start = last_line;
+    while start > 0 {
+        let above_start = text[..start - 1].rfind('\n').map_or(0, |n| n + 1);
+        if separates_paragraphs(text[above_start..start].trim()) {
+            break;
+        }
+        start = above_start;
+    }
+    start
+}
+
+fn separates_paragraphs(line: &str) -> bool {
+    line.is_empty() || line.starts_with(['#', '-', '*', '+', '>']) || line.starts_with("```") || line.starts_with("~~~")
 }
 
 pub fn section_lines(text: &str, target: &str) -> Result<(usize, usize), EditError> {
@@ -253,17 +259,15 @@ fn edit_section(text: &str, target: &str, content: &str, mode: SectionMode) -> R
         body.push('\n');
     }
     if block && mode == SectionMode::Replace {
-        let id = target.trim();
-        if !body.trim_end().ends_with(id) {
-            body = format!("{} {id}\n", body.trim_end());
-        }
+        body = with_block_id(body, target.trim());
     }
     let mut out = String::with_capacity(text.len() + body.len());
     match mode {
         SectionMode::Replace => {
             out.push_str(&text[..s.body]);
             out.push_str(&body);
-            if !block && s.end < text.len() && !body.is_empty() && !body.ends_with("\n\n") && text[s.body..s.end].ends_with("\n\n") {
+            let had_blank_line_before_next_heading = !block && s.end < text.len() && text[s.body..s.end].ends_with("\n\n");
+            if had_blank_line_before_next_heading && !body.is_empty() && !body.ends_with("\n\n") {
                 out.push('\n');
             }
             out.push_str(&text[s.end..]);
@@ -276,6 +280,10 @@ fn edit_section(text: &str, target: &str, content: &str, mode: SectionMode) -> R
         }
     }
     Ok(out)
+}
+
+fn with_block_id(body: String, id: &str) -> String {
+    if body.trim_end().ends_with(id) { body } else { format!("{} {id}\n", body.trim_end()) }
 }
 
 fn trim_blank_tail(text: &str, body: usize, end: usize) -> usize {

@@ -44,7 +44,7 @@ fn proposals(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let filter = ProposalFilter { status, actor, path: None };
     let mut list = cx.agent.proposals(&filter);
     list.retain(|p| p.files.iter().all(|f| visible(cx, f)));
-    let key = |p: &ProposalSummary| format!("{}\u{0}{}", bounds::num_key(u64::MAX - u64::try_from(p.created).unwrap_or(0)), p.id);
+    let key = |p: &ProposalSummary| format!("{}\u{0}{}", bounds::newest_first(p.created), p.id);
     list.sort_by_cached_key(key);
     let render = |p: &ProposalSummary| json!({"id": p.id, "status": p.status, "title": p.title, "files": p.files, "created": iso(p.created), "decided_hunks": p.decided_hunks, "uri": format!("quire://proposal/{}", p.id)});
     let limit = int(a, "limit", 50, 1, 200);

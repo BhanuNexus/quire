@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub const CONSENT_FORMAT: u32 = 1;
 pub const CONSENT_TTL_MS: i64 = 10 * 60 * 1000;
 pub const MAX_PENDING: usize = 10;
+const KEPT_AFTER_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_CLIENT_NAME_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,9 +51,9 @@ impl Request {
 }
 
 pub fn verify_code() -> Result<String, quire_base::rand::NoRandomness> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const HARD_TO_CONFUSE: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     let b: [u8; 8] = quire_base::rand::bytes()?;
-    let c: String = b.iter().map(|x| char::from(ALPHABET[usize::from(*x) % ALPHABET.len()])).collect();
+    let c: String = b.iter().map(|x| char::from(HARD_TO_CONFUSE[usize::from(*x) % HARD_TO_CONFUSE.len()])).collect();
     Ok(format!("{}-{}", &c[..4], &c[4..]))
 }
 
@@ -105,7 +107,7 @@ impl ConsentStore {
             created: now,
             expires: now + CONSENT_TTL_MS,
             client_id: client_id.into(),
-            client_name: client_name.chars().take(80).collect(),
+            client_name: client_name.chars().take(MAX_CLIENT_NAME_CHARS).collect(),
             client_host: client_host.into(),
             redirect_uri: redirect_uri.into(),
             scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
@@ -174,8 +176,12 @@ impl ConsentStore {
     pub fn prune(&self, now: i64) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
         for e in dir.flatten() {
-            let stale =
-                e.path().file_stem().and_then(|s| s.to_str()).and_then(|id| self.get(id)).is_none_or(|r| r.expires + 86_400_000 < now);
+            let stale = e
+                .path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|id| self.get(id))
+                .is_none_or(|r| r.expires + KEPT_AFTER_EXPIRY_MS < now);
             if stale && e.path().extension().is_some_and(|x| x == "json" || x == "used") {
                 #[expect(clippy::let_underscore_must_use, reason = "an expired request, pruned again next time")]
                 let _ = std::fs::remove_file(e.path());
@@ -204,7 +210,8 @@ mod tests {
         assert!(!st.mark_used(&id), "one code per approval");
         let late = st.create("c", "n", "h", "r", &["notes:read"], "r", 0).unwrap();
         assert!(st.decide(&late, true, CONSENT_TTL_MS).is_err(), "expired");
-        for _ in 1..MAX_PENDING {
+        let waiting_besides_late = 1..MAX_PENDING;
+        for _ in waiting_besides_late {
             st.create("c", "n", "h", "r", &["notes:read"], "r", 5).unwrap();
         }
         assert!(st.create("c", "n", "h", "r", &["notes:read"], "r", 5).is_err(), "no flood");
@@ -225,12 +232,21 @@ mod tests {
             assert_eq!(wins, 1, "round {round}");
             assert_eq!(st.get(&id).unwrap().state, State::Used);
         }
-        let code = verify_code().unwrap();
-        assert_eq!(code.len(), 9);
+    }
+
+    #[test]
+    fn no_code_and_no_request_without_random_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = ConsentStore::in_dir(dir.path());
         assert!(quire_base::rand::failing(verify_code).is_err());
-        let before = st.pending(0).len();
         assert!(quire_base::rand::failing(|| st.create("c", "n", "h", "r", &["notes:read"], "r", 0)).is_err());
-        assert_eq!(st.pending(0).len(), before);
+        assert_eq!(st.pending(0), []);
+    }
+
+    #[test]
+    fn verification_codes_are_two_groups_of_capitals_and_digits() {
+        let code = verify_code().unwrap();
+        assert_eq!((code.len(), code.find('-')), (9, Some(4)));
         assert!(code.chars().all(|c| c == '-' || c.is_ascii_uppercase() || c.is_ascii_digit()));
     }
 }

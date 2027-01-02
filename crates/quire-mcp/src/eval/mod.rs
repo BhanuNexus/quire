@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use crate::bounds::est_tokens;
 use crate::server::{Conn, Reply, Server, ServerConfig};
 
+const UNANSWERABLE_ONE_IN: usize = 5;
+const MIN_CITED_SPAN_OVERLAP: f64 = 0.5;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub id: String,
@@ -30,9 +33,9 @@ pub struct Suite {
     pub params: Value,
 }
 
-struct Rng(u64);
+struct SplitMix64(u64);
 
-impl Rng {
+impl SplitMix64 {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
@@ -64,14 +67,30 @@ const SECOND: &[&str] = &[
 ];
 const STATUS: &[&str] = &["planning", "active", "paused", "shipping", "under review"];
 
-fn person(r: &mut Rng) -> String {
+fn person(r: &mut SplitMix64) -> String {
     format!("{} {}", r.pick(FIRST), r.pick(LAST))
 }
 
+#[derive(Clone, Copy)]
+enum FactKind {
+    Owner,
+    City,
+    Status,
+}
+
+#[derive(Clone)]
+struct Fact {
+    path: String,
+    project: String,
+    kind: FactKind,
+    value: String,
+    line: u32,
+}
+
 pub fn synthetic(seed: u64, notes: usize, questions: usize) -> Suite {
-    let mut r = Rng(seed);
+    let mut r = SplitMix64(seed);
     let mut docs = Vec::with_capacity(notes);
-    let mut facts: Vec<(String, String, &str, String, u32)> = Vec::new();
+    let mut facts: Vec<Fact> = Vec::new();
     for i in 0..notes {
         let name = format!("{} {}", BIRDS[i % BIRDS.len()], SECOND[(i / BIRDS.len()) % SECOND.len()]);
         let path = format!("Projects/Project {name}.md");
@@ -122,19 +141,20 @@ pub fn synthetic(seed: u64, notes: usize, questions: usize) -> Suite {
                 text.push('\n');
             }
         }
-        facts.push((path.clone(), name.clone(), "owner", owner, l_owner));
-        facts.push((path.clone(), name.clone(), "city", city, l_city));
-        facts.push((path.clone(), name, "status", status, l_status));
+        for (kind, value, line) in [(FactKind::Owner, owner, l_owner), (FactKind::City, city, l_city), (FactKind::Status, status, l_status)]
+        {
+            facts.push(Fact { path: path.clone(), project: name.clone(), kind, value, line });
+        }
         docs.push((path, text));
     }
-    let unanswerable = questions / 5;
+    let unanswerable = questions / UNANSWERABLE_ONE_IN;
     let mut qs = Vec::with_capacity(questions);
     for i in 0..questions - unanswerable {
-        let (path, name, fact, value, line) = facts[r.below(facts.len())].clone();
-        let text = match fact {
-            "owner" => format!("Who owns Project {name}?"),
-            "city" => format!("Where is Project {name} based?"),
-            _ => format!("What is the status of Project {name}?"),
+        let Fact { path, project, kind, value, line } = facts[r.below(facts.len())].clone();
+        let text = match kind {
+            FactKind::Owner => format!("Who owns Project {project}?"),
+            FactKind::City => format!("Where is Project {project} based?"),
+            FactKind::Status => format!("What is the status of Project {project}?"),
         };
         qs.push(Question { id: format!("q{i:03}"), text, answer: Some(value), gold: Some((path, line)) });
     }
@@ -142,8 +162,8 @@ pub fn synthetic(seed: u64, notes: usize, questions: usize) -> Suite {
         let text = if i % 2 == 0 {
             format!("Who owns Project {} Vortex?", r.pick(BIRDS))
         } else {
-            let (_, name, ..) = facts[r.below(facts.len())].clone();
-            format!("What is the annual budget of Project {name}?")
+            let project = &facts[r.below(facts.len())].project;
+            format!("What is the annual budget of Project {project}?")
         };
         qs.push(Question { id: format!("u{i:03}"), text, answer: None, gold: None });
     }
@@ -226,6 +246,22 @@ fn overlap(a: u64, b: u64, gold: u64) -> f64 {
     1.0 / (b - a + 1) as f64
 }
 
+struct AbstainFeatures {
+    answerable: bool,
+    best: Option<BestPassage>,
+}
+
+struct BestPassage {
+    similarity: f32,
+    coverage: f32,
+}
+
+impl AbstainFeatures {
+    fn abstains_at(&self, tau_sem: f32) -> bool {
+        self.best.as_ref().is_none_or(|b| b.similarity < tau_sem && b.coverage < quire_app::intel::ask::COVERAGE_MIN)
+    }
+}
+
 fn ratio(n: usize, d: usize) -> Value {
     if d == 0 { Value::Null } else { json!((n as f64 / d as f64 * 1000.0).round() / 1000.0) }
 }
@@ -290,7 +326,8 @@ pub fn sample_vault(root: &std::path::Path) -> Result<Suite, String> {
     Ok(Suite { name: "sample-vault".into(), notes, questions, params: json!({"root": root.display().to_string()}) })
 }
 
-const TAUS: [f32; 21] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0];
+const TAU_SEM_SWEEP: [f32; 21] =
+    [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0];
 
 fn range(v: &[f32]) -> Value {
     let lo = v.iter().copied().fold(f32::INFINITY, f32::min);
@@ -315,7 +352,7 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
     let index_ms = t0.elapsed().as_millis();
     let sem = srv.index().semantic();
     let embedder = sem.as_deref().map_or_else(|| "none".to_string(), |s| s.embedder_name().to_string());
-    let mut features: Vec<(bool, Option<(f32, f32)>)> = Vec::new();
+    let mut features: Vec<AbstainFeatures> = Vec::new();
     let conn = Conn::stdio(srv.new_conn());
     let (mut found, mut answerable, mut note_found) = (0usize, 0usize, 0usize);
     let (mut span_ok, mut cited) = (0usize, 0usize);
@@ -333,9 +370,11 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
         {
             let ix = srv.index().read();
             let src = quire_app::intel::retrieve(&ix, sem.as_deref(), &q.text, k);
-            let best = (!src.is_empty())
-                .then(|| (src.iter().map(|s| s.sim).fold(0.0, f32::max), src.iter().map(|s| s.coverage).fold(0.0, f32::max)));
-            features.push((q.answer.is_some(), best));
+            let best = (!src.is_empty()).then(|| BestPassage {
+                similarity: src.iter().map(|s| s.sim).fold(0.0, f32::max),
+                coverage: src.iter().map(|s| s.coverage).fold(0.0, f32::max),
+            });
+            features.push(AbstainFeatures { answerable: q.answer.is_some(), best });
         }
         if let Some(c) = s["citations"].get(0) {
             let v = call(&srv, &conn, id + 2, "view", &json!({"path": c["path"], "lines": c["lines"]}));
@@ -368,7 +407,7 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
                 if let Some(c) = s["citations"].as_array().and_then(|cs| cs.iter().find(|c| c["path"] == path.as_str())) {
                     cited += 1;
                     let (a, b) = (c["lines"][0].as_u64().unwrap_or(0), c["lines"][1].as_u64().unwrap_or(0));
-                    if overlap(a, b, u64::from(*line)) >= 0.5 {
+                    if overlap(a, b, u64::from(*line)) >= MIN_CITED_SPAN_OVERLAP {
                         span_ok += 1;
                     }
                 } else if !s["citations"].as_array().is_some_and(Vec::is_empty) {
@@ -377,23 +416,21 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
             }
         }
     }
-    let cov_min = quire_app::intel::ask::COVERAGE_MIN;
-    let sweep: Vec<Value> = TAUS
+    let sweep: Vec<Value> = TAU_SEM_SWEEP
         .iter()
         .map(|&tau| {
-            let abstains = |f: &Option<(f32, f32)>| f.is_none_or(|(sim, cov)| sim < tau && cov < cov_min);
-            let wrong = features.iter().filter(|(a, f)| *a && abstains(f)).count();
-            let right = features.iter().filter(|(a, f)| !*a && abstains(f)).count();
-            let unans = features.iter().filter(|(a, _)| !*a).count();
+            let wrong = features.iter().filter(|f| f.answerable && f.abstains_at(tau)).count();
+            let right = features.iter().filter(|f| !f.answerable && f.abstains_at(tau)).count();
+            let unans = features.iter().filter(|f| !f.answerable).count();
             json!({"tau": (f64::from(tau) * 100.0).round() / 100.0, "wrong_not_found": wrong, "abstain_recall": ratio(right, unans), "abstain_precision": ratio(right, right + wrong)})
         })
         .collect();
-    let feats = |answerable: bool, pick: fn(&(f32, f32)) -> f32| -> Vec<f32> {
-        features.iter().filter(|(a, _)| *a == answerable).filter_map(|(_, f)| f.as_ref().map(pick)).collect()
+    let feats = |answerable: bool, pick: fn(&BestPassage) -> f32| -> Vec<f32> {
+        features.iter().filter(|f| f.answerable == answerable).filter_map(|f| f.best.as_ref().map(pick)).collect()
     };
     let abstain_features = json!({
-        "answerable": {"sim": range(&feats(true, |f| f.0)), "coverage": range(&feats(true, |f| f.1))},
-        "unanswerable": {"sim": range(&feats(false, |f| f.0)), "coverage": range(&feats(false, |f| f.1))},
+        "answerable": {"sim": range(&feats(true, |b| b.similarity)), "coverage": range(&feats(true, |b| b.coverage))},
+        "unanswerable": {"sim": range(&feats(false, |b| b.similarity)), "coverage": range(&feats(false, |b| b.coverage))},
     });
     let tau_now = quire_app::intel::ask::tau_sem(sem.as_deref());
     latencies.sort();

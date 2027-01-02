@@ -26,7 +26,7 @@ fn query_view(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(Err(e)) => return ToolOutput::error("invalid_args", format!("The view spec is invalid: {e}")),
         Err(e) => return e,
     };
-    let max = int_any(a, &["limit", "max_rows"], 100, 1, 500);
+    let limit = int_any(a, &["limit", "max_rows"], 100, 1, 500);
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
     let res = views::run_over(&spec, &ix, &quire_base::dates::today_ymd(), None, &|p| vis.allows(p));
@@ -47,16 +47,18 @@ fn query_view(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     };
     let rows: Vec<(usize, &views::ViewRow)> = res.rows.iter().enumerate().collect();
     let grouped = spec.group.is_some();
-    let fingerprint = bounds::fingerprint_canonical("v", a, &["max_rows"], &[("limit", json!(max))]);
+    let fingerprint = bounds::fingerprint_canonical("v", a, &["max_rows"], &[("limit", json!(limit))]);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
     let args = if grouped { json!({}) } else { a.clone() };
-    let Some(mut page) = bounds::keyset(&rows, |(i, _)| bounds::num_key(*i as u64), render, &args, &fingerprint, max, budget) else {
+    let Some(mut page) = bounds::keyset(&rows, |(i, _)| bounds::sortable_number(*i as u64), render, &args, &fingerprint, limit, budget)
+    else {
         return stale(&fingerprint);
     };
     if grouped {
         page.next_cursor = None;
     }
-    let truncated = page.truncated || res.total > res.rows.len();
+    let cut_by_the_view = res.total > res.rows.len();
+    let truncated = page.truncated || cut_by_the_view;
     let mut text = format!("| {} |\n|{}|\n", columns.join(" | "), " --- |".repeat(columns.len()));
     for (_, r) in &rows[page.range.clone()] {
         writeln!(text, "| {} | {} |", r.path, r.cells.iter().map(|c| c.replace('|', "\\|")).collect::<Vec<_>>().join(" | "))

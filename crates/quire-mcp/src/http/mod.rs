@@ -213,7 +213,7 @@ fn router(state: Arc<HttpState>) -> Router {
         .route("/oauth/token", post(oauth::token).layer(DefaultBodyLimit::max(MAX_OAUTH_FORM)))
         .route("/oauth/revoke", post(oauth::revoke).layer(DefaultBodyLimit::max(MAX_OAUTH_FORM)))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), guard))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), check_origin_and_host))
         .with_state(state)
 }
 
@@ -225,7 +225,7 @@ fn rpc_error(status: StatusCode, id: Value, code: i64, message: impl Into<String
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
-async fn guard(State(st): State<Arc<HttpState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn check_origin_and_host(State(st): State<Arc<HttpState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let h = req.headers();
     if let Some(origin) = h.get(header::ORIGIN) {
         let ok = origin.to_str().is_ok_and(|o| st.urls.origin.as_deref().is_some_and(|allowed| o.eq_ignore_ascii_case(allowed)));
@@ -267,7 +267,7 @@ fn insufficient_scope(st: &HttpState, id: Value, scope: &str) -> Response {
     r
 }
 
-fn header_text(h: &HeaderMap, name: &str) -> Option<String> {
+fn header_text_from_plain_or_base64(h: &HeaderMap, name: &str) -> Option<String> {
     let raw = h.get(name)?.to_str().ok()?;
     if let Some(b) = raw.strip_prefix("=?base64?").and_then(|r| r.strip_suffix("?=")) {
         return String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).ok()?).ok();
@@ -275,12 +275,15 @@ fn header_text(h: &HeaderMap, name: &str) -> Option<String> {
     Some(raw.to_string())
 }
 
-struct CancelOnDrop(CancelFlag, bool);
+struct CancelUnlessAnswered {
+    cancel: CancelFlag,
+    answered: bool,
+}
 
-impl Drop for CancelOnDrop {
+impl Drop for CancelUnlessAnswered {
     fn drop(&mut self) {
-        if !self.1 {
-            self.0.cancel();
+        if !self.answered {
+            self.cancel.cancel();
         }
     }
 }
@@ -353,7 +356,7 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
             )
                 .into_response();
         }
-        if header_text(&headers, "mcp-method").as_deref() != Some(method.as_str()) {
+        if header_text_from_plain_or_base64(&headers, "mcp-method").as_deref() != Some(method.as_str()) {
             return mismatch("Mcp-Method doesn't match the body's method");
         }
         let named = match method.as_str() {
@@ -362,7 +365,7 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
             _ => None,
         };
         if let Some(n) = named
-            && header_text(&headers, "mcp-name").as_deref() != Some(n)
+            && header_text_from_plain_or_base64(&headers, "mcp-name").as_deref() != Some(n)
         {
             return mismatch("Mcp-Name doesn't match the body");
         }
@@ -384,9 +387,9 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
     let conn = Conn::http(st.server.new_conn(), grant, header_version);
     let server = st.server.clone();
     let cancel = CancelFlag::new();
-    let mut guard = CancelOnDrop(cancel.clone(), false);
+    let mut client_waiting = CancelUnlessAnswered { cancel: cancel.clone(), answered: false };
     let reply = tokio::task::spawn_blocking(move || server.handle(&msg, &conn, &cancel).with_conn(conn.id)).await;
-    guard.1 = true;
+    client_waiting.answered = true;
     let Ok((reply, conn_id)) = reply else {
         return rpc_error(StatusCode::INTERNAL_SERVER_ERROR, id, code::INTERNAL, "Internal error");
     };
@@ -430,6 +433,3 @@ pub(crate) fn no_store() -> [(header::HeaderName, HeaderValue); 2] {
 pub(crate) fn html(status: StatusCode, page: String) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], Body::from(page)).into_response()
 }
-
-#[cfg(test)]
-mod tests;

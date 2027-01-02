@@ -31,7 +31,7 @@ pub(crate) fn run(srv: &Server, lines: &[Value]) -> Vec<Value> {
     replies
 }
 
-pub(crate) fn run_seq(srv: &Server, lines: &[Value]) -> Vec<Value> {
+pub(crate) fn run_one_at_a_time(srv: &Server, lines: &[Value]) -> Vec<Value> {
     let init = lines.first().filter(|l| l["method"] == "initialize").cloned();
     let mut out = Vec::new();
     let mut pending = Vec::new();
@@ -59,7 +59,7 @@ pub(crate) fn run_seq(srv: &Server, lines: &[Value]) -> Vec<Value> {
 fn session(allow_write: bool, lines: &[Value]) -> (Vec<Value>, Vault) {
     let vault = vault();
     let srv = Server::with_config(vault.clone(), None, config(allow_write));
-    (run_seq(&srv, lines), vault)
+    (run_one_at_a_time(&srv, lines), vault)
 }
 
 fn call(id: u64, name: &str, args: &Value) -> Value {
@@ -267,7 +267,7 @@ fn removed_names_answer_with_their_replacement() {
         ("append_to_note", "append"),
         ("replace_in_note", "str_replace"),
     ];
-    assert_eq!(crate::tools::REMOVED_TOOLS.iter().map(|(o, n, _)| (*o, *n)).collect::<Vec<_>>(), table);
+    assert_eq!(crate::tools::REMOVED_TOOLS.iter().map(|t| (t.old, t.use_instead)).collect::<Vec<_>>(), table);
     let registry = ToolRegistry::standard();
     let docs = include_str!("../../../../docs/agents.md");
     for (old, new) in table {
@@ -974,7 +974,7 @@ fn tasks_carry_the_planning_fields() {
         "# Home\n- [ ] Pay rent ⏫ 🔁 every month on the 1st 📅 2026-12-01 ⏳ 2026-11-28 #money\n- [x] 09:00 - 09:30 Call bank ✅ 2026-11-02\n",
     )]);
     let srv = Server::with_config(v, None, config(false));
-    let r = run_seq(&srv, &[modern(1, "tools/call", &json!({"name": "tasks", "arguments": {"status": "all"}}))]);
+    let r = run_one_at_a_time(&srv, &[modern(1, "tools/call", &json!({"name": "tasks", "arguments": {"status": "all"}}))]);
     let tasks = sc(&r[0])["tasks"].as_array().unwrap().clone();
     assert_eq!(tasks.len(), 2, "{}", r[0]);
     let rent = &tasks[0];

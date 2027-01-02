@@ -13,6 +13,8 @@ use serde_json::json;
 use crate::tools::ToolOutput;
 use crate::tools::common::write_error;
 
+const MAX_FILE_STEM_CHARS: usize = 120;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub folder: String,
@@ -77,11 +79,15 @@ pub fn note_text(c: &web::Captured, title: &str, markdown: &str, captured: &str)
     }
     fm.push_str("trust: untrusted\n---\n\n");
     let body = markdown.trim_start();
-    if body.lines().next().is_some_and(|l| l.trim_start_matches('#').trim() == title.trim() && l.starts_with('#')) {
+    if starts_with_heading(body, title) {
         let rest = body.split_once('\n').map_or("", |(_, r)| r).trim_start();
         return format!("{fm}# {title}\n\n{rest}");
     }
     format!("{fm}# {title}\n\n{body}")
+}
+
+fn starts_with_heading(markdown: &str, title: &str) -> bool {
+    markdown.lines().next().is_some_and(|l| l.trim_start_matches('#').trim() == title.trim() && l.starts_with('#'))
 }
 
 pub fn capture(vault: &Vault, agent: &AgentStore, actor: &Actor, url: &str, opts: &Options) -> Result<Done, CaptureError> {
@@ -95,7 +101,7 @@ pub fn save(vault: &Vault, agent: &AgentStore, actor: &Actor, c: &web::Captured,
     let folder = opts.folder.trim().trim_matches('/').to_string();
     let site = sanitize_title(&c.url.site());
     let mut stem = sanitize_title(&format!("{site} - {title}"));
-    if let Some((i, _)) = stem.char_indices().nth(120) {
+    if let Some((i, _)) = stem.char_indices().nth(MAX_FILE_STEM_CHARS) {
         stem.truncate(i);
     }
     let path =
@@ -125,8 +131,9 @@ fn save_images(
 ) -> (HashMap<String, String>, usize) {
     let mut names: HashMap<String, String> = HashMap::new();
     let mut by_hash: HashMap<String, String> = HashMap::new();
-    let files = agent.policy().limits.max_files_per_change.saturating_sub(1);
-    let room = usize::try_from(files.min(agent.writes_left(actor).saturating_sub(1))).unwrap_or(usize::MAX);
+    let files_beside_the_note = agent.policy().limits.max_files_per_change.saturating_sub(1);
+    let writes_beside_the_note = agent.writes_left(actor).saturating_sub(1);
+    let max_images = usize::try_from(files_beside_the_note.min(writes_beside_the_note)).unwrap_or(usize::MAX);
     for img in images {
         if let Some(n) = by_hash.get(&img.sha256) {
             names.insert(img.src.clone(), n.clone());
@@ -134,13 +141,15 @@ fn save_images(
         }
         let file = format!("{}.{}", img.name, img.ext);
         let existing = NotePath::join(&vault.config.attachments_folder, &file);
-        if agent.guard(actor, &existing, OpKind::Read).is_ok() && vault.storage().read_bytes(&existing).is_ok_and(|b| b == img.bytes) {
+        let caller_can_read_same_bytes =
+            || agent.guard(actor, &existing, OpKind::Read).is_ok() && vault.storage().read_bytes(&existing).is_ok_and(|b| b == img.bytes);
+        if caller_can_read_same_bytes() {
             let name = existing.file_name().to_string();
             by_hash.insert(img.sha256.clone(), name.clone());
             names.insert(img.src.clone(), name);
             continue;
         }
-        if by_hash.len() >= room {
+        if by_hash.len() >= max_images {
             warnings.push("Some images were left as links: the agent policy limits how many files one change may write.".into());
             break;
         }

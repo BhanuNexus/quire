@@ -76,21 +76,27 @@ pub fn iso(ms: i64) -> String {
 pub const TIME_FORMATS: &str = "RFC 3339, YYYY-MM-DD (a UTC day), or a time back from now: 30m, 24h, 7d, 2w";
 pub const UNTIL_FORMATS: &str = "As since; a date takes in that whole UTC day";
 
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = 24 * HOUR_MS;
+const UNIX_MS_DIGITS: usize = 13;
+const UNIX_SECONDS_DIGITS: usize = 10;
+
 pub fn parse_time(s: &str, now_ms: i64) -> Result<i64, String> {
     let s = s.trim();
     if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
         return match s.len() {
-            13.. => s.parse::<i64>().map_err(|e| format!("`{s}` is not a time: {e}")),
-            10 => Err(format!("`{s}` looks like Unix seconds; send milliseconds, a date, or 7d")),
+            UNIX_MS_DIGITS.. => s.parse::<i64>().map_err(|e| format!("`{s}` is not a time: {e}")),
+            UNIX_SECONDS_DIGITS => Err(format!("`{s}` looks like Unix seconds; send milliseconds, a date, or 7d")),
             _ => Err(format!("`{s}` has no unit; write {s}d or a date")),
         };
     }
     if let Some(n) = s.strip_suffix(['m', 'h', 'd', 'w']).and_then(|n| n.parse::<i64>().ok()) {
         let unit = match s.chars().last() {
-            Some('m') => 60_000,
-            Some('h') => 3_600_000,
-            Some('d') => 86_400_000,
-            _ => 7 * 86_400_000,
+            Some('m') => MINUTE_MS,
+            Some('h') => HOUR_MS,
+            Some('d') => DAY_MS,
+            _ => 7 * DAY_MS,
         };
         return n.checked_mul(unit).and_then(|back| now_ms.checked_sub(back)).ok_or_else(|| format!("`{s}` is too far back"));
     }
@@ -140,9 +146,9 @@ pub fn time_any(a: &Value, keys: &[&str], now_ms: i64) -> Result<Option<i64>, To
 }
 
 pub fn until_any(a: &Value, keys: &[&str], now_ms: i64) -> Result<Option<i64>, ToolOutput> {
-    let day = pick(a, keys).and_then(Value::as_str).map(str::trim).and_then(quire_base::dates::parse_ymd);
-    match day.and_then(|d| d.tomorrow().ok()).and_then(|d| quire_base::dates::ms_at_offset(d.at(0, 0, 0, 0), 0)) {
-        Some(next) => Ok(Some(next - 1)),
+    let bare_date = pick(a, keys).and_then(Value::as_str).map(str::trim).and_then(quire_base::dates::parse_ymd);
+    match bare_date.and_then(|d| d.tomorrow().ok()).and_then(|d| quire_base::dates::ms_at_offset(d.at(0, 0, 0, 0), 0)) {
+        Some(next_day) => Ok(Some(next_day - 1)),
         None => time_any(a, keys, now_ms),
     }
 }
@@ -371,13 +377,17 @@ mod tests {
     #[test]
     fn until_a_date_means_the_end_of_that_day() {
         let now = 1_000_000_000;
-        let day = 1_793_577_600_000;
+        let start_of_nov_2 = 1_793_577_600_000;
         let until = |t: &str| until_any(&json!({"until": t}), &["until"], now).unwrap();
-        assert_eq!(until("2026-11-02"), Some(day + 86_400_000 - 1));
-        assert_eq!(until("2026-11-02T00:00:00Z"), Some(day), "a full time is that time");
-        assert_eq!(until("1793577600000"), Some(day));
+        assert_eq!(until("2026-11-02"), Some(start_of_nov_2 + 86_400_000 - 1));
+        assert_eq!(until("2026-11-02T00:00:00Z"), Some(start_of_nov_2), "a full time is that time");
+        assert_eq!(until("1793577600000"), Some(start_of_nov_2));
         assert_eq!(until("24h"), Some(now - 86_400_000));
-        assert_eq!(time_any(&json!({"since": "2026-11-02"}), &["since"], now).unwrap(), Some(day), "since: the start of the day");
+        assert_eq!(
+            time_any(&json!({"since": "2026-11-02"}), &["since"], now).unwrap(),
+            Some(start_of_nov_2),
+            "since: the start of the day"
+        );
         assert!(until_any(&json!({"until": "soon"}), &["until"], now).is_err());
     }
 
