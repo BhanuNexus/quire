@@ -408,6 +408,14 @@ fn recording_shows_in_the_status_bar() {
 }
 
 #[test]
+fn a_macro_stops_when_a_selection_cannot_be_replaced_from_an_empty_register() {
+    let mut s = Sim::new("|ab");
+    s.vim.registers.insert('a', Register { text: "v\"zpiX".into(), ..Register::default() });
+    s.run("@a");
+    assert_eq!(s.buf.to_string(), "ab");
+}
+
+#[test]
 fn a_runaway_macro_stops() {
     let mut s = Sim::new("|ab");
     s.vim.registers.insert('a', Register { text: "@a".into(), ..Register::default() });
