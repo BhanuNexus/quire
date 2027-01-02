@@ -47,5 +47,6 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 - A persisted-format change: `docs/formats/<file>.md` and a fixture of the old format. A user-visible change: a changelog bullet.
 
 ## Read first (only when changing that area)
+- `DECISIONS.md` beside this file: git trust, HTML cleaning, secrets, locked folders, sync, AI, imports, keys, reminders, saves.
 - Sync glue: `docs/howto.md` "Change sync", `docs/design/0.12-sync.md` (current), `docs/design/0.14-health-split.md` (the file layout).
 - Locked folders: `docs/design/0.11-secure.md` (current). Saves and quit: `docs/design/0.13.2-ui.md` (record: the code wins).

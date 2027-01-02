@@ -21,7 +21,7 @@ One short section per job: where the code goes, what to register, which test mus
 
 ## Add a dialog
 
-- Implement `OverlayView` in its own `*_ui.rs` file under `apps/quire-desktop/src/`, and open it through `ui_target` in `registry.rs` (`UiTarget::Overlay`) from a command's `UiRequest::Feature`. Do not grow `dialogs.rs` for a new dialog.
+- Implement `OverlayView` in its own `*_ui.rs` file under `apps/quire-desktop/src/`, and open it through `ui_target` in `registry.rs` (`UiTarget::Overlay`) from a command's `UiRequest::Feature`. Do not grow `dialogs/` for a new dialog.
 - Add every interesting state (empty, long text, an error) to `layout_samples` (`registry.rs`). `every_kind_of_dialog_has_a_sample` (`layout_check.rs`) fails while a new `OverlayView` or `Overlay` variant has none.
 - Avoid vertical separators and `available_size()` that fill the height: a dialog then grows on every repaint (`layout_check.rs` explains). `cargo test -p quire-desktop layout_check` runs the check.
 - Build it from `crate::design::parts` and take every size from `crate::design::tokens` ([the design system](design/design-system.md)); `sizes_and_spaces_come_from_the_design_tokens` fails on a number. Look at it with `QUIRE_SHOTS=/tmp/shots QUIRE_SHOT=<name> cargo test -p quire-desktop photograph_every_screen`.
