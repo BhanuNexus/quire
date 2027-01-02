@@ -20,14 +20,15 @@ the agent's steps are replayed, and what `quire-cli` prints is real.
 | Two sessions are open | A change belongs to the session whose command ran | `a_change_belongs_to_the_session_whose_command_ran` |
 | The agent read a page through a shell command, then wrote | The new sentence is marked as resting on that page | `notes_read_through_the_shell_or_grep_count_as_read` |
 | A command only lists or moves files | It doesn't count as reading them | `notes_only_listed_or_moved_do_not_count_as_read` |
+| A note can't be read when the session starts | It is never taken for a new one, so undo doesn't trash it | `a_note_unreadable_at_the_start_is_never_taken_for_one_the_session_made` |
 | A note isn't UTF-8 text | It isn't brought back damaged | `a_version_that_was_not_utf8_is_not_brought_back_damaged` |
 | Guard is turned on and off | Your other Claude Code settings stay | `turning_it_on_and_off_keeps_the_settings_that_were_there` |
 
-The tests are in `apps/quire-cli/src/commands/guard/tests.rs` and `crates/quire-agent/src/tool_watch_tests.rs`. To run them:
+The tests are in `apps/quire-cli/src/commands/guard/tests.rs`, `crates/quire-agent/src/tool_watch_tests.rs` and `crates/quire-agent/src/tests.rs`. To run them:
 
 ```sh
 cargo test -p quire-cli --no-default-features --locked guard
-cargo test -p quire-agent --locked tool_watch
+cargo test -p quire-agent --locked
 ```
 
 ## What it gets wrong

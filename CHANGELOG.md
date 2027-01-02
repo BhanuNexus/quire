@@ -4,6 +4,14 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
+
+### Changed
+
+- **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
+
 ## [0.15.0] - 2027-01-02
 
 Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
@@ -19,7 +27,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 
 ### Added
 
-- **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 - **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
 - **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension, which you add by hand from the `extension` folder for now. Turn it on in Settings → Connections; pages you are signed in to work too.
@@ -43,7 +50,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
 ### Changed
-- **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
 - **Typing and canvas:** in a vault of 10,000 notes a keystroke takes about a fifth of the time to reach the screen, and large canvases pan and zoom more smoothly.
 - **Faster start:** a large vault opens faster, takes less memory and needs a smaller cache: with 10,000 notes, keyword search is ready in about half the time. The first start after updating reads every note once.
 - **Smaller downloads:** the app and `quire-cli` are now one program on Linux and macOS, so a download no longer carries most of the code twice, and the Linux archives are `.tar.xz`. On a Linux machine without sound, the full edition's `quire-cli` needs the `libasound2` package; Quire Lite's does not.

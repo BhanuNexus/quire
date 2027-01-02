@@ -22,7 +22,7 @@ Old versions hold the full text of your notes. In a [locked folder](design/0.11-
 |---|---|
 | Hooks in `<folder>/.claude/settings.local.json`. Your other settings there stay | `quire-cli guard off <folder>` |
 | A version of every note, and the record of each session, in `<folder>/.quire/` | `guard off` leaves it, so that `report`, `why` and `undo` still work. Delete `.quire/` to remove it |
-| If the folder is in a Git repository: three lines in `.git/info/exclude`, which keep `.quire/` and the hooks out of your commits | Delete the lines |
+| If the folder is in a Git repository: three lines in its `.git/info/exclude`, which keep the hooks and `.quire/`, apart from `.quire/shared/`, out of your commits. In a linked worktree, the lines are in the main repository's file and count for all its worktrees | Delete the lines |
 
 Guard runs on your computer and sends nothing. Claude Code itself sends what it reads to its provider, with or without Guard.
 
