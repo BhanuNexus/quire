@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+pub mod arguments;
 pub mod canvas;
 pub mod common;
 pub mod links;
@@ -230,6 +231,13 @@ pub trait Tool: Send + Sync {
     fn call_with(&self, cx: &ToolCx<'_>, ext: &CallExt<'_>, args: &Value) -> ToolOutput {
         let _ = ext;
         self.call(cx, args)
+    }
+}
+
+pub fn call_checked(tool: &dyn Tool, cx: &ToolCx<'_>, ext: &CallExt<'_>, args: &Value) -> ToolOutput {
+    match arguments::check(tool.spec(), args) {
+        Ok(()) => tool.call_with(cx, ext, args),
+        Err(refused) => refused,
     }
 }
 

@@ -196,7 +196,7 @@ impl ToolHost {
         self.refresh();
         let cx = ToolCx::new(&self.vault, &self.index, &self.agent, actor, cancel, true).with_epoch(epoch);
         let ext = CallExt::basic(&self.served, true);
-        let out = tool.call_with(&cx, &ext, args);
+        let out = quire_mcp::tools::call_checked(tool, &cx, &ext, args);
         if epoch.is_some_and(|e| !self.index.still_bound(e)) {
             return ToolOutput::error("vault_switching", VAULT_SWITCHING);
         }
