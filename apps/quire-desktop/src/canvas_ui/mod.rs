@@ -997,8 +997,8 @@ impl CanvasSurface {
         }
     }
 
-    fn paint_edge(&self, painter: &egui::Painter, rect: Rect, e: &Edge, pal: &Palette) {
-        let Some(c) = geom::edge_curve(&self.canvas, e) else { return };
+    fn paint_edge(&self, painter: &egui::Painter, rect: Rect, e: &Edge, (from, to): (geom::Rect, geom::Rect), pal: &Palette) {
+        let c = geom::curve(from, e.from_side.as_deref().and_then(Side::parse), to, e.to_side.as_deref().and_then(Side::parse));
         let color = e.color.as_deref().and_then(Color::parse).map_or(pal.muted, |c| {
             let (r, g, b) = c.rgb();
             Color32::from_rgb(r, g, b)
@@ -1587,10 +1587,16 @@ impl CanvasSurface {
         for i in groups {
             self.paint_node(ui, &painter, ws, rect, i, pal);
         }
+        let mut rects: HashMap<&str, geom::Rect> = HashMap::new();
+        if !self.canvas.edges.is_empty() {
+            for n in &self.canvas.nodes {
+                rects.entry(&n.id).or_insert_with(|| n.rect());
+            }
+        }
         for e in &self.canvas.edges {
-            let (Some(a), Some(b)) = (self.canvas.node(&e.from_node), self.canvas.node(&e.to_node)) else { continue };
-            if view.intersects(a.rect().union(b.rect())) {
-                self.paint_edge(&painter, rect, e, pal);
+            let (Some(a), Some(b)) = (rects.get(e.from_node.as_str()), rects.get(e.to_node.as_str())) else { continue };
+            if view.intersects(a.union(*b)) {
+                self.paint_edge(&painter, rect, e, (*a, *b), pal);
             }
         }
         for i in cards {
