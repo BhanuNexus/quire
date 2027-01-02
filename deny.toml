@@ -1,5 +1,3 @@
-# cargo-deny: keeps dependencies AGPL-compatible, free of known
-# vulnerabilities, and from crates.io only. Run: cargo deny check
 [graph]
 all-features = true
 
@@ -7,43 +5,14 @@ all-features = true
 version = 2
 yanked = "warn"
 ignore = [
-  # zvariant/zbus_names were merged into zbus 6 (not abandoned, no vulnerability).
-  # They come from eframe -> accesskit (Linux screen-reader bridge); this clears
-  # when accesskit moves to zbus 6. Dependabot will raise that upgrade.
-  { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6; transitive via accesskit" },
-  { id = "RUSTSEC-2026-0371", reason = "merged into zbus 6; transitive via accesskit" },
-  { id = "RUSTSEC-2026-0372", reason = "merged into zbus 6; transitive via accesskit" },
-  # chrono and chrono-tz were marked unmaintained on 2026-11-17 (informational, no
-  # vulnerability). Since 0.14 no shipped binary links them: dates are jiff
-  # (quire_base::dates), and chrono is only a dev-dependency, the oracle of the date
-  # format tests (quire-base) and what the rrule oracle (quire-plan, also a
-  # dev-dependency, with chrono-tz) speaks. check-layering.py keeps chrono out of
-  # normal dependencies. Remove these when the oracles go (docs/design/0.14-jiff.md).
-  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; dev-dependency only (test oracles)" },
-  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no vulnerability; dev-dependency only, via the rrule test oracle" },
-  # quire-typeset: pinned by Typst 0.15 / MiTeX 0.2 / mermaid-rs-renderer 0.3.
-  # Checked 2027-01-01: typst 0.15.1, hayagriva 0.10.1, citationberg 0.7.0 and
-  # mitex 0.2.4 are the newest releases, so no parent upgrade removes these.
-  # quick-xml 0.38 (DoS) is reached only through citationberg's CSL parser. Quire
-  # sends Typst a style *name* from a fixed list (BIB_STYLES in
-  # quire-typeset/src/markdown.rs: embedded APA, Chicago author-date, IEEE),
-  # never a CSL file, and user BibTeX goes to biblatex, not to an XML parser.
-  # Note text cannot become Typst code that names another style: text is
-  # escaped (`escape_markup`, `typst_string`), and the one place code is
-  # evaluated, math, gets mitex output in which every `#` from the note is
-  # escaped (test `formula_text_never_becomes_typst_code`); the Typst world
-  # serves no file the note did not put there, and none of them is XML CSL.
-  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 via typst -> hayagriva -> citationberg; only embedded CSL styles are parsed (no user CSL), design 0.9 G.3" },
-  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 via typst -> hayagriva -> citationberg; only embedded CSL styles are parsed (no user CSL), design 0.9 G.3" },
-  # rkyv 0.7 comes from mitex-spec. Its archive reader (`CommandSpec::from_bytes`)
-  # IS called: once, on first use, by mitex-spec-gen's `DEFAULT_SPEC`, on the
-  # `default.rkyv` that mitex's build embeds with `include_bytes!`. mitex uses
-  # it when no spec is passed, and quire-typeset always passes `None`
-  # (math.rs `latex_to_typst`), so the only archive ever read is that fixed,
-  # build-time file; no note, file or network byte reaches rkyv. The crate's
-  # rkyv features are on by default and its parents offer no way to turn them off.
-  { id = "RUSTSEC-2026-0235", reason = "rkyv 0.7 via mitex-spec; the archive reader runs only on mitex's own build-time embedded default spec (Quire passes no spec), never on user data" },
-  # Unmaintained, no vulnerability.
+  { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6, no vulnerability; via eframe -> accesskit (Linux screen readers), goes when accesskit moves to zbus 6" },
+  { id = "RUSTSEC-2026-0371", reason = "merged into zbus 6, no vulnerability; via eframe -> accesskit (Linux screen readers), goes when accesskit moves to zbus 6" },
+  { id = "RUSTSEC-2026-0372", reason = "merged into zbus 6, no vulnerability; via eframe -> accesskit (Linux screen readers), goes when accesskit moves to zbus 6" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; dev-dependency only, as the oracle of the date tests; remove it with the oracle (docs/design/0.14-jiff.md)" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no vulnerability; dev-dependency only, via the rrule test oracle; remove it with the oracle (docs/design/0.14-jiff.md)" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 via typst -> hayagriva -> citationberg; only embedded CSL styles are parsed (no user CSL): docs/design/0.13.1-deps.md" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 via typst -> hayagriva -> citationberg; only embedded CSL styles are parsed (no user CSL): docs/design/0.13.1-deps.md" },
+  { id = "RUSTSEC-2026-0235", reason = "rkyv 0.7 via mitex-spec; the archive reader runs only on mitex's own build-time embedded default spec (Quire passes no spec), never on user data: docs/design/0.13.1-deps.md" },
   { id = "RUSTSEC-2025-0141", reason = "bincode 1 unmaintained; via typst -> syntect" },
   { id = "RUSTSEC-2025-0057", reason = "fxhash unmaintained; via mitex" },
   { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via typst -> hayagriva -> biblatex" },
@@ -56,7 +25,6 @@ ignore = [
 [licenses]
 version = 2
 confidence-threshold = 0.9
-# Everything here is compatible with distributing Quire under AGPL-3.0-or-later.
 allow = [
   "MIT",
   "Apache-2.0",
@@ -78,19 +46,12 @@ allow = [
 ]
 
 [bans]
-# Layering for third-party crates. `wrappers` are the only direct parents
-# allowed; the error names the rule. The workspace's own layering is checked
-# by packaging/check-layering.py. `quire-base` is the planned bottom crate
-# (it holds the shared HTTP client builder): a wrapper not in the graph is
-# harmless until it lands.
 deny = [
   { crate = "egui", wrappers = ["quire-desktop", "eframe", "egui_extras", "egui_commonmark", "egui_commonmark_backend", "egui-winit", "egui_glow"], reason = "quire-desktop only draws; logic goes in quire-app (UI-agnostic)" },
   { crate = "eframe", wrappers = ["quire-desktop"], reason = "only the desktop app draws" },
   { crate = "rfd", wrappers = ["quire-desktop"], reason = "dialogs belong to the desktop adapter" },
   { crate = "axum", wrappers = ["quire-mcp", "quire-web", "quire-sync-server", "quire-cli"], reason = "HTTP servers live in quire-mcp, quire-web and quire-sync-server" },
-  # js-sys took over wasm-bindgen-futures, whose tokio use is for emscripten only, behind an
-  # unstable flag: no target Quire builds for.
-  { crate = "tokio", wrappers = ["quire-mcp", "quire-web", "quire-sync-server", "quire-cli", "axum", "hyper", "hyper-util", "tower", "js-sys"], reason = "no async below the servers (Cargo.toml: future_not_send = allow, 'no async here')" },
+  { crate = "tokio", wrappers = ["quire-mcp", "quire-web", "quire-sync-server", "quire-cli", "axum", "hyper", "hyper-util", "tower", "js-sys"], reason = "no async below the servers (Cargo.toml: future_not_send = allow, 'no async here'); js-sys names it for emscripten only, which Quire never builds for" },
   { crate = "ureq", wrappers = ["quire-ai", "quire-app", "quire-base", "quire-cli", "quire-import", "quire-intel", "quire-mcp", "quire-sync", "quire-web"], reason = "P6: network code only in these crates; a new one needs review" },
   { crate = "typst", wrappers = ["quire-typeset"], reason = "Typst stays behind quire-typeset (full edition only)" },
   { crate = "candle-core", wrappers = ["quire-ai-engine", "candle-nn", "candle-transformers"], reason = "inference only in the engine sidecar process" },

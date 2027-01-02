@@ -1302,6 +1302,11 @@ impl Sem {
     }
 }
 
+const fn fit_time_for_refit_rule(measured: std::time::Duration) -> std::time::Duration {
+    let same_on_every_machine = cfg!(test);
+    if same_on_every_machine { std::time::Duration::ZERO } else { measured }
+}
+
 fn blind_among(sem: &Sem, cur: &SemanticIndex, chunks: &[crate::chunk::Chunk]) -> usize {
     let fresh: Vec<&crate::chunk::Chunk> =
         chunks.iter().filter(|c| !sem.texts_the_fit_saw.contains(&text_hash_where_a_collision_is_harmless(&c.text))).collect();
@@ -1405,7 +1410,7 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
     }
     sem.blind_since_fit = 0;
     sem.texts_the_fit_saw = texts_the_fit_saw;
-    sem.fit_took = sem.fitted_at.duration_since(started);
+    sem.fit_took = fit_time_for_refit_rule(sem.fitted_at.duration_since(started));
     built
 }
 

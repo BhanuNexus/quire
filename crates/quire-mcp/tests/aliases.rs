@@ -74,7 +74,7 @@ fn read_tool_spellings() -> Vec<Spellings> {
         },
         Spellings {
             tool: "ask",
-            other_args: json!({"question": "shared words", "mode": "extract"}),
+            other_args: json!({"question": "shared words", "mode": "extractive"}),
             canon: ("limit", [json!(1), json!(4)]),
             old: ("k", [json!(1), json!(4)]),
         },

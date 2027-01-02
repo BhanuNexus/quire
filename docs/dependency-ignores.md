@@ -1,6 +1,6 @@
 # Dependency ignores
 
-Two places tell a tool to leave a dependency alone: the advisory ignores in `deny.toml` and the `ignore` list in `.github/dependabot.yml`. This page says, for each one, why it is there and what lifts it. The reasons themselves are in the comments of those files and in `docs/design/0.13.1-deps.md`.
+Two places tell a tool to leave a dependency alone: the advisory ignores in `deny.toml` and the `ignore` list in `.github/dependabot.yml`. This page says, for each one, why it is there and what lifts it. The reasons themselves are in the `reason` fields of `deny.toml`, in `.github/AGENTS.md` and in `docs/design/0.13.1-deps.md`.
 
 `cargo deny check advisories` runs on every push and pull request (CI's `deny` job) and every Monday (`.github/workflows/audit.yml`), so a new advisory is seen within a week even when nobody pushes.
 

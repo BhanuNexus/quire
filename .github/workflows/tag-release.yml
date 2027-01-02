@@ -1,32 +1,3 @@
-# Start a release from the Actions tab (handy from a phone):
-# Actions → Tag release → Run workflow on main, and type the version.
-#
-# From a terminal, the same:
-#   gh api repos/BhanuNexus/quire/actions/workflows/tag-release.yml/dispatches \
-#     -f ref=main -f 'inputs[version]=X.Y.Z'
-# Add -f 'inputs[check_only]=true' to run only the checks below and create nothing.
-#
-# The `tag-guard` job runs first and creates nothing. A tag can be used once
-# (a failed release run cannot be repeated on the same version), so everything
-# that can be known before the tag exists is checked here:
-#   * the version matches Cargo.toml and has a CHANGELOG.md section;
-#   * CI passed on the commit: the CI and CodeQL workflows succeeded on its push
-#     and every check-run of those two runs finished with success or skipped
-#     (packaging/check-ci-green.sh; other check-runs are information only);
-#   * the Flatpak builder image is the digest recorded in
-#     packaging/flatpak/builder-image.digest (the Release workflow stops on a
-#     mismatch, dry run or not);
-#   * the on-device models are pinned, when the Release workflow requires it.
-# Only then does `tag` create the annotated tag `vX.Y.Z` on the commit that was
-# checked (the main commit this run was started on) and start the Release workflow
-# on it. (A tag created with the workflow token doesn't trigger other workflows
-# by itself, so Release is started explicitly.)
-#
-# The tagger is the author of the tagged commit, so the tag is credited to the
-# person who wrote the release commit rather than to whoever pressed the button.
-#
-# Pushing a tag yourself (`git tag -a vX.Y.Z && git push origin vX.Y.Z`) still
-# works and does the same thing, without these checks.
 name: Tag release
 
 on:
@@ -82,14 +53,12 @@ jobs:
             exit 1
           fi
           packaging/release-notes.sh "$VERSION" > /dev/null
-      - name: The tag doesn't exist yet
+      - name: The tag doesn't exist yet (only a 404 says so)
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           REPO: ${{ github.repository }}
         run: |
-          # Only "404 Not Found" means the tag is free; any other answer (a 5xx,
-          # a rate limit, no permission) is an error, not a free tag.
           if out="$(gh api "repos/$REPO/git/ref/tags/v$VERSION" --silent 2>&1)"; then
             echo "::error::v$VERSION already exists (a tag is never reused: pick the next version)"
             exit 1
@@ -128,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Create the tag
+      - name: Create the tag on the commit the guard checked, credited to its author
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -144,7 +113,6 @@ jobs:
             exit 1
           fi
           sha="$(git rev-parse HEAD)"
-          # The commit the guard checked is the commit that is tagged.
           if [ "$sha" != "$CHECKED_SHA" ]; then
             echo "::error::Checked out $sha, but the guard checked $CHECKED_SHA"
             exit 1

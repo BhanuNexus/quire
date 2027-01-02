@@ -1,21 +1,3 @@
-# Mutation testing (cargo-mutants): change the code a little (`>` to `>=`, delete
-# a match arm) and see whether a test notices. A mutant no test catches is a line
-# whose behaviour nothing checks, which is exactly the mistake an edit makes.
-#
-#   * Pull requests: only the lines the pull request changes (`--in-diff`), in the
-#     pure-logic crates below, whose tests are fast. ADVISORY: the job may fail
-#     (`continue-on-error`) and is not a required check; missed mutants are listed
-#     in the job summary. Make it required, as "no missed mutants in changed
-#     lines", once it has run clean for two weeks (the owner's call: branch
-#     protection).
-#   * Weekly: all of quire-markdown (about 4,000 mutants, hours when run one after
-#     another), in 16 shards that run side by side, each one mutant at a time
-#     (-j1) under an 8 GiB address-space limit, so a mutant that loops while it
-#     allocates fails its test (caught) instead of taking the runner's memory.
-#     Results are artifacts. Run by hand (workflow_dispatch), `shard` picks one
-#     shard (0 to 15) to try a change on, or `all`.
-#
-# Settings: .cargo/mutants.toml.
 name: Mutants
 
 on:
@@ -53,7 +35,6 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Advisory: a failure here (missed mutants, or the time limit) never blocks.
     continue-on-error: true
     permissions:
       contents: read # check out the code
@@ -76,7 +57,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: git diff "$BASE...$HEAD" -- crates/quire-markdown crates/quire-import crates/quire-canvas > git.diff
-      - name: Mutate those lines
+      - name: Mutate those lines (advisory)
         run: >-
           cargo mutants --no-shuffle -vV --in-diff git.diff -j2
           -p quire-markdown -p quire-import -p quire-canvas
@@ -111,7 +92,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every shard, or the one picked when run by hand.
         shard: ${{ fromJSON((!inputs.shard || inputs.shard == 'all') && '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]' || format('[{0}]', inputs.shard)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,13 +106,9 @@ jobs:
       - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: cargo-mutants@27.1.0
-      - name: All of quire-markdown, one sixteenth
+      - name: All of quire-markdown, one sixteenth (missed mutants are a result, not a failure)
         env:
           SHARD: ${{ matrix.shard }}
-        # Exit status 2 (missed mutants) is the result, not a failure of the job:
-        # the lists are in the artifact and the summary. 1 and 4 are real errors.
-        # The address-space limit (KiB) holds for rustc and the tests alike: well above
-        # what either needs, well below the runner's 16 GB.
         run: |
           ulimit -v 8388608
           status=0

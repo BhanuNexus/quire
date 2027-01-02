@@ -4,17 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Security updates have their own limit (they are not held back by the
-    # version-update limit), but a low cap here lets a few big rendering bumps
-    # fill the queue; keep room for the rest.
     open-pull-requests-limit: 10
     groups:
       egui:
-        # vello_cpu and skrifa follow the versions epaint uses (one copy of each).
         patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor", "vello*", "skrifa"]
-      # Heavy rendering and model crates: one reviewed PR each family, so a
-      # breaking change in one (pixel or text output, models) does not hold up
-      # the small updates, and the small updates do not hide it.
       rendering:
         patterns: ["resvg", "usvg", "tiny-skia*", "hayro*", "read-fonts", "fontdb", "typst*", "krilla*", "mermaid-rs-renderer", "mitex*"]
       ocr-models:
@@ -22,17 +15,11 @@ updates:
       minor-and-patch:
         update-types: ["minor", "patch"]
         exclude-patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor", "resvg", "usvg", "tiny-skia*", "hayro*", "skrifa", "read-fonts", "fontdb", "vello*", "typst*", "krilla*", "mermaid-rs-renderer", "mitex*", "rten*", "ocrs", "candle-*", "tokenizers"]
-    # These follow the versions Typst pins (Typst 0.15: hayro 0.7, resvg and
-    # usvg 0.47). A newer one next to Typst's copy puts two PDF/SVG stacks in
-    # the full edition (+3 MiB, over its size budget). Lift this when a Typst
-    # release moves to hayro 0.8 and resvg 0.49 or later, and bump them together.
     ignore:
       - dependency-name: "hayro"
       - dependency-name: "hayro-interpret"
       - dependency-name: "resvg"
       - dependency-name: "usvg"
-      # candle-core 0.11 links tokenizers 0.23; 1.0 beside it is two copies in the
-      # AI engine. Lift this, and bump both, when candle moves to tokenizers 1.
       - dependency-name: "tokenizers"
         update-types: ["version-update:semver-major"]
     labels: ["dependencies"]
@@ -41,13 +28,9 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # init and analyze must run the same version: one PR for both.
       codeql:
         patterns: ["github/codeql-action/*"]
     labels: ["dependencies"]
-  # The Flatpak cargo-sources generator's Python packages. Dependabot can
-  # propose a version; requirements.txt is regenerated with every file's
-  # hash by packaging/flatpak/pin-requirements.py (change the version there).
   - package-ecosystem: pip
     directory: /packaging/flatpak
     schedule:

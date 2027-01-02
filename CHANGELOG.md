@@ -18,6 +18,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
 - **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
+- **Agents in a shell:** `quire-cli mcp call <vault> <tool> '{…}'` calls any of the tools AI apps get over MCP and prints the result as JSON, under the same policy. `quire-cli mcp tools` lists them with their arguments.
 
 ### Security
 - **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.
@@ -35,6 +36,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Screen readers and keyboard:** list rows, tabs, icon buttons, text fields, lists to choose from, colours and calendar days now announce what they are, and the ones Quire draws itself show which has the keyboard focus.
 - **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
+- **Agent tools:** an argument a tool doesn't know, or a value of the wrong type, is refused with the nearest right name. Before, it was ignored, so a mistyped `folder` searched the whole vault.
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.

@@ -118,11 +118,13 @@ fn script_checks(root: &Path) -> Result<Vec<Check>, String> {
     .map(|(name, command)| Check::new(name, command))
     .into();
     checks.push(Check::new("shell scripts", &format!("shellcheck --severity=error {shell_scripts}")));
-    checks.push(Check {
-        name: "comments",
-        command: vec![this_program.display().to_string(), "comments".into()],
-        warnings_fail_rustdoc: false,
-    });
+    for own_command in ["comments", "guides"] {
+        checks.push(Check {
+            name: own_command,
+            command: vec![this_program.display().to_string(), own_command.into()],
+            warnings_fail_rustdoc: false,
+        });
+    }
     Ok(checks)
 }
 

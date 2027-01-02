@@ -6,7 +6,8 @@ use std::net::IpAddr;
 
 use quire_mcp::consent::ConsentStore;
 use quire_mcp::tokens::{Kind, Scopes, TokenStore, parse_expiry};
-use quire_mcp::{Server, ServerConfig};
+use quire_mcp::{Server, ServerConfig, ToolRegistry};
+use serde_json::{Value, json};
 
 use super::{CliCommand, arg};
 
@@ -15,6 +16,9 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     rank: 14,
     usage: "  quire-cli mcp       <vault> [--allow-write] [--client KEY]  MCP server on stdio for AI assistants (read-only by default;
                       with --allow-write, writes follow the vault's agent policy: direct in wiki/, suggestions elsewhere)
+  quire-cli mcp tools [<tool>]                        the tools as JSON: names and what each does, or one with its arguments
+  quire-cli mcp call  <vault> <tool> ['{…}' | -] [--text] [--allow-write] [--client KEY]   one tool call, its result as JSON;
+                      the arguments are a JSON object, or - to read it from stdin
   quire-cli mcp serve-http <vault> [--port N] [--bind ADDR] [--public-url URL]   MCP over HTTP with sign-in (127.0.0.1:7311)
   quire-cli mcp requests | approve <id> | deny <id>    answer an app's request to connect over HTTP
   quire-cli mcp token create --name N --scope notes:read[,notes:propose,notes:write,notes:ask] [--expires 30d] | list | revoke <name>",
@@ -36,12 +40,14 @@ fn now() -> i64 {
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
     let a_vault_folder_has_that_name = std::path::Path::new(first).is_dir();
-    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token") && !a_vault_folder_has_that_name;
+    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token" | "tools" | "call") && !a_vault_folder_has_that_name;
     if !sub {
         return stdio(args);
     }
     match first {
         "serve-http" => serve_http(args),
+        "tools" => tools(args),
+        "call" => call(args),
         "approve" | "deny" => {
             let id = arg(args, 2)?;
             let r = consent()?.decide(id, first == "approve", now())?;
@@ -71,18 +77,24 @@ fn tokens() -> Result<TokenStore, String> {
 }
 
 fn stdio(args: &[String]) -> Result<(), String> {
-    let allow_write = has(args, "--allow-write");
-    let client_key = flag(args, "--client").map(str::to_string);
-    if let Some(k) = &client_key {
-        quire_mcp::server::client_actor_id(k)?;
-    }
-    if allow_write {
+    if has(args, "--allow-write") {
         eprintln!(
             "quire mcp: since Quire 0.9, --allow-write writes per the vault's agent policy: directly in wiki/, as suggestions you review in Quire elsewhere."
         );
     }
+    let srv = server_on_this_computer(args, arg(args, 1)?)?;
+    srv.start_pump();
+    let stdin = std::io::stdin();
+    srv.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())
+}
+
+fn server_on_this_computer(args: &[String], vault: &str) -> Result<Server, String> {
+    let client_key = flag(args, "--client").map(str::to_string);
+    if let Some(k) = &client_key {
+        quire_mcp::server::client_actor_id(k)?;
+    }
     let cfg = ServerConfig {
-        allow_write,
+        allow_write: has(args, "--allow-write"),
         client_key,
         allow_private_urls: has(args, "--allow-private-urls"),
         prompts: quire_assistant::prompts::mcp_defs(),
@@ -90,13 +102,79 @@ fn stdio(args: &[String]) -> Result<(), String> {
         index_cache: !super::no_cache(),
         ..ServerConfig::default()
     };
-    let srv = Server::open_with(arg(args, 1)?, cfg)?;
-    if let Some(revoked_or_ai_off) = srv.refusal() {
-        return Err(format!("quire mcp: {revoked_or_ai_off}"));
+    let srv = Server::open_with(vault, cfg)?;
+    match srv.refusal() {
+        Some(revoked_or_ai_off) => Err(format!("quire mcp: {revoked_or_ai_off}")),
+        None => Ok(srv),
     }
-    srv.start_pump();
-    let stdin = std::io::stdin();
-    srv.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())
+}
+
+fn tools(args: &[String]) -> Result<(), String> {
+    let registry = ToolRegistry::standard();
+    let shown = match args.get(2) {
+        None => registry.all().map(|tool| json!({ "name": tool.spec().name, "title": tool.spec().title })).collect(),
+        Some(name) => {
+            let tool = registry.get(name).ok_or_else(|| super::usage_error(no_such_tool(name)))?;
+            let spec = tool.spec();
+            json!({
+                "name": spec.name, "title": spec.title, "description": spec.description,
+                "inputSchema": spec.input_schema, "outputSchema": spec.output_schema,
+            })
+        }
+    };
+    println!("{shown:#}");
+    Ok(())
+}
+
+fn no_such_tool(name: &str) -> String {
+    format!("quire-cli mcp: no tool called “{name}”. Run `quire-cli mcp tools` for the names.")
+}
+
+fn call(args: &[String]) -> Result<(), String> {
+    let (vault, tool) = (arg(args, 2)?, arg(args, 3)?);
+    if ToolRegistry::standard().get(tool).is_none() {
+        return Err(super::usage_error(no_such_tool(tool)));
+    }
+    let given = args.get(4).filter(|word| *word == "-" || !word.starts_with("--"));
+    let arguments = tool_arguments(given.map(String::as_str), std::io::stdin().lock()).map_err(super::usage_error)?;
+    let result = server_on_this_computer(args, vault)?.call_once("quire-cli", tool, &arguments)?;
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    let failed = result["isError"] == true;
+    if has(args, "--text") && !failed {
+        println!("{text}");
+        return Ok(());
+    }
+    println!("{:#}", as_one_object(&result["structuredContent"], text, failed));
+    if failed { Err(format!("{tool}: {text}")) } else { Ok(()) }
+}
+
+fn tool_arguments(given: Option<&str>, mut stdin: impl std::io::Read) -> Result<Value, String> {
+    let text = match given {
+        None => return Ok(json!({})),
+        Some("-") => {
+            let mut text = String::new();
+            stdin.read_to_string(&mut text).map_err(|e| format!("quire-cli mcp: couldn't read the arguments from stdin: {e}"))?;
+            text
+        }
+        Some(text) => text.to_string(),
+    };
+    match serde_json::from_str(&text) {
+        Ok(Value::Object(fields)) => Ok(Value::Object(fields)),
+        Ok(_) => Err("quire-cli mcp: the arguments must be one JSON object, such as '{\"query\": \"rope\"}'".into()),
+        Err(e) => Err(format!("quire-cli mcp: the arguments aren't JSON: {e}. Put them in single quotes, or use - and stdin.")),
+    }
+}
+
+fn as_one_object(structured: &Value, text: &str, failed: bool) -> Value {
+    match structured {
+        Value::Object(fields) if failed => {
+            let mut fields = fields.clone();
+            fields.insert("message".into(), text.into());
+            Value::Object(fields)
+        }
+        Value::Object(_) => structured.clone(),
+        _ => json!({ "text": text }),
+    }
 }
 
 fn serve_http(args: &[String]) -> Result<(), String> {

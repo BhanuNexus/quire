@@ -1,8 +1,3 @@
-# Weekly: the property tests of quire-markdown (front matter, tidying, the text
-# scanners) at 50,000 cases each. Normal CI runs the default 256, about a second
-# (crates/quire-markdown/tests/props.rs). A failing case shrinks to a small
-# input and proptest saves it to tests/props.proptest-regressions: copy that
-# line from the log into the file, fix the bug, and commit both.
 name: Proptest
 
 on:

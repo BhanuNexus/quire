@@ -312,6 +312,21 @@ impl Server {
         self.core.handle(msg, conn, cancel)
     }
 
+    pub fn call_once(&self, caller: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": tool, "arguments": arguments,
+                "_meta": { protocol::META_VERSION: MODERN, protocol::META_CLIENT_INFO: { "name": caller, "version": env!("CARGO_PKG_VERSION") } },
+            },
+        });
+        match self.handle(&request, &Conn::stdio(self.new_conn()), &CancelFlag::new()) {
+            Reply::Response(mut response) if response["result"].is_object() => Ok(response["result"].take()),
+            Reply::Response(response) => Err(response["error"]["message"].as_str().unwrap_or("the call was refused").to_string()),
+            _ => Err("the call got no answer".into()),
+        }
+    }
+
     pub fn serve(&self, input: impl std::io::BufRead, output: impl std::io::Write + Send) -> std::io::Result<()> {
         crate::stdio::serve(self, input, output)
     }
@@ -599,7 +614,7 @@ impl Core {
             pdf_indexing: self.pdf_indexing.in_progress(),
         };
         let out = match self.registry.get(name) {
-            Some(t) if grant.allows(t.spec().access) => t.call_with(&cx, &ext, &args),
+            Some(t) if grant.allows(t.spec().access) => crate::tools::call_checked(t, &cx, &ext, &args),
             Some(t) => ToolOutput::error("denied_by_policy", self.denied_message(conn, name, t.spec().access, grant)),
             None => unknown_tool(name),
         };

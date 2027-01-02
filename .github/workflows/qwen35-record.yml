@@ -1,25 +1,3 @@
-# By hand: Qwen 3.5's speed and memory record and the reference check of a
-# Qwen 3.5 GGUF (docs/design/0.14-local-ai.md sections 3.3 and 3.6).
-#
-# check = speed: the engine's `spike` example makes random weights in the
-#   released 4B or 9B shapes and measures loading, reading 256, 1,024 and
-#   2,000-token prompts, writing, and peak memory. The numbers (with the
-#   runner's CPU, cores and memory) go to the job summary and an artifact;
-#   copy them into docs/formats/model-catalog.md. A record, not a gate. The
-#   owner's reference machine is GitHub's hosted 4-core Linux runner, which is
-#   what `ubuntu-latest` gives a public repository (a private one gets 2 cores:
-#   pass a larger runner's label).
-# check = reference: downloads the GGUF (a `resolve/<commit>/` URL) and Qwen's
-#   own repository at a commit, then runs packaging/check-model-reference.py.
-#   The record (packaging/model-checks/<id>.toml) is the artifact; review it
-#   and commit it with the pin. The bf16 reference needs about 10 GB of memory
-#   for 4B; 9B needs about 24 GB, more than ubuntu-latest has.
-#
-# Also weekly (speed for 4B and 9B) and on pull requests that change the
-# engine (4B only): packaging/qwen35-perf.py adds the memory rows of
-# docs/design/0.14-local-ai.md section 2 (peak memory at a 2,000-token prompt:
-# 3.5 GB for 4B, 7.5 GB for 9B) to the summary. They report only until the
-# frame adopts them; speed is never judged.
 name: Qwen 3.5 record
 
 on:
@@ -100,20 +78,18 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Build the spike example
         run: cargo build --release --locked -p quire-ai-engine --example spike
-      - name: Fetch the GGUF and Qwen's repository
+      - name: Fetch the GGUF and Qwen's repository, each at a full commit
         env:
           SIZE: ${{ inputs.size }}
           GGUF_URL: ${{ inputs.gguf_url }}
           REF_COMMIT: ${{ inputs.reference_commit }}
         run: |
-          # A commit is 40 hex characters: a branch name would let the file change under the record.
           if ! printf '%s' "$GGUF_URL" | grep -Eq '^https://huggingface\.co/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/[0-9a-f]{40}/[A-Za-z0-9._/-]+\.gguf$'; then
             echo "gguf_url must be https://huggingface.co/<owner>/<repo>/resolve/<40-hex commit>/<file>.gguf"; exit 1
           fi
           if ! printf '%s' "$REF_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "reference_commit must be a 40-hex commit"; exit 1
           fi
-          # The record's id from the file actually fetched: qwen3.5-<size>-<quant>.
           QUANT=$(basename "$GGUF_URL" .gguf | grep -Eio 'q[0-9]_[a-z0-9_]+$' | tr -d '_' | tr '[:upper:]' '[:lower:]')
           if [ -z "$QUANT" ]; then echo "can't tell the quantization from $GGUF_URL"; exit 1; fi
           echo "MODEL_ID=qwen3.5-$SIZE-$QUANT" >> "$GITHUB_ENV"
@@ -125,7 +101,6 @@ jobs:
           echo "REF_REPO=$REPO" >> "$GITHUB_ENV"
           python3 -c 'import sys; from huggingface_hub import snapshot_download as s; s(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3])' \
             "$REPO" "$REF_COMMIT" "$RUNNER_TEMP/reference"
-          # The engine reads Qwen's own tokenizer, as the catalog row pins it.
           cp "$RUNNER_TEMP/reference/tokenizer.json" "$RUNNER_TEMP/gguf/tokenizer.json"
       - name: Compare
         env:

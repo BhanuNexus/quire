@@ -38,6 +38,8 @@ Edition: both (P5). HTTP servers (`axum`, `tokio`) are allowed here by `deny.tom
   and `truncated`, and a list with an order pages by key (`bounds::keyset`: the cursor carries the last row's key). A long
   read takes `max_tokens` and a cursor. [test] `every_list_tool_is_bounded_or_a_known_gap`,
   `lists_page_to_the_end_without_repeats_or_gaps` (`tests/tool_contract.rs`)
+- A tool runs through `tools::call_checked`, which refuses unknown arguments and wrong types by the tool's own input schema. A
+  renamed argument keeps its old name in `OLD_NAMES` (`tools/arguments.rs`). [test] `every_example_in_a_description_is_accepted`
 - Write tools are not listed to clients without a write grant (`ToolRegistry::offered`). [test] `order_is_fixed_and_names_unique`
 
 ## Do not

@@ -21,6 +21,11 @@ version, and lets the person undo anything you did.
 3. Start a task with `begin_run` and pass its `run` id to every write, so the
    person can review, accept or undo the task as one.
 
+With a shell and no MCP client, every tool works as
+`quire-cli mcp call <vault> <tool> '{"query": "…"}'` and prints JSON;
+`quire-cli mcp tools <tool>` shows a tool's arguments. Add `--allow-write` to
+change or suggest something.
+
 ## Zones
 
 | Zone | You may |

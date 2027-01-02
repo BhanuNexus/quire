@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::comment_count::{Language, comment_lines};
-use crate::rust_code;
+use crate::{named_tests, rust_code};
 
 pub(crate) type LinesByArea = BTreeMap<String, usize>;
 
 const AREAS_SPLIT_BY_SUBFOLDER: [&str; 3] = ["apps", "crates", "tools"];
+const GUIDES: [&str; 2] = ["*AGENTS.md", "*DECISIONS.md"];
 const FIXTURE_FOLDERS: [&str; 3] = ["fixtures", "testdata", "regressions"];
 
 pub(crate) fn root() -> Result<PathBuf, String> {
@@ -53,6 +54,19 @@ pub(crate) fn rust_files_with_changed_code(root: &Path, since: &str) -> Result<V
         }
     }
     Ok(changed)
+}
+
+pub(crate) fn tests_named_but_missing(root: &Path) -> Result<Vec<named_tests::Missing>, String> {
+    let sources: Vec<(String, String)> =
+        files(root, "*.rs")?.into_iter().map(|path| read(root, &path).map(|source| (path, source))).collect::<Result<_, _>>()?;
+    let code = named_tests::Code::new(sources.iter().map(|(path, source)| (path.clone(), source.as_str())));
+    let mut missing = Vec::new();
+    for pattern in GUIDES {
+        for guide in files(root, pattern)? {
+            missing.extend(named_tests::missing(&guide, &read(root, &guide)?, &code));
+        }
+    }
+    Ok(missing)
 }
 
 pub(crate) fn files(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
