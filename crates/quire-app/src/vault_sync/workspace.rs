@@ -249,11 +249,11 @@ impl Workspace {
             std::thread::Builder::new()
                 .name("quire-sync-shared".into())
                 .spawn(move || {
-                    let _ = tx.send(raise_min_reader(&cfg));
+                    crate::dropped::unheard(tx.send(raise_min_reader(&cfg)));
                 })
                 .expect("the system starts a thread");
         } else {
-            let _ = tx.send(Ok(()));
+            crate::dropped::unheard(tx.send(Ok(())));
         }
         Ok(rx)
     }
@@ -332,7 +332,7 @@ impl Workspace {
         std::thread::Builder::new()
             .name("quire-sync-test".into())
             .spawn(move || {
-                let _ = tx.send(sync_test(&target));
+                crate::dropped::unheard(tx.send(sync_test(&target)));
             })
             .expect("the system starts a thread");
         rx
@@ -355,7 +355,7 @@ impl Workspace {
         std::thread::Builder::new()
             .name("quire-sync-secret".into())
             .spawn(move || {
-                let _ = tx.send(sync_set_remote_secret_at(&root, &secret));
+                crate::dropped::unheard(tx.send(sync_set_remote_secret_at(&root, &secret)));
             })
             .expect("the system starts a thread");
         Ok(rx)
@@ -392,7 +392,7 @@ impl Workspace {
                 );
                 let link = link.map(|l| l.with_keys(&keys));
                 let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys, load_state(&root, &cfg));
-                let _ = tx.send(link.and_then(|l| engine.history(l.transport(), &path).map_err(|e| e.to_string())));
+                crate::dropped::unheard(tx.send(link.and_then(|l| engine.history(l.transport(), &path).map_err(|e| e.to_string()))));
             })
             .expect("the system starts a thread");
         Some(rx)

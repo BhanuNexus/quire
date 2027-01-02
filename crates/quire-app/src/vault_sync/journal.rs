@@ -166,9 +166,9 @@ pub(super) fn power_cut() {
     inject(None, false);
     for (path, (len, entry)) in DISK.with(|d| std::mem::take(&mut d.borrow_mut().files)) {
         if !entry {
-            let _ = std::fs::remove_file(&path);
+            crate::dropped::leftover(std::fs::remove_file(&path));
         } else if std::fs::metadata(&path).is_ok_and(|m| m.len() > len) {
-            let _ = OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len));
+            OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len)).unwrap();
         }
     }
 }

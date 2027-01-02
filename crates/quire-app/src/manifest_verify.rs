@@ -100,7 +100,11 @@ pub(crate) fn first_seen(dir: &Path, now_ms: i64) -> i64 {
         return t;
     }
     // Not recorded (a read-only state folder): counted from this start.
-    let _ = quire_base::fs::write_atomic(&dir.join(FIRST_FILE), now_ms.to_string().as_bytes(), quire_base::fs::Options::STATE);
+    crate::dropped::cache(quire_base::fs::write_atomic(
+        &dir.join(FIRST_FILE),
+        now_ms.to_string().as_bytes(),
+        quire_base::fs::Options::STATE,
+    ));
     now_ms
 }
 
@@ -152,7 +156,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) {
         {
             // Not recorded (a read-only state folder): it runs again at the
             // next start once idle, which costs reading the notes, never a result.
-            let _ = record(dir, started);
+            crate::dropped::cache(record(dir, started));
         }
     }
     if ws.verify.retry_at.is_some_and(|r| now < r) {

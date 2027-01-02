@@ -738,9 +738,11 @@ impl Workspace {
             || {
                 if let Some(p) = &file {
                     if let Some(dir) = p.parent() {
+                        #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
                         let _ = std::fs::create_dir_all(dir);
                     }
                     let json = serde_json::to_string(&Baseline { day: day.clone(), words: words_now }).unwrap_or_default();
+                    #[expect(clippy::let_underscore_must_use, reason = "not saved, today's word count starts again at the next start")]
                     let _ = crate::atomic::write(p, json.as_bytes(), false);
                 }
                 words_now

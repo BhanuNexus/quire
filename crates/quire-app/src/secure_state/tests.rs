@@ -929,7 +929,7 @@ impl quire_vault::Storage for Gate {
         if quire_vault::lock::is_encrypted_name(p.as_str())
             && let Some(go) = self.go.lock().unwrap().take()
         {
-            let _ = go.recv();
+            go.recv().unwrap();
         }
         self.inner.write_bytes_if(p, still, b)
     }

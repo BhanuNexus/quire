@@ -350,6 +350,10 @@ fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, Strin
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if started.elapsed() > TIMEOUT => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the error below says git was stopped; one that can't be is left to the system"
+                )]
                 let _ = child.kill().and_then(|()| child.wait());
                 return Err(format!("git {} took longer than {} s and was stopped", args.first().unwrap_or(&""), TIMEOUT.as_secs()));
             }
@@ -645,7 +649,7 @@ fn spawn(ws: &mut Workspace, op: Op) {
     let message = st.prefs.message.clone();
     let tx = st.tx.clone();
     let started = std::thread::Builder::new().name("quire-git".into()).spawn(move || {
-        let _ = tx.send(run_op(&trust, found.as_ref(), &vault, op, &message));
+        crate::dropped::unheard(tx.send(run_op(&trust, found.as_ref(), &vault, op, &message)));
     });
     if let Err(e) = started {
         ws.features.git.busy.pop();
@@ -1500,7 +1504,7 @@ mod tests {
         sh(&r, &["commit", "-q", "-m", "gitlink"]);
         std::fs::write(x.join("B.md"), "# B2\n").unwrap();
         std::fs::write(r.join("C.md"), "# C\n").unwrap();
-        let _ = std::fs::remove_file(&marker);
+        crate::dropped::leftover(std::fs::remove_file(&marker));
         ws.features.git.status_at = None;
         wait(&mut ws, Instant::now());
         wait(&mut ws, Instant::now());

@@ -359,6 +359,7 @@ impl Session {
             // gives a device one token only.
             let mut h = Hardening::load(&self.root);
             h.device_token = true;
+            #[expect(clippy::let_underscore_must_use, reason = "noted again the next time sync starts")]
             let _ = h.save(&self.root);
             return;
         }
@@ -379,6 +380,7 @@ impl Session {
         let mut h = Hardening::load(&self.root);
         let policy = h.policy();
         h.last_compact = quire_base::time::now_ms().div_euclid(1000);
+        #[expect(clippy::let_underscore_must_use, reason = "not noted, the next start compacts again")]
         let _ = h.save(&self.root);
         let out = match &self.link {
             Link::Server(_) => return Ok("A sync server compacts its own history (QUIRE_SYNC_KEEP_DAYS on the server).".into()),
@@ -409,6 +411,7 @@ impl Session {
         if quire_base::time::now_ms().div_euclid(1000) - h.last_compact < 24 * 3600 {
             return;
         }
+        #[expect(clippy::let_underscore_must_use, reason = "tried again a day later; \"Compact now\" says what fails")]
         let _ = self.compact(false);
     }
 
@@ -436,7 +439,7 @@ impl Session {
         self.refresh_keys();
         if let Some(why) = self.key_stuck.clone() {
             let status = SyncStatus::Error(why);
-            let _ = LastPass::record(&self.root, &status, None);
+            note_pass(&self.root, &status, None);
             return Pass { status, report: None, again: poll.max(Duration::from_mins(5)) };
         }
         if self.shares_state() {
@@ -458,7 +461,7 @@ impl Session {
         if let Err(e) = begin_pass(&mut self.store) {
             // Never read as "every note was deleted here" (0.13.2).
             let status = SyncStatus::Error(quire_sync::SyncError::List(e).to_string());
-            let _ = LastPass::record(&self.root, &status, None);
+            note_pass(&self.root, &status, None);
             return Pass { status, report: None, again: poll.min(Duration::from_secs(30)) };
         }
         if verifying {
@@ -548,7 +551,7 @@ impl Session {
         match &res {
             // Sent, or nothing to send any more (the notes came back).
             Ok(_) if held.is_some() => {
-                let _ = std::fs::remove_file(sync_dir(root).join(HELD_DELETES));
+                crate::dropped::leftover(std::fs::remove_file(sync_dir(root).join(HELD_DELETES)));
             }
             Err(quire_sync::SyncError::ManyDeletes { notes, .. }) => {
                 held_unsaved = HeldDeletes::new(notes, false).keep(root, held.as_ref()).err();
@@ -652,7 +655,7 @@ impl Session {
         };
         self.quiet = report.is_none() && matches!(status, SyncStatus::Synced(_));
         self.save_manifest();
-        let _ = LastPass::record(&self.root, &status, report.as_ref());
+        note_pass(&self.root, &status, report.as_ref());
         Pass { status, report, again }
     }
 }
@@ -726,6 +729,14 @@ pub fn export_review(agent: &quire_agent::AgentStore) -> usize {
 /// resolve them here. Never writes a note.
 pub fn import_review(agent: &quire_agent::AgentStore) -> quire_agent::ImportReport {
     agent.import_shared()
+}
+
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "only `sync status` reads it: the pass's status is told here, and the next pass writes it"
+)]
+fn note_pass(root: &Path, status: &SyncStatus, report: Option<&Report>) {
+    let _ = LastPass::record(root, status, report);
 }
 
 /// What the last pass on this device did, in `.quire/sync/last.json`, for

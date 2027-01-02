@@ -168,6 +168,13 @@ impl Document {
         Ok(())
     }
 
+    /// [`Document::apply`] for an edit worked out from this very buffer, so its
+    /// ranges fit. One that doesn't is a bug, and changes nothing.
+    pub(crate) fn apply_own(&mut self, tx: Transaction, kind: EditKind) {
+        let applied = self.apply(tx, kind);
+        debug_assert!(applied.is_ok(), "{applied:?}");
+    }
+
     fn bump(&mut self, now: Instant) {
         self.revision += 1;
         self.last_edit = Some(now);
@@ -205,7 +212,8 @@ impl Document {
         for tx in &step.transactions {
             deltas.extend(tx.line_deltas(&self.buffer));
             // History only holds transactions it produced against this buffer.
-            let _ = tx.apply(&mut self.buffer);
+            let applied = tx.apply(&mut self.buffer);
+            debug_assert!(applied.is_ok(), "{applied:?}");
         }
         self.selection = step.selection.clamp(self.buffer.len_chars());
         self.bump(Instant::now());
@@ -231,7 +239,7 @@ impl Document {
             _ => EditKind::Other,
         };
         let tx = Transaction::replace(start, old_end, inserted).with_selection(new_sel);
-        let _ = self.apply(tx, kind);
+        self.apply_own(tx, kind);
     }
 
     /// Replace everything (external reload) as one undoable step.
@@ -249,7 +257,7 @@ impl Document {
         }
         let tx = Transaction::new(quire_text::merge::line_changes(&old, new))
             .unwrap_or_else(|_| Transaction::replace(0, self.buffer.len_chars(), new));
-        let _ = self.apply(tx, EditKind::Other);
+        self.apply_own(tx, EditKind::Other);
     }
 
     /// Record what is on disk now without marking our edits saved (after a

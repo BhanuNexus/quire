@@ -441,7 +441,7 @@ impl Workspace {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == doc_id) else { return false };
         let start = doc.buffer().line_to_char(line_no);
         let end = start + line.chars().count();
-        let _ = doc.apply(Transaction::replace(start, end, new_line), EditKind::Other);
+        doc.apply_own(Transaction::replace(start, end, new_line), EditKind::Other);
         true
     }
 
@@ -553,9 +553,9 @@ impl Workspace {
         let t = b.translate();
         let mut block = String::from("```quire-view\n");
         let source = if b.lang == "tasks" { "Tasks" } else { "Dataview" };
-        let _ = writeln!(block, "# Converted from a {source} query");
+        writeln!(block, "# Converted from a {source} query").expect("a String takes any text");
         for u in &t.unsupported {
-            let _ = writeln!(block, "# Not converted: {u}");
+            writeln!(block, "# Not converted: {u}").expect("a String takes any text");
         }
         block.push_str(&t.spec);
         block.push_str("```");
@@ -565,7 +565,7 @@ impl Workspace {
         let start = buf.line_to_char(open);
         let end_line_text = buf.line(close);
         let end = buf.line_to_char(close) + end_line_text.trim_end_matches(['\n', '\r']).chars().count();
-        let _ = self.docs[i].apply(Transaction::replace(start, end, block), EditKind::Other);
+        self.docs[i].apply_own(Transaction::replace(start, end, block), EditKind::Other);
         self.features.decor_generation += 1;
         true
     }
@@ -666,7 +666,7 @@ fn complete_ticked(ws: &mut Workspace) -> bool {
     let sel = doc.selection();
     if let Ok(tx) = Transaction::new(changes) {
         let tx = tx.with_selection(sel);
-        let _ = doc.apply(tx, EditKind::Other);
+        doc.apply_own(tx, EditKind::Other);
     }
     let (rev, keys) = (doc.revision(), open_recurring(&doc.text()));
     ws.features.tasks.recurring.insert(id, (rev, keys));
@@ -1366,7 +1366,7 @@ mod tests {
         let doc = w.active_doc_mut().unwrap();
         let start = doc.buffer().line_to_char(1);
         let end = start + doc.buffer().line(1).trim_end().chars().count();
-        let _ = doc.apply(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
+        doc.apply_own(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
         doc.set_selection(quire_text::Selection::cursor(start + 3));
         assert!(w.convert_task_to_note());
         assert!(w.doc(id).unwrap().text().contains("- [ ] [[Ship it]] ^ship\n"));
@@ -1415,7 +1415,7 @@ mod tests {
             let doc = w.active_doc_mut().unwrap();
             let start = doc.buffer().line_to_char(1);
             let end = start + doc.buffer().line(1).chars().count();
-            let _ = doc.apply(Transaction::replace(start, end, "- [ ] [[Keep]]".to_string()), EditKind::Other);
+            doc.apply_own(Transaction::replace(start, end, "- [ ] [[Keep]]".to_string()), EditKind::Other);
             caret_on_line(&mut w, 1);
             assert!(w.convert_note_to_task());
             assert_eq!(v.read(&"Tasks/Keep.md".into()).unwrap(), note, "{extra} keeps the note");

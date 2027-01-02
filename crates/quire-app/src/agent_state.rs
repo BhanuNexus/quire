@@ -63,7 +63,7 @@ impl<T: Send + 'static> Bg<T> {
         if std::thread::Builder::new()
             .name("quire-agent-bg".into())
             .spawn(move || {
-                let _ = tx.send(f());
+                crate::dropped::unheard(tx.send(f()));
             })
             .is_ok()
         {

@@ -15,7 +15,7 @@ pub(super) fn in_background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 's
     std::thread::Builder::new()
         .name("quire-sync-setup".into())
         .spawn(move || {
-            let _ = tx.send(f());
+            crate::dropped::unheard(tx.send(f()));
         })
         .expect("the system starts a thread");
     rx
@@ -220,6 +220,7 @@ fn create_at(
             HttpTransport::new(url.trim(), cfg.space.clone(), token.trim()).create_space(&wrapped).map_err(|e| e.to_string())?;
             // A 0.13 server: this device's own token, then the 0.13 minimum.
             if let Ok(own) = HttpTransport::enroll(url.trim(), &cfg.space, token.trim(), &cfg.device) {
+                #[expect(clippy::let_underscore_must_use, reason = "the vault works at the old level, and Settings offers the newer one")]
                 let _ = HttpTransport::new(url.trim(), cfg.space.clone(), &own).set_min_protocol(quire_sync::protocol::HARDENED_PROTOCOL);
                 own_token = Some(own);
             }
@@ -283,9 +284,9 @@ pub fn sync_join_at(
     }
     cfg.save(root)?;
     Hardening { device_token: own_token.is_some(), ..Hardening::default() }.save(root)?;
-    let _ = std::fs::remove_file(sync_dir(root).join("folder-seq"));
+    crate::dropped::leftover(std::fs::remove_file(sync_dir(root).join("folder-seq")));
     // A new device id: a mirror from an earlier setup holds nothing to send.
-    let _ = std::fs::remove_dir_all(remote_dir(root));
+    crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
     Ok(())
 }
 
@@ -335,9 +336,9 @@ fn remove_sync_files(root: &Path) -> Result<(), String> {
     let config = dir.join("config.json");
     journal::gone(&config, std::fs::remove_file(&config))?;
     for f in ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"] {
-        let _ = std::fs::remove_file(dir.join(f));
+        crate::dropped::leftover(std::fs::remove_file(dir.join(f)));
     }
-    let _ = std::fs::remove_dir_all(remote_dir(root));
+    crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
     Ok(())
 }
 
@@ -384,6 +385,10 @@ pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: b
     let _held = held;
     let (rk, new) = create_at(root, target, passphrase, &cfg.device_name, &cfg.selection())?;
     if new.space != cfg.space {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "keys of the vault moved away from, which nothing here reads; the new recovery key must come back"
+        )]
         let _ = remove_sync_secrets(&cfg.space);
     }
     // The new vault stands, and its recovery key must come back: told with the last pass's problem.

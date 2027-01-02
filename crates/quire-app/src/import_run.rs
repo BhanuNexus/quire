@@ -158,14 +158,14 @@ pub fn run(
         since_save += 1;
         if since_save >= SAVE_EVERY {
             since_save = 0;
-            // A failed save here is retried at the end; the files are already written.
+            #[expect(clippy::let_underscore_must_use, reason = "saved again at the end, where an error is returned; the files are written")]
             let _ = save(vault, &rec);
         }
     });
     rec.in_progress = false;
     if rec.notes.is_empty() && rec.files.is_empty() && report.error.is_some() {
         // Nothing was written: no record to keep.
-        let _ = vault.storage().remove(&record_path(&rec.id));
+        crate::dropped::leftover(vault.storage().remove(&record_path(&rec.id)));
         return Err(report.error.unwrap_or_default());
     }
     save(vault, &rec)?;
@@ -306,7 +306,7 @@ fn remove_emptied_folders(vault: &Vault, trashed: &[NotePath], created: &[String
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in dirs {
         if d.canonicalize().is_ok_and(|c| c != root && c.starts_with(&root)) {
-            let _ = std::fs::remove_dir(&d);
+            crate::dropped::leftover(std::fs::remove_dir(&d));
         }
     }
 }

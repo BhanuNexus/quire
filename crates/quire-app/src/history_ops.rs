@@ -107,7 +107,7 @@ impl HistoryWriter {
                             failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, r);
                         }
                         Job::Flush(done) => {
-                            let _ = done.send(());
+                            crate::dropped::unheard(done.send(()));
                         }
                     }
                 }
@@ -146,6 +146,7 @@ impl HistoryWriter {
     pub(crate) fn flush(&self) {
         let (done, wait) = bounded(1);
         if self.tx.send(Job::Flush(done)).is_ok() {
+            #[expect(clippy::let_underscore_must_use, reason = "after the wait the writer carries on, and tells what it can't keep")]
             let _ = wait.recv_timeout(Duration::from_secs(10));
         }
     }
@@ -356,7 +357,7 @@ mod tests {
         w.history.flush();
         // History's folder can't be made: a file stands where it goes.
         let history = dir.path().join(".quire/history");
-        let _ = std::fs::remove_dir_all(&history);
+        crate::dropped::leftover(std::fs::remove_dir_all(&history));
         std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
         std::fs::write(&history, "not a folder").unwrap();
         let told = |w: &Workspace| w.notices.iter().filter(|n| n.text.contains("couldn't keep a version")).count();

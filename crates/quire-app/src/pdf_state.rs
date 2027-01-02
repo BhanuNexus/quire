@@ -114,7 +114,7 @@ fn start(ws: &mut Workspace) {
     let lister = qtx.clone();
     let listed = move || {
         for p in vault.storage().list().unwrap_or_default().into_iter().filter(is_pdf) {
-            let _ = lister.send(p);
+            crate::dropped::unheard(lister.send(p));
         }
     };
     if cfg!(test) {
@@ -178,7 +178,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     match ev {
         VaultEvent::AttachmentChanged(p) if is_pdf(p) => {
             if let Some(tx) = &ws.features.pdf.queue_tx {
-                let _ = tx.send(p.clone());
+                crate::dropped::unheard(tx.send(p.clone()));
             }
         }
         VaultEvent::AttachmentRemoved(p) if is_pdf(p) => {
@@ -238,7 +238,7 @@ pub fn ocr_result(ws: &mut Workspace, req: &OcrRequest, text: &str) {
 
 fn write_cache(vault: &Vault, t: &CachedText) {
     if let Ok(json) = serde_json::to_string(t) {
-        let _ = vault.storage().write_atomic(&cache_path(&t.sha256), &json);
+        crate::dropped::cache(vault.storage().write_atomic(&cache_path(&t.sha256), &json));
     }
 }
 
@@ -305,7 +305,7 @@ impl Job for PdfTextJob {
         if self.current.is_none() {
             let Some(path) = self.pending.pop_front() else { return Step::Idle(Duration::from_secs(2)) };
             if let Some(d) = self.begin(&cx.vault, path) {
-                let _ = self.done.send(d);
+                crate::dropped::unheard(self.done.send(d));
             }
             return Step::Continue;
         }
@@ -332,7 +332,7 @@ impl Job for PdfTextJob {
                 other: serde_json::Map::new(),
             };
             write_cache(&cx.vault, &t);
-            let _ = self.done.send(Done { path: cur.path, text: Ok(t) });
+            crate::dropped::unheard(self.done.send(Done { path: cur.path, text: Ok(t) }));
         }
         Step::Continue
     }

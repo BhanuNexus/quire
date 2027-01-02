@@ -102,7 +102,7 @@ fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
         members.dedup();
         let mut out = String::from("[");
         for m in members {
-            let _ = write!(out, "\\x{{{:X}}}", u32::from(m));
+            write!(out, "\\x{{{:X}}}", u32::from(m)).expect("a String takes any text");
         }
         out.push(']');
         out.push_str(MARKS);
@@ -119,7 +119,7 @@ fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
             _ => None,
         };
         if let Some(lig) = lig {
-            let _ = write!(out, "(?:[{lig}]|{}{})", class(units[i]), class(units[i + 1]));
+            write!(out, "(?:[{lig}]|{}{})", class(units[i]), class(units[i + 1])).expect("a String takes any text");
             i += 2;
         } else {
             out.push_str(&class(units[i]));

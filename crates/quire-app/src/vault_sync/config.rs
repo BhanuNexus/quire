@@ -148,6 +148,7 @@ impl RemoteSecret {
     }
 
     pub(super) fn from_json(s: &str) -> Result<Self, String> {
+        #[expect(clippy::map_err_ignore, reason = "the error can quote the credentials")]
         serde_json::from_str(s).map_err(|_| "The storage credentials on this device are unreadable; enter them again.".to_string())
     }
 }

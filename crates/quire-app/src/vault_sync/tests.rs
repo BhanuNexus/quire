@@ -611,6 +611,7 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     while !vb.join("Work/Plan.md").exists() {
         assert!(start.elapsed() < Duration::from_secs(30), "the selected note never arrived");
         a.tick(Instant::now());
+        #[expect(clippy::let_underscore_must_use, reason = "the other device may be writing; the loop tries again")]
         let _ = sync_once_at(&vb);
         std::thread::sleep(Duration::from_millis(100));
     }

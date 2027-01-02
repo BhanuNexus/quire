@@ -127,6 +127,7 @@ fn keychain_usable() -> bool {
         keyring::Entry::new("Quire", "__probe__")
             .and_then(|e| {
                 e.set_password("ok")?;
+                #[expect(clippy::let_underscore_must_use, reason = "the probe holds no secret, and the next one replaces it")]
                 let _ = e.delete_credential();
                 Ok(())
             })

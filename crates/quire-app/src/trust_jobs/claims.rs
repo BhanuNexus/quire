@@ -177,7 +177,7 @@ impl ClaimsJob {
             let InboxItem::Contradiction { a, b, .. } = &s.item else { continue };
             for side in [a, b] {
                 if &side.path == path && !anchor::resolve(side, src, None).holds() {
-                    let _ = inbox.resolve(&s.fingerprint);
+                    crate::dropped::finding(inbox.resolve(&s.fingerprint));
                 }
             }
         }
@@ -300,7 +300,7 @@ impl ClaimsJob {
             let Ok((reply, _)) = chat_text(model, &req, &cx.cancel) else { return true };
             let Some(j) = contradict::parse_judgement(&reply) else { return true };
             if let Some((_, c)) = self.judges.as_mut() {
-                let _ = c.put(&a.id, &b.id, j.clone());
+                crate::dropped::cache(c.put(&a.id, &b.id, j.clone()));
             }
             j
         };

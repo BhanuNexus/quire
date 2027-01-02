@@ -54,7 +54,9 @@ pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
     let d = DeviceInfo::generate(default_name());
     let file = DeviceFile { format: FORMAT, id: d.id.clone(), name: d.name.clone(), other: toml::Table::new() };
     if let Ok(text) = toml::to_string(&file) {
+        #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
         let _ = std::fs::create_dir_all(dir);
+        #[expect(clippy::let_underscore_must_use, reason = "without the file this id lasts for this run, and the next start makes another")]
         let _ = crate::atomic::write(&path, text.as_bytes(), false);
     }
     d

@@ -194,12 +194,13 @@ impl Workspace {
             return;
         };
         self.settings.last_update_check = now_secs();
+        #[expect(clippy::let_underscore_must_use, reason = "without the time of this check, the next start checks again")]
         let _ = self.settings.save();
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::Builder::new()
             .name("quire-update-check".into())
             .spawn(move || {
-                let _ = tx.send(fetch_latest(&url));
+                crate::dropped::unheard(tx.send(fetch_latest(&url)));
             })
             .expect("the system starts a thread");
         self.updates.rx = Some(rx);
@@ -304,11 +305,12 @@ mod tests {
             while r.read_line(&mut line).unwrap() > 2 {
                 line.clear();
             }
-            let _ = write!(
+            write!(
                 s,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
-            );
+            )
+            .expect("a String takes any text");
         });
         url
     }

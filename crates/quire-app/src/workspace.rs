@@ -656,7 +656,7 @@ impl Workspace {
                 if !crate::templates_ui_state::apply_default_template(self, id) {
                     let body = format!("# {title}\n\n");
                     if let Some(doc) = self.active_doc_mut() {
-                        let _ = doc.apply(
+                        doc.apply_own(
                             Transaction::insert(0, body.clone()).with_selection(Selection::cursor(body.chars().count())),
                             EditKind::Other,
                         );
@@ -923,6 +923,7 @@ impl Workspace {
         if title == path.stem() {
             return;
         }
+        #[expect(clippy::let_underscore_must_use, reason = "the next pause in typing tries again; the note keeps its name until then")]
         let _ = self.rename_doc(id, &title, false);
     }
 
@@ -1386,7 +1387,7 @@ impl Workspace {
         }
         if handled {
             let at = doc.selection().head;
-            let _ = doc.apply(Transaction::insert(at, "\n").with_selection(Selection::cursor(at + 1)), EditKind::Other);
+            doc.apply_own(Transaction::insert(at, "\n").with_selection(Selection::cursor(at + 1)), EditKind::Other);
         }
         handled
     }
@@ -1808,7 +1809,7 @@ impl Workspace {
         if let Some(v) = calc.eval(expr) {
             let rep = format!("{} = {}", expr.trim_end(), quire_intel::format_number(v));
             let caret = range.start + rep.chars().count();
-            let _ = doc.apply(Transaction::replace(range.start, range.end, rep).with_selection(Selection::cursor(caret)), EditKind::Other);
+            doc.apply_own(Transaction::replace(range.start, range.end, rep).with_selection(Selection::cursor(caret)), EditKind::Other);
         } else {
             self.notify(NoticeLevel::Info, "This line isn't a calculation");
         }
@@ -1873,7 +1874,7 @@ impl Workspace {
             let at = if sel.is_empty() { doc.buffer().len_chars() } else { sel.end() };
             Transaction::insert(at, format!("\n\n{text}\n"))
         };
-        let _ = doc.apply(tx, EditKind::Other);
+        doc.apply_own(tx, EditKind::Other);
     }
 
     // ------------------------------------------------------------------ insights
@@ -2007,7 +2008,15 @@ impl Workspace {
         // 0.11: edits in a locked folder that couldn't be saved are kept encrypted.
         self.keep_unsaved_locked();
         self.history.flush();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "no window is left to tell; quitting asked first if the scratchpad couldn't be saved"
+        )]
         let _ = self.save_session();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "no window is left to tell; a setting that can't be saved is told when it changes"
+        )]
         let _ = self.settings.save();
     }
 

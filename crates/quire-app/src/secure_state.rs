@@ -607,7 +607,7 @@ impl Workspace {
                         Err(e) => failed(f, e, recovery),
                     },
                 };
-                let _ = tx.send(done);
+                crate::dropped::unheard(tx.send(done));
             })
             .expect("the system starts a thread");
         self.features.secure.job = Some(Job { label: format!("Locking {folder}/…"), folder, what: Conversion::Lock, rx });
@@ -637,7 +637,7 @@ impl Workspace {
                     Ok(_) => Done::Unlocked { folder: f, id },
                     Err(e) => Done::Failed { folder: f, error: e.to_string(), recovery: None, what: Conversion::UnlockForGood },
                 };
-                let _ = tx.send(done);
+                crate::dropped::unheard(tx.send(done));
             })
             .expect("the system starts a thread");
         self.features.secure.job = Some(Job { label: format!("Decrypting {folder}/…"), folder, what: Conversion::UnlockForGood, rx });
@@ -824,7 +824,7 @@ impl Workspace {
                     }
                 }
                 ix.refresh();
-                let _ = tx.send(ix);
+                crate::dropped::unheard(tx.send(ix));
             })
             .expect("the system starts a thread");
         st.building = Some(rx);
@@ -901,14 +901,14 @@ fn run_key_change(vault: &Vault, f: String, new: &str, remembered: bool, tx: &cr
     let done = match lock::begin_change_key(vault, &f, new, crate::history_ops::now_ms()) {
         Err(e) => failed(f, e, false),
         Ok(rk) => {
-            let _ = tx.send(Done::KeyReady { folder: f.clone(), recovery: rk, remembered });
+            crate::dropped::unheard(tx.send(Done::KeyReady { folder: f.clone(), recovery: rk, remembered }));
             match lock::finish_change_key(vault, &f) {
                 Ok(_) => Done::Rekeyed { folder: f, recovery: None, remembered: false },
                 Err(e) => failed(f, e, true),
             }
         }
     };
-    let _ = tx.send(done);
+    crate::dropped::unheard(tx.send(done));
 }
 
 fn unlock_error(vault: &Vault, folder: &str, e: &VaultError) -> String {
@@ -1452,7 +1452,7 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
             vault.remember_locked_folders_in(local.as_deref(), &listing);
             let states = vault.locked_folders_in(&listing);
             let left = if states.is_empty() { Vec::new() } else { lock::plain_left_in(&vault, &listing) };
-            let _ = tx.send(Opened { states, left });
+            crate::dropped::unheard(tx.send(Opened { states, left }));
         })
         .expect("the system starts a thread");
     ws.features.secure.opening = Some(rx);

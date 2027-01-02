@@ -301,10 +301,10 @@ fn stream_answer(model: Arc<dyn ChatModel>, req: quire_intel::chat::ChatRequest,
         .spawn(move || {
             let r = model.chat(&req, &c, &mut |ev| {
                 if let ChatEvent::Text { text } = ev {
-                    let _ = tx.send(AskMsg::Text(text));
+                    crate::dropped::unheard(tx.send(AskMsg::Text(text)));
                 }
             });
-            let _ = tx.send(AskMsg::Done(r));
+            crate::dropped::unheard(tx.send(AskMsg::Done(r)));
         })
         .expect("the system starts a thread");
     PendingAnswer { sources, rx, cancel, by }

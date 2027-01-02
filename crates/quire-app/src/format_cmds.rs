@@ -99,7 +99,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         Some((tx, after)) => {
             let head = tx.map_pos(sel.head, quire_text::Assoc::After);
             let primary = after.iter().copied().min_by_key(|s| s.head.abs_diff(head)).unwrap_or(sel);
-            let _ = doc.apply(tx.with_selection(primary), EditKind::Other);
+            doc.apply_own(tx.with_selection(primary), EditKind::Other);
         }
         None if cmd == Command::InsertTable => ws.notify(NoticeLevel::Info, "The table is tidy already"),
         None => {}
