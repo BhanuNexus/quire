@@ -49,12 +49,14 @@ pub fn format_instant(t: &Zoned) -> String {
     dates::fmt_zoned(t, "%Y-%m-%dT%H:%M:%S%:z")
 }
 
+const RFC_3339_WITHOUT_SECONDS: &str = "%Y-%m-%dT%H:%M%:z";
+
 pub fn parse_instant(s: &str, offset_seconds: i32) -> Option<Zoned> {
     let s = s.trim().trim_matches(['"', '\'']);
     if let Ok((dt, off)) = dates::parse_rfc3339(s) {
         return dates::at_offset(dt, off);
     }
-    if let Ok((dt, off)) = dates::parse_with_offset(s, "%Y-%m-%dT%H:%M%:z") {
+    if let Ok((dt, off)) = dates::parse_with_offset(s, RFC_3339_WITHOUT_SECONDS) {
         return dates::at_offset(dt, off);
     }
     for f in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
@@ -97,8 +99,8 @@ fn item_pairs(lines: &[&str]) -> Vec<(String, String)> {
             let at = part.find(": ").or_else(|| part.ends_with(':').then(|| part.len() - 1));
             if let Some(at) = at {
                 let v = part[at + 1..].trim();
-                let v = v.find(" #").map_or(v, |c| v[..c].trim_end());
-                out.push((unquote(&part[..at]), unquote(v)));
+                let without_comment = v.find(" #").map_or(v, |c| v[..c].trim_end());
+                out.push((unquote(&part[..at]), unquote(without_comment)));
             }
         }
     }
@@ -283,7 +285,8 @@ pub fn add_to_total(old: Option<&str>, minutes: u32) -> String {
 
 pub fn trunc_seconds(t: &Zoned) -> Zoned {
     let ts = t.timestamp();
-    let whole = ts.as_second() - i64::from(ts.subsec_nanosecond() < 0);
+    let before_1970_with_a_fraction = ts.subsec_nanosecond() < 0;
+    let whole = ts.as_second() - i64::from(before_1970_with_a_fraction);
     dates::Timestamp::from_second(whole).map_or_else(|_| t.clone(), |s| s.to_zoned_datetime(t.time_zone().clone()))
 }
 
@@ -314,10 +317,16 @@ mod tests {
         assert_eq!(e[1].minutes(&at("2026-11-07T00:00:00Z")), 30);
         assert!(e[2].end.is_none(), "a running TaskNotes entry");
         assert_eq!(e[2].minutes(&at("2026-11-06T12:10:00Z")), 10);
-        let field = "time_entries:\n  - start: 2026-11-06 10:00\n    end: 2026-11-06 10:45 # meeting\n";
-        let e = parse_entries(field, off(2));
+        let whole_field = "time_entries:\n  - start: 2026-11-06 10:00\n    end: 2026-11-06 10:45 # meeting\n";
+        let e = parse_entries(whole_field, off(2));
         assert_eq!(e[0].start, at("2026-11-06T10:00:00+02:00"));
         assert_eq!(e[0].minutes(&at("2027-01-01T00:00:00Z")), 45);
+    }
+
+    #[test]
+    fn whole_seconds_round_down_before_1970_too() {
+        assert_eq!(trunc_seconds(&at("2026-11-06T10:00:00.9Z")), at("2026-11-06T10:00:00Z"));
+        assert_eq!(trunc_seconds(&at("1969-12-31T23:59:58.9Z")), at("1969-12-31T23:59:58Z"));
     }
 
     #[test]
@@ -385,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn weekly_report_at_the_week_boundary() {
+    fn a_session_over_the_week_boundary_rounds_down_in_each_week() {
         let a = [session(at("2026-11-08T23:47:30+01:00"), at("2026-11-09T00:12:30+01:00"))];
         let this = week_report([("A.md", "A", &a[..])], dates::ymd_opt(2026, 11, 2).unwrap(), &at("2026-11-10T00:00:00Z"), &tz(off(1)));
         let next = week_report([("A.md", "A", &a[..])], dates::ymd_opt(2026, 11, 9).unwrap(), &at("2026-11-10T00:00:00Z"), &tz(off(1)));
@@ -395,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn weekly_report_buckets_in_local_time() {
+    fn a_utc_entry_counts_on_the_day_it_was_where_the_person_is() {
         let monday = dates::ymd_opt(2026, 11, 2).unwrap();
         let a = [session(at("2026-11-03T01:00:00Z"), at("2026-11-03T02:00:00Z"))];
         let pacific = tz(-8 * 3600);
@@ -406,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn time_entry_properties() {
+    fn random_entries_read_back_and_add_up() {
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -434,8 +443,8 @@ mod tests {
             let now = dates::plus_seconds(&base, 500 * 86_400).unwrap();
             for e in &entries {
                 let parts = split_by_day(e, &now, &tz(offset));
-                assert_eq!(parts.iter().map(|p| p.1).sum::<i64>(), e.seconds(&now));
-                assert!(parts.iter().all(|p| p.1 >= 0));
+                assert_eq!(parts.iter().map(|p| p.1).sum::<i64>(), e.seconds(&now), "the days add up to the session");
+                assert!(parts.iter().all(|p| p.1 >= 0), "no day is negative");
                 assert!(parts.windows(2).all(|w| w[0].0 < w[1].0), "days in order");
             }
             let total = total_minutes(&entries, &now);
@@ -443,7 +452,8 @@ mod tests {
             assert!(total >= sum && total <= sum + n as u32, "{total} vs {sum}");
             let monday = dates::plus_days(dates::ymd_opt(2026, 1, 5).unwrap(), 7 * rnd(55) as i64);
             let r = week_report([("t.md", "t", &entries[..])], monday, &now, &tz(offset));
-            assert!(r.total <= total + 7, "{} > {total}", r.total);
+            let rounding_of_seven_days = 7;
+            assert!(r.total <= total + rounding_of_seven_days, "{} > {total}", r.total);
             let m = rnd(100_000) as u32;
             assert_eq!(parse_duration(&format_duration(m)), Some(m));
         }

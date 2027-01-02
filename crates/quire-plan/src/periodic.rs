@@ -100,10 +100,10 @@ impl PeriodicPrefs {
     pub fn resolve(&self, p: Period) -> Resolved {
         let c = self.get(p);
         let (folder, format, template) = p.defaults();
-        let fmt = c.format.clone().filter(|f| !f.trim().is_empty() && valid_format(f)).unwrap_or_else(|| format.into());
+        let format = c.format.clone().filter(|f| !f.trim().is_empty() && valid_format(f)).unwrap_or_else(|| format.into());
         Resolved {
             folder: c.folder.as_deref().map_or_else(|| folder.into(), |f| f.trim().trim_matches('/').to_string()),
-            format: fmt,
+            format,
             template: c.template.clone().unwrap_or_else(|| template.into()),
         }
     }
@@ -120,9 +120,11 @@ impl PeriodicPrefs {
     pub fn path_for(&self, p: Period, d: Date) -> String {
         let r = self.resolve(p);
         let start = p.start_of(d);
-        let name = dates::format(&r.format, &dates::Moment::date(start))
-            .unwrap_or_else(|_| dates::fmt(p.defaults().1, &dates::Moment::date(start)))
-            .replace(['/', '\\'], "-");
+        let default_name = || {
+            let (_, format, _) = p.defaults();
+            dates::fmt(format, &dates::Moment::date(start))
+        };
+        let name = dates::format(&r.format, &dates::Moment::date(start)).unwrap_or_else(|_| default_name()).replace(['/', '\\'], "-");
         if r.folder.is_empty() { format!("{name}.md") } else { format!("{}/{name}.md", r.folder) }
     }
 
@@ -160,12 +162,17 @@ fn parse_name(p: Period, stem: &str, format: &str) -> Option<Date> {
     {
         return Some(d);
     }
+    find_period_near_today(p, stem, format)
+}
+
+fn find_period_near_today(p: Period, stem: &str, format: &str) -> Option<Date> {
+    const YEARS_EACH_WAY: i32 = 30;
     let today = dates::today();
     let span = match p {
         Period::Daily => return None,
-        Period::Weekly => 52 * 30,
-        Period::Monthly => 12 * 30,
-        Period::Yearly => 30,
+        Period::Weekly => 52 * YEARS_EACH_WAY,
+        Period::Monthly => 12 * YEARS_EACH_WAY,
+        Period::Yearly => YEARS_EACH_WAY,
     };
     (-span..=span).map(|n| p.step(today, n)).find(|d| dates::format(format, &dates::Moment::date(*d)).is_ok_and(|s| s == stem))
 }
@@ -185,7 +192,16 @@ mod tests {
     }
 
     #[test]
+    fn a_format_that_cannot_write_a_date_names_the_note_by_the_default() {
+        let mut p = PeriodicPrefs::default();
+        p.daily.format = Some("%H".into());
+        assert_eq!(p.path_for(Period::Daily, dates::ymd_opt(2026, 11, 4).unwrap()), "Daily/2026-11-04.md");
+    }
+
+    #[test]
     fn names_and_periods() {
+        const WRITES_BUT_CANNOT_BE_READ_BACK: &str = "Week %V of %G";
+        const NOT_A_FORMAT: &str = "%Q";
         let d = dates::ymd_opt(2026, 11, 4).unwrap();
         let mut p = PeriodicPrefs::default();
         assert_eq!(p.path_for(Period::Daily, d), "Daily/2026-11-04.md");
@@ -200,9 +216,9 @@ mod tests {
         assert_eq!(p.identify("Weekly/Plan.md"), None);
         assert_eq!(Period::Monthly.step(dates::ymd_opt(2026, 1, 31).unwrap(), -1), dates::ymd_opt(2025, 12, 1).unwrap());
         assert_eq!(Period::Weekly.step(d, 1), dates::ymd_opt(2026, 11, 9).unwrap());
-        p.weekly.format = Some("Week %V of %G".into());
+        p.weekly.format = Some(WRITES_BUT_CANNOT_BE_READ_BACK.into());
         p.monthly.format = Some("%B %Y".into());
-        p.yearly.format = Some("%Q".into());
+        p.yearly.format = Some(NOT_A_FORMAT.into());
         assert_eq!(p.path_for(Period::Weekly, d), "Weekly/Week 45 of 2026.md");
         assert_eq!(p.identify("Weekly/Week 45 of 2026.md").map(|x| x.1), Some(dates::ymd_opt(2026, 11, 2).unwrap()));
         assert_eq!(p.identify("Monthly/November 2026.md").map(|x| x.1), Some(dates::ymd_opt(2026, 11, 1).unwrap()));

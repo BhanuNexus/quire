@@ -107,7 +107,7 @@ impl Default for PomodoroPrefs {
     }
 }
 
-const BUILTIN_DONE: [&str; 7] = ["done", "x", "completed", "complete", "cancelled", "canceled", "closed"];
+const ALWAYS_DONE: [&str; 7] = ["done", "x", "completed", "complete", "cancelled", "canceled", "closed"];
 
 impl TaskPrefs {
     pub fn style(&self) -> Style {
@@ -116,7 +116,7 @@ impl TaskPrefs {
 
     pub fn is_done(&self, status: &str) -> bool {
         let s = status.trim();
-        BUILTIN_DONE.iter().any(|d| d.eq_ignore_ascii_case(s)) || self.done_statuses.iter().any(|d| d.eq_ignore_ascii_case(s))
+        ALWAYS_DONE.iter().any(|d| d.eq_ignore_ascii_case(s)) || self.done_statuses.iter().any(|d| d.eq_ignore_ascii_case(s))
     }
 
     pub fn done_status(&self) -> String {
@@ -251,17 +251,17 @@ pub fn toggle_changes(props: &BTreeMap<String, Value>, prefs: &TaskPrefs, today:
     let done = vec![(key(Prop::Status), Some(Value::Str(prefs.done_status()))), (key(Prop::Completed), Some(Value::Str(today_s.clone())))];
     let Some(rule) = get_str(props, Prop::Recurrence).and_then(|r| recur::parse(&r).ok()) else { return done };
     let (due, sched, start) = (get_str(props, Prop::Due), get_str(props, Prop::Scheduled), get_str(props, Prop::Start));
-    let anchor = [date(due.as_deref()), date(sched.as_deref()), date(start.as_deref())].into_iter().flatten().next();
-    let base = if rule.when_done { today } else { anchor.unwrap_or(today) };
+    let planned_for = [date(due.as_deref()), date(sched.as_deref()), date(start.as_deref())].into_iter().flatten().next();
+    let base = if rule.when_done { today } else { planned_for.unwrap_or(today) };
     let Some(next) = recur::next_occurrence(&rule, base) else { return done };
-    let delta = dates::days_between(anchor.unwrap_or(base), next);
+    let delta = dates::days_between(planned_for.unwrap_or(base), next);
     let mut c = Changes::new();
     for (p, v) in [(Prop::Due, &due), (Prop::Scheduled, &sched), (Prop::Start, &start)] {
         if let Some(s) = v.as_deref().and_then(|s| shift(s, delta)) {
             c.push((key(p), Some(Value::Str(s))));
         }
     }
-    if anchor.is_none() {
+    if planned_for.is_none() {
         c.push((key(Prop::Due), Some(Value::Str(dates::ymd(next)))));
     }
     let mut done_on = list(props, Prop::CompleteInstances);
@@ -465,8 +465,8 @@ impl LineRest {
     pub fn restore(&self, new_line: &str, marker: usize, status: &str, prefs: &TaskPrefs) -> String {
         let mut out = new_line.to_string();
         let c = self.checkbox;
-        let own = (!matches!(c, ' ' | 'x' | 'X' | '/' | '-') && !prefs.is_done(status)).then_some(c);
-        let want = checkbox_for_status(status, prefs).filter(|c| *c != 'x').or(own);
+        let own_mark = (!matches!(c, ' ' | 'x' | 'X' | '/' | '-') && !prefs.is_done(status)).then_some(c);
+        let want = checkbox_for_status(status, prefs).filter(|c| *c != 'x').or(own_mark);
         if let Some(c) = want
             && out.is_char_boundary(marker + 1)
             && out[marker..].starts_with("[ ]")
@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn recurring_task_note_properties() {
+    fn ticking_a_recurring_note_moves_its_dates_together_to_the_next_occurrence() {
         let mut seed = 0x5851_f42d_4c95_7f2d_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -696,6 +696,15 @@ mod tests {
         );
         let n = read(&quire_markdown::frontmatter::parse(&text).unwrap().fields, "Write report", &tn, utc()).unwrap();
         assert_eq!((n.estimate, n.spent_extra, n.projects.len()), (Some(90), 25, 1));
+    }
+
+    #[test]
+    fn an_open_note_goes_back_to_the_checkbox_its_line_had() {
+        let p = TaskPrefs::default();
+        let restored = |line: &str, status: &str| LineRest::of(line, 2).restore("- [ ] Call Bo", 2, status, &p);
+        assert_eq!(restored("- [?] Call Bo", "todo"), "- [?] Call Bo");
+        assert_eq!(restored("- [?] Call Bo", "doing"), "- [/] Call Bo");
+        assert_eq!(restored("- [/] Call Bo", "todo"), "- [ ] Call Bo");
     }
 
     #[test]

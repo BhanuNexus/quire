@@ -28,12 +28,7 @@ pub struct LineId {
 }
 
 fn hash(s: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", crate::hash::fnv1a(s.bytes()))
 }
 
 fn block_id(line: &str) -> Option<&str> {
@@ -135,7 +130,7 @@ pub struct Pomodoro {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {
-    #[serde(default = "one")]
+    #[serde(default = "first_format")]
     pub format: u32,
     pub vault: String,
     pub task: TaskRef,
@@ -148,7 +143,10 @@ pub struct Running {
     pub other: serde_json::Map<String, serde_json::Value>,
 }
 
-const fn one() -> u32 {
+const FORMAT: u32 = 1;
+const NANOSECONDS_A_BREAK_MAY_OVERRUN: i128 = 60_000_000_000;
+
+const fn first_format() -> u32 {
     1
 }
 
@@ -164,7 +162,7 @@ impl Running {
     pub fn new(vault: String, task: TaskRef, now: &Zoned, pomodoro: bool) -> Self {
         let now_s = time::format_instant(now);
         Self {
-            format: 1,
+            format: FORMAT,
             other: serde_json::Map::new(),
             vault,
             task,
@@ -244,8 +242,8 @@ impl Running {
                 Some(Transition { finished: Phase::Work, next, record: Some(time::session(start, end)), stopped: false })
             }
             Phase::ShortBreak | Phase::LongBreak => {
-                let late = now.timestamp().as_nanosecond() - end.timestamp().as_nanosecond();
-                let start = if late > 60_000_000_000 { time::format_instant(now) } else { end_s };
+                let overrun = now.timestamp().as_nanosecond() - end.timestamp().as_nanosecond();
+                let start = if overrun > NANOSECONDS_A_BREAK_MAY_OVERRUN { time::format_instant(now) } else { end_s };
                 p.phase = Phase::Work;
                 p.phase_started.clone_from(&start);
                 self.started = start;
@@ -258,8 +256,8 @@ impl Running {
 pub fn record_entry(src: &str, task: &TaskRef, entry: &TimeEntry, style: time::Style) -> Option<String> {
     if !task.is_inline() {
         let props = quire_markdown::frontmatter::parse(src).map_or_default(|f| f.fields);
-        let named = |n: &str| props.keys().find(|k| k.eq_ignore_ascii_case(n)).cloned();
-        let existing = named("time_entries").or_else(|| named("timeEntries"));
+        let key_in_any_case = |n: &str| props.keys().find(|k| k.eq_ignore_ascii_case(n)).cloned();
+        let existing = key_in_any_case("time_entries").or_else(|| key_in_any_case("timeEntries"));
         let style = match existing.as_deref() {
             Some(k) if k.eq_ignore_ascii_case("timeEntries") => time::Style::TaskNotes,
             Some(_) => time::Style::Quire,
@@ -351,7 +349,7 @@ mod tests {
         let t = r.advance(&at("2026-11-06T18:00:00+01:00"), &prefs).unwrap();
         assert_eq!(t.next, Phase::Work);
         assert_eq!(r.started, "2026-11-06T18:00:00+01:00", "work resumes now, not at 11:10");
-        assert!(r.advance(&at("2026-11-06T18:00:01+01:00"), &prefs).is_none());
+        assert!(r.advance(&at("2026-11-06T18:00:01+01:00"), &prefs).is_none(), "the hours away aren't counted as sessions");
         let off = PomodoroPrefs { auto_continue: false, ..prefs };
         let mut r = Running::new("/v".into(), task(), &at("2026-11-06T10:00:00+01:00"), true);
         r.advance(&at("2026-11-06T10:25:00+01:00"), &off);
@@ -367,8 +365,8 @@ mod tests {
             out,
             "---\ntype: task\nstatus: doing   # kept\ntime_entries:\n  - start: 2026-11-06T10:00:00+01:00\n    end: 2026-11-06T10:25:00+01:00\n---\n# Write\n"
         );
-        let tn = "---\ntags: [task]\ntimeEntries:\n  - startTime: \"2026-11-05T09:00:00.000Z\"\n    endTime: \"2026-11-05T09:30:00.000Z\"\n---\n";
-        let out = record_entry(tn, &task(), &e, time::Style::Quire).unwrap();
+        let in_tasknotes_names = "---\ntags: [task]\ntimeEntries:\n  - startTime: \"2026-11-05T09:00:00.000Z\"\n    endTime: \"2026-11-05T09:30:00.000Z\"\n---\n";
+        let out = record_entry(in_tasknotes_names, &task(), &e, time::Style::Quire).unwrap();
         assert!(out.ends_with("    endTime: \"2026-11-05T09:30:00.000Z\"\n  - startTime: 2026-11-06T10:00:00+01:00\n    endTime: 2026-11-06T10:25:00+01:00\n---\n"), "{out}");
         let props = quire_markdown::frontmatter::parse(&out).unwrap().fields;
         let n = crate::task_note::read(&props, "x", &crate::task_note::TaskPrefs::default(), 0).unwrap();
@@ -383,22 +381,37 @@ mod tests {
     }
 
     #[test]
-    fn inline_time_goes_to_its_own_line() {
+    fn inline_time_goes_to_the_line_it_was_started_on() {
         let e = time::session(at("2026-11-06T10:00:00+01:00"), at("2026-11-06T10:25:00+01:00"));
         let src = "- [ ] Call Bo\n- [ ] Call Bo\n";
         let t = TaskRef::inline("Day.md", 1, "- [ ] Call Bo", false).unwrap();
-        assert_eq!(record_entry(src, &t, &e, time::Style::Quire).unwrap(), "- [ ] Call Bo\n- [ ] Call Bo [time:: 25m]\n");
+        assert_eq!(
+            record_entry(src, &t, &e, time::Style::Quire).unwrap(),
+            "- [ ] Call Bo\n- [ ] Call Bo [time:: 25m]\n",
+            "of two identical lines, the timed one"
+        );
         let started = "- [ ] Gym 🔁 every week 📅 2026-11-02\n";
         let t = TaskRef::inline("Day.md", 0, started.trim_end(), false).unwrap();
         let now = "- [ ] Gym 🔁 every week 📅 2026-11-09\n- [x] Gym 🔁 every week 📅 2026-11-02 ✅ 2026-11-02\n";
         let out = record_entry(now, &t, &e, time::Style::Quire).unwrap();
-        assert_eq!(out, "- [ ] Gym 🔁 every week 📅 2026-11-09\n- [x] Gym 🔁 every week 📅 2026-11-02 ✅ 2026-11-02 [time:: 25m]\n");
+        assert_eq!(
+            out, "- [ ] Gym 🔁 every week 📅 2026-11-09\n- [x] Gym 🔁 every week 📅 2026-11-02 ✅ 2026-11-02 [time:: 25m]\n",
+            "the completed task, not its next occurrence"
+        );
         let t = TaskRef::inline("Day.md", 0, "- [ ] Call ^b1", false).unwrap();
         let src = "- [ ] Call\n- [ ] Call, then email ^b1\n";
-        assert_eq!(record_entry(src, &t, &e, time::Style::Quire).unwrap(), "- [ ] Call\n- [ ] Call, then email [time:: 25m] ^b1\n");
+        assert_eq!(
+            record_entry(src, &t, &e, time::Style::Quire).unwrap(),
+            "- [ ] Call\n- [ ] Call, then email [time:: 25m] ^b1\n",
+            "the block id wins"
+        );
         let t = TaskRef::inline("Day.md", 3, "- [ ] A", false).unwrap();
         let src = "- [ ] A\nx\ny\nz\n- [ ] A\n";
-        assert_eq!(record_entry(src, &t, &e, time::Style::Quire).unwrap(), "- [ ] A\nx\ny\nz\n- [ ] A [time:: 25m]\n");
+        assert_eq!(
+            record_entry(src, &t, &e, time::Style::Quire).unwrap(),
+            "- [ ] A\nx\ny\nz\n- [ ] A [time:: 25m]\n",
+            "the same line nearest to where it was"
+        );
     }
 
     #[test]
@@ -415,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unlogged_session_keeps_its_end() {
+    fn an_unlogged_session_keeps_its_end_and_stops_counting() {
         let mut r = Running::new("/v".into(), task(), &at("2026-11-06T10:00:00+01:00"), true);
         let e = time::session(at("2026-11-06T10:00:00+01:00"), at("2026-11-06T10:25:00+01:00"));
         r.keep_unlogged(&e);

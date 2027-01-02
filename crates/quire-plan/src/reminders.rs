@@ -3,7 +3,7 @@
 
 use quire_base::dates::{self, DateTime};
 
-pub const DEFAULT_TIME: (u32, u32) = (9, 0);
+pub const TIME_WHEN_ONLY_A_DATE_IS_GIVEN: (u32, u32) = (9, 0);
 pub const MISSED_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +26,7 @@ pub fn parse_at(s: &str) -> Option<DateTime> {
         return Some(t);
     }
     let d = dates::parse_ymd(s)?;
-    Some(d.at(i8::try_from(DEFAULT_TIME.0).ok()?, i8::try_from(DEFAULT_TIME.1).ok()?, 0, 0))
+    Some(d.at(i8::try_from(TIME_WHEN_ONLY_A_DATE_IS_GIVEN.0).ok()?, i8::try_from(TIME_WHEN_ONLY_A_DATE_IS_GIVEN.1).ok()?, 0, 0))
 }
 
 pub fn schedule<'a>(tasks: impl IntoIterator<Item = (&'a str, &'a quire_markdown::Task)>) -> Vec<Reminder> {
@@ -59,6 +59,12 @@ pub fn next_after(list: &[Reminder], now: DateTime) -> Option<&Reminder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reminder_keeps_its_key_when_its_line_moves() {
+        let r = Reminder { at: parse_at("2026-11-02").unwrap(), path: "A.md".into(), offset: 4, text: "Call Bo".into() };
+        assert_eq!(Reminder { offset: 90, ..r.clone() }.key(), r.key());
+    }
 
     #[test]
     fn soonest_first() {

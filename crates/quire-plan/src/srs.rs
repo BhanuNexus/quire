@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hash::fnv1a;
+
 pub const SRS_DIR: &str = ".quire/shared/srs";
 pub const REVIEW_LOG_VERSION: u32 = 1;
 
@@ -203,18 +205,17 @@ pub const fn whole_days(a: i64, b: i64) -> i64 {
     (b - a).div_euclid(DAY_MS)
 }
 
-fn seeded_unit(card: &str, n: u32) -> f64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in card.bytes().chain(n.to_le_bytes()) {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+fn seeded_between_0_and_1(card: &str, n: u32) -> f64 {
+    let h = splitmix64_finish(fnv1a(card.bytes().chain(n.to_le_bytes())));
+    (h >> (u64::BITS - f64::MANTISSA_DIGITS)) as f64 / (1u64 << f64::MANTISSA_DIGITS) as f64
+}
+
+const fn splitmix64_finish(mut h: u64) -> u64 {
     h ^= h >> 30;
     h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= h >> 27;
     h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^= h >> 31;
-    (h >> 11) as f64 / (1u64 << 53) as f64
+    h ^ (h >> 31)
 }
 
 pub fn fuzzed_days(ivl: f64, card: &str, reviews: u32) -> i64 {
@@ -228,7 +229,7 @@ pub fn fuzzed_days(ivl: f64, card: &str, reviews: u32) -> i64 {
     }
     let lo = (ivl - delta).round().max(2.0);
     let hi = (ivl + delta).round().max(lo);
-    (seeded_unit(card, reviews) * (hi - lo + 1.0) + lo).floor().clamp(1.0, S_MAX) as i64
+    (seeded_between_0_and_1(card, reviews) * (hi - lo + 1.0) + lo).floor().clamp(1.0, S_MAX) as i64
 }
 
 pub fn review(card: &str, prev: Option<&CardState>, at: i64, rating: Rating) -> CardState {
@@ -367,7 +368,7 @@ not json"#;
         assert_eq!(one, two);
         assert!(!one.contains_key("k_1"), "renamed");
         assert_eq!(one["k_9"].reviews, 4);
-        assert_eq!(one["k_2"].last_rating, Rating::Good);
+        assert_eq!(one["k_2"].last_rating, Rating::Good, "same time: d_b's review comes after d_a's");
     }
 
     #[test]
@@ -385,22 +386,22 @@ not json"#;
         let mut got: Vec<_> =
             state.iter().map(|(k, s)| (k.clone(), s.memory.stability, s.memory.difficulty, s.due, s.reviews, s.lapses)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
-        let want = [
+        let computed_by_0_13_3 = [
             ("cell-wall", 10.811_505_094_558_683, 7.380_074_263_507_19, 1_770_163_200_000, 4, 1),
             ("k_77c1", 7.581_581_696_786_107, 6.772_365_417_380_021, 1_773_100_800_000, 4, 0),
         ];
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(want) {
+        assert_eq!(got.len(), computed_by_0_13_3.len());
+        for (g, w) in got.iter().zip(computed_by_0_13_3) {
             assert_eq!((g.0.as_str(), g.3, g.4, g.5), (w.0, w.3, w.4, w.5));
             assert!((g.1 - w.1).abs() <= 1e-9 * w.1 && (g.2 - w.2).abs() <= 1e-9 * w.2, "{g:?} vs {w:?}");
         }
     }
 
     #[test]
-    fn matches_fsrs_crate() {
+    fn matches_the_fsrs_crate_on_10_000_histories() {
         let w: Vec<f32> = DEFAULT_W.iter().map(|&x| x as f32).collect();
         assert_eq!(w, fsrs::FSRS6_DEFAULT_PARAMETERS, "Quire's parameters are FSRS-6's defaults");
-        let fsrs = fsrs::FSRS::new(&w).expect("FSRS-6 parameters");
+        let fsrs_6 = fsrs::FSRS::new(&w).expect("FSRS-6 parameters");
         let mut seed = 0x853c_49e6_748f_ea9b_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -416,7 +417,7 @@ not json"#;
                 let rating = Rating::ALL[rnd(4) as usize];
                 let delta = if i == 0 { 0 } else { [0, 0, 1, 1, 2, 3, 5, 8, 13, 30, 90, 365][rnd(12) as usize] };
                 ours = Some(step(&DEFAULT_W, ours, f64::from(delta), rating));
-                let next = fsrs.next_states(theirs, RETENTION as f32, delta).expect("valid state");
+                let next = fsrs_6.next_states(theirs, RETENTION as f32, delta).expect("valid state");
                 let st = match rating {
                     Rating::Again => next.again,
                     Rating::Hard => next.hard,

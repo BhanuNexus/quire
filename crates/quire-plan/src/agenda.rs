@@ -7,6 +7,9 @@ use quire_markdown::tasks::priority_rank;
 
 use crate::recur;
 
+const MINUTES_OF_A_BLOCK_WITHOUT_AN_END: i64 = 30;
+const UPCOMING_DAYS: i64 = 7;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
     Due,
@@ -73,7 +76,8 @@ pub fn task_date(t: &Task) -> Option<(Date, When)> {
 pub fn block_times(t: &Task) -> Option<(Time, Time)> {
     let (a, b) = t.time_block.as_ref()?;
     let start = parse_time(a)?;
-    let end = parse_time(b).filter(|e| *e > start).unwrap_or_else(|| start.wrapping_add(Span::new().minutes(30)));
+    let end =
+        parse_time(b).filter(|e| *e > start).unwrap_or_else(|| start.wrapping_add(Span::new().minutes(MINUTES_OF_A_BLOCK_WITHOUT_AN_END)));
     Some((start, end))
 }
 
@@ -95,7 +99,7 @@ pub fn build<'a>(tasks: impl IntoIterator<Item = (&'a str, &'a Task)>, today: Da
         match (days, when) {
             (..0, When::Due) => agenda.overdue.push(item),
             (..0, When::Scheduled) | (0, _) => agenda.today.push(item),
-            (1..=7, _) => agenda.upcoming.push(item),
+            (1..=UPCOMING_DAYS, _) => agenda.upcoming.push(item),
             _ => {}
         }
     }

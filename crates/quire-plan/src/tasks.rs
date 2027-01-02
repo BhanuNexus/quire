@@ -43,8 +43,9 @@ pub fn complete(line: &str, today: Date, format: Format) -> Option<Completion> {
             return Some(out);
         }
     };
-    let anchor = [date(task.due.as_deref()), date(task.scheduled.as_deref()), date(task.start.as_deref())].into_iter().flatten().next();
-    let base = if rule.when_done { Some(today) } else { anchor };
+    let planned_for =
+        [date(task.due.as_deref()), date(task.scheduled.as_deref()), date(task.start.as_deref())].into_iter().flatten().next();
+    let base = if rule.when_done { Some(today) } else { planned_for };
     let Some(base) = base else {
         out.next = Some(next_line(line, marker, &task, 0, today, format));
         return Some(out);
@@ -53,14 +54,14 @@ pub fn complete(line: &str, today: Date, format: Format) -> Option<Completion> {
         out.note = Some("The repeat rule has ended.".into());
         return Some(out);
     };
-    let delta = dates::days_between(anchor.unwrap_or(base), next);
+    let delta = dates::days_between(planned_for.unwrap_or(base), next);
     out.next = Some(next_line(line, marker, &task, delta, today, format));
     out.next_date = Some(next);
     Some(out)
 }
 
-fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, format: Format) -> String {
-    let shift = |s: &str| date(Some(s)).map(|d| dates::ymd(dates::plus_days(d, delta)));
+fn next_line(line: &str, marker: usize, task: &Task, days_later: i64, today: Date, format: Format) -> String {
+    let shift = |s: &str| date(Some(s)).map(|d| dates::ymd(dates::plus_days(d, days_later)));
     let mut l = tasks::set_field(line, marker, Field::Done, None, format);
     for (field, value) in [(Field::Due, &task.due), (Field::Scheduled, &task.scheduled), (Field::Start, &task.start)] {
         if let Some(v) = value.as_deref().and_then(shift) {
@@ -69,7 +70,7 @@ fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, fo
     }
     if let Some(r) = task.reminder.as_deref() {
         let moved = dates::parse_datetime(r, "%Y-%m-%d %H:%M")
-            .map(|t| dates::fmt("%Y-%m-%d %H:%M", &dates::Moment::naive(dates::plus_days_dt(t, delta))))
+            .map(|t| dates::fmt("%Y-%m-%d %H:%M", &dates::Moment::naive(dates::plus_days_dt(t, days_later))))
             .ok()
             .or_else(|| shift(r));
         if let Some(m) = moved {
@@ -79,14 +80,17 @@ fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, fo
     if task.created.is_some() {
         l = tasks::set_field(&l, marker, Field::Created, Some(&dates::ymd(today)), format);
     }
-    let trimmed = l.trim_end();
-    if let Some(caret) = trimmed.rfind(" ^")
-        && trimmed[caret + 2..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && caret + 2 < trimmed.len()
-    {
-        l = format!("{}{}", &trimmed[..caret], &l[trimmed.len()..]);
+    tasks::set_done(&without_block_id(&l), marker, false)
+}
+
+fn without_block_id(line: &str) -> String {
+    let trimmed = line.trim_end();
+    match trimmed.rsplit_once(" ^") {
+        Some((before, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
+            format!("{before}{}", &line[trimmed.len()..])
+        }
+        _ => line.to_string(),
     }
-    tasks::set_done(&l, marker, false)
 }
 
 pub fn note_task(props: &std::collections::BTreeMap<String, quire_markdown::Value>, title: &str) -> Option<Task> {
@@ -131,7 +135,7 @@ mod tests {
         let c = complete("- [ ] Odd 🔁 every blue moon 📅 2026-11-01", d("2026-11-02"), Format::Emoji).unwrap();
         assert!(c.next.is_none() && c.note.unwrap().contains("blue moon"));
         let c = complete("- [ ] Undated 🔁 every week", d("2026-11-02"), Format::Emoji).unwrap();
-        assert_eq!(c.next.as_deref(), Some("- [ ] Undated 🔁 every week"));
+        assert_eq!(c.next.as_deref(), Some("- [ ] Undated 🔁 every week"), "no dates to move: a fresh copy, as Obsidian Tasks makes");
     }
 
     #[test]

@@ -47,7 +47,8 @@ impl std::error::Error for RecurError {}
 
 const WEEKDAYS: [Weekday; 7] =
     [Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday, Weekday::Thursday, Weekday::Friday, Weekday::Saturday, Weekday::Sunday];
-const CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+const RFC_5545_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+const PERIODS_SEARCHED: i64 = 1000;
 const MONTHS: [&str; 12] =
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
@@ -360,7 +361,9 @@ impl Rule {
             let v: Vec<String> = self
                 .by_day
                 .iter()
-                .map(|(n, d)| format!("{}{}", n.map_or_default(|n| n.to_string()), CODES[usize::try_from(from_monday(*d)).unwrap_or(0)]))
+                .map(|(n, d)| {
+                    format!("{}{}", n.map_or_default(|n| n.to_string()), RFC_5545_CODES[usize::try_from(from_monday(*d)).unwrap_or(0)])
+                })
                 .collect();
             let _ = write!(s, ";BYDAY={}", v.join(","));
         }
@@ -495,7 +498,7 @@ fn period_start(rule: &Rule, base: Date, k: i64) -> Option<Date> {
 }
 
 pub fn next_occurrence(rule: &Rule, base: Date) -> Option<Date> {
-    for k in 0..1000 {
+    for k in 0..PERIODS_SEARCHED {
         let start = period_start(rule, base, k)?;
         if rule.until.is_some_and(|u| start > u) {
             return None;
@@ -562,7 +565,8 @@ mod tests {
 
     #[test]
     fn weekdays_with_and_without_ordinals_combine() {
-        let r = parse("RRULE:FREQ=YEARLY;BYDAY=FR,-2WE").unwrap();
+        let fridays_and_the_second_to_last_wednesday = parse("RRULE:FREQ=YEARLY;BYDAY=FR,-2WE").unwrap();
+        let r = fridays_and_the_second_to_last_wednesday;
         assert_eq!(next_occurrence(&r, d("2009-08-25")), Some(d("2009-08-28")));
         assert_eq!(next_occurrence(&r, d("2009-12-19")), Some(d("2009-12-23")));
         let r = parse("every month on the 2nd Wednesday").map(|mut r| {
@@ -611,10 +615,10 @@ mod tests {
             let freq = [Freq::Daily, Freq::Weekly, Freq::Monthly, Freq::Yearly][rnd(4) as usize];
             let mut r = Rule::new(freq);
             r.interval = [1, 1, 1, 2, 3, 4][rnd(6) as usize];
-            let ordinals = matches!(freq, Freq::Monthly | Freq::Yearly) && rnd(2) == 0;
+            let every_weekday_has_an_ordinal = matches!(freq, Freq::Monthly | Freq::Yearly) && rnd(2) == 0;
             if rnd(2) == 0 {
                 for _ in 0..=rnd(3) {
-                    let ord = ordinals.then(|| [1, 2, 3, 4, -1, -2][rnd(6) as usize]);
+                    let ord = every_weekday_has_an_ordinal.then(|| [1, 2, 3, 4, -1, -2][rnd(6) as usize]);
                     let wd = WEEKDAYS[rnd(7) as usize];
                     if !r.by_day.iter().any(|x| x.1 == wd) {
                         r.by_day.push((ord, wd));
@@ -650,7 +654,7 @@ mod tests {
             let text = format!("DTSTART:{}T000000Z\n{rr}", dates::fmt("%Y%m%d", &dates::Moment::date(base)));
             let set: RRuleSet = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
             let after = chrono::TimeZone::from_utc_datetime(&Tz::UTC, &to_date(plus_days(base, 1)).and_hms_opt(0, 0, 0).unwrap());
-            let horizon = period_start(&r, base, 1000)
+            let horizon = period_start(&r, base, PERIODS_SEARCHED)
                 .map(|h| chrono::TimeZone::from_utc_datetime(&Tz::UTC, &to_date(h).and_hms_opt(0, 0, 0).unwrap()));
             let mut set = set.after(after);
             if let Some(h) = horizon {
