@@ -44,6 +44,12 @@ pub struct Bg<T> {
 
 impl<T> Default for Bg<T> {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Bg<T> {
+    pub const fn new() -> Self {
         Self { rx: None }
     }
 }

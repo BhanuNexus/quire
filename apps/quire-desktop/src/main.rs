@@ -33,6 +33,7 @@ mod drawing_edit;
 mod drawing_ui;
 mod editor;
 mod embed_edit;
+mod false_claims_ui;
 mod git_ui;
 mod graph_view;
 mod highlight;

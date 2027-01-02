@@ -10,6 +10,7 @@ use quire_text::Selection;
 
 use crate::commands::Command;
 use crate::document::{DocId, Document};
+use crate::false_claims::Concern;
 use crate::origins::{CheckDone, CheckReceipt, StatementOrigin, StatementTrust};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
@@ -99,6 +100,10 @@ impl Workspace {
         self.sentence_origins().iter().filter(|sentence| sentence.trust == StatementTrust::Untrusted)
     }
 
+    pub fn sentences_of_concern(&self) -> impl Iterator<Item = &StatementOrigin> {
+        self.sentence_origins().iter().filter(|sentence| Concern::about(sentence).is_some())
+    }
+
     pub fn sentences_touching(&self, bytes: &Range<usize>) -> &[StatementOrigin] {
         let sentences = self.sentence_origins();
         let first = sentences.partition_point(|sentence| sentence.range.end <= bytes.start);
@@ -106,10 +111,10 @@ impl Workspace {
         &sentences[first..first + count]
     }
 
-    pub fn follows_an_unchecked_sentence(&self, sentence: &StatementOrigin) -> bool {
+    pub fn follows_one_marked_alike(&self, sentence: &StatementOrigin) -> bool {
         let sentences = self.sentence_origins();
         let place = sentences.partition_point(|other| other.range.start < sentence.range.start);
-        place.checked_sub(1).is_some_and(|before| sentences[before].trust == StatementTrust::Untrusted)
+        place.checked_sub(1).is_some_and(|before| Concern::about(&sentences[before]) == Concern::about(sentence))
     }
 
     pub fn sentence_at_caret(&self) -> Option<&StatementOrigin> {
@@ -180,10 +185,10 @@ impl Workspace {
         }
     }
 
-    pub fn go_to_next_unchecked_sentence(&mut self) {
+    pub fn go_to_next_marked_sentence(&mut self) {
         let caret = self.caret_byte().unwrap_or_default();
-        let first = self.unchecked_sentences().next();
-        let next = self.unchecked_sentences().find(|sentence| sentence.range.start > caret).or(first);
+        let first = self.sentences_of_concern().next();
+        let next = self.sentences_of_concern().find(|sentence| sentence.range.start > caret).or(first);
         let Some(start) = next.map(|sentence| sentence.range.start) else {
             self.notify(NoticeLevel::Info, NOTHING_TO_CHECK);
             return;
@@ -209,6 +214,7 @@ fn report_finished_check(ws: &mut Workspace) -> bool {
         }
         Ok(CheckDone::Checked(None)) => ws.notify(NoticeLevel::Info, "Nothing there needs a check"),
         Ok(CheckDone::TakenBack) => ws.notify(NoticeLevel::Info, "Took the check back; the marks return"),
+        Ok(CheckDone::StillTrue) => ws.notify(NoticeLevel::Info, "Noted: it holds without the false sentence"),
         Err(why) => ws.notify(NoticeLevel::Error, format!("Couldn't record that: {why}")),
     }
     true
@@ -243,7 +249,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         Command::CheckSentence => ws.mark_checked(Checking::SentenceAtCaret),
         Command::CheckWholeNote => ws.mark_checked(Checking::WholeNote),
         Command::UndoCheck => ws.undo_last_check(),
-        Command::NextUncheckedSentence => ws.go_to_next_unchecked_sentence(),
+        Command::NextUncheckedSentence => ws.go_to_next_marked_sentence(),
         Command::ShowSentenceOrigin if ws.sentence_at_caret().is_none() => {
             ws.notify(NoticeLevel::Info, "Put the caret in a sentence of a saved note first");
         }
@@ -296,7 +302,7 @@ mod tests {
     fn a_check_ends_the_mark_and_taking_it_back_returns_it() {
         let mut ws = note_with_an_unchecked_claim();
         tick_until(&mut ws, has_unchecked);
-        ws.go_to_next_unchecked_sentence();
+        ws.go_to_next_marked_sentence();
         assert_eq!(ws.sentence_at_caret().map(|s| s.trust), Some(StatementTrust::Untrusted));
 
         ws.run(Command::CheckSentence);

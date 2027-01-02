@@ -195,7 +195,7 @@ impl AgentStore {
     }
 
     pub(crate) fn doubtful_statements(&self, path: &NotePath, text: &str) -> HashSet<StatementId> {
-        let origins = self.origins(path, text);
+        let origins = self.with_origins(|index| index.origins(path, text));
         origins.into_iter().filter(|o| o.trust != StatementTrust::Trusted).map(|o| o.id).collect()
     }
 
@@ -247,7 +247,13 @@ impl AgentStore {
     }
 
     pub fn origins(&self, path: &NotePath, text: &str) -> Vec<StatementOrigin> {
-        self.with_origins(|index| index.origins(path, text))
+        let mut origins = self.with_origins(|index| index.origins(path, text));
+        for (range, doubt) in self.doubts_in(path, text) {
+            if let Some(sentence) = origins.iter_mut().find(|origin| origin.range == range) {
+                sentence.doubt = Some(doubt);
+            }
+        }
+        origins
     }
 
     pub fn resting_on_source(&self, uri: &str) -> Vec<Dependent> {

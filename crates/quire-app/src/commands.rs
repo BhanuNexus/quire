@@ -106,6 +106,8 @@ pub enum Command {
     UndoCheck,
     NextUncheckedSentence,
     ShowSentenceOrigin,
+    MarkSentenceFalse,
+    ShowFalseClaims,
     ShowReadLog,
     ToggleAgentPanel,
     IngestIntoWiki,
@@ -222,6 +224,8 @@ impl Command {
             | Self::UndoCheck
             | Self::NextUncheckedSentence
             | Self::ShowSentenceOrigin
+            | Self::MarkSentenceFalse
+            | Self::ShowFalseClaims
             | Self::ShowReadLog => Owner::Trust,
             Self::ToggleAgentPanel
             | Self::IngestIntoWiki
@@ -476,8 +480,10 @@ commands! {
     CheckSentence,    "Trust",  "I checked this sentence",        [], true;
     CheckWholeNote,   "Trust",  "I checked everything in this note", [], true;
     UndoCheck,        "Trust",  "Take back my last check",        [], true;
-    NextUncheckedSentence,"Trust","Next sentence nobody has checked", [], true;
+    NextUncheckedSentence,"Trust","Next marked sentence", [], true;
     ShowSentenceOrigin,"Trust", "Where this sentence comes from", [], true;
+    MarkSentenceFalse,"Trust", "This sentence is false…",       [], true;
+    ShowFalseClaims,  "Trust", "Sentences marked false",         [], false;
     ShowReadLog,      "Agent",  "What agents have read",          [], false;
     ToggleAgentPanel, "Agent",  "Agent panel",                    [cmd_shift("J")], false;
     IngestIntoWiki,   "Agent",  "Ingest into wiki…",              [], false;

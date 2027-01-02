@@ -27,6 +27,7 @@ pub mod drawings;
 mod dropped;
 #[cfg(feature = "typeset")]
 pub mod export_pdf;
+pub mod false_claims;
 pub mod features;
 pub mod find;
 mod find_state;

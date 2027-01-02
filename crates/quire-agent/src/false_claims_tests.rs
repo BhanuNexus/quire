@@ -133,7 +133,7 @@ fn the_person_can_say_a_sentence_still_holds() {
     d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("Facts.md", Some(CLAIM))]);
     let claim = d.mark("Facts.md", None);
     let plan = d.store.what_rests_on(&claim).pop().unwrap();
-    d.store.is_still_true(&claim, &plan).unwrap();
+    d.store.say_still_true(&claim, &plan.note, &plan.statement).unwrap();
     assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM)]);
     assert_eq!(d.store.doubts_in(&"wiki/Plan.md".into(), &d.read("wiki/Plan.md")), []);
 }
@@ -270,16 +270,43 @@ fn what_rests_on_a_sentence_that_still_holds_is_left_alone() {
     let resting = d.store.what_rests_on(&claim);
     assert_eq!(resting.len(), 3);
     let plan = resting.iter().find(|r| r.note.as_str() == "wiki/Plan.md").unwrap();
-    d.store.is_still_true(&claim, plan).unwrap();
+    d.store.say_still_true(&claim, &plan.note, &plan.statement).unwrap();
     assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM)]);
     assert_eq!(d.store.doubts_in(&"wiki/Budget.md".into(), &d.read("wiki/Budget.md")), []);
 }
 
 #[test]
-fn a_quote_names_its_sentence_and_not_a_heading_that_is_part_of_it() {
+fn a_heading_is_neither_what_a_quote_names_nor_what_rests_on_it() {
     let d = Desk::new(&[("Facts.md", &format!("# Refunds\n\n{CLAIM}\n"))]);
-    d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("Facts.md", Some(CLAIM))]);
+    d.writes("wiki/Plan.md", "# Our promises\n\nWe promise customers a month.\n", vec![named("Facts.md", Some(CLAIM))]);
     let claim = d.mark("Facts.md", None);
     let plan = found("wiki/Plan.md", RestsBy::NamingIt, "We promise customers a month.");
     assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM), plan]);
+}
+
+#[test]
+fn a_sentence_below_a_line_that_ends_in_a_hash_is_no_heading() {
+    let d = Desk::new(&[("Facts.md", &format!("{CLAIM}\n"))]);
+    for (note, above) in [("wiki/A.md", "## Promises ##\n\n"), ("wiki/B.md", "We use C#\n\n")] {
+        d.writes(note, &format!("{above}We promise customers a month.\n"), vec![named("Facts.md", Some(CLAIM))]);
+    }
+    d.mark("Facts.md", None);
+    for note in ["wiki/A.md", "wiki/B.md"] {
+        let text = d.read(note);
+        let doubtful: Vec<&str> = d.store.doubts_in(&note.into(), &text).into_iter().map(|(range, _)| &text[range]).collect();
+        assert!(doubtful.contains(&"We promise customers a month."), "{note}: {doubtful:?}");
+    }
+}
+
+#[test]
+fn what_named_a_note_is_found_after_the_note_is_renamed() {
+    let d = Desk::new(&[]);
+    d.writes("wiki/Facts.md", "Takes thirty days.\n", vec![]);
+    d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("wiki/Facts.md", Some("Takes thirty days."))]);
+    d.writes("wiki/Support.md", "It takes thirty days at most.\n", vec![named("wiki/Facts.md", None)]);
+    let (from, to) = (NotePath::new("wiki/Facts.md"), NotePath::new("wiki/Old facts.md"));
+    d.store.submit(&claude(), ChangeSet::one(Change::Rename { from, to, update_links: false })).unwrap();
+    let claim = d.mark("wiki/Old facts.md", None);
+    let notes: Vec<String> = d.resting(&claim).into_iter().map(|(note, ..)| note).collect();
+    assert_eq!(notes, ["wiki/Old facts.md", "wiki/Plan.md", "wiki/Support.md"]);
 }

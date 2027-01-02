@@ -253,6 +253,8 @@ impl Workspace {
             | C::UndoCheck
             | C::NextUncheckedSentence
             | C::ShowSentenceOrigin
+            | C::MarkSentenceFalse
+            | C::ShowFalseClaims
             | C::ShowReadLog
             | C::ToggleAgentPanel
             | C::IngestIntoWiki
