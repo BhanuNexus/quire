@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! PDF annotations as a Markdown note (`docs/design/0.9.md` §G.2, docs/formats/pdf-annotations.md).
-//!
-//! `paper.pdf`'s highlights live in `paper (annotations).md` beside it. Each
-//! highlight is a quote callout with a block id, the reader's comment, and
-//! a `<!-- quire:pdf-anchor {json} -->` comment that places it on the page:
-//!
-//! ```markdown
-//! > [!quote] p. 3 · [[paper.pdf#page=3&annot=h7f3a]]
-//! > Ropes are balanced trees of strings.
-//! ^h7f3a
-//!
-//! My comment.
-//! <!-- quire:pdf-anchor {"p":3,"q":[[72.0,512.3,301.2,524.9]],"t":"…","pre":"…","suf":"…","c":"yellow"} -->
-//! ```
-//!
-//! Edits here change only the entry they are about; the rest of the note
-//! (headings, the person's own text) stays byte for byte.
 
 use std::ops::Range;
 
@@ -26,24 +9,17 @@ use serde::{Deserialize, Serialize};
 
 pub const ANCHOR_KIND: &str = "pdf-anchor";
 
-/// Highlight colours, by name (the first is the default).
 pub const COLORS: [&str; 5] = ["yellow", "green", "blue", "pink", "purple"];
 
-/// Where a highlight is: the JSON inside `quire:pdf-anchor`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PdfAnchor {
-    /// Page, 1-based.
     pub p: u32,
-    /// Rectangles in PDF points, `[x0, y0, x1, y1]`.
     pub q: Vec<[f32; 4]>,
-    /// The highlighted text (empty for an area highlight).
     pub t: String,
-    /// Up to 32 characters before and after, for re-anchoring.
     #[serde(default)]
     pub pre: String,
     #[serde(default)]
     pub suf: String,
-    /// Highlight colour name (`yellow`).
     #[serde(default)]
     pub c: String,
     #[serde(flatten)]
@@ -51,39 +27,32 @@ pub struct PdfAnchor {
 }
 
 impl PdfAnchor {
-    /// An area highlight (a rectangle, no text).
     pub fn is_area(&self) -> bool {
         self.t.trim().is_empty()
     }
 }
 
-/// The annotation note for a PDF: same folder, `<stem> (annotations).md`.
 pub fn note_for(pdf: &NotePath) -> NotePath {
     NotePath::join(pdf.folder(), &format!("{} (annotations).md", pdf.stem()))
 }
 
-/// The comment line for an anchor.
 pub fn anchor_comment(a: &PdfAnchor) -> String {
     comment::format(ANCHOR_KIND, &serde_json::to_string(a).unwrap_or_default())
 }
 
-/// Every readable anchor in an annotation note, with the comment's byte range.
 pub fn anchors(src: &str) -> Vec<(PdfAnchor, Range<usize>)> {
     comment::find(src, ANCHOR_KIND).into_iter().filter_map(|c| Some((serde_json::from_str(&c.body).ok()?, c.range))).collect()
 }
 
-/// A new, empty annotation note.
 pub fn new_note(pdf: &NotePath, sha256: &str) -> String {
     format!("---\nannotates: \"[[{}]]\"\npdf_sha256: {sha256}\ntype: annotations\n---\n# Highlights: {}\n\n", pdf.file_name(), pdf.stem())
 }
 
-/// The `pdf_sha256` the note's highlights were placed on.
 pub fn pdf_sha(note: &str) -> Option<String> {
     let fm = frontmatter::parse(note)?;
     fm.get("pdf_sha256").and_then(|v| v.as_str().map(str::to_string)).filter(|s| !s.is_empty())
 }
 
-/// Record that the highlights now sit on the PDF with this hash.
 pub fn set_pdf_sha(note: &str, sha256: &str) -> String {
     let e = frontmatter::set_field(note, "pdf_sha256", &Value::Str(sha256.to_string()));
     let mut out = note.to_string();
@@ -91,18 +60,13 @@ pub fn set_pdf_sha(note: &str, sha256: &str) -> String {
     out
 }
 
-/// One highlight as written in the note.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub id: String,
     pub anchor: PdfAnchor,
-    /// The quoted text as written (the callout's lines).
     pub quote: String,
-    /// The person's comment under it.
     pub comment: String,
-    /// The whole entry, from the callout to the end of the anchor's line.
     pub range: Range<usize>,
-    /// Where the comment's text is (may be empty, between the id and the anchor).
     pub comment_range: Range<usize>,
 }
 
@@ -114,14 +78,12 @@ fn line_end(src: &str, at: usize) -> usize {
     src[at..].find('\n').map_or(src.len(), |i| at + i + 1)
 }
 
-/// The highlights of an annotation note, in order.
 pub fn entries(src: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut floor = 0;
     for (anchor, r) in anchors(src) {
         let anchor_line = line_start(src, r.start);
         let end = line_end(src, r.end);
-        // The callout header nearest above the anchor, after the previous entry.
         let mut start = None;
         let mut pos = anchor_line;
         while pos > floor {
@@ -177,9 +139,6 @@ pub fn entries(src: &str) -> Vec<Entry> {
     out
 }
 
-/// The text of one entry (callout, id, comment, anchor). `quote` is the
-/// text shown in the callout: the highlighted text, or an embed of an area's
-/// picture.
 pub fn entry_text(pdf: &NotePath, id: &str, a: &PdfAnchor, quote: &str, comment: &str) -> String {
     let mut s = format!("> [!quote] p. {} · [[{}#page={}&annot={id}]]\n", a.p, pdf.file_name(), a.p);
     let quote = if quote.trim().is_empty() { format!("(area on page {})", a.p) } else { quote.to_string() };
@@ -200,7 +159,6 @@ pub fn entry_text(pdf: &NotePath, id: &str, a: &PdfAnchor, quote: &str, comment:
     s
 }
 
-/// `note` with a new highlight at the end.
 pub fn add(note: &str, pdf: &NotePath, id: &str, a: &PdfAnchor, quote: &str, comment: &str) -> String {
     let mut out = note.to_string();
     if !out.is_empty() && !out.ends_with('\n') {
@@ -213,17 +171,14 @@ pub fn add(note: &str, pdf: &NotePath, id: &str, a: &PdfAnchor, quote: &str, com
     out
 }
 
-/// `note` with highlight `id`'s comment replaced.
 pub fn set_comment(note: &str, id: &str, comment: &str) -> Option<String> {
     let e = entries(note).into_iter().find(|e| e.id == id)?;
     let mut out = note.to_string();
     let text = if comment.trim().is_empty() { "\n".to_string() } else { format!("\n{}\n", comment.trim()) };
-    // The comment sits after the block id's line and its blank line.
     out.replace_range(e.comment_range, &text);
     Some(out)
 }
 
-/// `note` without highlight `id` (and the blank line after it).
 pub fn remove(note: &str, id: &str) -> Option<String> {
     let e = entries(note).into_iter().find(|e| e.id == id)?;
     let mut end = e.range.end;
@@ -235,8 +190,6 @@ pub fn remove(note: &str, id: &str) -> Option<String> {
     Some(out)
 }
 
-/// `note` with highlight `id` moved to `a` (after re-anchoring): its anchor
-/// and the page in its heading change; the quote and comment stay.
 pub fn move_anchor(note: &str, pdf: &NotePath, id: &str, a: &PdfAnchor) -> Option<String> {
     let e = entries(note).into_iter().find(|e| e.id == id)?;
     let (_, r) = anchors(&note[e.range.clone()]).into_iter().next()?;
@@ -252,7 +205,6 @@ pub fn move_anchor(note: &str, pdf: &NotePath, id: &str, a: &PdfAnchor) -> Optio
     Some(out)
 }
 
-/// A highlight id not used in `note`: `h` and four hex digits.
 pub fn new_id(note: &str, seed: u64) -> String {
     let mut x = seed | 1;
     loop {
@@ -266,7 +218,6 @@ pub fn new_id(note: &str, seed: u64) -> String {
     }
 }
 
-/// Parse `[[paper.pdf#page=3&annot=h7f3a]]`'s part after `#`: page (1-based) and highlight id.
 pub fn parse_fragment(fragment: &str) -> (Option<u32>, Option<String>) {
     let mut page = None;
     let mut annot = None;

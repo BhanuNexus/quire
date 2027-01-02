@@ -1,19 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Finding text in a PDF's pages, making highlight anchors from a
-//! selection, and finding highlights again after the PDF changed.
-//!
-//! Matching ignores case and treats any run of white space (including line
-//! breaks) as one space, so a quote that wrapped differently still matches.
 
 use crate::annot::PdfAnchor;
 #[cfg(feature = "text")]
 use crate::text::PageText;
 
-/// Characters kept around a highlight for re-anchoring.
 pub const CONTEXT: usize = 32;
 
-/// A match: page (0-based) and a char range of that page's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub page: usize,
@@ -21,7 +14,6 @@ pub struct Hit {
     pub end: usize,
 }
 
-/// `s` folded for matching, with each folded char's index in `s`.
 pub fn fold(s: &str) -> (Vec<char>, Vec<usize>) {
     let mut out = Vec::with_capacity(s.len());
     let mut map = Vec::with_capacity(s.len());
@@ -36,7 +28,6 @@ pub fn fold(s: &str) -> (Vec<char>, Vec<usize>) {
             continue;
         }
         space = false;
-        // Ligatures and other one-to-many folds keep one char per source char.
         out.push(c.to_lowercase().next().unwrap_or(c));
         map.push(i);
     }
@@ -47,7 +38,6 @@ pub fn fold(s: &str) -> (Vec<char>, Vec<usize>) {
     (out, map)
 }
 
-/// Every occurrence of `query` in `text`, as char ranges of `text`.
 pub fn find_in(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     let (q, _) = fold(query);
     if q.is_empty() {
@@ -67,7 +57,6 @@ pub fn find_in(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Find `query` on every page, in order.
 #[cfg(feature = "text")]
 pub fn find(pages: &[PageText], query: &str) -> Vec<Hit> {
     pages
@@ -81,8 +70,6 @@ fn slice(chars: &[char], r: std::ops::Range<usize>) -> String {
     chars.get(r).unwrap_or_default().iter().collect()
 }
 
-/// An anchor for chars `range` of page `page` (0-based), with its boxes
-/// and the text around it.
 #[cfg(feature = "text")]
 pub fn anchor_for(text: &PageText, page: usize, range: std::ops::Range<usize>, color: &str) -> PdfAnchor {
     let chars: Vec<char> = text.text().chars().collect();
@@ -100,12 +87,6 @@ pub fn anchor_for(text: &PageText, page: usize, range: std::ops::Range<usize>, c
     }
 }
 
-/// Where a highlight is after the PDF changed.
-///
-/// Its text is searched for near its old page (± 2 pages), and the
-/// occurrence whose surroundings match best wins. `None` when the text is
-/// gone (the highlight is "detached"). Area highlights (no text) stay where
-/// they were.
 #[cfg(feature = "text")]
 pub fn reanchor(a: &PdfAnchor, pages: &[PageText]) -> Option<PdfAnchor> {
     if a.t.trim().is_empty() {
@@ -176,7 +157,6 @@ mod tests {
         assert_eq!(a.t, "Ropes are");
         assert_eq!(a.suf, " fun.");
         assert_eq!(a.q.len(), 1);
-        // A page was added in front and the text rewrapped.
         let v2 = vec![page(&["Cover"]), page(&["Intro text. Ropes are balanced trees", "of strings. Ropes are fun."])];
         let b = reanchor(&a, &v2).expect("found again");
         assert_eq!(b.p, 2);

@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Text with positions, one [`PageText`] per page (`docs/design/0.9.md` §G.2).
-//!
-//! A `hayro_interpret::Device` collects every glyph's Unicode text and box
-//! in PDF user space. Lines are rebuilt in content order: a glyph continues
-//! the line when it sits on the same baseline and follows closely; a space
-//! goes in where the gap is wider than a quarter of the font size. Pages
-//! with no text whose images cover at least half the page are reported as
-//! needing OCR.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -24,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::PdfError;
 
-/// A rectangle in PDF points: `[x0, y0, x1, y1]`, origin bottom-left.
 pub type Quad = [f32; 4];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,11 +26,8 @@ pub struct TextLine {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PageText {
-    /// Every character of [`PageText::text`] with its box, in reading order
-    /// (`\n` between lines has an empty box at the line's end).
     pub chars: Vec<(char, Quad)>,
     pub lines: Vec<TextLine>,
-    /// No text, and images cover at least half the page: a scan.
     #[serde(default)]
     pub image_only: bool,
 }
@@ -49,8 +37,6 @@ impl PageText {
         self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
     }
 
-    /// The boxes of chars `range` (indices into [`PageText::text`]'s chars),
-    /// merged per line.
     pub fn quads(&self, range: std::ops::Range<usize>) -> Vec<Quad> {
         let mut out: Vec<Quad> = Vec::new();
         let mut cur: Option<Quad> = None;
@@ -72,26 +58,20 @@ impl PageText {
     }
 }
 
-/// A page's size and how to place PDF points on screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageInfo {
-    /// Displayed size in points (after rotation).
     pub width: f32,
     pub height: f32,
-    /// Affine `[a, b, c, d, e, f]` from PDF user space to the displayed page
-    /// (origin top-left, y down, in points).
     pub to_view: [f64; 6],
 }
 
 impl PageInfo {
-    /// A point in PDF user space on the displayed page (points, y down).
     pub fn view_point(&self, x: f32, y: f32) -> (f32, f32) {
         let [a, b, c, d, e, f] = self.to_view;
         let (x, y) = (f64::from(x), f64::from(y));
         ((a * x + c * y + e) as f32, (b * x + d * y + f) as f32)
     }
 
-    /// A PDF box on the displayed page, as `[left, top, right, bottom]`.
     pub fn view_rect(&self, q: Quad) -> [f32; 4] {
         let p = [self.view_point(q[0], q[1]), self.view_point(q[2], q[3]), self.view_point(q[0], q[3]), self.view_point(q[2], q[1])];
         let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -104,7 +84,6 @@ impl PageInfo {
         [l, t, r, b]
     }
 
-    /// The inverse of [`PageInfo::view_point`].
     pub fn pdf_point(&self, x: f32, y: f32) -> (f32, f32) {
         let [a, b, c, d, e, f] = self.to_view;
         let det = a * d - b * c;
@@ -116,11 +95,9 @@ impl PageInfo {
     }
 }
 
-/// Where a link on a page goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkTarget {
     Uri(String),
-    /// A page of this document, 0-based.
     Page(u32),
 }
 
@@ -130,7 +107,6 @@ pub struct PageLink {
     pub target: LinkTarget,
 }
 
-/// An open PDF: parse once, then read pages.
 pub struct PdfDoc {
     pdf: Pdf,
 }
@@ -141,7 +117,6 @@ impl std::fmt::Debug for PdfDoc {
     }
 }
 
-/// Run hayro code, turning a panic into an error (odd PDFs must never crash Quire).
 pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, PdfError> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| PdfError::Unreadable(format!("{what} failed on this file")))
 }
@@ -176,7 +151,6 @@ impl PdfDoc {
         })
     }
 
-    /// The text of page `i` (0-based).
     pub fn page_text(&self, i: usize) -> Result<PageText, PdfError> {
         let page = self.page(i)?;
         guard("Reading text", || {
@@ -193,8 +167,6 @@ impl PdfDoc {
         })
     }
 
-    /// The destination array a name stands for (`/Names /Dests` tree of the catalog, or the old
-    /// `/Dests` dictionary).
     fn named_destination(&self, name: &[u8]) -> Option<Array<'_>> {
         let xref = self.pdf.xref();
         let root: Dict<'_> = xref.get(xref.root_id())?;
@@ -212,7 +184,6 @@ impl PdfDoc {
         root.get::<Dict<'_>>(b"Dests".as_slice())?.get::<Array<'_>>(name)
     }
 
-    /// Links on page `i`: web addresses and jumps to other pages.
     pub fn page_links(&self, i: usize) -> Vec<PageLink> {
         let Ok(page) = self.page(i) else { return Vec::new() };
         let pages = self.pdf.pages();
@@ -240,7 +211,6 @@ impl PdfDoc {
                 let dest = a
                     .get::<Array<'_>>(b"Dest".as_slice())
                     .or_else(|| action.as_ref().and_then(|d| d.get::<Array<'_>>(b"D".as_slice())))
-                    // 0.12: a named destination (Typst makes one for every heading and paragraph id it links to).
                     .or_else(|| {
                         let name = a
                             .get::<hayro_interpret::hayro_syntax::object::String<'_>>(b"Dest".as_slice())
@@ -262,21 +232,17 @@ impl PdfDoc {
     }
 }
 
-/// The text of every page. A page that can't be read is empty.
 pub fn extract(pdf: &[u8]) -> Result<Vec<PageText>, PdfError> {
     let doc = PdfDoc::open(pdf.to_vec())?;
     Ok((0..doc.page_count()).map(|i| doc.page_text(i).unwrap_or_default()).collect())
 }
 
-/// One glyph as drawn.
 #[derive(Debug, Clone)]
 struct RawGlyph {
     text: String,
     bbox: Quad,
-    /// Baseline start and end in user space.
     origin: (f32, f32),
     end: (f32, f32),
-    /// Font size in user space.
     size: f32,
 }
 
@@ -304,7 +270,6 @@ impl Device<'_> for Collector {
             hayro_interpret::hayro_cmap::BfString::Char(c) => c.to_string(),
             hayro_interpret::hayro_cmap::BfString::String(s) => s,
         };
-        // Drop control characters; spaces are worked out from the gaps.
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if text.trim().is_empty() {
             return;
@@ -332,7 +297,6 @@ impl Device<'_> for Collector {
     }
 
     fn draw_image(&mut self, image: Image<'_, '_>, transform: Affine) {
-        // The transform maps the image's pixels to the page.
         let [a, b, c, d, _, _] = transform.as_coeffs();
         self.image_area += (a * d - b * c).abs() * f64::from(image.width()) * f64::from(image.height());
     }
@@ -341,7 +305,6 @@ impl Device<'_> for Collector {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// Lines from glyphs in content order.
 fn build(glyphs: Vec<RawGlyph>) -> PageText {
     struct Line {
         text: String,
@@ -356,7 +319,6 @@ fn build(glyphs: Vec<RawGlyph>) -> PageText {
         let len = dx.hypot(dy);
         let dir = if len > 0.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
         let joined = lines.last_mut().is_some_and(|l| {
-            // Distance along the line from its end, and across from its baseline.
             let (vx, vy) = (g.origin.0 - l.end.0, g.origin.1 - l.end.1);
             let along = vx * l.dir.0 + vy * l.dir.1;
             let across = (-vx * l.dir.1 + vy * l.dir.0).abs();
@@ -413,7 +375,6 @@ mod tests {
             glyph("i", 6.0, 100.0, 3.0),
             glyph("y", 15.0, 100.0, 5.0),
             glyph("o", 20.0, 100.0, 5.0),
-            // Next line.
             glyph("N", 0.0, 86.0, 7.0),
             glyph("fi", 7.0, 86.0, 6.0),
         ];
