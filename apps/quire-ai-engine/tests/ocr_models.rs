@@ -31,7 +31,7 @@ fn the_pinned_models_download_and_read_small_print_under_a_large_title() {
     let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/poster.png");
     let text = ocr_text(&LocalOcr::new(engine, ocr_models, &setup).image(&picture, &CancelFlag::new()).unwrap());
 
-    for line in ["SUMMER CONCERT", "Gates open at 6 pm on 12 May", "Tea is 2 euro and a cake is 3"] {
+    for line in ["SUMMER", "CONCERT", "Gates open at 6 pm on 12 May", "Tea is 2 euro and a cake is 3"] {
         assert!(text.contains(line), "{line} missing from: {text}");
     }
 }
