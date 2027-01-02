@@ -95,6 +95,7 @@ A statement's name is made from its words: [statements.md](statements.md).
 A session under way is `.quire/agent/sessions/<id>.json` (`id`, `agent`,
 `started`) and `<id>.notes` (each note's path and content hash at the start, or
 `null` for a note that couldn't be read; its first readable text replaces that).
+A damaged or missing `<id>.notes` is made again from the notes as they are.
 Beside them, when the agent's tools are watched:
 
 | File | Holds |

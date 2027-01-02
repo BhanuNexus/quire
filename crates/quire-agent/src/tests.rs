@@ -896,16 +896,23 @@ fn a_note_unreadable_at_the_start_is_never_taken_for_one_the_session_made() {
 }
 
 #[test]
-fn a_session_whose_list_of_notes_is_damaged_takes_no_note_for_new() {
-    let vault = Vault::in_memory(&[("Mine.md", "My own old note.\n")]);
+fn a_damaged_list_of_notes_is_made_again_and_changes_are_still_undone() {
+    let vault = Vault::in_memory(&[("Mine.md", "My own old note.\n"), ("B.md", "Old.\n")]);
     let clock = FixedClock::new(T0);
     let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
     let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
     let session = store.start_session("claude-code", Some("abc")).unwrap();
+    vault.storage().write_atomic(&"B.md".into(), "Typed since.\n").unwrap();
     vault.storage().write_atomic(&".quire/agent/sessions/abc.notes".into(), "{ cut off").unwrap();
-    clock.advance(1_000);
-    store.tool_starts(&session, "one", ToolCall::RunsACommand).unwrap();
-    store.tool_ended(&agent, &session, "one", &ToolCall::RunsACommand, &ToolEnd::default());
-    assert_eq!(store.session_changes(&session), []);
-    assert!(vault.take_history_trouble().is_some(), "the person is told");
+    for (note, call) in [("Mine.md", ToolCall::RunsACommand), ("B.md", ToolCall::Writes("B.md".into()))] {
+        clock.advance(1_000);
+        store.tool_starts(&session, note, call.clone()).unwrap();
+        vault.storage().write_atomic(&note.into(), "By the agent.\n").unwrap();
+        clock.advance(1_000);
+        store.tool_ended(&agent, &session, note, &call, &ToolEnd::default());
+    }
+    assert_eq!(store.end_session("abc").unwrap().changes.len(), 2);
+    let everything = RevertSelector { session: Some("abc".into()), also_by_anyone: true, ..Default::default() };
+    store.revert_apply(&store.revert_plan(&everything), "undo");
+    assert_eq!((read(&vault, "Mine.md"), read(&vault, "B.md")), ("My own old note.\n".into(), "Typed since.\n".into()));
 }

@@ -205,6 +205,27 @@ fn turning_it_on_and_off_keeps_the_settings_that_were_there() {
 }
 
 #[test]
+fn a_moved_worktree_gets_no_stray_git_folder() {
+    let f = Folder::with(&[("A.md", "One.\n"), (".git", "gitdir: gone/.git/worktrees/a\n")]);
+    turn_on(f.path()).unwrap();
+    assert!(!f.path().join("gone").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_note_claude_edits_is_not_taken_for_a_new_one() {
+    let f = Folder::with(&[("AGENTS.md", "Be kind to the reader.\n")]);
+    std::os::unix::fs::symlink("AGENTS.md", f.path().join("CLAUDE.md")).unwrap();
+    f.hook("SessionStart", &json!({"source": "startup"}));
+    f.tool("Edit", &json!({"file_path": f.path().join("CLAUDE.md")}), || f.write("AGENTS.md", "Be quick.\n"));
+    f.hook("Stop", &json!({}));
+    let undone = f.guard(&["undo", "--all"]).unwrap();
+    assert!(!undone.contains("trash"), "{undone}");
+    assert_eq!(f.read("AGENTS.md"), "Be kind to the reader.\n");
+    assert!(f.path().join("CLAUDE.md").is_symlink());
+}
+
+#[test]
 fn the_record_stays_out_of_git_in_a_linked_worktree_and_in_a_submodule() {
     let f = Folder::with(&[("worktree/A.md", "One.\n"), ("outer/submodule/B.md", "Two.\n")]);
     f.write("main/.git/worktrees/worktree/commondir", "../..\n");

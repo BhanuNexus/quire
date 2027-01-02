@@ -111,9 +111,33 @@ impl AgentStore {
 
     pub(crate) fn notes_at_start(&self, id: &str) -> Result<NotesAtStart, String> {
         let file = notes_file(id);
-        let mut notes: NotesAtStart = self.read_json(&file).ok_or("the session's list of notes can't be read")?;
+        let list = match self.vault().storage().read(&file) {
+            Ok(text) => serde_json::from_str::<NotesAtStart>(&text).ok(),
+            Err(VaultError::NotFound(_)) => None,
+            Err(e) => return Err(format!("the session's list of notes can't be read: {e}")),
+        };
+        let Some(mut notes) = list else {
+            let notes_from_now_on = self.versions_of_every_note()?;
+            self.write_json(&file, &notes_from_now_on)?;
+            return Ok(notes_from_now_on);
+        };
         if self.take_up_notes_readable_by_now(&mut notes) {
             self.write_json(&file, &notes)?;
+        }
+        Ok(notes)
+    }
+
+    pub(crate) fn notes_at_start_with(&self, session: &Session, about_to_be_written: &NotePath) -> Result<NotesAtStart, String> {
+        let mut notes = self.notes_at_start(&session.id)?;
+        let is_known = notes.contains_key(about_to_be_written) || self.logged_version(about_to_be_written, session.started).is_some();
+        if is_known || self.vault().notes().map_err(|e| e.to_string())?.contains(about_to_be_written) {
+            return Ok(notes);
+        }
+        if let Some(text) = self.text_now(about_to_be_written).map_err(|e| e.to_string())?.filter(|_| !self.is_locked(about_to_be_written))
+        {
+            self.keep_if_new(about_to_be_written, &text, self.now_ms())?;
+            notes.insert(about_to_be_written.clone(), NoteAtStart::Read(ContentHash::of(&text)));
+            self.write_json(&notes_file(&session.id), &notes)?;
         }
         Ok(notes)
     }
