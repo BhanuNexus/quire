@@ -5967,6 +5967,7 @@ dependencies = [
  "quire-sync",
  "quire-sync-server",
  "quire-web",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

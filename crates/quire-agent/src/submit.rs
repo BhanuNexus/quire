@@ -348,10 +348,12 @@ impl AgentStore {
         let mut versions = Vec::new();
         let writer = cs.accepted_from.as_ref().unwrap_or(actor);
         let basis = self.basis(&cs.sources);
+        let during = self.sessions_of(actor);
         for p in planned {
             let mut entry = LedgerEntry::new(actor.clone(), Op::Write, now);
             entry.run.clone_from(&cs.run);
             entry.batch.clone_from(&batch);
+            entry.happened_during(&during);
             match p.change {
                 Change::Create { path, text } => {
                     self.write_over(&path, None, &text)?;
@@ -393,6 +395,7 @@ impl AgentStore {
                         let mut e = LedgerEntry::new(actor.clone(), Op::Write, now).path(&other);
                         e.run.clone_from(&cs.run);
                         e.batch.clone_from(&batch);
+                        e.happened_during(&during);
                         self.keep_version(&other, &old_text, now - 1, None);
                         e.snap_before = self.newest_snapshot(&other);
                         let Recorded { origin, trust } = self.record_of(writer, &other, Some(&old_text), &new_text, &Basis::default());

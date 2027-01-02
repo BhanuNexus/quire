@@ -10,6 +10,7 @@ mod clipper;
 #[cfg(feature = "eval")]
 mod eval;
 mod format;
+mod guard;
 mod import;
 mod links;
 mod lint;
@@ -50,6 +51,7 @@ pub(crate) fn all() -> Vec<&'static CliCommand> {
         import::COMMANDS,
         bench::COMMANDS,
         agent::COMMANDS,
+        guard::COMMANDS,
         lint::COMMANDS,
         ai::COMMANDS,
         sync::COMMANDS,

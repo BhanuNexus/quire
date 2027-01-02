@@ -70,3 +70,9 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Watching (`watch.rs`)
 - The vault watcher ignores `.quire/`, so proposals, findings and the shared policy have a watcher of their own. Its events only say "look again". On macOS `FSEvents` can report old changes late. [test] `notices_a_new_proposal_file`
+
+## An agent's own tools (`tool_watch.rs`, `session_report.rs`)
+- A change is the agent's only when its tool names the note. One made while its command ran is `ItsCommand`; any other is `Anyone`, and undo by session leaves it unless asked. [test] `what_you_typed_while_the_agent_was_idle_is_told_apart_and_left_alone`
+- A change belongs to the sessions whose commands were running, not to one left open. [test] `a_change_belongs_to_the_session_whose_command_ran`
+- A tool call is marked before it starts, and a write's mark goes before the end of a turn looks for changes: a refused edit must hide nothing. [test] `the_app_leaves_a_file_to_the_tool_that_is_writing_it`, `an_edit_that_was_refused_hides_no_later_change`
+- A hook knows its session, so what another session read doesn't mark what this one writes. An MCP connection doesn't, and counts for every open session of its agent. [test] `a_store_for_one_session_uses_what_that_session_read`

@@ -12,6 +12,7 @@ use quire_agent::{AgentStore, LedgerQuery, ProposalFilter, ProposalId, RevertSel
 use quire_app::markdown::frontmatter;
 use quire_app::vault::NotePath;
 
+use super::guard::printable;
 use super::{CliCommand, arg};
 
 /// The Quire skill for agents, shipped inside the CLI.
@@ -25,8 +26,8 @@ pub(crate) const COMMANDS: &[CliCommand] = &[
                       suggested changes waiting for review, one in detail, and what agents did on this device
   quire-cli agent     accept <vault> <id> [--hunks h1,h2] | reject <vault> <id>     decide on a suggestion
   quire-cli agent     revert <vault> [--actor ID] [--run R] [--since T] [--batch B] [--session S] [--write]
-                      undo agent changes, one batch (b_…, e.g. a tag rename), or what changed outside Quire
-                      during a session; a dry run without --write
+                      undo agent changes, one batch (b_…, e.g. a tag rename), or what changed during
+                      a session; a dry run without --write
   quire-cli agent     session start <vault> --agent NAME [--id S] | session end <vault> <S>
                       run around an agent that edits the files itself, so its changes are logged and can be undone",
         run,
@@ -87,6 +88,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 since: since(args, now)?,
                 batch: flag(args, "--batch").map(str::to_string),
                 session: flag(args, "--session").map(str::to_string),
+                also_by_anyone: true,
                 ..RevertSelector::default()
             };
             if sel.actor.is_none() && sel.run.is_none() && sel.since.is_none() && sel.batch.is_none() && sel.session.is_none() {
@@ -109,15 +111,11 @@ fn session(args: &[String]) -> Result<String, String> {
         }
         "end" => {
             let report = store.end_session(arg(args, 4)?)?;
-            let mut out = match report.changed.len() {
-                0 => "Nothing changed outside Quire.\n".to_string(),
-                1 => "1 note changed outside Quire:\n".to_string(),
-                n => format!("{n} notes changed outside Quire:\n"),
+            let mut out = match report.changes.len() {
+                0 => "No notes changed.\n".to_string(),
+                _ => format!("Changed during the session:\n{}", super::guard::describe(&report.changes)),
             };
-            for path in &report.changed {
-                let _ = writeln!(out, "  {path}");
-            }
-            if !report.changed.is_empty() {
+            if !report.changes.is_empty() {
                 let _ = writeln!(out, "Undo them with: quire-cli agent revert <vault> --session {}", report.session.id);
             }
             Ok(out)
@@ -183,18 +181,18 @@ fn decide(store: &AgentStore, id: &str, accept: bool, hunks: Option<&[String]>) 
 
 /// Undo agent changes: a dry run, carried out with `write` (undos that
 /// conflict with later edits become one suggestion to review, `docs/design/0.9.md` §A.1).
-fn revert(store: &AgentStore, sel: &RevertSelector, write: bool) -> String {
+pub(super) fn revert(store: &AgentStore, sel: &RevertSelector, write: bool) -> String {
     let plan = store.revert_plan(sel);
     let mut out = format!("{} change{} selected.\n", plan.events.len(), if plan.events.len() == 1 { "" } else { "s" });
     for (path, why) in &plan.skipped {
-        let _ = writeln!(out, "  can't undo {path}: {why}");
+        let _ = writeln!(out, "  can't undo {}: {why}", printable(path.as_str()));
     }
     if plan.steps.is_empty() {
         let _ = writeln!(out, "{}", plan.note.as_deref().unwrap_or("Nothing to undo."));
         return out;
     }
     for st in &plan.steps {
-        let _ = writeln!(out, "  {}", st.describe());
+        let _ = writeln!(out, "  {}", printable(&st.describe()));
     }
     if !write {
         out.push_str("Dry run: add --write to do it.\n");
@@ -206,7 +204,7 @@ fn revert(store: &AgentStore, sel: &RevertSelector, write: bool) -> String {
         let _ = writeln!(out, "The rest conflicts with later edits: review suggestion {id} in Quire.");
     }
     for (path, why) in &r.failed {
-        let _ = writeln!(out, "  failed {path}: {why}");
+        let _ = writeln!(out, "  failed {}: {why}", printable(path.as_str()));
     }
     out
 }
@@ -528,7 +526,7 @@ mod tests {
         session(&cli(&["agent", "session", "start", v, "--agent", "claude-code", "--id", "abc"])).unwrap();
         std::fs::write(dir.path().join("A.md"), "Two.\n").unwrap();
         let ended = session(&cli(&["agent", "session", "end", v, "abc"])).unwrap();
-        assert!(ended.contains("1 note changed") && ended.contains("A.md") && ended.contains("--session abc"), "{ended}");
+        assert!(ended.contains("edited   A.md") && ended.contains("--session abc"), "{ended}");
         run(&cli(&["agent", "revert", v, "--session", "abc", "--write"])).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("A.md")).unwrap(), "One.\n");
     }

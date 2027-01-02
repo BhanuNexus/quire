@@ -11,7 +11,7 @@ use crate::ids::{BatchId, ProposalId, RunId};
 use crate::ledger::{LedgerEntry, LedgerQuery};
 use crate::policy::{OpKind, Route};
 use crate::proposal::{Proposal, ProposalChange, ProposalStatus, ProposalStore};
-use crate::sessions::happened_during;
+use crate::sessions::{ChangedBy, is_change_during};
 use crate::store::AgentStore;
 
 #[derive(Debug, Clone, Default)]
@@ -24,6 +24,7 @@ pub struct RevertSelector {
     pub until: Option<i64>,
     pub proposals: Option<Vec<ProposalId>>,
     pub session: Option<String>,
+    pub also_by_anyone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +49,11 @@ impl RevertStep {
         let name = self.path.stem();
         match &self.action {
             RevertAction::Restore { .. } => format!("Undo the changes to “{name}”"),
-            RevertAction::Trash { .. } => format!("Move “{name}” (created by the agent) to the trash"),
+            RevertAction::Trash { .. } => format!("Move “{name}” to the trash: it was new"),
             RevertAction::RenameBack { to } => format!("Rename “{name}” back to “{}”", to.stem()),
             RevertAction::Undelete { .. } => format!("Bring back “{name}”"),
             RevertAction::Propose { .. } => format!("“{name}” was edited since: suggest the undo for review"),
-            RevertAction::ProposeDelete => format!("Suggest deleting “{name}” (created by the agent and maybe edited since), for review"),
+            RevertAction::ProposeDelete => format!("Suggest deleting “{name}” for review: it was new, and maybe edited since"),
             RevertAction::ProposeCreate { .. } => format!("Suggest bringing back “{name}”, for review"),
         }
     }
@@ -112,6 +113,7 @@ const VERSIONS_TO_SEARCH: usize = 200;
 const BAD_PATH: &str = "the path isn't one Quire may write (hidden, outside the vault, or not a vault path)";
 
 const BEFORE_GONE: &str = "the version before the change isn't in history any more";
+const NOT_UTF8: &str = "it wasn't UTF-8 text, so Quire couldn't keep the version before the change";
 const AFTER_GONE: &str = "the agent's version isn't in history any more";
 
 fn merge_keep_mine(base: &str, mine: &str, theirs: &str) -> String {
@@ -183,7 +185,11 @@ impl AgentStore {
         let q = LedgerQuery { since: sel.since, actor: None, run: sel.run.clone() };
         let by = |e: &LedgerEntry| -> Option<String> {
             match e.op {
-                _ if sel.session.is_some() => sel.session.as_ref().filter(|s| happened_during(e, s)).map(|_| e.actor.id.clone()),
+                _ if sel.session.is_some() => sel
+                    .session
+                    .as_ref()
+                    .filter(|s| is_change_during(e, s) && (sel.also_by_anyone || ChangedBy::of(e) > ChangedBy::Anyone))
+                    .map(|_| e.actor.id.clone()),
                 Op::Accept => e.from.clone(),
                 op if is_write(op) && (e.actor.kind != ActorKind::Human || sel.batch.is_some()) => Some(e.actor.id.clone()),
                 _ => None,
@@ -206,6 +212,11 @@ impl AgentStore {
             .collect()
     }
 
+    fn version_to_bring_back(&self, known_paths: &[&NotePath], e: &LedgerEntry) -> Result<String, String> {
+        let text = self.version(known_paths, e.snap_before, e.before.as_ref()).ok_or(BEFORE_GONE)?;
+        if text.contains(char::REPLACEMENT_CHARACTER) { Err(NOT_UTF8.into()) } else { Ok(text) }
+    }
+
     fn plan_note(&self, known_paths: &[&NotePath], evs: &[&LedgerEntry], current: Option<String>) -> Result<Option<RevertAction>, String> {
         let (Some(first), Some(last)) = (evs.first(), evs.last()) else { return Ok(None) };
         let created = creates(first);
@@ -216,7 +227,7 @@ impl AgentStore {
         let middle = &evs[usize::from(created)..evs.len() - usize::from(deleted)];
         let mut changes = Vec::with_capacity(middle.len());
         for e in middle {
-            let before = self.version(known_paths, e.snap_before, e.before.as_ref()).ok_or(BEFORE_GONE)?;
+            let before = self.version_to_bring_back(known_paths, e)?;
             let after = self.version(known_paths, e.snap_after, e.after.as_ref()).ok_or(AFTER_GONE)?;
             changes.push((before, after));
         }
@@ -224,7 +235,7 @@ impl AgentStore {
             if current.is_some() {
                 return Err("a note with that name exists again".into());
             }
-            let gone = self.version(known_paths, last.snap_before, last.before.as_ref()).ok_or(BEFORE_GONE)?;
+            let gone = self.version_to_bring_back(known_paths, last)?;
             let text = undo_newest_first(&gone, &changes, OnOverlap::KeepTextAsItIs).unwrap_or(gone);
             return Ok(Some(RevertAction::Undelete { text }));
         }

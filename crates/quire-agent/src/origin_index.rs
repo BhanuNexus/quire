@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::actor::{Actor, ActorKind, Op, SourceRef, Trust};
 use crate::ledger::LedgerEntry;
 use crate::origin::{How, Link, Made};
+use crate::sessions::{ChangedBy, sessions_under_way};
 use crate::shared::FROM_SHARED;
 use crate::statement::{BULK_PREFIX_BYTES, Statement, StatementId, statements};
 
@@ -74,6 +75,8 @@ struct Change {
     sources: Vec<SourceRef>,
     untrusted_as_a_whole: bool,
     writer_read_untrusted: bool,
+    during: Vec<String>,
+    by: ChangedBy,
 }
 
 struct Making {
@@ -255,6 +258,8 @@ impl OriginIndex {
             at: e.at,
             reference: entry_ref(e),
             sources: e.origin.sources.clone(),
+            during: sessions_under_way(e).map(str::to_string).collect(),
+            by: ChangedBy::of(e),
             untrusted_as_a_whole: e.origin.trust == Trust::Untrusted,
             writer_read_untrusted: e.origin.sources.iter().any(|s| s.was_read() && untrusted(s)),
         });
@@ -325,6 +330,12 @@ impl OriginIndex {
             range: s.range,
             trust,
         }
+    }
+
+    pub(crate) fn sessions_behind(&self, path: &NotePath, id: &StatementId) -> (Vec<String>, ChangedBy) {
+        let note = self.note_at.get(path).copied();
+        let first = self.makings_of(note, id).min_by_key(|m| self.changes[m.change].at).map(|m| &self.changes[m.change]);
+        first.map_or((Vec::new(), ChangedBy::Anyone), |change| (change.during.clone(), change.by))
     }
 
     fn sources_of(&self, m: &Making) -> Vec<KnownSource> {

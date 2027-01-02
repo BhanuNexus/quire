@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use quire_vault::{NotePath, Vault};
+use quire_vault::Vault;
 
 use crate::*;
 
@@ -19,7 +19,7 @@ fn write_outside(vault: &Vault, path: &str, text: &str) {
 }
 
 #[test]
-fn what_a_session_changed_outside_quire_is_logged_and_can_be_undone() {
+fn what_a_session_changed_through_quire_or_outside_it_can_be_undone() {
     let vault = Vault::in_memory(&[("A.md", "One.\n"), ("B.md", "Two.\n"), ("Gone.md", "Three.\n"), ("Same.md", "Four.\n")]);
     let (store, clock) = open(&vault);
     let session = store.start_session("claude-code", None).unwrap();
@@ -35,20 +35,20 @@ fn what_a_session_changed_outside_quire_is_logged_and_can_be_undone() {
     vault.storage().remove(&"Gone.md".into()).unwrap();
 
     let report = store.end_session(&session.id).unwrap();
-    let changed: Vec<&str> = report.changed.iter().map(NotePath::as_str).collect();
-    assert_eq!(changed, ["A.md", "B.md", "Gone.md", "New.md"]);
+    let changed: Vec<&str> = report.changes.iter().map(|c| c.note.as_str()).collect();
+    assert_eq!(changed, ["A.md", "B.md", "Gone.md", "New.md", "wiki/Via.md"]);
     assert_eq!(store.open_sessions(), []);
     let made_by = store.origins(&"B.md".into(), "Two, changed.\n")[0].made_by.clone().unwrap().0;
     assert_eq!(made_by.kind, ActorKind::Unknown);
 
     clock.advance(1_000);
-    let plan = store.revert_plan(&RevertSelector { session: Some(session.id), ..RevertSelector::default() });
+    let plan = store.revert_plan(&RevertSelector { session: Some(session.id), also_by_anyone: true, ..RevertSelector::default() });
     let undone = store.revert_apply(&plan, "undo");
-    assert_eq!((undone.applied, undone.failed), (4, vec![]));
-    for (path, text) in [("A.md", "One.\n"), ("B.md", "Two.\n"), ("Gone.md", "Three.\n"), ("wiki/Via.md", "Through Quire.\n")] {
+    assert_eq!((undone.applied, undone.failed), (5, vec![]));
+    for (path, text) in [("A.md", "One.\n"), ("B.md", "Two.\n"), ("Gone.md", "Three.\n")] {
         assert_eq!(vault.read(&path.into()).unwrap(), text);
     }
-    assert!(!vault.exists(&"New.md".into()));
+    assert!(!vault.exists(&"New.md".into()) && !vault.exists(&"wiki/Via.md".into()));
 }
 
 #[test]
