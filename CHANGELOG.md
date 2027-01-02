@@ -34,7 +34,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.
-- **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
+- **Settings:** a change that can't be saved, such as Vim keys, the toolbar, reminders or an AI provider, now says so, instead of quietly going back at the next start. So does an AI key that can't be removed.
+- **Agent panel:** a conversation that can't be saved or deleted now says so, instead of being lost when you close Quire, or staying on this computer after you deleted it.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
 - **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
 - **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.

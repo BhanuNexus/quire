@@ -271,7 +271,7 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Pal
                 if ext.is_some() {
                     if ui.button("Disconnect the external agent").clicked() {
                         ws.settings.agent_panel.backend = "provider".into();
-                        let _ = ws.settings.save();
+                        ws.save_settings();
                         *p.acp.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         ui.close();
                     }
@@ -479,7 +479,7 @@ fn strip_md(s: &str) -> String {
     s.replace('*', "")
 }
 
-fn history_list(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palette, list: Vec<Conversation>) {
+fn history_list(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Palette, list: Vec<Conversation>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("EARLIER CONVERSATIONS").size(font::CAPTION).strong().color(pal.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -515,9 +515,16 @@ fn history_list(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &P
         }
         r.context_menu(|ui| {
             if ui.button("Delete").clicked() {
-                if let Some(root) = ws.vault_root() {
-                    conversation::delete(root, &c.id);
+                let deleted = ws.vault_root().map_or(Ok(()), |root| {
+                    let deleted = conversation::delete(root, &c.id);
                     p.history = Some(conversation::list(root, now_ms()));
+                    deleted
+                });
+                if let Err(e) = deleted {
+                    ws.notify(
+                        quire_app::NoticeLevel::Error,
+                        format!("Couldn't delete this conversation, so it is still on this computer: {e}"),
+                    );
                 }
                 ui.close();
             }
@@ -710,10 +717,14 @@ impl AgentPanelUi {
         };
     }
 
-    fn save(&mut self, ws: &Workspace) {
+    fn save(&mut self, ws: &mut Workspace) {
         self.conv.updated = now_ms();
-        if let Some(root) = ws.vault_root() {
-            let _ = conversation::save(root, &self.conv);
+        let saved = ws.vault_root().map_or(Ok(()), |root| conversation::save(root, &self.conv));
+        if let Err(e) = saved {
+            ws.notify(
+                quire_app::NoticeLevel::Error,
+                format!("Couldn't save this conversation: {e}. Use “Save as note” to keep it, or it is gone when you close Quire."),
+            );
         }
     }
 
@@ -750,7 +761,7 @@ impl AgentPanelUi {
     }
 
     /// Take in what the run's thread sent.
-    fn drain(&mut self, ws: &Workspace) {
+    fn drain(&mut self, ws: &mut Workspace) {
         let Some(r) = &self.running else { return };
         let mut finished = None;
         let mut events = Vec::new();
@@ -1120,6 +1131,19 @@ fn run_acp(
 
 #[cfg(test)]
 mod reading_tests {
+    #[test]
+    fn a_conversation_that_cant_be_saved_says_so() {
+        let vault = tempfile::tempdir().unwrap();
+        let mut ws = quire_app::Workspace::new(quire_app::Settings::default());
+        ws.open_vault(vault.path()).unwrap();
+        let root = ws.vault_root().unwrap().to_path_buf();
+        let blocked = super::conversation::dir(&root);
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, "in the way").unwrap();
+        super::AgentPanelUi::default().save(&mut ws);
+        assert!(ws.notices(std::time::Duration::MAX).any(|n| n.text.starts_with("Couldn't save this conversation")));
+    }
+
     #[test]
     fn the_reading_line_counts_tokens() {
         assert_eq!(super::reading_line(1240, 2000), "Reading the question: 1,240 of 2,000");
