@@ -38,7 +38,7 @@ impl CrossLinks {
                     continue;
                 }
                 let context = src.map_or_else(|| link.display.clone(), |s| line_around(s, &link.range));
-                links.push((to, Backlink { from: from.path.clone(), link: link.clone(), context }));
+                links.push((to, Backlink { from: from.path.clone(), link: std::sync::Arc::clone(link), context }));
             }
         };
         let mut notes_with_unresolved_links: Vec<&NotePath> = main.graph().unresolved().into_iter().flat_map(|(_, f)| f.iter()).collect();

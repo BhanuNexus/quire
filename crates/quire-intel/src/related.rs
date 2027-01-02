@@ -19,8 +19,8 @@ pub struct RelatedNote {
 fn notes_using_each_term(index: &Index) -> HashMap<TermId, u32> {
     let mut df: HashMap<TermId, u32> = HashMap::new();
     for r in index.records() {
-        for (t, _) in &r.terms {
-            *df.entry(*t).or_default() += 1;
+        for (t, _) in r.terms.iter() {
+            *df.entry(t).or_default() += 1;
         }
     }
     df
@@ -30,7 +30,7 @@ pub(crate) fn tfidf(rec: &NoteRecord, df: &HashMap<TermId, u32>, n: f32) -> Vec<
     let mut v: Vec<(TermId, f32)> = rec
         .terms
         .iter()
-        .map(|&(t, tf)| {
+        .map(|(t, tf)| {
             let d = df.get(&t).copied().unwrap_or(1) as f32;
             (t, (1.0 + (tf as f32).ln()) * ((n + 1.0) / (d + 0.5)).ln())
         })

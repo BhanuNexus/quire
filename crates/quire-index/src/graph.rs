@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use quire_markdown::Link;
 use quire_vault::NotePath;
@@ -13,7 +14,7 @@ use crate::tokenize::fold_str;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backlink {
     pub from: NotePath,
-    pub link: Link,
+    pub link: Arc<Link>,
     pub context: String,
 }
 
@@ -235,7 +236,7 @@ impl LinkGraph {
                 }
                 if to != rec.path {
                     let context = src.map_or_else(|| link.display.clone(), |s| line_around(s, link));
-                    self.backlinks.entry(to).or_default().push(Backlink { from: rec.path.clone(), link: link.clone(), context });
+                    self.backlinks.entry(to).or_default().push(Backlink { from: rec.path.clone(), link: Arc::clone(link), context });
                 }
             } else {
                 for k in keys_that_would_resolve(&link.target) {

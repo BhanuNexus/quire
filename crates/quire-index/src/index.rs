@@ -11,7 +11,7 @@ use crate::fulltext::{DocId, FullText, Query, SearchHit, snippet};
 use crate::fuzzy::{QuickOpenHit, misspelled, quick_open};
 use crate::graph::{Backlink, LinkGraph};
 use crate::record::NoteRecord;
-use crate::terms::TermId;
+use crate::terms::{TermCounts, TermId};
 
 const SNIPPET_WIDTH: usize = 140;
 
@@ -22,7 +22,7 @@ pub struct Index {
     source_loader: Option<SourceLoader>,
     pub(crate) fulltext: FullText,
     graph: LinkGraph,
-    line_starts: HashMap<NotePath, Vec<u32>>,
+    line_starts: HashMap<NotePath, Box<[u32]>>,
     modified: HashMap<NotePath, i64>,
     attachments: HashMap<NotePath, AttachmentText>,
     pub(crate) attachment_text: FullText,
@@ -60,7 +60,7 @@ fn source_in<'a>(sources: &'a HashMap<NotePath, OnceLock<String>>, source_loader
     Some(cell.get_or_init(|| text))
 }
 
-pub(crate) fn line_starts(src: &str) -> Vec<u32> {
+pub(crate) fn line_starts(src: &str) -> Box<[u32]> {
     std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX))).collect()
 }
 
@@ -114,21 +114,17 @@ impl Index {
         self.fulltext.upsert(&rec);
         rec.search_terms = (Vec::new(), 0.0);
         let content = std::mem::take(&mut rec.content);
-        rec.terms = content.into_iter().map(|(t, n)| (self.fulltext.intern(&t), n)).collect();
-        rec.terms.sort_unstable();
+        rec.terms = TermCounts::of(content.iter().map(|(t, n)| (self.fulltext.intern(t), *n)).collect());
         self.line_starts.insert(rec.path.clone(), line_starts(&src));
         self.sources.insert(rec.path.clone(), OnceLock::from(src));
         self.records.insert(rec.path.clone(), rec);
     }
 
     pub(crate) fn insert_stored(&mut self, stored: crate::codec::Stored, map: &[TermId], src: Option<String>) {
-        let crate::codec::Stored { mut rec, bm25, len } = stored;
+        let crate::codec::Stored { mut rec, content, bm25, len } = stored;
         let tf: Vec<(TermId, f32)> = bm25.into_iter().map(|(t, f)| (map[t as usize], f)).collect();
         self.fulltext.upsert_ids(&rec.path, &tf, len);
-        for (t, _) in &mut rec.terms {
-            *t = map[t.index()];
-        }
-        rec.terms.sort_unstable();
+        rec.terms = TermCounts::of(content.into_iter().map(|(t, n)| (map[t as usize], n)).collect());
         if let Some(src) = src {
             self.line_starts.insert(rec.path.clone(), line_starts(&src));
             self.sources.insert(rec.path.clone(), OnceLock::from(src));
@@ -143,7 +139,7 @@ impl Index {
         self.source_loader = loader;
     }
 
-    pub(crate) fn fill_sources(&mut self, texts: Vec<(NotePath, String, Vec<u32>)>) {
+    pub(crate) fn fill_sources(&mut self, texts: Vec<(NotePath, String, Box<[u32]>)>) {
         for (p, text, starts) in texts {
             let Some(cell) = self.sources.get(&p) else { continue };
             if cell.get().is_none() {
@@ -771,7 +767,7 @@ mod tests {
         ix.upsert(b, "rope bread");
         let id_a = ix.doc_id(&a).expect("indexed");
         let names = |ix: &Index, id: DocId| {
-            let mut v: Vec<String> = ix.fulltext().doc_terms(id).iter().map(|t| ix.term(*t).to_string()).collect();
+            let mut v: Vec<String> = ix.fulltext().doc_terms(id).iter().map(|t| ix.term(t).to_string()).collect();
             v.sort();
             v
         };
@@ -781,11 +777,11 @@ mod tests {
         assert_eq!(ix.doc_id(&a), Some(id_a), "an edit keeps the id");
         assert_eq!(names(&ix, id_a), ["alpha", "cable", "rope"]);
         let rec = ix.get(&a).expect("indexed");
-        let content: Vec<&str> = rec.terms.iter().map(|(t, _)| ix.term(*t)).collect();
+        let content: Vec<&str> = rec.terms.iter().map(|(t, _)| ix.term(t)).collect();
         assert!(content.contains(&"cable") && content.contains(&"rope"), "the record's terms are ids of the same interner: {content:?}");
         ix.remove_no_refresh(&a);
         assert_eq!(ix.fulltext().doc_len(id_a), None);
-        assert_eq!(ix.fulltext().doc_terms(id_a), []);
+        assert_eq!(ix.fulltext().doc_terms(id_a).iter().next(), None);
         ix.upsert(c.clone(), "rope");
         assert_ne!(ix.doc_id(&c), Some(id_a), "not reused in the batch that removed it");
         ix.end_batch();
@@ -837,7 +833,7 @@ mod tests {
             for p in live.keys() {
                 let terms = |ix: &Index| {
                     let rec = ix.get(p).expect("indexed");
-                    let mut v: Vec<(String, u32)> = rec.terms.iter().map(|(t, n)| (ix.term(*t).to_string(), *n)).collect();
+                    let mut v: Vec<(String, u32)> = rec.terms.iter().map(|(t, n)| (ix.term(t).to_string(), n)).collect();
                     v.sort();
                     v
                 };

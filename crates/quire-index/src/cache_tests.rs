@@ -61,11 +61,11 @@ fn everything_a_person_can_see(ix: &Index) -> String {
     }
     for p in ix.paths() {
         let r = ix.get(&p).expect("indexed");
-        let mut terms: Vec<(&str, u32)> = r.terms.iter().map(|(t, n)| (ix.term(*t), *n)).collect();
+        let mut terms: Vec<(&str, u32)> = r.terms.iter().map(|(t, n)| (ix.term(t), n)).collect();
         terms.sort_unstable();
         let doc = ix.doc_id(&p).expect("a document");
         let mut bm25: Vec<(&str, u32)> =
-            ix.fulltext().doc_terms(doc).iter().map(|t| (ix.term(*t), ix.fulltext().weight(*t, doc).expect("weight").to_bits())).collect();
+            ix.fulltext().doc_terms(doc).iter().map(|t| (ix.term(t), ix.fulltext().weight(t, doc).expect("weight").to_bits())).collect();
         bm25.sort_unstable();
         let back: Vec<String> = ix.backlinks(&p).iter().map(|b| format!("{} {:?} {}", b.from, b.link.range, b.context)).collect();
         let _ = writeln!(
