@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +20,13 @@ use crate::commands::Owner;
 use crate::decor::{ActionId, Decoration, DecorationEvent, StatusItem, WidgetId};
 use crate::document::{DocId, Document};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
+
+mod board;
+mod convert;
+#[cfg(test)]
+mod tests;
+
+pub use board::{AGENDA_BOARD_FILE, AGENDA_BOARD_SPEC, BoardSetting, BoardTarget};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -43,34 +49,6 @@ pub enum Action {
     SetTaskField { path: NotePath, offset: usize, text: String, field: quire_markdown::tasks::Field, value: Option<String> },
     NewNoteIn { folder: String, title: String, preset: Vec<(String, Value)> },
     NewTask(Box<quire_plan::task_note::NewTask>, bool),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardTarget {
-    Block { note: NotePath, spec: String },
-    Base { path: NotePath, view: usize },
-    Agenda,
-}
-
-pub const AGENDA_BOARD_FILE: &str = "agenda-board.json";
-const AGENDA_BOARD_FORMAT: u32 = 1;
-
-pub const AGENDA_BOARD_SPEC: &str =
-    "from: tasks\nlayout: kanban\ngroup: status\nfields: [text, priority, due, time_spent, time_estimate, contexts]\n";
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct AgendaBoardFile {
-    #[serde(default)]
-    format: u32,
-    #[serde(default)]
-    view: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardSetting {
-    Order { column: String, ids: Vec<String> },
-    Lanes(Option<String>),
-    Color { column: String, color: Option<String> },
 }
 
 type NotesVersion = (u64, u64);
@@ -265,164 +243,6 @@ impl Workspace {
             self.features.tasks.open_recurring.insert(id, (rev, keys));
         }
     }
-
-    pub fn convert_task_to_note(&mut self) -> bool {
-        let Some(doc) = self.active_doc() else { return false };
-        let doc_id = doc.id;
-        let from = doc.path.clone();
-        let (line_no, _) = doc.buffer().line_col(doc.selection().head);
-        let line = doc.buffer().line(line_no);
-        let line = line.trim_end_matches(['\n', '\r']).to_string();
-        let Some((marker, task)) = quire_plan::tasks::parse_line(&line) else {
-            self.notify(NoticeLevel::Info, "Put the caret on a task line (- [ ] …) to make it a note");
-            return false;
-        };
-        let rest = quire_plan::task_note::LineRest::of(&line, marker);
-        let prefs = self.task_prefs();
-        let mut new = quire_plan::task_note::from_inline(&task);
-        if let Some(s) = quire_plan::task_note::status_for_checkbox(rest.checkbox, &prefs) {
-            new.status = Some(s);
-        }
-        if quire_vault::sanitize_title(&new.title).trim().is_empty() {
-            self.notify(NoticeLevel::Info, "This task has no text to name a note by");
-            return false;
-        }
-        if task.text.trim_start().starts_with("[[") && task.text.trim_end().ends_with("]]") {
-            self.notify(NoticeLevel::Info, "This task already links to a note");
-            return false;
-        }
-        let locked = from.as_ref().and_then(|p| self.locked_folder_of(p));
-        let made = match &locked {
-            Some(f) if !self.is_unlocked(&f.path) => {
-                self.notify(NoticeLevel::Info, format!("Unlock {}/ first", f.path));
-                return false;
-            }
-            Some(f) => {
-                let folder = format!("{}/{}", f.path, prefs.folder.trim_matches('/'));
-                let name = format!("Task {}", dates::now_fmt("%Y-%m-%d"));
-                self.new_task_in(&new, folder.trim_end_matches('/'), Some(&name), false)
-            }
-            None => self.new_task(&new, false),
-        };
-        let Some(path) = made else { return false };
-        let link = if locked.is_some() { format!("{}|{}", path.stem(), new.title) } else { path.stem().to_string() };
-        let new_line = rest.link_line(&line[..marker], &link);
-        let Some(doc) = self.docs.iter_mut().find(|d| d.id == doc_id) else { return false };
-        let start = doc.buffer().line_to_char(line_no);
-        let end = start + line.chars().count();
-        doc.apply_own(Transaction::replace(start, end, new_line), EditKind::Other);
-        true
-    }
-
-    pub fn convert_note_to_task(&mut self) -> bool {
-        let Some(doc) = self.active_doc() else { return false };
-        let doc_id = doc.id;
-        let from = doc.path.clone();
-        let (line_no, _) = doc.buffer().line_col(doc.selection().head);
-        let line = doc.buffer().line(line_no);
-        let line = line.trim_end_matches(['\n', '\r']).to_string();
-        let target = quire_plan::tasks::parse_line(&line).and_then(|(m, t)| {
-            let inner = t.text.trim().strip_prefix("[[")?.strip_suffix("]]")?;
-            let name = inner.split('|').next()?.split('#').next()?.trim().to_string();
-            Some((m, name))
-        });
-        let Some((marker, name)) = target else {
-            self.notify(NoticeLevel::Info, "Put the caret on a task line that links to a task note (- [ ] [[Note]])");
-            return false;
-        };
-        let found = self.index().read().resolve(&name, from.as_ref());
-        let Some(path) = found.or_else(|| self.vault()?.resolve(&name, from.as_ref())) else {
-            self.notify(NoticeLevel::Info, format!("There's no note “{name}”"));
-            return false;
-        };
-        let (note_locked, line_locked) = (self.locked_folder_of(&path), from.as_ref().and_then(|p| self.locked_folder_of(p)));
-        if note_locked.as_ref().is_some_and(|n| line_locked.as_ref().is_none_or(|l| l.path != n.path)) {
-            self.notify(NoticeLevel::Info, format!("“{}” is in a locked folder; its task can only go into a note there", path.stem()));
-            return false;
-        }
-        let Some(note_text) = self.note_text_now_pub(&path) else { return false };
-        let fm = quire_markdown::frontmatter::parse(&note_text);
-        let props = fm.as_ref().map_or_default(|f| f.fields.clone());
-        let prefs = self.task_prefs();
-        let title = match props.iter().find(|(k, _)| k.eq_ignore_ascii_case("title")).and_then(|(_, v)| v.as_str()) {
-            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-            _ => self.index().read().get(&path).map_or_else(|| path.stem().to_string(), |r| r.title.clone()),
-        };
-        let body_start = fm.as_ref().map_or(0, |f| f.range.end);
-        let body = &note_text[body_start..];
-        let heading = body.lines().map(str::trim).find(|l| !l.is_empty()).and_then(|l| l.strip_prefix("# ")).map(str::trim);
-        let title = heading.filter(|_| note_locked.is_some()).map_or(title, str::to_string);
-        let Some(note) = quire_plan::task_note::read(&props, &title, &prefs, dates::now_local().offset().seconds()) else {
-            self.notify(NoticeLevel::Info, format!("“{}” isn't a task note", path.stem()));
-            return false;
-        };
-        let format = Format::from_setting(&self.settings.tasks.format);
-        let rest = quire_plan::task_note::LineRest::of(&line, marker);
-        let new_line = quire_plan::task_note::to_inline(&line[..marker], &note, &crate::task_timer::now(), format);
-        let new_line = rest.restore(&new_line, marker, &note.status, &prefs);
-        let rest_lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let body_empty = rest_lines.is_empty()
-            || (rest_lines.len() == 1 && rest_lines[0].trim_start_matches('#').trim() == title.trim() && rest_lines[0].starts_with("# "));
-        let raw_fm = &note_text[..body_start];
-        let left = quire_plan::task_note::left_on_note(&props, raw_fm, &prefs);
-        let Some(doc) = self.docs.iter_mut().find(|d| d.id == doc_id) else { return false };
-        let start = doc.buffer().line_to_char(line_no);
-        let end = start + line.chars().count();
-        if doc.apply(Transaction::replace(start, end, new_line), EditKind::Other).is_err() {
-            return false;
-        }
-        if body_empty && left.is_empty() && !self.docs.iter().any(|d| d.path.as_ref() == Some(&path)) {
-            match self.vault().cloned().map(|v| v.trash(&path)) {
-                Some(Ok(())) => {
-                    self.index.remove(path.clone());
-                    self.notify(NoticeLevel::Info, format!("Moved “{}” to .trash", path.stem()));
-                }
-                Some(Err(e)) => self.notify(NoticeLevel::Warn, format!("Kept “{}”: it couldn't be moved to the trash ({e})", path.stem())),
-                None => {}
-            }
-        } else if !left.is_empty() {
-            self.notify(NoticeLevel::Info, format!("Kept “{}”: a task line can't hold its {}", path.stem(), left.join(", ")));
-        } else {
-            self.notify(NoticeLevel::Info, format!("Kept “{}”: it has more than its properties", path.stem()));
-        }
-        true
-    }
-
-    pub fn convert_block(&mut self, doc: DocId, which: Option<usize>) -> bool {
-        let Some(d) = self.doc(doc) else { return false };
-        let text = d.text();
-        let blocks = views::find_compat_blocks(&text);
-        let caret_line = d.buffer().line_col(d.selection().head).0;
-        let Some(b) = (match which {
-            Some(i) => blocks.get(i),
-            None => blocks.iter().find(|b| (b.open_line..=b.close_line).contains(&caret_line)),
-        }) else {
-            self.notify(NoticeLevel::Info, "Put the caret in a ```dataview or ```tasks block to convert it");
-            return false;
-        };
-        if b.lang == "dataviewjs" {
-            self.notify(NoticeLevel::Info, "DataviewJS runs code, which Quire never does; it can't be converted");
-            return false;
-        }
-        let t = b.translate();
-        let mut block = String::from("```quire-view\n");
-        let source = if b.lang == "tasks" { "Tasks" } else { "Dataview" };
-        writeln!(block, "# Converted from a {source} query").expect("a String takes any text");
-        for u in &t.unsupported {
-            writeln!(block, "# Not converted: {u}").expect("a String takes any text");
-        }
-        block.push_str(&t.spec);
-        block.push_str("```");
-        let (open, close) = (b.open_line, b.close_line);
-        let Some(i) = self.docs.iter().position(|x| x.id == doc) else { return false };
-        let buf = self.docs[i].buffer();
-        let start = buf.line_to_char(open);
-        let end_line_text = buf.line(close);
-        let end = buf.line_to_char(close) + end_line_text.trim_end_matches(['\n', '\r']).chars().count();
-        self.docs[i].apply_own(Transaction::replace(start, end, block), EditKind::Other);
-        self.features.decor_generation += 1;
-        true
-    }
 }
 
 fn find_task_line(src: &str, offset: usize, text: &str) -> Option<usize> {
@@ -554,7 +374,7 @@ fn run_actions(ws: &mut Workspace) -> bool {
             Action::SetTaskProperty { path, prop, value } => {
                 ws.set_task_property(&path, prop, value);
             }
-            Action::ViewSetting { target, setting } => set_board(ws, &target, &setting),
+            Action::ViewSetting { target, setting } => board::set_board(ws, &target, &setting),
             Action::SetTaskField { path, offset, text, field, value } => {
                 ws.set_task_field(&path, offset, &text, field, value.as_deref());
             }
@@ -598,165 +418,10 @@ fn run_actions(ws: &mut Workspace) -> bool {
             Action::OpenPeriod(p, d) => {
                 ws.open_period(p, d);
             }
-            Action::ConvertBase(path) => convert_base(ws, &path),
+            Action::ConvertBase(path) => convert::convert_base(ws, &path),
         }
     }
     true
-}
-
-impl Workspace {
-    fn agenda_board_path(&self) -> Option<std::path::PathBuf> {
-        if let Some(p) = &self.features.tasks.agenda_board_file {
-            return Some(p.clone());
-        }
-        if cfg!(test) {
-            return None;
-        }
-        Some(quire_agent::approval::default_state_dir(self.vault_root()?)?.join(AGENDA_BOARD_FILE))
-    }
-
-    pub fn agenda_board_spec(&self) -> String {
-        let mut cached = self.features.tasks.agenda_board.borrow_mut();
-        let extra = cached.get_or_insert_with(|| {
-            let read = self.agenda_board_path().and_then(|p| std::fs::read_to_string(p).ok());
-            read.and_then(|t| serde_json::from_str::<AgendaBoardFile>(&t).ok()).map_or_default(|f| f.view)
-        });
-        format!("{AGENDA_BOARD_SPEC}{extra}")
-    }
-
-    fn set_agenda_board(&mut self, key: &str, value: Option<&str>) {
-        let spec = self.agenda_board_spec();
-        let src = format!("```quire-view\n{spec}```\n");
-        let Some(b) = views::find_blocks(&src).into_iter().next() else { return };
-        let Some(out) = views::set_block_key(&src, &b, key, value) else { return };
-        let body = out.strip_prefix("```quire-view\n").and_then(|o| o.strip_suffix("```\n")).unwrap_or_default();
-        let extra = body.strip_prefix(AGENDA_BOARD_SPEC).unwrap_or(body).to_string();
-        if let Some(p) = self.agenda_board_path() {
-            let file = AgendaBoardFile { format: AGENDA_BOARD_FORMAT, view: extra.clone() };
-            let saved = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-                let json = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-                crate::atomic::write(&p, json.as_bytes(), false)
-            });
-            if let Err(e) = saved {
-                self.notify(NoticeLevel::Warn, format!("Couldn't keep the board's order: {e}"));
-            }
-        }
-        *self.features.tasks.agenda_board.borrow_mut() = Some(extra);
-        self.features.decor_generation += 1;
-    }
-}
-
-fn agenda_setting_without_locked(
-    ws: &mut Workspace,
-    setting: &BoardSetting,
-    key: String,
-    value: Option<String>,
-) -> Option<(String, Option<String>)> {
-    let vault = ws.vault().cloned()?;
-    let locked = |p: &str| vault.locked_folder(&NotePath::new(p)).is_some();
-    let column = match setting {
-        BoardSetting::Order { column, .. } | BoardSetting::Color { column, .. } => column,
-        BoardSetting::Lanes(_) => return Some((key, value)),
-    };
-    if !column.is_empty() && !ws.task_prefs().statuses.iter().any(|s| s.eq_ignore_ascii_case(column)) {
-        let spec = ws.agenda_board_spec();
-        let from_plain_note =
-            ws.run_view(&spec, None).as_ref().as_ref().is_ok_and(|r| r.rows.iter().any(|x| x.group == *column && !locked(x.path.as_str())));
-        if !from_plain_note {
-            ws.notify(NoticeLevel::Info, "A column made only by locked notes isn't remembered on this device");
-            return None;
-        }
-    }
-    match setting {
-        BoardSetting::Order { ids, .. } => {
-            let plain: Vec<String> = ids.iter().filter(|id| !locked(id)).cloned().collect();
-            Some((key, (!plain.is_empty()).then(|| views::format_id_list(&plain))))
-        }
-        _ => Some((key, value)),
-    }
-}
-
-fn set_board(ws: &mut Workspace, target: &BoardTarget, setting: &BoardSetting) {
-    let (key, value) = match setting {
-        BoardSetting::Order { column, ids } => {
-            (format!("order.{}", views::column_key(column)), (!ids.is_empty()).then(|| views::format_id_list(ids)))
-        }
-        BoardSetting::Lanes(l) => ("swimlanes".to_string(), l.clone()),
-        BoardSetting::Color { column, color } => (format!("color.{}", views::column_key(column)), color.clone()),
-    };
-    if *target == BoardTarget::Agenda {
-        let Some((key, value)) = agenda_setting_without_locked(ws, setting, key, value) else { return };
-        ws.set_agenda_board(&key, value.as_deref());
-        return;
-    }
-    match target {
-        BoardTarget::Agenda => {}
-        BoardTarget::Block { note, spec } => {
-            let Some(src) = ws.current_text(note) else { return };
-            let Some(b) = views::find_blocks(&src).into_iter().find(|b| b.spec == *spec) else {
-                ws.notify(NoticeLevel::Warn, "The view changed; try again");
-                return;
-            };
-            let Some(out) = views::set_block_key(&src, &b, &key, value.as_deref()) else { return };
-            if out != src
-                && let Err(e) = ws.write_note_with_history(note, &src, &out, crate::history_ops::now_ms())
-            {
-                ws.notify(NoticeLevel::Error, e);
-            }
-        }
-        BoardTarget::Base { path, view } => {
-            use quire_import::obsidian::base::{self as qb, YamlValue};
-            let Some(vault) = ws.vault().cloned() else { return };
-            let Ok(text) = vault.read(path) else { return };
-            let Ok(base) = qb::parse(&text) else { return };
-            let Some(spec) = base.views.get(*view).and_then(|v| views::parse(&v.spec).ok()) else { return };
-            let out = match setting {
-                BoardSetting::Order { column, ids } => {
-                    let mut order = spec.order;
-                    match order.iter_mut().find(|(c, _)| c.eq_ignore_ascii_case(column)) {
-                        Some((_, v)) => v.clone_from(ids),
-                        None => order.push((column.clone(), ids.clone())),
-                    }
-                    order.retain(|(_, v)| !v.is_empty());
-                    let value = (!order.is_empty()).then(|| qb::card_order_yaml(&order));
-                    qb::set_view_key(&text, *view, "cardOrder", value.as_ref())
-                }
-                BoardSetting::Lanes(l) => {
-                    let value = l.as_ref().map(|l| YamlValue::Inline(quire_markdown::frontmatter::yaml_scalar(l)));
-                    qb::set_view_key(&text, *view, "swimlaneBy", value.as_ref())
-                }
-                BoardSetting::Color { column, color } => {
-                    let mut colors = spec.colors;
-                    colors.retain(|(c, _)| !c.eq_ignore_ascii_case(column));
-                    if let Some(c) = color {
-                        colors.push((column.clone(), c.clone()));
-                    }
-                    let value = (!colors.is_empty()).then(|| qb::colors_yaml(&colors));
-                    qb::set_view_key(&text, *view, "columnColors", value.as_ref())
-                }
-            };
-            let Some(out) = out else {
-                ws.notify(NoticeLevel::Warn, format!("{} keeps its views in a form Quire can't edit", path.stem()));
-                return;
-            };
-            if out != text {
-                let now = crate::history_ops::now_ms();
-                if let Err(e) = vault.snapshot(path, &text, now - 1, true) {
-                    let why = format!("Didn't change {}: its version from before couldn't be kept in history ({e})", path.stem());
-                    ws.notify(NoticeLevel::Error, why);
-                    return;
-                }
-                match vault.write_if(path, Some(&text), &out) {
-                    Ok(true) => {
-                        crate::history_ops::keep_or_tell(&vault, path, &out, now, None);
-                        ws.features.decor_generation += 1;
-                    }
-                    Ok(false) => ws.notify(NoticeLevel::Warn, format!("{} changed just now; try again", path.stem())),
-                    Err(e) => ws.notify(NoticeLevel::Error, format!("Couldn't save {}: {e}", path.stem())),
-                }
-            }
-        }
-    }
 }
 
 pub(crate) fn safe_new_note_folder(folder: &str) -> Result<(), String> {
@@ -795,22 +460,6 @@ fn kanban_move(ws: &mut Workspace, doc: DocId, from: usize, card: usize, to: usi
     {
         ws.docs[i].replace_minimally(&out);
         ws.features.decor_generation += 1;
-    }
-}
-
-fn convert_base(ws: &mut Workspace, path: &NotePath) {
-    let Some(text) = ws.vault().and_then(|v| v.read(path).ok()) else { return };
-    match quire_import::obsidian::base::parse(&text) {
-        Ok(base) => {
-            let title = path.stem().to_string();
-            let note = quire_import::obsidian::base::to_note(&base, &title);
-            let Some(vault) = ws.vault().cloned() else { return };
-            let Ok(target) = vault.unique_path(path.folder(), &title) else { return };
-            if ws.create_note_at(&target, &note, Some(0)).is_some() {
-                ws.notify(NoticeLevel::Info, format!("Made {} from the base", target.as_str()));
-            }
-        }
-        Err(e) => ws.notify(NoticeLevel::Error, e),
     }
 }
 
@@ -1087,228 +736,4 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
 
 pub fn compat_blocks(doc: &Document) -> Vec<CompatBlock> {
     views::find_compat_blocks(&doc.text())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ws(files: &[(&str, &str)]) -> Workspace {
-        let mut w = Workspace::new(crate::Settings::default());
-        w.attach_vault(quire_vault::Vault::in_memory(files));
-        w.index().flush();
-        w
-    }
-
-    #[test]
-    fn ticking_a_recurring_task_in_the_editor_adds_the_next() {
-        let mut w = ws(&[("T.md", "# T\n- [ ] Rent 🔁 every month 📅 2026-12-01\n")]);
-        let id = w.open_note(&"T.md".into()).unwrap();
-        assert!(!complete_ticked(&mut w), "first look only remembers");
-        let doc = w.active_doc_mut().unwrap();
-        let at = doc.buffer().line_to_char(1) + 3;
-        doc.apply(Transaction::replace(at, at + 1, "x"), EditKind::Other).unwrap();
-        assert!(complete_ticked(&mut w));
-        let today = dates::today_ymd();
-        assert_eq!(
-            &*w.doc(id).unwrap().text(),
-            format!("# T\n- [ ] Rent 🔁 every month 📅 2027-01-01\n- [x] Rent 🔁 every month 📅 2026-12-01 ✅ {today}\n")
-        );
-        assert!(!complete_ticked(&mut w), "once");
-        assert!(w.active_doc_mut().unwrap().undo());
-        assert_eq!(&*w.doc(id).unwrap().text(), "# T\n- [x] Rent 🔁 every month 📅 2026-12-01\n", "the completion is its own undo step");
-    }
-
-    #[test]
-    fn toggles_tasks_in_closed_notes() {
-        let mut w = ws(&[("T.md", "- [ ] Call 📅 2026-11-02\n- [ ] Water 🔁 every day 📅 2026-11-02\n")]);
-        assert!(w.toggle_task(&"T.md".into(), 2, "Call"));
-        let today = dates::today_ymd();
-        let v = w.vault().unwrap().clone();
-        assert_eq!(
-            v.read(&"T.md".into()).unwrap(),
-            format!("- [x] Call 📅 2026-11-02 ✅ {today}\n- [ ] Water 🔁 every day 📅 2026-11-02\n")
-        );
-        assert!(w.toggle_task(&"T.md".into(), 2, "Water"), "a stale offset still finds the task by its text");
-        assert!(v.read(&"T.md".into()).unwrap().contains("- [ ] Water 🔁 every day 📅 2026-11-03\n- [x] Water"));
-        assert!(w.toggle_task(&"T.md".into(), 2, "Call"), "untick");
-        assert!(v.read(&"T.md".into()).unwrap().starts_with("- [ ] Call 📅 2026-11-02\n"));
-        assert!(!v.history(&"T.md".into()).is_empty() || cfg!(test), "history is kept");
-    }
-
-    #[test]
-    fn converts_tasks_and_blocks() {
-        let mut w =
-            ws(&[("N.md", "# N\n- [ ] Write report ⏫ 📅 2026-11-20 #work\n```dataview\nLIST FROM #a WHERE x = 1 FLATTEN y\n```\n")]);
-        let id = w.open_note(&"N.md".into()).unwrap();
-        let doc = w.active_doc_mut().unwrap();
-        let c = doc.buffer().line_to_char(1) + 4;
-        doc.set_selection(quire_text::Selection::cursor(c));
-        assert!(w.convert_task_to_note());
-        assert!(w.doc(id).unwrap().text().contains("- [ ] [[Write report]]\n"));
-        let made = w.vault().unwrap().read(&"Tasks/Write report.md".into()).unwrap();
-        let today = dates::now_fmt("%Y-%m-%d");
-        assert_eq!(
-            made,
-            format!(
-                "---\ntype: task\nstatus: todo\npriority: high\ndue: 2026-11-20\ncreated: {today}\ntags: [work]\n---\n# Write report\n"
-            )
-        );
-        let doc = w.active_doc_mut().unwrap();
-        let c = doc.buffer().line_to_char(1) + 8;
-        doc.set_selection(quire_text::Selection::cursor(c));
-        assert!(w.convert_note_to_task());
-        assert!(
-            w.doc(id).unwrap().text().contains(&format!("- [ ] Write report #work ⏫ ➕ {today} 📅 2026-11-20\n")),
-            "{}",
-            w.doc(id).unwrap().text()
-        );
-        assert!(!w.vault().unwrap().exists(&"Tasks/Write report.md".into()));
-        let doc = w.active_doc_mut().unwrap();
-        let start = doc.buffer().line_to_char(1);
-        let end = start + doc.buffer().line(1).trim_end().chars().count();
-        doc.apply_own(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
-        doc.set_selection(quire_text::Selection::cursor(start + 3));
-        assert!(w.convert_task_to_note());
-        assert!(w.doc(id).unwrap().text().contains("- [ ] [[Ship it]] ^ship\n"), "a block id stays on the line");
-        let decos = w.decorations(id);
-        assert!(decos.iter().any(|d| matches!(d.kind, crate::decor::DecorationKind::Widget { after_line: 4, .. })));
-        assert!(w.convert_block(id, Some(0)));
-        let t = w.doc(id).unwrap().text().to_string();
-        assert!(t.contains("```quire-view\n# Converted from a Dataview query\n# Not converted: FLATTEN\nfrom: #a\nwhere: x = 1\n"), "{t}");
-        assert!(views::parse(&views::find_blocks(&t)[0].spec).is_ok());
-    }
-
-    fn caret_on_line(w: &mut Workspace, line: usize) {
-        let doc = w.active_doc_mut().unwrap();
-        let c = doc.buffer().line_to_char(line) + 3;
-        doc.set_selection(quire_text::Selection::cursor(c));
-    }
-
-    #[test]
-    fn converting_a_task_or_its_note_drops_nothing_the_other_cant_hold() {
-        let mut w = ws(&[("N.md", "# N\n- [/] 14:00 - 15:00 Call Bo [client:: Acme] 📅 2026-11-20 🆔 abc123 ⛔ xyz789 ^b1\n")]);
-        let id = w.open_note(&"N.md".into()).unwrap();
-        caret_on_line(&mut w, 1);
-        assert!(w.convert_task_to_note());
-        let line = w.doc(id).unwrap().buffer().line(1);
-        assert_eq!(line, "- [/] 14:00 - 15:00 [[Call Bo]] [client:: Acme] 🆔 abc123 ⛔ xyz789 ^b1");
-        let made = w.vault().unwrap().read(&"Tasks/Call Bo.md".into()).unwrap();
-        assert!(made.contains("status: doing\n") && made.contains("due: 2026-11-20\n"), "{made}");
-        caret_on_line(&mut w, 1);
-        assert!(w.convert_note_to_task());
-        let line = w.doc(id).unwrap().buffer().line(1);
-        assert!(line.starts_with("- [/] 14:00 - 15:00 Call Bo"), "{line}");
-        assert!(line.contains("📅 2026-11-20") && line.ends_with(" [client:: Acme] 🆔 abc123 ⛔ xyz789 ^b1"), "{line}");
-        assert!(!w.vault().unwrap().exists(&"Tasks/Call Bo.md".into()), "the line holds all of it");
-        let v = w.vault().unwrap().clone();
-        for extra in
-            ["contexts: [\"@home\"]\n", "client: Acme\n", "status: blocked\n", "complete_instances: [2026-11-01]\n", "# a comment\n"]
-        {
-            let note = format!("---\ntype: task\n{extra}---\n# Keep\n");
-            v.write(&"Tasks/Keep.md".into(), &note).unwrap();
-            w.index().upsert("Tasks/Keep.md".into(), note.clone());
-            w.index().flush();
-            let doc = w.active_doc_mut().unwrap();
-            let start = doc.buffer().line_to_char(1);
-            let end = start + doc.buffer().line(1).chars().count();
-            doc.apply_own(Transaction::replace(start, end, "- [ ] [[Keep]]".to_string()), EditKind::Other);
-            caret_on_line(&mut w, 1);
-            assert!(w.convert_note_to_task());
-            assert_eq!(v.read(&"Tasks/Keep.md".into()).unwrap(), note, "{extra} keeps the note");
-        }
-    }
-
-    #[test]
-    fn a_note_made_from_a_board_never_lands_in_a_hidden_folder_or_outside_the_vault() {
-        for bad in [".quire/agent", "a/.drafts", "../x", "/etc", "C:/x", "a/../../b", ".trash"] {
-            assert!(safe_new_note_folder(bad).is_err(), "{bad}");
-        }
-        for ok in ["", "Tasks", "Projects/2026", "Notes with spaces", "Tasks/", "Projects\\2026", "v1..v2"] {
-            assert!(safe_new_note_folder(ok).is_ok(), "{ok}");
-        }
-        assert!(safe_new_note_folder("a//b").is_err(), "an empty segment");
-        let mut w = ws(&[("A.md", "x\n")]);
-        new_note_in(&mut w, ".quire/agent", "Plan", &[]);
-        assert!(!w.vault().unwrap().exists(&".quire/agent/Plan.md".into()));
-    }
-
-    #[test]
-    fn the_agenda_boards_order_stays_on_this_device() {
-        let note = |s: &str| format!("---\ntype: task\nstatus: open\n---\n# {s}\n");
-        let (a, b, c) = (note("A"), note("B"), note("C"));
-        let mut w = ws(&[("Tasks/A.md", &a), ("Tasks/B.md", &b), ("Tasks/C.md", &c)]);
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(AGENDA_BOARD_FILE);
-        w.features.tasks.agenda_board_file = Some(file.clone());
-        let order = |w: &Workspace| -> Vec<String> {
-            let r = w.run_view(&w.agenda_board_spec(), None);
-            r.as_ref().as_ref().unwrap().rows.iter().filter(|x| x.group == "open").map(|x| x.path.stem().to_string()).collect()
-        };
-        assert_eq!(order(&w), ["A", "B", "C"]);
-        let ids = vec!["Tasks/C.md".to_string(), "Tasks/A.md".to_string()];
-        set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Order { column: "open".into(), ids });
-        set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Color { column: "open".into(), color: Some("teal".into()) });
-        assert_eq!(order(&w), ["C", "A", "B"]);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("order.open"));
-        assert_eq!(w.vault().unwrap().read(&NotePath::new("Tasks/A.md")).unwrap(), a, "no note is changed");
-        let mut w2 = ws(&[("Tasks/A.md", &a), ("Tasks/B.md", &b), ("Tasks/C.md", &c)]);
-        w2.features.tasks.agenda_board_file = Some(file);
-        assert_eq!(order(&w2), ["C", "A", "B"], "another window on this device reads it");
-        assert!(w2.agenda_board_spec().contains("color.open: teal"));
-    }
-
-    #[test]
-    fn a_bases_board_is_not_changed_without_the_version_from_before() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = "views:\n  - type: cards\n    name: Board\n";
-        std::fs::write(dir.path().join("Work.base"), text).unwrap();
-        std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
-        let history = dir.path().join(".quire/history");
-        std::fs::write(&history, "x").unwrap();
-        let mut w = Workspace::new(crate::Settings::default());
-        w.open_vault(dir.path()).unwrap();
-        let target = BoardTarget::Base { path: NotePath::new("Work.base"), view: 0 };
-        let read = || std::fs::read_to_string(dir.path().join("Work.base")).unwrap();
-        set_board(&mut w, &target, &BoardSetting::Lanes(Some("status".into())));
-        assert_eq!(read(), text);
-        assert!(w.notices.iter().any(|n| n.text.contains("its version from before couldn't be kept")));
-        std::fs::remove_file(&history).unwrap();
-        set_board(&mut w, &target, &BoardSetting::Lanes(Some("status".into())));
-        assert!(read().contains("swimlaneBy"), "{}", read());
-    }
-
-    #[test]
-    fn the_agenda_boards_plain_file_keeps_nothing_of_a_locked_note() {
-        let note = |s: &str| format!("---\ntype: task\nstatus: {s}\n---\n# T\n");
-        let mut w = ws(&[("Tasks/A.md", &note("open")), ("Journal/T.md", &note("waiting for Dr Smith"))]);
-        let vault = w.vault().unwrap().clone();
-        quire_vault::lock::lock_folder(&vault, "Journal", Some("a passphrase for the test"), quire_vault::lock::Kdf::TEST, 1).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(AGENDA_BOARD_FILE);
-        w.features.tasks.agenda_board_file = Some(file.clone());
-        let ids = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        set_board(
-            &mut w,
-            &BoardTarget::Agenda,
-            &BoardSetting::Order { column: "waiting for Dr Smith".into(), ids: ids(&["Journal/T.md"]) },
-        );
-        set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Color { column: "waiting for Dr Smith".into(), color: Some("teal".into()) });
-        assert!(!file.exists(), "a column only a locked note makes isn't written: {:?}", std::fs::read_to_string(&file));
-        set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Order { column: "open".into(), ids: ids(&["Journal/T.md", "Tasks/A.md"]) });
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.contains("order.open") && text.contains("Tasks/A.md"), "{text}");
-        assert!(!text.contains("Journal") && !text.contains("Smith"), "{text}");
-        set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Order { column: "open".into(), ids: ids(&["Journal/T.md"]) });
-        assert!(!std::fs::read_to_string(&file).unwrap().contains("order.open"), "only locked cards: no order line");
-    }
-
-    #[test]
-    fn agenda_includes_task_notes() {
-        let today = dates::today_ymd();
-        let mut w =
-            ws(&[("A.md", &format!("- [ ] Today 📅 {today}\n")), ("Tasks/B.md", &format!("---\ntype: task\ndue: {today}\n---\n# B\n"))]);
-        assert_eq!(w.agenda().today.len(), 2);
-        assert!(run(&mut w, Command::ShowAgenda).is_some());
-    }
 }
