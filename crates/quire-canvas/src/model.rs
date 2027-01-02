@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::geom::Rect;
+use crate::rng::next_xorshift64star;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,13 +13,13 @@ pub struct Node {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(deserialize_with = "int")]
+    #[serde(deserialize_with = "rounded_int")]
     pub x: i64,
-    #[serde(deserialize_with = "int")]
+    #[serde(deserialize_with = "rounded_int")]
     pub y: i64,
-    #[serde(deserialize_with = "int")]
+    #[serde(deserialize_with = "rounded_int")]
     pub width: i64,
-    #[serde(deserialize_with = "int")]
+    #[serde(deserialize_with = "rounded_int")]
     pub height: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -40,7 +41,7 @@ pub struct Node {
     pub other: Map<String, Value>,
 }
 
-fn int<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+fn rounded_int<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     let v = Value::deserialize(d)?;
     v.as_i64()
         .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
@@ -218,12 +219,8 @@ impl Canvas {
 
     pub fn new_id(&self, seed: &mut u64) -> String {
         loop {
-            let mut x = *seed | 1;
-            x ^= x >> 12;
-            x ^= x << 25;
-            x ^= x >> 27;
-            *seed = x;
-            let id = format!("{:016x}", x.wrapping_mul(0x2545_f491_4f6c_dd1d));
+            *seed |= 1;
+            let id = format!("{:016x}", next_xorshift64star(seed));
             if !self.has_id(&id) {
                 return id;
             }
@@ -329,7 +326,7 @@ impl Color {
 mod tests {
     use super::*;
 
-    const OBSIDIAN: &str = r##"{
+    const AS_OBSIDIAN_WRITES_IT: &str = r##"{
 	"nodes":[
 		{"id":"a1","type":"text","text":"# Ropes","x":-100,"y":20,"width":250,"height":60,"color":"4","styleAttributes":{}},
 		{"id":"f2","type":"file","file":"Rope Notes.md","subpath":"#Undo","x":200,"y":20,"width":400,"height":400},
@@ -342,7 +339,7 @@ mod tests {
 
     #[test]
     fn round_trips_obsidian_files_keeping_unknown_keys() {
-        let c = parse(OBSIDIAN).unwrap();
+        let c = parse(AS_OBSIDIAN_WRITES_IT).unwrap();
         assert_eq!(c.nodes.len(), 3);
         assert_eq!(c.nodes[1].subpath.as_deref(), Some("#Undo"));
         assert_eq!(c.nodes[2].background_style.as_deref(), Some("cover"));
@@ -374,7 +371,7 @@ mod tests {
 
     #[test]
     fn ids_titles_colours() {
-        let mut c = parse(OBSIDIAN).unwrap();
+        let mut c = parse(AS_OBSIDIAN_WRITES_IT).unwrap();
         let mut seed = 7;
         let a = c.new_id(&mut seed);
         let b = c.new_id(&mut seed);

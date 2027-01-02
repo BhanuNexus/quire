@@ -140,8 +140,11 @@ pub struct RibbonPoint {
     pub radius: f32,
 }
 
+const SEGMENTS_BETWEEN_POINTS: usize = 4;
+const CAP_SEGMENTS: u8 = 8;
+
 pub fn ribbon(points: &[Point], size: f32, thinning: f32) -> Vec<RibbonPoint> {
-    let pts = smooth(points, 4);
+    let pts = smooth(points, SEGMENTS_BETWEEN_POINTS);
     let mut p: Vec<Point> = Vec::with_capacity(pts.len());
     for q in pts {
         if p.last().is_none_or(|l: &Point| (l.x - q.x).hypot(l.y - q.y) > 0.01) {
@@ -170,24 +173,24 @@ pub fn ribbon(points: &[Point], size: f32, thinning: f32) -> Vec<RibbonPoint> {
 pub fn outline(points: &[Point], size: f32, thinning: f32) -> Vec<(f32, f32)> {
     let rib = ribbon(points, size, thinning);
     let (Some(first), Some(last)) = (rib.first(), rib.last()) else { return Vec::new() };
-    let cap = |c: (f32, f32), r: f32, from: f32, out: &mut Vec<(f32, f32)>| {
-        for k in 0..=8 {
-            let a = from - std::f32::consts::PI * k as f32 / 8.0;
+    let round_cap = |c: (f32, f32), r: f32, from: f32, out: &mut Vec<(f32, f32)>| {
+        for k in 0..=CAP_SEGMENTS {
+            let a = from - std::f32::consts::PI * f32::from(k) / f32::from(CAP_SEGMENTS);
             out.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
         }
     };
     let angle = |p: &RibbonPoint| (p.left.1 - p.center.1).atan2(p.left.0 - p.center.0);
     if rib.len() == 1 {
         let mut out = Vec::new();
-        cap(first.center, first.radius, 0.0, &mut out);
-        cap(first.center, first.radius, std::f32::consts::PI, &mut out);
+        round_cap(first.center, first.radius, 0.0, &mut out);
+        round_cap(first.center, first.radius, std::f32::consts::PI, &mut out);
         return out;
     }
-    let mut out = Vec::with_capacity(2 * rib.len() + 18);
+    let mut out = Vec::with_capacity(2 * (rib.len() + usize::from(CAP_SEGMENTS) + 1));
     out.extend(rib.iter().map(|p| p.left));
-    cap(last.center, last.radius, angle(last), &mut out);
+    round_cap(last.center, last.radius, angle(last), &mut out);
     out.extend(rib.iter().rev().map(|p| p.right));
-    cap(first.center, first.radius, angle(first) + std::f32::consts::PI, &mut out);
+    round_cap(first.center, first.radius, angle(first) + std::f32::consts::PI, &mut out);
     out
 }
 
@@ -583,7 +586,8 @@ fn element_end(s: &str, t: &Tag<'_>) -> Option<usize> {
     Some(at)
 }
 
-const S: usize = 4;
+const SAMPLES_PER_PIXEL_SIDE: usize = 4;
+const MAX_RASTER_SIDE: u16 = 2000;
 
 type Fill = (Vec<(f32, f32)>, (u8, u8, u8), f32);
 
@@ -638,9 +642,9 @@ fn fills(sk: &Sketch) -> Vec<Fill> {
 }
 
 pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
-    let scale = scale.min(2000.0 / sk.width.max(sk.height).max(1.0)).max(0.01);
-    let w = ((sk.width * scale).ceil() as u32).clamp(1, 2000);
-    let h = ((sk.height * scale).ceil() as u32).clamp(1, 2000);
+    let scale = scale.min(f32::from(MAX_RASTER_SIDE) / sk.width.max(sk.height).max(1.0)).max(0.01);
+    let w = ((sk.width * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE.into());
+    let h = ((sk.height * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE.into());
     let mut px = vec![255u8; (w * h * 4) as usize];
     let mut cover = vec![0u8; w as usize];
     for (poly, rgb, opacity) in fills(sk) {
@@ -654,29 +658,30 @@ pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
         for y in y0..y1 {
             cover.fill(0);
             let mut touched = false;
-            for sy in 0..S {
-                let fy = y as f32 + (sy as f32 + 0.5) / S as f32;
-                let mut xs: Vec<(f32, i32)> = Vec::new();
+            for sy in 0..SAMPLES_PER_PIXEL_SIDE {
+                let fy = y as f32 + (sy as f32 + 0.5) / SAMPLES_PER_PIXEL_SIDE as f32;
+                let mut crossings: Vec<(f32, i32)> = Vec::new();
                 for i in 0..pts.len() {
                     let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
                     if (a.1 <= fy) != (b.1 <= fy) {
                         let t = (fy - a.1) / (b.1 - a.1);
-                        xs.push((a.0 + t * (b.0 - a.0), if b.1 > a.1 { 1 } else { -1 }));
+                        crossings.push((a.0 + t * (b.0 - a.0), if b.1 > a.1 { 1 } else { -1 }));
                     }
                 }
-                xs.sort_by(|p, q| p.0.total_cmp(&q.0));
-                let mut wind = 0;
-                for k in 0..xs.len().saturating_sub(1) {
-                    wind += xs[k].1;
-                    if wind == 0 {
+                crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let mut winding = 0;
+                for k in 0..crossings.len().saturating_sub(1) {
+                    winding += crossings[k].1;
+                    if winding == 0 {
                         continue;
                     }
                     let (sx0, sx1) = (
-                        (xs[k].0 * S as f32).round().max(0.0) as usize,
-                        ((xs[k + 1].0 * S as f32).round().max(0.0) as usize).min(w as usize * S),
+                        (crossings[k].0 * SAMPLES_PER_PIXEL_SIDE as f32).round().max(0.0) as usize,
+                        ((crossings[k + 1].0 * SAMPLES_PER_PIXEL_SIDE as f32).round().max(0.0) as usize)
+                            .min(w as usize * SAMPLES_PER_PIXEL_SIDE),
                     );
                     for sx in sx0..sx1 {
-                        cover[sx / S] = cover[sx / S].saturating_add(1);
+                        cover[sx / SAMPLES_PER_PIXEL_SIDE] = cover[sx / SAMPLES_PER_PIXEL_SIDE].saturating_add(1);
                         touched = true;
                     }
                 }
@@ -688,7 +693,7 @@ pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
                 if *c == 0 {
                     continue;
                 }
-                let a = opacity * f32::from(*c) / (S * S) as f32;
+                let a = opacity * f32::from(*c) / (SAMPLES_PER_PIXEL_SIDE * SAMPLES_PER_PIXEL_SIDE) as f32;
                 let i = ((y * w) as usize + x) * 4;
                 for (k, v) in rgb.into_iter().enumerate() {
                     let old = f32::from(px[i + k]);

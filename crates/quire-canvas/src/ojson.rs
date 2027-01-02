@@ -84,7 +84,8 @@ impl Obj {
     }
 
     pub fn set_num(&mut self, k: &str, v: f64) {
-        if self.num(k).is_some_and(|old| old.to_bits() == v.to_bits()) {
+        let keeps_its_text = self.num(k).is_some_and(|old| old.to_bits() == v.to_bits());
+        if keeps_its_text {
             return;
         }
         self.set(k, Json::num(v));
@@ -647,7 +648,7 @@ mod tests {
         }
         let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         assert!(parse(&deep).is_err());
-        assert_eq!(parse("\"\\ud83d\\ude00 \\ud800x\"").unwrap(), Json::str("😀 \u{FFFD}x"));
+        assert_eq!(parse("\"\\ud83d\\ude00 \\ud800x\"").unwrap(), Json::str("😀 \u{FFFD}x"), "a lone surrogate can't be held");
     }
 
     #[test]

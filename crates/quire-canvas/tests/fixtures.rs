@@ -26,15 +26,15 @@ fn obsidian_fixtures_round_trip() {
         let back = parse(&out).unwrap();
         assert_eq!(back, c, "{} parses back equal", path.display());
         assert_eq!(to_canonical(&back), out, "{} is stable", path.display());
-        assert_eq!(out.lines().count(), c.nodes.len() + c.edges.len() + 3, "{out}");
+        assert_eq!(out.lines().count(), c.nodes.len() + c.edges.len() + 3, "one line for each node and edge:\n{out}");
         let a: serde_json::Value = serde_json::from_str(&text).unwrap();
         let b: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(normalize(a), normalize(b), "{}", path.display());
+        assert_eq!(with_both_lists(a), with_both_lists(b), "{}: nothing is dropped", path.display());
     }
     assert_eq!(seen, 3);
 }
 
-fn normalize(mut v: serde_json::Value) -> serde_json::Value {
+fn with_both_lists(mut v: serde_json::Value) -> serde_json::Value {
     for k in ["nodes", "edges"] {
         v.as_object_mut().expect("a canvas is an object").entry(k).or_insert_with(|| serde_json::json!([]));
     }

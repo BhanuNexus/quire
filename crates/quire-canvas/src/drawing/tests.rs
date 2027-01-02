@@ -37,7 +37,7 @@ fn every_fixture_writes_back_byte_identical() {
 }
 
 #[test]
-fn rewritten_blocks_match_the_originals() {
+fn rewriting_gives_the_bytes_json_stringify_and_lz_string_gave() {
     for (name, text) in CORPUS {
         let d = Drawing::parse(text).unwrap();
         let json = d.json();
@@ -59,12 +59,12 @@ fn notes_keep_their_form_and_sections() {
     assert_eq!(fixture("Release.excalidraw").encoding(), None);
     assert_eq!(d.wikilinks(), ["Meeting notes#Decisions", "Roadmap"]);
     assert!(matches!(d.file_ref("3f2a9c"), Some(excalidraw::FileRef::Vault(p)) if p == "attachments/dot.png"));
-    assert_eq!(d.state.elements, fixture("Roadmap plain.excalidraw.md").state.elements);
+    assert_eq!(d.state.elements, fixture("Roadmap plain.excalidraw.md").state.elements, "both forms are the same drawing");
     assert_eq!(d.scene().elements.len(), 4);
 }
 
 #[test]
-fn an_edit_changes_only_that_element() {
+fn an_edit_changes_only_that_element_and_keeps_unknown_fields_and_types() {
     let mut d = fixture("Release.excalidraw");
     let before = d.to_text();
     let mut c = cx();
@@ -106,14 +106,14 @@ fn a_compressed_note_stays_compressed_and_its_text_sections_follow() {
     assert_eq!(e.str("text"), Some("now with a link"));
     assert_eq!(again.wikilinks(), ["Inbox", "Meeting notes#Decisions", "Roadmap"]);
     let block = t.split("```compressed-json\n").nth(1).unwrap().split("\n```").next().unwrap();
-    assert!(block.split("\n\n").all(|l| l.len() <= 256 && !l.contains('\n')));
-    let mut p = fixture("Roadmap plain.excalidraw.md");
-    p.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
-    let t = p.to_text();
+    assert!(block.split("\n\n").all(|l| l.len() <= 256 && !l.contains('\n')), "the plugin's lines, with a blank line between");
+    let mut plain = fixture("Roadmap plain.excalidraw.md");
+    plain.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
+    let t = plain.to_text();
     assert!(t.contains("```json\n{\n\t\"type\": \"excalidraw\""), "{t}");
-    let mut k = fixture("Commented.excalidraw.md");
-    k.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
-    let t = k.to_text();
+    let mut commented_out = fixture("Commented.excalidraw.md");
+    commented_out.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
+    let t = commented_out.to_text();
     assert!(t.contains("\n%%\n# Excalidraw Data\n") && t.contains("^pTq8nWm2\n\n## Drawing\n```compressed-json\n"), "{t}");
     assert!(Drawing::parse(&t).is_ok());
 }
@@ -160,19 +160,19 @@ fn edits_follow_excalidraws_rules() {
     ] {
         assert!(r.get(k).is_some(), "{k}");
     }
-    assert_eq!(r.str("id").unwrap().len(), 21);
+    assert_eq!(r.str("id").unwrap().len(), ID_LEN);
     assert!(r.num("seed").unwrap() >= 0.0 && r.num("seed").unwrap() < 2f64.powi(31));
     let id = d.add(r, &mut c);
     let idx = d.get(&id).unwrap().str("index").unwrap().to_string();
-    assert!(idx.as_str() > "aC" && fractional::valid(&idx), "{idx}");
+    assert!(idx.as_str() > "aC" && fractional::valid(&idx), "{idx}: after the last one");
     let n = fixture("Roadmap sketch.excalidraw.md");
     let tid = n.new_element("text", 0.0, 0.0, &Style::default(), &mut c).str("id").unwrap().to_string();
-    assert!(tid.len() == 8 && tid.bytes().all(|b| b.is_ascii_alphanumeric()), "{tid}: a block reference");
-    let mut l = fixture("legacy.excalidraw");
-    let e = l.new_element("ellipse", 0.0, 0.0, &Style::default(), &mut c);
+    assert!(tid.len() == NOTE_TEXT_ID_LEN && tid.bytes().all(|b| b.is_ascii_alphanumeric()), "{tid}: a block reference");
+    let mut without_indices = fixture("legacy.excalidraw");
+    let e = without_indices.new_element("ellipse", 0.0, 0.0, &Style::default(), &mut c);
     assert!(e.get("index").is_none());
-    let id = l.add(e, &mut c);
-    assert!(l.get(&id).unwrap().get("index").is_none());
+    let id = without_indices.add(e, &mut c);
+    assert!(without_indices.get(&id).unwrap().get("index").is_none());
 }
 
 #[test]
@@ -227,13 +227,16 @@ fn bound_text_and_arrows_follow_their_shapes() {
     let a = d.get("arr1").unwrap();
     let start = (a.num("x").unwrap(), a.num("y").unwrap());
     let (bx, by, bw, bh) = bbox(d.get("box1").unwrap());
-    assert!(start.0 >= bx - 5.0 && start.0 <= bx + bw + 5.0 && start.1 >= by - 5.0 && start.1 <= by + bh + 5.0, "{start:?}");
+    assert!(
+        start.0 >= bx - 5.0 && start.0 <= bx + bw + 5.0 && start.1 >= by - 5.0 && start.1 <= by + bh + 5.0,
+        "{start:?}: on the moved box's outline"
+    );
     d.erase(&ids(&["box1"]), &mut c);
     assert_eq!(d.get("lbl1").unwrap().bool("isDeleted"), Some(true));
-    assert!(d.get("arr1").unwrap().get("startBinding").is_some_and(Json::is_null));
+    assert!(d.get("arr1").unwrap().get("startBinding").is_some_and(Json::is_null), "the arrow lets go of a deleted box");
     assert!(d.get("arr1").unwrap().obj("endBinding").is_some());
     d.translate(&ids(&["arr1"]), 0.0, 300.0, &mut c);
-    assert!(d.get("arr1").unwrap().get("endBinding").is_some_and(Json::is_null));
+    assert!(d.get("arr1").unwrap().get("endBinding").is_some_and(Json::is_null), "an arrow moved alone lets go");
     assert_eq!(d.get("ell1").unwrap().arr("boundElements").unwrap(), []);
     d.bind("arr1", false, "ell1", &mut c);
     assert_eq!(d.get("arr1").unwrap().obj("endBinding").unwrap().str("elementId"), Some("ell1"));
@@ -362,7 +365,7 @@ fn random_edit(d: &mut Drawing, rng: &mut Rng, c: &mut Cx) {
 }
 
 #[test]
-fn undo_restores_the_exact_state() {
+fn undo_and_redo_restore_the_exact_state_and_text() {
     let mut rng = Rng(0x5EED_1234_ABCD_0001);
     for (case, (name, text)) in CORPUS.iter().cycle().take(40).enumerate() {
         let mut d = Drawing::parse(text).unwrap();
@@ -397,7 +400,7 @@ fn undo_restores_the_exact_state() {
 }
 
 #[test]
-fn edits_keep_the_drawing_valid() {
+fn random_edits_keep_the_drawing_valid_for_excalidraw() {
     let mut rng = Rng(0xFACE_FEED_0000_0042);
     for (case, (name, text)) in CORPUS.iter().cycle().take(32).enumerate() {
         let mut d = Drawing::parse(text).unwrap();
@@ -489,7 +492,7 @@ fn texts_with_heading_lines_are_a_fixed_point() {
 }
 
 #[test]
-fn markdown_edits_to_texts_are_taken_in_and_kept() {
+fn markdown_edits_to_texts_and_links_are_taken_in_and_lines_no_element_owns_are_kept() {
     let edited = PLAIN
         .replace("no links here ^pTq8nWm2", "no links here, EDITED IN [[Markdown]] ^pTq8nWm2\n\nA brand new line the user typed ^ZZZZZZZZ");
     let mut d = Drawing::parse(&edited).unwrap();
@@ -511,7 +514,7 @@ fn markdown_edits_to_texts_are_taken_in_and_kept() {
 }
 
 #[test]
-fn line_ends_and_foreign_json_are_kept() {
+fn crlf_and_json_other_tools_wrote_are_kept() {
     for src in [PLAIN, SKETCH, include_str!("../../testdata/excalidraw/Release.excalidraw")] {
         let crlf = src.replace('\n', "\r\n");
         let mut d = Drawing::parse(&crlf).unwrap();
@@ -560,11 +563,11 @@ fn frames_follow_copies() {
     let (els, files) = from_clipboard(&clip).unwrap();
     let mut other = Drawing::new_empty(false);
     let p = other.paste(els, &files, (0.0, 0.0), &mut c).unwrap();
-    assert!(other.get(&p[0]).unwrap().get("frameId").is_some_and(Json::is_null));
+    assert!(other.get(&p[0]).unwrap().get("frameId").is_some_and(Json::is_null), "a frame that isn't here is dropped");
 }
 
 #[test]
-fn paste_respects_the_limits() {
+fn paste_respects_the_limits_and_takes_only_pictures_shown() {
     let el = "{\"id\":\"i\",\"type\":\"image\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"fileId\":\"f1\"}";
     let clip = format!(
         "{{\"type\":\"excalidraw/clipboard\",\"elements\":[{el}],\"files\":{{\"f1\":{{\"dataURL\":\"data:image/png;base64,AA\"}},\"f2\":{{\"dataURL\":\"data:image/png;base64,BB\"}},\"f3\":{{\"dataURL\":\"data:text/html;base64,CC\"}}}}}}"

@@ -10,5 +10,6 @@ pub mod ink;
 pub mod model;
 pub mod ojson;
 pub mod ops;
+mod rng;
 
 pub use model::{Canvas, Color, Edge, Node, NodeKind, parse, to_canonical};

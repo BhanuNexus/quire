@@ -118,6 +118,10 @@ pub fn auto_sides(from: Rect, to: Rect) -> (Side, Side) {
     }
 }
 
+const GROUP_LABEL_HEIGHT: f32 = 30.0;
+const GROUP_LABEL_MAX_WIDTH: f32 = 320.0;
+const HIT_TEST_SEGMENTS: usize = 24;
+
 pub type Curve = [(f32, f32); 4];
 
 pub fn curve(from: Rect, from_side: Option<Side>, to: Rect, to_side: Option<Side>) -> Curve {
@@ -157,7 +161,7 @@ pub fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 pub fn dist_to_curve(c: &Curve, p: (f32, f32)) -> f32 {
-    flatten(c, 24).windows(2).map(|w| dist_to_segment(p, w[0], w[1])).fold(f32::INFINITY, f32::min)
+    flatten(c, HIT_TEST_SEGMENTS).windows(2).map(|w| dist_to_segment(p, w[0], w[1])).fold(f32::INFINITY, f32::min)
 }
 
 pub fn end_direction(c: &Curve) -> (f32, f32) {
@@ -175,13 +179,14 @@ pub fn node_at(c: &Canvas, p: (f32, f32), groups_anywhere: bool) -> Option<usize
         let n = &c.nodes[*i];
         let r = n.rect();
         if n.kind == "group" && !groups_anywhere {
-            return Rect::new(r.x, r.y - 30.0, r.w.min(320.0), 30.0).contains(p) || (r.contains(p) && !inside_child(c, *i, p));
+            let label = Rect::new(r.x, r.y - GROUP_LABEL_HEIGHT, r.w.min(GROUP_LABEL_MAX_WIDTH), GROUP_LABEL_HEIGHT);
+            return label.contains(p) || (r.contains(p) && !inside_child(c, *i, p));
         }
         r.contains(p)
     };
-    let mut idx: Vec<usize> = (0..c.nodes.len()).collect();
-    idx.sort_by_key(|i| (c.nodes[*i].kind == "group", std::cmp::Reverse(*i)));
-    idx.into_iter().find(hit)
+    let mut groups_last_topmost_first: Vec<usize> = (0..c.nodes.len()).collect();
+    groups_last_topmost_first.sort_by_key(|i| (c.nodes[*i].kind == "group", std::cmp::Reverse(*i)));
+    groups_last_topmost_first.into_iter().find(hit)
 }
 
 fn inside_child(c: &Canvas, group: usize, p: (f32, f32)) -> bool {

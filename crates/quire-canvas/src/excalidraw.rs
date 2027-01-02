@@ -257,7 +257,8 @@ struct Entry {
     len: u32,
 }
 
-const NONE: u32 = u32::MAX;
+const NO_PREFIX: u32 = u32::MAX;
+const MARKER_CODES: usize = 3;
 
 fn spell(dict: &[Entry], i: usize, out: &mut Vec<u16>) {
     let start = out.len();
@@ -265,7 +266,7 @@ fn spell(dict: &[Entry], i: usize, out: &mut Vec<u16>) {
     loop {
         let e = dict[at];
         out.push(e.last);
-        if e.prefix == NONE {
+        if e.prefix == NO_PREFIX {
             break;
         }
         at = e.prefix as usize;
@@ -299,9 +300,9 @@ fn lz_decompress(data: &[u32], reset: u32) -> Result<Vec<u16>, Lz> {
             bits
         }
     }
-    let single = |v: u16| Entry { prefix: NONE, last: v, first: v, len: 1 };
+    let single = |v: u16| Entry { prefix: NO_PREFIX, last: v, first: v, len: 1 };
     let mut bits = Bits { data, val: data[0], pos: reset, index: 1, reset };
-    let mut dict: Vec<Entry> = vec![single(0); 3];
+    let mut dict: Vec<Entry> = vec![single(0); MARKER_CODES];
     let mut enlarge: u32 = 4;
     let mut num_bits: u32 = 3;
     let first = match bits.read(2) {
@@ -331,22 +332,23 @@ fn lz_decompress(data: &[u32], reset: u32) -> Result<Vec<u16>, Lz> {
             enlarge = 1 << num_bits;
             num_bits += 1;
         }
-        let we = dict[w];
+        let previous = dict[w];
+        let is_the_entry_pushed_below = c == dict.len();
         let (len, first) = match c.cmp(&dict.len()) {
-            std::cmp::Ordering::Less if c >= 3 => (dict[c].len, dict[c].first),
-            std::cmp::Ordering::Equal => (we.len + 1, we.first),
+            std::cmp::Ordering::Less if c >= MARKER_CODES => (dict[c].len, dict[c].first),
+            std::cmp::Ordering::Equal => (previous.len + 1, previous.first),
             _ => return Err(Lz::Invalid),
         };
         if out.len() + len as usize > limits::MAX_UNPACKED || dict.len() + 2 > limits::MAX_DICT {
             return Err(Lz::TooLarge);
         }
-        if c == dict.len() {
+        if is_the_entry_pushed_below {
             spell(&dict, w, &mut out);
-            out.push(we.first);
+            out.push(previous.first);
         } else {
             spell(&dict, c, &mut out);
         }
-        dict.push(Entry { prefix: w as u32, last: first, first: we.first, len: we.len + 1 });
+        dict.push(Entry { prefix: w as u32, last: first, first: previous.first, len: previous.len + 1 });
         enlarge -= 1;
         w = c;
         if enlarge == 0 {
@@ -390,7 +392,7 @@ pub fn lz_compress_base64(input: &str) -> String {
         }
     }
     let mut singles: HashMap<u16, u32> = HashMap::new();
-    let mut words: HashMap<(u32, u16), u32> = HashMap::new();
+    let mut words_by_prefix_and_last: HashMap<(u32, u16), u32> = HashMap::new();
     let mut to_create: HashSet<u16> = HashSet::new();
     let (mut enlarge, mut size, mut num_bits) = (2u32, 3u32, 2u32);
     let mut w: Option<(u32, Option<u16>)> = None;
@@ -423,11 +425,11 @@ pub fn lz_compress_base64(input: &str) -> String {
         match w {
             None => w = Some((code, Some(c))),
             Some(cur) => {
-                if let Some(&next) = words.get(&(cur.0, c)) {
+                if let Some(&next) = words_by_prefix_and_last.get(&(cur.0, c)) {
                     w = Some((next, None));
                 } else {
                     emit(cur, &mut out, &mut to_create, &mut enlarge, &mut num_bits);
-                    words.insert((cur.0, c), size);
+                    words_by_prefix_and_last.insert((cur.0, c), size);
                     size += 1;
                     w = Some((code, Some(c)));
                 }
@@ -452,9 +454,11 @@ pub fn lz_compress_base64(input: &str) -> String {
     out.data
 }
 
+const PLUGIN_LINE_LEN: usize = 256;
+
 pub fn lz_compress_note(input: &str) -> String {
     let packed = lz_compress_base64(input);
-    let chunks: Vec<&str> = packed.as_bytes().chunks(256).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    let chunks: Vec<&str> = packed.as_bytes().chunks(PLUGIN_LINE_LEN).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
     chunks.join("\n\n")
 }
 
@@ -722,7 +726,8 @@ pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
                     .lines()
                     .enumerate()
                     .map(|(i, l)| {
-                        let p = rot((ax, top + lh * i as f64 + (lh - e.font_size) / 2.0 + e.font_size * 0.8), c, e.angle);
+                        let p =
+                            rot((ax, top + lh * i as f64 + (lh - e.font_size) / 2.0 + e.font_size * BASELINE_BELOW_LINE_TOP), c, e.angle);
                         (l.to_string(), p.0, p.1)
                     })
                     .collect();
@@ -738,6 +743,7 @@ pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
     }
 }
 
+const BASELINE_BELOW_LINE_TOP: f64 = 0.8;
 pub const PAD: f64 = 16.0;
 
 fn esc(s: &str) -> String {
@@ -846,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn lz_string_round_trips_reference_output() {
+    fn lz_reads_what_lz_string_1_5_0_wrote() {
         assert_eq!(lz_decompress_base64("BIUwNmD2A0AECKBXAlgJxAQloYDIg===").as_deref(), Some("Hello, Quire! ☃"));
         assert_eq!(lz_decompress_base64(""), Some(String::new()));
         assert_eq!(lz_decompress_base64("!!"), None);
@@ -914,7 +920,7 @@ mod tests {
         assert!(svg.contains("stroke-dasharray"), "the dashed ellipse");
         assert!(svg.contains("fill=\"#fff9db\""), "the background");
         assert!(svg.contains(">Plan</text>") && svg.contains(">ship it</text>"));
-        assert_eq!(svg.matches("<path").count(), 8);
+        assert_eq!(svg.matches("<path").count(), 8, "one for each shape, line and frame, and one for the arrow's head");
         let (x0, y0, x1, y1) = bounds(&s).unwrap();
         assert!(x0 <= 0.0 && y0 < 0.0 && x1 >= 420.0 && y1 >= 260.0, "{x0} {y0} {x1} {y1}");
     }

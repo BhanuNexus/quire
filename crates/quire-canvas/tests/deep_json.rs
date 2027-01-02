@@ -21,7 +21,7 @@ fn deep_json_inputs() -> Vec<String> {
 }
 
 fn on_a_normal_stack(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().spawn(f).expect("a thread").join().expect("no panic and no abort");
+    std::thread::Builder::new().spawn(f).expect("a thread").join().expect("refused, not a stack overflow");
 }
 
 #[test]

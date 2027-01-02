@@ -152,8 +152,8 @@ impl Drawing {
                 o.set_str("originalText", &shown);
                 o.set_str("rawText", &text);
                 let link = wikilinks_in(&text).into_iter().next().map(|l| format!("[[{l}]]"));
-                let derived = o.str("link").is_none_or(|l| l.is_empty() || Some(l) == old_link.as_deref());
-                if derived {
+                let link_follows_text = o.str("link").is_none_or(|l| l.is_empty() || Some(l) == old_link.as_deref());
+                if link_follows_text {
                     o.set("link", link.map_or(Json::Null, Json::Str));
                 }
                 let v = o.num("version").unwrap_or(0.0);
@@ -384,6 +384,13 @@ impl Drawing {
     }
 }
 
+const ID_LEN: usize = 21;
+const NOTE_TEXT_ID_LEN: usize = 8;
+const FILE_ID_LEN: usize = 40;
+const PROPORTIONAL_RADIUS: f64 = 2.0;
+const ADAPTIVE_RADIUS: f64 = 3.0;
+const ARROW_GAP: f64 = 4.0;
+
 const NOTE_HEAD: &str = "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\nExcalidraw drawing. Open it in Quire, or in Obsidian with the Excalidraw plugin.\n\n\n";
 
 pub fn live(elements: &[El]) -> impl Iterator<Item = &El> {
@@ -465,8 +472,8 @@ fn parse_note(text: &str) -> Result<(Note, String), String> {
     let body = text[body_start..close_at].to_string();
     let tail = text[close_at..].to_string();
     let drawing_open = text[dstart..body_start].to_string();
-    let data = (0..heading).find(|&k| line(k).trim_end() == "# Excalidraw Data").map(|k| all[k].0);
-    let (head, region) = match data {
+    let first_data_heading = (0..heading).find(|&k| line(k).trim_end() == "# Excalidraw Data").map(|k| all[k].0);
+    let (head, region) = match first_data_heading {
         Some(d) => (text[..d].to_string(), text[d..dstart].to_string()),
         None => (text[..dstart].to_string(), String::new()),
     };
@@ -475,7 +482,7 @@ fn parse_note(text: &str) -> Result<(Note, String), String> {
     Ok((note, region))
 }
 
-const SECTIONS: [&str; 3] = ["## Text Elements", "## Element Links", "## Embedded Files"];
+const PLUGIN_SECTIONS: [&str; 3] = ["## Text Elements", "## Element Links", "## Embedded Files"];
 
 fn split_sections(region: &str, text_ids: &[String]) -> (String, Vec<Section>, String) {
     let texts_end = text_ids
@@ -495,7 +502,7 @@ fn split_sections(region: &str, text_ids: &[String]) -> (String, Vec<Section>, S
     let mut seen = [false; 3];
     for (s, e, next) in lines(region) {
         let l = region[s..e].trim_end();
-        let title = SECTIONS.iter().position(|t| *t == l).filter(|&k| !seen[k] && (k == 0 || s >= texts_end));
+        let title = PLUGIN_SECTIONS.iter().position(|t| *t == l).filter(|&k| !seen[k] && (k == 0 || s >= texts_end));
         if let Some(k) = title {
             seen[k] = true;
             sections.push(Section { title: region[s..e].to_string(), body: String::new() });
@@ -544,10 +551,7 @@ impl Cx {
     }
 
     fn next(&mut self) -> u64 {
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        crate::rng::next_xorshift64star(&mut self.rng)
     }
 
     pub fn int(&mut self) -> i64 {
@@ -555,10 +559,10 @@ impl Cx {
     }
 
     pub fn id(&mut self, len: usize) -> String {
-        const ALPHA: &[u8] = b"ModuleSymbhasOwnPr-0123456789ABCDEFGHNRVfgctiUvz_KqYTJkLxpZXIjQW";
-        const ALNUM: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        let alpha = if len == 8 { ALNUM } else { ALPHA };
-        (0..len).map(|_| alpha[(self.next() >> 32) as usize % alpha.len()] as char).collect()
+        const NANOID_ALPHABET: &[u8] = b"ModuleSymbhasOwnPr-0123456789ABCDEFGHNRVfgctiUvz_KqYTJkLxpZXIjQW";
+        const BLOCK_REFERENCE_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let alphabet = if len == NOTE_TEXT_ID_LEN { BLOCK_REFERENCE_ALPHABET } else { NANOID_ALPHABET };
+        (0..len).map(|_| alphabet[(self.next() >> 32) as usize % alphabet.len()] as char).collect()
     }
 
     pub fn bump(&mut self, o: &mut Obj) {
@@ -940,7 +944,7 @@ impl Drawing {
 
     pub fn new_element(&self, kind: &str, x: f64, y: f64, style: &Style, cx: &mut Cx) -> Obj {
         let mut o = Obj::default();
-        let id_len = if kind == "text" && self.is_note() { 8 } else { 21 };
+        let id_len = if kind == "text" && self.is_note() { NOTE_TEXT_ID_LEN } else { ID_LEN };
         o.set_str("id", &cx.id(id_len));
         o.set_str("type", kind);
         o.set_num("x", x);
@@ -966,8 +970,8 @@ impl Drawing {
             o.set("index", Json::Null);
         }
         let roundness = match kind {
-            "rectangle" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(3.0))])),
-            "diamond" | "arrow" | "line" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(2.0))])),
+            "rectangle" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(ADAPTIVE_RADIUS))])),
+            "diamond" | "arrow" | "line" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(PROPORTIONAL_RADIUS))])),
             _ => Json::Null,
         };
         o.set("roundness", roundness);
@@ -1157,8 +1161,11 @@ impl Drawing {
 
     pub fn bind(&mut self, arrow: &str, start: bool, target: &str, cx: &mut Cx) {
         let key = if start { "startBinding" } else { "endBinding" };
-        let binding =
-            Json::Obj(Obj(vec![("elementId".into(), Json::str(target)), ("focus".into(), Json::num(0.0)), ("gap".into(), Json::num(4.0))]));
+        let binding = Json::Obj(Obj(vec![
+            ("elementId".into(), Json::str(target)),
+            ("focus".into(), Json::num(0.0)),
+            ("gap".into(), Json::num(ARROW_GAP)),
+        ]));
         self.edit(arrow, cx, |o| o.set(key, binding));
         let already = self
             .get(target)
@@ -1194,12 +1201,13 @@ impl Drawing {
             let n = abs.len();
             for (start, b) in [(true, "startBinding"), (false, "endBinding")] {
                 let Some(t) = e.obj(b).and_then(|b| b.str("elementId")).and_then(|t| self.get(t)) else { continue };
-                let gap = e.obj(b).and_then(|b| b.num("gap")).unwrap_or(4.0);
+                let gap = e.obj(b).and_then(|b| b.num("gap")).unwrap_or(ARROW_GAP);
                 let (end, near) = if start { (0, 1) } else { (n - 1, n - 2) };
-                let other =
+                let other_shape =
                     e.obj(if start { "endBinding" } else { "startBinding" }).and_then(|b| b.str("elementId")).and_then(|o| self.get(o));
-                let from = match other {
-                    Some(o) if n == 2 => center(o),
+                let is_straight = n == 2;
+                let from = match other_shape {
+                    Some(o) if is_straight => center(o),
                     _ => abs[near],
                 };
                 abs[end] = edge_point(t, from, gap);
@@ -1320,7 +1328,7 @@ impl Drawing {
     }
 
     pub fn group(&mut self, ids: &[String], cx: &mut Cx) -> String {
-        let g = cx.id(21);
+        let g = cx.id(ID_LEN);
         for id in ids {
             self.edit(id, cx, |o| {
                 let mut list = o.arr("groupIds").map_or_default(<[Json]>::to_vec);
@@ -1432,8 +1440,8 @@ impl Drawing {
             }
             o.set_num("width", size.0);
             o.set_num("height", size.1);
-            let derived = o.str("link").is_none_or(|l| l.is_empty() || Some(l) == old_link.as_deref());
-            if note && derived {
+            let link_follows_text = o.str("link").is_none_or(|l| l.is_empty() || Some(l) == old_link.as_deref());
+            if note && link_follows_text {
                 o.set("link", link.map_or(Json::Null, Json::Str));
             }
         });
@@ -1443,7 +1451,7 @@ impl Drawing {
     }
 
     pub fn add_file(&mut self, link: &str, mime: &str, data_url: Option<String>, cx: &mut Cx) -> String {
-        let id: String = (0..40).map(|_| char::from(b"0123456789abcdef"[(cx.int() & 15) as usize])).collect();
+        let id: String = (0..FILE_ID_LEN).map(|_| char::from(b"0123456789abcdef"[(cx.int() & 15) as usize])).collect();
         match data_url {
             Some(u) if !self.is_note() => {
                 let f = Obj(vec![
@@ -1642,7 +1650,7 @@ fn copies(objs: Vec<Obj>, dx: f64, dy: f64, note: bool, cx: &mut Cx) -> (Vec<Obj
         .into_iter()
         .map(|mut o| {
             let old = o.str("id").unwrap_or_default().to_string();
-            let new = cx.id(if note && o.str("type") == Some("text") { 8 } else { 21 });
+            let new = cx.id(if note && o.str("type") == Some("text") { NOTE_TEXT_ID_LEN } else { ID_LEN });
             map.push((old, new.clone()));
             o.set_str("id", &new);
             o.set_num("x", o.num("x").unwrap_or(0.0) + dx);
@@ -1661,7 +1669,7 @@ fn copies(objs: Vec<Obj>, dx: f64, dy: f64, note: bool, cx: &mut Cx) -> (Vec<Obj
                         let n = if let Some((_, n)) = groups.iter().find(|(a, _)| a == s) {
                             n.clone()
                         } else {
-                            let n = cx.id(21);
+                            let n = cx.id(ID_LEN);
                             groups.push((s.clone(), n.clone()));
                             n
                         };
