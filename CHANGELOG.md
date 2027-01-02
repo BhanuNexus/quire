@@ -4,6 +4,18 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Security
+- **Locked folders:** locking a folder now also encrypts the old versions of a deleted note whose first version came from an import or an agent. They stayed as plain text on this computer.
+
+### Changed
+- **Version history** takes much less room: versions over a day old are packed into one file per note, and none is lost. A simulated year of edits to 300 notes went from 21 MB to 3.5 MB. Quire 0.15 doesn't show packed versions.
+- **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
+
+### Fixed
+- **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
+- **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
+- **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault.
+
 ## [0.15.0] - 2027-01-02
 
 Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
@@ -54,7 +66,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 - **Agent tools:** an argument a tool doesn't know, or a value of the wrong type, is refused with the nearest right name. Before, it was ignored, so a mistyped `folder` searched the whole vault.
-- **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it. A month already shared in a large file goes on as before.
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.
@@ -65,9 +76,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **PDF:** a very small PDF with extra bytes before its header opens.
 - **Settings:** a change that can't be saved, such as Vim keys, the toolbar, reminders or an AI provider, now says so, instead of quietly going back at the next start. So does an AI key that can't be removed.
 - **Agent panel:** a conversation that can't be saved or deleted now says so, instead of being lost when you close Quire, or staying on this computer after you deleted it.
-- **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
-- **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
-- **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault. Hidden `.tmp…` files that older versions left are not touched.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
 - **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
 - **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.

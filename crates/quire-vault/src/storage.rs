@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use quire_base::fs::{Options, Prepared, REPLACE_PATIENCE, is_busy, is_leftover, is_read_busy, retry_busy};
+use quire_base::fs::{Options, Prepared, REPLACE_PATIENCE, is_busy, is_read_busy, retry_busy};
 use quire_base::path::Rule;
 
 use crate::changes::FileHash;
@@ -24,7 +24,6 @@ const MOST_NAMES_TRIED_IN_THE_TRASH: usize = 10_000;
 const LONGEST_FILE_NAME: usize = 255;
 const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_millis(50);
-const PREFIX_OF_WRITES_BY_OLDER_VERSIONS: &str = ".tmp";
 const PRIVATE_UNTIL_ITS_MODE_IS_SET: Options = Options { owner_only: true, ..Options::EXISTING_FOLDER };
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 pub(crate) const UNKNOWN_MTIME: u64 = 0;
@@ -35,10 +34,6 @@ pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
 
 pub(crate) fn is_hidden(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules")
-}
-
-pub(crate) fn is_write_in_flight(name: &str) -> bool {
-    name.starts_with(PREFIX_OF_WRITES_BY_OLDER_VERSIONS) || is_leftover(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -850,6 +845,8 @@ impl Storage for MemFs {
 
 #[cfg(test)]
 mod tests {
+    use quire_base::fs::is_leftover;
+
     use super::*;
 
     #[test]
@@ -1079,9 +1076,8 @@ mod tests {
         let fs = LocalFs::new(dir.path()).unwrap();
         let (_, pending) = fs.prepare(&NotePath::new("Work/Note.md"), b"half").unwrap();
         let name = pending.path().file_name().unwrap().to_string_lossy().into_owned();
-        assert!(is_leftover(&name) && is_write_in_flight(&name) && is_hidden(&name), "{name}");
-        assert!(is_write_in_flight(".tmpAb12Cd"), "one an older version left");
-        assert!(!is_write_in_flight("1793000000000.md.gz") && !is_write_in_flight("1793000000000.prov.json"));
+        assert!(is_leftover(&name) && is_hidden(&name), "{name}");
+        assert!(!is_leftover("1793000000000.md.gz") && !is_leftover("1793000000000.prov.json"));
         assert_eq!(fs.list().unwrap(), []);
     }
 

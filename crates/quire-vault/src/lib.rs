@@ -7,6 +7,7 @@
 pub mod changes;
 mod hash;
 mod history;
+mod history_pack;
 mod leftovers;
 pub mod lock;
 mod locked;

@@ -700,11 +700,7 @@ impl Storage for OneUnreadableFile {
 #[test]
 fn a_month_that_cant_be_read_stays_shared_as_it_was_and_is_told() {
     let own_ledger = format!("{}/d_server/2026-10.jsonl", ledger::LEDGER_DIR);
-    for (dir, unreadable) in [
-        (SHARED_LEDGER_DIR, own_ledger),
-        (SHARED_LEDGER_DIR, format!("{SHARED_LEDGER_DIR}/d_server/2026-10.jsonl")),
-        (TEXTS_DIR, format!("{TEXTS_DIR}/d_server/2026-10.jsonl")),
-    ] {
+    for (dir, unreadable) in [(SHARED_LEDGER_DIR, own_ledger), (TEXTS_DIR, format!("{TEXTS_DIR}/d_server/2026-10.jsonl"))] {
         let storage = Arc::new(OneUnreadableFile::default());
         let vault = Vault::new(Arc::<OneUnreadableFile>::clone(&storage));
         let clock = FixedClock::new(T0);

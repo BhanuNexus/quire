@@ -50,6 +50,12 @@ The rules, the format and the order of each conversion: `docs/formats/locked-fol
 - Old versions that can't be thinned out or moved don't fail the save or rename: the person is told once.
   [test] `old_versions_that_cant_be_removed_dont_fail_a_snapshot`, `a_rename_whose_history_cant_follow_is_told`
 
+- Versions over a day old go into one `older.pack` per note, never those of a locked note. A version's own files are removed
+  only after the pack was read back and holds the same bytes. Format and order: `docs/formats/history.md`.
+  [test] `packing_keeps_every_version_and_who_made_it`, `locking_encrypts_packed_versions_and_leaves_no_plain_pack`
+- `paths.jsonl` gets a note's line before the first file of its history, provenance included: locking finds the history of
+  notes that are gone only there. [test] `a_note_whose_first_version_has_provenance_is_known_to_have_history`
+
 ## Manifest and watcher (`changes.rs`, `watch.rs`)
 - Rules: `docs/formats/manifest.md`. Call `note_written` after the write landed and before telling the index; use `observed`
   for bytes Quire read but did not write. [test] `changes/tests.rs`

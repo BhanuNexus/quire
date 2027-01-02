@@ -20,9 +20,11 @@ enum Chore {
     ExpireSuggestionsAndReadLog,
     DeleteOldConversations,
     SweepLeftoversOfCrashes,
+    PackOlderVersions,
 }
 
-const ROUND: [Chore; 3] = [Chore::ExpireSuggestionsAndReadLog, Chore::DeleteOldConversations, Chore::SweepLeftoversOfCrashes];
+const ROUND: [Chore; 4] =
+    [Chore::ExpireSuggestionsAndReadLog, Chore::DeleteOldConversations, Chore::SweepLeftoversOfCrashes, Chore::PackOlderVersions];
 
 pub(crate) fn vault_opened(ws: &mut Workspace) {
     if let Some(vault) = ws.vault.clone() {
@@ -34,12 +36,13 @@ struct Housekeeping {
     vault: Vault,
     chores: VecDeque<Chore>,
     sweep: Option<LeftoverSweep>,
+    notes_to_pack: Vec<NotePath>,
     next_round_in: Duration,
 }
 
 impl Housekeeping {
     fn new(vault: Vault) -> Self {
-        Self { vault, chores: VecDeque::new(), sweep: None, next_round_in: FIRST_ROUND_AFTER }
+        Self { vault, chores: VecDeque::new(), sweep: None, notes_to_pack: Vec::new(), next_round_in: FIRST_ROUND_AFTER }
     }
 }
 
@@ -60,6 +63,10 @@ impl Job for Housekeeping {
             crate::dropped::leftover(swept.map(|_| ()));
             return Step::Continue;
         }
+        if let Some(note) = self.notes_to_pack.pop() {
+            pack_older_versions(cx, &note);
+            return Step::Continue;
+        }
         let Some(chore) = self.chores.pop_front() else {
             self.chores = ROUND.into();
             return Step::Idle(std::mem::replace(&mut self.next_round_in, ROUND_EVERY));
@@ -70,9 +77,29 @@ impl Job for Housekeeping {
             }
             Chore::DeleteOldConversations => delete_old_conversations(cx),
             Chore::SweepLeftoversOfCrashes => self.sweep = LeftoverSweep::of(&cx.vault),
+            Chore::PackOlderVersions => match cx.vault.notes_with_history() {
+                Ok(notes) => self.notes_to_pack = notes,
+                Err(e) => tell_not_packed(cx, &NotePath::new(".quire/history"), &e),
+            },
         }
         Step::Continue
     }
+}
+
+fn pack_older_versions(cx: &JobCx, note: &NotePath) {
+    if let Err(e) = cx.vault.pack_history(note, cx.agent.now_ms()) {
+        tell_not_packed(cx, note, &e);
+    }
+}
+
+fn tell_not_packed(cx: &JobCx, about: &NotePath, e: &quire_vault::VaultError) {
+    cx.vault.tell_once(about, || {
+        format!(
+            "Quire couldn't pack the older versions of “{}” to save space ({e}). Nothing is lost; \
+             check that the vault's .quire/history folder can be written.",
+            about.stem()
+        )
+    });
 }
 
 fn delete_old_conversations(cx: &JobCx) {
@@ -155,6 +182,21 @@ mod tests {
         run_one_round(&mut job, &cx);
         run_one_round(&mut job, &cx);
         assert!(!left.exists() && tmp.path().join("Work/A.md").exists());
+    }
+
+    #[test]
+    fn older_versions_of_a_note_nobody_edits_any_more_are_packed() {
+        let vault = Vault::in_memory(&[("A.md", "a\n")]);
+        let note = NotePath::new("A.md");
+        for at in [1, 2, 3] {
+            vault.snapshot(&note, &format!("version {at}"), at, true).unwrap();
+        }
+        let cx = context(&vault, WRITTEN_MS);
+        let mut job = Housekeeping::new(vault.clone());
+        run_one_round(&mut job, &cx);
+        run_one_round(&mut job, &cx);
+        let history = vault.history(&note);
+        assert!(history.len() == 3 && history.iter().all(quire_vault::Snapshot::is_packed));
     }
 
     #[test]

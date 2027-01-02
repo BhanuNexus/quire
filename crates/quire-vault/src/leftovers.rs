@@ -79,7 +79,6 @@ mod tests {
             put(tmp.path(), &format!("Work/Now{LEFTOVER}"), two_days),
             put(tmp.path(), &format!("Recent/{LEFTOVER}"), Duration::from_hours(23)),
             put(tmp.path(), &format!(".git/{LEFTOVER}"), two_days),
-            put(tmp.path(), ".tmpAb12Cd", two_days),
             put(tmp.path(), ".tmpbackup", two_days),
             put(tmp.path(), ".draft.md.tmp", two_days),
             put(tmp.path(), "Work/Note.md", two_days),
