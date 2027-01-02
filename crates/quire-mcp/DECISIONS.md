@@ -40,7 +40,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 ## Approval in the client (`mrtr.rs`)
 - It widens what a client may do, so a policy file turns it on only once the person approved that file on this device, and never for an unverified client. [review only]
 - The sealed state binds the caller, the call and its arguments, the version and a 10-minute expiry. Every way it fails to open is `Unreadable`, so a client learns nothing more. [test] `states_bind_principal_request_and_time`
-- Without random numbers a `Sealer`'s key comes from the time and an address, never zeros, and that sealer can seal nothing until there are random numbers. [test] `no_state_is_sealed_without_random_numbers` (the key: [review only])
+- A `Sealer` makes its key at the first state it seals, from random numbers only. Without them it seals nothing and keeps no `mrtr.key`, and tries again at the next state. [test] `no_state_is_sealed_without_random_numbers`, `a_key_is_made_and_kept_only_from_random_numbers`
 
 ## The index shared with the app (`Server::with_shared_index`)
 - The workspace's index moves from vault to vault. It must hold this server's vault before a request, with the same count of vault changes after it; else the answer is `vault_switching` and nothing that was read leaves. Updates carry that count and are dropped once it is old. [test] `a_session_on_a_shared_index_never_sees_another_vaults_notes`

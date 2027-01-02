@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use quire_base::rand::NoRandomness;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub const STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const AAD: &[u8] = b"quire-mcp/mrtr/v1";
+const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
 const MAX_DIFF_LINES_SHOWN: usize = 40;
@@ -37,7 +39,8 @@ pub enum StateError {
 }
 
 pub struct Sealer {
-    key: [u8; 32],
+    key: Mutex<Option<[u8; KEY_BYTES]>>,
+    kept_at: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Sealer {
@@ -63,38 +66,35 @@ pub fn args_digest(tool: &str, args: &Value) -> String {
 }
 
 impl Sealer {
-    pub fn ephemeral() -> Self {
-        let mut key = [0u8; 32];
-        if quire_base::rand::fill(&mut key).is_err() {
-            let unique_to_this_run = format!("{:?}{:p}", std::time::SystemTime::now(), &key);
-            key.copy_from_slice(&Sha256::digest(unique_to_this_run.as_bytes()));
-        }
-        Self { key }
+    pub const fn ephemeral() -> Self {
+        Self { key: Mutex::new(None), kept_at: None }
     }
 
     pub fn load_or_create(path: &Path) -> Self {
-        if let Ok(bytes) = std::fs::read(path)
-            && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
-        {
-            return Self { key };
-        }
-        let s = Self::ephemeral();
-        if let Some(dir) = path.parent() {
-            #[expect(clippy::let_underscore_must_use, reason = "without the folder, writing the key fails too, and that is allowed")]
-            let _ = std::fs::create_dir_all(dir);
-        }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "states sealed with a key that was not kept don't open after a restart, and the client asks again"
-        )]
-        let _ = quire_app::atomic::write(path, &s.key, true);
-        s
+        Self { key: Mutex::new(None), kept_at: Some(path.to_path_buf()) }
     }
 
-    pub fn seal(&self, p: &StatePayload) -> Result<String, quire_base::rand::NoRandomness> {
+    fn key(&self) -> Result<[u8; KEY_BYTES], NoRandomness> {
+        let mut known = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(key) = *known {
+            return Ok(key);
+        }
+        let key = match self.kept_at.as_deref() {
+            Some(path) => match kept_key(path) {
+                Some(key) => key,
+                None => new_kept_key(path)?,
+            },
+            None => quire_base::rand::bytes()?,
+        };
+        *known = Some(key);
+        Ok(key)
+    }
+
+    pub fn seal(&self, p: &StatePayload) -> Result<String, NoRandomness> {
+        let key = self.key()?;
         let nonce: [u8; NONCE_BYTES] = quire_base::rand::bytes()?;
         let plain = serde_json::to_vec(p).unwrap_or_default();
-        let cipher = XChaCha20Poly1305::new((&self.key).into());
+        let cipher = XChaCha20Poly1305::new((&key).into());
         let ct = cipher.encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: AAD }).unwrap_or_default();
         let mut out = nonce.to_vec();
         out.extend_from_slice(&ct);
@@ -109,7 +109,8 @@ impl Sealer {
         }
         let (nonce, ct) = bytes.split_at(NONCE_BYTES);
         let nonce = XNonce::try_from(nonce).map_err(|_| StateError::Unreadable)?;
-        let cipher = XChaCha20Poly1305::new((&self.key).into());
+        let key = self.key().map_err(|_| StateError::Unreadable)?;
+        let cipher = XChaCha20Poly1305::new((&key).into());
         let plain = cipher.decrypt(&nonce, Payload { msg: ct, aad: AAD }).map_err(|_| StateError::Unreadable)?;
         let p: StatePayload = serde_json::from_slice(&plain).map_err(|_| StateError::Unreadable)?;
         if p.principal != principal {
@@ -123,6 +124,24 @@ impl Sealer {
         }
         Ok(p)
     }
+}
+
+fn kept_key(path: &Path) -> Option<[u8; KEY_BYTES]> {
+    std::fs::read(path).ok()?.try_into().ok()
+}
+
+fn new_kept_key(path: &Path) -> Result<[u8; KEY_BYTES], NoRandomness> {
+    let key = quire_base::rand::bytes()?;
+    if let Some(dir) = path.parent() {
+        #[expect(clippy::let_underscore_must_use, reason = "without the folder, writing the key fails too, and that is allowed")]
+        let _ = std::fs::create_dir_all(dir);
+    }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "states sealed with a key that was not kept don't open after a restart, and the client asks again"
+    )]
+    let _ = quire_app::atomic::write(path, &key, true);
+    Ok(key)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +232,23 @@ mod tests {
     fn no_state_is_sealed_without_random_numbers() {
         let s = Sealer::ephemeral();
         let p = payload();
-        assert_eq!(quire_base::rand::failing(|| s.seal(&p)), Err(quire_base::rand::NoRandomness));
+        assert_eq!(quire_base::rand::failing(|| s.seal(&p)), Err(NoRandomness));
+    }
+
+    #[test]
+    fn a_key_is_made_and_kept_only_from_random_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault/mrtr.key");
+        let p = payload();
+        let s = quire_base::rand::failing(|| {
+            let s = Sealer::load_or_create(&path);
+            assert_eq!(s.seal(&p), Err(NoRandomness));
+            s
+        });
+        assert!(!path.exists(), "a key that can be guessed is never kept");
+        let state = s.seal(&p).expect("random numbers are back");
+        let after_a_restart = Sealer::load_or_create(&path);
+        assert_eq!(after_a_restart.open(&state, &p.principal, "tools/call", &p.args_digest, 500), Ok(p));
     }
 
     #[test]
