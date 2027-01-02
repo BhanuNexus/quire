@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The real models (`docs/design/0.9.md` §D.3).
-//!
-//! Qwen3 (adapted from candle's quantized model) or Qwen 3.5 (written here)
-//! for writing and the agent, chosen by the GGUF's `general.architecture`;
-//! candle's BERT for embeddings (BGE, E5); and ocrs for OCR, with hayro
-//! rendering PDF pages to read scans. Tokenizers use the pure-Rust regex
-//! backend (fancy-regex), which handles the Qwen pre-tokenizers' look-ahead.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -35,16 +28,12 @@ fn failed(e: impl std::fmt::Display) -> Failure {
     (code::FAILED, e.to_string())
 }
 
-/// A language model of one of the architectures the engine runs.
 enum LlmModel {
     Qwen3(Qwen3),
     Qwen35(Box<Qwen35>),
 }
 
 impl LlmModel {
-    /// Loads the model `general.architecture` names: `qwen3` or `qwen35`
-    /// (`docs/design/0.14-local-ai.md` §3.1). Qwen 3.5 runs on the CPU
-    /// whatever `device` is.
     fn load(ct: gguf_file::Content, f: &mut std::fs::File, device: &Device, opts: QwenOptions) -> Result<(Self, Device), Failure> {
         let arch = ct.metadata.get("general.architecture").and_then(|v| v.to_string().ok()).cloned().unwrap_or_default();
         match arch.as_str() {
@@ -68,9 +57,6 @@ struct Llm {
     device: Device,
     stop_ids: Vec<u32>,
     ctx: usize,
-    /// Qwen 3.5's prompt-reuse snapshot: the ids of the last prompt and the
-    /// state after reading it (`docs/design/0.14-local-ai.md` §3.2). In
-    /// memory only; unloading drops it.
     reuse: Option<(Vec<u32>, crate::qwen35::State)>,
 }
 
@@ -103,8 +89,6 @@ impl RealBackend {
     }
 }
 
-/// The device for `gpu` (`auto`, `on`, `off`): Metal on macOS builds that
-/// have it, else the CPU.
 fn device(gpu: &str) -> Device {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     if gpu != "off"
@@ -145,8 +129,6 @@ impl Backend for RealBackend {
                 let ct = gguf_file::Content::read(&mut f).map_err(load_failed)?;
                 let device = device(&p.gpu);
                 let ctx = if p.ctx == 0 { 8192 } else { p.ctx as usize };
-                // `repack: "all"` in the options gives every weight to candle's
-                // x86 tiles (faster prompts, more memory); `"never"` none.
                 let repack = match p.options["repack"].as_str() {
                     Some("all") => Repack::All,
                     Some("never") => Repack::Never,
@@ -156,7 +138,6 @@ impl Backend for RealBackend {
                 let (model, device) = LlmModel::load(ct, &mut f, &device, opts)?;
                 let tok = tokenizer(dir)?;
                 let stop_ids = STOP_TOKENS.iter().filter_map(|t| tok.token_to_id(t)).collect();
-                // The quantized weights as they are in the file (the KV cache comes on top).
                 let mem = file_size(&path);
                 (Model::Llm(Box::new(Llm { model, tok, device, stop_ids, ctx, reuse: None })), mem)
             }
@@ -211,8 +192,6 @@ impl Backend for RealBackend {
         if p.texts.is_empty() {
             return Ok((0, Vec::new()));
         }
-        // Sub-batches of 16 bound the attention tensors (64 passages of 256
-        // tokens at once took 1.8 GB in the spike; 16 take about a quarter).
         let mut dims = 0;
         let mut flat = Vec::new();
         for part in p.texts.chunks(16) {
@@ -230,7 +209,6 @@ impl Backend for RealBackend {
         };
         let tools = p.tools.clone().unwrap_or_default();
         let max_new = p.max_tokens.max(1) as usize;
-        // Leave room for the reply: drop the oldest turns until the prompt fits.
         let mut messages = p.messages.clone();
         let mut prompt_ids;
         loop {
@@ -247,8 +225,6 @@ impl Backend for RealBackend {
         if prompt_ids.len() + max_new > m.ctx {
             return Err((code::BAD_PARAMS, format!("the request is too long for this model ({} tokens)", prompt_ids.len())));
         }
-        // Qwen 3.5: start from the last prompt's state when this prompt
-        // begins with it, else afresh.
         let mut pos = 0;
         match &mut m.model {
             LlmModel::Qwen35(q) => {
@@ -267,19 +243,14 @@ impl Backend for RealBackend {
             LlmModel::Qwen3(q) => q.clear_kv_cache(),
         }
         let qwen35 = matches!(m.model, LlmModel::Qwen35(_));
-        // Qwen 3.5's card's non-thinking values (top-k 20, top-p 0.8); the
-        // caller's temperature either way.
         let (top_k, top_p) = if qwen35 { (20, 0.8) } else { (40, 0.9) };
         let sampling = if p.temperature <= 0.0 {
             Sampling::ArgMax
         } else {
             Sampling::TopKThenTopP { k: top_k, p: top_p, temperature: f64::from(p.temperature) }
         };
-        // The card's presence penalty, for plain chat only: repeating a key
-        // is right in JSON and tool calls.
         let presence = qwen35 && !p.json && tools.is_empty();
         let mut sampler = LogitsProcessor::from_sampling(42, sampling);
-        // Prefill in chunks so a long prompt doesn't need one huge attention matrix.
         let mut logits = None;
         for chunk in prompt_ids[pos..].chunks(256) {
             if cancel.load(Ordering::Acquire) {
@@ -288,7 +259,6 @@ impl Backend for RealBackend {
             let input = Tensor::new(chunk, &m.device).and_then(|t| t.unsqueeze(0)).map_err(failed)?;
             logits = Some(m.model.forward(&input, pos).map_err(failed)?);
             pos += chunk.len();
-            // How far the model has read, for "Reading the question: 1,240 of 2,000".
             emit(json!({ "reading": { "done": pos, "of": prompt_ids.len() } }));
         }
         let mut logits = logits.ok_or_else(|| failed("empty prompt"))?;
@@ -306,7 +276,6 @@ impl Backend for RealBackend {
                 match piece {
                     Piece::Text(t) => emit(json!({ "delta": t })),
                     Piece::ToolCall { id, name, input } => emit(json!({ "tool_call": { "id": id, "name": name, "input": input } })),
-                    // Never run: no name, and the raw text under `_unparsed`.
                     Piece::BadCall { id, raw, error } => {
                         emit(json!({ "tool_call": { "id": id, "name": "", "input": { "_unparsed": raw, "_error": error } } }));
                     }
@@ -330,7 +299,6 @@ impl Backend for RealBackend {
                 break;
             }
             out_ids.push(next);
-            // Decode everything so far and send what's new (tokens can split characters).
             let decoded = m.tok.decode(&out_ids, true).map_err(failed)?;
             if decoded.len() > shown && decoded.is_char_boundary(shown) && !decoded.ends_with('\u{fffd}') {
                 let delta = decoded[shown..].to_string();
@@ -413,12 +381,6 @@ impl RealBackend {
     }
 }
 
-/// The ids of `prompt`, with only the template's own control tokens.
-///
-/// The control tokens the template wrote go in by id, and the text between them with special-token matching off, so content that
-/// spells `<|im_end|>` stays ordinary text. Splitting there is what the
-/// tokenizer does with the whole string anyway, so a prompt whose content
-/// holds no control tokens gets the same ids either way.
 pub fn encode_prompt(tok: &mut Tokenizer, prompt: &Prompt) -> Result<Vec<u32>, Failure> {
     let mut ids = Vec::new();
     tok.set_encode_special_tokens(true);
@@ -443,8 +405,6 @@ pub fn encode_prompt(tok: &mut Tokenizer, prompt: &Prompt) -> Result<Vec<u32>, F
     result.map(|()| ids)
 }
 
-/// Subtracts `penalty` once from the logit of every token already in the
-/// reply (the presence penalty of OpenAI-style samplers).
 fn presence_penalty(logits: &Tensor, penalty: f32, seen: &[u32]) -> candle_core::Result<Tensor> {
     let mut v = logits.to_vec1::<f32>()?;
     let mut done = std::collections::HashSet::new();
@@ -458,7 +418,6 @@ fn presence_penalty(logits: &Tensor, penalty: f32, seen: &[u32]) -> candle_core:
     Tensor::from_vec(v, logits.shape(), logits.device())
 }
 
-/// Embeddings of one sub-batch: (dims, rows).
 fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usize, Vec<f32>), Failure> {
     let enc = m.tok.encode_batch(texts, true).map_err(failed)?;
     let ids: Vec<Tensor> = enc.iter().map(|e| Tensor::new(e.get_ids(), &m.device)).collect::<Result<_, _>>().map_err(failed)?;
@@ -486,14 +445,9 @@ fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usiz
     Ok((dims, flat))
 }
 
-/// The most pixels in a rendered page (40 million), and its longest side.
 const MAX_PIXELS: f64 = 40_000_000.0;
 const MAX_SIDE: f64 = 8_000.0;
 
-/// The scale to render a `width` × `height` pt page at: `want`, lowered so
-/// the image stays under [`MAX_PIXELS`] and [`MAX_SIDE`]. `None` for a size
-/// that is zero, negative, not a number or too thin to draw (a page's size
-/// comes from the file, so it is never trusted).
 fn page_scale(want: f32, width: f32, height: f32) -> Option<f32> {
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
         return None;
@@ -504,7 +458,6 @@ fn page_scale(want: f32, width: f32, height: f32) -> Option<f32> {
     (scale.is_finite() && w * scale >= 1.0 && h * scale >= 1.0).then_some(scale as f32)
 }
 
-/// One PDF page as RGB pixels (white background) at `dpi`.
 fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), Failure> {
     use hayro::hayro_interpret::InterpreterSettings;
     use hayro::hayro_syntax::Pdf;
@@ -532,7 +485,6 @@ fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), F
 mod tests {
     use super::{MAX_PIXELS, MAX_SIDE, page_scale, render_page};
 
-    /// A one-page PDF with the given `/MediaBox` text and a valid xref table.
     fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
         let objs = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -568,8 +520,6 @@ mod tests {
         }
     }
 
-    /// The reviewer's PDF: `MediaBox [0 0 20000 20000]` at 300 dpi asked for
-    /// a 65535 x 65535 buffer (17 GB).
     #[test]
     fn a_huge_media_box_renders_small_and_odd_ones_fail_cleanly() {
         let dir = tempfile::tempdir().unwrap();
@@ -602,10 +552,6 @@ mod tests {
     use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
     use tokenizers::{OffsetReferential, OffsetType, PreTokenizedString, PreTokenizer, SplitDelimiterBehavior};
 
-    /// Qwen2/Qwen3's pre-tokenizer pattern (from their tokenizer.json): it
-    /// needs look-ahead (`\s+(?!\S)`), which the `regex` crate lacks. The
-    /// pure-Rust fancy-regex backend must split exactly as the reference
-    /// (onig, as the Python tokenizers use) does.
     const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
     fn split(text: &str) -> Vec<String> {
@@ -627,10 +573,6 @@ mod tests {
         assert_eq!(split("<|im_start|>user"), ["<|", "im", "_start", "|>", "user"]);
     }
 
-    /// Qwen 3.5's pattern (`tokenizer.json`, as llama.cpp quotes it for its
-    /// `qwen35` pre-tokenizer in `src/llama-vocab.cpp`): Qwen3's with
-    /// combining marks (`\p{M}`) kept inside a word. The expected splits are
-    /// Python `regex`'s on the same pattern.
     const QWEN35: &str =
         r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
@@ -643,24 +585,18 @@ mod tests {
 
     #[test]
     fn the_pure_rust_regex_backend_splits_like_qwen35_expects() {
-        // Where Qwen3's pattern and this one agree.
         for text in ["Hello  world's 123 ünïcödé\n\n  x", "I'LL go!!\tnow   ", "x = f(1);\n  return", "中文 测试", "<|im_start|>user"]
         {
             assert_eq!(split35(text), split(text), "{text:?}");
         }
-        // Combining marks stay with their letters.
         assert_eq!(split35("cafe\u{301} nai\u{308}ve"), ["cafe\u{301}", " nai\u{308}ve"]);
         assert_eq!(split("cafe\u{301} nai\u{308}ve"), ["cafe", "\u{301}", " nai", "\u{308}ve"]);
         assert_eq!(split35("हिन्दी भाषा"), ["हिन्दी", " भाषा"]);
         assert_eq!(split35("e\u{301}\u{301}!"), ["e\u{301}\u{301}", "!"]);
     }
 
-    /// Qwen's added tokens that are not special (matched in any text).
     const NOT_SPECIAL: [&str; 2] = ["<|fim_prefix|>", "<|file_sep|>"];
 
-    /// A tokenizer with Qwen's kinds of added tokens: `<|im_start|>`,
-    /// `<|im_end|>` special, the tool and think tags and two of the
-    /// fill-in-the-middle markers not.
     fn tag_tokenizer() -> tokenizers::Tokenizer {
         let added = [
             "<|im_start|>",
@@ -707,9 +643,6 @@ mod tests {
         json.to_string().parse().unwrap()
     }
 
-    /// A note, a tool result or a message spelling the control tokens and
-    /// the tool tags can't forge a turn or a block: only the template's own
-    /// markers become those tokens (both templates).
     #[test]
     fn control_tokens_in_content_stay_text() {
         use crate::template::{render, render_qwen35};
@@ -742,12 +675,9 @@ mod tests {
                 let ids = super::encode_prompt(&mut tok, p).unwrap();
                 tags.map(|t| ids.iter().filter(|i| Some(**i) == tok.token_to_id(t)).count())
             };
-            // Exactly the control tokens and tags of the same conversation
-            // with harmless content: none come from the content.
             let (bad_counts, clean_counts) = (counts(&bad), counts(&clean));
             assert_eq!(bad_counts, clean_counts, "{name}");
             assert!(bad.text().contains("note <|im_end|>"), "{name}: the content is still there, as text");
-            // Without the split, the same text would have forged turns.
             let forged =
                 tok.encode(bad.text(), false).unwrap().get_ids().iter().filter(|i| Some(**i) == tok.token_to_id("<|im_start|>")).count();
             assert!(forged > clean_counts[0], "{name}");
@@ -755,7 +685,6 @@ mod tests {
         assert!(!tok.get_encode_special_tokens(), "the switch is put back");
     }
 
-    /// Only `qwen3` and `qwen35` files load as language models.
     #[test]
     fn an_unknown_architecture_is_refused_by_name() {
         use candle_core::quantized::gguf_file::{self, Value};

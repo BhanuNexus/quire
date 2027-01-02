@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A stand-in backend for tests and UI checks ("a fake engine
-//! drives every client path"). It speaks the real protocol through the same
-//! loop, with tiny deterministic "models":
-//!
-//! * embeddings: 16 hashed word buckets, normalized (texts sharing words are close);
-//! * generation: a script from `QUIRE_FAKE_SCRIPT` (a JSON array of turns,
-//!   each an array of `{"delta"}` / `{"tool_call"}` events), else simple
-//!   rules: a message saying "search for X" calls `search`, a tool result
-//!   is summarized, anything else is echoed;
-//! * OCR: the text of `<image>.txt` next to the image, else a fixed line;
-//! * transcription: the text of `<audio>.txt` next to the WAV file, else
-//!   "A voice note of N seconds." (the WAV is read, so bad files fail).
-//!
-//! Inputs containing `__crash__` end the process, `__hang__` stops
-//! answering, and `__slow__` streams slowly, to test restarts and Stop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -36,7 +21,6 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
-    /// With the script named by `QUIRE_FAKE_SCRIPT`, if any.
     pub fn from_env() -> Self {
         let script = std::env::var_os("QUIRE_FAKE_SCRIPT")
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -50,7 +34,6 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The fake embedding of `text`.
 pub fn embed_one(text: &str) -> Vec<f32> {
     let mut v = vec![0.0f32; DIMS];
     for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2) {
@@ -146,7 +129,6 @@ impl Backend for FakeBackend {
             let reply = if p.json { json!({ "echo": last_text }).to_string() } else { format!("You said: {last_text}") };
             reply.split_inclusive(' ').map(|w| json!({ "delta": w })).collect()
         };
-        // `__reading__`: report reading a long prompt first, as the real engine does.
         if last_text.contains("__reading__") {
             for done in [256, 512, 600] {
                 emit(json!({ "reading": { "done": done, "of": 600 } }));
@@ -215,7 +197,6 @@ impl Backend for FakeBackend {
     }
 }
 
-/// The engine built without models: it answers `hello` and refuses to load.
 #[derive(Debug, Default)]
 pub struct NoModels;
 

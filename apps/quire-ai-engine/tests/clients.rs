@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Every client path against the stand-in engine (`quire-ai-engine-fake`):
-//! the embedder (with its f16 cache and the
-//! fallback when the engine is missing), chat with streaming and tool calls,
-//! OCR, Stop, crashes and restarts, a hung engine, and the idle exit.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -72,7 +68,6 @@ fn the_embedder_batches_caches_as_f16_and_survives_a_missing_engine() {
     let file = cache.join("vectors-multilingual-e5-small.f16");
     assert!(file.is_file());
     assert_eq!(&std::fs::read(&file).unwrap()[..4], b"QVF1");
-    // The engine goes away: cached vectors still come back, new ones fail cleanly.
     engine.configure(EngineConfig { path: Some(tmp.path().join("missing-engine")), ..EngineConfig::default() });
     let e = LocalEmbedder::new(engine, entry, &setup(tmp.path()), Some(&cache));
     let again = e.embed_batch(&refs[..3]).unwrap();
@@ -127,9 +122,6 @@ fn chat_streams_text_and_tool_calls() {
     assert_eq!(text, "You said: hello there");
 }
 
-/// Before a language model loads, free memory is checked; a loaded one is
-/// not refused. An engine that stops under a reply gives the one message
-/// (and, after its restarts, says it was turned off), never a half call.
 #[test]
 fn short_memory_and_a_stopped_engine_give_clear_messages() {
     let tmp = tempfile::tempdir().unwrap();
@@ -143,7 +135,6 @@ fn short_memory_and_a_stopped_engine_give_clear_messages() {
     let roomy = LocalChat::new(engine, entry, &setup(tmp.path())).with_free_memory(|| Some(64_000_000_000));
     let (text, _) = quire_intel::chat::chat_text(&roomy, &ChatRequest::simple("", "hello there", 50), &CancelFlag::new()).unwrap();
     assert_eq!(text, "You said: hello there");
-    // Loaded now: short memory no longer stops it.
     let (text, _) = quire_intel::chat::chat_text(&short, &ChatRequest::simple("", "again", 50), &CancelFlag::new()).unwrap();
     assert_eq!(text, "You said: again");
     for i in 0..4 {
@@ -158,8 +149,6 @@ fn short_memory_and_a_stopped_engine_give_clear_messages() {
     }
 }
 
-/// An on-device model says how far it has read a long prompt, before the
-/// reply ("Reading the question: 512 of 600").
 #[test]
 fn reading_progress_comes_before_the_reply() {
     let tmp = tempfile::tempdir().unwrap();
@@ -174,8 +163,6 @@ fn reading_progress_comes_before_the_reply() {
     assert!(events[..first_text].iter().all(|e| matches!(e, ChatEvent::Reading { .. })), "reading comes first");
 }
 
-/// With file checks on (as in the app), a model whose file was swapped after
-/// it was installed is refused before the engine loads it.
 #[test]
 fn a_swapped_model_file_is_refused_before_loading() {
     let tmp = tempfile::tempdir().unwrap();
@@ -229,7 +216,6 @@ fn voice_notes_are_transcribed_through_protocol_two_and_stop_works() {
     assert_eq!((r.text.as_str(), r.language.as_str()), ("Buy milk, then call Sam.", "en"));
     assert!((r.seconds - 3.0).abs() < 0.01);
     assert_eq!(engine.protocol(), Some(quire_ai::protocol::PROTOCOL_VERSION));
-    // Not a WAV file: an error, and the engine keeps working.
     let bad = tmp.path().join("bad.wav");
     std::fs::write(&bad, b"OggS").unwrap();
     assert!(t.transcribe(&bad, "", &CancelFlag::new()).is_err());
@@ -255,8 +241,6 @@ fn stop_answers_at_once_and_the_engine_keeps_working() {
     let cancel = CancelFlag::new();
     let stopper = cancel.clone();
     let mut got = 0;
-    // From the moment Stop is pressed: the model's load before it (with the
-    // free-memory check, a PowerShell call on Windows) is not the point here.
     let mut stopped: Option<Instant> = None;
     let r = chat.chat(&ChatRequest::simple("", "__slow__ one two three four five six seven eight", 100), &cancel, &mut |e| {
         if matches!(e, ChatEvent::Text { .. }) {

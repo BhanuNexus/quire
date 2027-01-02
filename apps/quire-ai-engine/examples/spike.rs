@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The day-1 spike: how fast and how big candle's
-//! quantized Qwen3 and BERT, and the engine's Qwen 3.5, are on this machine. The weights are random,
-//! with the real models' shapes (`Qwen3-1.7B` at `Q4_K`, `bge-small-en-v1.5`),
-//! which is enough for speed and memory: the arithmetic doesn't depend on
-//! the values. Run in release:
-//!
-//!     cargo run --release -p quire-ai-engine --example spike -- <scratch dir> qwen3 compact
-//!     cargo run --release -p quire-ai-engine --example spike -- <scratch dir> qwen35 4b
 #![expect(clippy::print_stdout, clippy::print_stderr, reason = "a measurement run by hand: it prints its results")]
 #![expect(clippy::disallowed_methods, reason = "a developer spike writes its output file directly")]
 
@@ -17,12 +9,10 @@ use candle_core::quantized::gguf_file::Value as V;
 use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
 use candle_core::{DType, Device, Tensor};
 
-/// Peak resident memory so far (`VmHWM`), in MB.
 fn rss_mb() -> u64 {
     status_mb("VmHWM:")
 }
 
-/// Resident memory now (`VmRSS`), in MB.
 fn now_mb() -> u64 {
     status_mb("VmRSS:")
 }
@@ -44,16 +34,11 @@ fn f(shape: &[usize], dev: &Device) -> QTensor {
     QTensor::quantize(&t, GgmlDType::F32).expect("f32")
 }
 
-/// Which Qwen3 implementation to measure.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Impl {
-    /// candle-transformers' `quantized_qwen3` (f32 token table, x86 repacking).
     Candle,
-    /// The engine's adapted model with candle's repacking kept.
     Repack,
-    /// The engine's adapted model with nothing repacked.
     Compact,
-    /// The engine's adapted model as shipped (only `Q8_0` repacked).
     Auto,
 }
 
@@ -78,7 +63,6 @@ impl Loaded {
     }
 }
 
-/// Qwen3 1.7B at `Q4_K_M` (`small` = false) or 0.6B at `Q8_0`.
 fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
     let dev = Device::Cpu;
     let (hidden, inter, layers, heads, kv, head_dim, vocab) = if small {
@@ -97,7 +81,6 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
             let p = format!("blk.{i}");
             tensors.push((format!("{p}.attn_q.weight"), q(&[heads * head_dim, hidden], q4, &dev)));
             tensors.push((format!("{p}.attn_k.weight"), q(&[kv * head_dim, hidden], q4, &dev)));
-            // Q4_K_M keeps attn_v and ffn_down at Q6_K.
             tensors.push((format!("{p}.attn_v.weight"), q(&[kv * head_dim, hidden], q6, &dev)));
             tensors.push((format!("{p}.attn_output.weight"), q(&[hidden, heads * head_dim], q4, &dev)));
             tensors.push((format!("{p}.attn_q_norm.weight"), f(&[head_dim], &dev)));
@@ -218,9 +201,6 @@ fn bert() {
     }
 }
 
-/// Whisper at the shapes of `openai/whisper-{tiny,base,small}` with random
-/// weights: memory, and how long 30 seconds of audio take (the decoder runs
-/// its full 224 tokens, as random weights never end a reply: the worst case).
 fn whisper(size: &str) {
     use candle_transformers::models::whisper::{Config, model::Whisper};
     let (d, layers, heads) = match size {
@@ -245,7 +225,6 @@ fn whisper(size: &str) {
     let vm = candle_nn::VarMap::new();
     let vb = candle_nn::VarBuilder::from_varmap(&vm, DType::F32, &dev);
     let model = Whisper::load(&vb, cfg).expect("whisper");
-    // A word-level tokenizer with Whisper's special tokens at their ids.
     let specials = [
         ("<|endoftext|>", 50_257u32),
         ("<|startoftranscript|>", 50_258),
@@ -270,11 +249,6 @@ fn whisper(size: &str) {
     println!("  30 s of audio in {s:.1}s (worst case: 224 tokens), {} chars, peak RSS {} MB", r.text.len(), rss_mb());
 }
 
-/// `spike <dir> [bert|qwen3|qwen3-small|whisper] [candle|repack|compact|auto|tiny|base|small]`,
-/// `spike <dir> qwen35 [4b|9b]` or
-/// `spike <dir> qwen35-logits <ids.json> <out.jsonl> [<want.jsonl>]`,
-/// `spike <dir> qwen35-tokenize text|chat <in> <out.json>`:
-/// one model per run, so peak memory is that model's.
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".".into()));
     let which = match std::env::args().nth(3).as_deref() {
@@ -312,11 +286,6 @@ fn main() {
     }
 }
 
-/// Qwen 3.5: the speed and memory record with random weights of the real
-/// shapes (`docs/design/0.14-local-ai.md` §3.6, written to
-/// `docs/formats/model-catalog.md`), and the per-position log-probabilities
-/// the reference check compares with transformers
-/// (`docs/design/0.14-local-ai.md` §3.3).
 mod qwen35 {
     use std::io::Write as _;
     use std::time::Instant;
@@ -334,9 +303,6 @@ mod qwen35 {
         QTensor::quantize(&t, GgmlDType::F32).expect("f32")
     }
 
-    /// A GGUF with random weights in the released shapes, quantized the way
-    /// a `Q4_K_M` file mixes `Q4_K` and `Q6_K` (the exact mix of a real
-    /// file can differ; the reading and writing speed depend on it a little).
     fn make(path: &std::path::Path, hp: &Hparams, tied: bool) {
         let dev = Device::Cpu;
         let (h, vocab) = (hp.hidden, 248_320usize);
@@ -408,7 +374,6 @@ mod qwen35 {
         );
     }
 
-    /// The machine the numbers were taken on.
     fn machine() -> String {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let cpu = info.lines().find_map(|l| l.strip_prefix("model name")).map_or("unknown CPU", |l| l.trim_start_matches([' ', '\t', ':']));
@@ -425,16 +390,11 @@ mod qwen35 {
         format!("{cpu} ({}), {cores} threads available, {mem} MB memory", simd.join(" "))
     }
 
-    /// `spike <dir> qwen35 [4b|9b]`: load time and memory, then for prompts
-    /// of 256, 1,024 and 2,000 tokens (read in chunks of 256, as the engine
-    /// does) the reading speed, then the writing speed over 16 tokens, and
-    /// the peak memory (`docs/design/0.14-local-ai.md` §2).
     pub(crate) fn speed(dir: &std::path::Path, nine: bool) {
         let (hp, name) = if nine { (Hparams::qwen35_9b(), "qwen3.5-9b") } else { (Hparams::qwen35_4b(), "qwen3.5-4b") };
         let path = dir.join(format!("{name}-random-q4km.gguf"));
         if !path.exists() {
             make(&path, &hp, !nine);
-            // Start the peak-memory count again: making the file is not the engine.
             let _ = std::fs::write("/proc/self/clear_refs", "5");
         }
         println!("machine: {}", machine());
@@ -479,10 +439,6 @@ mod qwen35 {
         println!("columns: model | prompt tokens | reading tokens/s | writing tokens/s | RSS MB | peak RSS MB");
     }
 
-    /// `spike <model dir> qwen35-tokenize text|chat <in> <out.json>`: the
-    /// engine's token ids for a text file, or for a conversation (a JSON
-    /// object with `system`, `messages`, `tools`, `json`, in the engine's
-    /// message form) rendered by its Qwen 3.5 template, as a JSON array.
     pub(crate) fn tokenize(dir: &std::path::Path, kind: &str, input: &std::path::Path, out: &std::path::Path) {
         let mut tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).expect("tokenizer.json");
         let text = std::fs::read_to_string(input).expect("read input");
@@ -506,11 +462,6 @@ mod qwen35 {
         row.iter().map(|x| f64::from(*x) - lse).collect()
     }
 
-    /// `spike <model dir> qwen35-logits <ids.json> <out.jsonl> [<want.jsonl>]`:
-    /// reads the token ids (a JSON array) through `<model dir>/model.gguf`
-    /// in chunks of 256 and writes, per position, the 40 most likely next
-    /// tokens with their log-probabilities and, when `want.jsonl` gives a
-    /// JSON array of ids for that position, their log-probabilities too.
     pub(crate) fn logits(dir: &std::path::Path, ids: &std::path::Path, out: &std::path::Path, want: Option<&std::path::Path>) {
         let ids: Vec<u32> = serde_json::from_str(&std::fs::read_to_string(ids).expect("read ids")).expect("ids: a JSON array");
         let want: Vec<Vec<usize>> = want.map_or_else(Vec::new, |w| {

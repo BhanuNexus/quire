@@ -1,23 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Qwen 3.5 model against an independent `f64` oracle.
-//!
-//! A tiny model with random weights is made in transformers' own layout
-//! (`Qwen3_5ForCausalLM` parameter names and conventions: zero-centred
-//! norms with `1 + w`, `A_log`, value heads grouped by key head). The oracle
-//! runs transformers' forward pass on it in `f64`, written from
-//! `models/qwen3_5/modeling_qwen3_5.py`. Then [`to_gguf`] applies what
-//! llama.cpp's converter (`conversion/qwen.py`, `Qwen3NextModel` and
-//! `_LinearAttentionVReorderBase`) does to those weights, and the engine
-//! loads the result. Agreement shows that the engine undoes the
-//! converter's transforms (the `+1` norms, `-exp(A_log)`, the tiled value
-//! heads) and computes transformers' function.
-//!
-//! What this does not prove: that the port of the converter here is
-//! faithful (the fixture made by the converter itself,
-//! `docs/design/0.14-local-ai.md` §3.7,
-//! does that), and anything about the released weights (the reference
-//! check against Qwen's own weights does that).
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -30,10 +12,6 @@ use super::{Hparams, Qwen35};
 use crate::deltanet::tests::Rng;
 use crate::qwen3::{Options, Repack};
 
-/// The tiny model of `docs/design/0.14-local-ai.md` §3.7: hidden 32, 3 DeltaNet
-/// layers then 1 attention layer, 2 key and 4 value heads of 16, 4 query
-/// and 2 key/value heads of 32, rotary on a quarter of each head, a
-/// 512-token vocabulary.
 fn tiny() -> Hparams {
     Hparams {
         layers: 4,
@@ -56,7 +34,6 @@ fn tiny() -> Hparams {
 
 const VOCAB: usize = 512;
 
-/// Weights by transformers' parameter name: shape and values.
 struct Hf {
     w: HashMap<String, (Vec<usize>, Vec<f32>)>,
     tied: bool,
@@ -94,7 +71,6 @@ impl Hf {
                 put(p("linear_attn.in_proj_a.weight"), vec![hp.v_heads, h], lin(h), 0.0, &mut rng);
                 put(p("linear_attn.conv1d.weight"), vec![cd, 1, hp.conv_kernel], 0.6, 0.0, &mut rng);
                 put(p("linear_attn.dt_bias"), vec![hp.v_heads], 1.0, 0.0, &mut rng);
-                // log of something in [1, 3]: decays well inside (0, 1).
                 put(p("linear_attn.A_log"), vec![hp.v_heads], 0.5, 0.6, &mut rng);
                 put(p("linear_attn.norm.weight"), vec![hp.state_size], 0.2, 1.0, &mut rng);
                 put(p("linear_attn.out_proj.weight"), vec![h, hp.inner], lin(hp.inner), 0.0, &mut rng);
@@ -115,14 +91,10 @@ impl Hf {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The oracle: transformers' forward pass in f64.
-
 fn matvec(w: &[f32], x: &[f64], n: usize, k: usize) -> Vec<f64> {
     (0..n).map(|r| (0..k).map(|c| f64::from(w[r * k + c]) * x[c]).sum()).collect()
 }
 
-/// `Qwen3_5RMSNorm`: `x / rms(x) · (1 + w)`.
 fn rms1(x: &[f64], w: &[f32], eps: f64) -> Vec<f64> {
     let inv = 1.0 / (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64 + eps).sqrt();
     x.iter().zip(w).map(|(v, w)| v * inv * (1.0 + f64::from(*w))).collect()
@@ -132,7 +104,6 @@ fn sig(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Logits at every position of `ids`, read from position 0.
 #[expect(
     clippy::too_many_lines,
     clippy::needless_range_loop,
@@ -153,7 +124,6 @@ fn oracle(hp: &Hparams, m: &Hf, ids: &[u32]) -> Vec<Vec<f64>> {
             let b: Vec<Vec<f64>> = xn.iter().map(|r| matvec(m.get(&p("linear_attn.in_proj_b.weight")), r, vh, h)).collect();
             let a: Vec<Vec<f64>> = xn.iter().map(|r| matvec(m.get(&p("linear_attn.in_proj_a.weight")), r, vh, h)).collect();
             let cw = m.get(&p("linear_attn.conv1d.weight"));
-            // F.conv1d with padding K − 1, first L outputs, then SiLU.
             let conv: Vec<Vec<f64>> = (0..l)
                 .map(|t| {
                     (0..cd)
@@ -172,7 +142,6 @@ fn oracle(hp: &Hparams, m: &Hf, ids: &[u32]) -> Vec<Vec<f64>> {
             let dt = m.get(&p("linear_attn.dt_bias"));
             let a_log = m.get(&p("linear_attn.A_log"));
             let nw = m.get(&p("linear_attn.norm.weight"));
-            // S[h][i][j], key i, value j; value head h reads key head h / (vh / kh).
             let mut s = vec![0f64; vh * d * d];
             let mut out = Vec::new();
             for t in 0..l {
@@ -207,7 +176,6 @@ fn oracle(hp: &Hparams, m: &Hf, ids: &[u32]) -> Vec<Vec<f64>> {
                         o[hh * d + j] = (0..d).map(|ii| sh[ii * d + j] * q[ii]).sum();
                     }
                 }
-                // Qwen3_5RMSNormGated per head: rms(o) · w · silu(z).
                 let mut gated = vec![0f64; vh * d];
                 for hh in 0..vh {
                     let oh = &o[hh * d..][..d];
@@ -244,7 +212,6 @@ fn oracle(hp: &Hparams, m: &Hf, ids: &[u32]) -> Vec<Vec<f64>> {
                 let mut q = Vec::new();
                 let mut gate = Vec::new();
                 for hh in 0..nh {
-                    // view(…, heads, 2·head_dim).chunk(2): query first, gate second.
                     let qh = rms1(&qg[hh * 2 * hd..][..hd], m.get(&p("self_attn.q_norm.weight")), eps);
                     q.push(rope(&qh));
                     gate.extend_from_slice(&qg[hh * 2 * hd + hd..][..hd]);
@@ -293,12 +260,6 @@ fn oracle(hp: &Hparams, m: &Hf, ids: &[u32]) -> Vec<Vec<f64>> {
     x.iter().map(|r| matvec(head, &rms1(r, m.get("model.norm.weight"), eps), VOCAB, h)).collect()
 }
 
-// ---------------------------------------------------------------------------
-// The converter's transforms, ported, and the GGUF writer.
-
-/// `_reorder_v_heads` along the rows: `num_k_heads × per_k × head_dim`
-/// rows (grouped by key head) become `per_k × num_k_heads × head_dim`
-/// (tiled), each row keeping its `cols` values.
 fn reorder_rows(x: &[f32], cols: usize, k_heads: usize, per_k: usize, head_dim: usize) -> Vec<f32> {
     let mut out = vec![0f32; x.len()];
     for g in 0..k_heads {
@@ -313,7 +274,6 @@ fn reorder_rows(x: &[f32], cols: usize, k_heads: usize, per_k: usize, head_dim: 
     out
 }
 
-/// The same along the columns of a `rows × (k_heads·per_k·head_dim)` matrix.
 fn reorder_cols(x: &[f32], rows: usize, k_heads: usize, per_k: usize, head_dim: usize) -> Vec<f32> {
     let n = k_heads * per_k * head_dim;
     let mut out = vec![0f32; x.len()];
@@ -329,18 +289,11 @@ fn reorder_cols(x: &[f32], rows: usize, k_heads: usize, per_k: usize, head_dim: 
     out
 }
 
-/// How to lay out the file.
 #[derive(Clone, Copy, Default)]
 struct Form {
-    /// `attn_qkv_gate` and `ssm_beta_alpha` instead of the separate weights.
     merged: bool,
-    /// A multi-token-prediction block after the trunk, as the converter
-    /// writes it (`block_count` + 1, `nextn_predict_layers` = 1).
     mtp: bool,
-    /// The layer kinds as `full_attention_interval` instead of
-    /// `attention.recurrent_layers`.
     interval_only: bool,
-    /// Quantize the 2-D weights to this type.
     quant: Option<GgmlDType>,
 }
 
@@ -404,7 +357,6 @@ fn to_gguf(hp: &Hparams, m: &Hf, form: Form) -> Vec<u8> {
         t.push((p("ffn_down.weight"), vec![h, hp.ffn], hf("mlp.down_proj.weight")));
     }
     if form.mtp {
-        // Garbage of the wrong shape: the loader must never read it.
         let n = hp.layers;
         for name in ["nextn.eh_proj.weight", "nextn.enorm.weight", "attn_q.weight", "ffn_up.weight"] {
             t.push((format!("blk.{n}.{name}"), vec![3, 5], vec![f32::NAN; 15]));
@@ -476,7 +428,6 @@ fn argmax(v: impl Iterator<Item = f64>) -> usize {
     v.enumerate().fold((0, f64::MIN), |best, (i, x)| if x > best.1 { (i, x) } else { best }).0
 }
 
-/// Max abs difference and whether the argmax agrees at every position.
 fn compare(got: &[f32], want: &[Vec<f64>]) -> (f64, usize) {
     let mut worst = 0f64;
     let mut agree = 0;
@@ -513,9 +464,6 @@ fn the_engine_computes_transformers_function_through_the_converters_layout() {
     }
 }
 
-/// The same tiny model with the value heads left grouped (as transformers
-/// stores them) runs but gives different logits: the head-order test above
-/// is not passing by accident.
 #[test]
 fn the_grouped_head_order_gives_a_different_model() {
     let hp = tiny();
@@ -524,14 +472,11 @@ fn the_grouped_head_order_gives_a_different_model() {
     let want = oracle(&hp, &m, &x);
     let mut good = load(&to_gguf(&hp, &m, Form::default()), Repack::default()).unwrap();
     let (ok, _) = compare(&good.logits(&x, 0, true).unwrap(), &want);
-    // Undo the reorder of the converter for the value rows of in_proj_qkv: a
-    // file "converted" without it.
     let mut wrong = Hf::random(&hp, 3, true);
     for i in (0..hp.layers).filter(|i| hp.recurrent[*i]) {
         let name = format!("model.layers.{i}.linear_attn.in_proj_qkv.weight");
         let (shape, mut v) = wrong.w.remove(&name).unwrap();
         let qk = 2 * hp.k_heads * hp.state_size * hp.hidden;
-        // The inverse of the tiled reorder (per_k and k_heads swapped).
         let back = reorder_rows(&v[qk..], hp.hidden, hp.v_heads / hp.k_heads, hp.k_heads, hp.state_size);
         v.truncate(qk);
         v.extend(back);
@@ -542,8 +487,6 @@ fn the_grouped_head_order_gives_a_different_model() {
     assert!(ok < 1e-3 && off > 100.0 * ok.max(1e-6), "right order {ok}, wrong order {off}");
 }
 
-/// A prompt fed in one chunk or in chunks of 1, 7, 64 and 256 (and at
-/// random split points) gives the same logits within 1e-4.
 #[test]
 fn logits_do_not_depend_on_how_the_prompt_is_chunked() {
     let hp = tiny();
@@ -571,8 +514,6 @@ fn logits_do_not_depend_on_how_the_prompt_is_chunked() {
         let cuts: Vec<usize> = (size..x.len()).step_by(size).collect();
         check(&run(&mut model, &cuts), &format!("chunks of {size}"));
     }
-    // Random split points: `PROPTEST_CASES` cases (the weekly property job
-    // sets it high), 8 by default.
     let cases: u64 = std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
     let mut rng = Rng::new(12);
     for case in 0..cases {
@@ -582,8 +523,6 @@ fn logits_do_not_depend_on_how_the_prompt_is_chunked() {
     }
 }
 
-/// The prompt-reuse snapshot: going back to a saved state and reading the
-/// rest gives the logits of reading everything afresh (≤ 1e-5).
 #[test]
 fn a_restored_snapshot_continues_like_a_fresh_read() {
     let hp = tiny();
@@ -595,27 +534,19 @@ fn a_restored_snapshot_continues_like_a_fresh_read() {
     model.logits(&prompt[..45], 0, false).unwrap();
     let saved = model.snapshot();
     assert_eq!(saved.len(), 45);
-    // A reply is written after the saved prompt…
     for (i, t) in ids(22, 6).into_iter().enumerate() {
         model.logits(&[t], 45 + i, false).unwrap();
     }
-    // …then the next prompt starts with the saved one.
     model.restore(&saved).unwrap();
     assert_eq!(model.position(), 45);
     let reused = model.logits(&prompt[45..], 45, false).unwrap();
     let worst = reused.iter().zip(&fresh).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     assert!(worst <= 1e-5, "max abs diff {worst}");
-    // A state from before a clear is refused.
     model.clear();
     assert!(model.restore(&saved).is_err());
-    // Reading out of order is refused.
     assert!(model.logits(&prompt[..3], 5, false).is_err());
 }
 
-/// The second tiny-model case: the fixture quantized to `Q8_0` (by candle, at
-/// test time) agrees with the f32 oracle's argmax on at least 95% of
-/// positions, through the compact path (blocks and quantized token table)
-/// and through candle's own.
 #[test]
 fn a_q8_0_quantized_model_mostly_agrees_with_the_oracle() {
     let hp = tiny();
@@ -661,7 +592,6 @@ fn metadata(hp: &Hparams, form: Form) -> HashMap<String, V> {
 fn hyperparameters_are_read_and_checked() {
     let hp = tiny();
     assert_eq!(Hparams::from_metadata(&metadata(&hp, Form::default())).unwrap(), hp);
-    // The layer kinds from the interval alone; the prediction block is not a layer.
     assert_eq!(Hparams::from_metadata(&metadata(&hp, Form { mtp: true, interval_only: true, ..Form::default() })).unwrap(), hp);
     for missing in ["qwen35.ssm.inner_size", "qwen35.attention.head_count_kv", "qwen35.rope.dimension_count", "qwen35.ssm.group_count"] {
         let mut md = metadata(&hp, Form::default());
@@ -680,7 +610,6 @@ fn hyperparameters_are_read_and_checked() {
     assert!(Hparams::from_metadata(&md).unwrap_err().to_string().contains("qwen3"));
 }
 
-/// The released shapes: 32 layers, attention at 3, 7, …, 31 (0-based).
 #[test]
 fn the_released_models_interleave_three_deltanet_layers_with_one_attention_layer() {
     for hp in [Hparams::qwen35_4b(), Hparams::qwen35_9b()] {
@@ -692,31 +621,23 @@ fn the_released_models_interleave_three_deltanet_layers_with_one_attention_layer
     }
 }
 
-/// The memory sums of `docs/design/0.14-local-ai.md` §3.5, from the released shapes.
 #[test]
 fn cache_memory_is_as_the_design_note_sums_it() {
     const MIB: usize = 1 << 20;
     for hp in [Hparams::qwen35_4b(), Hparams::qwen35_9b()] {
-        // 8 layers × 2 × 4 heads × 256 × 4 bytes.
         assert_eq!(hp.kv_bytes_per_token(), 64 * 1024);
         assert_eq!(4096 * hp.kv_bytes_per_token(), 256 * MIB);
         assert_eq!(8192 * hp.kv_bytes_per_token(), 512 * MIB);
-        // 24 × 32 × 128 × 128 × 4 bytes, and 24 × 3 × 8,192 × 4 for the tails.
         assert_eq!(hp.recurrent_state_bytes(), 48 * MIB);
         assert_eq!(hp.conv_tail_bytes(), 2_359_296);
-        // The snapshot doubles the fixed part: about 50 MB more.
         let extra = hp.cache_bytes(0, true) - hp.cache_bytes(0, false);
         assert_eq!(extra, 48 * MIB + 2_359_296);
         assert_eq!(hp.cache_bytes(2000, false), 2000 * 65_536 + 48 * MIB + 2_359_296);
     }
 }
 
-/// A Qwen 3.5 file with the token table and every weight in `Q4_K` (and
-/// the projections in `Q6_K`, as `Q4_K_M` mixes them) runs through the
-/// compact path, whose results equal candle's own path on the same blocks.
 #[test]
 fn the_compact_and_candle_paths_agree_on_k_quant_blocks() {
-    // Rows of 256 for the K-quants.
     let hp = Hparams {
         layers: 4,
         hidden: 256,
@@ -743,17 +664,11 @@ fn the_compact_and_candle_paths_agree_on_k_quant_blocks() {
         let worst = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         let scale = b.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(worst <= 1e-2 * scale.max(1.0), "{q:?}: {worst} at scale {scale}");
-        // And it is close to the f32 model: the quantization works.
         let (_, agree) = compare(&a, &oracle(&hp, &m, &x));
         assert!(agree >= 6, "{q:?}: argmax agrees on {agree} of 12");
     }
 }
 
-/// A real file (the reference check itself is
-/// `packaging/check-model-reference.py`, run by the `Qwen 3.5 record`
-/// workflow): the released shapes load from the pinned GGUF, every tensor
-/// has a type candle 0.11 reads, and a short prompt gives finite logits that
-/// do not depend on the chunking.
 #[test]
 #[ignore = "needs a real Qwen 3.5 GGUF: QUIRE_QWEN35_GGUF=<path to model.gguf> cargo test -p quire-ai-engine --release -- --ignored real_file"]
 fn real_file_loads_and_reads_a_prompt() {
@@ -773,8 +688,6 @@ fn real_file_loads_and_reads_a_prompt() {
     assert!(worst <= 1e-3, "chunking changed the logits by {worst}");
 }
 
-/// Reads a GGUF built by [`to_gguf`] after `edit` changes its metadata or
-/// tensor table, and returns the load error.
 fn load_error(edit: impl FnOnce(&mut gguf_file::Content)) -> String {
     let hp = tiny();
     let bytes = to_gguf(&hp, &Hf::random(&hp, 13, true), Form::default());
@@ -787,9 +700,6 @@ fn load_error(edit: impl FnOnce(&mut gguf_file::Content)) -> String {
     }
 }
 
-/// Layouts no Qwen 3.5 conversion is known to write are refused, not
-/// guessed: a fused attention `attn_qkv`, and Hadamard-rotated weights
-/// (llama.cpp's `prism.hadamard.*` keys).
 #[test]
 fn unproven_layouts_are_refused_by_name() {
     let err = load_error(|ct| {
@@ -806,9 +716,6 @@ fn unproven_layouts_are_refused_by_name() {
     }
 }
 
-/// Sizes from the file are bounded before anything is allocated: each
-/// hostile value gives an error naming its key, never a panic or a huge
-/// allocation.
 #[test]
 fn hostile_sizes_are_refused_before_allocating() {
     let hp = tiny();
@@ -831,7 +738,6 @@ fn hostile_sizes_are_refused_before_allocating() {
         let err = Hparams::from_metadata(&md).unwrap_err().to_string();
         assert!(err.contains(key), "{key}: {err}");
     }
-    // Within each bound, but a state that would need gigabytes.
     let mut md = metadata(&hp, Form { interval_only: true, ..Form::default() });
     md.insert("qwen35.block_count".into(), V::U32(256));
     md.insert("qwen35.ssm.state_size".into(), V::U32(512));
@@ -840,19 +746,16 @@ fn hostile_sizes_are_refused_before_allocating() {
     md.insert("qwen35.ssm.inner_size".into(), V::U32(256 * 512));
     let err = Hparams::from_metadata(&md).unwrap_err().to_string();
     assert!(err.contains("DeltaNet state"), "{err}");
-    // More layer kinds than layers, or a negative count: errors.
     let mut md = metadata(&hp, Form::default());
     md.insert("qwen35.attention.recurrent_layers".into(), V::Array(vec![V::Bool(true)]));
     assert!(Hparams::from_metadata(&md).is_err());
     md.insert("qwen35.block_count".into(), V::I32(-1));
     assert!(Hparams::from_metadata(&md).is_err());
-    // A tensor declared far larger than the file: refused before reading.
     let err = load_error(|ct| {
         let info = ct.tensor_infos.get_mut("blk.0.ffn_up.weight").unwrap();
         info.shape = candle_core::Shape::from((1 << 20, 1 << 20));
     });
     assert!(err.contains("blk.0.ffn_up.weight"), "{err}");
-    // A token table of the wrong width.
     let err = load_error(|ct| {
         let info = ct.tensor_infos.get_mut("token_embd.weight").unwrap();
         info.shape = candle_core::Shape::from((VOCAB * 2, 16));
@@ -860,9 +763,6 @@ fn hostile_sizes_are_refused_before_allocating() {
     assert!(err.contains("token_embd.weight"), "{err}");
 }
 
-/// ggml's `dequantize_row_q4_K` (ggml/src/ggml-quants.c), ported line by
-/// line: per 256-value block, `d` and `dmin` (f16), 12 bytes of 6-bit
-/// scales and mins (`get_scale_min_k4`), then 128 bytes of 4-bit values.
 fn ggml_q4k(block: &[u8]) -> Vec<f32> {
     let d = half::f16::from_le_bytes([block[0], block[1]]).to_f32();
     let min = half::f16::from_le_bytes([block[2], block[3]]).to_f32();
@@ -890,8 +790,6 @@ fn ggml_q4k(block: &[u8]) -> Vec<f32> {
     y
 }
 
-/// ggml's `dequantize_row_q6_K`, ported likewise: 128 bytes of low 4 bits,
-/// 64 of high 2 bits, 16 signed scales, then `d` (f16).
 fn ggml_q6k(block: &[u8]) -> Vec<f32> {
     let (mut ql, mut qh) = (&block[..128], &block[128..192]);
     let mut sc: Vec<i8> = block[192..208].iter().map(|b| i8::from_le_bytes([*b])).collect();
@@ -914,10 +812,6 @@ fn ggml_q6k(block: &[u8]) -> Vec<f32> {
     y
 }
 
-/// Hand-built `Q4_K` and `Q6_K` blocks (seeded bytes, scales chosen so the
-/// values are finite): candle's dequantisation, its row lookup (the
-/// quantized token table) and its block matmul (the compact weights) all
-/// give ggml's numbers.
 #[test]
 fn k_quant_blocks_decode_as_ggml_defines_them() {
     use candle_core::quantized::GgmlDType;
@@ -940,7 +834,6 @@ fn k_quant_blocks_decode_as_ggml_defines_them() {
         assert_eq!(got, want, "{dtype:?} dequantize");
         let candle_core::CpuStorage::F32(row) = w.embedding(&[2, 0], rows, 256).unwrap() else { panic!("f32") };
         assert_eq!(row[..256], want[512..], "{dtype:?} row lookup");
-        // x (2 × 256) times the 3 rows, against the f64 product of ggml's values.
         let x: Vec<f32> = rng.vec(2 * 256, 1.0);
         let mut dst = vec![0f32; 2 * rows];
         w.matmul_t((2, 256, rows), &x, &mut dst).unwrap();
@@ -948,7 +841,6 @@ fn k_quant_blocks_decode_as_ggml_defines_them() {
             let (m, n) = (i / rows, i % rows);
             let exact: f64 = (0..256).map(|k| f64::from(x[m * 256 + k]) * f64::from(want[n * 256 + k])).sum();
             let scale: f64 = (0..256).map(|k| (f64::from(x[m * 256 + k]) * f64::from(want[n * 256 + k])).abs()).sum();
-            // The block kernels quantize x to Q8_K first: about 1% of the terms' size.
             assert!((f64::from(*got) - exact).abs() <= 0.01 * scale.max(1e-6), "{dtype:?} matmul {i}: {got} vs {exact}");
         }
     }

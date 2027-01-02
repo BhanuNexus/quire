@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Speech to text with Whisper, for voice notes transcribed on this computer.
-//!
-//! Candle's `whisper` model, safetensors from `openai/whisper-{tiny,base,small}`:
-//! greedy decoding without timestamps, 30-second windows, the language given
-//! or detected from the first window.
-//!
-//! The mel filter bank is computed here (Slaney-style, as librosa makes the
-//! `mel_filters.npz` that `OpenAI` ships) rather than downloaded.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,7 +14,6 @@ fn failed(e: impl std::fmt::Display) -> Failure {
     (code::FAILED, e.to_string())
 }
 
-/// Whisper's language codes, in its token order.
 pub const LANGUAGES: &[&str] = &[
     "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk",
     "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn",
@@ -41,14 +32,10 @@ pub struct Transcriber {
     transcribe: u32,
     no_timestamps: u32,
     no_speech: Option<u32>,
-    /// `(code, token)` for each language the tokenizer knows.
     languages: Vec<(&'static str, u32)>,
-    /// Tokens never produced (the config's list, and timestamps).
     suppress: Vec<u32>,
 }
 
-/// Slaney-scale mel filters, `n_mels × (n_fft / 2 + 1)`, row-major, as
-/// `librosa.filters.mel(sr, n_fft, n_mels)` makes them.
 pub fn mel_filters(sr: f32, n_fft: usize, n_mels: usize) -> Vec<f32> {
     const F_SP: f64 = 200.0 / 3.0;
     const MIN_LOG_HZ: f64 = 1000.0;
@@ -86,7 +73,6 @@ impl Transcriber {
         Self::new(model, tok, device.clone())
     }
 
-    /// From a loaded model and its tokenizer (tests build both in memory).
     pub fn new(model: Whisper, tok: Tokenizer, device: Device) -> Result<Self, Failure> {
         let id = |t: &str| tok.token_to_id(t).ok_or_else(|| (code::LOAD_FAILED, format!("the tokenizer has no {t}")));
         let (sot, eot, transcribe, no_timestamps) =
@@ -101,7 +87,6 @@ impl Transcriber {
         Ok(Self { model, tok, device, filters, sot, eot, transcribe, no_timestamps, no_speech, languages, suppress })
     }
 
-    /// The text of `pcm` (16 kHz mono). `language` is a code or empty.
     pub fn run(&mut self, pcm: &[f32], language: &str, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
         let seconds = pcm.len() as f32 / w::SAMPLE_RATE as f32;
         let n_mels = self.model.config.num_mel_bins;
@@ -119,7 +104,6 @@ impl Transcriber {
             if cancel.load(Ordering::Acquire) {
                 return Err((code::CANCELLED, "cancelled".into()));
             }
-            // A whole 30-second window (the mel is padded), as Whisper was trained.
             let size = w::N_FRAMES.min(frames - seek);
             let segment = mel.narrow(2, seek, size).map_err(failed)?;
             let features = self.model.encoder.forward(&segment, true).map_err(failed)?;
@@ -157,7 +141,6 @@ impl Transcriber {
         Ok(self.languages.get(best).copied())
     }
 
-    /// Greedy decoding of one window; empty when it is silence.
     fn decode(&mut self, features: &Tensor, lang: Option<u32>, cancel: &AtomicBool) -> Result<String, Failure> {
         let mut tokens = vec![self.sot];
         tokens.extend(lang);
@@ -202,17 +185,14 @@ mod tests {
 
     #[test]
     fn mel_filters_match_librosa() {
-        // Values from librosa 0.10.2's own `filters.mel(sr=16000, n_fft=400, n_mels=80)`.
         let f = mel_filters(16_000.0, 400, 80);
         assert_eq!(f.len(), 80 * 201);
         assert!((f[1] - 0.024_862_595).abs() < 1e-6, "{}", f[1]);
         assert!((f[79 * 201 + 195] - 0.002_243_795).abs() < 1e-6, "{}", f[79 * 201 + 195]);
         assert!(f[0].abs() < f32::EPSILON);
-        // Every filter has some weight, and none beyond Nyquist.
         for m in 0..80 {
             assert!(f[m * 201..(m + 1) * 201].iter().any(|&v| v > 0.0), "filter {m}");
         }
-        // Slaney normalization (librosa: 1.0665944).
         let area: f32 = f[40 * 201..41 * 201].iter().sum::<f32>() * 40.0;
         assert!((area - 1.066_594_4).abs() < 1e-4, "{area}");
     }
