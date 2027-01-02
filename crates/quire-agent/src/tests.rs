@@ -859,3 +859,86 @@ fn a_change_the_ledger_cant_record_is_told_once() {
     store.submit(&agent, edit("wiki/A.md", "three\n")).unwrap();
     assert!(vault.take_history_trouble().is_none(), "once");
 }
+
+#[test]
+fn a_note_unreadable_at_the_start_is_never_taken_for_one_the_session_made() {
+    for readable_again_during_the_command in [false, true] {
+        let mine = NotePath::new("Mine.md");
+        let storage = Arc::new(Unreadable {
+            inner: quire_vault::MemFs::with_files([("Mine.md", "My own old note.\n"), ("Rope.md", "a\n")]),
+            failing: std::sync::Mutex::new(Some(mine.clone())),
+            no_append: false,
+        });
+        let vault = Vault::new(Arc::<Unreadable>::clone(&storage));
+        let clock = FixedClock::new(T0);
+        let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+        let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+        let session = store.start_session("claude-code", Some("abc")).unwrap();
+        let command = |id: &str, does: &dyn Fn()| {
+            clock.advance(1_000);
+            store.tool_starts(&session, id, ToolCall::RunsACommand).unwrap();
+            does();
+            clock.advance(1_000);
+            store.tool_ended(&agent, &session, id, &ToolCall::RunsACommand, &ToolEnd::default());
+        };
+        let make_readable = || *storage.failing.lock().unwrap() = None;
+        if !readable_again_during_the_command {
+            make_readable();
+        }
+        command("first", &make_readable);
+        assert_eq!(store.session_changes(&session), []);
+
+        command("second", &|| vault.storage().write_atomic(&mine, "Changed by the command.\n").unwrap());
+        let everything = RevertSelector { session: Some(session.id.clone()), also_by_anyone: true, ..Default::default() };
+        store.revert_apply(&store.revert_plan(&everything), "undo");
+        assert_eq!(read(&vault, "Mine.md"), "My own old note.\n");
+    }
+}
+
+#[test]
+fn a_damaged_list_of_notes_is_made_again_and_changes_are_still_undone() {
+    let vault = Vault::in_memory(&[("Mine.md", "My own old note.\n"), ("B.md", "Old.\n")]);
+    let clock = FixedClock::new(T0);
+    let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+    let session = store.start_session("claude-code", Some("abc")).unwrap();
+    vault.storage().write_atomic(&"B.md".into(), "Typed since.\n").unwrap();
+    vault.storage().write_atomic(&".quire/agent/sessions/abc.notes".into(), "{ cut off").unwrap();
+    for (note, call) in [("Mine.md", ToolCall::RunsACommand), ("B.md", ToolCall::Writes("B.md".into()))] {
+        clock.advance(1_000);
+        store.tool_starts(&session, note, call.clone()).unwrap();
+        vault.storage().write_atomic(&note.into(), "By the agent.\n").unwrap();
+        clock.advance(1_000);
+        store.tool_ended(&agent, &session, note, &call, &ToolEnd::default());
+    }
+    assert_eq!(store.end_session("abc").unwrap().changes.len(), 2);
+    let everything = RevertSelector { session: Some("abc".into()), also_by_anyone: true, ..Default::default() };
+    store.revert_apply(&store.revert_plan(&everything), "undo");
+    assert_eq!((read(&vault, "Mine.md"), read(&vault, "B.md")), ("My own old note.\n".into(), "Typed since.\n".into()));
+}
+
+#[test]
+fn templates_an_agent_edits_at_the_same_time_are_not_taken_for_new_ones() {
+    let templates = ["Templates/A.md", "Templates/B.md"];
+    let vault = Vault::in_memory(&[("Templates/A.md", "Old.\n"), ("Templates/B.md", "Old.\n"), ("Mine.md", "Mine.\n")]);
+    let clock = FixedClock::new(T0);
+    let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+    let session = store.start_session("claude-code", Some("abc")).unwrap();
+    let list = NotePath::new(".quire/agent/sessions/abc.notes");
+    let list_an_overlapping_hook_read = read(&vault, list.as_str());
+    clock.advance(1_000);
+    for note in templates {
+        store.tool_starts(&session, note, ToolCall::Writes(note.into())).unwrap();
+        vault.storage().write_atomic(&list, &list_an_overlapping_hook_read).unwrap();
+    }
+    clock.advance(1_000);
+    for note in templates {
+        vault.storage().write_atomic(&note.into(), "By the agent.\n").unwrap();
+        store.tool_ended(&agent, &session, note, &ToolCall::Writes(note.into()), &ToolEnd::default());
+    }
+    store.end_session("abc").unwrap();
+    store.revert_apply(&store.revert_plan(&RevertSelector { session: Some("abc".into()), ..Default::default() }), "undo");
+    assert_eq!(templates.map(|note| read(&vault, note)), ["Old.\n", "Old.\n"]);
+    assert_eq!(vault.storage().list_under(".quire/agent/sessions").unwrap(), []);
+}

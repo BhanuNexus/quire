@@ -4,17 +4,34 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Changed
+
+- **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
+
+## [0.15.0] - 2027-01-02
+
+Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
+
+**Upgrading:**
+- The first start after updating reads every note once; later starts use the new cache.
+- Quire 0.14 and 0.15 sync with each other. Update all your devices to have untrusted notes marked on each of them, as 0.14 ignores the mark.
+- Quire now keeps a list of the notes agents read in the last 30 days, on this device only. Settings → Agents turns it off and erases it.
+- An agent setup or script that passes an argument a tool doesn't know now gets an error. Who wrote a note can now be `unknown` where agents were told `human`.
+- The Linux archives of the app end in `.tar.xz` instead of `.tar.gz`; change any script that downloads them. The sync server's archive is still `.tar.gz`.
+- On a Linux machine without sound, such as a server, the full edition's `quire-cli` from the archive or AppImage now needs the `libasound2` package. Quire Lite's doesn't.
+- A request to an AI provider no longer follows a redirect. If your provider's address has moved, Quire says so and you change it in Settings.
+
 ### Added
 
 - **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
 - **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
-- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
+- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension, which you add by hand from the `extension` folder for now. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 - **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
 - **Agents:** an agent can name the page and the words each of its sentences rests on (`based_on`), and Quire checks that they are there.
 - **Command line:** `quire-cli agent session start` and `session end` log what an agent with a shell changed in your notes without going through Quire, and `agent revert --session` undoes it. `docs/agents.md` shows the setup for Claude Code.
-- **Guard for Claude Code:** `quire-cli guard on <folder>` records what Claude Code does to a folder of Markdown files, whichever editor you use. `guard report` shows what it changed and removed, `guard undo` takes that back and leaves what you typed, and `guard why note.md:12` says who wrote a line and from what.
-- **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
+- **Guard for Claude Code:** `quire-cli guard on <folder>` records what Claude Code does to a folder of Markdown files, whichever editor you use. `guard report` shows what it changed and removed, `guard undo` takes that back and leaves what you typed (except in a note one of Claude's shell commands changed while you typed in it, so read the preview first), and `guard why note.md:12` says who wrote a line and from what.
+- **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only (in the vault's `.quire` folder, which a service such as Dropbox would copy). Turn it off in Settings → Agents.
 - **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
 - **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
@@ -32,7 +49,6 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Typing and canvas:** in a vault of 10,000 notes a keystroke takes about a fifth of the time to reach the screen, and large canvases pan and zoom more smoothly.
 - **Faster start:** a large vault opens faster, takes less memory and needs a smaller cache: with 10,000 notes, keyword search is ready in about half the time. The first start after updating reads every note once.
 - **Smaller downloads:** the app and `quire-cli` are now one program on Linux and macOS, so a download no longer carries most of the code twice, and the Linux archives are `.tar.xz`. On a Linux machine without sound, the full edition's `quire-cli` needs the `libasound2` package; Quire Lite's does not.
-- **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 - **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
 - **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
 - **Preview:** text in the preview has the size you chose for the editor, and headings stand out.
@@ -790,7 +806,8 @@ Downloads for Windows, macOS (universal) and Linux are attached to the release, 
 ### Added
 - First version: live Markdown styling, wikilinks with rename refactoring, backlinks, related notes, daily notes, templates, command palette, quick open, inline calculator and natural-language dates.
 
-[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/BhanuNexus/quire/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/BhanuNexus/quire/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/BhanuNexus/quire/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/BhanuNexus/quire/compare/v0.13.1...v0.13.2

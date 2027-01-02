@@ -143,7 +143,7 @@ The status bar shows *Synced*, *Syncing…*, *Offline* or *Sync needs attention*
 
 ## Updating
 
-Update the server and the devices in any order: Quire 0.13 and 0.14 sync with each other, and the 0.14 server keeps the 0.13 database format. A 0.14 device asks the server whether it takes batches and sends a 0.13 server one change a request; a 0.14 server still takes single changes from 0.13 devices. A device going back from 0.14 to 0.13 restarts sync on that device ([sync-backends.md](sync-backends.md#going-back-to-quire-013)).
+Update the server and the devices in any order: Quire 0.13, 0.14 and 0.15 sync with each other, and the server since 0.14 keeps the 0.13 database format. A 0.14 device asks the server whether it takes batches and sends a 0.13 server one change a request; a 0.14 server still takes single changes from 0.13 devices. A device going back from 0.14 to 0.13 restarts sync on that device ([sync-backends.md](sync-backends.md#going-back-to-quire-013)).
 
 ## Backups
 
