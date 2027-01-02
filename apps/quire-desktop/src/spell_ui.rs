@@ -1,16 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The spell checker the editor uses: loaded in the background, with the
-//! personal word list in the config folder (`dictionary.txt`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use quire_spell::{Speller, UserDictionary};
 
-/// Words common in notes and in Quire itself that the bundled English word
-/// list doesn't know. Ignored for the session, not added to your list.
-const EVERYDAY: &[&str] = &[
+const WORDS_NOTES_AND_QUIRE_USE: &[&str] = &[
     "ok",
     "okay",
     "todo",
@@ -109,8 +105,6 @@ fn user_dictionary_path() -> Option<std::path::PathBuf> {
     quire_app::settings::config_dir().map(|d| d.join("dictionary.txt"))
 }
 
-/// The speller for `lang`, or `None` while it loads (the UI is woken when
-/// it's ready) or if that language isn't available.
 pub(crate) fn speller(lang: &str, ctx: &egui::Context) -> Option<Arc<Speller>> {
     let mut slots = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match slots.get(lang) {
@@ -123,7 +117,6 @@ pub(crate) fn speller(lang: &str, ctx: &egui::Context) -> Option<Arc<Speller>> {
     std::thread::Builder::new()
         .name("quire-spell-load".into())
         .spawn(move || {
-            // A bad dictionary file on the system mustn't leave spelling stuck "loading".
             let loaded = std::panic::catch_unwind(|| Speller::load(&lang))
                 .unwrap_or_else(|_| Err(quire_spell::SpellError::UnknownLanguage(lang.clone())));
             let slot = match loaded {
@@ -134,7 +127,7 @@ pub(crate) fn speller(lang: &str, ctx: &egui::Context) -> Option<Arc<Speller>> {
                     {
                         s.set_user_dictionary(dict);
                     }
-                    for w in EVERYDAY {
+                    for w in WORDS_NOTES_AND_QUIRE_USE {
                         s.ignore(w);
                     }
                     Slot::Ready(Arc::new(s))
@@ -148,14 +141,12 @@ pub(crate) fn speller(lang: &str, ctx: &egui::Context) -> Option<Arc<Speller>> {
     None
 }
 
-/// Languages offered in Settings: the bundled ones, then any installed on the system.
 pub(crate) fn languages() -> Vec<String> {
     let mut v: Vec<String> = quire_spell::available_dictionaries().into_iter().map(|d| d.lang).collect();
     v.dedup();
     v
 }
 
-/// Add `word` to the personal list (saved), in every loaded language.
 pub(crate) fn add_word(word: &str) {
     let slots = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     #[expect(clippy::iter_over_hash_type, reason = "every speller gets the same word")]
@@ -166,7 +157,6 @@ pub(crate) fn add_word(word: &str) {
     }
 }
 
-/// Stop flagging `word` until Quire restarts.
 pub(crate) fn ignore_word(word: &str) {
     let slots = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     #[expect(clippy::iter_over_hash_type, reason = "every speller gets the same word")]

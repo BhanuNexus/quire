@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Ingest into wiki…" (`docs/design/0.9.md` §D.7): pick a source in `raw/` (or a web
-//! page to capture first), see what it will cost on a cloud model, run it
-//! in the background with Stop, and see what changed, with Revert run.
-//!
-//! Included by `agent_panel_ui.rs`.
 
 use quire_base::dates::{self, Strftime};
 use std::sync::Arc;
@@ -32,12 +27,10 @@ pub(crate) struct IngestDialog {
     sources: Vec<NotePath>,
     chosen: Option<NotePath>,
     state: State,
-    /// The model, chosen when the dialog opens.
     model: Option<Arc<dyn ChatModel>>,
 }
 
 impl IngestDialog {
-    /// For `registry::UiTarget::Overlay` (`Command::IngestIntoWiki`).
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let mut sources: Vec<NotePath> =
             ws.vault().and_then(|v| v.notes().ok()).unwrap_or_default().into_iter().filter(|p| p.as_str().starts_with("raw/")).collect();

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The editor adapter: keeps egui's `TextEdit` (which wants a `String`) in
-//! sync with the rope-backed `Document`, and routes smart keys to the core.
 
 use std::collections::HashMap;
 
@@ -15,7 +13,6 @@ use crate::design::tokens::inset;
 use crate::highlight::HighlightCache;
 use crate::theme::{FontSupport, Palette};
 
-/// The widget-side copy of a document.
 struct Mirror {
     text: String,
     rev: u64,
@@ -26,7 +23,6 @@ struct Mirror {
 pub(crate) struct EditorState {
     mirrors: HashMap<DocId, Mirror>,
     highlight: HashMap<DocId, HighlightCache>,
-    /// Scroll the caret into view on the next frame (after jumps).
     pub scroll_to_caret: bool,
     pub request_focus: bool,
 }
@@ -47,16 +43,12 @@ impl EditorState {
         self.highlight.retain(|k, _| docs.contains(k));
     }
 
-    /// Intercept keys the core handles better than a plain text widget.
-    /// Must run before the `TextEdit` is shown this frame.
     pub(crate) fn handle_smart_keys(ctx: &egui::Context, ws: &mut Workspace) {
         let Some(doc) = ws.active_doc() else { return };
         let id = editor_id(doc.id);
         if !ctx.memory(|m| m.has_focus(id)) {
             return;
         }
-        // Only act when the key is the sole text-changing event this frame,
-        // otherwise ordering with typed characters could be lost.
         let (enter, tab, shift_tab, space, other_text) = ctx.input(|i| {
             let mut texts = 0;
             for e in &i.events {
@@ -96,14 +88,12 @@ impl EditorState {
         }
     }
 
-    /// Draw the editor for the active document.
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, fonts: FontSupport) {
         let ctx = ui.ctx().clone();
         crate::theme::sync(&ctx, ws);
         if let Some(id) = ws.active_doc().map(|d| d.id)
             && !self.mirrors.contains_key(&id)
         {
-            // First time this note is shown: the caret goes back where you left it.
             let _ = quire_app::nav::restore_position(ws, id);
         }
         let Some(doc) = ws.active_doc() else { return };
@@ -111,7 +101,6 @@ impl EditorState {
         let id = editor_id(doc_id);
         let plain_mode = doc.large;
 
-        // Core → widget: the document changed (command, undo, reload) or the caret was moved.
         let fresh = !self.mirrors.contains_key(&doc_id);
         let mirror = self.mirrors.entry(doc_id).or_insert_with(|| Mirror {
             text: doc.text().to_string(),
@@ -119,7 +108,6 @@ impl EditorState {
             sel: doc.selection(),
         });
         if fresh {
-            // A new widget has no cursor state; seed it from the document.
             store_selection(&ctx, id, mirror.sel);
             self.scroll_to_caret = mirror.sel.head > 0;
         }
@@ -179,11 +167,9 @@ impl EditorState {
         if let Some(r) = out.cursor_range {
             let caret: usize = r.primary.index.into();
             let line = ws.active_doc().map_or(0, |d| d.buffer().char_to_line(caret));
-            // The classic editor doesn't know its top line; the caret's is close.
             quire_app::nav::remember_position(ws, doc_id, caret, line.saturating_sub(8) as f32);
         }
 
-        // Widget → core.
         let sel = out.cursor_range.map_or(mirror.sel, |r| Selection::new(r.secondary.index.into(), r.primary.index.into()));
         let ctrl_click = out.response.clicked() && ctx.input(|i| i.modifiers.command);
         if let Some(doc) = ws.active_doc_mut() {

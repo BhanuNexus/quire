@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task notes and time tracking in the desktop app (0.11): the timer
-//! button on task rows and cards, "New task…", "Time this week", and the
-//! agenda's task-note cards, board and calendar.
 
 use egui::{Id, RichText, Sense, Stroke, Ui};
 use quire_app::Workspace;
@@ -17,9 +14,6 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// ▶ (start the timer on this task) or ■ with the clock (stop it). `line`:
-/// an inline task's byte offset in the note and its words; `None` for a
-/// task note. With a session that couldn't be logged, "Log here".
 pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &NotePath, line: Option<(usize, &str)>, title: &str) {
     let task = || ws.task_ref(path, line.map(|l| l.0), title);
     if ws.timer().is_some_and(|r| r.unlogged.is_some()) {
@@ -60,8 +54,6 @@ pub(crate) fn timer_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, path: &No
     }
 }
 
-/// The running timer at the top of the agenda: the task, the clock, stop.
-/// A session that couldn't be logged: try again, or discard it.
 pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     let (Some(r), Some((secs, phase))) = (ws.timer(), ws.timer_clock()) else { return };
     let unlogged = r.unlogged.is_some();
@@ -100,9 +92,6 @@ pub(crate) fn timer_strip(ui: &mut Ui, ws: &Workspace, pal: &Palette) {
     ui.add_space(space::TIGHT);
 }
 
-// ---------------------------------------------------------------- "New task…"
-
-/// "New task…" (Alt+N, quick capture, the agenda): a task note's title and properties.
 #[derive(Default)]
 pub(crate) struct NewTaskDialog {
     title: String,
@@ -262,9 +251,6 @@ impl OverlayView for NewTaskDialog {
     }
 }
 
-// ---------------------------------------------------------------- "Time this week"
-
-/// The weekly time report: task notes by day.
 pub(crate) struct TimeReportOverlay {
     day: Date,
 }
@@ -300,7 +286,6 @@ impl OverlayView for TimeReportOverlay {
     }
 }
 
-/// The report's table; returns a task to open.
 pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date) -> Option<NotePath> {
     let r = ws.week_report(*day);
     let monday = r.monday.unwrap_or(*day);
@@ -330,7 +315,6 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
         return None;
     }
     let today = dates::today();
-    // A narrow panel: each task with its week's total; the days are the bars below.
     if ui.available_width() < 520.0 {
         for row in &r.rows {
             ui.horizontal(|ui| {
@@ -360,7 +344,6 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
     open
 }
 
-/// The report as a table: tasks by day.
 fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date, today: Date, open: &mut Option<NotePath>) {
     egui::Grid::new("quire-time-grid").striped(true).num_columns(9).spacing([10.0, 4.0]).show(ui, |ui| {
         ui.label(RichText::new("Task").size(font::CAPTION).color(pal.muted).strong());
@@ -399,7 +382,6 @@ fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
     });
 }
 
-/// Bars: minutes per day of the week, with the day under each.
 fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monday: Date) {
     ui.add_space(space::SNUG);
     let max = r.days.iter().copied().max().unwrap_or(1).max(1);
@@ -422,10 +404,6 @@ fn bars(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
     }
 }
 
-// ---------------------------------------------------------------- agenda modes
-
-/// The agenda's view: the list (as before), task-note cards on a board by
-/// status, or a month calendar by scheduled and due dates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum AgendaMode {
     #[default]
@@ -435,7 +413,6 @@ pub(crate) enum AgendaMode {
     Time,
 }
 
-/// The mode switch.
 pub(crate) fn mode_switch(ui: &mut Ui, mode: &mut AgendaMode) {
     for (m, label, tip) in [
         (AgendaMode::List, "List", "Overdue, today and the next 7 days"),
@@ -447,15 +424,11 @@ pub(crate) fn mode_switch(ui: &mut Ui, mode: &mut AgendaMode) {
     }
 }
 
-/// The board of task notes (and open task lines with a status): a quire-view
-/// `from: tasks`, `layout: kanban`, grouped by status.
 pub(crate) fn board(ui: &mut Ui, ws: &Workspace, pal: &Palette) -> Option<NotePath> {
-    // 0.12: card order, colours and lanes as kept on this device.
     let spec_src = ws.agenda_board_spec();
     let Ok(spec) = views::parse(&spec_src) else { return None };
     let result = ws.run_view(&spec_src, None);
     let Ok(r) = result.as_ref() else { return None };
-    // Only task notes: lines in notes have no status beyond open and done.
     let mut r = r.clone();
     r.rows.retain(|x| x.task.as_ref().is_some_and(|t| t.is_note));
     r.total = r.rows.len();
@@ -478,7 +451,6 @@ pub(crate) fn board(ui: &mut Ui, ws: &Workspace, pal: &Palette) -> Option<NotePa
     }
 }
 
-/// A month of tasks by scheduled (⏳) and due (📅) dates; returns (note, offset) to open.
 pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (i32, u32)) -> Option<(NotePath, usize)> {
     let result = ws.run_view("from: tasks\nwhere: status != done\nfields: [text, due, scheduled]\n", None);
     let Ok(r) = result.as_ref() else { return None };
@@ -551,8 +523,6 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
     open
 }
 
-/// Task notes as cards in the agenda list: status, priority, due, contexts,
-/// time spent against the estimate, and the timer.
 pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(NotePath, TaskNote)]) -> Option<NotePath> {
     let today = dates::today();
     let now = quire_app::task_timer::now();
@@ -564,7 +534,6 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
             .corner_radius(radius::CONTROL)
             .inner_margin(inset::CARD)
             .show(ui, |ui| {
-                // Clear of the scroll bar.
                 ui.set_width(ui.available_width() - 10.0);
                 ui.horizontal(|ui| {
                     let mut done = n.task.done;
@@ -628,7 +597,6 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
     open
 }
 
-/// Settings → Planning: task notes and the pomodoro (`[tasks]` in the vault's vault.toml).
 pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     ui.label(RichText::new("TASK NOTES AND TIME").size(font::CAPTION).color(pal.muted).strong());
     ui.add(
@@ -700,7 +668,6 @@ pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     }
 }
 
-/// Spec text used by tests and the board (kept here so both agree).
 #[cfg(test)]
 pub(crate) fn board_spec() -> views::ViewSpec {
     views::parse("from: tasks\nlayout: kanban\ngroup: status\n").unwrap_or_default()
@@ -722,7 +689,6 @@ mod tests {
         assert!(NewTaskDialog::sample(true).task().unwrap_err().contains("soon"));
         let mut d = NewTaskDialog::sample(false);
         d.due = "tomorrow".into();
-        // The clock is read inside `task()`; bracket it so midnight between the reads can't fail this.
         let before = dates::today();
         let got = d.task().unwrap().due;
         let after = dates::today();

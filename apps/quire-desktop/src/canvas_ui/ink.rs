@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Ink in the desktop: drawing sketches (strokes as triangle ribbons with
-//! round ends, shapes), the pen, marker, highlighter, eraser and shape
-//! tools, and the surface for a sketch file on its own (`.svg` from
-//! "Insert sketch").
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +15,6 @@ use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
 
-/// Ink colours offered (the first is the default ink, drawn light on a dark theme).
 pub(crate) const INK_COLORS: [(&str, &str); 7] = [
     ("#1e1e1e", "Ink"),
     ("#e03131", "Red"),
@@ -30,7 +25,6 @@ pub(crate) const INK_COLORS: [(&str, &str); 7] = [
     ("#9c36b5", "Purple"),
 ];
 
-/// A drawing tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InkTool {
     Draw(Tool),
@@ -77,13 +71,10 @@ impl InkTool {
     }
 }
 
-/// The ink tool's settings, kept while the surface is open.
 #[derive(Debug, Clone)]
 pub(crate) struct InkSettings {
     pub color: usize,
-    /// The highlighter has its own colour (yellow by default).
     pub highlight_color: usize,
-    /// Multiplies each tool's default width.
     pub width: f32,
 }
 
@@ -100,7 +91,6 @@ impl InkSettings {
     }
 }
 
-/// A colour from a sketch, readable on this theme: the default ink is light on dark.
 pub(crate) fn ink_color(hex: &str, pal: &Palette, opacity: f32) -> Color32 {
     let c = quire_canvas::Color::parse(hex).map_or((30, 30, 30), quire_canvas::Color::rgb);
     let (r, g, b) = if pal.dark && u16::from(c.0) + u16::from(c.1) + u16::from(c.2) < 150 {
@@ -112,7 +102,6 @@ pub(crate) fn ink_color(hex: &str, pal: &Palette, opacity: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (opacity.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// Where a sketch is on screen: `screen = origin + p × scale`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place {
     pub origin: Pos2,
@@ -130,7 +119,6 @@ impl Place {
     }
 }
 
-/// Draw one stroke: a triangle ribbon, with round ends (not for the highlighter).
 pub(crate) fn paint_stroke(painter: &egui::Painter, s: &InkStroke, at: Place, pal: &Palette) {
     let color = ink_color(&s.color, pal, s.tool.opacity());
     let rib = ink::ribbon(&s.points, s.size, s.tool.thinning());
@@ -156,7 +144,6 @@ pub(crate) fn paint_stroke(painter: &egui::Painter, s: &InkStroke, at: Place, pa
     }
 }
 
-/// Draw one shape.
 pub(crate) fn paint_shape(painter: &egui::Painter, s: &Shape, at: Place, pal: &Palette) {
     let stroke = Stroke::new((s.width * at.scale).max(1.0), ink_color(&s.color, pal, 1.0));
     let a = at.to_screen(s.from.0, s.from.1);
@@ -186,7 +173,6 @@ pub(crate) fn paint_shape(painter: &egui::Painter, s: &Shape, at: Place, pal: &P
     }
 }
 
-/// Draw a whole sketch.
 pub(crate) fn paint_sketch(painter: &egui::Painter, sk: &Sketch, at: Place, pal: &Palette) {
     for item in &sk.items {
         match item {
@@ -197,12 +183,10 @@ pub(crate) fn paint_sketch(painter: &egui::Painter, sk: &Sketch, at: Place, pal:
     }
 }
 
-/// Whether a sketch has drawing Quire can't show (elements another app wrote).
 pub(crate) fn has_foreign(sk: &Sketch) -> bool {
     sk.items.iter().any(|i| matches!(i, Item::Raw(_)))
 }
 
-/// A stroke or shape being drawn, in sketch units.
 #[derive(Debug, Clone)]
 pub(crate) struct Gesture {
     pub tool: InkTool,
@@ -218,7 +202,6 @@ impl Gesture {
             InkTool::Shape(_) => 2.5,
             InkTool::Eraser => 12.0,
         };
-        // Widths are in screen points at the time of drawing.
         Self { tool, points: Vec::new(), color: settings.color_for(tool).to_string(), size: base * settings.width / scale.max(1e-3) }
     }
 
@@ -229,8 +212,6 @@ impl Gesture {
         self.points.push(Point::new(p.0, p.1, pressure));
     }
 
-    /// The finished item (`None` for the eraser or nothing drawn). `epsilon`
-    /// is half a screen pixel in sketch units.
     pub(crate) fn finish(&self, epsilon: f32) -> Option<Item> {
         let first = *self.points.first()?;
         match self.tool {
@@ -254,7 +235,6 @@ impl Gesture {
         }
     }
 
-    /// Draw it while it is being made.
     pub(crate) fn paint(&self, painter: &egui::Painter, at: Place, pal: &Palette) {
         match self.finish(0.0) {
             Some(Item::Stroke(s)) => paint_stroke(painter, &s, at, pal),
@@ -276,15 +256,12 @@ fn round_points(p: &[Point]) -> Vec<Point> {
     p.iter().map(|q| Point::new(round2(q.x), round2(q.y), round2(q.pressure))).collect()
 }
 
-/// Remove items under the eraser. Returns whether anything went.
 pub(crate) fn erase(sk: &mut Sketch, p: (f32, f32), r: f32) -> bool {
     let before = sk.items.len();
     sk.items.retain(|i| !i.hit(p, r));
     sk.items.len() != before
 }
 
-/// The pen pressure this frame, from touch input (1.0 when the device gives
-/// none, so mouse and touch draw alike; 0.5 for the mouse).
 pub(crate) fn pressure(ui: &egui::Ui) -> f32 {
     ui.input(|i| {
         i.events.iter().rev().find_map(|e| match e {
@@ -295,7 +272,6 @@ pub(crate) fn pressure(ui: &egui::Ui) -> f32 {
     .unwrap_or(0.5)
 }
 
-/// The tool palette: tools, colours and width. Returns true when something changed.
 pub(crate) fn toolbar(ui: &mut egui::Ui, tool: &mut Option<InkTool>, settings: &mut InkSettings, pal: &Palette) -> bool {
     let mut changed = false;
     for t in InkTool::ALL {
@@ -335,9 +311,6 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, tool: &mut Option<InkTool>, settings: &
     changed
 }
 
-// ---------------------------------------------------------------- the sketch surface
-
-/// A sketch file on its own (from "Insert sketch", or any `.svg`).
 pub(crate) struct SketchSurface {
     path: NotePath,
     vault: Option<Vault>,
@@ -352,7 +325,6 @@ pub(crate) struct SketchSurface {
     settings: InkSettings,
     gesture: Option<Gesture>,
     ctx: Option<egui::Context>,
-    /// A save failed and the person was told; cleared by the next one that works.
     save_failed: bool,
 }
 
@@ -389,9 +361,6 @@ impl SketchSurface {
         self.vault = Some(vault);
     }
 
-    /// Write the sketch over the text last read or written, with a history
-    /// version and a nudge to sync. A failed write keeps the edits (still
-    /// dirty) and tells the person once.
     fn save(&mut self, ws: &mut Workspace) {
         let (Some(vault), Some(Ok(sk))) = (self.vault.clone(), &self.sketch) else { return };
         let text = ink::to_svg(sk);
@@ -411,7 +380,6 @@ impl SketchSurface {
                 return;
             }
             Saved::ChangedElsewhere(Some(theirs)) => {
-                // Their version is in history now; ours is kept and saved next.
                 self.disk_text = theirs;
                 ws.notify(
                     NoticeLevel::Warn,
@@ -446,7 +414,6 @@ impl SketchSurface {
 
 impl Drop for SketchSurface {
     fn drop(&mut self) {
-        // No workspace here: the same checked write, without history.
         if self.dirty
             && let (Some(vault), Some(Ok(sk))) = (&self.vault, &self.sketch)
         {
@@ -465,7 +432,6 @@ impl Surface for SketchSurface {
         if self.dirty && (!self.save_failed || self.last_edit.elapsed() > Duration::from_millis(600)) {
             self.save(ws);
         }
-        // A failed save is tried again without waiting for input.
         if self.dirty
             && self.save_failed
             && let Some(ctx) = &self.ctx
@@ -602,7 +568,6 @@ impl Surface for SketchSurface {
                 self.edit();
                 if let Some(Ok(sk)) = &mut self.sketch {
                     sk.items.push(item);
-                    // Grow the drawing area to fit what was drawn outside it.
                     if let Some(b) = sk.content_bounds() {
                         let (dx, dy) = ((-b.x + 8.0).max(0.0), (-b.y + 8.0).max(0.0));
                         if dx > 0.0 || dy > 0.0 {

@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links in the desktop.
-//!
-//! The breadcrumbs trail above a note, the typed groups in Insights, the
-//! Hierarchy sidebar tab and the "Add typed link…" dialog.
-//!
-//! Everything drawn here comes from `Workspace::note_relations` (cached per
-//! index version and note) or the tree rows cached in [`HierarchyUi`]
-//! (per index version and expanded set), so a frame costs the rows shown.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -25,14 +17,10 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-// ------------------------------------------------------------------ trail
-
-/// The trail shows when the vault turns it on and the note has a parent.
 pub(crate) fn trail_available(ws: &Workspace) -> bool {
     ws.active_doc().is_some_and(|d| d.path.is_some()) && ws.note_relations().show_trail()
 }
 
-/// "Maths › Calculus › Limits", one line per path (at most four).
 pub(crate) fn trail(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let rel = ws.note_relations();
@@ -65,9 +53,6 @@ pub(crate) fn trail(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, 
     out
 }
 
-// ------------------------------------------------------------------ insights
-
-/// Arrow and tooltip for one related note.
 fn item_hint(i: &links_state::RelItem) -> (&'static str, String) {
     if i.incoming {
         ("←", format!("{} links here as {}", i.title, i.field))
@@ -78,8 +63,6 @@ fn item_hint(i: &links_state::RelItem) -> (&'static str, String) {
     }
 }
 
-/// The typed groups for the Insights panel: "Parents", "Children",
-/// "Supports"… Returns a note to open (and where in it), if one was clicked.
 pub(crate) fn insights_groups(ui: &mut egui::Ui, rel: &NoteRelations, pal: &Palette) -> Option<NotePath> {
     let mut open = None;
     for RelGroup { label, items, .. } in &rel.groups {
@@ -100,24 +83,36 @@ pub(crate) fn insights_groups(ui: &mut egui::Ui, rel: &NoteRelations, pal: &Pale
     open
 }
 
-// ------------------------------------------------------------------ hierarchy tab
+#[derive(PartialEq, Eq)]
+struct RowsKey {
+    notes_version: (u64, u64),
+    generation: u64,
+    only_around: Option<NotePath>,
+}
 
-/// (index version, generation, around note).
-type RowsKey = ((u64, u64), u64, Option<NotePath>);
-/// (step, query, index version).
-type ItemsKey = (u8, String, u64);
-/// The dialog's rows: (value, label detail).
-type Items = Rc<Vec<(String, String)>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddLinkStep {
+    ChooseType,
+    ChooseNote,
+}
 
-/// The Hierarchy sidebar tab's state.
+#[derive(PartialEq, Eq)]
+struct ItemsKey {
+    step: AddLinkStep,
+    query: String,
+    index_version: u64,
+}
+
+struct Item {
+    value: String,
+    title: String,
+}
+
 #[derive(Default)]
 pub(crate) struct HierarchyUi {
     open: HashSet<NotePath>,
-    /// Bumped when `open` changes.
-    generation: u64,
-    /// Rows for (index version, generation, around note).
+    open_generation: u64,
     rows: Option<(RowsKey, Rc<Vec<TreeRow>>)>,
-    /// Show only the tree holding the open note.
     this_note: bool,
 }
 
@@ -128,22 +123,18 @@ pub(crate) fn hierarchy_available(ws: &Workspace) -> bool {
 impl HierarchyUi {
     fn rows(&mut self, ws: &Workspace) -> Rc<Vec<TreeRow>> {
         let focus = if self.this_note { ws.active_doc().and_then(|d| d.path.clone()) } else { None };
-        let key = (ws.notes_version(), self.generation, focus.clone());
+        let key = RowsKey { notes_version: ws.notes_version(), generation: self.open_generation, only_around: focus.clone() };
         if let Some((k, r)) = &self.rows
             && *k == key
         {
             return Rc::clone(r);
         }
-        // Never wait for the index worker on a frame: show the rows we have.
-        // Over the vault index and, while unlocked, a locked folder's notes (memory only).
         let open = &mut self.open;
         let Some(rows) = ws.try_with_notes(|ix| {
             let roots: Vec<NotePath> = match &focus {
-                // The top of the open note's first trail (or the note itself).
                 Some(p) => {
                     let rel = ix.relations();
                     let top = rel.trails(p, 1, 64).first().and_then(|t| t.first().cloned()).unwrap_or_else(|| p.clone());
-                    // Open the way down to the note, once.
                     if let Some(t) = rel.trails(p, 1, 64).first() {
                         for q in &t[..t.len() - 1] {
                             open.insert(q.clone());
@@ -174,13 +165,13 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
         ui.add_enabled_ui(has_note, |ui| {
             if ui.selectable_label(st.this_note, "This note").on_hover_text("The hierarchy the open note is in").clicked() {
                 st.this_note = true;
-                st.generation += 1;
+                st.open_generation += 1;
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Collapse").on_hover_text("Collapse every branch").clicked() {
                 st.open.clear();
-                st.generation += 1;
+                st.open_generation += 1;
             }
         });
     });
@@ -200,7 +191,6 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
     let mut open = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h * rows.len() as f32), Sense::hover());
-        // Only the rows in view are drawn.
         let clip = ui.clip_rect();
         let first = ((clip.top() - rect.top()) / row_h).floor().max(0.0) as usize;
         let last = (((clip.bottom() - rect.top()) / row_h).ceil().max(0.0) as usize).min(rows.len());
@@ -213,7 +203,6 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
                 let expanded = st.open.contains(&row.path);
                 let r = ui.interact(arrow, egui::Id::unique(("quire-tree-arrow", i)), Sense::click());
                 let color = if r.hovered() { pal.strong } else { pal.muted };
-                // A small triangle (the UI font has no ▸): right when closed, down when open.
                 let c = arrow.center();
                 let pts = if expanded {
                     vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(4.0, -2.0), c + egui::vec2(0.0, 3.0)]
@@ -250,7 +239,7 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
         if !st.open.remove(&p) {
             st.open.insert(p);
         }
-        st.generation += 1;
+        st.open_generation += 1;
     }
     if let Some(p) = open
         && ws.open_note(&p).is_some()
@@ -260,20 +249,15 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
     out
 }
 
-// ------------------------------------------------------------------ add typed link
-
-/// "Add typed link…": choose a type, then a note.
 pub(crate) struct AddLinkDialog {
     field: String,
     query: String,
     pick: usize,
-    /// 0: choosing the type; 1: choosing the note.
-    step: u8,
+    step: AddLinkStep,
     focused: bool,
     names: Vec<String>,
     style: Option<FieldStyle>,
-    /// The list shown, for (step, query, index version): typing, not each frame, searches.
-    items: Option<(ItemsKey, Items)>,
+    items: Option<(ItemsKey, Rc<Vec<Item>>)>,
 }
 
 impl AddLinkDialog {
@@ -283,7 +267,7 @@ impl AddLinkDialog {
             field: String::new(),
             query: String::new(),
             pick: 0,
-            step: 0,
+            step: AddLinkStep::ChooseType,
             focused: false,
             names,
             style: links_state::style_of(ws),
@@ -292,11 +276,12 @@ impl AddLinkDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn sample(step: u8) -> Self {
+    pub(crate) fn sample(nth: u8) -> Self {
+        let step = if nth == 0 { AddLinkStep::ChooseType } else { AddLinkStep::ChooseNote };
         let names = ["up", "down", "same", "next", "prev", "supports", "contradicts", "source"].map(String::from).to_vec();
         Self {
-            field: if step == 1 { "supports".into() } else { String::new() },
-            query: if step == 1 { "rope".into() } else { String::new() },
+            field: if step == AddLinkStep::ChooseNote { "supports".into() } else { String::new() },
+            query: if step == AddLinkStep::ChooseNote { "rope".into() } else { String::new() },
             pick: 0,
             step,
             focused: true,
@@ -329,8 +314,8 @@ impl OverlayView for AddLinkDialog {
             };
             ui.label(RichText::new(how).size(font::SMALL).color(pal.muted));
             ui.add_space(space::SNUG);
-            let hint = if self.step == 0 { "Type: up, down, supports… or a new one" } else { "Note to link to" };
-            if self.step == 1 {
+            let hint = if self.step == AddLinkStep::ChooseType { "Type: up, down, supports… or a new one" } else { "Note to link to" };
+            if self.step == AddLinkStep::ChooseNote {
                 ui.label(RichText::new(format!("Type: {}", self.field)).color(pal.text));
             }
             let r = ui.add(TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(w));
@@ -342,12 +327,12 @@ impl OverlayView for AddLinkDialog {
                 self.pick = 0;
             }
             let (down, up, enter) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter)));
-            let key = (self.step, self.query.clone(), ws.index().version());
-            let items: Rc<Vec<(String, String)>> = match &self.items {
+            let key = ItemsKey { step: self.step, query: self.query.clone(), index_version: ws.index().version() };
+            let items: Rc<Vec<Item>> = match &self.items {
                 Some((k, v)) if *k == key => Rc::clone(v),
                 _ => {
-                    let v: Vec<(String, String)> = if self.step == 0 {
-                        self.types().into_iter().map(|t| (t, String::new())).collect()
+                    let v: Vec<Item> = if self.step == AddLinkStep::ChooseType {
+                        self.types().into_iter().map(|t| Item { value: t, title: String::new() }).collect()
                     } else {
                         let here = ws.active_doc().and_then(|d| d.path.clone());
                         ws.index()
@@ -355,7 +340,7 @@ impl OverlayView for AddLinkDialog {
                             .quick_open(&self.query, 12)
                             .into_iter()
                             .filter(|h| Some(&h.path) != here.as_ref())
-                            .map(|h| (h.path.to_string(), h.title))
+                            .map(|h| Item { value: h.path.to_string(), title: h.title })
                             .collect()
                     };
                     let v = Rc::new(v);
@@ -373,12 +358,16 @@ impl OverlayView for AddLinkDialog {
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                 if items.is_empty() {
                     ui.label(
-                        RichText::new(if self.step == 0 { "Type a name: letters, digits, - and _" } else { "No note matches" })
-                            .color(pal.muted),
+                        RichText::new(if self.step == AddLinkStep::ChooseType {
+                            "Type a name: letters, digits, - and _"
+                        } else {
+                            "No note matches"
+                        })
+                        .color(pal.muted),
                     );
                 }
-                for (i, (key, title)) in items.iter().enumerate() {
-                    let label = if self.step == 0 { key.clone() } else { format!("{title}  ·  {key}") };
+                for (i, Item { value, title }) in items.iter().enumerate() {
+                    let label = if self.step == AddLinkStep::ChooseType { value.clone() } else { format!("{title}  ·  {value}") };
                     let resp = ui.selectable_label(i == self.pick, label);
                     if resp.clicked() {
                         self.pick = i;
@@ -394,8 +383,8 @@ impl OverlayView for AddLinkDialog {
             }
             ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
-                if self.step == 1 && ui.button("Back").clicked() {
-                    self.step = 0;
+                if self.step == AddLinkStep::ChooseNote && ui.button("Back").clicked() {
+                    self.step = AddLinkStep::ChooseType;
                     self.query.clone_from(&self.field);
                     self.focused = false;
                 }
@@ -404,14 +393,14 @@ impl OverlayView for AddLinkDialog {
                 }
             });
             if let Some(i) = chosen {
-                if self.step == 0 {
-                    self.field.clone_from(&items[i].0);
-                    self.step = 1;
+                if self.step == AddLinkStep::ChooseType {
+                    self.field.clone_from(&items[i].value);
+                    self.step = AddLinkStep::ChooseNote;
                     self.query.clear();
                     self.pick = 0;
                     self.focused = false;
                 } else {
-                    let target = NotePath::new(items[i].0.as_str());
+                    let target = NotePath::new(items[i].value.as_str());
                     if ws.add_typed_link(&self.field, &target) {
                         res.close = true;
                         res.jumped = true;
@@ -423,23 +412,15 @@ impl OverlayView for AddLinkDialog {
     }
 }
 
-// -------------------------------------------------------------- settings
-
-/// Settings → Links: text being edited, kept between frames.
 #[derive(Default)]
 pub(crate) struct LinksSettingsUi {
-    /// The five hierarchy kinds, as the comma-separated names being typed.
     names: [String; 5],
-    /// The settings the buffers were made from.
     from: Option<LinkConfig>,
-    /// Text of each custom type's colour box, by type name.
     colors: Vec<(String, String)>,
     new_type: String,
     delimiter: String,
     dendron_field: String,
     problem: String,
-    /// Field names the vault uses, as of index version `in_use_at` (read without
-    /// waiting, only when the index changed).
     in_use: Vec<String>,
     in_use_at: Option<u64>,
 }
@@ -460,7 +441,6 @@ pub(crate) fn settings_available(_ws: &Workspace) -> bool {
     true
 }
 
-/// `up, Parent ,, down` becomes the names `up`, `Parent` and `down`.
 fn split_names(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -623,7 +603,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             st.new_type.clear();
         }
     });
-    // Types the vault already uses.
     let version = ws.index().version();
     if st.in_use_at != Some(version)
         && let Some(ix) = ws.index().try_read()

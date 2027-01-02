@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Record voice note…" (0.10): record from the microphone, save the
-//! recording in the vault, and insert it with a transcript when one is set
-//! up (`quire_app::voice`).
-//!
-//! The microphone is open only between Record and Stop (or Discard, or the
-//! dialog closing). Capture uses `cpal` (feature `voice`, the full edition;
-//! ALSA on Linux); without it the command isn't offered.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +12,6 @@ use crate::design::tokens::{font, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// The longest recording (memory stays bounded: about 110 MB at 48 kHz).
 pub(crate) const MAX_SECONDS: u64 = 10 * 60;
 
 #[cfg(feature = "voice")]
@@ -30,7 +22,6 @@ mod mic {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
 
-    /// An open microphone: mono samples collect until it is dropped.
     pub(crate) struct Mic {
         _stream: cpal::Stream,
         buf: Arc<Mutex<Vec<f32>>>,
@@ -66,7 +57,6 @@ mod mic {
             Ok(Self { _stream: stream, buf, level, error, rate, device })
         }
 
-        /// The loudest sample of the last buffer (0–1).
         pub(crate) fn level(&self) -> f32 {
             f32::from_bits(self.level.load(Ordering::Relaxed))
         }
@@ -79,7 +69,6 @@ mod mic {
             self.error.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
 
-        /// Close the microphone and take what it recorded.
         pub(crate) fn finish(self) -> (Vec<f32>, u32) {
             let rate = self.rate;
             let buf = std::mem::take(&mut *self.buf.lock().unwrap_or_else(PoisonError::into_inner));
@@ -123,7 +112,6 @@ mod mic {
     }
 }
 
-/// Whether this build can record (the `voice` feature).
 pub(crate) const CAN_RECORD: bool = cfg!(feature = "voice");
 
 enum State {
@@ -133,7 +121,6 @@ enum State {
         #[cfg(feature = "voice")]
         mic: Option<mic::Mic>,
         started: Instant,
-        /// Layout samples have no microphone.
         sample_seconds: f32,
     },
     Transcribing {
@@ -146,12 +133,10 @@ enum State {
 
 pub(crate) struct VoiceDialog {
     state: State,
-    /// Started from quick capture: the note goes to today's note.
     to_capture: bool,
 }
 
 impl VoiceDialog {
-    /// For `registry::UiTarget::Overlay` (`Command::RecordVoiceNote`).
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let to_capture = std::mem::take(&mut ws.features.ai.voice.to_capture);
         Box::new(Self { state: State::Ready, to_capture })
@@ -181,8 +166,6 @@ impl VoiceDialog {
         Self { state, to_capture: false }
     }
 
-    /// Add the note (once: the dialog is done afterwards, so closing it
-    /// doesn't add it again).
     fn insert(&mut self, ws: &mut Workspace, path: &NotePath, seconds: f32, transcript: Option<(&str, &str)>) -> bool {
         let md = voice::voice_note_markdown(path.file_name(), seconds, transcript);
         let done = if self.to_capture { ws.capture(&md) } else { ws.insert_voice_note(&md) };
@@ -195,7 +178,6 @@ impl VoiceDialog {
         }
     }
 
-    /// Stop recording: save, then transcribe or insert.
     fn stop(&mut self, ws: &mut Workspace) -> bool {
         let State::Recording { .. } = &self.state else { return false };
         let State::Recording {
@@ -244,7 +226,6 @@ impl OverlayView for VoiceDialog {
         let mut stop = false;
         let mut discard = false;
         let mut skip_transcript = false;
-        // A transcription that finished.
         if let State::Transcribing { path, seconds, job } = &self.state {
             if let Some(r) = job.poll() {
                 let (path, seconds, label) = (path.clone(), *seconds, job.label.clone());
@@ -268,7 +249,6 @@ impl OverlayView for VoiceDialog {
         if matches!(self.state, State::Recording { .. }) {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        // 0.11: a vault with AI off sends no recording anywhere.
         let transcription = if quire_app::secure_state::ai_off(ws) { None } else { voice::transcription(&ws.settings) };
         crate::design::parts::dialog(ctx, "quire-voice", pal).show(ctx, |ui| {
             let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
@@ -389,7 +369,6 @@ impl OverlayView for VoiceDialog {
             res.close |= self.stop(ws);
         }
         if discard {
-            // Dropping the microphone closes it; nothing is saved.
             self.state = State::Ready;
             res.close = true;
         }
@@ -402,8 +381,6 @@ impl OverlayView for VoiceDialog {
     }
 
     fn closed(&mut self, ws: &mut Workspace) {
-        // Closing never leaves the microphone open; a recording in progress
-        // is saved and added (Discard is the way to drop it).
         if matches!(self.state, State::Recording { .. }) {
             self.stop(ws);
         }

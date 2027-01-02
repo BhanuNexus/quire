@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Graph view: notes as dots and links as lines, around the open note or
-//! across the whole vault. Scroll to zoom, drag to pan or move a note,
-//! click a note to open it.
 
 use std::time::{Duration, Instant};
 
@@ -19,19 +16,15 @@ pub(crate) struct GraphState {
     orphans: bool,
     graph: Graph,
     layout: Layout,
-    /// What the graph was built from: index version and scope.
     built: Option<(u64, Scope)>,
     pan: Vec2,
     zoom: f32,
     fitted: bool,
-    /// Keep the whole graph in view while it settles, until the user zooms or pans.
     follow: bool,
     dragging: Option<usize>,
-    /// 0.12: which links to draw: all, typed only, or one type.
     filter: EdgeFilter,
 }
 
-/// Which links the graph draws (0.12).
 #[derive(Clone, PartialEq, Eq, Default)]
 enum EdgeFilter {
     #[default]
@@ -58,10 +51,7 @@ impl EdgeFilter {
     }
 }
 
-/// A steady colour for a link type, by the type's place in the graph's
-/// list (most used first), from the theme's distinct hues.
 fn type_color(g: &Graph, t: &str, pal: &Palette) -> egui::Color32 {
-    // 0.13: a colour set in Settings → Links wins.
     if let Some([r, gr, b]) = g.type_colors.get(t) {
         return egui::Color32::from_rgb(*r, *gr, *b);
     }
@@ -70,7 +60,6 @@ fn type_color(g: &Graph, t: &str, pal: &Palette) -> egui::Color32 {
     hues[i % hues.len()]
 }
 
-/// Distance from `p` to the segment `a`–`b`.
 fn to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -85,7 +74,6 @@ impl GraphState {
     pub(crate) fn new(ws: &Workspace) -> Self {
         let g = Graph::default();
         let layout = Layout::new(&g);
-        // Around the open note when there is one; the whole vault otherwise.
         let local = ws.active_doc().and_then(|d| d.path.as_ref()).is_some();
         Self {
             local,
@@ -110,7 +98,6 @@ impl GraphState {
         }
     }
 
-    /// Rebuild when the vault or the scope changed, keeping known positions.
     fn refresh(&mut self, ws: &Workspace) {
         let key = (ws.index().version(), self.scope(ws));
         if self.built.as_ref() == Some(&key) {
@@ -121,7 +108,6 @@ impl GraphState {
         let mut layout = Layout::new(&g);
         layout.carry_over(&self.graph, &self.layout, &g);
         if scope_changed {
-            // Open (nearly) settled: run the first steps before showing it.
             layout.reheat(1.0);
             let start = Instant::now();
             while !layout.settled() && start.elapsed() < Duration::from_millis(120) {
@@ -162,7 +148,6 @@ fn radius(degree: usize, zoom: f32) -> f32 {
     (3.5 + (degree as f32).sqrt() * 1.8) * zoom.sqrt().clamp(0.6, 1.4)
 }
 
-/// Returns (close, opened a note).
 pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace, pal: &Palette) -> (bool, bool) {
     st.refresh(ws);
     let (mut close, mut opened) = (false, false);
@@ -190,7 +175,6 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 } else {
                     ui.checkbox(&mut st.orphans, "Notes without links");
                 }
-                // 0.12: draw every link, the typed ones, or one type.
                 if !st.graph.types.is_empty() {
                     ui.add_space(space::BASE);
                     let types = st.graph.types.clone();
@@ -230,7 +214,6 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 st.fit(rect);
             }
 
-            // Pointer: hover, zoom around the pointer, drag a note or the view.
             let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
             let hovered = pointer.and_then(|p| {
                 let mut best: Option<(usize, f32)> = None;
@@ -285,7 +268,6 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            // Simulate a little each frame until it settles, then stop repainting.
             if !st.layout.settled() {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_millis(6) && !st.layout.settled() {
@@ -294,11 +276,9 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 ctx.request_repaint();
             }
 
-            // Draw: links, then notes, then labels on top.
             let lit: Vec<usize> = hovered.map_or_default(|h| st.graph.neighbours(h).collect());
             let focus_i = focus.as_ref().and_then(|f| st.graph.nodes.iter().position(|n| n.path == *f));
             let dim = hovered.is_some();
-            // 0.12: the typed link under the pointer (when no note is), for its label.
             let mut edge_hover: Option<(usize, f32)> = None;
             let mut labels: Vec<(Pos2, String, egui::Color32)> = Vec::new();
             for (k, &(a, b)) in st.graph.edges.iter().enumerate() {
@@ -352,9 +332,8 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 let words = format!("{} · {} — {}", t, st.graph.nodes[a].title, st.graph.nodes[b].title);
                 labels.push((pa.lerp(pb, 0.5), words, color));
             }
-            // Small graphs: every title. Big ones: the hubs once zoomed in.
-            let small = st.graph.nodes.len() <= 40;
-            let zoomed = st.zoom > 0.75;
+            let every_title_fits = st.graph.nodes.len() <= 40;
+            let hubs_are_labelled = st.zoom > 0.75;
             for (i, n) in st.graph.nodes.iter().enumerate() {
                 let c = st.to_screen(rect, st.layout.pos[i]);
                 if !rect.expand(20.0).contains(c) {
@@ -376,7 +355,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                     painter.circle_stroke(c, r + 3.5, Stroke::new(stroke::REGULAR, pal.accent.gamma_multiply(0.5)));
                 }
                 painter.circle_filled(c, r, fill);
-                let label = hovered == Some(i) || is_focus || small || (!dim && zoomed && n.degree >= 2) || near;
+                let label = hovered == Some(i) || is_focus || every_title_fits || (!dim && hubs_are_labelled && n.degree >= 2) || near;
                 if label {
                     let color = if hovered == Some(i) || is_focus {
                         pal.strong
@@ -390,14 +369,12 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                         title = title.chars().take(32).collect::<String>() + "…";
                     }
                     let pos = c + Vec2::new(0.0, r + 3.0);
-                    // A soft backing so labels stay readable over lines.
                     let galley = painter.layout_no_wrap(title, FontId::proportional(font::CAPTION), color);
                     let bg = Rect::from_center_size(pos + Vec2::new(0.0, galley.size().y / 2.0), galley.size() + Vec2::new(6.0, 2.0));
                     painter.rect_filled(bg, radius::CHIP, pal.panel.gamma_multiply(0.85));
                     painter.galley(Pos2::new(pos.x - galley.size().x / 2.0, pos.y), galley, color);
                 }
             }
-            // Link type labels, over everything.
             for (at, text, color) in labels {
                 let galley = painter.layout_no_wrap(text, FontId::proportional(font::CAPTION), color);
                 let bg = Rect::from_center_size(at, galley.size() + Vec2::new(8.0, 4.0));

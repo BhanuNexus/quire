@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The first-run AI choice (`docs/design/0.9.md` §7.1): a two-step dialog after the tour
-//! of a new install (and from "Set up AI…"), and a dismissible card above
-//! the note for people upgrading from 0.8.
-//!
-//! Step 1 offers No AI, a provider, or models on this computer, with nothing
-//! preselected. Step 2 (on this computer) lists each capability with its
-//! download size and memory, all unticked. Since 0.14 "On this computer"
-//! opens the on-device AI pack's dialog (`pack_ui.rs`) instead; step 2 is
-//! kept for its layout sample only.
-//!
 
 use egui::{RichText, Stroke};
 use quire_app::ai::{catalog, installed};
@@ -30,22 +20,18 @@ enum Choice {
     Device,
 }
 
-/// The dialog.
 pub(crate) struct OnboardingOverlay {
     step: u8,
     choice: Option<Choice>,
     device: DeviceChoice,
-    /// The person chose (or skipped); closing doesn't record it again.
     decided: bool,
 }
 
 impl OnboardingOverlay {
-    /// For `registry::UiTarget::Overlay` (`Command::AiSetup`).
     pub(crate) fn make(_ws: &mut Workspace) -> Box<dyn OverlayView> {
         Box::new(Self { step: 1, choice: None, device: DeviceChoice::default(), decided: false })
     }
 
-    /// Step 1 with a card chosen, or step 2 with some boxes ticked.
     #[cfg(test)]
     pub(crate) fn sample(step: u8) -> Self {
         let device =
@@ -54,8 +40,6 @@ impl OnboardingOverlay {
     }
 }
 
-/// Approximate sizes (bytes) for models whose exact size isn't pinned in
-/// this build, from the design's table.
 fn approx_size(id: &str) -> u64 {
     match id {
         "engine" => 18_000_000,
@@ -69,7 +53,6 @@ fn approx_size(id: &str) -> u64 {
     }
 }
 
-/// A model's download size and whether it is exact.
 pub(crate) fn size_of(id: &str) -> (u64, bool) {
     match catalog().get(id) {
         Some(e) if e.is_pinned() => (e.size(), true),
@@ -77,7 +60,6 @@ pub(crate) fn size_of(id: &str) -> (u64, bool) {
     }
 }
 
-/// "for 16 GB of memory or more", from the catalog.
 pub(crate) fn ram_text(id: &str) -> String {
     catalog().get(id).filter(|e| e.min_ram_gb > 0).map_or_else(String::new, |e| format!("for {} GB of memory or more", e.min_ram_gb))
 }
@@ -88,8 +70,6 @@ pub(crate) fn size_text(id: &str) -> String {
     if exact { s } else { format!("about {s}") }
 }
 
-/// What a row of step two says after the model's name: its size, and
-/// "not available in this build" when this build can't download it.
 fn option_text(id: &str, more: &str) -> String {
     let mut t = size_text(id);
     if !more.is_empty() {
@@ -149,7 +129,6 @@ impl OverlayView for OnboardingOverlay {
     }
 
     fn closed(&mut self, ws: &mut Workspace) {
-        // Escape or Skip: don't ask again; Settings → AI is always there.
         if !self.decided && !ws.settings.onboarding.ai_done {
             ws.settings.onboarding.ai_done = true;
             ws.settings.onboarding.upgrade_card_done = true;
@@ -165,7 +144,6 @@ impl OnboardingOverlay {
         ui.label(RichText::new("Pick one. You can change it any time in Settings → AI.").color(pal.muted));
         ui.add_space(space::LOOSE);
         let narrow = w < 560.0;
-        // 0.14: "On this computer" opens the on-device AI pack's dialog.
         let cards = vec![
             (Choice::Off, "No AI", None, OFF_BODY),
             (Choice::Provider, "Use a provider", None, PROVIDER_BODY),
@@ -237,7 +215,6 @@ impl OnboardingOverlay {
         ui.label(RichText::new("Each model downloads once and then works offline. Your notes stay on this computer.").color(pal.muted));
         ui.add_space(space::ROOMY);
         let d = &mut self.device;
-        // The list scrolls on short windows; the totals and buttons stay put.
         let list_h = (ui.ctx().content_rect().height() - 330.0).max(120.0);
         egui::ScrollArea::vertical().id_salt("quire-onboarding-capabilities").max_height(list_h).auto_shrink([false, true]).show(
             ui,
@@ -324,8 +301,6 @@ impl OnboardingOverlay {
     }
 }
 
-/// A capability row: a checkbox with a title and a line, and its options
-/// shown under it while ticked.
 fn capability(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, title: &str, what: &str, options: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
         .fill(pal.bg)
@@ -346,14 +321,10 @@ fn capability(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, title: &str, what
     ui.add_space(space::BASE);
 }
 
-// ------------------------------------------------------------------ the upgrade card
-
-/// Whether the card shows (people upgrading from 0.8 who haven't chosen).
 pub(crate) fn banner_available(ws: &Workspace) -> bool {
     quire_app::onboarding::show_upgrade_card(ws)
 }
 
-/// "New in 0.9: AI is opt-in…" with Choose… and ×.
 pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(stroke::HAIRLINE, pal.border)).inner_margin(inset::BANNER).show(ui, |ui| {
@@ -367,7 +338,6 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi,
                 if ui.button("Choose…").clicked() {
                     out.run = Some(Command::AiSetup);
                 }
-                // The message takes the space left of the buttons.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(
