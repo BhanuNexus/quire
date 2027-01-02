@@ -24,7 +24,7 @@ For an agent or a person starting cold. (Not the `AGENTS.md` a user keeps in a *
 
 ```sh
 cargo test -p <crate> --locked    # while you work on one crate
-cargo xtask gate scripts          # format, layering, comments, docs rules and script tests: seconds, builds nothing
+cargo xtask gate scripts          # format, layering, comments, docs rules, the tests guides name, and script tests: seconds, builds nothing
 cargo xtask gate                  # before you push: every check, on the crates your branch changes or reaches
 cargo xtask gate --all            # the same for the whole workspace, as CI does on main
 ```

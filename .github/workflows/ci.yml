@@ -183,6 +183,8 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: No new code comments (each area's budget can only go down)
         run: cargo xtask comments
+      - name: The guides name only tests that exist
+        run: cargo xtask guides
 
   typos:
     runs-on: ubuntu-latest

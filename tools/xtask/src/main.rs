@@ -5,6 +5,7 @@
 mod comment_budget;
 mod comment_count;
 mod gate;
+mod named_tests;
 mod repository;
 mod rust_code;
 
@@ -18,6 +19,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   comments                  fail when an area of the repository has more comment lines than its budget
   comments --lower          write today's lower counts into the budget; it never raises one
   comments --strip <path>   delete the comments of the Rust files under a path; first give every reason a new home
+  guides                    fail when an AGENTS.md or DECISIONS.md names a test that no longer exists
   same-code <commit>        list the Rust files whose code, not only comments or layout, changed since a commit";
 
 fn main() -> ExitCode {
@@ -27,6 +29,7 @@ fn main() -> ExitCode {
         ["comments"] => check_comments(),
         ["comments", "--lower"] => lower_comment_budget(),
         ["comments", "--strip", path] => strip_comments(path),
+        ["guides"] => check_guides(),
         ["gate", choices @ ..] => run_gate(choices),
         ["same-code", commit] => list_changed_code(commit),
         _ => Err(USAGE.to_owned()),
@@ -65,6 +68,15 @@ fn lower_comment_budget() -> Result<String, String> {
 fn strip_comments(path: &str) -> Result<String, String> {
     let stripped = repository::strip_rust_comments(&repository::root()?, path)?;
     Ok(format!("removed the comments of {stripped} files; now run `cargo fmt`"))
+}
+
+fn check_guides() -> Result<String, String> {
+    let missing = repository::tests_named_but_missing(&repository::root()?)?;
+    if missing.is_empty() {
+        return Ok("ok: every test the guides name exists".to_owned());
+    }
+    let lines: Vec<String> = missing.iter().map(|missing| format!("{}: no test `{}`", missing.guide, missing.name)).collect();
+    Err(format!("{}\nName the test that holds the rule now, or write the missing test.", lines.join("\n")))
 }
 
 fn list_changed_code(commit: &str) -> Result<String, String> {
