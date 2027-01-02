@@ -50,6 +50,11 @@ fn notes_file(id: &str) -> NotePath {
     NotePath::new(format!("{SESSIONS_DIR}/{id}.notes"))
 }
 
+fn unlisted_note_file(id: &str, note: &NotePath) -> NotePath {
+    let file_name_of_note = ContentHash::of(note.as_str()).as_str().replace(':', "-");
+    NotePath::new(format!("{SESSIONS_DIR}/{id}.unlisted.{file_name_of_note}"))
+}
+
 fn is_session_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -127,19 +132,23 @@ impl AgentStore {
         Ok(notes)
     }
 
-    pub(crate) fn notes_at_start_with(&self, session: &Session, about_to_be_written: &NotePath) -> Result<NotesAtStart, String> {
-        let mut notes = self.notes_at_start(&session.id)?;
-        let is_known = notes.contains_key(about_to_be_written) || self.logged_version(about_to_be_written, session.started).is_some();
-        if is_known || self.vault().notes().map_err(|e| e.to_string())?.contains(about_to_be_written) {
-            return Ok(notes);
+    pub(crate) fn remember_if_the_vault_doesnt_list_it(
+        &self,
+        session: &Session,
+        at_start: &NotesAtStart,
+        path: &NotePath,
+    ) -> Result<(), String> {
+        let file = unlisted_note_file(&session.id, path);
+        let is_known = at_start.contains_key(path)
+            || self.logged_version(path, session.started).is_some()
+            || self.vault().storage().exists(&file)
+            || self.vault().notes().map_err(|e| e.to_string())?.contains(path);
+        if is_known || self.is_locked(path) {
+            return Ok(());
         }
-        if let Some(text) = self.text_now(about_to_be_written).map_err(|e| e.to_string())?.filter(|_| !self.is_locked(about_to_be_written))
-        {
-            self.keep_if_new(about_to_be_written, &text, self.now_ms())?;
-            notes.insert(about_to_be_written.clone(), NoteAtStart::Read(ContentHash::of(&text)));
-            self.write_json(&notes_file(&session.id), &notes)?;
-        }
-        Ok(notes)
+        let Some(text) = self.text_now(path).map_err(|e| e.to_string())? else { return Ok(()) };
+        self.keep_if_new(path, &text, self.now_ms())?;
+        self.write_json(&file, &ContentHash::of(&text))
     }
 
     fn take_up_notes_readable_by_now(&self, notes: &mut NotesAtStart) -> bool {
@@ -178,7 +187,7 @@ impl AgentStore {
         self.logged_version(path, session.started).or_else(|| match at_start.get(path) {
             Some(NoteAtStart::Read(hash)) => Some(VersionLeft::Text(hash.clone())),
             Some(NoteAtStart::Unreadable) => None,
-            None => Some(VersionLeft::NoNote),
+            None => Some(self.read_json::<ContentHash>(&unlisted_note_file(&session.id, path)).into()),
         })
     }
 

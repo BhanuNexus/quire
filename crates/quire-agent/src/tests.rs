@@ -916,3 +916,29 @@ fn a_damaged_list_of_notes_is_made_again_and_changes_are_still_undone() {
     store.revert_apply(&store.revert_plan(&everything), "undo");
     assert_eq!((read(&vault, "Mine.md"), read(&vault, "B.md")), ("My own old note.\n".into(), "Typed since.\n".into()));
 }
+
+#[test]
+fn templates_an_agent_edits_at_the_same_time_are_not_taken_for_new_ones() {
+    let templates = ["Templates/A.md", "Templates/B.md"];
+    let vault = Vault::in_memory(&[("Templates/A.md", "Old.\n"), ("Templates/B.md", "Old.\n"), ("Mine.md", "Mine.\n")]);
+    let clock = FixedClock::new(T0);
+    let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+    let session = store.start_session("claude-code", Some("abc")).unwrap();
+    let list = NotePath::new(".quire/agent/sessions/abc.notes");
+    let list_an_overlapping_hook_read = read(&vault, list.as_str());
+    clock.advance(1_000);
+    for note in templates {
+        store.tool_starts(&session, note, ToolCall::Writes(note.into())).unwrap();
+        vault.storage().write_atomic(&list, &list_an_overlapping_hook_read).unwrap();
+    }
+    clock.advance(1_000);
+    for note in templates {
+        vault.storage().write_atomic(&note.into(), "By the agent.\n").unwrap();
+        store.tool_ended(&agent, &session, note, &ToolCall::Writes(note.into()), &ToolEnd::default());
+    }
+    store.end_session("abc").unwrap();
+    store.revert_apply(&store.revert_plan(&RevertSelector { session: Some("abc".into()), ..Default::default() }), "undo");
+    assert_eq!(templates.map(|note| read(&vault, note)), ["Old.\n", "Old.\n"]);
+    assert_eq!(vault.storage().list_under(".quire/agent/sessions").unwrap(), []);
+}

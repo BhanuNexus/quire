@@ -101,6 +101,7 @@ Beside them, when the agent's tools are watched:
 | File | Holds |
 |---|---|
 | `<id>.tool.<call>` | a tool call under way, and the note it writes. Ignored after 15 minutes |
+| `<id>.unlisted.<hash of its path>` | the content hash of a note the vault doesn't list (a linked one, a template) before a tool first wrote it |
 | `<id>.reads` | JSON lines: what the agent read and no write has used yet |
 | `<id>.told` | the time of the newest change the person was told about |
 

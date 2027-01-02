@@ -71,8 +71,9 @@ impl AgentStore {
     pub fn tool_starts(&self, session: &Session, call_id: &str, call: ToolCall) -> Result<(), String> {
         let noticed = match &call {
             ToolCall::Writes(path) => {
-                let at_start = self.notes_at_start_with(session, path);
+                let at_start = self.notes_at_start(&session.id);
                 if let Ok(at_start) = &at_start {
+                    self.remember_if_the_vault_doesnt_list_it(session, at_start, path)?;
                     self.notice_change_since_start(session, at_start, path, &[]);
                 }
                 if let Some(text) = self.text_now(path).map_err(|e| e.to_string())?.filter(|_| !self.is_locked(path)) {
