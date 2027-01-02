@@ -15,7 +15,8 @@ use quire_markdown::frontmatter;
 
 include!("fences/cases.rs");
 
-type Finder = fn(&str) -> Option<usize>;
+type BodyStart = Option<usize>;
+type Finder = fn(&str) -> BodyStart;
 
 mod at_3f33a14 {
     pub(crate) fn linter_front(text: &str) -> Option<usize> {

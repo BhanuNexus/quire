@@ -12,7 +12,7 @@ pub use options::{
     Emphasis, HeadingStyle, LineEndings, ListIndent, ListMarker, Options, RULES, Rule, Sort, TagsCase, TagsFormat, TwoSpace,
 };
 
-use analysis::{analyze, signature, split_lines};
+use analysis::{HeadingLevels, analyze, signature, split_lines};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Cx<'a> {
@@ -47,12 +47,12 @@ fn changed_lines(a: &str, b: &str) -> usize {
     (la.len() - pre - suf).max(lb.len() - pre - suf)
 }
 
-fn step(cur: &mut String, name: &'static str, structure_levels: bool, f: &dyn Fn(&str) -> Option<String>, out: &mut Outcome) {
+fn step(cur: &mut String, name: &'static str, levels: HeadingLevels, f: &dyn Fn(&str) -> Option<String>, out: &mut Outcome) {
     let Some(new) = f(cur) else { return };
     if new == *cur {
         return;
     }
-    if signature(cur, structure_levels) != signature(&new, structure_levels) {
+    if signature(cur, levels) != signature(&new, levels) {
         out.reverted.push(name);
         return;
     }
@@ -70,15 +70,15 @@ pub fn lint(text: &str, opts: &Options, cx: &Cx<'_>) -> Outcome {
     let mut cur = text.to_string();
 
     let first = analyze(&cur);
-    if first.stray_metadata {
+    if first.metadata_in_the_middle {
         out.notes.push(
             "The parser reads a front matter block in the middle of the note (a `---` line near the start); it was left alone".into(),
         );
         return out;
     }
-    let fm_read = first.front.is_some();
-    let fence_first = cur.lines().next().is_some_and(|l| l.trim_end() == "---");
-    if fm_read
+    let parser_reads_front_matter = first.front.is_some();
+    let opens_with_a_fence = cur.lines().next().is_some_and(|l| l.trim_end() == "---");
+    if parser_reads_front_matter
         && (opts.front_matter
             || opts.tags_format != TagsFormat::Keep
             || opts.tags_case != TagsCase::Keep
@@ -88,37 +88,38 @@ pub fn lint(text: &str, opts: &Options, cx: &Cx<'_>) -> Outcome {
         tidy_front(&mut cur, opts, &mut out);
     }
     if opts.heading_increment || opts.heading_start > 0 || opts.heading_style == HeadingStyle::Atx {
-        step(&mut cur, "headings", false, &|t| Some(rules::headings(t, &analyze(t), opts)), &mut out);
+        step(&mut cur, "headings", HeadingLevels::Ignored, &|t| Some(rules::headings(t, &analyze(t), opts)), &mut out);
     }
     if opts.list_marker != ListMarker::Keep {
-        step(&mut cur, "list-marker", true, &|t| Some(rules::list_marker(t, &analyze(t), opts)), &mut out);
+        step(&mut cur, "list-marker", HeadingLevels::Compared, &|t| Some(rules::list_marker(t, &analyze(t), opts)), &mut out);
     }
     if opts.list_indent != ListIndent::Keep {
-        step(&mut cur, "list-indent", true, &|t| rules::list_indent(t, &analyze(t), opts), &mut out);
+        step(&mut cur, "list-indent", HeadingLevels::Compared, &|t| rules::list_indent(t, &analyze(t), opts), &mut out);
     }
     if opts.emphasis != Emphasis::Keep || opts.strong != Emphasis::Keep {
-        step(&mut cur, "emphasis", true, &|t| Some(rules::emphasis(t, &analyze(t), opts)), &mut out);
+        step(&mut cur, "emphasis", HeadingLevels::Compared, &|t| Some(rules::emphasis(t, &analyze(t), opts)), &mut out);
     }
     if opts.link_spacing {
-        step(&mut cur, "link-spacing", true, &|t| Some(rules::link_spacing(t, &analyze(t))), &mut out);
+        step(&mut cur, "link-spacing", HeadingLevels::Compared, &|t| Some(rules::link_spacing(t, &analyze(t))), &mut out);
     }
     if opts.trailing_spaces {
-        step(&mut cur, "trailing-spaces", true, &|t| Some(rules::trailing_spaces(t, &analyze(t), opts)), &mut out);
+        step(&mut cur, "trailing-spaces", HeadingLevels::Compared, &|t| Some(rules::trailing_spaces(t, &analyze(t), opts)), &mut out);
     }
     if opts.blank_lines {
-        step(&mut cur, "blank-lines", true, &|t| Some(rules::blank_lines(t, &analyze(t), opts, eol)), &mut out);
+        step(&mut cur, "blank-lines", HeadingLevels::Compared, &|t| Some(rules::blank_lines(t, &analyze(t), opts, eol)), &mut out);
     }
     if opts.final_newline {
-        step(&mut cur, "final-newline", true, &|t| Some(rules::final_newline(t, &analyze(t), eol)), &mut out);
+        step(&mut cur, "final-newline", HeadingLevels::Compared, &|t| Some(rules::final_newline(t, &analyze(t), eol)), &mut out);
     }
-    if opts.date_modified && !cx.stamp.is_empty() && fence_first && !fm_read {
+    if opts.date_modified && !cx.stamp.is_empty() && opens_with_a_fence && !parser_reads_front_matter {
         out.notes.push("The front matter isn't read as front matter; \"date modified\" wasn't set".into());
     } else if opts.date_modified && !cx.stamp.is_empty() && (cx.edited || cur != text) {
         let before = cur.clone();
         match front::set_modified(&cur, &opts.date_modified_key, cx.stamp, eol) {
             front::Result::Same => {}
             front::Result::Changed(new) => {
-                if signature(&before, true) == signature(&new, true) && analyze(&new).front.is_some() {
+                if signature(&before, HeadingLevels::Compared) == signature(&new, HeadingLevels::Compared) && analyze(&new).front.is_some()
+                {
                     out.fixes.push(Fix { rule: "date-modified", lines: changed_lines(&before, &new) });
                     cur = new;
                     if (!opts.front_matter_order.is_empty() || opts.front_matter_sort != Sort::Keep)
@@ -136,7 +137,7 @@ pub fn lint(text: &str, opts: &Options, cx: &Cx<'_>) -> Outcome {
         }
     }
     if opts.line_endings != LineEndings::Keep {
-        step(&mut cur, "line-endings", true, &|t| Some(rules::line_endings(t, opts.line_endings)), &mut out);
+        step(&mut cur, "line-endings", HeadingLevels::Compared, &|t| Some(rules::line_endings(t, opts.line_endings)), &mut out);
     }
     out.text = cur;
     out

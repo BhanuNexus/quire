@@ -23,7 +23,7 @@ pub struct InlineField {
     pub style: FieldStyle,
 }
 
-const MAX_KEY: usize = 64;
+const LONGEST_KEY: usize = 64;
 
 pub fn normalize_key(key: &str) -> String {
     let mut out = String::with_capacity(key.len());
@@ -47,7 +47,7 @@ pub fn normalize_key(key: &str) -> String {
 
 fn is_key(key: &str) -> bool {
     let k = key.trim().trim_matches(['*', '_', '~']);
-    k.len() <= MAX_KEY
+    k.len() <= LONGEST_KEY
         && k.chars().next().is_some_and(|c| c.is_alphanumeric() || !c.is_ascii())
         && k.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | ' ' | '\t' | '*' | '~') || (!c.is_ascii() && !c.is_whitespace()))
@@ -214,11 +214,17 @@ struct ValueScan {
 }
 
 fn scan_value(value: &str) -> ValueScan {
-    scan(value, false)
+    scan(value, Comments::EndTheValue)
 }
 
-fn scan(value: &str, lines: bool) -> ValueScan {
-    let mut reader = Reader::new(value, lines);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comments {
+    EndTheValue,
+    EndAtTheirLine,
+}
+
+fn scan(value: &str, comments: Comments) -> ValueScan {
+    let mut reader = Reader::new(value, comments);
     reader.read_to(usize::MAX);
     reader.finish()
 }
@@ -227,26 +233,26 @@ struct Reader {
     chars: Vec<(usize, char)>,
     k: usize,
     open: Option<char>,
-    at_start: bool,
+    at_scalar_start: bool,
     depth: usize,
     prev: Option<char>,
     close: Option<usize>,
     comment: Option<usize>,
-    lines: bool,
+    comments: Comments,
 }
 
 impl Reader {
-    fn new(value: &str, lines: bool) -> Self {
+    fn new(value: &str, comments: Comments) -> Self {
         Self {
             chars: value.char_indices().collect(),
             k: 0,
             open: None,
-            at_start: true,
+            at_scalar_start: true,
             depth: 0,
             prev: None,
             close: None,
             comment: None,
-            lines,
+            comments,
         }
     }
 
@@ -265,13 +271,13 @@ impl Reader {
                         self.k += 1;
                     } else {
                         self.open = None;
-                        self.at_start = false;
+                        self.at_scalar_start = false;
                     }
                 } else if q == '"' && c == '\\' {
                     self.k += 1;
                 } else if q == '"' && c == '"' {
                     self.open = None;
-                    self.at_start = false;
+                    self.at_scalar_start = false;
                 }
                 self.k += 1;
                 continue;
@@ -279,7 +285,7 @@ impl Reader {
             match c {
                 ' ' | '\t' | '\n' | '\r' => {}
                 '#' if self.prev.is_none_or(char::is_whitespace) => {
-                    if !self.lines {
+                    if self.comments == Comments::EndTheValue {
                         self.comment = Some(i);
                         return;
                     }
@@ -287,22 +293,22 @@ impl Reader {
                         self.k += 1;
                     }
                 }
-                '\'' | '"' if self.at_start => self.open = Some(c),
-                '[' | '{' if self.at_start => {
+                '\'' | '"' if self.at_scalar_start => self.open = Some(c),
+                '[' | '{' if self.at_scalar_start => {
                     self.depth += 1;
-                    self.at_start = true;
+                    self.at_scalar_start = true;
                 }
-                ',' if self.depth > 0 => self.at_start = true,
+                ',' if self.depth > 0 => self.at_scalar_start = true,
                 ']' | '}' if self.depth > 0 => {
                     self.depth -= 1;
-                    self.at_start = false;
+                    self.at_scalar_start = false;
                     if self.depth == 0 && self.close.is_none() {
                         self.close = Some(i);
                     }
                 }
-                ':' if self.depth > 0 && self.ws_after(self.k) => self.at_start = true,
-                '-' | '?' if self.at_start && self.depth == 0 && self.ws_after(self.k) => {}
-                _ => self.at_start = false,
+                ':' if self.depth > 0 && self.ws_after(self.k) => self.at_scalar_start = true,
+                '-' | '?' if self.at_scalar_start && self.depth == 0 && self.ws_after(self.k) => {}
+                _ => self.at_scalar_start = false,
             }
             self.prev = Some(c);
             self.k += 1;
@@ -351,11 +357,11 @@ fn unescape_dq(s: &str) -> String {
 }
 
 enum LineKind {
-    Skip,
+    BlankOrComment,
     Key(Range<usize>, usize),
     Item(usize),
-    Literal,
-    Cont,
+    BlockScalarText,
+    LaterLineOfValue,
 }
 
 struct FmLine<'a> {
@@ -380,19 +386,19 @@ fn fm_lines(src: &str, end: usize) -> Vec<FmLine<'_>> {
         let t = &text[lead..];
         if let Some(k) = literal_in {
             if t.is_empty() || lead > k {
-                out.push(FmLine { start, text, kind: LineKind::Literal });
+                out.push(FmLine { start, text, kind: LineKind::BlockScalarText });
                 continue;
             }
             literal_in = None;
         }
         let kind = if t.is_empty() || t.starts_with('#') {
-            LineKind::Skip
+            LineKind::BlankOrComment
         } else if let Some((k, v)) = fm_key(text) {
             LineKind::Key(k, v)
         } else if t == "-" || t.starts_with("- ") {
             LineKind::Item(lead + 1 + t[1..].len() - t[1..].trim_start().len())
         } else {
-            LineKind::Cont
+            LineKind::LaterLineOfValue
         };
         let value_from = match &kind {
             LineKind::Key(_, v) | LineKind::Item(v) => Some(*v),
@@ -449,17 +455,17 @@ pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
     let mut key: Option<String> = None;
     for l in fm_lines(src, end) {
         let value_from = match &l.kind {
-            LineKind::Skip => continue,
+            LineKind::BlankOrComment => continue,
             LineKind::Key(k, v) => {
                 key = Some(normalize_key(&l.text[k.clone()]));
                 *v
             }
             LineKind::Item(v) => *v,
-            LineKind::Literal | LineKind::Cont => 0,
+            LineKind::BlockScalarText | LineKind::LaterLineOfValue => 0,
         };
         let Some(name) = key.as_ref().filter(|k| !k.is_empty()) else { continue };
         let value_from = value_from.min(l.text.len());
-        let limit = if matches!(l.kind, LineKind::Literal) {
+        let limit = if matches!(l.kind, LineKind::BlockScalarText) {
             l.text.len()
         } else {
             scan_value(&l.text[value_from..]).comment.map_or(l.text.len(), |c| value_from + c)
@@ -479,7 +485,7 @@ pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
             match cursor.wikilink_at(l.start + open) {
                 Some((Inline::WikiLink { range, link }, end)) if end - l.start <= limit => {
                     let range = if embed { range.start - 1..range.end } else { range };
-                    let reader = quotes.get_or_insert_with(|| Reader::new(&l.text[value_from..limit], false));
+                    let reader = quotes.get_or_insert_with(|| Reader::new(&l.text[value_from..limit], Comments::EndTheValue));
                     reader.read_to(open - value_from);
                     let q = reader.quote();
                     let unq = |s: &str| match q {
@@ -520,9 +526,9 @@ pub fn front_matter_context(src: &str, end: usize, at: usize) -> FmContext {
             continue;
         }
         let value_from = match l.kind {
-            LineKind::Literal => return FmContext::Literal,
-            LineKind::Skip => return FmContext::Unknown,
-            LineKind::Cont => {
+            LineKind::BlockScalarText => return FmContext::Literal,
+            LineKind::BlankOrComment => return FmContext::Unknown,
+            LineKind::LaterLineOfValue => {
                 return match scan_value(&l.text[..(at - l.start).min(l.text.len())]).quote {
                     Some('\'') => FmContext::Single,
                     Some(_) => FmContext::Double,
@@ -554,11 +560,11 @@ pub(crate) fn type_links(links: &mut [Link], fields: &[InlineField]) {
     }
     for l in links.iter_mut().filter(|l| l.field.is_none() && l.is_internal()) {
         let i = fields.partition_point(|f| f.range.start <= l.range.start);
-        let best = fields[..i]
+        let innermost = fields[..i]
             .iter()
             .filter(|f| f.value_range.start <= l.range.start && l.range.end <= f.value_range.end)
             .min_by_key(|f| f.range.len());
-        if let Some(f) = best {
+        if let Some(f) = innermost {
             l.field = Some(f.name.clone());
         }
     }
@@ -638,15 +644,7 @@ pub fn try_add_link(src: &str, field: &str, target: &str, style: FieldStyle) -> 
     Ok(Some(Edit { range: at..at, text: format!("{pre}{key}:: {link}{nl}") }))
 }
 
-fn add_to_field(
-    src: &str,
-    text: &str,
-    key: &str,
-    item: &str,
-    value: Option<&crate::frontmatter::Value>,
-) -> Result<crate::frontmatter::Edit, &'static str> {
-    use crate::frontmatter::{self, Edit, Value};
-    let at = text.as_ptr() as usize - src.as_ptr() as usize;
+fn without_blank_and_comment_lines_at_the_end(text: &str) -> &str {
     let mut content = text.trim_end_matches(['\n', '\r']);
     while let Some(i) = content.rfind('\n') {
         let last = content[i + 1..].trim();
@@ -656,6 +654,23 @@ fn add_to_field(
             break;
         }
     }
+    content
+}
+
+fn offset_in(whole: &str, slice: &str) -> usize {
+    slice.as_ptr() as usize - whole.as_ptr() as usize
+}
+
+fn add_to_field(
+    src: &str,
+    text: &str,
+    key: &str,
+    item: &str,
+    value: Option<&crate::frontmatter::Value>,
+) -> Result<crate::frontmatter::Edit, &'static str> {
+    use crate::frontmatter::{self, Edit, Value};
+    let at = offset_in(src, text);
+    let content = without_blank_and_comment_lines_at_the_end(text);
     let first_end = content.find('\n').unwrap_or(content.len());
     let first = content[..first_end].trim_end_matches('\r');
     let multiline = first_end < content.len();
@@ -679,10 +694,10 @@ fn add_to_field(
     if vtext.starts_with('[') && !vtext.starts_with("[[") {
         let open = at + vstart;
         let list = &src[open..at + content.len()];
-        let close = scan(list, true).close.ok_or("its list isn't closed on a line the reader can follow")?;
+        let close = scan(list, Comments::EndAtTheirLine).close.ok_or("its list isn't closed on a line the reader can follow")?;
         let before = list[..close].trim_end();
         let last_line = before.rfind('\n').map_or(0, |i| i + 1);
-        if scan(&before[last_line..], false).comment.is_some() {
+        if scan_value(&before[last_line..]).comment.is_some() {
             return Err("its last item is followed by a comment");
         }
         let sep = match before.chars().next_back() {
@@ -822,7 +837,7 @@ mod tests {
         assert_eq!(yaml_quote_at(" [\"[[A's]]\", '"), Some('\''));
         assert_eq!(yaml_quote_at(" 'it''s "), Some('\''));
         assert_eq!(yaml_quote_at(" ['a', \"b\\\"c"), Some('"'));
-        assert_eq!(yaml_quote_at(" Bob's "), None);
+        assert_eq!(yaml_quote_at(" Bob's "), None, "an apostrophe inside a plain value opens nothing");
         assert_eq!(yaml_quote_at(" a 'b "), None);
         assert_eq!(yaml_quote_at(" 'a' "), None);
         let links = extract("---\nup: [\"[[A's]]\", '[[B''s|x]]']\n---\n").links;
@@ -834,7 +849,7 @@ mod tests {
         let src = "---\nup: x # see [[Old]]\n# [[Whole line]]\nrel: \"[[Kept # not a comment]]\"  # [[Gone]]\ncode: \"`[[In code]]`\"\nlist:\n  - \"[[A]]\" # [[B]]\n  # [[C]]\n  - '[[D]]'\nlit: |\n  # [[Literal]] stays\n---\n";
         let got: Vec<_> = extract(src).links.into_iter().map(|l| l.target).collect();
         assert_eq!(got, ["Kept", "A", "D", "Literal"]);
-        assert_eq!(typed("---\nup: \"[P](Projects.md)\"\n---\n"), []);
+        assert_eq!(typed("---\nup: \"[P](Projects.md)\"\n---\n"), [], "a Markdown link in a property is not a typed link");
     }
 
     #[test]
@@ -844,16 +859,28 @@ mod tests {
             add("---\nup: \"[[A]]\"   # parent\n---\n", "up", "X").unwrap().unwrap(),
             "---\nup: [\"[[A]]\", \"[[X]]\"]   # parent\n---\n"
         );
-        assert_eq!(add("---\nup: 'a'  # c\n---\n", "up", "X").unwrap().unwrap(), "---\nup: ['a', \"[[X]]\"]  # c\n---\n");
+        assert_eq!(
+            add("---\nup: 'a'  # c\n---\n", "up", "X").unwrap().unwrap(),
+            "---\nup: ['a', \"[[X]]\"]  # c\n---\n",
+            "the value keeps its own quotes and the comment stays"
+        );
         let multi = "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\"\n]\nz: 1\n---\n";
-        assert_eq!(add(multi, "up", "X").unwrap().unwrap(), "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\", \"[[X]]\"\n]\nz: 1\n---\n");
-        assert!(add("---\nup: >\n  folded\n---\n", "up", "X").is_err());
-        assert!(add("---\nup: &a x\n---\n", "up", "X").is_err());
+        assert_eq!(
+            add(multi, "up", "X").unwrap().unwrap(),
+            "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\", \"[[X]]\"\n]\nz: 1\n---\n",
+            "a list over several lines stays so"
+        );
+        assert!(add("---\nup: >\n  folded\n---\n", "up", "X").is_err(), "a block scalar is refused, not collapsed");
+        assert!(add("---\nup: &a x\n---\n", "up", "X").is_err(), "an anchor is refused");
         let nested = "---\nmeta:\n  up: \"[[A]]\"\n---\n";
-        assert_eq!(add(nested, "up", "X").unwrap().unwrap(), "---\nmeta:\n  up: \"[[A]]\"\nup: \"[[X]]\"\n---\n");
+        assert_eq!(
+            add(nested, "up", "X").unwrap().unwrap(),
+            "---\nmeta:\n  up: \"[[A]]\"\nup: \"[[X]]\"\n---\n",
+            "the nested key's link is not copied up"
+        );
         let dup = "---\nup: \"[[A]]\"\nup: \"[[B]]\"\n---\n";
         let out = add(dup, "up", "X").unwrap().unwrap();
-        assert!(out.contains("up: \"[[A]]\"\n") && !out.contains("[[A]]\", \"[[B]]"), "{out}");
+        assert!(out.contains("up: \"[[A]]\"\n") && !out.contains("[[A]]\", \"[[B]]"), "of a key written twice only one changes: {out}");
         for src in ["---\nz: 1\n---\n", "---\nup: [\"[[A]]\"]\n---\n", "---\nup:\n  - \"[[A]]\"\n---\n", "---\nup: \"[[A]]\"\n---\n"] {
             let out = add(src, "up", "Say \"hi\" \\ there").unwrap().unwrap();
             assert_eq!(crate::frontmatter::yaml_valid(&out), Some(true), "{out}");
@@ -863,9 +890,9 @@ mod tests {
 
     #[test]
     fn only_dataview_keys_make_fields() {
-        assert!(typed("[[X]]:: y [[Z]]\n").iter().all(|l| l.0.is_none()));
-        assert_eq!(inline_fields("see http://x.y::z\n"), []);
-        assert_eq!(typed("**Up**:: [[X]]\n"), vec![t("up", "X")]);
+        assert!(typed("[[X]]:: y [[Z]]\n").iter().all(|l| l.0.is_none()), "a link before `::` is no key");
+        assert_eq!(inline_fields("see http://x.y::z\n"), [], "a URL before `::` is no key");
+        assert_eq!(typed("**Up**:: [[X]]\n"), vec![t("up", "X")], "formatting around a key is dropped");
         assert_eq!(typed("🎅:: [[Gift]]\n"), vec![t("🎅", "Gift")]);
     }
 
@@ -938,17 +965,17 @@ mod tests {
             let mut key: Option<String> = None;
             for l in fm_lines(src, end) {
                 let value_from = match &l.kind {
-                    LineKind::Skip => continue,
+                    LineKind::BlankOrComment => continue,
                     LineKind::Key(k, v) => {
                         key = Some(normalize_key(&l.text[k.clone()]));
                         *v
                     }
                     LineKind::Item(v) => *v,
-                    LineKind::Literal | LineKind::Cont => 0,
+                    LineKind::BlockScalarText | LineKind::LaterLineOfValue => 0,
                 };
                 let Some(name) = key.as_ref().filter(|k| !k.is_empty()) else { continue };
                 let value_from = value_from.min(l.text.len());
-                let limit = if matches!(l.kind, LineKind::Literal) {
+                let limit = if matches!(l.kind, LineKind::BlockScalarText) {
                     l.text.len()
                 } else {
                     scan_value(&l.text[value_from..]).comment.map_or(l.text.len(), |c| value_from + c)
@@ -994,7 +1021,7 @@ mod tests {
         old::scan(value, false)
     }
 
-    const PIECES: &[&str] = &[
+    const YAML_PIECES: &[&str] = &[
         "[[a]]",
         "![[e]]",
         "[[b|c]]",
@@ -1033,7 +1060,7 @@ mod tests {
         "a b",
     ];
 
-    const SHAPES: &[&str] = &[
+    const SHAPES_THE_READER_TELLS_APART: &[&str] = &[
         " # [[c]]",
         " # 'q [[c]]",
         "#[[c]]",
@@ -1066,8 +1093,8 @@ mod tests {
     fn fm_pieces() -> impl proptest::strategy::Strategy<Value = String> {
         use proptest::prelude::*;
         let token = prop_oneof![
-            5 => prop::sample::select(SHAPES),
-            3 => prop::sample::select(PIECES),
+            5 => prop::sample::select(SHAPES_THE_READER_TELLS_APART),
+            3 => prop::sample::select(YAML_PIECES),
         ];
         let prefix =
             prop::sample::select(vec!["up: ", "key: ", "up: [", "up: {k: ", "  - ", "up: - ", "up: # c ", "up: '", "up: \"", "", "up: "]);
@@ -1106,7 +1133,7 @@ mod tests {
     }
 
     fn read(v: &str, lines: bool) -> (Option<char>, Option<usize>, Option<usize>) {
-        let s = scan(v, lines);
+        let s = scan(v, if lines { Comments::EndAtTheirLine } else { Comments::EndTheValue });
         (s.quote, s.comment, s.close)
     }
 
@@ -1136,15 +1163,15 @@ mod tests {
             ("depth: a colon outside a list does not let a quote open", "a: 'b", false, (None, None, None)),
             ("depth: a dash at the end of a value is read", "[a, -", false, (None, None, None)),
         ];
-        for (name, v, lines, want) in rows {
-            assert_eq!(read(v, *lines), *want, "{name}: {v:?}");
-            assert_eq!(read_old(v, *lines), *want, "the old reader, {name}: {v:?}");
+        for (mutant_and_rule, v, lines, want) in rows {
+            assert_eq!(read(v, *lines), *want, "{mutant_and_rule}: {v:?}");
+            assert_eq!(read_old(v, *lines), *want, "the old reader, {mutant_and_rule}: {v:?}");
         }
     }
 
     #[test]
     fn the_reader_stops_before_the_byte_it_is_given() {
-        let mut r = Reader::new("'ab'", false);
+        let mut r = Reader::new("'ab'", Comments::EndTheValue);
         r.read_to(0);
         assert_eq!(r.quote(), None, "the quote at byte 0 is not read yet");
         r.read_to(1);
@@ -1153,11 +1180,11 @@ mod tests {
         assert_eq!(r.quote(), Some('\''), "the closing quote at byte 3 is not read yet");
         r.read_to(4);
         assert_eq!(r.quote(), None);
-        let mut r = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", false);
+        let mut r = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", Comments::EndTheValue);
         let at: Vec<usize> = r.chars.iter().map(|(i, _)| *i).collect();
         for e in at {
             r.read_to(e);
-            let mut fresh = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", false);
+            let mut fresh = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", Comments::EndTheValue);
             fresh.read_to(e);
             assert_eq!(r.quote(), fresh.quote(), "at {e}");
         }
@@ -1185,13 +1212,13 @@ mod tests {
             ("quote: a quote that closes right at a link", "up: 'x' [[it''s]]", &["it''s"]),
             ("quote: a doubled quote stays inside the string", "up: 'a''[[it''s]]'", &["it's"]),
         ];
-        for (name, fm, want) in rows {
+        for (mutant_and_rule, fm, want) in rows {
             let src = format!("---\n{fm}\n---\nbody\n");
             let end = src.len() - 5;
             let got: Vec<String> = front_matter_links(&src, end).into_iter().map(|l| l.target).collect();
-            assert_eq!(got, *want, "{name}: {fm:?}");
+            assert_eq!(got, *want, "{mutant_and_rule}: {fm:?}");
             let old: Vec<String> = old::front_matter_links(&src, end, fresh_scan).into_iter().map(|l| l.target).collect();
-            assert_eq!(old, *want, "the old function, {name}: {fm:?}");
+            assert_eq!(old, *want, "the old function, {mutant_and_rule}: {fm:?}");
         }
     }
 
@@ -1206,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_front_matter_is_mostly_made_of_the_shapes_the_reader_tells_apart() {
+    fn the_generator_is_not_blind_its_front_matter_is_mostly_made_of_the_shapes_the_reader_tells_apart() {
         use proptest::strategy::{Strategy, ValueTree};
         let mut runner = proptest::test_runner::TestRunner::deterministic();
         let strategy = fm_pieces();
@@ -1217,11 +1244,11 @@ mod tests {
             let end = src.find("\n---\nbody").map_or(src.len(), |x| x + 5);
             let links = front_matter_links(&src, end);
             nonempty += usize::from(!links.is_empty());
-            let before: Vec<&str> = src.lines().filter_map(|l| l.find("[[").map(|at| &l[..at])).collect();
-            quote += usize::from(before.iter().any(|b| b.contains(['\'', '"'])));
-            comment += usize::from(before.iter().any(|b| b.contains('#')));
-            flow += usize::from(before.iter().any(|b| b.contains(['[', '{'])));
-            escaped += usize::from(before.iter().any(|b| b.contains("\\\"") || b.contains("\\\\")));
+            let before_links: Vec<&str> = src.lines().filter_map(|l| l.find("[[").map(|at| &l[..at])).collect();
+            quote += usize::from(before_links.iter().any(|b| b.contains(['\'', '"'])));
+            comment += usize::from(before_links.iter().any(|b| b.contains('#')));
+            flow += usize::from(before_links.iter().any(|b| b.contains(['[', '{'])));
+            escaped += usize::from(before_links.iter().any(|b| b.contains("\\\"") || b.contains("\\\\")));
             doubled += usize::from(links.iter().any(|l| l.target.contains('\'')));
         }
         let at_least =
@@ -1252,7 +1279,7 @@ mod tests {
 
         #[test]
         fn the_reader_gives_the_old_quote_at_every_place(v in fm_pieces()) {
-            let mut reader = Reader::new(&v, false);
+            let mut reader = Reader::new(&v, Comments::EndTheValue);
             for (at, _) in v.match_indices("[[") {
                 reader.read_to(at);
                 proptest::prop_assert_eq!(reader.quote(), old::scan(&v[..at], false).quote, "{:?} at {}", v, at);

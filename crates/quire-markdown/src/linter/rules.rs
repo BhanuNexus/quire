@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::analysis::{Analysis, Kind, signature};
+use super::analysis::{Analysis, HeadingLevels, Kind, signature};
 use super::options::{Emphasis, HeadingStyle, LineEndings, ListIndent, ListMarker, Options, TwoSpace};
 
 pub(super) fn dominant_eol(text: &str) -> &'static str {
@@ -38,13 +38,13 @@ fn is_blank(t: &str) -> bool {
 }
 
 pub(super) fn trailing_spaces(text: &str, a: &Analysis, o: &Options) -> String {
-    let fenced = a.lines.first().is_some_and(|_| line_text(text, a, 0).trim_end() == "---");
+    let may_be_front_matter = a.lines.first().is_some_and(|_| line_text(text, a, 0).trim_end() == "---");
     replace_lines(text, a, |i, t| {
         if a.protected[i] {
             return None;
         }
         let trimmed = t.trim_end_matches([' ', '\t']);
-        if trimmed.len() == t.len() || (fenced && matches!(trimmed, "---" | "...")) {
+        if trimmed.len() == t.len() || (may_be_front_matter && matches!(trimmed, "---" | "...")) {
             return None;
         }
         if o.two_space_linebreak == TwoSpace::Keep && a.hard_breaks.contains(&i) && !trimmed.is_empty() {
@@ -55,7 +55,8 @@ pub(super) fn trailing_spaces(text: &str, a: &Analysis, o: &Options) -> String {
 }
 
 pub(super) fn headings(text: &str, a: &Analysis, o: &Options) -> String {
-    let tops: Vec<usize> = (0..a.headings.len()).filter(|&i| a.headings[i].top && !a.protected[a.headings[i].first]).collect();
+    let tops: Vec<usize> =
+        (0..a.headings.len()).filter(|&i| a.headings[i].at_document_level && !a.protected[a.headings[i].first]).collect();
     let mut new_level = vec![0u8; a.headings.len()];
     let mut stack: Vec<(u8, u8)> = Vec::new();
     for &i in &tops {
@@ -66,7 +67,7 @@ pub(super) fn headings(text: &str, a: &Analysis, o: &Options) -> String {
         let mut lvl = orig;
         match stack.last() {
             Some(&(parent_orig, parent)) => {
-                lvl = (i16::from(orig) + i16::from(parent) - i16::from(parent_orig)).clamp(1, 6) as u8;
+                lvl = (i16::from(orig) + i16::from(parent) - i16::from(parent_orig)).clamp(1, DEEPEST_HEADING) as u8;
                 if o.heading_increment {
                     lvl = lvl.min(parent + 1);
                 }
@@ -123,9 +124,10 @@ fn atx_line(line: &str, lvl: u8, tidy: bool) -> String {
     let body = &rest[hashes..];
     let mut body = body.trim();
     if tidy {
-        let t = body.trim_end_matches('#');
-        if t.len() < body.len() && (t.is_empty() || t.ends_with([' ', '\t'])) {
-            body = t.trim_end();
+        let before_hashes = body.trim_end_matches('#');
+        let is_closing_run = before_hashes.is_empty() || before_hashes.ends_with([' ', '\t']);
+        if before_hashes.len() < body.len() && is_closing_run {
+            body = before_hashes.trim_end();
         }
     }
     if body.is_empty() { format!("{indent}{}", "#".repeat(lvl as usize)) } else { format!("{indent}{} {body}", "#".repeat(lvl as usize)) }
@@ -140,7 +142,7 @@ pub(super) fn list_marker(text: &str, a: &Analysis, o: &Options) -> String {
     };
     let mut edits: Vec<usize> = Vec::new();
     for it in &a.items {
-        if it.ordered || it.list_adjacent || !it.plain || a.protected[it.line] {
+        if it.ordered || it.beside_another_bullet_list || !it.outside_quotes || a.protected[it.line] {
             continue;
         }
         let c = text[it.marker..].chars().next();
@@ -156,10 +158,13 @@ pub(super) fn list_marker(text: &str, a: &Analysis, o: &Options) -> String {
     out
 }
 
+const TAB_STOP: usize = 4;
+const DEEPEST_HEADING: i16 = 6;
+
 fn columns(ws: &str) -> usize {
     let mut c = 0;
     for ch in ws.chars() {
-        c = if ch == '\t' { (c / 4 + 1) * 4 } else { c + 1 };
+        c = if ch == '\t' { (c / TAB_STOP + 1) * TAB_STOP } else { c + 1 };
     }
     c
 }
@@ -174,7 +179,8 @@ fn marker_width(text: &str, marker: usize) -> usize {
 pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<String> {
     let step = match o.list_indent {
         ListIndent::Two => 2,
-        ListIndent::Four | ListIndent::Tab => 4,
+        ListIndent::Four => 4,
+        ListIndent::Tab => TAB_STOP,
         ListIndent::Keep => return None,
     };
     let tab = o.list_indent == ListIndent::Tab;
@@ -182,7 +188,7 @@ pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<Strin
     let mut old_col: Vec<usize> = vec![0; a.items.len()];
     let mut owner: Vec<Option<usize>> = vec![None; a.lines.len()];
     for (idx, it) in a.items.iter().enumerate() {
-        if !it.plain {
+        if !it.outside_quotes {
             continue;
         }
         let start = a.lines[it.line].start;
@@ -196,7 +202,7 @@ pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<Strin
                 let parent = new_ws[p].as_ref()?;
                 let pw = marker_width(text, a.items[p].marker);
                 if tab {
-                    if pw > 4 {
+                    if pw > TAB_STOP {
                         return None;
                     }
                     format!("{parent}\t")
@@ -207,12 +213,10 @@ pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<Strin
         };
         new_ws[idx] = Some(ws);
     }
-    for it in a.items.iter().filter(|it| it.plain) {
+    for it in a.items.iter().filter(|it| it.outside_quotes) {
         let next = (it.last + 1..a.lines.len()).find(|&j| !is_blank(line_text(text, a, j)));
-        if let Some(j) = next
-            && owner[j].is_none()
-            && line_text(text, a, j).starts_with([' ', '\t'])
-        {
+        let item_could_take_in = |j: usize| owner[j].is_none() && line_text(text, a, j).starts_with([' ', '\t']);
+        if next.is_some_and(item_could_take_in) {
             return None;
         }
     }
@@ -235,8 +239,10 @@ pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<Strin
             format!("{new_indent}{body}")
         } else {
             let cols = columns(lead);
-            if cols < old_col[idx] + marker_width(text, it.marker) || (a.protected[i] && lead.contains('\t')) {
-                if cols >= columns(new_indent) + marker_width(text, it.marker) && cols < old_col[idx] + marker_width(text, it.marker) {
+            let is_lazy = cols < old_col[idx] + marker_width(text, it.marker);
+            if is_lazy || (a.protected[i] && lead.contains('\t')) {
+                let item_would_take_it_in = cols >= columns(new_indent) + marker_width(text, it.marker);
+                if is_lazy && item_would_take_it_in {
                     return None;
                 }
                 t.to_string()
@@ -248,7 +254,7 @@ pub(super) fn list_indent(text: &str, a: &Analysis, o: &Options) -> Option<Strin
         out.push_str(&line);
         out.push_str(eol_of(text, a, i));
     }
-    (changed && signature(text, true) == signature(&out, true)).then_some(out)
+    (changed && signature(text, HeadingLevels::Compared) == signature(&out, HeadingLevels::Compared)).then_some(out)
 }
 
 fn is_word(c: Option<char>) -> bool {
@@ -277,10 +283,12 @@ pub(super) fn emphasis(text: &str, a: &Analysis, o: &Options) -> String {
         }
         let before = text[..s].chars().next_back();
         let after = text[end..].chars().next();
-        if before == Some(c) || after == Some(c) || text[s + n..].starts_with(c) || text[..end - n].ends_with(c) {
+        let in_a_longer_run = before == Some(c) || after == Some(c) || text[s + n..].starts_with(c) || text[..end - n].ends_with(c);
+        if in_a_longer_run {
             continue;
         }
-        if target == '_' && (is_word(before) || is_word(after)) {
+        let underscore_in_a_word = target == '_' && (is_word(before) || is_word(after));
+        if underscore_in_a_word {
             continue;
         }
         if a.in_inline_protected(s) || a.in_wikilink(s) || a.in_wikilink(end - 1) {
@@ -341,17 +349,17 @@ pub(super) fn link_spacing(text: &str, a: &Analysis) -> String {
 
 pub(super) fn blank_lines(text: &str, a: &Analysis, o: &Options, eol: &str) -> String {
     let n = a.lines.len();
-    let mut before = vec![false; n];
+    let mut blank_wanted_before = vec![false; n];
     for b in &a.blocks {
         if !matches!(b.kind, Kind::Heading | Kind::List | Kind::Code) {
             continue;
         }
-        let after_front = a.front.is_some_and(|(_, l)| b.first == l + 1);
-        if b.first > 0 && !after_front {
-            before[b.first] = true;
+        let right_after_front_matter = a.front.is_some_and(|(_, l)| b.first == l + 1);
+        if b.first > 0 && !right_after_front_matter {
+            blank_wanted_before[b.first] = true;
         }
         if b.last + 1 < n {
-            before[b.last + 1] = true;
+            blank_wanted_before[b.last + 1] = true;
         }
     }
     let max = o.max_blank_lines.max(1) as usize;
@@ -359,7 +367,7 @@ pub(super) fn blank_lines(text: &str, a: &Analysis, o: &Options, eol: &str) -> S
     let mut run = 0usize;
     let mut seen_content = false;
     let mut last_blank = false;
-    for (i, &wanted) in before.iter().enumerate() {
+    for (i, &wanted) in blank_wanted_before.iter().enumerate() {
         let t = line_text(text, a, i);
         let blank = !a.protected[i] && is_blank(t);
         if blank {

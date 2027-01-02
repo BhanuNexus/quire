@@ -141,13 +141,13 @@ pub(crate) mod work {
 #[derive(Debug)]
 pub(crate) struct Overlap<'a> {
     ranges: &'a [Range<usize>],
-    next: usize,
-    from: usize,
+    first_not_passed: usize,
+    last_from: usize,
 }
 
 impl<'a> Overlap<'a> {
     pub(crate) const fn new(ranges: &'a [Range<usize>]) -> Self {
-        Self { ranges, next: 0, from: 0 }
+        Self { ranges, first_not_passed: 0, last_from: 0 }
     }
 
     pub(crate) fn contains(&mut self, at: usize) -> bool {
@@ -155,18 +155,19 @@ impl<'a> Overlap<'a> {
     }
 
     pub(crate) fn hits(&mut self, from: usize, to: usize) -> bool {
-        if from.cmp(&self.from).is_lt() {
-            self.next = 0;
+        let asked_from_further_back = from.cmp(&self.last_from).is_lt();
+        if asked_from_further_back {
+            self.first_not_passed = 0;
         }
-        self.from = from;
+        self.last_from = from;
         #[cfg(test)]
         work::step();
-        while self.ranges.get(self.next).is_some_and(|r| r.end <= from) {
-            self.next += 1;
+        while self.ranges.get(self.first_not_passed).is_some_and(|r| r.end <= from) {
+            self.first_not_passed += 1;
             #[cfg(test)]
             work::step();
         }
-        self.ranges.get(self.next).is_some_and(|r| r.start < to)
+        self.ranges.get(self.first_not_passed).is_some_and(|r| r.start < to)
     }
 }
 
@@ -567,7 +568,7 @@ mod tests {
         let inside = |at: usize| ranges.iter().any(|r| r.contains(&at));
         let mut overlap = Overlap::new(&ranges);
         for at in (0..16).chain((0..16).rev()) {
-            assert_eq!(overlap.contains(at), inside(at), "{at}");
+            assert_eq!(overlap.contains(at), inside(at), "a range holds its first byte and not its end: {at}");
         }
     }
 
@@ -581,7 +582,7 @@ mod tests {
         let backward = queries.iter().rev().copied();
         let scrambled = (0..queries.len()).map(|i| queries[(i * 37) % queries.len()]);
         for (a, b) in forward.chain(backward).chain(scrambled) {
-            assert_eq!(overlap.hits(a, b), any(a, b), "{a}..{b}");
+            assert_eq!(overlap.hits(a, b), any(a, b), "the order of the questions only changes the speed: {a}..{b}");
         }
         assert!(!Overlap::new(&[]).hits(0, 1));
     }
@@ -600,7 +601,7 @@ mod tests {
         assert_eq!(next.find("ab\ncd", 0, counted(&calls, "\n")), Some(2));
         assert_eq!(next.find("ab\ncd", 2, counted(&calls, "\n")), Some(2));
         assert_eq!(calls.get(), 1);
-        assert_eq!(next.find("ab\ncd", 3, counted(&calls, "\n")), None);
+        assert_eq!(next.find("ab\ncd", 3, counted(&calls, "\n")), None, "past the hit it searches again and finds none");
         assert_eq!(calls.get(), 2);
     }
 

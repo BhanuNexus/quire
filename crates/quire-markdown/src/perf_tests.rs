@@ -3,12 +3,12 @@
 
 use crate::linter::{Cx, Options, lint};
 use crate::scan::work::measure;
-use crate::test_notes::{dense_note, open_brackets, open_links, open_marks};
+use crate::test_notes::{nearly_all_verbatim_note, open_brackets, open_links, open_marks};
 use crate::{cite, extract, render, scan_inlines, srs};
 
-const SLACK: f64 = 64.0;
+const EXTRA_WORK_ALLOWED: f64 = 64.0;
 
-const TOLERANCE: f64 = 1.1;
+const TIMES_LINEAR_ALLOWED: f64 = 1.1;
 
 fn doubles(what: &str, n: usize, make: impl Fn(usize) -> String, f: impl Fn(&str)) {
     let (small, large) = (make(n), make(2 * n));
@@ -16,7 +16,7 @@ fn doubles(what: &str, n: usize, make: impl Fn(usize) -> String, f: impl Fn(&str
     let b = measure(|| f(&large));
     assert!(a.searched + a.steps + a.scanned > 0, "{what}: nothing was counted, so the check checks nothing");
     let grown = large.len() as f64 / small.len() as f64;
-    let linear = |x: u64, y: u64| y as f64 <= x as f64 * grown * TOLERANCE + SLACK;
+    let linear = |x: u64, y: u64| y as f64 <= x as f64 * grown * TIMES_LINEAR_ALLOWED + EXTRA_WORK_ALLOWED;
     assert!(
         linear(a.searched, b.searched) && linear(a.steps, b.steps) && linear(a.scanned, b.scanned),
         "{what}: size {n} -> {} did {a:?} -> {b:?}",
@@ -63,11 +63,11 @@ fn highlight_scan_is_linear_on_open_marks() {
 
 #[test]
 fn verbatim_range_walks_are_linear_on_a_big_note() {
-    doubles("srs::cards", 200_000, dense_note, |s| sink(srs::cards(s)));
-    doubles("to_html", 200_000, dense_note, |s| sink(render::to_html(s, &resolve)));
-    doubles("for_preview", 200_000, dense_note, |s| sink(render::for_preview(s, &|_| None)));
-    doubles("cite::scan", 200_000, dense_note, |s| sink(cite::scan(s)));
-    doubles("find_block", 200_000, dense_note, |s| sink(crate::callout::find_block(s, "nope")));
+    doubles("srs::cards", 200_000, nearly_all_verbatim_note, |s| sink(srs::cards(s)));
+    doubles("to_html", 200_000, nearly_all_verbatim_note, |s| sink(render::to_html(s, &resolve)));
+    doubles("for_preview", 200_000, nearly_all_verbatim_note, |s| sink(render::for_preview(s, &|_| None)));
+    doubles("cite::scan", 200_000, nearly_all_verbatim_note, |s| sink(cite::scan(s)));
+    doubles("find_block", 200_000, nearly_all_verbatim_note, |s| sink(crate::callout::find_block(s, "nope")));
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn the_work_on_small_inputs_is_counted_exactly() {
     let work = |f: &dyn Fn()| measure(f);
     let read = |v: &'static str| work(&|| sink(crate::fields::yaml_quote_at(v)));
     assert_eq!(read("ab c").scanned, 4);
-    assert_eq!(read("a #b").scanned, 3);
+    assert_eq!(read("a #b").scanned, 3, "the reader stops at a comment");
     let cards = work(&|| sink(srs::cards("a ==m== b\n\nc ==n== d")));
     assert_eq!(cards, Work { searched: 12, steps: 6, scanned: 0 }, "searches and steps of two highlighted paragraphs");
     let src = "---\nup: `[[a]]` [[b]] `x` `[[c]]` [[d]] [[e]]\n---\nbody\n";

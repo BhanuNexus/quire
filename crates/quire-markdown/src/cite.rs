@@ -54,7 +54,8 @@ fn bracket_items(inner: &str) -> Option<Vec<CiteItem>> {
             prefix.pop();
             prefix = prefix.trim().to_string();
         }
-        if part[..at].chars().next_back().is_some_and(char::is_alphanumeric) {
+        let is_an_address = part[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+        if is_an_address {
             return None;
         }
         let (key, len) = key_at(&part[at + 1..])?;
@@ -436,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_citation_inside_a_wikilink_is_skipped_up_to_the_closing_brackets() {
-        assert_eq!(scan("[[a @k]]"), []);
+        assert_eq!(scan("[[a @k]]"), [], "the scan resumes after the `]]`, not at the `@k` near its end");
         let v = scan("[[a @k]] @j");
         assert_eq!(v.len(), 1);
         assert_eq!(keys_of(&v[0]), vec!["j"]);

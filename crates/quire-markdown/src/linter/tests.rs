@@ -37,7 +37,7 @@ fn trailing_spaces_keep_line_breaks_and_leave_code() {
     });
     let out = lint("a  \nb\n", &strip, &Cx::default());
     assert_eq!(out.text, "a  \nb\n");
-    assert_eq!(out.reverted, vec!["trailing-spaces"]);
+    assert_eq!(out.reverted, vec!["trailing-spaces"], "taking a hard break away changes the note, so the safety net refuses it");
 }
 
 #[test]
@@ -47,7 +47,11 @@ fn headings_never_skip_a_level_and_keep_the_outline() {
     assert_eq!(run("# A\n## B\n", &o), "# A\n## B\n");
     let o = only(|o| o.heading_start = 2);
     assert_eq!(run("#### A\n\n##### B\n\n#### C\n", &o), "## A\n\n### B\n\n## C\n");
-    assert_eq!(run("# A\n\n```\n#### x\n```\n", &only(|o| o.heading_increment = true)), "# A\n\n```\n#### x\n```\n");
+    assert_eq!(
+        run("# A\n\n```\n#### x\n```\n", &only(|o| o.heading_increment = true)),
+        "# A\n\n```\n#### x\n```\n",
+        "headings in code stay"
+    );
 }
 
 #[test]
@@ -61,7 +65,7 @@ fn setext_and_closed_headings_become_atx() {
 fn list_markers_are_the_same_but_adjacent_lists_are_not_merged() {
     let o = only(|o| o.list_marker = ListMarker::Dash);
     assert_eq!(run("* a\n* b\n  + c\n", &o), "- a\n- b\n  - c\n");
-    assert_eq!(run("- a\n\n* b\n", &o), "- a\n\n* b\n");
+    assert_eq!(run("- a\n\n* b\n", &o), "- a\n\n* b\n", "two bullet lists side by side stay two lists");
     assert_eq!(run("1. a\n2. b\n", &o), "1. a\n2. b\n");
     assert_eq!(run("* * *\n", &o), "* * *\n");
 }
@@ -70,8 +74,8 @@ fn list_markers_are_the_same_but_adjacent_lists_are_not_merged() {
 fn list_indent_follows_each_level() {
     let o = only(|o| o.list_indent = ListIndent::Two);
     assert_eq!(run("- a\n    - b\n        - c\n", &o), "- a\n  - b\n    - c\n");
-    assert_eq!(run("1. a\n    - b\n", &o), "1. a\n   - b\n");
-    assert_eq!(run("- a\n    - b\n      more\n", &o), "- a\n  - b\n    more\n");
+    assert_eq!(run("1. a\n    - b\n", &o), "1. a\n   - b\n", "under a numbered item a child needs the width of the number");
+    assert_eq!(run("- a\n    - b\n      more\n", &o), "- a\n  - b\n    more\n", "later lines move with their item");
     let o = only(|o| o.list_indent = ListIndent::Four);
     assert_eq!(run("- a\n  - b\n    text\n", &o), "- a\n    - b\n      text\n");
     let o = only(|o| o.list_indent = ListIndent::Tab);
@@ -115,9 +119,9 @@ fn blank_lines_around_blocks_and_in_runs() {
         "text\n\n# H\n\ntext\n\n- a\n- b\ntext2\n\n```\ncode\n```\n\nafter\n"
     );
     assert_eq!(run("\n\na\n\n\n\nb\n", &o), "a\n\nb\n");
-    assert_eq!(run("```\na\n\n\n\nb\n```\n", &o), "```\na\n\n\n\nb\n```\n");
-    assert_eq!(run("- a\nlazy\n", &o), "- a\nlazy\n");
-    assert_eq!(run("---\na: 1\n---\n# H\n", &o), "---\na: 1\n---\n# H\n");
+    assert_eq!(run("```\na\n\n\n\nb\n```\n", &o), "```\na\n\n\n\nb\n```\n", "blank lines in code stay");
+    assert_eq!(run("- a\nlazy\n", &o), "- a\nlazy\n", "a lazy line stays part of its item");
+    assert_eq!(run("---\na: 1\n---\n# H\n", &o), "---\na: 1\n---\n# H\n", "nothing is added right after front matter");
 }
 
 #[test]
@@ -139,7 +143,7 @@ fn line_endings_stay_unless_asked() {
     assert_eq!(run(src, &lf), "# A\ntext  \n* b\n* c\n");
     let crlf = only(|o| o.line_endings = LineEndings::Crlf);
     assert_eq!(run("a\nb\n", &crlf), "a\r\nb\r\n");
-    assert_eq!(run("a\r\n# H\r\nb\r\n", &Options::default()), "a\r\n\r\n# H\r\n\r\nb\r\n");
+    assert_eq!(run("a\r\n# H\r\nb\r\n", &Options::default()), "a\r\n\r\n# H\r\n\r\nb\r\n", "lines added to a CRLF file are CRLF");
 }
 
 #[test]
@@ -155,7 +159,11 @@ fn front_matter_is_tidied_ordered_and_left_alone_when_odd() {
     assert!(out.text.starts_with("---\n: broken\n\t- x   \n---\n"), "{:?}", out.text);
     assert!(!out.notes.is_empty(), "{:?}", out.notes);
     let sc = "---\nnote: |\n  keep   \n  this\nb: 1  \n---\n";
-    assert_eq!(run(sc, &only(|o| o.front_matter = true)), "---\nnote: |\n  keep   \n  this\nb: 1\n---\n");
+    assert_eq!(
+        run(sc, &only(|o| o.front_matter = true)),
+        "---\nnote: |\n  keep   \n  this\nb: 1\n---\n",
+        "a block scalar keeps its trailing spaces"
+    );
 }
 
 #[test]
@@ -166,7 +174,7 @@ fn tags_are_written_one_way() {
     });
     assert_eq!(run("---\ntags: Alpha, beta gamma, alpha\n---\n", &o), "---\ntags:\n  - alpha\n  - beta-gamma\n---\n");
     let comment = "---\ntags: #Alpha, beta gamma, alpha\n---\n";
-    assert_eq!(run(comment, &o), comment);
+    assert_eq!(run(comment, &o), comment, "`#Alpha` after `tags:` is a YAML comment, not a tag");
     let flow = only(|o| o.tags_format = TagsFormat::Flow);
     assert_eq!(run("---\ntags:\n  - a\n  - \"#b\"\n---\n", &flow), "---\ntags: [a, b]\n---\n");
     assert_eq!(run("---\ntags: []\n---\n", &flow), "---\ntags: []\n---\n");
@@ -180,16 +188,16 @@ fn date_modified_is_set_when_the_note_changes_or_is_edited() {
     });
     let cx = Cx { stamp: "2026-11-10T09:30", edited: false };
     let same = lint("a\n", &o, &cx);
-    assert_eq!(same.text, "a\n");
+    assert_eq!(same.text, "a\n", "nothing else changed, so the date is not set");
     let one = lint("a   \n", &o, &cx);
     assert_eq!(one.text, "---\nmodified: 2026-11-10T09:30\n---\n\na\n");
-    assert_eq!(lint(&one.text, &o, &cx).text, one.text);
+    assert_eq!(lint(&one.text, &o, &cx).text, one.text, "a second run adds nothing");
     let edited = lint("---\nmodified: 2020-01-01\ntitle: T\n---\nx\n", &o, &Cx { edited: true, ..cx });
-    assert_eq!(edited.text, "---\nmodified: 2026-11-10T09:30\ntitle: T\n---\nx\n");
+    assert_eq!(edited.text, "---\nmodified: 2026-11-10T09:30\ntitle: T\n---\nx\n", "edited by hand: an existing key is updated in place");
 }
 
 #[test]
-fn a_loose_opener_is_left_alone() {
+fn a_fence_with_trailing_spaces_is_not_trimmed_into_front_matter() {
     let src = "---  \nb:   1\ntags:  [x]\n---\nbody   \n";
     let o = only(|o| {
         o.date_modified = true;
@@ -411,17 +419,13 @@ fn only_whitespace_and_markup_change() {
         let (note, o) = (make_note(&mut r), make_options(&mut r));
         let out = lint(&note, &o, &cx(true));
         let levels_change = o.heading_increment || o.heading_start > 0 || o.heading_style == HeadingStyle::Atx;
-        assert_eq!(
-            signature(&note, !levels_change),
-            signature(&out.text, !levels_change),
-            "case {case}\noptions {o:?}\nnote {note:?}\nout {:?}",
-            out.text
-        );
+        let levels = if levels_change { HeadingLevels::Ignored } else { HeadingLevels::Compared };
+        assert_eq!(signature(&note, levels), signature(&out.text, levels), "case {case}\noptions {o:?}\nnote {note:?}\nout {:?}", out.text);
     }
 }
 
 #[test]
-fn code_math_and_html_are_untouched() {
+fn code_math_and_html_at_document_level_are_untouched() {
     let blocks = ["```\ncode   \n  # not heading\n* not list\n[[ a ]] *b*\n```", "$$\nx *  y_1   \n$$", "<div>\n* x   \n*y*\n</div>"];
     let mut r = Rng(0xCAFE_F00D_1234_5678);
     for case in 0..1500 {
@@ -430,7 +434,8 @@ fn code_math_and_html_are_untouched() {
         for _ in 0..=r.below(6) {
             let piece = loop {
                 let p = *r.pick(PIECES);
-                if !p.contains("unclosed") {
+                let would_swallow_what_follows = p.contains("unclosed");
+                if !would_swallow_what_follows {
                     break p;
                 }
             };
@@ -520,7 +525,7 @@ fn tags_with_comments_flow_syntax_or_lookalikes_are_not_corrupted() {
     let flow = only(|o| o.tags_format = TagsFormat::Flow);
     assert_eq!(run("---\ntags:\n  - \"a,b\"\n  - c\n---\n", &flow), "---\ntags: [\"a,b\", c]\n---\n");
     let src = "---\ntags: [true, x]\n---\n";
-    assert_eq!(run(src, &list), src);
+    assert_eq!(run(src, &list), src, "a list of real booleans is not text");
 }
 
 #[test]
@@ -667,7 +672,8 @@ fn yaml_means_the_same_after_tidying() {
         assert_eq!(two.text, out.text, "case {case}: not idempotent\noptions {o:?}\nnote {note:?}");
         let before = real_front(&note);
         let after = real_front(&out.text);
-        if before.is_none() {
+        let was_invalid_yaml = before.is_none();
+        if was_invalid_yaml {
             assert!(out.text.starts_with(note.split("---").take(2).collect::<Vec<_>>().join("---").as_str()) || out.text == note);
             continue;
         }

@@ -119,8 +119,8 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
                 if hashes > 0 {
                     let ws = text[hashes..].bytes().take_while(|&b| b == b' ' || b == b'\t').count();
                     c.push(range.start..range.start + hashes + ws, Kind::Marker);
-                } else if let Some(nl) = text.trim_end().rfind('\n') {
-                    c.push(range.start + nl..range.end, Kind::Marker);
+                } else if let Some(setext_underline) = text.trim_end().rfind('\n') {
+                    c.push(range.start + setext_underline..range.end, Kind::Marker);
                 }
             }
             Event::Start(Tag::Strong) => {
@@ -194,8 +194,8 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
             Event::TaskListMarker(done) => {
                 c.push(range.clone(), Kind::Marker);
                 if done && let Some(item) = item_stack.last() {
-                    let line_end = src[range.end..item.end].find('\n').map_or(item.end, |n| range.end + n);
-                    c.push(range.end..line_end, Kind::TaskDone);
+                    let own_first_line_end = src[range.end..item.end].find('\n').map_or(item.end, |n| range.end + n);
+                    c.push(range.end..own_first_line_end, Kind::TaskDone);
                 }
             }
             Event::Code(_) => {
@@ -248,7 +248,8 @@ fn flatten(spans: Vec<(Range<usize>, Kind)>) -> Vec<StyleRun> {
         events.push((r.start, true, k));
         events.push((r.end, false, k));
     }
-    events.sort_by_key(|&(pos, is_start, _)| (pos, is_start));
+    let ends_before_starts = |&(pos, is_start, _): &(usize, bool, Kind)| (pos, is_start);
+    events.sort_by_key(ends_before_starts);
 
     let mut counts = [0u32; SLOTS];
     let mut heading_levels: Vec<u8> = Vec::new();

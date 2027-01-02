@@ -28,17 +28,20 @@ pub fn fold(s: &str) -> String {
     s.split_whitespace().map(|w| w.trim_matches(['*', '_', '`']).to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn fnv64(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv1a_64(s: &str) -> u64 {
+    let mut h = FNV_1A_OFFSET_BASIS;
     for b in s.bytes() {
         h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+        h = h.wrapping_mul(FNV_1A_PRIME);
     }
     h
 }
 
 pub fn hash12(text: &str) -> String {
-    format!("{:016x}", fnv64(&fold(text)))[..12].to_string()
+    format!("{:016x}", fnv1a_64(&fold(text)))[..12].to_string()
 }
 
 fn id_from_block(block: &str) -> String {
@@ -83,7 +86,9 @@ fn basic_split(line: &str) -> Option<usize> {
             b'[' | b'(' => depth += 1,
             b']' | b')' => depth -= 1,
             b':' if b[i + 1] == b':' && depth == 0 => {
-                if found.is_some() || b.get(i + 2) == Some(&b':') {
+                let second_split = found.is_some();
+                let three_colons = b.get(i + 2) == Some(&b':');
+                if second_split || three_colons {
                     return None;
                 }
                 found = Some(i);
@@ -497,7 +502,7 @@ mod tests {
         assert!(c[0].id.starts_with("k_") && c[0].id.len() == 14);
         assert_eq!(c[3].context, "The nucleus holds the DNA.");
         assert_eq!(c[2].lines, 9..13);
-        assert_eq!(hash12("What  is **ATP?**"), hash12("what is atp?"));
+        assert_eq!(hash12("What  is **ATP?**"), hash12("what is atp?"), "ids follow the folded question");
     }
 
     #[test]

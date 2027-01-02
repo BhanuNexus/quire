@@ -62,10 +62,12 @@ impl CalloutHeader<'_> {
     }
 }
 
+const MAX_QUOTE_INDENT: usize = 3;
+
 pub fn parse_header(line: &str) -> Option<CalloutHeader<'_>> {
     let bytes = line.as_bytes();
     let mut i = 0;
-    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+    while i < bytes.len() && i < MAX_QUOTE_INDENT && bytes[i] == b' ' {
         i += 1;
     }
     let mut quoted = false;
@@ -96,7 +98,8 @@ pub fn parse_header(line: &str) -> Option<CalloutHeader<'_>> {
         }
         _ => None,
     };
-    if j < bytes.len() && !bytes[j].is_ascii_whitespace() {
+    let title_runs_into_the_bracket = j < bytes.len() && !bytes[j].is_ascii_whitespace();
+    if title_runs_into_the_bracket {
         return None;
     }
     while j < bytes.len() && bytes[j].is_ascii_whitespace() {
@@ -114,7 +117,8 @@ pub fn block_id(line: &str) -> Option<(Range<usize>, &str)> {
         return None;
     }
     let before = &t[..caret];
-    if !(before.is_empty() || before.ends_with([' ', '\t'])) {
+    let stands_alone = before.is_empty() || before.ends_with([' ', '\t']);
+    if !stands_alone {
         return None;
     }
     let start = before.trim_end().len();
@@ -172,7 +176,8 @@ pub fn find_block(src: &str, id: &str) -> Option<Range<usize>> {
         if let Some((_, found)) = block_id(text)
             && found == id
         {
-            let from = if text.trim().starts_with('^') && start > 0 { prev_block_start(src, start) } else { para_start };
+            let names_the_block_above = text.trim().starts_with('^') && start > 0;
+            let from = if names_the_block_above { prev_block_start(src, start) } else { para_start };
             return Some(from..start + text.len());
         }
     }
@@ -200,12 +205,14 @@ fn prev_block_start(src: &str, line_start: usize) -> usize {
     starts.get(i).copied().unwrap_or(0)
 }
 
+const NEW_BLOCK_ID_LEN: usize = 6;
+
 pub fn new_block_id(src: &str, seed: u64) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut x = seed | 1;
     loop {
-        let mut id = String::with_capacity(6);
-        for _ in 0..6 {
+        let mut id = String::with_capacity(NEW_BLOCK_ID_LEN);
+        for _ in 0..NEW_BLOCK_ID_LEN {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -320,9 +327,12 @@ mod tests {
         assert_eq!(&src[find_block(src, "li").unwrap()], "- item one ^li");
         assert_eq!(&src[find_block(src, "after").unwrap()], "Para\n\n^after");
         assert!(find_block(src, "nope").is_none());
-        let crlf = "# T\r\n\r\nPara one\r\n  \r\nPara two\r\n^after";
-        assert_eq!(&crlf[find_block(crlf, "after").unwrap()], "Para two\r\n^after");
-        assert!(find_block("$$\nx = y ^2\n$$\n", "2").is_none());
+        let crlf_and_a_blank_line_with_spaces = "# T\r\n\r\nPara one\r\n  \r\nPara two\r\n^after";
+        assert_eq!(
+            &crlf_and_a_blank_line_with_spaces[find_block(crlf_and_a_blank_line_with_spaces, "after").unwrap()],
+            "Para two\r\n^after"
+        );
+        assert!(find_block("$$\nx = y ^2\n$$\n", "2").is_none(), "display math is no paragraph");
         assert!(find_block(src, "missing").is_none());
         let id = new_block_id(src, 42);
         assert_eq!(id.len(), 6);

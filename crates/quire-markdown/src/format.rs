@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use crate::blocks::{MAX_FENCE_INDENT, MIN_FENCE_RUN};
 use quire_text::{Assoc, Buffer, Change, Selection, Transaction, multi};
 
 pub type Edit = (Transaction, Vec<Selection>);
@@ -96,6 +97,27 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '-' || c == '_'
 }
 
+fn without_edge_spaces(line: &[char], mut a: usize, mut b: usize) -> (usize, usize) {
+    while a < b && line[a].is_whitespace() {
+        a += 1;
+    }
+    while b > a && line[b - 1].is_whitespace() {
+        b -= 1;
+    }
+    (a, b)
+}
+
+fn word_around(line: &[char], at: usize) -> (usize, usize) {
+    let (mut start, mut end) = (at, at);
+    while start > 0 && is_word(line[start - 1]) {
+        start -= 1;
+    }
+    while end < line.len() && is_word(line[end]) {
+        end += 1;
+    }
+    (start, end)
+}
+
 fn glued_to(line: &[char], a: usize, b: usize, m: &str) -> bool {
     let c = m.chars().next();
     a.checked_sub(1).and_then(|i| line.get(i)).copied() == c || line.get(b).copied() == c
@@ -104,8 +126,8 @@ fn glued_to(line: &[char], a: usize, b: usize, m: &str) -> bool {
 fn wrap_marker(kind: Inline, line: &[char], a: usize, b: usize) -> &'static str {
     let glued = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
     let edge = |i: usize| line.get(i) == Some(&'_');
-    let inner = b > a && (edge(a) || edge(b - 1));
-    if kind == Inline::Italic && (inner || glued(a.checked_sub(1).and_then(|i| line.get(i))) || glued(line.get(b))) {
+    let underscore_at_an_edge = b > a && (edge(a) || edge(b - 1));
+    if kind == Inline::Italic && (underscore_at_an_edge || glued(a.checked_sub(1).and_then(|i| line.get(i))) || glued(line.get(b))) {
         "*"
     } else {
         kind.marker()
@@ -136,8 +158,15 @@ impl Span {
     }
 }
 
+struct MarkedText {
+    kind: Inline,
+    start: usize,
+    end: usize,
+    marker_len: usize,
+}
+
 struct Marks {
-    spans: Vec<(Inline, usize, usize, usize)>,
+    spans: Vec<MarkedText>,
     verbatim: Vec<std::ops::Range<usize>>,
 }
 
@@ -171,7 +200,7 @@ impl Marks {
         for (kind, r) in raw {
             let (st, en) = (buf.byte_to_char(r.start), buf.byte_to_char(r.end));
             if let Some(len) = marker_len(&chars, kind, st, en) {
-                spans.push((kind, st, en, len));
+                spans.push(MarkedText { kind, start: st, end: en, marker_len: len });
             }
         }
         let verbatim = verbatim_bytes.into_iter().map(|r| buf.byte_to_char(r.start)..buf.byte_to_char(r.end)).collect();
@@ -186,8 +215,8 @@ impl Marks {
     fn on_line(&self, kind: Inline, ls: usize, le: usize) -> Vec<Span> {
         self.spans
             .iter()
-            .filter(|(k, st, en, _)| *k == kind && ls <= *st && *en <= le)
-            .map(|&(_, st, en, len)| Span { open: st - ls, close: en - len - ls, len })
+            .filter(|m| m.kind == kind && ls <= m.start && m.end <= le)
+            .map(|m| Span { open: m.start - ls, close: m.end - m.marker_len - ls, len: m.marker_len })
             .collect()
     }
 }
@@ -260,7 +289,7 @@ fn span_around(spans: &[Span], a: usize, b: usize) -> Option<Span> {
     })
 }
 
-fn prep(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
+fn clamped_and_never_between_cr_and_lf(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
     let len = buf.len_chars();
     let fix = |p: usize| {
         let p = p.min(len);
@@ -276,7 +305,7 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
     let ml = m.chars().count();
     let marks = Marks::of(buf);
     let fences = Fences::of(buf);
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let (s, e) = (sel.start(), sel.end());
         let (l1, l2) = (buf.char_to_line(s), buf.char_to_line(e));
         if l1 != l2 && matches!(kind, Inline::Code | Inline::Math) {
@@ -312,14 +341,7 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
                 plan.push(vec![Change::new(s - ml, s + ml, "")], at(s - ml, Assoc::Before), at(s - ml, Assoc::Before));
                 continue;
             }
-            let mut ws = a;
-            while ws > 0 && is_word(line[ws - 1]) {
-                ws -= 1;
-            }
-            let mut we = a;
-            while we < line.len() && is_word(line[we]) {
-                we += 1;
-            }
+            let (ws, we) = word_around(&line, a);
             if ws < we && clashes(kind, &line, ws, we) {
                 plan.push(Vec::new(), at(s, Assoc::After), at(s, Assoc::After));
             } else if ws < we {
@@ -336,14 +358,7 @@ pub fn toggle_inline(buf: &Buffer, sels: &[Selection], kind: Inline) -> Option<E
             }
             continue;
         }
-        let mut ta = a;
-        let mut tb = b;
-        while ta < tb && line[ta].is_whitespace() {
-            ta += 1;
-        }
-        while tb > ta && line[tb - 1].is_whitespace() {
-            tb -= 1;
-        }
+        let (ta, tb) = without_edge_spaces(&line, a, b);
         if ta == tb {
             if glued_to(&line, a, a, m) {
                 plan.push(Vec::new(), at(sel.anchor, Assoc::After), at(sel.head, Assoc::After));
@@ -373,14 +388,9 @@ fn inline_lines(buf: &Buffer, marks: &Marks, sel: Selection, kind: Inline, plan:
     for l in buf.char_to_line(s)..=buf.char_to_line(e) {
         let ls = buf.line_to_char(l);
         let line = chars_of(buf, l);
-        let mut a = s.saturating_sub(ls).min(line.len()).max(content_start(&line)).min(line.len());
-        let mut b = e.saturating_sub(ls).min(line.len());
-        while a < b && line[a].is_whitespace() {
-            a += 1;
-        }
-        while b > a && line[b - 1].is_whitespace() {
-            b -= 1;
-        }
+        let a = s.saturating_sub(ls).min(line.len()).max(content_start(&line)).min(line.len());
+        let b = e.saturating_sub(ls).min(line.len());
+        let (a, b) = without_edge_spaces(&line, a, b);
         if a < b && !marks.in_verbatim(ls + a) && !marks.in_verbatim(ls + b) && !clashes(kind, &line, a, b) {
             let m = if wrap_marker(kind, &line, a, b) == "*" { "*" } else { m };
             segments.push((ls, a, b, m, span_around(&marks.on_line(kind, ls, ls + line.len()), a, b)));
@@ -423,16 +433,29 @@ fn line_break(buf: &Buffer, l: usize) -> &'static str {
     if (own && crlf(l)) || (!own && buf.len_lines() > 1 && crlf(0)) { "\r\n" } else { "\n" }
 }
 
-struct Fences(Vec<(usize, usize, &'static str)>);
+struct FencedBlock {
+    open_line: usize,
+    close_line: usize,
+    family: &'static str,
+}
 
-fn fence_line(line: &str) -> Option<(&'static str, char, usize, bool)> {
+struct Fences(Vec<FencedBlock>);
+
+struct FenceLine {
+    family: &'static str,
+    marker: char,
+    run: usize,
+    has_info: bool,
+}
+
+fn fence_line(line: &str) -> Option<FenceLine> {
     let indent = line.chars().take_while(|c| *c == ' ').count();
-    if indent > 3 {
+    if indent > MAX_FENCE_INDENT {
         return None;
     }
     let t = line[indent..].trim_end();
     if t == "$$" {
-        return Some(("$$", '$', 2, false));
+        return Some(FenceLine { family: "$$", marker: '$', run: 2, has_info: false });
     }
     let c = t.chars().next()?;
     if c != '`' && c != '~' {
@@ -440,32 +463,33 @@ fn fence_line(line: &str) -> Option<(&'static str, char, usize, bool)> {
     }
     let run = t.chars().take_while(|x| *x == c).count();
     let info = t[run..].trim();
-    if run < 3 || (c == '`' && info.contains('`')) {
+    if run < MIN_FENCE_RUN || (c == '`' && info.contains('`')) {
         return None;
     }
-    Some(("```", c, run, !info.is_empty()))
+    Some(FenceLine { family: "```", marker: c, run, has_info: !info.is_empty() })
 }
 
 impl Fences {
     fn of(buf: &Buffer) -> Self {
         let mut out = Vec::new();
-        let mut open: Option<(usize, &'static str, char, usize)> = None;
+        let mut open: Option<(usize, FenceLine)> = None;
         for l in 0..buf.len_lines() {
-            let Some((family, c, run, info)) = fence_line(&buf.line(l)) else { continue };
-            match open {
-                None => open = Some((l, family, c, run)),
-                Some((ol, of, oc, orun)) if of == family && oc == c && run >= orun && !info => {
-                    out.push((ol, l, family));
-                    open = None;
+            let Some(line) = fence_line(&buf.line(l)) else { continue };
+            match open.take() {
+                None => open = Some((l, line)),
+                Some((open_line, opener))
+                    if opener.family == line.family && opener.marker == line.marker && line.run >= opener.run && !line.has_info =>
+                {
+                    out.push(FencedBlock { open_line, close_line: l, family: line.family });
                 }
-                Some(_) => {}
+                still_open => open = still_open,
             }
         }
         Self(out)
     }
 
     fn pair(&self, open: usize, close: usize, family: &str) -> bool {
-        self.0.iter().any(|&(o, c, f)| o == open && c == close && f == family)
+        self.0.iter().any(|b| b.open_line == open && b.close_line == close && b.family == family)
     }
 }
 
@@ -476,7 +500,8 @@ fn unfence(buf: &Buffer, open: usize, close: usize) -> Vec<Change> {
     };
     let a = line_with_break(open);
     let mut z = line_with_break(close);
-    if close + 1 >= buf.len_lines() && close > open + 1 {
+    let last_line_has_no_break = close + 1 >= buf.len_lines();
+    if last_line_has_no_break && close > open + 1 {
         z.start = buf.line_range(close - 1).end;
     }
     if z.start <= a.end {
@@ -540,7 +565,7 @@ fn heading_level(line: &str) -> usize {
 }
 
 pub fn set_heading(buf: &Buffer, sels: &[Selection], level: u8) -> Option<Edit> {
-    let sels = &prep(buf, sels);
+    let sels = &clamped_and_never_between_cr_and_lf(buf, sels);
     let lines = content_lines(buf, sels);
     let level = usize::from(level.min(6));
     let all_there = lines.iter().all(|l| heading_level(&buf.line(*l)) == level);
@@ -561,7 +586,7 @@ pub fn set_heading(buf: &Buffer, sels: &[Selection], level: u8) -> Option<Edit> 
 
 pub fn toggle_list(buf: &Buffer, sels: &[Selection], kind: List) -> Option<Edit> {
     use crate::editing::{Prefix, parse_prefix};
-    let sels = &prep(buf, sels);
+    let sels = &clamped_and_never_between_cr_and_lf(buf, sels);
     let lines = content_lines(buf, sels);
     let is_kind = |l: usize| match parse_prefix(&buf.line(l)).map(|p| p.kind) {
         Some(Prefix::Bullet(_)) => kind == List::Bullet,
@@ -597,7 +622,7 @@ pub fn toggle_list(buf: &Buffer, sels: &[Selection], kind: List) -> Option<Edit>
 }
 
 pub fn toggle_task(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
-    let sels = &prep(buf, sels);
+    let sels = &clamped_and_never_between_cr_and_lf(buf, sels);
     let mut changes = Vec::new();
     for l in content_lines(buf, sels) {
         let start = buf.line_to_char(l);
@@ -609,7 +634,7 @@ pub fn toggle_task(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 }
 
 pub fn toggle_quote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
-    let sels = &prep(buf, sels);
+    let sels = &clamped_and_never_between_cr_and_lf(buf, sels);
     let lines = all_lines(buf, sels);
     let quoted = |l: usize| buf.line(l).starts_with('>');
     let remove = lines.iter().all(|l| quoted(*l));
@@ -626,16 +651,16 @@ pub fn toggle_quote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 
 pub fn toggle_callout(buf: &Buffer, sels: &[Selection], kind: &str) -> Option<Edit> {
     let mut plan = Plan::default();
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let lines = lines_of(buf, sel);
         let (first, last) = (*lines.start(), *lines.end());
-        let mut h = first;
-        while h > 0 && buf.line(h).starts_with('>') && crate::callout::parse_header(&buf.line(h)).is_none() {
-            h -= 1;
+        let mut header_line = first;
+        while header_line > 0 && buf.line(header_line).starts_with('>') && crate::callout::parse_header(&buf.line(header_line)).is_none() {
+            header_line -= 1;
         }
-        if crate::callout::parse_header(&buf.line(h)).is_some() {
-            let mut changes = vec![Change::new(buf.line_to_char(h), buf.line_to_char(h + 1).min(buf.len_chars()), "")];
-            let mut l = h + 1;
+        if crate::callout::parse_header(&buf.line(header_line)).is_some() {
+            let mut changes = vec![Change::new(buf.line_to_char(header_line), buf.line_to_char(header_line + 1).min(buf.len_chars()), "")];
+            let mut l = header_line + 1;
             while l < buf.len_lines() && buf.line(l).starts_with('>') {
                 let s = buf.line_to_char(l);
                 changes.push(Change::new(s, s + if buf.line(l).starts_with("> ") { 2 } else { 1 }, ""));
@@ -668,7 +693,13 @@ pub fn toggle_callout(buf: &Buffer, sels: &[Selection], kind: &str) -> Option<Ed
     plan.finish()
 }
 
-fn md_links(line: &[char]) -> Vec<(usize, usize, usize, usize)> {
+struct MdLink {
+    start: usize,
+    text: std::ops::Range<usize>,
+    end: usize,
+}
+
+fn md_links(line: &[char]) -> Vec<MdLink> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < line.len() {
@@ -679,7 +710,7 @@ fn md_links(line: &[char]) -> Vec<(usize, usize, usize, usize)> {
             && line.get(close + 1) == Some(&'(')
             && let Some(end) = (close + 2..line.len()).find(|&j| line[j] == ')')
         {
-            out.push((i, i + 1, close, end + 1));
+            out.push(MdLink { start: i, text: i + 1..close, end: end + 1 });
             i = end + 1;
             continue;
         }
@@ -714,15 +745,15 @@ fn looks_like_url(t: &str) -> bool {
 
 pub fn toggle_link(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let (s, e) = (sel.start(), sel.end());
         let l = buf.char_to_line(s);
         let ls = buf.line_to_char(l);
         let line = chars_of(buf, l);
         let (a, b) = (s - ls, e.min(ls + line.len()) - ls);
-        if let Some(&(st, ts, te, en)) = md_links(&line).iter().find(|(st, _, _, en)| *st <= a && b <= *en && (a < *en || a == b)) {
-            let changes = vec![Change::new(ls + st, ls + ts, ""), Change::new(ls + te, ls + en, "")];
-            plan.push(changes, at(ls + ts, Assoc::After), at(ls + te, Assoc::Before));
+        if let Some(link) = md_links(&line).iter().find(|l| l.start <= a && b <= l.end && (a < l.end || a == b)) {
+            let changes = vec![Change::new(ls + link.start, ls + link.text.start, ""), Change::new(ls + link.text.end, ls + link.end, "")];
+            plan.push(changes, at(ls + link.text.start, Assoc::After), at(ls + link.text.end, Assoc::Before));
             continue;
         }
         let text = buf.slice(s..e);
@@ -740,7 +771,7 @@ pub fn toggle_link(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 
 pub fn toggle_wikilink(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let (s, e) = (sel.start(), sel.end());
         let l = buf.char_to_line(s);
         let ls = buf.line_to_char(l);
@@ -767,7 +798,7 @@ pub fn toggle_wikilink(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 
 fn insert_block(buf: &Buffer, sels: &[Selection], block: &str, select: std::ops::Range<usize>, gap_after: bool) -> Option<Edit> {
     let mut plan = Plan::default();
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let l = buf.char_to_line(sel.end());
         let r = buf.line_range(l);
         let blank = buf.line(l).trim().is_empty();
@@ -794,7 +825,7 @@ pub fn insert_rule(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 pub fn toggle_code_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     let fences = Fences::of(buf);
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let (c, a, h) = fence_block(buf, &fences, sel, "```");
         plan.push(c, a, h);
     }
@@ -804,7 +835,7 @@ pub fn toggle_code_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
 pub fn toggle_math_block(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
     let mut plan = Plan::default();
     let fences = Fences::of(buf);
-    for sel in prep(buf, sels) {
+    for sel in clamped_and_never_between_cr_and_lf(buf, sels) {
         let (c, a, h) = fence_block(buf, &fences, sel, "$$");
         plan.push(c, a, h);
     }
@@ -826,12 +857,12 @@ fn next_footnote(buf: &Buffer) -> u64 {
 }
 
 pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
-    let sels = prep(buf, sels);
+    let sels = clamped_and_never_between_cr_and_lf(buf, sels);
     let first = next_footnote(buf);
     let len = buf.len_chars();
     let text = buf.to_string();
     let last_is_def = text.trim_end().lines().last().is_some_and(|l| l.starts_with("[^"));
-    let mut lead = if text.is_empty() || (text.ends_with('\n') && (last_is_def || text.ends_with("\n\n"))) {
+    let mut gap_before_definition = if text.is_empty() || (text.ends_with('\n') && (last_is_def || text.ends_with("\n\n"))) {
         ""
     } else if text.ends_with('\n') || last_is_def || text.ends_with("\n\n") {
         "\n"
@@ -839,7 +870,7 @@ pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
         "\n\n"
     };
     let mut plan = Plan::default();
-    let mut defs = Vec::new();
+    let mut definitions = Vec::new();
     for (i, sel) in sels.iter().enumerate() {
         let n = first + i as u64;
         let e = sel.end();
@@ -847,10 +878,10 @@ pub fn insert_footnote(buf: &Buffer, sels: &[Selection]) -> Option<Edit> {
         let t = if sels.len() == 1 { at(len, Assoc::After) } else { plus(e, Assoc::Before, reference.chars().count()) };
         plan.changes.push(Change::new(e, e, reference));
         plan.sels.push((t, t));
-        defs.push(Change::new(len, len, format!("{lead}[^{n}]: ")));
-        lead = "\n";
+        definitions.push(Change::new(len, len, format!("{gap_before_definition}[^{n}]: ")));
+        gap_before_definition = "\n";
     }
-    plan.changes.extend(defs);
+    plan.changes.extend(definitions);
     plan.finish()
 }
 
@@ -986,7 +1017,7 @@ mod tests {
 
     #[test]
     fn blocks_go_on_their_own_lines() {
-        assert_eq!(check("text|", insert_rule), "text\n\n---|");
+        assert_eq!(check("text|", insert_rule), "text\n\n---|", "without the blank line above, the rule would make the text a heading");
         assert_eq!(check("|", insert_rule), "---|");
         assert_eq!(check("a|\nb", insert_rule), "a\n\n---|\nb");
         assert_eq!(check("x|", insert_table), "x\n\n| «Column 1» | Column 2 |\n| --- | --- |\n|  |  |");
@@ -1067,15 +1098,19 @@ mod tests {
     fn footnotes_are_numbered_and_defined_at_the_end() {
         assert_eq!(check("Claim.|", insert_footnote), "Claim.[^1]\n\n[^1]: |");
         assert_eq!(check("A.| B.[^1]\n\n[^1]: x\n", insert_footnote), "A.[^2] B.[^1]\n\n[^1]: x\n[^2]: |");
-        assert_eq!(check("A.| B.|", insert_footnote), "A.[^1]| B.[^2]|\n\n[^1]: \n[^2]: ");
+        assert_eq!(
+            check("A.| B.|", insert_footnote),
+            "A.[^1]| B.[^2]|\n\n[^1]: \n[^2]: ",
+            "every reference, then the definitions in the same order"
+        );
     }
 
     #[test]
-    fn strictly_inside_a_verbatim_range_is_what_the_old_scan_said() {
-        let ranges = vec![0..3, 5..6, 8..20, 22..23, 30..40];
-        let marks = Marks { spans: Vec::new(), verbatim: ranges.clone() };
+    fn strictly_inside_a_verbatim_range_is_what_a_look_at_every_range_says() {
+        let sorted_and_merged = vec![0..3, 5..6, 8..20, 22..23, 30..40];
+        let marks = Marks { spans: Vec::new(), verbatim: sorted_and_merged.clone() };
         for pos in 0..45 {
-            let old = ranges.iter().any(|r| r.start < pos && pos < r.end);
+            let old = sorted_and_merged.iter().any(|r| r.start < pos && pos < r.end);
             assert_eq!(marks.in_verbatim(pos), old, "pos {pos}");
         }
         let none = Marks { spans: Vec::new(), verbatim: Vec::new() };

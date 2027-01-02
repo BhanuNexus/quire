@@ -93,10 +93,16 @@ fn anchor_block_ids(src: &str) -> String {
     out
 }
 
+#[derive(PartialEq, Eq)]
+enum OpenQuote {
+    Callout,
+    Plain,
+}
+
 fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<Item = Event<'a>> {
     let events: Vec<Event<'a>> = events.collect();
     let mut out = Vec::with_capacity(events.len());
-    let mut quotes: Vec<bool> = Vec::new();
+    let mut quotes: Vec<OpenQuote> = Vec::new();
     let mut i = 0;
     while i < events.len() {
         match &events[i] {
@@ -116,7 +122,7 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                 } else {
                     kind.label
                 };
-                quotes.push(true);
+                quotes.push(OpenQuote::Callout);
                 out.push(Event::Html(CowStr::from(format!(
                     "<div class=\"callout\" data-callout=\"{}\">\n<div class=\"callout-title\"><span class=\"callout-icon\">{}</span>{label}</div>\n<div class=\"callout-content\">\n",
                     kind.id,
@@ -143,28 +149,28 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                     })
                     .collect();
                 let line = format!("> {plain}");
-                let depth = header.iter().fold(0_i32, |d, e| match e {
+                let unclosed_formatting = header.iter().fold(0_i32, |d, e| match e {
                     Event::Start(_) => d + 1,
                     Event::End(_) => d - 1,
                     _ => d,
                 });
-                if let Some(h) = crate::callout::parse_header(&line).filter(|_| depth == 0) {
-                    quotes.push(true);
+                if let Some(h) = crate::callout::parse_header(&line).filter(|_| unclosed_formatting == 0) {
+                    quotes.push(OpenQuote::Callout);
                     let fold_attr = match h.fold {
                         Some(true) => " data-callout-fold=\"+\"",
                         Some(false) => " data-callout-fold=\"-\"",
                         None => "",
                     };
-                    let mut skip = h.marker.end - 2;
+                    let mut marker_bytes_left = h.marker.end - "> ".len();
                     let mut title_events = Vec::new();
                     for e in header {
                         match e {
-                            Event::Text(t) | Event::Code(t) if skip > 0 => {
-                                let mut n = skip.min(t.len());
+                            Event::Text(t) | Event::Code(t) if marker_bytes_left > 0 => {
+                                let mut n = marker_bytes_left.min(t.len());
                                 while !t.is_char_boundary(n) {
                                     n += 1;
                                 }
-                                skip -= n.min(skip);
+                                marker_bytes_left -= n.min(marker_bytes_left);
                                 if let Some(rest) = t.get(n..).filter(|r| !r.is_empty()) {
                                     title_events.push(if matches!(e, Event::Code(_)) {
                                         Event::Code(CowStr::from(rest.to_string()))
@@ -199,11 +205,11 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                     }
                     continue;
                 }
-                quotes.push(false);
+                quotes.push(OpenQuote::Plain);
                 out.push(events[i].clone());
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                if quotes.pop() == Some(true) {
+                if quotes.pop() == Some(OpenQuote::Callout) {
                     out.push(Event::Html(CowStr::from("</div>\n</div>\n")));
                 } else {
                     out.push(events[i].clone());

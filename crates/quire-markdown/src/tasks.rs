@@ -98,7 +98,7 @@ pub struct FieldSpan {
     pub format: Format,
 }
 
-const OTHER_EMOJI: [&str; 4] = ["🆔", "⛔", "🏁", "❌"];
+const EMOJI_KEPT_BUT_NOT_USED: [&str; 4] = ["🆔", "⛔", "🏁", "❌"];
 
 fn emoji_field(e: &str) -> Option<Field> {
     Some(match e {
@@ -127,8 +127,10 @@ fn dataview_field(key: &str) -> Option<Field> {
     })
 }
 
+const ISO_DATE_LEN: usize = "2026-12-01".len();
+
 fn is_iso_date(s: &str) -> bool {
-    crate::frontmatter::is_date(s) && s.len() == 10
+    crate::frontmatter::is_date(s) && s.len() == ISO_DATE_LEN
 }
 
 fn is_time(s: &str) -> bool {
@@ -145,7 +147,10 @@ fn is_reminder(s: &str) -> bool {
     if is_iso_date(s) {
         return true;
     }
-    s.len() > 11 && is_iso_date(&s[..10]) && matches!(s.as_bytes()[10], b' ' | b'T') && is_time(&s[11..])
+    s.len() > ISO_DATE_LEN + 1
+        && is_iso_date(&s[..ISO_DATE_LEN])
+        && matches!(s.as_bytes()[ISO_DATE_LEN], b' ' | b'T')
+        && is_time(&s[ISO_DATE_LEN + 1..])
 }
 
 fn block_id_start(s: &str) -> Option<usize> {
@@ -200,7 +205,7 @@ fn field_ending_at(line: &str, start_limit: usize, end: usize) -> Option<FieldSp
         return Some(FieldSpan { field: None, range: start_limit + sp + 1..end, value: s[sp + 2..].to_string(), format: Format::Emoji });
     }
     let mut best: Option<(usize, &str)> = None;
-    for e in ["📅", "📆", "🗓", "⏳", "⌛", "🛫", "✅", "➕", "🔁", "⏰"].into_iter().chain(OTHER_EMOJI) {
+    for e in ["📅", "📆", "🗓", "⏳", "⌛", "🛫", "✅", "➕", "🔁", "⏰"].into_iter().chain(EMOJI_KEPT_BUT_NOT_USED) {
         if let Some(p) = s.rfind(e)
             && best.is_none_or(|(b, _)| p > b)
         {
@@ -227,7 +232,8 @@ pub fn field_spans(line: &str, body: usize) -> Vec<FieldSpan> {
     let mut out = Vec::new();
     while end > body {
         let Some(f) = field_ending_at(line, body, end) else { break };
-        if f.range.start <= body && f.field.is_none() {
+        let is_the_description = f.range.start <= body && f.field.is_none();
+        if is_the_description {
             break;
         }
         end = line[..f.range.start].trim_end().len();
@@ -333,7 +339,8 @@ fn time_block(s: &str) -> Option<((String, String), usize)> {
         let used = used + s[used..].len() - s[used..].trim_start().len();
         return Some(((first.into(), end.into()), used));
     }
-    (!t.is_empty()).then(|| ((first.into(), String::new()), s.len() - t.len()))
+    let has_text_after = !t.is_empty();
+    has_text_after.then(|| ((first.into(), String::new()), s.len() - t.len()))
 }
 
 pub fn format_field(field: Field, value: &str, format: Format) -> String {
@@ -345,6 +352,25 @@ pub fn format_field(field: Field, value: &str, format: Format) -> String {
     }
 }
 
+fn remove_with_one_space(line: &str, field: &Range<usize>) -> String {
+    let (mut a, mut b) = (field.start, field.end);
+    if line[..a].ends_with(' ') {
+        a -= 1;
+    } else if line[b..].starts_with(' ') {
+        b += 1;
+    }
+    format!("{}{}", &line[..a], &line[b..])
+}
+
+fn after_the_other_fields_and_before_a_block_id(line: &str, body: usize, spans: &[FieldSpan]) -> usize {
+    let content_end = line.trim_end_matches(['\n', '\r']).len();
+    match (spans.last(), block_id_start(&line[body.min(content_end)..content_end])) {
+        (Some(l), _) => l.range.end,
+        (None, Some(b)) => line[..body + b].trim_end().len(),
+        (None, None) => line[..content_end].trim_end().len(),
+    }
+}
+
 pub fn set_field(line: &str, marker: usize, field: Field, value: Option<&str>, format: Format) -> String {
     let body = body_start(line, marker);
     let spans = field_spans(line, body);
@@ -352,22 +378,9 @@ pub fn set_field(line: &str, marker: usize, field: Field, value: Option<&str>, f
     let new_text = value.map(|v| format_field(field, v, existing.map_or(format, |e| e.format))).filter(|t| !t.is_empty());
     match (existing, new_text) {
         (Some(e), Some(t)) => format!("{}{t}{}", &line[..e.range.start], &line[e.range.end..]),
-        (Some(e), None) => {
-            let (mut a, mut b) = (e.range.start, e.range.end);
-            if line[..a].ends_with(' ') {
-                a -= 1;
-            } else if line[b..].starts_with(' ') {
-                b += 1;
-            }
-            format!("{}{}", &line[..a], &line[b..])
-        }
+        (Some(e), None) => remove_with_one_space(line, &e.range),
         (None, Some(t)) => {
-            let content_end = line.trim_end_matches(['\n', '\r']).len();
-            let at = match (spans.last(), block_id_start(&line[body.min(content_end)..content_end])) {
-                (Some(l), _) => l.range.end,
-                (None, Some(b)) => line[..body + b].trim_end().len(),
-                (None, None) => line[..content_end].trim_end().len(),
-            };
+            let at = after_the_other_fields_and_before_a_block_id(line, body, &spans);
             let sep = if at > 0 && !line[..at].ends_with(' ') { " " } else { "" };
             format!("{}{sep}{t}{}", &line[..at], &line[at..])
         }
@@ -398,22 +411,9 @@ pub fn set_inline_field(line: &str, marker: usize, key: &str, value: Option<&str
             let (open, close) = if line[e.range.clone()].starts_with('(') { ('(', ')') } else { ('[', ']') };
             format!("{}{open}{k}:: {}{close}{}", &line[..e.range.start], v.trim(), &line[e.range.end..])
         }
-        (Some(e), None) => {
-            let (mut a, mut b) = (e.range.start, e.range.end);
-            if line[..a].ends_with(' ') {
-                a -= 1;
-            } else if line[b..].starts_with(' ') {
-                b += 1;
-            }
-            format!("{}{}", &line[..a], &line[b..])
-        }
+        (Some(e), None) => remove_with_one_space(line, &e.range),
         (None, Some(v)) => {
-            let content_end = line.trim_end_matches(['\n', '\r']).len();
-            let at = match (spans.last(), block_id_start(&line[body.min(content_end)..content_end])) {
-                (Some(l), _) => l.range.end,
-                (None, Some(b)) => line[..body + b].trim_end().len(),
-                (None, None) => line[..content_end].trim_end().len(),
-            };
+            let at = after_the_other_fields_and_before_a_block_id(line, body, &spans);
             let sep = if at > 0 && !line[..at].ends_with(' ') { " " } else { "" };
             let after = &line[at..];
             let gap = if after.starts_with(' ') || after.trim_end_matches(['\n', '\r']).is_empty() { "" } else { " " };
@@ -505,9 +505,13 @@ mod tests {
         assert_eq!((t.due.as_deref(), t.priority, t.recurrence.as_deref()), (Some("2026-12-01"), Some(3), Some("every week")));
         assert_eq!(t.reminder.as_deref(), Some("2026-11-30 08:15"));
         let t = parse("- [ ] Call Bo #work 📅 2026-12-01 🆔 abc #home ⛔ xyz ^blk-1");
-        assert_eq!((t.text.as_str(), t.due.as_deref()), ("Call Bo #work #home", Some("2026-12-01")));
+        assert_eq!(
+            (t.text.as_str(), t.due.as_deref()),
+            ("Call Bo #work #home", Some("2026-12-01")),
+            "unused fields and tags among the fields are skipped over"
+        );
         let t = parse("- [ ] Buy a 📅 calendar");
-        assert_eq!((t.text.as_str(), t.due, t.meta_range), ("Buy a 📅 calendar", None, None));
+        assert_eq!((t.text.as_str(), t.due, t.meta_range), ("Buy a 📅 calendar", None, None), "an emoji without a valid value stays text");
         let t = parse("- [ ] Read #book");
         assert_eq!((t.text.as_str(), t.meta_range), ("Read #book", None));
         let t = parse("- [ ] Bad date 📅 2026-13");

@@ -105,13 +105,15 @@ impl FrontMatter {
     }
 }
 
+const WHOLE_NUMBERS_ARE_EXACT_BELOW: f64 = 4_503_599_627_370_496.0;
+
 pub fn parse_goal(s: &str) -> Option<usize> {
     let s: String = s.trim().chars().filter(|c| !matches!(c, ',' | '_')).collect();
     if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     let n = s.parse::<f64>().ok().filter(|n| n.is_finite())?.round();
-    (1.0..4_503_599_627_370_496.0).contains(&n).then_some(n as usize)
+    (1.0..WHOLE_NUMBERS_ARE_EXACT_BELOW).contains(&n).then_some(n as usize)
 }
 
 fn unquote(s: &str) -> String {
@@ -181,7 +183,7 @@ struct Line<'a> {
     end: usize,
     indent: usize,
     text: &'a str,
-    full: &'a str,
+    without_newline: &'a str,
 }
 
 impl Line<'_> {
@@ -206,14 +208,14 @@ enum Shape {
     BlockList,
     BlockMap,
     BlockScalar,
-    Raw,
+    KeptAsText,
     Empty,
 }
 
 #[derive(Debug, Clone)]
 struct Entry {
     key: String,
-    line: usize,
+    key_line: usize,
     end: usize,
     indent: usize,
     value: Value,
@@ -223,8 +225,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn opaque(&self) -> bool {
-        self.shape == Shape::Raw || self.capped
+    fn is_kept_as_text(&self) -> bool {
+        self.shape == Shape::KeptAsText || self.capped
     }
 }
 
@@ -249,21 +251,29 @@ impl std::error::Error for Refused {}
 struct Doc<'a> {
     lines: Vec<Line<'a>>,
     entries: Vec<Entry>,
-    close: usize,
+    closing_fence: usize,
     block_end: usize,
     nl: &'static str,
-    unit: usize,
+    indent_step: usize,
 }
 
-fn split_key(text: &str, strict: bool) -> Option<(String, &str)> {
+#[derive(Clone, Copy)]
+enum Separator {
+    ColonThenSpace,
+    AnyColon,
+}
+
+fn split_key(text: &str, separator: Separator) -> Option<(String, &str)> {
     if let Some(q) = text.chars().next().filter(|c| *c == '"' || *c == '\'') {
         let close = text[1..].find(q)? + 1;
         let rest = text[close + 1..].trim_start();
         let val = rest.strip_prefix(':')?;
         return Some((unquote(&text[..=close]), val.trim()));
     }
-    let at =
-        text.find(": ").or_else(|| text.ends_with(':').then(|| text.len() - 1)).or_else(|| if strict { None } else { text.find(':') })?;
+    let at = text.find(": ").or_else(|| text.ends_with(':').then(|| text.len() - 1)).or_else(|| match separator {
+        Separator::ColonThenSpace => None,
+        Separator::AnyColon => text.find(':'),
+    })?;
     let key = text[..at].trim();
     if key.is_empty() {
         return None;
@@ -299,6 +309,8 @@ fn split_flow(s: &str) -> Vec<(Range<usize>, &str)> {
     out
 }
 
+const DEFAULT_INDENT_STEP: usize = 2;
+
 const MAX_NESTING: usize = 64;
 
 fn parse_inline(v: &str) -> (Value, Shape, bool) {
@@ -320,7 +332,7 @@ fn parse_inline_at(v: &str, depth: usize, capped: &mut bool) -> (Value, Shape) {
     if v.len() >= 2 && v.starts_with('{') && v.ends_with('}') {
         let mut m = BTreeMap::new();
         for (_, part) in split_flow(&v[1..v.len() - 1]) {
-            match split_key(part, false) {
+            match split_key(part, Separator::AnyColon) {
                 Some((k, val)) => {
                     m.insert(k, parse_inline_at(val, depth + 1, capped).0);
                 }
@@ -359,7 +371,7 @@ fn parse_seq(lines: &[Line<'_>], j: usize) -> (Value, Shape, usize) {
         if l.indent == item_indent {
             let t = l.item_text();
             let quoted = t.starts_with(['"', '\'']);
-            if !quoted && (split_key(t, true).is_some() || t.starts_with(['[', '{', '|', '>', '-'])) {
+            if !quoted && (split_key(t, Separator::ColonThenSpace).is_some() || t.starts_with(['[', '{', '|', '>', '-'])) {
                 complex = true;
             }
             items.push(unquote(t));
@@ -370,11 +382,24 @@ fn parse_seq(lines: &[Line<'_>], j: usize) -> (Value, Shape, usize) {
         k += 1;
     }
     if complex {
-        let raw: Vec<&str> = lines[j..=last].iter().map(|l| l.full).collect();
-        (Value::Str(raw.join("\n")), Shape::Raw, last + 1)
+        let raw: Vec<&str> = lines[j..=last].iter().map(|l| l.without_newline).collect();
+        (Value::Str(raw.join("\n")), Shape::KeptAsText, last + 1)
     } else {
         (Value::List(items), Shape::BlockList, last + 1)
     }
+}
+
+fn text_indented_past(indent: usize, lines: &[Line<'_>], first: usize) -> (String, usize) {
+    let mut last = first;
+    let mut k = first;
+    while k < lines.len() && (lines[k].is_blank_or_comment() || lines[k].indent > indent) {
+        if !lines[k].is_blank_or_comment() {
+            last = k;
+        }
+        k += 1;
+    }
+    let raw: Vec<&str> = lines[first..=last].iter().map(|l| l.without_newline).collect();
+    (raw.join("\n"), last + 1)
 }
 
 fn parse_entries(lines: &[Line<'_>], i: usize, indent: usize) -> (Vec<Entry>, usize) {
@@ -392,7 +417,7 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
         if l.indent < indent {
             break;
         }
-        let split = (l.indent == indent && !l.is_item()).then(|| split_key(l.text, false)).flatten();
+        let split = (l.indent == indent && !l.is_item()).then(|| split_key(l.text, Separator::AnyColon)).flatten();
         let Some((key, val)) = split else {
             if let Some(prev) = out.last_mut() {
                 let prev: &mut Entry = prev;
@@ -403,7 +428,7 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
         };
         let mut e = Entry {
             key,
-            line: i,
+            key_line: i,
             end: i + 1,
             indent,
             value: Value::Str(String::new()),
@@ -424,7 +449,7 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
             let body = if last > i { body } else { &[] };
             let min = body.iter().filter(|l| !l.text.is_empty()).map(|l| l.indent).min().unwrap_or(0);
             let parts: Vec<&str> =
-                body.iter().map(|l| if l.text.is_empty() { "" } else { l.full.get(min..).unwrap_or("").trim_end() }).collect();
+                body.iter().map(|l| if l.text.is_empty() { "" } else { l.without_newline.get(min..).unwrap_or("").trim_end() }).collect();
             let joined = if val.starts_with('>') { parts.join(" ") } else { parts.join("\n") };
             e.value = Value::Str(joined.trim_end().to_string());
             e.shape = Shape::BlockScalar;
@@ -441,17 +466,9 @@ fn parse_entries_at(lines: &[Line<'_>], mut i: usize, indent: usize, depth: usiz
                     i = end;
                 }
                 Some(j) if lines[j].indent > indent && depth + 1 >= MAX_NESTING => {
-                    let mut last = j;
-                    let mut k = j;
-                    while k < lines.len() && (lines[k].is_blank_or_comment() || lines[k].indent > indent) {
-                        if !lines[k].is_blank_or_comment() {
-                            last = k;
-                        }
-                        k += 1;
-                    }
-                    let raw: Vec<&str> = lines[j..=last].iter().map(|l| l.full).collect();
-                    (e.value, e.shape, e.end) = (Value::Str(raw.join("\n")), Shape::Raw, last + 1);
-                    i = last + 1;
+                    let (text, end) = text_indented_past(indent, lines, j);
+                    (e.value, e.shape, e.end) = (Value::Str(text), Shape::KeptAsText, end);
+                    i = end;
                 }
                 Some(j) if lines[j].indent > indent => {
                     let (children, next) = parse_entries_at(lines, j, lines[j].indent, depth + 1);
@@ -529,12 +546,13 @@ fn parse_doc(src: &str) -> Option<Doc<'_>> {
             let full = raw.trim_end_matches(['\n', '\r']);
             let t = full.trim_end();
             let indent = full.len() - full.trim_start_matches([' ', '\t']).len();
-            Some(Line { start, end: start + raw.len(), indent, text: t.trim_start(), full })
+            Some(Line { start, end: start + raw.len(), indent, text: t.trim_start(), without_newline: full })
         })
         .collect();
     let (entries, _) = parse_entries(&lines, 0, 0);
-    let unit = entries.iter().find_map(|e| e.children.first().map(|c| c.indent - e.indent)).filter(|u| *u > 0).unwrap_or(2);
-    Some(Doc { lines, entries, close: f.close.start, block_end: f.close.end, nl: f.nl, unit })
+    let indent_step =
+        entries.iter().find_map(|e| e.children.first().map(|c| c.indent - e.indent)).filter(|u| *u > 0).unwrap_or(DEFAULT_INDENT_STEP);
+    Some(Doc { lines, entries, closing_fence: f.close.start, block_end: f.close.end, nl: f.nl, indent_step })
 }
 
 pub fn parse(src: &str) -> Option<FrontMatter> {
@@ -667,16 +685,16 @@ pub fn yaml_depth_ok(text: &str) -> bool {
             stack.pop();
         }
         stack.push(indent);
-        let mut runs = 0usize;
+        let mut nested_on_this_line = 0usize;
         let mut rest = body;
         while let Some(tail) = rest.strip_prefix(['-', '?', ':']) {
             if !(tail.is_empty() || tail.starts_with([' ', '\t'])) {
                 break;
             }
-            runs += 1;
+            nested_on_this_line += 1;
             rest = tail.trim_start_matches([' ', '\t']);
         }
-        if stack.len() + runs.saturating_sub(1) > MAX_YAML_DEPTH {
+        if stack.len() + nested_on_this_line.saturating_sub(1) > MAX_YAML_DEPTH {
             return false;
         }
     }
@@ -729,14 +747,14 @@ pub fn format_field(key: &str, value: &Value) -> String {
     }
 }
 
-fn format_entry(key: &str, value: &Value, indent: usize, unit: usize, nl: &str) -> String {
+fn format_entry(key: &str, value: &Value, indent: usize, indent_step: usize, nl: &str) -> String {
     let pad = " ".repeat(indent);
     let key = yaml_scalar(key);
     match value {
         Value::Map(m) if !m.is_empty() => {
             let mut s = format!("{pad}{key}:{nl}");
             for (k, v) in m {
-                s.push_str(&format_entry(k, v, indent + unit, unit, nl));
+                s.push_str(&format_entry(k, v, indent + indent_step, indent_step, nl));
             }
             s
         }
@@ -744,12 +762,12 @@ fn format_entry(key: &str, value: &Value, indent: usize, unit: usize, nl: &str) 
     }
 }
 
-fn format_chain(path: &[&str], value: &Value, indent: usize, unit: usize, nl: &str) -> String {
+fn format_chain(path: &[&str], value: &Value, indent: usize, indent_step: usize, nl: &str) -> String {
     match path {
         [] => String::new(),
-        [leaf] => format_entry(leaf, value, indent, unit, nl),
+        [leaf] => format_entry(leaf, value, indent, indent_step, nl),
         [head, rest @ ..] => {
-            format!("{}{}:{nl}{}", " ".repeat(indent), yaml_scalar(head), format_chain(rest, value, indent + unit, unit, nl))
+            format!("{}{}:{nl}{}", " ".repeat(indent), yaml_scalar(head), format_chain(rest, value, indent + indent_step, indent_step, nl))
         }
     }
 }
@@ -764,7 +782,7 @@ fn flow_item(i: &str) -> String {
 }
 
 fn entry_range(doc: &Doc<'_>, e: &Entry) -> Range<usize> {
-    doc.lines[e.line].start..doc.lines[e.end - 1].end
+    doc.lines[e.key_line].start..doc.lines[e.end - 1].end
 }
 
 fn find_path<'d>(doc: &'d Doc<'_>, path: &[&str]) -> Option<Vec<&'d Entry>> {
@@ -798,7 +816,7 @@ pub fn set_field(src: &str, key: &str, value: &Value) -> Edit {
                 let line = format_field(key, value).replace('\n', doc.nl);
                 replace_lines(src, entry_range(&doc, e), line, doc.nl)
             }
-            None => Edit { range: doc.close..doc.close, text: format_field(key, value).replace('\n', doc.nl) },
+            None => Edit { range: doc.closing_fence..doc.closing_fence, text: format_field(key, value).replace('\n', doc.nl) },
         },
     }
 }
@@ -830,26 +848,26 @@ pub fn set_field_path(src: &str, path: &[&str], value: &Value) -> Result<Edit, R
         return Ok(set_field(src, path.first().copied().unwrap_or_default(), value));
     }
     let Some(doc) = parse_doc(src) else {
-        return Ok(Edit { range: 0..0, text: format!("---\n{}---\n", format_chain(path, value, 0, 2, "\n")) });
+        return Ok(Edit { range: 0..0, text: format!("---\n{}---\n", format_chain(path, value, 0, DEFAULT_INDENT_STEP, "\n")) });
     };
-    let (nl, unit) = (doc.nl, doc.unit);
+    let (nl, indent_step) = (doc.nl, doc.indent_step);
     let mut entries = &doc.entries;
-    let (mut insert_at, mut indent) = (doc.close, 0);
+    let (mut insert_at, mut indent) = (doc.closing_fence, 0);
     for (depth, key) in path.iter().enumerate() {
         let last = depth + 1 == path.len();
         let Some(e) = entries.iter().rev().find(|e| e.key == *key) else {
-            return Ok(Edit { range: insert_at..insert_at, text: format_chain(&path[depth..], value, indent, unit, nl) });
+            return Ok(Edit { range: insert_at..insert_at, text: format_chain(&path[depth..], value, indent, indent_step, nl) });
         };
         if last {
-            return Ok(replace_lines(src, entry_range(&doc, e), format_entry(key, value, e.indent, unit, nl), nl));
+            return Ok(replace_lines(src, entry_range(&doc, e), format_entry(key, value, e.indent, indent_step, nl), nl));
         }
         if e.shape == Shape::BlockMap {
-            indent = e.children.first().map_or(e.indent + unit, |c| c.indent);
+            indent = e.children.first().map_or(e.indent + indent_step, |c| c.indent);
             insert_at = doc.lines[e.end - 1].end;
             entries = &e.children;
             continue;
         }
-        if e.opaque() {
+        if e.is_kept_as_text() {
             return Err(Refused { path: path.join(".") });
         }
         let mut merged = match &e.value {
@@ -861,7 +879,7 @@ pub fn set_field_path(src: &str, path: &[&str], value: &Value) -> Result<Edit, R
         let text = if e.shape == Shape::FlowMap {
             format!("{}{}: {}{nl}", " ".repeat(e.indent), yaml_scalar(key), merged.flow())
         } else {
-            format_entry(key, &merged, e.indent, unit, nl)
+            format_entry(key, &merged, e.indent, indent_step, nl)
         };
         return Ok(replace_lines(src, entry_range(&doc, e), text, nl));
     }
@@ -874,12 +892,12 @@ pub fn remove_field(src: &str, key: &str) -> Option<Edit> {
 
 pub fn remove_field_path(src: &str, path: &[&str]) -> Result<Option<Edit>, Refused> {
     let Some(doc) = parse_doc(src) else { return Ok(None) };
-    let (nl, unit) = (doc.nl, doc.unit);
+    let (nl, indent_step) = (doc.nl, doc.indent_step);
     for depth in 0..path.len() {
         let Some(chain) = find_path(&doc, &path[..=depth]) else { return Ok(None) };
         let e = chain[depth];
         if depth + 1 < path.len() && e.shape != Shape::BlockMap {
-            if e.opaque() {
+            if e.is_kept_as_text() {
                 return Err(Refused { path: path.join(".") });
             }
             let Value::Map(mut m) = e.value.clone() else { return Ok(None) };
@@ -890,7 +908,7 @@ pub fn remove_field_path(src: &str, path: &[&str]) -> Result<Option<Edit>, Refus
             let text = if e.shape == Shape::FlowMap {
                 format!("{}{}: {}{nl}", " ".repeat(e.indent), yaml_scalar(&e.key), v.flow())
             } else {
-                format_entry(&e.key, &v, e.indent, unit, nl)
+                format_entry(&e.key, &v, e.indent, indent_step, nl)
             };
             return Ok(Some(replace_lines(src, entry_range(&doc, e), text, nl)));
         }
@@ -931,7 +949,7 @@ pub fn rename_field_path(src: &str, path: &[&str], new_key: &str) -> Result<Opti
         let Some(chain) = find_path(&doc, &path[..=depth]) else { return Ok(None) };
         let e = chain[depth];
         if depth + 1 < path.len() && e.shape != Shape::BlockMap {
-            if e.opaque() {
+            if e.is_kept_as_text() {
                 return Err(Refused { path: path.join(".") });
             }
             let Value::Map(mut m) = e.value.clone() else { return Ok(None) };
@@ -947,7 +965,7 @@ pub fn rename_field_path(src: &str, path: &[&str], new_key: &str) -> Result<Opti
 
 fn rename_leaf(src: &str, doc: &Doc<'_>, path: &[&str], new_key: &str) -> Option<Edit> {
     let leaf = *find_path(doc, path)?.last()?;
-    let line = &doc.lines[leaf.line];
+    let line = &doc.lines[leaf.key_line];
     let key_start = line.start + leaf.indent;
     let body = &src[key_start..line.end];
     let key_len = if body.starts_with(['"', '\'']) {
@@ -992,8 +1010,8 @@ pub fn edit_list_items(src: &str, path: &[&str], mut f: impl FnMut(&str) -> Item
         Shape::BlockList => {
             let mut out = String::new();
             let mut kept = 0;
-            let item_indent = doc.lines[e.line + 1..e.end].iter().find(|l| l.is_item()).map_or(e.indent, |l| l.indent);
-            for (i, l) in doc.lines[e.line..e.end].iter().enumerate() {
+            let item_indent = doc.lines[e.key_line + 1..e.end].iter().find(|l| l.is_item()).map_or(e.indent, |l| l.indent);
+            for (i, l) in doc.lines[e.key_line..e.end].iter().enumerate() {
                 let raw = &src[l.start..l.end];
                 if i == 0 || !l.is_item() || l.indent != item_indent {
                     out.push_str(raw);
@@ -1007,9 +1025,9 @@ pub fn edit_list_items(src: &str, path: &[&str], mut f: impl FnMut(&str) -> Item
                     ItemChange::Replace(s) => {
                         changed = true;
                         kept += 1;
-                        let ending = &raw[l.full.len()..];
-                        let dash = l.full.find('-').unwrap_or(0);
-                        let _ = write!(out, "{}- {}{ending}", &l.full[..dash], yaml_scalar(&s));
+                        let ending = &raw[l.without_newline.len()..];
+                        let dash = l.without_newline.find('-').unwrap_or(0);
+                        let _ = write!(out, "{}- {}{ending}", &l.without_newline[..dash], yaml_scalar(&s));
                     }
                     ItemChange::Remove => changed = true,
                 }
@@ -1024,8 +1042,8 @@ pub fn edit_list_items(src: &str, path: &[&str], mut f: impl FnMut(&str) -> Item
             Some(Edit { range: entry_range(&doc, e), text: out })
         }
         Shape::FlowList | Shape::Scalar => {
-            let line = &doc.lines[e.line];
-            let text = line.full;
+            let line = &doc.lines[e.key_line];
+            let text = line.without_newline;
             let colon = split_key_offset(text)?;
             let after = &text[colon + 1..];
             let value_off = colon + 1 + (after.len() - after.trim_start().len());
@@ -1086,32 +1104,39 @@ fn block_item(item: &str, indent: usize, nl: &str) -> String {
 pub fn append_list_item(src: &str, key: &str, item: &str) -> Option<Edit> {
     let key = clean_key(key);
     let Some(doc) = parse_doc(src) else {
-        return Some(Edit { range: 0..0, text: format!("---\n{}:\n{}---\n", yaml_scalar(&key), block_item(item, 2, "\n")) });
+        return Some(Edit {
+            range: 0..0,
+            text: format!("---\n{}:\n{}---\n", yaml_scalar(&key), block_item(item, DEFAULT_INDENT_STEP, "\n")),
+        });
     };
     let nl = doc.nl;
     let Some(e) = doc.entries.iter().rev().find(|e| e.key == key) else {
-        return Some(Edit { range: doc.close..doc.close, text: format!("{}:{nl}{}", yaml_scalar(&key), block_item(item, doc.unit, nl)) });
+        return Some(Edit {
+            range: doc.closing_fence..doc.closing_fence,
+            text: format!("{}:{nl}{}", yaml_scalar(&key), block_item(item, doc.indent_step, nl)),
+        });
     };
     let range = entry_range(&doc, e);
     match e.shape {
-        Shape::BlockList | Shape::Raw => {
-            let indent = doc.lines[e.line + 1..e.end].iter().find(|l| l.is_item()).map_or(e.indent + doc.unit, |l| l.indent);
-            let last = doc.lines[e.line..e.end].iter().rev().find(|l| !l.is_blank_or_comment()).map_or(range.end, |l| l.end);
+        Shape::BlockList | Shape::KeptAsText => {
+            let indent = doc.lines[e.key_line + 1..e.end].iter().find(|l| l.is_item()).map_or(e.indent + doc.indent_step, |l| l.indent);
+            let end_of_last_item =
+                doc.lines[e.key_line..e.end].iter().rev().find(|l| !l.is_blank_or_comment()).map_or(range.end, |l| l.end);
             let text = block_item(item, indent, nl);
-            let text = if src[..last].ends_with('\n') { text } else { format!("{nl}{text}") };
-            Some(Edit { range: last..last, text })
+            let text = if src[..end_of_last_item].ends_with('\n') { text } else { format!("{nl}{text}") };
+            Some(Edit { range: end_of_last_item..end_of_last_item, text })
         }
         Shape::Empty | Shape::FlowList | Shape::Scalar => {
             let items: Vec<String> = match (&e.shape, &e.value) {
                 (Shape::FlowList, _) => {
-                    let line = doc.lines[e.line].text;
+                    let line = doc.lines[e.key_line].text;
                     let v = line[split_key_offset(line)? + 1..].trim();
                     split_flow(&v[1..v.len() - 1]).into_iter().map(|(_, s)| s.to_string()).collect()
                 }
                 (Shape::Scalar, Value::Str(s)) if !s.trim().is_empty() => return None,
                 _ => Vec::new(),
             };
-            let indent = e.indent + doc.unit;
+            let indent = e.indent + doc.indent_step;
             let mut text = format!("{}{}:{nl}", " ".repeat(e.indent), yaml_scalar(&e.key));
             for i in items {
                 text.push_str(&block_item(&i, indent, nl));
@@ -1175,7 +1200,7 @@ mod tests {
             assert_eq!(parse(&out).unwrap().get("a"), Some(&Value::Str(v.into())), "{v:?} -> {out:?}");
         }
         assert_eq!(set_field("", "a", &Value::Str(" A".into())).apply(""), "---\na: \" A\"\n---\n");
-        assert_eq!(yaml_scalar("A"), "A");
+        assert_eq!(yaml_scalar("A"), "A", "a value without edge spaces is not quoted");
         assert_eq!(yaml_scalar("x: y"), "\"x: y\"");
     }
 
@@ -1186,7 +1211,7 @@ mod tests {
         let keys: Vec<&str> = all.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["trust", "name", "trust"]);
         assert_eq!(all[0].1, Value::Str("untrusted".into()));
-        assert_eq!(parse(src).unwrap().get("trust"), Some(&Value::Str("trusted".into())));
+        assert_eq!(parse(src).unwrap().get("trust"), Some(&Value::Str("trusted".into())), "`parse` keeps the last of two");
         assert_eq!(fields_in_order("no front matter"), []);
     }
 
@@ -1216,9 +1241,9 @@ mod tests {
             .join()
             .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        let fm = parse("---\na:\n  b:\n    c: 1\nd: {e: {f: 2}}\n---\n").unwrap();
-        assert_eq!(fm.fields["a"].flow(), "{b: {c: 1}}");
-        assert_eq!(fm.fields["d"].flow(), "{e: {f: 2}}");
+        let ordinary = parse("---\na:\n  b:\n    c: 1\nd: {e: {f: 2}}\n---\n").unwrap();
+        assert_eq!(ordinary.fields["a"].flow(), "{b: {c: 1}}");
+        assert_eq!(ordinary.fields["d"].flow(), "{e: {f: 2}}");
     }
 
     #[test]
@@ -1255,12 +1280,12 @@ mod tests {
         assert_eq!(remove_field("---\nk: v\n---\nbody", "k").unwrap().apply("---\nk: v\n---\nbody"), "body");
         for tricky in ["a: b # c", "say \"hi\": now", "back\\slash: x"] {
             let out = set_field(src, "note", &Value::Str(tricky.into())).apply(src);
-            assert_eq!(parse(&out).unwrap().get("note").and_then(Value::as_str), Some(tricky));
+            assert_eq!(parse(&out).unwrap().get("note").and_then(Value::as_str), Some(tricky), "{tricky:?} reads back");
         }
     }
 
     #[test]
-    fn appends_list_items_keeping_other_bytes() {
+    fn appended_list_items_keep_other_bytes_and_flow_or_empty_lists_become_block_lists() {
         let entry = "start: 2026-11-06T10:00:00+01:00\nend: 2026-11-06T10:30:00+01:00";
         let src = "---\ntype: task\ntime_entries:\n    - start: 2026-11-05T09:00:00+01:00   # morning\n      end: 2026-11-05T09:20:00+01:00\ndue: 2026-11-30\n---\nbody\n";
         let out = append_list_item(src, "time_entries", entry).unwrap().apply(src);
@@ -1279,8 +1304,12 @@ mod tests {
         let src = "---\ntags: [x, \"y, z\"]\n---\n";
         assert_eq!(append_list_item(src, "tags", "a").unwrap().apply(src), "---\ntags:\n  - x\n  - \"y, z\"\n  - a\n---\n");
         let src = "---\ntags:\n  - x\n\n# c\nk: v\n---\n";
-        assert_eq!(append_list_item(src, "tags", "a").unwrap().apply(src), "---\ntags:\n  - x\n  - a\n\n# c\nk: v\n---\n");
-        assert!(append_list_item("---\nk: text\n---\n", "k", "a").is_none());
+        assert_eq!(
+            append_list_item(src, "tags", "a").unwrap().apply(src),
+            "---\ntags:\n  - x\n  - a\n\n# c\nk: v\n---\n",
+            "the blank line and the comment after the list stay where they are"
+        );
+        assert!(append_list_item("---\nk: text\n---\n", "k", "a").is_none(), "a text is not a list");
         assert_eq!(append_list_item("body", "k", "a").unwrap().apply("body"), "---\nk:\n  - a\n---\nbody");
         assert_eq!(field_text("---\na: 1\nb:\n  - x\n---\n", "b"), Some("b:\n  - x\n"));
     }
@@ -1360,7 +1389,7 @@ mod tests {
         assert_eq!(parse(&out).unwrap().tags(), ["a"], "{out}");
         assert_eq!(parse(&out).unwrap().get("k tags"), Some(&s("x")), "{out}");
         let fm = parse("---\nq: \"a\\nb \\u00e9 \\\\ \\\" C:\\q\"\n---\n").unwrap();
-        assert_eq!(fm.get("q"), Some(&s("a\nb é \\ \" C:\\q")));
+        assert_eq!(fm.get("q"), Some(&s("a\nb é \\ \" C:\\q")), "an unknown escape (`\\q`) stays as written");
     }
 
     #[test]
@@ -1396,17 +1425,20 @@ mod tests {
         assert_eq!(parse(&out).unwrap().get_path("author.name"), Some(&s("Ada Lovelace")));
 
         let out = set_field_path(NESTED, &["author", "address", "zip"], &s("N1")).unwrap().apply(NESTED);
-        assert!(out.contains("    city: London\n    zip: N1\n\ntags:"), "{out}");
+        assert!(
+            out.contains("    city: London\n    zip: N1\n\ntags:"),
+            "a new leaf goes last in its map, indented like its siblings: {out}"
+        );
         let out = set_field_path(NESTED, &["review", "by", "name"], &s("Bo")).unwrap().apply(NESTED);
-        assert!(out.contains("title: T\nreview:\n  by:\n    name: Bo\n---\n"), "{out}");
+        assert!(out.contains("title: T\nreview:\n  by:\n    name: Bo\n---\n"), "missing parents are created: {out}");
         assert_eq!(parse(&out).unwrap().get_path("review.by.name"), Some(&s("Bo")));
         let out = set_field_path(NESTED, &["meta", "rev"], &s("3")).unwrap().apply(NESTED);
-        assert_eq!(changed_lines(NESTED, &out).1, vec!["meta: {by: [x, y], rev: 3}\n".to_string()]);
+        assert_eq!(changed_lines(NESTED, &out).1, vec!["meta: {by: [x, y], rev: 3}\n".to_string()], "an inline map stays inline");
         let out = set_field_path(NESTED, &["title", "main"], &s("T")).unwrap().apply(NESTED);
-        assert_eq!(parse(&out).unwrap().get_path("title.main"), Some(&s("T")));
+        assert_eq!(parse(&out).unwrap().get_path("title.main"), Some(&s("T")), "a text parent becomes a map");
         assert_eq!(set_field_path("body", &["a", "b"], &s("c")).unwrap().apply("body"), "---\na:\n  b: c\n---\nbody");
         let out = set_field_path(NESTED, &["author", "address"], &map(&[("city", s("Paris")), ("cc", s("FR"))])).unwrap().apply(NESTED);
-        assert!(out.contains("  address:\n    cc: FR\n    city: Paris\n\n"), "{out}");
+        assert!(out.contains("  address:\n    cc: FR\n    city: Paris\n\n"), "a map value is written as a block: {out}");
     }
 
     #[test]
@@ -1458,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn random_path_edits_keep_other_lines() {
+    fn random_path_edits_keep_every_byte_outside_the_edit() {
         let mut seed = 0x9e37_79b9_u64;
         let mut rnd = |n: usize| {
             seed ^= seed << 13;
@@ -1480,11 +1512,10 @@ mod tests {
             };
             let Some(edit) = edit else { continue };
             src = edit.apply(&src);
-            let fm = parse(&src).expect("still front matter");
+            assert!(parse(&src).is_some(), "still front matter: {src}");
             assert_eq!(&src[..edit.range.start], &before[..edit.range.start]);
             assert_eq!(&src[edit.range.start + edit.text.len()..], &before[edit.range.end..]);
             assert!(src.ends_with("---\nbody\n"));
-            let _ = fm;
         }
     }
 
@@ -1518,11 +1549,15 @@ mod tests {
         assert_eq!(err.path, "k.a.b");
         assert!(err.to_string().contains("k.a.b") && err.to_string().contains("the note is unchanged"), "{err}");
         let ok = format!("---\nk: {}x{}\n---\n", "{a: ".repeat(10), "}".repeat(10));
-        assert!(set_field_path(&ok, &["k", "a", "b"], &s("v")).is_ok());
+        assert!(set_field_path(&ok, &["k", "a", "b"], &s("v")).is_ok(), "a flow map within the limit is still edited");
         let out = set_field(&src, "k", &s("new")).apply(&src);
-        assert_eq!(out, src.replace(&format!("k: {}x{}", "{a: ".repeat(100), "}".repeat(100)), "k: new"));
+        assert_eq!(
+            out,
+            src.replace(&format!("k: {}x{}", "{a: ".repeat(100), "}".repeat(100)), "k: new"),
+            "the capped entry can be replaced whole"
+        );
         let out = set_field_path(&src, &["z"], &s("9")).unwrap().apply(&src);
-        assert_eq!(out, src.replacen("z: 1", "z: 9", 1));
+        assert_eq!(out, src.replacen("z: 1", "z: 9", 1), "the capped entry keeps its bytes");
         let out = remove_field(&src, "y").unwrap().apply(&src);
         assert_eq!(out, src.replace("y: 2\n", ""));
     }
@@ -1547,12 +1582,12 @@ mod tests {
         let out = edit.apply(&src);
         assert!(out.contains("leaf: 1\n") && out.len() > src.len(), "the capped text stays");
         let leaf = format!("{}leaf: 1\n", " ".repeat(200));
-        assert!(out.contains(&leaf));
+        assert!(out.contains(&leaf), "the capped text keeps its bytes");
         let p63 = block_path(64);
         let pr: Vec<&str> = p63.iter().map(String::as_str).collect();
-        assert!(rename_field_path(&src, &pr, "renamed").unwrap().is_some());
+        assert!(rename_field_path(&src, &pr, "renamed").unwrap().is_some(), "the capped entry can be renamed whole");
         let out = set_field(&src, "z", &s("2")).apply(&src);
-        assert_eq!(out, src.replacen("z: 1", "z: 2", 1));
+        assert_eq!(out, src.replacen("z: 1", "z: 2", 1), "the capped entry keeps its bytes");
     }
 
     #[test]
@@ -1632,16 +1667,19 @@ mod tests {
             maps.push_str("k:\n");
         }
         assert!(!yaml_depth_ok(&maps));
-        assert!(yaml_depth_ok(&format!("{}\n# c\n\n---\n{}", "k:\n".repeat(50), "k:\n".repeat(50))));
+        assert!(
+            yaml_depth_ok(&format!("{}\n# c\n\n---\n{}", "k:\n".repeat(50), "k:\n".repeat(50))),
+            "comments and blank lines are no level, and a document break starts over"
+        );
     }
 
     #[test]
     fn deep_yaml_reaches_no_recursive_parser() {
         use crate::linter::{Cx, Options, lint};
         let n = 100_000;
-        let maps: String = (0..1000).map(|d| " ".repeat(d) + "k:\n").collect();
+        let maps_within_memory: String = (0..1000).map(|d| " ".repeat(d) + "k:\n").collect();
         let bodies = [
-            maps,
+            maps_within_memory,
             format!("tags:\n  {}x\n", "- ".repeat(n)),
             format!("tags: {}x{}\n", "[".repeat(n), "]".repeat(n)),
             format!("k: {}x{}\n", "{a: ".repeat(n), "}".repeat(n)),
@@ -1655,7 +1693,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn(move || {
-                let opts = Options {
+                let only_front_matter_rules = Options {
                     heading_increment: false,
                     heading_style: crate::linter::HeadingStyle::Keep,
                     trailing_spaces: false,
@@ -1669,7 +1707,7 @@ mod tests {
                 for (note, body) in notes {
                     let _ = yaml_valid(&note);
                     let _ = parse(&note);
-                    let out = lint(&note, &opts, &Cx { stamp: "2026-11-10T09:30", edited: true });
+                    let out = lint(&note, &only_front_matter_rules, &Cx { stamp: "2026-11-10T09:30", edited: true });
                     assert_eq!(out.text, note, "a note too deep to check is left as it was");
                     assert!(load_yaml(&body).is_err(), "too deep to read, so refused or errored, never overflowed");
                 }

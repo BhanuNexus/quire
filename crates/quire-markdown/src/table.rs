@@ -59,6 +59,8 @@ fn pad(s: &str, width: usize, align: Align) -> String {
     }
 }
 
+const MIN_COLUMN_WIDTH: usize = ":-:".len();
+
 pub fn format(lines: &[&str]) -> Option<Vec<String>> {
     if lines.len() < 2 {
         return None;
@@ -66,7 +68,7 @@ pub fn format(lines: &[&str]) -> Option<Vec<String>> {
     let rows: Vec<Vec<String>> = lines.iter().map(|l| split_row(l)).collect();
     let aligns: Vec<Align> = rows[1].iter().map(|c| parse_align(c)).collect::<Option<_>>()?;
     let cols = rows.iter().map(Vec::len).max()?.max(aligns.len());
-    let mut widths = vec![3usize; cols];
+    let mut widths = vec![MIN_COLUMN_WIDTH; cols];
     for (i, row) in rows.iter().enumerate() {
         if i == 1 {
             continue;
@@ -151,7 +153,7 @@ mod tests {
         let out = format(&["|a|abc|abcd|", "|-|:-:|--:|", "|x|y|z|"]).unwrap();
         assert_eq!(out, vec!["| a   | abc | abcd |", "| --- | :-: | ---: |", "| x   |  y  |    z |"]);
         let out = format(&["|日本|b|", "|-|-|", "|c|d|"]).unwrap();
-        assert_eq!(out, vec!["| 日本 | b   |", "| ---- | --- |", "| c    | d   |"]);
+        assert_eq!(out, vec!["| 日本 | b   |", "| ---- | --- |", "| c    | d   |"], "a wide character counts as two columns");
     }
 
     #[test]

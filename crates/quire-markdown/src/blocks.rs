@@ -5,6 +5,15 @@ use std::ops::Range;
 
 use crate::syntax::{StyleRun, highlight};
 
+pub(crate) const MAX_FENCE_INDENT: usize = 3;
+pub(crate) const MIN_FENCE_RUN: usize = 3;
+
+struct OpenFence {
+    start: usize,
+    marker: u8,
+    run: usize,
+}
+
 pub fn verbatim_blocks(src: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -13,24 +22,27 @@ pub fn verbatim_blocks(src: &str) -> Vec<Range<usize>> {
         out.push(0..f.body_start());
         pos = f.body_start();
     }
-    let mut open: Option<(usize, u8, usize)> = None;
+    let mut open: Option<OpenFence> = None;
     while pos < src.len() {
         let end = memchr_newline(bytes, pos).map_or(src.len(), |i| i + 1);
         let line = &src[pos..end];
         let indent = line.bytes().take_while(|&b| b == b' ').count();
-        if indent <= 3 {
+        if indent <= MAX_FENCE_INDENT {
             let rest = &line.as_bytes()[indent..];
             let ch = rest.first().copied().unwrap_or(0);
             if ch == b'`' || ch == b'~' {
                 let n = rest.iter().take_while(|&&b| b == ch).count();
-                if n >= 3 {
+                if n >= MIN_FENCE_RUN {
                     match open {
                         None => {
-                            if !(ch == b'`' && rest[n..].contains(&b'`')) {
-                                open = Some((pos, ch, n));
+                            let backtick_in_info_string = ch == b'`' && rest[n..].contains(&b'`');
+                            if !backtick_in_info_string {
+                                open = Some(OpenFence { start: pos, marker: ch, run: n });
                             }
                         }
-                        Some((start, c, len)) if c == ch && n >= len && rest[n..].iter().all(u8::is_ascii_whitespace) => {
+                        Some(OpenFence { start, marker, run })
+                            if marker == ch && n >= run && rest[n..].iter().all(u8::is_ascii_whitespace) =>
+                        {
                             out.push(start..end);
                             open = None;
                         }
@@ -41,7 +53,7 @@ pub fn verbatim_blocks(src: &str) -> Vec<Range<usize>> {
         }
         pos = end;
     }
-    if let Some((start, _, _)) = open {
+    if let Some(OpenFence { start, .. }) = open {
         out.push(start..src.len());
     }
     out
@@ -56,7 +68,7 @@ fn containing(blocks: &[Range<usize>], pos: usize) -> Option<&Range<usize>> {
     blocks.get(i).filter(|b| b.start <= pos)
 }
 
-const SEARCH_LIMIT: usize = 64 * 1024;
+const PARAGRAPH_BREAK_SEARCH_LIMIT: usize = 64 * 1024;
 
 fn floor_boundary(src: &str, mut i: usize) -> usize {
     while !src.is_char_boundary(i) {
@@ -71,7 +83,7 @@ pub fn highlight_window(src: &str, window: Range<usize>, blocks: &[Range<usize>]
     if let Some(b) = containing(blocks, start) {
         start = b.start;
     } else {
-        let lo = floor_boundary(src, start.saturating_sub(SEARCH_LIMIT));
+        let lo = floor_boundary(src, start.saturating_sub(PARAGRAPH_BREAK_SEARCH_LIMIT));
         start = src[lo..start].rfind("\n\n").map_or(lo, |i| lo + i + 2);
         if let Some(b) = containing(blocks, start) {
             start = b.start;
@@ -80,7 +92,7 @@ pub fn highlight_window(src: &str, window: Range<usize>, blocks: &[Range<usize>]
     if let Some(b) = containing(blocks, end.saturating_sub(1).max(start)) {
         end = end.max(b.end);
     } else {
-        let hi = floor_boundary(src, (end + SEARCH_LIMIT).min(src.len()));
+        let hi = floor_boundary(src, (end + PARAGRAPH_BREAK_SEARCH_LIMIT).min(src.len()));
         end = src[end..hi].find("\n\n").map_or(hi, |i| end + i + 1);
     }
     let end = end.min(src.len());
@@ -149,6 +161,8 @@ pub enum FigureKind {
     Diagram,
 }
 
+const MAX_MATH_BLOCK_LINES: usize = 200;
+
 pub fn figures(src: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     if !src.contains("$$") && !src.contains("mermaid") {
@@ -197,7 +211,7 @@ pub fn figures(src: &str) -> Vec<Figure> {
             let mut body = vec![rest];
             let mut j = i + 1;
             let mut closed = false;
-            while j < lines.len() && j - i <= 200 {
+            while j < lines.len() && j - i <= MAX_MATH_BLOCK_LINES {
                 let l = lines[j].1.trim_end();
                 if let Some(before) = l.strip_suffix("$$") {
                     body.push(before);
@@ -239,6 +253,6 @@ mod figure_tests {
             (f[2].first_line, f[2].last_line, f[2].kind, f[2].source.as_str()),
             (13, 16, FigureKind::Diagram, "graph TD\n  A --> B")
         );
-        assert_eq!(figures("```mermaid\ngraph TD\n"), []);
+        assert_eq!(figures("```mermaid\ngraph TD\n"), [], "a block still being typed is no figure");
     }
 }

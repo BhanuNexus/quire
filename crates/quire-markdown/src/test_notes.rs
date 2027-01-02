@@ -3,8 +3,8 @@
 
 use proptest::prelude::*;
 
-pub(crate) fn cases(default: u32) -> u32 {
-    std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse::<u32>().ok()).map_or(default, |n| n.max(default))
+pub(crate) fn cases(at_least: u32) -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse::<u32>().ok()).map_or(at_least, |n| n.max(at_least))
 }
 
 pub(crate) fn fixture_notes() -> Vec<String> {
@@ -39,7 +39,7 @@ pub(crate) fn open_marks(n: usize) -> String {
     "== a ".repeat(n / 5)
 }
 
-pub(crate) fn dense_note(bytes: usize) -> String {
+pub(crate) fn nearly_all_verbatim_note(bytes: usize) -> String {
     use std::fmt::Write as _;
     let mut s = String::from("---\ntitle: Dense\n---\n");
     let mut i = 0;

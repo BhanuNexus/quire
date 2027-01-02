@@ -72,7 +72,7 @@ const PIECES: &[&str] = &[
     "snake_case",
 ];
 
-const WELL_FORMED: &[&str] = &[
+const PIECES_WITHOUT_LONE_MARKERS: &[&str] = &[
     "a",
     "bc",
     "word",
@@ -200,7 +200,8 @@ fn toggles_only_add_or_remove_markup() {
         }
         for (name, f) in OTHERS {
             let (out, _) = apply(&text, f(&buf, &sels));
-            if *name == "link" || *name == "numbers" || *name == "bullets" {
+            let may_drop_text = ["link", "numbers", "bullets"].contains(name);
+            if may_drop_text {
                 continue;
             }
             let mut got = out.chars().filter(|c| c.is_alphabetic());
@@ -217,7 +218,7 @@ fn toggling_twice_gives_the_original_back() {
     let mut rng = Rng(0x0011_7066);
     let mut checked = 0;
     for case in 0..20_000 {
-        let text = doc_of(&mut rng, WELL_FORMED);
+        let text = doc_of(&mut rng, PIECES_WITHOUT_LONE_MARKERS);
         let buf = Buffer::from(text.as_str());
         let chars: Vec<char> = text.chars().collect();
         let words: Vec<(usize, usize)> = {
@@ -241,20 +242,24 @@ fn toggling_twice_gives_the_original_back() {
         }
         let (ws, we) = words[rng.below(words.len())];
         let marker = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| "*_~=`$\\[]()".contains(*c));
-        if marker(ws.checked_sub(1)) || marker(Some(we)) {
+        let ambiguous_to_markdown = marker(ws.checked_sub(1)) || marker(Some(we));
+        if ambiguous_to_markdown {
             continue;
         }
         let sels = if rng.below(2) == 0 { vec![Selection::cursor(ws + rng.below(we - ws + 1))] } else { vec![Selection::new(ws, we)] };
         for (name, f) in INLINE.iter().chain(&OTHERS[..1]).chain(&OTHERS[3..4]) {
             let (once, after) = apply(&text, f(&buf, &sels));
             let Some(after) = after else { continue };
-            if once.chars().count() <= text.chars().count() {
+            let unwrapped = once.chars().count() <= text.chars().count();
+            if unwrapped {
                 continue;
             }
-            if *name == "heading" && buf.line(buf.char_to_line(ws)).starts_with('#') {
+            let level_was_set_not_toggled = *name == "heading" && buf.line(buf.char_to_line(ws)).starts_with('#');
+            if level_was_set_not_toggled {
                 continue;
             }
-            if name.ends_with("block") && text.split('\n').any(is_fence) {
+            let may_pair_with_its_own_fence = name.ends_with("block") && text.split('\n').any(is_fence);
+            if may_pair_with_its_own_fence {
                 continue;
             }
             let (twice, _) = apply(&once, f(&Buffer::from(once.as_str()), &after));

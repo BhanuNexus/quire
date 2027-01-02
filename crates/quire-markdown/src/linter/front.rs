@@ -62,7 +62,7 @@ fn is_continuation(line: &str) -> bool {
 
 type Line = (String, String);
 
-fn entries(body: &str) -> Option<(Vec<Entry>, Vec<Line>)> {
+fn entries_if_plain_key_value_lines(body: &str) -> Option<(Vec<Entry>, Vec<Line>)> {
     let mut lines: Vec<(String, String)> = Vec::new();
     for l in body.split_inclusive('\n') {
         let t = l.trim_end_matches(['\n', '\r']);
@@ -150,7 +150,7 @@ pub(super) fn tidy(text: &str, o: &Options) -> Result {
     if frontmatter::parse(text).is_none() {
         return Result::Unreadable;
     }
-    let Some((mut list, tail)) = entries(&text[start..end]) else { return Result::Unreadable };
+    let Some((mut list, tail)) = entries_if_plain_key_value_lines(&text[start..end]) else { return Result::Unreadable };
     let eol = dominant_eol(text);
 
     if o.front_matter {
@@ -190,11 +190,11 @@ pub(super) fn tidy(text: &str, o: &Options) -> Result {
         }
     }
 
-    let mut dup = has_anchor_or_alias(&text[start..end]);
+    let mut order_matters = has_anchor_or_alias(&text[start..end]);
     for (i, e) in list.iter().enumerate() {
-        dup |= list[..i].iter().any(|p| p.key == e.key);
+        order_matters |= list[..i].iter().any(|p| p.key == e.key);
     }
-    if !dup && (!o.front_matter_order.is_empty() || o.front_matter_sort == Sort::Alpha) {
+    if !order_matters && (!o.front_matter_order.is_empty() || o.front_matter_sort == Sort::Alpha) {
         let rank = |k: &str| o.front_matter_order.iter().position(|x| x == k).unwrap_or(usize::MAX);
         let alpha = o.front_matter_sort == Sort::Alpha;
         list.sort_by(|a, b| {
@@ -218,14 +218,17 @@ pub(super) fn tidy(text: &str, o: &Options) -> Result {
     if body == text[start..end] {
         return Result::Same;
     }
-    if body.lines().next().is_some_and(|l| l.trim().is_empty()) && !text[start..end].lines().next().is_some_and(|l| l.trim().is_empty()) {
+    let starts_blank = |s: &str| s.lines().next().is_some_and(|l| l.trim().is_empty());
+    let would_stop_being_front_matter = starts_blank(&body) && !starts_blank(&text[start..end]);
+    if would_stop_being_front_matter {
         return Result::Same;
     }
     Result::Changed(format!("{}{body}{}", &text[..start], &text[end..]))
 }
 
 pub(super) fn set_modified(text: &str, key: &str, stamp: &str, eol: &str) -> Result {
-    if stamp.chars().any(char::is_control) || key.chars().any(char::is_control) {
+    let could_write_lines_of_its_own = |s: &str| s.chars().any(char::is_control);
+    if could_write_lines_of_its_own(stamp) || could_write_lines_of_its_own(key) {
         return Result::Unreadable;
     }
     match locate(text) {
@@ -236,7 +239,7 @@ pub(super) fn set_modified(text: &str, key: &str, stamp: &str, eol: &str) -> Res
             if frontmatter::parse(&fresh).is_some() { Result::Changed(fresh) } else { Result::Unreadable }
         }
         Some((start, end)) => {
-            if frontmatter::parse(text).is_none() || entries(&text[start..end]).is_none() {
+            if frontmatter::parse(text).is_none() || entries_if_plain_key_value_lines(&text[start..end]).is_none() {
                 return Result::Unreadable;
             }
             let edit = frontmatter::set_field(text, key, &Value::Str(stamp.to_string()));
@@ -250,7 +253,8 @@ fn real_tags(block: &str) -> Option<Value> {
     if block.contains(['&', '*', '!', '{', '}', '|', '>']) {
         return None;
     }
-    if block.lines().any(|l| l.trim_start().starts_with('#') || l.contains(" #") || l.contains("\t#")) {
+    let may_hold_a_comment = block.lines().any(|l| l.trim_start().starts_with('#') || l.contains(" #") || l.contains("\t#"));
+    if may_hold_a_comment {
         return None;
     }
     let docs = frontmatter::load_yaml(block).ok()?;
@@ -283,7 +287,8 @@ fn real_map(text: &str) -> Option<BTreeMap<String, Yaml>> {
         [] | [Yaml::Null] => {}
         [Yaml::Hash(h)] => {
             for (k, v) in h {
-                if out.insert(format!("{k:?}"), v.clone()).is_some() {
+                let key_written_twice = out.insert(format!("{k:?}"), v.clone()).is_some();
+                if key_written_twice {
                     return None;
                 }
             }

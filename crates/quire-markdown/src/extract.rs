@@ -117,6 +117,19 @@ fn strip_wikilinks(s: &str) -> String {
     out
 }
 
+const WORDS_READ_PER_MINUTE: usize = 230;
+
+fn without_callout_markers_and_block_ids(plain: &str) -> String {
+    plain
+        .split('\n')
+        .map(|line| {
+            let line = crate::callout::parse_header(&format!("> {line}")).map_or(line, |h| &line[h.marker.end - "> ".len()..]);
+            crate::callout::block_id(line).map_or_else(|| line.to_string(), |(r, _)| line[..r.start].to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn extract(src: &str) -> Extracted {
     let mut out = Extracted { front_matter: frontmatter::parse(src), ..Default::default() };
     let mut outliner = crate::outline::Outliner::default();
@@ -190,15 +203,7 @@ pub fn extract(src: &str) -> Extracted {
     out.headings = outliner.out;
 
     if out.plain.contains("[!") || out.plain.contains('^') {
-        out.plain = out
-            .plain
-            .split('\n')
-            .map(|line| {
-                let line = crate::callout::parse_header(&format!("> {line}")).map_or(line, |h| &line[h.marker.end - 2..]);
-                crate::callout::block_id(line).map_or_else(|| line.to_string(), |(r, _)| line[..r.start].to_string())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        out.plain = without_callout_markers_and_block_ids(&out.plain);
     }
     let verbatim = verbatim.finish();
     let mut tags: Vec<String> = out.front_matter.as_ref().map_or_default(FrontMatter::tags);
@@ -226,7 +231,8 @@ pub fn extract(src: &str) -> Extracted {
 
     out.plain = strip_wikilinks(&out.plain);
     let words = out.plain.unicode_words().count();
-    out.stats = Stats { words, chars: src.chars().count(), lines: src.lines().count(), reading_minutes: words.div_ceil(230) };
+    out.stats =
+        Stats { words, chars: src.chars().count(), lines: src.lines().count(), reading_minutes: words.div_ceil(WORDS_READ_PER_MINUTE) };
     out
 }
 
