@@ -62,6 +62,7 @@ F0 is the foundation step, after which its files are frozen).
 | task notes (`type: task`, `time_entries`, TaskNotes' names) | Markdown front matter | [tasks.md](tasks.md#task-notes) | 0.11 tasks | read and written |
 | `<config>/vaults.json` (vaults opened on this device, newest first) | JSON, format 1: `recent` (folder paths, at most 20) | [0.15-clipper.md](../design/0.15-clipper.md) | clipper | written by the app; read by links and the clipper |
 | `<config>/task-timer.json` | JSON, format 1 | [tasks.md](tasks.md#the-timer) | 0.11 tasks | written and read (app and CLI) |
+| `<config>/reminders/<vault>.json` (and `.lock`) | JSON, format 1 | [reminders.md](reminders.md) | reminders | written and read (app and CLI) |
 | board order, swimlanes, colours (`order.<column>`, `cardOrder`) | quire-view lines, `.base` view keys | [boards.md](boards.md) | 0.11 tasks | read and written |
 | typed links in notes (`parent:: [[X]]`, `[supports:: [[Y]]]`, `up: "[[X]]"`) and `[links]` in vault.toml | Markdown, TOML | [links.md](links.md) | 0.12 typed links | read; written by "Add typed link…" and `add_link` |
 | `Templates/*.md` (`{{…}}`, `quire-template:`) | Markdown | [templates.md](templates.md) | WS-E | read |

@@ -30,10 +30,16 @@ pub struct FiredLog {
     pub vault: String,
     #[serde(default)]
     pub fired: BTreeMap<String, String>,
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
     #[serde(skip)]
     path: Option<PathBuf>,
     #[serde(skip)]
     pub fresh: bool,
+    #[serde(skip)]
+    pub damaged_copy: Option<PathBuf>,
+    #[serde(skip)]
+    must_not_be_replaced: Option<String>,
 }
 
 const fn first_format() -> u32 {
@@ -53,14 +59,31 @@ pub fn vault_key(vault: &Path) -> String {
 impl FiredLog {
     pub fn load_in(config: &Path, vault: &Path) -> Self {
         let path = config.join(FIRED_LOGS_FOLDER).join(format!("{}.json", vault_key(vault)));
-        let mut log = match std::fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-            Err(_) => Self { fresh: true, ..Self::default() },
+        let mut log = match std::fs::read(&path) {
+            Ok(stored) => Self::from_stored(&stored, &path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { fresh: true, ..Self::default() },
+            Err(e) => Self { must_not_be_replaced: Some(format!("couldn't read {}: {e}", path.display())), ..Self::default() },
         };
         log.format = FIRED_LOG_FORMAT;
         log.vault = vault.display().to_string();
         log.path = Some(path);
         log
+    }
+
+    fn from_stored(stored: &[u8], path: &Path) -> Self {
+        let json = serde_json::from_slice::<serde_json::Value>(stored).unwrap_or_default();
+        let is_newer = json["format"].as_u64().is_some_and(|format| format > u64::from(FIRED_LOG_FORMAT));
+        let log = serde_json::from_value::<Self>(json);
+        if is_newer {
+            let why = format!("{} was written by a newer Quire; update this one to show reminders", path.display());
+            return Self { must_not_be_replaced: Some(why), ..log.unwrap_or_default() };
+        }
+        log.unwrap_or_else(|_| {
+            let damaged_copy = crate::atomic::keep_unreadable(path);
+            let must_not_be_replaced =
+                damaged_copy.is_none().then(|| format!("{} is damaged, and a copy of it couldn't be kept", path.display()));
+            Self { damaged_copy, must_not_be_replaced, ..Self::default() }
+        })
     }
 
     pub fn load(vault: &Path) -> Self {
@@ -79,6 +102,9 @@ impl FiredLog {
     }
 
     pub fn save(&mut self, now: DateTime) -> std::io::Result<()> {
+        if let Some(why) = &self.must_not_be_replaced {
+            return Err(std::io::Error::other(why.clone()));
+        }
         let floor = dates::fmt_naive(dates::plus_days_dt(now, -FIRED_ENTRIES_KEPT_DAYS), SHOWN_AT_FORMAT);
         self.fired.retain(|_, at| *at >= floor);
         let Some(p) = &self.path else { return Ok(()) };
@@ -665,6 +691,46 @@ mod tests {
             }
             assert_eq!(shown.load(std::sync::atomic::Ordering::SeqCst), 2, "round {round}: each reminder once");
         }
+    }
+
+    fn stored_log(config: &Path, text: &str) -> PathBuf {
+        let path = config.join(FIRED_LOGS_FOLDER).join(format!("{}.json", vault_key(Path::new("/v"))));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::atomic::write(&path, text.as_bytes(), false).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_damaged_log_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let damaged = r#"{"format": 1, "fired": {"A.md"#;
+        let path = stored_log(dir.path(), damaged);
+        let mut log = FiredLog::load_in(dir.path(), Path::new("/v"));
+        assert!(!log.fresh, "reminders due now are shown, not taken for old ones");
+        log.save(at("2026-11-05 09:00")).unwrap();
+        assert_eq!(std::fs::read_to_string(log.damaged_copy.unwrap()).unwrap(), damaged);
+        assert!(std::fs::read_to_string(path).unwrap().contains("\"vault\": \"/v\""));
+    }
+
+    #[test]
+    fn a_log_of_a_newer_quire_is_read_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        for newer in [r#"{"format": 2, "fired": {"k": "2026-11-05 09:00"}}"#, r#"{"format": 2, "fired": ["k"]}"#] {
+            let path = stored_log(dir.path(), newer);
+            let mut log = FiredLog::load_in(dir.path(), Path::new("/v"));
+            assert!(!log.fresh);
+            assert!(log.save(at("2026-11-05 09:00")).unwrap_err().to_string().contains("newer Quire"));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), newer);
+        }
+    }
+
+    #[test]
+    fn a_log_keeps_the_fields_it_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = stored_log(dir.path(), r#"{"format": 1, "fired": {}, "later": [1, 2]}"#);
+        FiredLog::load_in(dir.path(), Path::new("/v")).save(at("2026-11-05 09:00")).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(after["later"], serde_json::json!([1, 2]));
     }
 
     #[test]
