@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `search`: keyword and meaning search over note sections.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -41,8 +38,6 @@ pub(super) fn register() -> Box<dyn Tool> {
     )
 }
 
-/// The filters, flat (`folder`, `tags`, `where`, `since`, `until`, `kind`), or as 0.9 sent them inside
-/// `filters` (`modified_after` and `modified_before` for the times); the flat name wins.
 fn search_filters(cx: &ToolCx<'_>, a: &Value) -> Result<SearchFilters, ToolOutput> {
     let now = cx.agent.now_ms();
     Ok(SearchFilters {
@@ -80,15 +75,10 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Start::At(n) => n,
         Start::Stale => return stale(&fingerprint),
     };
-    // Only notes the caller may see compete for the `limit` places, ranked by statistics of those
-    // notes alone: the caller's view (`docs/design/0.14-agent-index.md`). A view that hides a note
-    // has no meaning search.
     let vis = cx.visibility();
     let ix = cx.index.scoped(vis.fingerprint(), vis.predicate());
-    // Said from the view this call searched, at the moment it took it.
     let meaning_loading = ix.meaning_loading();
     let mut hits = ix.search_sections(&query, &filters, limit);
-    // A second guard: whatever the index returns, nothing hidden leaves.
     hits.retain(|h| visible(cx, &h.path));
     let mut rows = Vec::new();
     for h in hits.iter().skip(skip) {
@@ -105,7 +95,6 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         };
         let snippet = if untrusted { fence_untrusted(&h.path, origin.as_deref(), &h.snippet) } else { h.snippet.clone() };
         let line = if h.page.is_some() {
-            // A page of a PDF or an image: "paper.pdf p. 3".
             format!("- {}{how}\n  {}", h.place(), snippet.replace('\n', "\n  "))
         } else {
             format!("- {}{sec} (lines {}–{}){how}\n  {}", h.path, h.lines.0, h.lines.1, snippet.replace('\n', "\n  "))
@@ -134,7 +123,6 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     }
     let links = shown.iter().map(|r| note_link(&r.2)).collect();
     let mut st = json!({"hits": shown.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), "next_cursor": next, "truncated": truncated});
-    // Still reading PDFs at start-up: their pages may be missing yet.
     if let Some((done, total)) = ext.pdf_indexing.filter(|_| filters.kind != SearchKind::Notes) {
         st["indexing"] = json!({"done": done, "total": total});
         let of = if total == 0 { String::new() } else { format!(" ({done} of {total} read)") };

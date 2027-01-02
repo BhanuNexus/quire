@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `tasks`: tasks from notes.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -45,12 +42,10 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let after = opt(a, "due_after");
     let only_path = opt(a, "path");
     let folder = opt(a, "folder").map(|f| format!("{}/", f.trim_matches('/').to_lowercase()));
-    // `tag` (one) is the 0.9 spelling of `tags`.
     let tags: Vec<String> = list_any(a, &["tags", "tag"]).into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
     let limit = int(a, "limit", 200, 1, 500);
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
-    // In path order, then the order in the note: what the cursor's key follows.
     let mut notes: Vec<_> = ix.records().filter(|r| vis.allows_with_tags(&r.path, &r.tags)).collect();
     notes.sort_unstable_by(|x, y| x.path.cmp(&y.path));
     let mut rows = Vec::new();
@@ -76,7 +71,6 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         }
         rows[first..].sort_by_key(|(_, t)| t.offset);
     }
-    // Only for the rows returned: the line (from the index's line starts) and the row itself.
     let render = |(r, t): &(&quire_app::index::NoteRecord, &quire_app::markdown::extract::Task)| {
         let line = ix.line_of(&r.path, t.offset);
         json!({"path": r.path, "line": line, "text": t.text, "due": t.due, "scheduled": t.scheduled, "start": t.start,
@@ -84,7 +78,7 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             "priority": t.priority, "recurrence": t.recurrence, "done": t.done})
     };
     let key = |(r, t): &(&quire_app::index::NoteRecord, &quire_app::markdown::extract::Task)| {
-        format!("{}\u{0}{}", r.path, bounds::num_key(t.offset as u64))
+        format!("{}\u{0}{}", r.path, bounds::sortable_number(t.offset as u64))
     };
     let fingerprint = bounds::fingerprint_canonical("t", a, &["tag"], &[("tags", json!(tags))]);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);

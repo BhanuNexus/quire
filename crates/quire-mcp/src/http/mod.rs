@@ -1,26 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! MCP over Streamable HTTP, with Quire's own OAuth authorization server (`docs/design/0.9.md` §4.6).
-//!
-//! Off unless the person turns it on (Settings → Connections, or
-//! `quire-cli mcp serve-http`); it listens on 127.0.0.1:7311 by default.
-//!
-//! * `POST /mcp` takes one JSON-RPC message. Modern (2026-07-28) requests
-//!   carry `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`,
-//!   `resources/read` and `prompts/get`, `Mcp-Name`, which must match the
-//!   body (else `400`, `-32020`). Older clients use `initialize` and
-//!   `MCP-Protocol-Version`; they get JSON answers and no server streams.
-//!   `subscriptions/listen` answers with an event stream.
-//! * Every request needs a bearer token, even on loopback: a personal token,
-//!   or one from the OAuth flow (see [`oauth`]).
-//! * DNS-rebinding defence: a present `Origin` must be the public URL's
-//!   origin, and `Host` must be the address Quire listens on or the public
-//!   URL's host.
-//! * `GET` and `DELETE` on `/mcp` are `405`. Quire terminates no TLS: put a
-//!   reverse proxy or tunnel in front for remote use and set the public URL.
-//! * Other routes can share the port ([`HttpServer::start_with`]):
-//!   `quire-cli serve` mounts its web app there. They bring their own
-//!   checks; the ones above cover MCP's and OAuth's routes.
 
 pub mod cimd;
 pub mod oauth;
@@ -49,30 +28,21 @@ use crate::protocol::{self, MODERN, code};
 use crate::server::{Conn, Reply, Server};
 use crate::tokens::TokenStore;
 
-/// The largest JSON-RPC body accepted.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
-/// The largest OAuth form accepted (`/oauth/token`, `/oauth/revoke`):
-/// these are open to anyone, so they never hold more than this each.
 pub const MAX_OAUTH_FORM: usize = 64 * 1024;
-/// Keep-alive comments on event streams.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
-/// How to serve.
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
     pub bind: IpAddr,
     pub port: u16,
-    /// The URL clients use when Quire is behind a proxy or tunnel
-    /// (`https://notes.example.com` or `…/mcp`). Empty: the bind address.
     pub public_url: String,
     pub tokens: TokenStore,
     pub consent: ConsentStore,
-    /// How client metadata documents are fetched (tests relax it).
     pub cimd: cimd::Policy,
 }
 
 impl HttpConfig {
-    /// Loopback on `port`, with the default token and consent stores.
     pub fn local(port: u16) -> Option<Self> {
         Some(Self {
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -85,16 +55,11 @@ impl HttpConfig {
     }
 }
 
-/// Where the server answers, worked out once.
 #[derive(Debug, Clone)]
 pub struct Urls {
-    /// The canonical MCP endpoint (the OAuth resource): `…/mcp`.
     pub resource: String,
-    /// The issuer: the resource's origin.
     pub issuer: String,
-    /// Hosts accepted in `Host` (lowercase, with port when not default).
     pub hosts: Vec<String>,
-    /// The one origin accepted in `Origin` (the public URL's), if any.
     pub origin: Option<String>,
 }
 
@@ -121,21 +86,13 @@ impl Urls {
         Ok(Self { issuer: origin.clone(), resource, hosts, origin: Some(origin) })
     }
 
-    /// The path of the MCP endpoint (`/mcp`).
     pub fn mcp_path(&self) -> String {
         self.resource.strip_prefix(&self.issuer).filter(|p| !p.is_empty()).unwrap_or("/mcp").to_string()
     }
 }
 
-/// Routes served on the same port as MCP, and how the OAuth waiting page
-/// points at them.
 pub struct Mount {
-    /// More routes (they must not use `/mcp`, `/oauth/…` or `/.well-known/…`).
     pub router: Router,
-    /// A page where a signed-in person can approve a connection request:
-    /// the waiting page links to `{consent_page}?request=<id>`. Approving
-    /// there only decides the request; the code still goes only to the
-    /// browser that started it.
     pub consent_page: Option<String>,
 }
 
@@ -149,7 +106,6 @@ pub(crate) struct HttpState {
     pub(crate) codes: Mutex<oauth::Codes>,
 }
 
-/// A running HTTP server. Dropping it stops it.
 pub struct HttpServer {
     addr: SocketAddr,
     urls: Urls,
@@ -164,13 +120,10 @@ impl std::fmt::Debug for HttpServer {
 }
 
 impl HttpServer {
-    /// Bind and serve on a background thread with its own small runtime.
     pub fn start(server: Server, cfg: HttpConfig) -> Result<Self, String> {
         Self::start_with(server, cfg, |_| Mount { router: Router::new(), consent_page: None })
     }
 
-    /// [`Self::start`], with more routes on the same port, made once the
-    /// address is known.
     pub fn start_with(server: Server, cfg: HttpConfig, mount: impl FnOnce(&Urls) -> Mount) -> Result<Self, String> {
         let listener =
             std::net::TcpListener::bind((cfg.bind, cfg.port)).map_err(|e| format!("can't listen on {}:{}: {e}", cfg.bind, cfg.port))?;
@@ -260,11 +213,10 @@ fn router(state: Arc<HttpState>) -> Router {
         .route("/oauth/token", post(oauth::token).layer(DefaultBodyLimit::max(MAX_OAUTH_FORM)))
         .route("/oauth/revoke", post(oauth::revoke).layer(DefaultBodyLimit::max(MAX_OAUTH_FORM)))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), guard))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), check_origin_and_host))
         .with_state(state)
 }
 
-/// A JSON-RPC error response with an HTTP status.
 fn rpc_error(status: StatusCode, id: Value, code: i64, message: impl Into<String>) -> Response {
     let mut body = json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message.into() } });
     if !id.is_null() {
@@ -273,8 +225,7 @@ fn rpc_error(status: StatusCode, id: Value, code: i64, message: impl Into<String
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
-/// Origin and Host checks for every request (DNS rebinding).
-async fn guard(State(st): State<Arc<HttpState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn check_origin_and_host(State(st): State<Arc<HttpState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let h = req.headers();
     if let Some(origin) = h.get(header::ORIGIN) {
         let ok = origin.to_str().is_ok_and(|o| st.urls.origin.as_deref().is_some_and(|allowed| o.eq_ignore_ascii_case(allowed)));
@@ -316,8 +267,7 @@ fn insufficient_scope(st: &HttpState, id: Value, scope: &str) -> Response {
     r
 }
 
-/// A header value, with the `=?base64?…?=` sentinel decoded.
-fn header_text(h: &HeaderMap, name: &str) -> Option<String> {
+fn header_text_from_plain_or_base64(h: &HeaderMap, name: &str) -> Option<String> {
     let raw = h.get(name)?.to_str().ok()?;
     if let Some(b) = raw.strip_prefix("=?base64?").and_then(|r| r.strip_suffix("?=")) {
         return String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).ok()?).ok();
@@ -325,19 +275,19 @@ fn header_text(h: &HeaderMap, name: &str) -> Option<String> {
     Some(raw.to_string())
 }
 
-/// Sets the request's cancel flag if the client goes away first.
-struct CancelOnDrop(CancelFlag, bool);
+struct CancelUnlessAnswered {
+    cancel: CancelFlag,
+    answered: bool,
+}
 
-impl Drop for CancelOnDrop {
+impl Drop for CancelUnlessAnswered {
     fn drop(&mut self) {
-        if !self.1 {
-            self.0.cancel();
+        if !self.answered {
+            self.cancel.cancel();
         }
     }
 }
 
-/// An event stream fed by a channel; removes its subscription when dropped
-/// (the client closed it).
 struct Events {
     rx: mpsc::UnboundedReceiver<Value>,
     server: Server,
@@ -359,7 +309,6 @@ impl Drop for Events {
 }
 
 async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -> Response {
-    // Authentication first: nothing about the vault without a token.
     let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim);
     let Some(token) = bearer else { return unauthorized(&st) };
     let grant = {
@@ -367,8 +316,6 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
         tokio::task::spawn_blocking(move || tokens.authenticate(&token, &resource, now_ms())).await.ok().flatten()
     };
     let Some(grant) = grant else { return unauthorized(&st) };
-    // The body is read only now, so a caller without a token never makes the
-    // server hold up to MAX_BODY for it.
     let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
         return rpc_error(StatusCode::PAYLOAD_TOO_LARGE, Value::Null, code::INVALID_REQUEST, "The request is too large");
     };
@@ -390,12 +337,10 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
     };
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     if msg.get("id").is_none() {
-        // Notifications (notifications/initialized from older clients): accepted, nothing to do.
         return StatusCode::ACCEPTED.into_response();
     }
     let header_version = headers.get("mcp-protocol-version").and_then(|v| v.to_str().ok()).map(str::to_string);
     if let Some(v) = protocol::requested_version(&params) {
-        // Modern: the headers mirror the body.
         let mismatch =
             |what: &str| rpc_error(StatusCode::BAD_REQUEST, id.clone(), code::HEADER_MISMATCH, format!("Header mismatch: {what}"));
         match header_version.as_deref() {
@@ -411,7 +356,7 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
             )
                 .into_response();
         }
-        if header_text(&headers, "mcp-method").as_deref() != Some(method.as_str()) {
+        if header_text_from_plain_or_base64(&headers, "mcp-method").as_deref() != Some(method.as_str()) {
             return mismatch("Mcp-Method doesn't match the body's method");
         }
         let named = match method.as_str() {
@@ -420,7 +365,7 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
             _ => None,
         };
         if let Some(n) = named
-            && header_text(&headers, "mcp-name").as_deref() != Some(n)
+            && header_text_from_plain_or_base64(&headers, "mcp-name").as_deref() != Some(n)
         {
             return mismatch("Mcp-Name doesn't match the body");
         }
@@ -442,9 +387,9 @@ async fn mcp(State(st): State<Arc<HttpState>>, headers: HeaderMap, body: Body) -
     let conn = Conn::http(st.server.new_conn(), grant, header_version);
     let server = st.server.clone();
     let cancel = CancelFlag::new();
-    let mut guard = CancelOnDrop(cancel.clone(), false);
+    let mut client_waiting = CancelUnlessAnswered { cancel: cancel.clone(), answered: false };
     let reply = tokio::task::spawn_blocking(move || server.handle(&msg, &conn, &cancel).with_conn(conn.id)).await;
-    guard.1 = true;
+    client_waiting.answered = true;
     let Ok((reply, conn_id)) = reply else {
         return rpc_error(StatusCode::INTERNAL_SERVER_ERROR, id, code::INTERNAL, "Internal error");
     };
@@ -481,15 +426,10 @@ impl Reply {
     }
 }
 
-/// Headers every JSON answer of the authorization server carries.
 pub(crate) fn no_store() -> [(header::HeaderName, HeaderValue); 2] {
     [(header::CACHE_CONTROL, HeaderValue::from_static("no-store")), (header::PRAGMA, HeaderValue::from_static("no-cache"))]
 }
 
-/// A body from a string, for HTML pages.
 pub(crate) fn html(status: StatusCode, page: String) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], Body::from(page)).into_response()
 }
-
-#[cfg(test)]
-mod tests;

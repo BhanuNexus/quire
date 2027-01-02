@@ -1,21 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Helpers several read tools share: the stale-version reply, line numbering,
-//! the view window, and the caller's own pending suggestion.
 
 use std::fmt::Write as _;
 
 use super::{ContentHash, Cursor, NotePath, Start, ToolCx, ToolOutput, Value, bounds, json, line_count, opt, section_lines};
 
-/// The caller's own pending change to `path` that nobody has decided yet.
-///
-/// It is the store's own lookup ([`quire_agent::AgentStore::pending_text`]),
-/// so the version an edit declares for it is one the store accepts.
 pub fn own_pending(cx: &ToolCx<'_>, path: &NotePath) -> Option<String> {
     cx.agent.pending_text(cx.actor, path).map(|(text, _)| text)
 }
 
-/// The line that ends a cut list: how many rows follow and how to get them.
 pub(super) fn more_line(text: &mut String, tool: &str, page: &bounds::Page) {
     if let Some(c) = &page.next_cursor {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -33,8 +26,6 @@ pub(crate) fn stale(version: &str) -> ToolOutput {
     }
 }
 
-/// A line range as an agent sends it: `[10, 40]` or `"10-40"` (the resource template's form, which
-/// it also takes as `"10,40"`).
 pub(super) fn line_range(v: &Value) -> Option<(usize, usize)> {
     let n = |x: &Value| x.as_u64().and_then(|x| usize::try_from(x).ok());
     match v {
@@ -47,8 +38,6 @@ pub(super) fn line_range(v: &Value) -> Option<(usize, usize)> {
     }
 }
 
-/// Lines `first..=last` of `text` numbered, cut to fit `budget` tokens.
-/// Returns the rendered text and the last line shown.
 pub(super) fn numbered(text: &str, first: usize, last: usize, budget: usize) -> (String, usize) {
     let mut out = String::new();
     let mut used = 0;
@@ -66,7 +55,6 @@ pub(super) fn numbered(text: &str, first: usize, last: usize, budget: usize) -> 
     (out, shown)
 }
 
-/// Pick lines of `text` by section, range or cursor, bounded by tokens.
 pub(super) struct Window {
     pub(super) first: usize,
     pub(super) last: usize,

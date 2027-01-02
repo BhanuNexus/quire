@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sessions over stdio: older protocol versions still handshake as 0.8 did
-//! and get what their version defines; modern clients get the 2026-07-28 shapes.
 
-use quire_agent::{FixedClock, LedgerQuery, Op, ProposalFilter, Provenance};
+use quire_agent::{FixedClock, LedgerQuery, Op, ProposalFilter, Provenance, Via};
 use quire_app::vault::NotePath;
 
 use super::*;
+use crate::protocol::{META_CLIENT_CAPS, META_CLIENT_INFO};
 
 pub(crate) fn vault() -> Vault {
     Vault::in_memory(&[
@@ -24,7 +23,6 @@ pub(crate) fn config(allow_write: bool) -> ServerConfig {
     }
 }
 
-/// Run a stdio session; replies with an id come back sorted by id, then notifications.
 pub(crate) fn run(srv: &Server, lines: &[Value]) -> Vec<Value> {
     let input = lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
     let mut out = Vec::new();
@@ -34,9 +32,7 @@ pub(crate) fn run(srv: &Server, lines: &[Value]) -> Vec<Value> {
     replies
 }
 
-/// Like [`run`], one request at a time (stdio answers concurrently), keeping
-/// a leading `initialize` for each. Notifications in `lines` go with the next request.
-pub(crate) fn run_seq(srv: &Server, lines: &[Value]) -> Vec<Value> {
+pub(crate) fn run_one_at_a_time(srv: &Server, lines: &[Value]) -> Vec<Value> {
     let init = lines.first().filter(|l| l["method"] == "initialize").cloned();
     let mut out = Vec::new();
     let mut pending = Vec::new();
@@ -64,7 +60,7 @@ pub(crate) fn run_seq(srv: &Server, lines: &[Value]) -> Vec<Value> {
 fn session(allow_write: bool, lines: &[Value]) -> (Vec<Value>, Vault) {
     let vault = vault();
     let srv = Server::with_config(vault.clone(), None, config(allow_write));
-    (run_seq(&srv, lines), vault)
+    (run_one_at_a_time(&srv, lines), vault)
 }
 
 fn call(id: u64, name: &str, args: &Value) -> Value {
@@ -120,8 +116,6 @@ fn read_only_session() {
     assert_eq!(sc(&r[8])["error"], "denied_by_policy");
 }
 
-/// `search` marks how each hit matched: every word, some of a longer
-/// query's words (when too few notes have them all), or meaning.
 #[test]
 fn search_marks_partial_keyword_matches() {
     let (r, _) = session(
@@ -167,12 +161,10 @@ fn allow_write_writes_per_policy() {
         )
         .remove(1),
     );
-    // Since 0.9, human notes get suggestions instead of writes.
     assert!(body(&r[1]).starts_with("Saved as suggestion") && body(&r[1]).contains("for Inbox/From AI.md"), "{}", body(&r[1]));
     assert!(!vault.exists(&NotePath::new("Inbox/From AI.md")));
     assert!(sc(&r[2])["outcome"] == "proposed" && sc(&r[3])["outcome"] == "proposed" && sc(&r[3])["amended"] == true, "{} {}", r[2], r[3]);
     assert_eq!(vault.read(&NotePath::new("Ideas.md")).unwrap(), "# Ideas\nWrite about [[Rope Notes]].\n", "unchanged until accepted");
-    // Agent zones are written directly, with provenance.
     assert_eq!(sc(&r[4])["outcome"], "applied", "{}", r[4]);
     assert!(body(&r[5]).contains("wiki/Ropes.md"), "index updated after writes");
     let h = vault.history(&NotePath::new("wiki/Ropes.md"));
@@ -181,7 +173,6 @@ fn allow_write_writes_per_policy() {
     assert!(prov.actor.unverified);
     assert!(prov.actor.client.as_ref().is_some_and(|c| c.self_reported));
     let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "t".into() }, Arc::new(SystemClock));
-    // The second write to Ideas amends the first suggestion, keeping both changes.
     let pending = store.proposals(&ProposalFilter::pending());
     assert_eq!(pending.len(), 2);
     let ideas = pending.iter().find(|p| p.files.iter().any(|f| f.as_str() == "Ideas.md")).unwrap();
@@ -191,8 +182,6 @@ fn allow_write_writes_per_policy() {
     assert_eq!(r[6]["result"]["isError"], true, "never under .quire/");
 }
 
-/// Edits to a note with the agent's own pending suggestion are made on that
-/// text, and the suggestion becomes what they made: no change is in it twice.
 #[test]
 fn edits_on_a_pending_suggestion_are_not_doubled() {
     let vault = vault();
@@ -225,9 +214,6 @@ fn edits_on_a_pending_suggestion_are_not_doubled() {
     }
 }
 
-/// A change the person already decided, inside a suggestion still pending
-/// for its other notes, is not the agent's working text: an edit of that
-/// note starts from the file, and the store takes its version.
 #[test]
 fn a_decided_change_in_a_pending_suggestion_is_not_edited_on() {
     use quire_agent::{HunkAction, HunkDecision};
@@ -236,7 +222,6 @@ fn a_decided_change_in_a_pending_suggestion_is_not_edited_on() {
     let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "t".into() }, Arc::new(SystemClock));
     let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code", "version": "1"}}});
     let ask = |id: u64, tool: &str, args: Value| run(&srv, &[init.clone(), call(id, tool, &args)]).pop().unwrap();
-    // One suggestion for two notes: undoing what the agent wrote to both.
     let run_id = sc(&ask(10, "begin_run", json!({"title": "two notes"})))["run_id"].as_str().unwrap().to_string();
     for (i, n) in ["A", "B"].into_iter().enumerate() {
         let r = ask(1 + i as u64, "create", json!({"path": format!("wiki/{n}.md"), "content": "# N\nzero\n"}));
@@ -260,7 +245,6 @@ fn a_decided_change_in_a_pending_suggestion_is_not_edited_on() {
     let p = store.proposal(&id).unwrap();
     assert_eq!(p.status, quire_agent::ProposalStatus::Pending, "the change to B still waits");
     assert!(p.changes.iter().any(|c| c.path.as_ref() == Some(&ideas) && c.state.is_some()), "the change to A is decided");
-    // The agent sees the file, and its edits go through.
     let r = ask(5, "append", json!({"path": "wiki/A.md", "text": "two"}));
     assert_eq!(sc(&r)["outcome"], "applied", "{r}");
     let v = ask(4, "view", json!({"path": "wiki/A.md", "include_pending": true}));
@@ -271,8 +255,6 @@ fn a_decided_change_in_a_pending_suggestion_is_not_edited_on() {
     assert_eq!(text_of(&vault, "wiki/A.md"), "# N\none\ntwo\nthree\n");
 }
 
-/// The 0.8 names were removed in 0.14 (`docs/design/0.14-agent-tools.md` §3.4.1):
-/// a call to one, in every protocol era, says which tool to use instead.
 #[test]
 fn removed_names_answer_with_their_replacement() {
     let table = [
@@ -286,7 +268,7 @@ fn removed_names_answer_with_their_replacement() {
         ("append_to_note", "append"),
         ("replace_in_note", "str_replace"),
     ];
-    assert_eq!(crate::tools::REMOVED_TOOLS.iter().map(|(o, n, _)| (*o, *n)).collect::<Vec<_>>(), table);
+    assert_eq!(crate::tools::REMOVED_TOOLS.iter().map(|t| (t.old, t.use_instead)).collect::<Vec<_>>(), table);
     let registry = ToolRegistry::standard();
     let docs = include_str!("../../../../docs/agents.md");
     for (old, new) in table {
@@ -330,8 +312,6 @@ fn removed_names_answer_with_their_replacement() {
     }
 }
 
-/// What 0.8 answered to the protocol itself still holds: `initialize` at a
-/// version it knew and at an unknown one, `ping`, and an unknown tool.
 #[test]
 fn old_protocol_versions_still_handshake() {
     for allow_write in [false, true] {
@@ -364,7 +344,6 @@ fn old_protocol_versions_still_handshake() {
     }
 }
 
-/// The oldest clients (2024-11-05) see no field their version lacks.
 #[test]
 fn oldest_clients_get_plain_tools() {
     let (r, _) = session(
@@ -416,7 +395,6 @@ fn modern_clients_discover_list_and_call() {
     assert_eq!(r[5]["error"]["code"], code::INVALID_PARAMS, "no version and no initialize");
     assert_eq!(r[6]["error"]["code"], code::UNSUPPORTED_VERSION);
     assert_eq!(r[6]["error"]["data"]["requested"], "2030-01-01");
-    // The view example of `docs/design/0.9.md` §4.2.
     let v = &r[7]["result"];
     assert_eq!(
         v["content"][0]["text"].as_str().unwrap().lines().next().unwrap(),
@@ -475,7 +453,6 @@ fn views_are_bounded_with_cursors() {
     let cursor = s["next_cursor"].as_str().unwrap().to_string();
     let r = run(&srv, &[mcall(2, "view", &json!({"path": "Long", "max_tokens": 20000, "cursor": cursor}))]);
     assert_eq!(sc(&r[0])["lines"], json!([last + 1, 400]));
-    // The note changes: the cursor is stale.
     vault.write(&NotePath::new("Long.md"), "short\n").unwrap();
     srv.core.index.upsert(NotePath::new("Long.md"), "short\n".into());
     srv.core.index.flush();
@@ -496,25 +473,20 @@ fn edits_use_optimistic_concurrency() {
     let srv = Server::with_config(vault.clone(), None, config(true));
     let r = run(&srv, &[mcall(1, "view", &json!({"path": "wiki/Rope.md"}))]);
     let v1 = sc(&r[0])["version"].as_str().unwrap().to_string();
-    // Someone else edits the speed section.
     vault.write(&NotePath::new("wiki/Rope.md"), "# Rope\n## Undo\nold undo\n## Speed\nvery fast\n").unwrap();
     let r = run(
         &srv,
-        &[
-            // Content-addressed and still fits: rebased.
-            mcall(
-                2,
-                "str_replace",
-                &json!({"path": "wiki/Rope.md", "old_str": "old undo", "new_str": "cheap undo", "expected_version": v1}),
-            ),
-        ],
+        &[mcall(
+            2,
+            "str_replace",
+            &json!({"path": "wiki/Rope.md", "old_str": "old undo", "new_str": "cheap undo", "expected_version": v1}),
+        )],
     );
     let s = sc(&r[0]);
     assert_eq!(s["outcome"], "applied", "{}", r[0]);
     assert_eq!(s["rebased"], true);
     assert!(s["diff_since"].as_str().unwrap().contains("+very fast"));
     assert_eq!(text_of(&vault, "wiki/Rope.md"), "# Rope\n## Undo\ncheap undo\n## Speed\nvery fast\n");
-    // A line-addressed edit against the old version conflicts, with a diff and a merged preview.
     let r =
         run(&srv, &[mcall(3, "insert", &json!({"path": "wiki/Rope.md", "line": 3, "text": "- shared subtrees", "expected_version": v1}))]);
     let s = sc(&r[0]);
@@ -524,13 +496,11 @@ fn edits_use_optimistic_concurrency() {
     assert!(s["diff_since"].as_str().unwrap().contains("-old undo"));
     assert_eq!(s["merged_preview"], "# Rope\n## Undo\ncheap undo\n- shared subtrees\n## Speed\nvery fast\n");
     assert!(body(&r[0]).contains("retry with expected_version=sha256:"));
-    // Content no longer there: conflict without preview when the merge isn't clean.
     let r = run(
         &srv,
         &[mcall(4, "str_replace", &json!({"path": "wiki/Rope.md", "old_str": "old undo", "new_str": "x", "expected_version": v1}))],
     );
     assert_eq!(sc(&r[0])["error"], "version_conflict");
-    // An unknown version: still a conflict, without a diff.
     let r = run(
         &srv,
         &[mcall(
@@ -541,7 +511,6 @@ fn edits_use_optimistic_concurrency() {
     );
     assert_eq!(sc(&r[0])["outcome"], "applied", "append still fits: rebased");
     assert_eq!(sc(&r[0])["diff_since"], "");
-    // Errors with stable codes (one request at a time: they're answered concurrently).
     let one = |id: u64, tool: &str, args: Value| run(&srv, &[mcall(id, tool, &args)]).remove(0);
     assert_eq!(sc(&one(6, "str_replace", json!({"path": "wiki/Rope.md", "old_str": "e", "new_str": "x"})))["error"], "not_unique");
     assert_eq!(sc(&one(7, "edit_section", json!({"path": "wiki/Rope.md", "heading": "## Nope", "content": "x"})))["error"], "no_match");
@@ -640,7 +609,6 @@ fn read_tools_answer_with_structure() {
     assert_eq!(sc(&r[3])["nodes"][0]["path"], "Ideas.md");
     assert!(sc(&r[4])["tags"].as_array().unwrap().iter().any(|t| t["tag"] == "cs/ideas"));
     assert!(sc(&r[5])["keys"].as_array().unwrap().iter().any(|k| k["key"] == "status"));
-    // Dates come from the task parser; the line and text are ours.
     assert_eq!(sc(&r[6])["tasks"][0]["line"], 7);
     assert!(sc(&r[6])["tasks"][0]["text"].as_str().unwrap().contains("write more"));
     let raw = body(&r[7]);
@@ -661,7 +629,6 @@ fn read_tools_answer_with_structure() {
     assert_ne!(sc(&page2[0])["notes"][0]["path"], sc(&page[0])["notes"][0]["path"], "cursors page through lists");
     assert_eq!(sc(&r[12])["lines"], json!([6, 6]));
     assert_eq!(sc(&r[13])["error"], "not_available", "no provider configured");
-    // 0.10: abstaining lists the nearest passages with anchors, and cites nothing.
     let none = sc(&r[14]);
     assert_eq!(none["abstained"], true, "{none}");
     assert_eq!(none["citations"], json!([]));
@@ -713,7 +680,6 @@ fn approval_in_the_client() {
         ("Other.md", "o\n"),
         (".quire/shared/agent-policy.toml", "format = 1\n[clients.\"mcp:claude-code\"]\napprove_in_client = true\n"),
     ]);
-    // Not yet approved on this device: never asks.
     let dir = tempfile::tempdir().unwrap();
     let cfg = ServerConfig { client_key: Some("claude-code".into()), state_dir: Some(dir.path().to_path_buf()), ..config(true) };
     let srv = Server::with_config(vault.clone(), None, cfg.clone());
@@ -740,7 +706,6 @@ fn approval_in_the_client() {
     assert_eq!(res["inputRequests"]["approve"]["method"], "elicitation/create");
     assert!(res["inputRequests"]["approve"]["params"]["message"].as_str().unwrap().contains("+Write about rope undo."));
     let state = res["requestState"].as_str().unwrap().to_string();
-    // Tampered state, other arguments, or a cancel: nothing written.
     let r = run(
         &srv,
         &[
@@ -761,7 +726,6 @@ fn approval_in_the_client() {
     assert_eq!(sc(&r[1])["error"], "invalid_request_state");
     assert_eq!(sc(&r[2])["error"], "cancelled");
     assert_eq!(text_of(&vault, "Ideas.md"), "# Ideas\nWrite about ropes.\n");
-    // Approved: written as the person, with the agent as the source.
     let r = run(
         &srv,
         &[with_caps(
@@ -777,7 +741,6 @@ fn approval_in_the_client() {
     assert_eq!(prov.actor.via, Via::ClientApproval);
     assert_eq!(prov.accepted_from.as_ref().map(|a| a.id.as_str()), Some("mcp:claude-code"));
     assert_eq!(prov.op, Op::Accept);
-    // "Send to Quire" makes an ordinary proposal; a client without elicitation never gets asked.
     let args2 = json!({"path": "Ideas.md", "old_str": "rope undo", "new_str": "ropes"});
     let r = run(&srv, &[with_caps(6, args2.clone(), json!({}))]);
     let st2 = r[0]["result"]["requestState"].as_str().unwrap().to_string();
@@ -826,12 +789,10 @@ fn resources_templates_and_subscriptions() {
     assert_eq!(r[3]["error"]["code"], code::INVALID_PARAMS, "not found is -32602 in 2026-07-28");
     assert!(r[4]["result"]["contents"][0]["text"].as_str().unwrap().contains("[[Rope Notes]]"));
     assert_eq!(r[5]["result"]["prompts"], json!([]));
-    // The listen request was cancelled: an acknowledgement, then nothing for it.
     let ack = r.iter().find(|m| m["method"] == "notifications/subscriptions/acknowledged").unwrap();
     assert_eq!(ack["params"]["_meta"][protocol::META_SUBSCRIPTION], 7);
     assert!(r.iter().all(|m| m.get("id") != Some(&json!(7))), "a cancelled subscription gets no result");
     assert_eq!(r[6]["error"]["code"], code::METHOD_NOT_FOUND, "resources/subscribe is legacy only");
-    // A legacy client reads with the old error code.
     let (r, _) = session(
         false,
         &[
@@ -917,7 +878,6 @@ fn instructions_are_served_only_when_approved() {
 
 #[test]
 fn cancelled_requests_get_no_answer() {
-    // A request cancelled before a worker picks it up is dropped.
     let srv = Server::with_config(vault(), None, config(false));
     let lines: Vec<Value> = (1..=40)
         .flat_map(|i| {
@@ -931,7 +891,6 @@ fn cancelled_requests_get_no_answer() {
     assert!(r.len() < 40, "some were cancelled ({} answered)", r.len());
 }
 
-/// `docs/design/0.9.md` §4.7: one recorded session per era. Run with `QUIRE_BLESS=1` to re-record.
 #[test]
 fn recorded_sessions_per_era() {
     let fixtures = [
@@ -960,7 +919,6 @@ fn recorded_sessions_per_era() {
             req(6, "resources/read", json!({"uri": "quire://note/wiki/Ropes.md"})),
             req(7, "tools/call", json!({"name": "nope", "arguments": {}})),
         ]);
-        // One request at a time (stdio answers concurrently), in one session per era.
         let mut got: Vec<Value> = run(&srv, &lines[..1]).into_iter().map(normalize).collect();
         for l in &lines[1..] {
             let session: Vec<Value> = if version.is_some() { vec![lines[0].clone(), l.clone()] } else { vec![l.clone()] };
@@ -980,7 +938,6 @@ fn recorded_sessions_per_era() {
     }
 }
 
-/// Replace values that change from run to run.
 fn normalize(mut v: Value) -> Value {
     fn walk(v: &mut Value) {
         match v {
@@ -988,7 +945,6 @@ fn normalize(mut v: Value) -> Value {
                 for (k, x) in m.iter_mut() {
                     match k.as_str() {
                         "modified" | "lastModified" | "server_time" if x.is_string() => *x = "<time>".into(),
-                        // Meaning scores depend on the semantic index's build.
                         "score" if x.is_number() => *x = "<score>".into(),
                         "version" if x.as_str().is_some_and(|s| !s.starts_with("sha256:")) => *x = "<quire-version>".into(),
                         "proposal" | "id" if x.as_str().is_some_and(|s| s.starts_with("p_")) => *x = "<proposal>".into(),
@@ -1012,7 +968,6 @@ fn normalize(mut v: Value) -> Value {
     v
 }
 
-/// The `tasks` tool gives what the planning parser reads from a task line.
 #[test]
 fn tasks_carry_the_planning_fields() {
     let v = Vault::in_memory(&[(
@@ -1020,7 +975,7 @@ fn tasks_carry_the_planning_fields() {
         "# Home\n- [ ] Pay rent ⏫ 🔁 every month on the 1st 📅 2026-12-01 ⏳ 2026-11-28 #money\n- [x] 09:00 - 09:30 Call bank ✅ 2026-11-02\n",
     )]);
     let srv = Server::with_config(v, None, config(false));
-    let r = run_seq(&srv, &[modern(1, "tools/call", &json!({"name": "tasks", "arguments": {"status": "all"}}))]);
+    let r = run_one_at_a_time(&srv, &[modern(1, "tools/call", &json!({"name": "tasks", "arguments": {"status": "all"}}))]);
     let tasks = sc(&r[0])["tasks"].as_array().unwrap().clone();
     assert_eq!(tasks.len(), 2, "{}", r[0]);
     let rent = &tasks[0];
@@ -1033,8 +988,6 @@ fn tasks_carry_the_planning_fields() {
     assert_eq!(call["time"], "09:00-09:30");
 }
 
-/// A bare `server/discover` (no client info yet) must not fix an unverified stdio client's name:
-/// the name its first request reports is the one its `[clients]` entry is found by.
 #[test]
 fn a_bare_discover_does_not_fix_the_client_as_unknown() {
     let call = |srv: &Server, conn: &Conn, msg: &Value| match srv.handle(msg, conn, &CancelFlag::new()) {
@@ -1051,7 +1004,6 @@ fn a_bare_discover_does_not_fix_the_client_as_unknown() {
     let r = call(&srv, &conn, &info);
     assert_eq!(r["result"]["structuredContent"]["you"]["id"], "mcp:modern-client?", "{r}");
 
-    // The client the person revoked is refused after a bare discover too.
     let v = vault();
     let store = AgentStore::open(&v, DeviceInfo { id: "d_test".into(), name: "test".into() }, FixedClock::new(1_793_577_600_000));
     store.write_policy("format = 1\n[clients.\"mcp:modern-client\"]\nrevoked = true\n").unwrap();

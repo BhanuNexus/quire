@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The contradiction suite (`docs/design/0.9.md` §C.5).
-//!
-//! Claim pairs labelled contradiction, tension, compatible or unrelated, run through the same
-//! steps as the app (vectors from the vault's embedder, candidates by
-//! cosine and a shared subject word, a judge, the Inbox cut-offs), and
-//! scored as the Inbox would show them: precision and recall of
-//! "contradiction or tension" items, at the shipped cut-offs and across a
-//! sweep.
-//!
-//! The judge is scripted (each pair's reply is in the fixture) unless a
-//! chat model is given; candidate pairs that aren't fixture pairs are
-//! answered "unrelated" by the script.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -77,7 +65,6 @@ fn note(side: &Value) -> String {
     format!("# {}\n\n{}\n", side["title"].as_str().unwrap_or_default(), side["context"].as_str().unwrap_or_default())
 }
 
-/// Whether the Inbox shows a judgement at these cut-offs.
 fn shown(j: &Judgement, c_min: f32, t_min: f32) -> bool {
     match j.relation {
         Relation::Contradiction => j.confidence >= c_min,
@@ -90,7 +77,6 @@ const fn worth_showing(r: Relation) -> bool {
     matches!(r, Relation::Contradiction | Relation::Tension)
 }
 
-/// Run the suite. `judge` replaces the scripted replies with a model.
 pub fn run(judge: Option<&Arc<dyn ChatModel>>) -> Report {
     let pairs = pairs();
     let mut files: Vec<(String, String)> = Vec::new();
@@ -104,7 +90,6 @@ pub fn run(judge: Option<&Arc<dyn ChatModel>>) -> Report {
     let neural = sem.as_deref().is_some_and(|s| !s.embedder_name().contains("latent semantic"));
     let min_cos = if neural { CANDIDATE_MIN_NEURAL } else { CANDIDATE_MIN_LSA };
     let embed = |t: &str| sem.as_deref().map_or_default(|s| s.embed_query(t));
-    // Claims as the app holds them: a vector each, in a ClaimIndex.
     let mut claims = ClaimIndex::default();
     let mut refs_by_pair: HashMap<String, (ClaimRef, ClaimRef)> = HashMap::new();
     for p in &pairs {
@@ -121,8 +106,6 @@ pub fn run(judge: Option<&Arc<dyn ChatModel>>) -> Report {
         claims.add(b.clone(), embed(&b.text));
         refs_by_pair.insert(p.id.clone(), (a, b));
     }
-    // Step 2: candidates of every claim (both directions, as new claims
-    // arrive in either order).
     let mut candidate: HashSet<(String, String)> = HashSet::new();
     #[expect(clippy::iter_over_hash_type, reason = "collects pairs into a set")]
     for (a, b) in refs_by_pair.values() {
@@ -134,7 +117,6 @@ pub fn run(judge: Option<&Arc<dyn ChatModel>>) -> Report {
         }
     }
     let key = |a: &ClaimRef, b: &ClaimRef| if a.id < b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
-    // Step 3: the judge, for each fixture pair that became a candidate.
     let mut judged: Vec<(Relation, Option<Judgement>)> = Vec::new();
     let mut candidate_recall = 0usize;
     let mut must_find = 0usize;

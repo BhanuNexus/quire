@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `canvas_read` and `canvas_apply` (`docs/design/0.9.md` §G.1, §4.2). Registered
-//! after the read tools in `ToolRegistry::standard`.
-//!
-//! A canvas is a JSON Canvas file. Agents read its nodes and edges (text
-//! cut to what fits in each node and to the token budget) and change it with
-//! operations by id. The result is written in Quire's one-node-per-line
-//! form through `AgentStore::submit`, so outside agent zones it is a
-//! proposal the person reviews node by node.
 
 use quire_agent::{Change, ChangeSet, Mode, RunId, SubmitOutcome, WriteError, canonical_path};
 use quire_app::canvas_state::canvas::{self as qc, Canvas, NodeKind, ops};
@@ -17,7 +9,10 @@ use serde_json::{Value, json};
 use super::common::{int, note_link, note_uri, opt, outcome, outcome_schema, req, tool, version_arg, visible, write_error};
 use super::{Access, Annotations, CallExt, Tool, ToolCx, ToolOutput};
 
-/// The canvas tools, in their fixed order.
+const CHARS_PER_TOKEN: usize = 4;
+const LINE_HEIGHT_PX: i64 = 24;
+const CHAR_WIDTH_PX: i64 = 8;
+
 pub fn tools() -> Vec<Box<dyn Tool>> {
     vec![
         tool(
@@ -57,7 +52,6 @@ pub fn tools() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// The canvas path an agent named (`.canvas` added when missing), checked.
 fn canvas_path(a: &Value) -> Result<NotePath, ToolOutput> {
     let raw = req(a, "path")?;
     let mut p = raw.trim().trim_start_matches("./").to_string();
@@ -83,10 +77,9 @@ fn unreadable(p: &NotePath, why: &str) -> ToolOutput {
     }
 }
 
-/// About how much text fits in a node of this size at the default font.
-fn fits(w: i64, h: i64) -> usize {
-    let lines = (h.max(20) / 24).max(1);
-    let cols = (w.max(40) / 8).max(5);
+fn chars_that_fit(width: i64, height: i64) -> usize {
+    let lines = (height.max(20) / LINE_HEIGHT_PX).max(1);
+    let cols = (width.max(40) / CHAR_WIDTH_PX).max(5);
     usize::try_from(lines * cols).unwrap_or(usize::MAX)
 }
 
@@ -113,13 +106,12 @@ fn canvas_read(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Err(e) => return unreadable(&path, &e),
     };
     let version = ContentHash::of(&text);
-    // About four characters per token.
-    let mut budget = int(a, "max_tokens", 4000, 200, 20_000) * 4;
+    let mut chars_left = int(a, "max_tokens", 4000, 200, 20_000) * CHARS_PER_TOKEN;
     let mut truncated = false;
     let mut nodes = Vec::new();
     let mut lines = vec![format!("# Canvas: {path} ({} nodes, {} edges, version {version})", c.nodes.len(), c.edges.len())];
     for n in &c.nodes {
-        if budget < 80 {
+        if chars_left < 80 {
             truncated = true;
             break;
         }
@@ -129,7 +121,7 @@ fn canvas_read(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         }
         let shown = match n.node_kind() {
             NodeKind::Text => {
-                let (t, cut_off) = cut(n.text.as_deref().unwrap_or_default(), fits(n.width, n.height).min(budget));
+                let (t, cut_off) = cut(n.text.as_deref().unwrap_or_default(), chars_that_fit(n.width, n.height).min(chars_left));
                 truncated |= cut_off;
                 v["text"] = t.clone().into();
                 if cut_off {
@@ -155,19 +147,19 @@ fn canvas_read(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             NodeKind::Other => String::new(),
         };
         let line = format!("- {} {} at ({}, {}) {}×{}: {}", n.kind, n.id, n.x, n.y, n.width, n.height, shown.replace('\n', " ⏎ "));
-        budget = budget.saturating_sub(line.len());
+        chars_left = chars_left.saturating_sub(line.len());
         lines.push(line);
         nodes.push(v);
     }
     let mut edges = Vec::new();
     for e in &c.edges {
-        if budget < 40 {
+        if chars_left < 40 {
             truncated = true;
             break;
         }
         let v = serde_json::to_value(e).unwrap_or(Value::Null);
         let line = format!("- edge {}: {} → {}{}", e.id, e.from_node, e.to_node, e.label.as_deref().map_or_default(|l| format!(" ({l})")));
-        budget = budget.saturating_sub(line.len());
+        chars_left = chars_left.saturating_sub(line.len());
         lines.push(line);
         edges.push(v);
     }
@@ -220,7 +212,6 @@ fn canvas_apply(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Err(e) => {
             let stale = expected.as_ref().is_some_and(|v| *v != current_v);
             if stale {
-                // Made against an older version and no longer fits.
                 return write_error(&WriteError::VersionConflict {
                     path,
                     expected: expected.unwrap_or_else(|| current_v.clone()),
@@ -357,11 +348,10 @@ mod tests {
         assert_eq!(list.len(), 1);
         let p = agent.proposal(&list[0].id).unwrap();
         let new_text = p.changes.iter().find_map(|c| c.new_text.clone()).expect("an edit");
-        // One node per line: the proposal's hunks are whole nodes.
         let diff = similar::TextDiff::from_lines(BOARD, &new_text);
         let changed: Vec<String> =
             diff.iter_all_changes().filter(|c| c.tag() != similar::ChangeTag::Equal).map(|c| c.value().trim().to_string()).collect();
-        assert_eq!(changed.len(), 3, "{changed:?}");
+        assert_eq!(changed.len(), 3, "one node a line, so the hunks are whole nodes: {changed:?}");
         assert!(changed.iter().all(|l| l.starts_with("{\"id\":")), "{changed:?}");
     }
 

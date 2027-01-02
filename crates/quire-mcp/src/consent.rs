@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Consent requests from the OAuth authorization server (`docs/design/0.9.md` §4.6).
-//!
-//! When an MCP client asks for access over HTTP, the server writes a request
-//! to `<config>/mcp/consent/<id>.json` and the browser waits. The person
-//! approves or denies it in Quire (a dialog) or with `quire-cli mcp approve
-//! <id>` / `deny <id>`; the server sees the decision and finishes the
-//! sign-in. Files keep the app and a separate `serve-http` process in step.
-//! Requests expire after 10 minutes.
-//!
-//! Each request is bound to the browser that started it: the server keeps
-//! the hash of a secret only that browser holds (an `HttpOnly` cookie), and
-//! a short verification code that both the browser's page and Quire show,
-//! so the person can check that what they approve is what they started.
 
 use std::path::{Path, PathBuf};
 
@@ -20,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 pub const CONSENT_FORMAT: u32 = 1;
 pub const CONSENT_TTL_MS: i64 = 10 * 60 * 1000;
-/// At most this many requests wait at once.
 pub const MAX_PENDING: usize = 10;
+const KEPT_AFTER_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_CLIENT_NAME_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,11 +17,9 @@ pub enum State {
     Pending,
     Approved,
     Denied,
-    /// The code was handed to the client.
     Used,
 }
 
-/// One request for access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub format: u32,
@@ -41,16 +27,13 @@ pub struct Request {
     pub created: i64,
     pub expires: i64,
     pub client_id: String,
-    /// As the client names itself (shown, never trusted).
     pub client_name: String,
-    /// The `client_id` URL's host, shown prominently.
     pub client_host: String,
     pub redirect_uri: String,
     pub scopes: Vec<String>,
     pub state: State,
     #[serde(default)]
     pub decided_at: Option<i64>,
-    /// The MCP endpoint the request is for.
     #[serde(default)]
     pub resource: String,
     #[serde(flatten)]
@@ -62,19 +45,15 @@ impl Request {
         crate::tokens::Scopes::parse(&self.scopes.join(",")).unwrap_or_default()
     }
 
-    /// The code the browser's waiting page shows ("K7PD-4QXM"), if any.
     pub fn verify_code(&self) -> &str {
         self.other.get("verify_code").and_then(serde_json::Value::as_str).unwrap_or_default()
     }
 }
 
-/// A short code for the person to compare: 8 letters and digits that
-/// can't be confused (no 0/O, 1/I/L), as `XXXX-XXXX`. An error, never
-/// `AAAA-AAAA`, when the system has no random numbers (0.14).
 pub fn verify_code() -> Result<String, quire_base::rand::NoRandomness> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const HARD_TO_CONFUSE: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     let b: [u8; 8] = quire_base::rand::bytes()?;
-    let c: String = b.iter().map(|x| char::from(ALPHABET[usize::from(*x) % ALPHABET.len()])).collect();
+    let c: String = b.iter().map(|x| char::from(HARD_TO_CONFUSE[usize::from(*x) % HARD_TO_CONFUSE.len()])).collect();
     Ok(format!("{}-{}", &c[..4], &c[4..]))
 }
 
@@ -86,7 +65,6 @@ pub struct ConsentStore {
 fn random_id() -> Result<String, quire_base::rand::NoRandomness> {
     use base64::Engine as _;
     let b: [u8; 12] = quire_base::rand::bytes()?;
-    // Short enough to type in `quire-cli mcp approve`, too long to guess.
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b).replace(['-', '_'], "x"))
 }
 
@@ -95,7 +73,6 @@ impl ConsentStore {
         Self { dir: dir.to_path_buf() }
     }
 
-    /// `<config>/mcp/consent/`.
     pub fn default_store() -> Option<Self> {
         Some(Self::in_dir(&quire_app::settings::config_dir()?.join("mcp").join("consent")))
     }
@@ -110,7 +87,6 @@ impl ConsentStore {
         quire_app::atomic::write(&path, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?, true).map_err(|e| e.to_string())
     }
 
-    /// File a new request; returns its id.
     pub fn create(
         &self,
         client_id: &str,
@@ -121,7 +97,6 @@ impl ConsentStore {
         resource: &str,
         now: i64,
     ) -> Result<String, String> {
-        // A web page could file requests in a loop; a handful is plenty.
         if self.pending(now).len() >= MAX_PENDING {
             return Err("too many connection requests are waiting; deny some in Quire first".into());
         }
@@ -132,7 +107,7 @@ impl ConsentStore {
             created: now,
             expires: now + CONSENT_TTL_MS,
             client_id: client_id.into(),
-            client_name: client_name.chars().take(80).collect(),
+            client_name: client_name.chars().take(MAX_CLIENT_NAME_CHARS).collect(),
             client_host: client_host.into(),
             redirect_uri: redirect_uri.into(),
             scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
@@ -152,7 +127,6 @@ impl ConsentStore {
         (r.format <= CONSENT_FORMAT).then_some(r)
     }
 
-    /// Requests waiting for a decision, oldest first.
     pub fn pending(&self, now: i64) -> Vec<Request> {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return Vec::new() };
         let mut v: Vec<Request> = dir
@@ -164,7 +138,6 @@ impl ConsentStore {
         v
     }
 
-    /// Approve or deny a pending request.
     pub fn decide(&self, id: &str, approve: bool, now: i64) -> Result<Request, String> {
         let mut r = self.get(id).ok_or_else(|| format!("no request {id}"))?;
         if r.expires <= now {
@@ -179,7 +152,6 @@ impl ConsentStore {
         Ok(r)
     }
 
-    /// Keep extra (non-secret) fields with a request.
     pub fn annotate(&self, id: &str, pairs: &[(&str, &str)]) -> Result<(), String> {
         let mut r = self.get(id).ok_or_else(|| format!("no request {id}"))?;
         for (k, v) in pairs {
@@ -188,9 +160,6 @@ impl ConsentStore {
         self.save(&r)
     }
 
-    /// Mark an approved request as used (its code was issued). Only once,
-    /// even when several requests (or processes) race: the first to create
-    /// `<id>.used` wins.
     pub fn mark_used(&self, id: &str) -> bool {
         let Some(mut r) = self.get(id) else { return false };
         if r.state != State::Approved {
@@ -204,12 +173,15 @@ impl ConsentStore {
         self.save(&r).is_ok()
     }
 
-    /// Delete requests older than a day.
     pub fn prune(&self, now: i64) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
         for e in dir.flatten() {
-            let stale =
-                e.path().file_stem().and_then(|s| s.to_str()).and_then(|id| self.get(id)).is_none_or(|r| r.expires + 86_400_000 < now);
+            let stale = e
+                .path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|id| self.get(id))
+                .is_none_or(|r| r.expires + KEPT_AFTER_EXPIRY_MS < now);
             if stale && e.path().extension().is_some_and(|x| x == "json" || x == "used") {
                 #[expect(clippy::let_underscore_must_use, reason = "an expired request, pruned again next time")]
                 let _ = std::fs::remove_file(e.path());
@@ -238,8 +210,8 @@ mod tests {
         assert!(!st.mark_used(&id), "one code per approval");
         let late = st.create("c", "n", "h", "r", &["notes:read"], "r", 0).unwrap();
         assert!(st.decide(&late, true, CONSENT_TTL_MS).is_err(), "expired");
-        // `late` is still waiting at time 5.
-        for _ in 1..MAX_PENDING {
+        let waiting_besides_late = 1..MAX_PENDING;
+        for _ in waiting_besides_late {
             st.create("c", "n", "h", "r", &["notes:read"], "r", 5).unwrap();
         }
         assert!(st.create("c", "n", "h", "r", &["notes:read"], "r", 5).is_err(), "no flood");
@@ -260,14 +232,21 @@ mod tests {
             assert_eq!(wins, 1, "round {round}");
             assert_eq!(st.get(&id).unwrap().state, State::Used);
         }
-        let code = verify_code().unwrap();
-        assert_eq!(code.len(), 9);
-        // D2 (0.14): without random numbers there is no code (it was
-        // `AAAA-AAAA`) and no request (its id was all zeros).
+    }
+
+    #[test]
+    fn no_code_and_no_request_without_random_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = ConsentStore::in_dir(dir.path());
         assert!(quire_base::rand::failing(verify_code).is_err());
-        let before = st.pending(0).len();
         assert!(quire_base::rand::failing(|| st.create("c", "n", "h", "r", &["notes:read"], "r", 0)).is_err());
-        assert_eq!(st.pending(0).len(), before);
+        assert_eq!(st.pending(0), []);
+    }
+
+    #[test]
+    fn verification_codes_are_two_groups_of_capitals_and_digits() {
+        let code = verify_code().unwrap();
+        assert_eq!((code.len(), code.find('-')), (9, Some(4)));
         assert!(code.chars().all(|c| c == '-' || c.is_ascii_uppercase() || c.is_ascii_digit()));
     }
 }
