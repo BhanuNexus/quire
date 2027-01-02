@@ -276,6 +276,23 @@ fn a_deleted_key_file_keeps_saves_encrypted_and_is_reported() {
 }
 
 #[test]
+fn a_vault_that_cant_be_listed_forgets_no_locked_folder() {
+    let (storage, vault) = crate::test_storage::Interfering::vault(&[("Private/A.md", "a\n")]);
+    quire_vault::lock::lock_folder(&vault, "Private", Some(PASS), quire_vault::lock::Kdf::TEST, 1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("locked-folders.json");
+    super::look_for_locked_folders(&vault, Some(&record)).unwrap();
+    let remembered = std::fs::read(&record).unwrap();
+    storage.fail_listings(true);
+    assert!(super::look_for_locked_folders(&vault, Some(&record)).is_err_and(|why| why.contains("the drive went away")));
+    assert_eq!(std::fs::read(&record).unwrap(), remembered);
+
+    let mut ws = Workspace::new(crate::Settings::default());
+    ws.attach_vault(vault);
+    until(&mut [&mut ws], "the notice", |w| notices(w[0]).contains("Couldn't look for locked folders"));
+}
+
+#[test]
 fn a_wrong_recovery_key_writes_no_key_file() {
     let (_d, root) = vault_dir(&[("Journal/Day.md", "# Day\nx\n")]);
     let mut ws = open(&root);
@@ -481,7 +498,7 @@ fn unlocked_notes_join_the_features_from_memory_only() {
     assert!(timer.exists());
     assert!(files_holding(&dir.path().join("config"), MARK).is_empty(), "{}", std::fs::read_to_string(&timer).unwrap());
     let lint_notes = [quire_agent::lint::LintNote::from_source(np("Plain.md"), "# Plain\nLinks to [[Day]].\n".into())];
-    let found = crate::agent_state::lint::check_vault(&ws.vault().unwrap().without_keys(), &store, &lint_notes);
+    let found = crate::agent_state::lint::check_vault(&ws.vault().unwrap().without_keys(), &store, &lint_notes).unwrap();
     assert!(found.iter().all(|f| f.check != quire_agent::inbox::LintCheck::BrokenLink), "{found:?}");
     ws.save_all();
     ws.history.flush();

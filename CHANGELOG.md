@@ -55,6 +55,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
 - **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
 - **External agents:** the permission dialog says when a command or its details are too long to show whole, and how much is missing. An answer Quire turned down is no longer listed as allowed.
+- **Vaults that can't be listed:** when a vault's folder can't be read, for example on a drive that went away, Quire says so. Until now search and links came up empty, findings in the Inbox were closed, and a locked folder whose key file was gone could be forgotten.
 
 ## [0.14.0] - 2027-01-02
 

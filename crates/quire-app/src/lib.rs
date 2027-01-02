@@ -73,6 +73,8 @@ pub mod sync;
 pub mod task_timer;
 pub mod tasks_state;
 pub mod templates_ui_state;
+#[cfg(test)]
+mod test_storage;
 pub mod themes;
 pub mod trust_jobs;
 pub mod updates;

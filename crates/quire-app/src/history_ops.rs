@@ -161,8 +161,13 @@ pub(crate) fn keep_or_tell(vault: &Vault, path: &NotePath, text: &str, at: i64, 
 pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
     let pruning = ws.vault.as_ref().and_then(Vault::take_history_trouble);
     let listing = ws.vault.as_ref().and_then(|v| v.storage().take_listing_notice());
+    let index = ws.index.take_listing_failure().map(|why| {
+        format!(
+            "Couldn't list the notes in this vault, so search and links may miss some: {why}. Check its folder, then open the vault again."
+        )
+    });
     let session = crate::session::take_unreadable();
-    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).chain(session).collect();
+    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).chain(index).chain(session).collect();
     for text in &told {
         ws.notify(NoticeLevel::Warn, text.clone());
     }
