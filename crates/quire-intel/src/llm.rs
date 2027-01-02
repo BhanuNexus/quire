@@ -155,7 +155,8 @@ mod remote {
 
     fn err_from(status: u16, body: &Value) -> LlmError {
         let without_a_reason = if (300..400).contains(&status) { "the address has moved, change it in Settings" } else { "request failed" };
-        let msg = body["error"]["message"].as_str().or_else(|| body["error"].as_str()).unwrap_or(without_a_reason);
+        let reason = body["error"]["message"].as_str().or_else(|| body["error"].as_str()).filter(|reason| !reason.is_empty());
+        let msg = reason.unwrap_or(without_a_reason);
         LlmError::Request(format!("HTTP {status}: {msg}"))
     }
 
@@ -243,10 +244,10 @@ mod remote {
         let status = resp.status().as_u16();
         let sse = resp.body().mime_type().is_some_and(|m| m.eq_ignore_ascii_case("text/event-stream"));
         let reader = resp.into_body().into_with_config().limit(MAX_REPLY_BYTES).reader();
-        if status >= 400 || !sse {
+        if status >= 300 || !sse {
             let text = std::io::read_to_string(reader).map_err(|e| LlmError::Request(e.to_string()))?;
             let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text.trim() } }));
-            if status >= 400 {
+            if status >= 300 {
                 return Err(err_from(status, &v));
             }
             return on(Body::Json(&v)).map(|_| ());
@@ -576,7 +577,7 @@ mod remote {
             let mut resp = self.request(path, &agent(timeout)).send_json(body).map_err(|e| LlmError::Request(e.to_string()))?;
             let status = resp.status().as_u16();
             let v: Value = resp.body_mut().read_json().map_err(|e| LlmError::Request(e.to_string()))?;
-            if status >= 400 { Err(err_from(status, &v)) } else { Ok(v) }
+            if status >= 300 { Err(err_from(status, &v)) } else { Ok(v) }
         }
 
         pub fn embed(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
@@ -610,7 +611,7 @@ mod remote {
             let status = resp.status().as_u16();
             let text = resp.body_mut().read_to_string().map_err(|e| LlmError::Request(e.to_string()))?;
             let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "text": text.trim() }));
-            if status >= 400 {
+            if status >= 300 {
                 return Err(err_from(status, &v));
             }
             v["text"].as_str().map(|t| t.trim().to_string()).ok_or_else(|| LlmError::Request(format!("unexpected response: {v}")))
@@ -835,7 +836,7 @@ mod remote {
         let mut resp = req.call().map_err(|e| LlmError::Request(e.to_string()))?;
         let status = resp.status().as_u16();
         let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
-        if status >= 400 {
+        if status >= 300 {
             return Err(err_from(status, &v));
         }
         let ids: Vec<String> =
