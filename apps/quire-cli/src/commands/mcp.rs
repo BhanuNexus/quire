@@ -35,7 +35,8 @@ fn now() -> i64 {
 
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
-    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token") && !std::path::Path::new(first).is_dir();
+    let a_vault_folder_has_that_name = std::path::Path::new(first).is_dir();
+    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token") && !a_vault_folder_has_that_name;
     if !sub {
         return stdio(args);
     }
@@ -90,8 +91,8 @@ fn stdio(args: &[String]) -> Result<(), String> {
         ..ServerConfig::default()
     };
     let srv = Server::open_with(arg(args, 1)?, cfg)?;
-    if let Some(why) = srv.refusal() {
-        return Err(format!("quire mcp: {why}"));
+    if let Some(revoked_or_ai_off) = srv.refusal() {
+        return Err(format!("quire mcp: {revoked_or_ai_off}"));
     }
     srv.start_pump();
     let stdin = std::io::stdin();

@@ -64,7 +64,7 @@ fn index(args: &[String]) -> Result<(), String> {
 
 fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
     let r = svc.load_report();
-    let peak = peak_mb();
+    let peak_of_the_load = peak_mb();
     let t = Instant::now();
     let write_ms = if r.writes {
         svc.flush_cache();
@@ -87,7 +87,7 @@ fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
                 "cache": mode, "notes": r.notes, "from_cache": r.from_cache, "parsed": r.parsed, "hashed": r.hashed,
                 "files_opened": r.files_opened(), "scan_ms": r.scan_ms, "install_ms": r.install_ms, "texts_ms": r.texts_ms,
                 "parse_ms": r.parse_ms, "graph_ms": r.graph_ms, "keyword_ms": r.keyword_ms, "total_ms": r.total_ms, "load_ms": ms,
-                "peak_mb": peak, "writes": r.writes, "write_ms": write_ms, "flushes": flushes, "bytes_written": written,
+                "peak_mb": peak_of_the_load, "writes": r.writes, "write_ms": write_ms, "flushes": flushes, "bytes_written": written,
             })
         );
         return;
@@ -102,7 +102,7 @@ fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
     println!("graph      {:>8.1} ms", r.graph_ms);
     println!("keyword    {:>8.1} ms  (keyword search complete)", r.keyword_ms);
     println!("total      {:>8.1} ms", r.total_ms);
-    if let Some(p) = peak {
+    if let Some(p) = peak_of_the_load {
         println!("peak       {p:>8.1} MB");
     }
     if r.writes {
@@ -114,10 +114,12 @@ fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
     }
 }
 
+const KB_PER_KIB: f64 = 1.024;
+
 fn peak_mb() -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb: f64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
-    Some(kb / 1000.0 * 1.024)
+    let kib: f64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kib / 1000.0 * KB_PER_KIB)
 }
 
 fn search(args: &[String]) -> Result<(), String> {

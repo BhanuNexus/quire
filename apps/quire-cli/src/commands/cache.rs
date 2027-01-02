@@ -21,7 +21,7 @@ fn run(args: &[String]) -> Result<(), String> {
 fn clear(vault: &str) -> Result<(), String> {
     let root = std::path::Path::new(vault);
     quire_mcp::require_folder(root)?;
-    let before = size(&root.join(".quire").join("cache"));
+    let before = bytes_under(&root.join(".quire").join("cache"));
     quire_app::secure_state::clear_caches(root);
     let manifest = root.join(quire_app::vault::changes::CACHE_PATH);
     match std::fs::remove_file(&manifest) {
@@ -29,7 +29,7 @@ fn clear(vault: &str) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("couldn't remove {}: {e}", manifest.display())),
     }
-    let after = size(&root.join(".quire").join("cache"));
+    let after = bytes_under(&root.join(".quire").join("cache"));
     println!("Removed {:.1} MB of caches from {}. Your notes are unchanged.", before.saturating_sub(after) as f64 / 1e6, root.display());
     if after > 0 {
         println!("Kept {:.1} MB: settings and caches that hold no note text.", after as f64 / 1e6);
@@ -37,7 +37,7 @@ fn clear(vault: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn size(dir: &std::path::Path) -> u64 {
+fn bytes_under(dir: &std::path::Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

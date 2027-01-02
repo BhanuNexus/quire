@@ -46,7 +46,7 @@ fn format_shows_a_diff_first_and_writes_only_with_write() {
     assert!(after.starts_with("# Title\n\n- one\n- two\n"), "{after}");
     assert!(after.contains("```\n*   keep   \n```"), "code is untouched: {after}");
     let again = text(&cli(dir.path(), &["format", v]));
-    assert!(again.contains("0 would change"), "{again}");
+    assert!(again.contains("0 would change"), "tidy already: {again}");
 }
 
 #[test]

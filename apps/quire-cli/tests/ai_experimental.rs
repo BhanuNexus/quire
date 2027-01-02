@@ -40,7 +40,7 @@ fn ai_commands_respect_the_pack_and_pins() {
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("on-device AI is off"));
     let out = cli(dir.path(), &["ai", "download", "qwen3.5-4b-q4km"], false);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success() && err.contains("isn't available in this build"), "{err}");
+    assert!(!out.status.success() && err.contains("isn't available in this build"), "a model this build has not pinned: {err}");
     assert!(!settings_text(dir.path()).contains("pack = true"), "nothing turned on");
     assert!(!dir.path().join("models").join("qwen3.5-4b-q4km").exists(), "nothing downloaded");
     let out = cli(dir.path(), &["ai", "download", "whisper-base"], false);
@@ -48,7 +48,10 @@ fn ai_commands_respect_the_pack_and_pins() {
     let out = cli(dir.path(), &["ai", "models"], false);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(text.starts_with("Note: on-device AI is off") && !text.contains("coming"), "{text}");
+    assert!(
+        text.starts_with("Note: on-device AI is off") && !text.contains("coming"),
+        "the note first, and no promise of an update: {text}"
+    );
     assert!(text.contains("qwen3.5-4b-q4km") && text.contains("not available in this build"), "{text}");
 }
 

@@ -9,7 +9,7 @@ use quire_app::vault::lock::{self, FolderKey, Kdf};
 use quire_app::vault::{NotePath, Vault};
 use quire_base::time::now_ms;
 
-use super::sync::{prompt_hidden, read_secret};
+use super::sync::{prompt_without_echo, read_secret};
 use super::{CliCommand, arg};
 
 pub(crate) const COMMANDS: &[CliCommand] = &[
@@ -118,7 +118,7 @@ fn lock_cmd(args: &[String]) -> Result<(), String> {
             && flag(args, "--passphrase-file").is_none()
             && std::env::var_os("QUIRE_LOCK_PASSPHRASE").is_none()
         {
-            let again = prompt_hidden("Type it again: ")?;
+            let again = prompt_without_echo("Type it again: ")?;
             if *Zeroizing::new(again) != *p {
                 return Err("The passphrases differ; nothing was changed.".into());
             }
@@ -385,6 +385,6 @@ mod tests {
         let s = status(root, &v);
         assert!(s.contains("Journal/  1 note, 1 other file\n"), "{s}");
         std::fs::write(root.join("Journal/New.md"), "plain").unwrap();
-        assert!(status(root, &v).contains("1 file not encrypted yet"));
+        assert!(status(root, &v).contains("1 file not encrypted yet"), "a plain file written around Quire's refusal");
     }
 }

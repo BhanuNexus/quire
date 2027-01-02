@@ -8,7 +8,7 @@ use std::time::Duration;
 use quire_app::vault_sync::{SyncEvent, SyncStatus, SyncWorker};
 use quire_mcp::{Server, ServerConfig};
 
-use super::sync::{prompt_hidden, read_secret, shutdown_signal};
+use super::sync::{prompt_without_echo, read_secret, shutdown_signal};
 use super::{CliCommand, arg};
 
 pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
@@ -65,7 +65,8 @@ Setup guide: docs/serve.md";
 
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
-    if first == "help" {
+    let asks_for_help = first == "help";
+    if asks_for_help {
         println!("{HELP}");
         return Ok(());
     }
@@ -82,7 +83,7 @@ fn passwd(args: &[String]) -> Result<(), String> {
     let pass =
         read_secret(&format!("New web passphrase ({} characters or more)", quire_web::auth::MIN_PASSPHRASE), "QUIRE_WEB_PASSPHRASE", file)?;
     if !from_env && file.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        let again = prompt_hidden("Type it again: ")?;
+        let again = prompt_without_echo("Type it again: ")?;
         if again != pass {
             return Err("The passphrases differ; nothing changed.".into());
         }

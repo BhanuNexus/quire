@@ -9,6 +9,7 @@ use std::sync::Arc;
 use quire_ai::catalog::{Catalog, human_size};
 use quire_ai::download::{Control, Downloader, Installed1, Progress, install_from_files_if};
 use quire_app::agent::{Actor, AgentStore, SystemClock, Via};
+use quire_app::ai::installed as every_file_is_installed;
 use quire_app::intel::chat::{CancelFlag, Locality};
 use quire_app::vault::NotePath;
 use quire_assistant::wiki::{Ingest, IngestEvent, estimate, ingest};
@@ -49,15 +50,16 @@ fn voice_needs_experimental() -> String {
     )
 }
 
-fn allow(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
+fn turn_pack_on_before_downloading(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
     let mut settings = super::load_settings();
-    if allow_in(&mut settings.ai_local, entry)? {
+    let settings_changed = turn_pack_on_in(&mut settings.ai_local, entry)?;
+    if settings_changed {
         settings.save().map_err(|e| format!("couldn't save the settings, so nothing was downloaded: {e}"))?;
     }
     Ok(())
 }
 
-fn allow_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> Result<bool, String> {
+fn turn_pack_on_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> Result<bool, String> {
     use quire_ai::catalog::Purpose;
     if entry.purpose == Purpose::Transcribe {
         return if a.on_device() { Ok(false) } else { Err(voice_needs_experimental()) };
@@ -69,19 +71,21 @@ fn allow_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::cata
         return Ok(false);
     }
     let before = a.clone();
-    a.turn_pack_on(&[]);
+    let nothing_picked_yet = &[];
+    a.turn_pack_on(nothing_picked_yet);
     Ok(*a != before)
 }
 
-fn choose(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
+fn choose_installed(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
     let mut settings = super::load_settings();
-    if choose_in(&mut settings.ai_local, entry) {
+    let settings_changed = choose_installed_in(&mut settings.ai_local, entry);
+    if settings_changed {
         settings.save().map_err(|e| format!("{} is installed, but the settings couldn't be saved to use it: {e}", entry.display_name()))?;
     }
     Ok(())
 }
 
-fn choose_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> bool {
+fn choose_installed_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> bool {
     use quire_ai::catalog::Purpose;
     use quire_app::settings::PackPick;
     let pick = match entry.purpose {
@@ -107,7 +111,7 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             }
             let m = quire_ai::download::Manifest::load(&dir);
             for e in &catalog.models {
-                let state = if quire_app::ai::installed(e) {
+                let state = if every_file_is_installed(e) {
                     "installed"
                 } else if !e.is_pinned() {
                     "not available in this build"
@@ -128,7 +132,7 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             if e.is_pinned() {
                 quire_app::ai::pack::check_space(e.size(), quire_app::ai::pack::free_disk_bytes(&dir))?;
             }
-            allow(e)?;
+            turn_pack_on_before_downloading(e)?;
             let settings = super::load_settings();
             let d = Downloader::new(&settings.ai_local.mirror_url);
             let tty = std::io::stderr().is_terminal();
@@ -148,7 +152,7 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             if tty {
                 eprintln!();
             }
-            choose(e)?;
+            choose_installed(e)?;
             println!("{} is installed and verified.", e.display_name());
             Ok(())
         }
@@ -157,14 +161,14 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             if files.is_empty() {
                 return Err("give the files to install".into());
             }
-            for r in install_from_files_if(&catalog, &files, &dir, &mut |e| allow(e)) {
+            for r in install_from_files_if(&catalog, &files, &dir, &mut |e| turn_pack_on_before_downloading(e)) {
                 match r {
                     Installed1::Ok { id, file } => {
                         println!("{file}: installed for {id}");
                         if let Some(e) = catalog.get(&id)
-                            && quire_app::ai::installed(e)
+                            && every_file_is_installed(e)
                         {
-                            choose(e)?;
+                            choose_installed(e)?;
                         }
                     }
                     Installed1::Unknown { path } => {
@@ -299,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_download_turns_on_only_its_own_capability() {
+    fn a_download_over_0_13_settings_turns_on_only_its_own_capability() {
         if std::env::var_os(quire_app::settings::EXPERIMENTAL_ENV).is_some() {
             return;
         }
@@ -312,22 +316,22 @@ mod tests {
             ..quire_app::settings::AiLocalSettings::default()
         };
         let mut a = old();
-        assert_eq!(super::allow_in(&mut a, &entry("ocrs", "ocr")), Ok(true));
+        assert_eq!(super::turn_pack_on_in(&mut a, &entry("ocrs", "ocr")), Ok(true));
         assert!(a.pack && !a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
-        assert!(super::choose_in(&mut a, &entry("ocrs", "ocr")));
+        assert!(super::choose_installed_in(&mut a, &entry("ocrs", "ocr")));
         assert!(a.pack && a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
         let mut a = old();
         let qwen = entry("qwen3.5-4b-q4km", "llm");
-        assert_eq!(super::allow_in(&mut a, &qwen), Ok(true));
+        assert_eq!(super::turn_pack_on_in(&mut a, &qwen), Ok(true));
         assert!(!a.llm_on() && a.llm_model.is_empty(), "not chosen before the download is verified");
-        assert!(super::choose_in(&mut a, &qwen));
+        assert!(super::choose_installed_in(&mut a, &qwen));
         assert!(a.llm_on() && a.llm_model == "qwen3.5-4b-q4km" && !a.embeddings_on() && !a.ocr_on());
         let mut a = old();
         let mut unpinned = entry("x", "llm");
         unpinned.files[0].sha256.clear();
-        assert!(super::allow_in(&mut a, &unpinned).is_err());
-        assert!(super::allow_in(&mut a, &entry("whisper-base", "transcribe")).unwrap_err().contains("experimental"));
-        assert_eq!(a, old());
+        assert!(super::turn_pack_on_in(&mut a, &unpinned).is_err());
+        assert!(super::turn_pack_on_in(&mut a, &entry("whisper-base", "transcribe")).unwrap_err().contains("experimental"));
+        assert_eq!(a, old(), "a refusal changes nothing");
     }
 
     #[test]
@@ -341,9 +345,9 @@ mod tests {
         };
         let mut a = on.clone();
         let other = entry("qwen3-0.6b-q8", "llm");
-        assert_eq!(super::allow_in(&mut a, &other), Ok(false));
+        assert_eq!(super::turn_pack_on_in(&mut a, &other), Ok(false));
         assert_eq!(a, on, "a download that then fails leaves the old model");
-        assert!(super::choose_in(&mut a, &other));
+        assert!(super::choose_installed_in(&mut a, &other));
         assert_eq!(a.llm_model, "qwen3-0.6b-q8");
     }
 }

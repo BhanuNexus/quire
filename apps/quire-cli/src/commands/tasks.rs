@@ -94,7 +94,7 @@ fn find_task(vault: &Vault, ix: &quire_app::index::Index, query: &str, prefs: &T
         for t in r.tasks.iter().filter(|t| !t.done) {
             let low = t.text.to_lowercase();
             if words.iter().all(|w| low.contains(w)) {
-                hits.push(inline_ref(vault, &r.path, t, locked));
+                hits.push(by_line_or_else_by_words(vault, &r.path, t, locked));
             }
         }
         if let Some(n) = quire_app::plan::task_note::read(&r.properties, &r.title, prefs, dates::now_local().offset().seconds()) {
@@ -115,7 +115,7 @@ fn find_task(vault: &Vault, ix: &quire_app::index::Index, query: &str, prefs: &T
     }
 }
 
-fn inline_ref(vault: &Vault, path: &NotePath, t: &quire_app::markdown::Task, locked: bool) -> TaskRef {
+fn by_line_or_else_by_words(vault: &Vault, path: &NotePath, t: &quire_app::markdown::Task, locked: bool) -> TaskRef {
     if let Ok(src) = vault.read(path) {
         let off = t.offset.min(src.len());
         if src.is_char_boundary(off) {
@@ -130,7 +130,7 @@ fn inline_ref(vault: &Vault, path: &NotePath, t: &quire_app::markdown::Task, loc
     TaskRef { path: path.as_str().to_string(), line: Some(t.text.clone()), title, at: None }
 }
 
-fn write_logged(vault: &Vault, path: &NotePath, before: &str, after: &str) -> Result<(), String> {
+fn write_keeping_versions(vault: &Vault, path: &NotePath, before: &str, after: &str) -> Result<(), String> {
     let now = quire_app::history_ops::now_ms();
     vault.snapshot(path, before, now - 1, true).map_err(|e| e.to_string())?;
     if !vault.write_if(path, Some(before), after).map_err(|e| e.to_string())? {
@@ -145,7 +145,7 @@ fn record(vault: &Vault, task: &TaskRef, entry: &quire_app::plan::time::TimeEntr
     let src = vault.read(&path).map_err(|e| e.to_string())?;
     let out = quire_app::plan::timer::record_entry(&src, task, entry, prefs.style())
         .ok_or_else(|| format!("the task “{}” isn't in {} any more", task.title, task.path))?;
-    write_logged(vault, &path, &src, &out)
+    write_keeping_versions(vault, &path, &src, &out)
 }
 
 fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path, now: &Zoned) -> Result<String, String> {
@@ -156,13 +156,13 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
     let root_abs = Path::new(root).canonicalize().map_or_else(|_| root.to_string(), |p| p.to_string_lossy().into_owned());
     let running = load_running(file)?;
     let mut out = String::new();
-    let swap = |expected: &Running, new: Option<&Running>| -> Result<(), String> {
+    let replace_if_same_timer = |expected: &Running, new: Option<&Running>| -> Result<(), String> {
         match load_running(file)? {
             Some(now_r) if now_r.same_timer(expected) => save_running(file, new).map_err(|e| e.to_string()),
             _ => Err("the timer was changed by Quire while this ran; nothing was changed".into()),
         }
     };
-    let stop = |r: &Running, to: Option<&TaskRef>, out: &mut String| -> Result<(), String> {
+    let log_then_clear = |r: &Running, to: Option<&TaskRef>, out: &mut String| -> Result<(), String> {
         let here = Path::new(&r.vault).canonicalize().map_or_else(|_| r.vault.clone(), |p| p.to_string_lossy().into_owned()) == root_abs;
         if !here {
             return Err(format!("the timer is running in another vault: {}", r.vault));
@@ -170,7 +170,7 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
         let task = to.unwrap_or(&r.task);
         match r.stop(now) {
             Some(e) if e.seconds(now) < quire_app::task_timer::MIN_SECONDS && r.unlogged.is_none() => {
-                swap(r, None)?;
+                replace_if_same_timer(r, None)?;
                 let _ = writeln!(out, "Stopped “{}” (under a minute isn't logged)", r.task.title);
             }
             Some(e) => {
@@ -183,18 +183,18 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
                 if let Err(why) = recorded {
                     let mut kept = r.clone();
                     kept.keep_unlogged(&e);
-                    swap(r, Some(&kept))?;
+                    replace_if_same_timer(r, Some(&kept))?;
                     return Err(format!(
                         "couldn't log {} to “{}”: {why}\nThe session is kept: `tasks <vault> stop --to <task>` logs it to another task, `stop --discard` throws it away",
                         format_duration(e.minutes(now)),
                         task.title
                     ));
                 }
-                swap(r, None)?;
+                replace_if_same_timer(r, None)?;
                 let _ = writeln!(out, "Logged {} on “{}”", format_duration(e.minutes(now)), task.title);
             }
             None => {
-                swap(r, None)?;
+                replace_if_same_timer(r, None)?;
                 let _ = writeln!(out, "Stopped “{}” (on a break; nothing to log)", r.task.title);
             }
         }
@@ -220,7 +220,7 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
                         r.task.title
                     ));
                 }
-                stop(r, None, &mut out)?;
+                log_then_clear(r, None, &mut out)?;
             }
             let pomodoro = rest[..literal.min(rest.len())].iter().any(|a| a == "--pomodoro");
             let r = Running::new(root_abs, task, now, pomodoro);
@@ -234,7 +234,7 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
         }
         "stop" => match &running {
             Some(r) if rest[..literal.min(rest.len())].iter().any(|a| a == "--discard") => {
-                swap(r, None)?;
+                replace_if_same_timer(r, None)?;
                 let _ = writeln!(out, "Discarded the session on “{}”", r.task.title);
             }
             Some(r) => {
@@ -242,7 +242,7 @@ fn timer_cmd(root: &str, sub: &str, rest: &[String], literal: usize, file: &Path
                     Some(i) => Some(find_task(&vault, &svc.read(), &rest[i + 1..].join(" "), &prefs)?),
                     None => None,
                 };
-                stop(r, to.as_ref(), &mut out)?;
+                log_then_clear(r, to.as_ref(), &mut out)?;
             }
             None => out.push_str("No timer is running.\n"),
         },
@@ -338,7 +338,7 @@ fn agenda_text(a: &quire_app::plan::agenda::Agenda, today: Date) -> String {
     s
 }
 
-fn split_into(rest: &[String], literal: usize) -> Result<(Vec<String>, String), String> {
+fn names_before_into(rest: &[String], literal: usize) -> Result<(Vec<String>, String), String> {
     let i = rest[..literal.min(rest.len())].iter().position(|a| a == "--into").ok_or("merge needs --into <name>")?;
     let into = rest.get(i + 1).ok_or("merge needs --into <name>")?.clone();
     Ok((rest[..i].to_vec(), into))
@@ -360,7 +360,7 @@ fn tags(args: &[String]) -> Result<(), String> {
         }
         Some("rename") if rest.len() == 3 => MetaOp::RenameTag { from: strip(&rest[1]), to: strip(&rest[2]) },
         Some("merge") => {
-            let (from, into) = split_into(&rest[1..], super::options(args).len().saturating_sub(3))?;
+            let (from, into) = names_before_into(&rest[1..], super::options(args).len().saturating_sub(3))?;
             MetaOp::MergeTags { from: from.iter().map(|t| strip(t)).collect(), into: strip(&into) }
         }
         Some("delete") if rest.len() == 2 => MetaOp::DeleteTag { tag: strip(&rest[1]) },
@@ -394,7 +394,7 @@ fn props(args: &[String]) -> Result<(), String> {
         }
         Some("rename") if rest.len() == 3 => MetaOp::RenameKey { from: rest[1].clone(), to: rest[2].clone() },
         Some("merge") => {
-            let (from, into) = split_into(&rest[1..], super::options(args).len().saturating_sub(3))?;
+            let (from, into) = names_before_into(&rest[1..], super::options(args).len().saturating_sub(3))?;
             MetaOp::MergeKeys { from, into }
         }
         Some("value") if rest.len() == 4 => MetaOp::RenameValue { key: rest[1].clone(), from: rest[2].clone(), to: rest[3].clone() },
@@ -508,7 +508,10 @@ mod tests {
         let out = timer_cmd(root, "status", &[], usize::MAX, &file, &at("2026-11-06T10:01:05+01:00")).unwrap();
         assert_eq!(out, "01:05 running: “Write report” (Tasks/Write report)\n");
         let out = timer_cmd(root, "start", &["call".into(), "venue".into()], usize::MAX, &file, &at("2026-11-06T10:25:00+01:00")).unwrap();
-        assert_eq!(out, "Logged 25m on “Write report”\nTiming “Call Bo about the venue”\n");
+        assert_eq!(
+            out, "Logged 25m on “Write report”\nTiming “Call Bo about the venue”\n",
+            "starting another task stops and logs the first"
+        );
         let note = std::fs::read_to_string(v.join("Tasks/Write report.md")).unwrap();
         assert_eq!(
             note,

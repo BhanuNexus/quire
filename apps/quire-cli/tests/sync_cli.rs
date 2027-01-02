@@ -54,7 +54,7 @@ fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-fn files(root: &Path) -> Vec<(String, Vec<u8>)> {
+fn files_still_there(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut todo = vec![root.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -80,11 +80,11 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     let env = Env::new();
     let (a, b, dropbox, key) = (env.path("A"), env.path("B"), env.path("Dropbox"), env.path("recovery.txt"));
     let a_s = a.to_str().unwrap();
-    let body = "Lorem ipsum dolor sit amet, with words enough to make the note big.\n".repeat(400);
+    let enough_to_keep_a_pass_busy = "Lorem ipsum dolor sit amet, with words enough to make the note big.\n".repeat(400);
     for i in 0..120 {
         let folder = if i % 3 == 0 { "Work" } else { "Home" };
         std::fs::create_dir_all(a.join(folder)).unwrap();
-        std::fs::write(a.join(format!("{folder}/Note {i}.md")), format!("# Note {i}\n{body}")).unwrap();
+        std::fs::write(a.join(format!("{folder}/Note {i}.md")), format!("# Note {i}\n{enough_to_keep_a_pass_busy}")).unwrap();
     }
     let out = env.run(&[
         "sync",
@@ -115,7 +115,7 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
 
     let mut child = env.cmd(&["sync", "watch", b_s, "--poll", "5s"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let start = Instant::now();
-    while files(&b).iter().filter(|(p, _)| Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))).count() < 3 {
+    while files_still_there(&b).iter().filter(|(p, _)| Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))).count() < 3 {
         assert!(start.elapsed() < Duration::from_mins(2), "nothing arrived");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -135,15 +135,15 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     assert!(said.contains("SIGTERM") && said.contains("Stopped."), "{said}");
     printed.push_str(&said);
 
-    let theirs: std::collections::HashMap<String, Vec<u8>> = files(&a).into_iter().collect();
-    let here = files(&b);
+    let theirs: std::collections::HashMap<String, Vec<u8>> = files_still_there(&a).into_iter().collect();
+    let here = files_still_there(&b);
     assert!(!here.is_empty(), "{here:?}");
     for (p, bytes) in &here {
         assert!(!p.rsplit('/').next().unwrap().starts_with(".tmp"), "a temporary file was left: {p}");
         assert_eq!(theirs.get(p), Some(bytes), "{p} is partial or wrong");
     }
     printed.push_str(&text(&env.run(&["sync", "once", b_s])));
-    assert_eq!(files(&b).len(), files(&a).len());
+    assert_eq!(files_still_there(&b).len(), files_still_there(&a).len());
 
     let c = env.path("C");
     std::fs::create_dir_all(&c).unwrap();
@@ -151,10 +151,10 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     printed.push_str(&text(&env.run(&["sync", "join", c_s, "--folder", dropbox.to_str().unwrap(), "--only", "Work"])));
     printed.push_str(&text(&env.run(&["sync", "once", c_s])));
     printed.push_str(&text(&env.run(&["sync", "once", c_s])));
-    assert!(files(&c).iter().all(|(p, _)| p.starts_with("Work/")));
-    assert_eq!(files(&c).len(), 40);
+    assert!(files_still_there(&c).iter().all(|(p, _)| p.starts_with("Work/")), "a device that holds only Work/");
+    assert_eq!(files_still_there(&c).len(), 40);
     printed.push_str(&text(&env.run(&["sync", "once", a_s])));
-    assert_eq!(files(&a).len(), 120, "nothing deleted on the full device");
+    assert_eq!(files_still_there(&a).len(), 120, "nothing deleted on the full device");
     let status = text(&env.run(&["sync", "status", c_s]));
     assert!(status.contains("Folders: only Work/") && status.contains("80 outside the selection"), "{status}");
 
@@ -165,7 +165,7 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
 }
 
 #[test]
-fn one_sync_per_vault_and_scope_waits_for_it() {
+fn one_process_syncs_a_vault_others_refuse_or_wait_and_take_over() {
     let env = Env::new();
     let (a, dropbox, key) = (env.path("A"), env.path("Dropbox"), env.path("recovery.txt"));
     let a_s = a.to_str().unwrap();
@@ -267,7 +267,7 @@ fn s3_and_webdav_from_the_command_line() {
     let mut c = env.cmd(&[&["sync", "test", &a][..], &s3_args[..]].concat());
     c.env("QUIRE_S3_SECRET_ACCESS_KEY", "wrong");
     let bad = c.output().unwrap();
-    assert!(!bad.status.success() && text(&bad).contains("secret access key is wrong"), "{}", text(&bad));
+    assert!(!bad.status.success() && text(&bad).contains("secret access key is wrong"), "before anything is set up: {}", text(&bad));
     let ok = with_s3(&[&["sync", "test", &a][..], &s3_args[..]].concat());
     assert!(ok.status.success() && text(&ok).contains("conditional writes supported"), "{}", text(&ok));
     let created = with_s3(&[&["sync", "join", &a, "--create", "--recovery-key-file", &rk][..], &s3_args[..]].concat());
@@ -306,19 +306,23 @@ fn s3_and_webdav_from_the_command_line() {
     let mut c = env.cmd(&[&["sync", "test", &a][..], &s3_args[..]].concat());
     c.env("AWS_SECRET_ACCESS_KEY", "S3-SECRET-xyz").env_remove("QUIRE_S3_SECRET_ACCESS_KEY");
     let aws = c.output().unwrap();
-    assert!(aws.status.success() && text(&aws).contains("Using AWS_SECRET_ACCESS_KEY from the environment"), "{}", text(&aws));
+    assert!(
+        aws.status.success() && text(&aws).contains("Using AWS_SECRET_ACCESS_KEY from the environment"),
+        "the AWS variables are taken only with a note saying so: {}",
+        text(&aws)
+    );
     let with_login = url.replace("http://", "http://asha:DAV-PASSWORD-xyz@");
     let mut c = env.cmd(&["sync", "test", &a, "--webdav", &with_login, "--user", "asha"]);
     c.env("QUIRE_WEBDAV_PASSWORD", "DAV-PASSWORD-xyz");
     let login = c.output().unwrap();
     assert!(!login.status.success() && text(&login).contains("own fields"), "{}", text(&login));
-    assert!(!text(&login).contains("DAV-PASSWORD-xyz"));
+    assert!(!text(&login).contains("DAV-PASSWORD-xyz"), "a login in the address is never repeated back");
     let space = |v: &str| std::fs::read_to_string(env.path(&format!("{v}/.quire/sync/config.json"))).unwrap();
     let before = space("A");
     let nowhere = env.path("missing/rk.txt").display().to_string();
     let refused = mv(&a, &["--recovery-key-file", &nowhere]);
     assert!(!refused.status.success() && text(&refused).contains("can't write the recovery key"), "{}", text(&refused));
-    assert_eq!(space("A"), before);
+    assert_eq!(space("A"), before, "a recovery key that can't be written stops the move before it starts");
 }
 
 #[test]
@@ -338,7 +342,8 @@ fn devices_compaction_and_removing_a_device_from_the_command_line() {
     assert!(listed.contains("Sync format: 0.13"), "{listed}");
     let up = text(&env.run(&["sync", "upgrade", &a]));
     assert!(up.contains("already"), "{up}");
-    for i in 0..13 {
+    let versions_compaction_always_keeps = 10;
+    for i in 0..versions_compaction_always_keeps + 3 {
         std::fs::write(env.path("A/Plan.md"), format!("# Plan\n{i}\n")).unwrap();
         env.run(&["sync", "once", &a]);
     }

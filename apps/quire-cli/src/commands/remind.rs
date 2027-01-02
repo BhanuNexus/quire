@@ -49,14 +49,14 @@ fn remind(args: &[String]) -> Result<(), String> {
     let vault = quire_app::secure_state::open_vault(&root)?;
     let all = remind_bg::vault_reminders(&vault);
     let now = dates::now_local().datetime();
-    let lock = remind_bg::lock(&root);
+    let no_one_else_shows_these_meanwhile = remind_bg::lock(&root);
     let mut log = FiredLog::load(&root);
     let first = log.fresh;
     let due = remind_bg::take_due(&all, &mut log, now);
     if !flag("--dry-run") {
         log.save(now).map_err(|e| e.to_string())?;
     }
-    drop(lock);
+    drop(no_one_else_shows_these_meanwhile);
     for r in &due {
         println!("{}  {}  ({})", dates::fmt_naive(r.at, "%Y-%m-%d %H:%M"), r.text, r.path);
         if !flag("--dry-run") {

@@ -114,7 +114,7 @@ fn usage_mistakes_are_one_line_with_exit_code_2() {
     assert!(e.contains("missing <query>") && e.contains("quire-cli search --help"), "{e}");
 
     let out = cli(dir.path(), &["search", dir.path().join("nope").to_str().unwrap(), "x"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "a failure that is not a usage mistake");
 }
 
 #[test]
@@ -141,11 +141,14 @@ fn help_anywhere_before_a_double_dash_prints_help_and_runs_nothing() {
     let out = cli(dir.path(), &["capture", v, "--", "-h"]);
     assert!(out.status.success(), "{}", err(&out));
     let daily: Vec<String> = entries(&vault);
-    assert!(daily.iter().any(|n| n != ".quire"), "a note was written: {daily:?}");
+    assert!(daily.iter().any(|n| n != ".quire"), "after -- the words are text, so a note was written: {daily:?}");
     for name in ["--help", "-h", "help"] {
         std::fs::create_dir_all(dir.path().join(name)).unwrap();
         let out = cli(dir.path(), &["serve", name]);
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("quire-cli serve"), "serve {name}");
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("quire-cli serve"),
+            "serve {name}: help, not a vault of that name"
+        );
     }
 }
 
@@ -180,7 +183,7 @@ fn import_makes_its_target_folder_but_only_when_writing() {
     let out = cli(dir.path(), &["import", s, deep.to_str().unwrap(), "--write"]);
     assert!(!out.status.success());
     assert!(err(&out).contains("No folder at"), "{}", err(&out));
-    assert!(!dir.path().join("media").exists());
+    assert!(!dir.path().join("media").exists(), "a missing parent is an unplugged drive or a typo");
 }
 
 fn vault_with(note: &str) -> tempfile::TempDir {
@@ -211,7 +214,11 @@ fn after_a_double_dash_replace_takes_flag_words_as_text() {
     assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "keep --write and more\n", "a dry run writes nothing");
     let o = cli(cwd.path(), &["replace", t, "--write", "--", "--write", "done"]);
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "keep done and more\n");
+    assert_eq!(
+        std::fs::read_to_string(v.path().join("a.md")).unwrap(),
+        "keep done and more\n",
+        "the real flag, before the --, still writes"
+    );
 }
 
 #[test]
@@ -236,5 +243,9 @@ fn after_a_double_dash_search_and_subcommands_take_flag_words_as_text() {
     let o = cli(cwd.path(), &["tags", t, "delete", "--", "--write"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(!stdout(&o).contains("Usage") && !err(&o).contains("usage"), "{}{}", stdout(&o), err(&o));
-    assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "a note about --help\n");
+    assert_eq!(
+        std::fs::read_to_string(v.path().join("a.md")).unwrap(),
+        "a note about --help\n",
+        "--write was the tag's name, not the flag"
+    );
 }

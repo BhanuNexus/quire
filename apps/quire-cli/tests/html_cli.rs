@@ -42,5 +42,5 @@ fn html_prints_the_note_for_pasting() {
         assert!(html.contains("x^2"), "Quire Lite keeps the source: {html}");
     }
     let out = Command::new(env!("CARGO_BIN_EXE_quire-cli")).args(["html", vault.to_str().unwrap(), "Nope"]).output().unwrap();
-    assert!(!out.status.success());
+    assert!(!out.status.success(), "a note that isn't there");
 }

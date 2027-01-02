@@ -30,7 +30,7 @@ fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-fn holding(dir: &Path, marker: &str) -> Vec<String> {
+fn files_holding(dir: &Path, marker: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -57,7 +57,7 @@ fn lock_status_unlock_and_back() {
     let v = vault.to_str().unwrap();
     let pass = [("QUIRE_LOCK_PASSPHRASE", "correct horse battery")];
     let o = cli(&home, &["lock", v, "Daily"], &pass);
-    assert!(!o.status.success() && text(&o).contains("--recovery-key-file"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("--recovery-key-file"), "a new folder's recovery key needs a place: {}", text(&o));
     let rk = dir.path().join("daily-key.txt");
     let o = cli(&home, &["lock", v, "Daily", "--recovery-key-file", rk.to_str().unwrap()], &pass);
     assert!(o.status.success(), "{}", text(&o));
@@ -70,7 +70,7 @@ fn lock_status_unlock_and_back() {
         assert_eq!(std::fs::metadata(&rk).unwrap().permissions().mode() & 0o777, 0o600);
     }
     assert!(!text(&o).contains(key.trim()), "the recovery key is never printed");
-    assert!(holding(&vault, "CLI-MARKER-55").is_empty(), "no plain text in the vault");
+    assert!(files_holding(&vault, "CLI-MARKER-55").is_empty(), "no plain text in the vault");
     let o = cli(&home, &["status", v], &[]);
     assert!(text(&o).contains("Daily/  1 note, 0 other files"), "{}", text(&o));
     let o = cli(&home, &["unlock", v, "Daily", "--check"], &[("QUIRE_LOCK_PASSPHRASE", "wrong horse battery")]);
@@ -80,7 +80,7 @@ fn lock_status_unlock_and_back() {
     let o = cli(&home, &["unlock", v, "Daily", "--cat", "Day"], &pass);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "# Day\nCLI-MARKER-55 diary\n");
     let o = cli(&home, &["capture", v, "a thought"], &[]);
-    assert!(!o.status.success() && text(&o).contains("Daily/ is locked"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("Daily/ is locked"), "capture holds no key: {}", text(&o));
     assert_eq!(std::fs::read_dir(vault.join("Daily")).unwrap().count(), 2, "Day.md.qenc and the key file only");
     let o = cli(
         &home,
@@ -108,7 +108,7 @@ fn a_revoked_mcp_client_is_refused_at_start() {
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("Access for mcp:claude-code was revoked in Quire"), "{}", text(&o));
     let o = cli(&home, &["mcp", v, "--client", "other"], &[]);
-    assert!(o.status.success(), "{}", text(&o));
+    assert!(o.status.success(), "another client starts, and ends because stdin is closed: {}", text(&o));
 }
 
 #[test]
@@ -127,11 +127,12 @@ fn a_locked_folder_whose_key_file_is_missing_stays_locked_for_tag_and_property_c
         &[("QUIRE_LOCK_PASSPHRASE", "correct horse battery")],
     );
     assert!(o.status.success(), "{}", text(&o));
-    std::fs::remove_file(vault.join("Daily/quire-lock.json")).unwrap();
+    let a_sync_client_removes_the_key_file = std::fs::remove_file(vault.join("Daily/quire-lock.json"));
+    a_sync_client_removes_the_key_file.unwrap();
     let plain = "---\ntags: [x]\nstatus: open\n---\nD3-PLAIN note\n";
     std::fs::write(vault.join("Daily/New.md"), plain).unwrap();
 
-    let versions = || {
+    let versions_kept = || {
         let hv = quire_app::vault::Vault::open_local(&vault).unwrap();
         hv.history(&quire_app::vault::NotePath::new("Daily/New.md")).len()
     };
@@ -139,15 +140,15 @@ fn a_locked_folder_whose_key_file_is_missing_stays_locked_for_tag_and_property_c
     let o = cli(&home, &["tags", v, "rename", "x", "y", "--write"], &[]);
     let after = std::fs::read_to_string(vault.join("Daily/New.md")).unwrap();
     assert_eq!(after, plain, "no plain write into the locked folder: {}", text(&o));
-    assert_eq!(versions(), 0, "no plain copy in history: {}", text(&o));
-    assert!(o.status.success() && !text(&o).contains("Daily/New.md"), "{}", text(&o));
+    assert_eq!(versions_kept(), 0, "no plain copy in history: {}", text(&o));
+    assert!(o.status.success() && !text(&o).contains("Daily/New.md"), "the locked folder is left out, the rest changes: {}", text(&o));
     assert!(std::fs::read_to_string(vault.join("Plan.md")).unwrap().contains("tags: [y]"));
 
     let o = cli(&home, &["props", v, "rename", "status", "state", "--write"], &[]);
     assert_eq!(std::fs::read_to_string(vault.join("Daily/New.md")).unwrap(), plain, "{}", text(&o));
-    assert_eq!(versions(), 0, "{}", text(&o));
+    assert_eq!(versions_kept(), 0, "{}", text(&o));
 
     let o = cli(&home, &["lint", v], &[]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(holding(&vault, "D3-SEALED").is_empty(), "the locked note stays sealed");
+    assert!(files_holding(&vault, "D3-SEALED").is_empty(), "the locked note stays sealed");
 }

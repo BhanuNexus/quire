@@ -21,7 +21,7 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     run: command,
 }];
 
-fn positional(args: &[String]) -> Vec<&str> {
+fn neither_flags_nor_their_values(args: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
     let mut skip = false;
     for (i, a) in args.iter().enumerate().skip(1) {
@@ -43,7 +43,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 fn command(args: &[String]) -> Result<(), String> {
-    let pos = positional(args);
+    let pos = neither_flags_nor_their_values(args);
     if super::has_flag(args, "--list") {
         return list(pos.first().copied().ok_or_else(|| bad_usage(args))?);
     }

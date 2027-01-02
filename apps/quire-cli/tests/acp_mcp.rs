@@ -60,7 +60,7 @@ fn the_mcp_server_offered_to_an_acp_agent_starts_and_acts_as_it() {
     assert_eq!(vault.read(&"wiki/From ACP.md".into()).unwrap(), "hello");
     let h = vault.history(&"wiki/From ACP.md".into());
     let prov = Provenance::from_json(&vault.read_provenance(&h[0]).unwrap()).unwrap();
-    assert_eq!(prov.actor.id, "acp:claude-code");
+    assert_eq!(prov.actor.id, "acp:claude-code", "the same actor as the agent's file requests");
     assert!(!prov.actor.unverified);
 }
 

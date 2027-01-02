@@ -29,11 +29,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let write = super::has_flag(args, "--write");
     let vault = super::open_vault(root)?;
     let opts = quire_app::switch_state::lint_options(&vault);
-    let note = NotePath::new(if at.to_ascii_lowercase().ends_with(".md") { at.to_string() } else { format!("{at}.md") });
-    let folder = if !at.is_empty() && vault.exists(&note) { None } else { Some(at.trim_matches('/')) };
+    let as_a_note = NotePath::new(if at.to_ascii_lowercase().ends_with(".md") { at.to_string() } else { format!("{at}.md") });
+    let folder = if !at.is_empty() && vault.exists(&as_a_note) { None } else { Some(at.trim_matches('/')) };
     let mut plan = plan_folder(&vault, folder.unwrap_or(""), &opts, &HashSet::new(), &AtomicBool::new(false));
     if folder.is_none() {
-        plan.files.retain(|f| f.path == note);
+        plan.files.retain(|f| f.path == as_a_note);
     }
     for f in &plan.files {
         print!("{}", unified_diff(&f.path, &f.before, &f.after));

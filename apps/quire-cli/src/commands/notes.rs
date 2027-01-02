@@ -39,7 +39,7 @@ pub(crate) const COMMANDS: &[CliCommand] = &[
         name: "html",
         rank: 19,
         usage: "  quire-cli html      <vault> <note>          print a note as HTML (as \"Copy as HTML\" copies it)",
-        run: html,
+        run: html_as_copy_as_html_gives,
     },
     CliCommand { name: "history", rank: 16, usage: "  quire-cli history   <vault> <note>          saved versions of a note", run: history },
     CliCommand { name: "calc", rank: 17, usage: "  quire-cli calc      <expr>                  inline calculator", run: calc },
@@ -74,11 +74,11 @@ fn export(args: &[String]) -> Result<(), String> {
     let (vault, svc, _) = load(arg(1)?)?;
     let ix = svc.read();
     let p = find_note(&ix, arg(2)?)?;
-    let src = quire_app::citations::render_with_vault(&vault, ix.source(&p).unwrap_or_default());
-    let body = quire_app::sanitize::note_html(&render::to_html(&src, &|l| {
+    let with_citations_as_text = quire_app::citations::render_with_vault(&vault, ix.source(&p).unwrap_or_default());
+    let safe_body = quire_app::sanitize::note_html(&render::to_html(&with_citations_as_text, &|l| {
         ix.resolve(&l.target, Some(&p)).map(|t| format!("{}.html", render::encode_url(t.stem())))
     }));
-    let html = render::html_document(p.stem(), &body);
+    let html = render::html_document(p.stem(), &safe_body);
     let out = args.get(3).cloned().unwrap_or_else(|| format!("{}.html", p.stem()));
     quire_base::fs::write_atomic(std::path::Path::new(&out), html.as_bytes(), quire_base::fs::Options::EXISTING_FOLDER)
         .map_err(|e| e.to_string())?;
@@ -86,7 +86,7 @@ fn export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn html(args: &[String]) -> Result<(), String> {
+fn html_as_copy_as_html_gives(args: &[String]) -> Result<(), String> {
     let arg = |i: usize| super::arg(args, i);
     let (vault, svc, _) = load(arg(1)?)?;
     let ix = svc.read();

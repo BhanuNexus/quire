@@ -91,7 +91,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "test" => {
             let target = match target_from_args(args)? {
                 Some(t) => t,
-                None => configured_target(&vault)?,
+                None => target_it_syncs_with_now(&vault)?,
             };
             println!("{}", vault_sync::sync_test(&target)?);
             Ok(())
@@ -178,9 +178,7 @@ fn remove_device(vault: &Path, args: &[String]) -> Result<(), String> {
         "QUIRE_SYNC_PASSPHRASE",
         flag(args, "--passphrase-file"),
     )?;
-    let probe = out.with_extension("quire-probe");
-    quire_app::atomic::write_new_private(&probe, b"").map_err(|e| format!("can't write the recovery key to {}: {e}", out.display()))?;
-    let _ = std::fs::remove_file(&probe);
+    check_recovery_key_can_be_written(&out)?;
     let r = vault_sync::sync_remove_device_at(vault, device, &pass)?;
     quire_app::atomic::write_new_private(&out, format!("{}\n", r.recovery_key).as_bytes())
         .map_err(|e| format!("can't write {}: {e}", out.display()))?;
@@ -243,10 +241,10 @@ pub(crate) fn read_secret(what: &str, env: &str, file: Option<&str>) -> Result<S
     {
         return Ok(v);
     }
-    prompt_hidden(&format!("{what}: "))
+    prompt_without_echo(&format!("{what}: "))
 }
 
-pub(crate) fn prompt_hidden(prompt: &str) -> Result<String, String> {
+pub(crate) fn prompt_without_echo(prompt: &str) -> Result<String, String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         let mut line = String::new();
@@ -282,7 +280,7 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_string())
 }
 
-fn env_or_aws(quire: &str, aws: &str) -> Option<String> {
+fn env_or_announced_aws(quire: &str, aws: &str) -> Option<String> {
     if let Some(v) = std::env::var(quire).ok().filter(|v| !v.is_empty()) {
         return Some(v);
     }
@@ -295,7 +293,7 @@ fn read_secret_or_aws(what: &str, env: &str, aws: &str, file: Option<&str>) -> R
     if file.is_some() {
         return read_secret(what, env, file);
     }
-    match env_or_aws(env, aws) {
+    match env_or_announced_aws(env, aws) {
         Some(v) => Ok(v),
         None => read_secret(what, env, file),
     }
@@ -306,7 +304,7 @@ fn remote_secret(profile: &RemoteProfile, args: &[String]) -> Result<RemoteSecre
         RemoteProfile::S3 { .. } => {
             let access_key = match flag(args, "--access-key-id") {
                 Some(k) => k.to_string(),
-                None => match env_or_aws("QUIRE_S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID") {
+                None => match env_or_announced_aws("QUIRE_S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID") {
                     Some(k) => k,
                     None => prompt_line("Access key ID: ")?,
                 },
@@ -317,7 +315,7 @@ fn remote_secret(profile: &RemoteProfile, args: &[String]) -> Result<RemoteSecre
                 "AWS_SECRET_ACCESS_KEY",
                 flag(args, "--secret-file"),
             )?;
-            let session_token = env_or_aws("QUIRE_S3_SESSION_TOKEN", "AWS_SESSION_TOKEN");
+            let session_token = env_or_announced_aws("QUIRE_S3_SESSION_TOKEN", "AWS_SESSION_TOKEN");
             Ok(RemoteSecret::S3 { access_key, secret_key, session_token })
         }
         RemoteProfile::Webdav { .. } => {
@@ -379,9 +377,16 @@ fn target_from_args(args: &[String]) -> Result<Option<SyncTarget>, String> {
     })
 }
 
-fn configured_target(vault: &Path) -> Result<SyncTarget, String> {
+fn target_it_syncs_with_now(vault: &Path) -> Result<SyncTarget, String> {
     let cfg = vault_sync::SyncConfig::load(vault).ok_or("Sync isn't set up for this vault; say where to test: --s3 or --webdav…")?;
     vault_sync::sync_target_of(&cfg)
+}
+
+fn check_recovery_key_can_be_written(out: &Path) -> Result<(), String> {
+    let probe = out.with_extension("quire-probe");
+    quire_app::atomic::write_new_private(&probe, b"").map_err(|e| format!("can't write the recovery key to {}: {e}", out.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
@@ -395,9 +400,7 @@ fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
     }
     let pass =
         read_secret("Passphrase for the new sync vault (8 characters or more)", "QUIRE_SYNC_PASSPHRASE", flag(args, "--passphrase-file"))?;
-    let probe = out.with_extension("quire-probe");
-    quire_app::atomic::write_new_private(&probe, b"").map_err(|e| format!("can't write the recovery key to {}: {e}", out.display()))?;
-    let _ = std::fs::remove_file(&probe);
+    check_recovery_key_can_be_written(&out)?;
     let (rk, last) = vault_sync::sync_move_at(vault, &target, &pass, has(args, "--force"))
         .map_err(|e| if e.contains("force the move") { format!("{e} (--force)") } else { e })?;
     quire_app::atomic::write_new_private(&out, format!("{rk}\n").as_bytes()).map_err(|e| format!("can't write {}: {e}", out.display()))?;
@@ -446,7 +449,7 @@ fn join(vault: &Path, args: &[String]) -> Result<(), String> {
         }
         let pass = read_secret("New sync passphrase (8 characters or more)", "QUIRE_SYNC_PASSPHRASE", passphrase_file)?;
         if interactive && passphrase_file.is_none() && std::env::var_os("QUIRE_SYNC_PASSPHRASE").is_none() {
-            let again = prompt_hidden("Type it again: ")?;
+            let again = prompt_without_echo("Type it again: ")?;
             if again != pass {
                 return Err("The passphrases differ; nothing was set up.".into());
             }
@@ -482,14 +485,14 @@ fn join(vault: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-const HELD_SHOWN: usize = 10;
+const HELD_PATHS_SHOWN_UNLESS_ALL: usize = 10;
 
 fn allow_deletes(vault: &Path, all: bool, yes: bool) -> Result<(), String> {
     let held = vault_sync::HeldDeletes::load(vault).ok_or("Sync isn't holding back any deletes for this vault.")?;
     let n = held.notes.len();
     let what = if held.settings { "vault settings files" } else { "notes" };
     println!("Sync held back the deletes of {n} {what}; sending them deletes them on your other devices:");
-    let shown = if all { n } else { n.min(HELD_SHOWN) };
+    let shown = if all { n } else { n.min(HELD_PATHS_SHOWN_UNLESS_ALL) };
     for note in &held.notes[..shown] {
         println!("  {}", note.path);
     }
@@ -578,7 +581,7 @@ fn now() -> String {
 pub(crate) fn watch_until(vault: &Path, poll: Duration, stop: &mpsc::Receiver<&'static str>, quiet: bool) -> Result<(), String> {
     let worker = SyncWorker::start_headless(vault, poll)?;
     let root = vault.canonicalize().map_err(|e| e.to_string())?;
-    let local = quire_app::vault::VaultWatcher::start(&root).ok();
+    let edits_made_here = quire_app::vault::VaultWatcher::start(&root).ok();
     let mut last = String::new();
     let mut last_change = Instant::now();
     loop {
@@ -592,7 +595,7 @@ pub(crate) fn watch_until(vault: &Path, poll: Duration, stop: &mpsc::Receiver<&'
             }
             return Ok(());
         }
-        if let Some(w) = &local
+        if let Some(w) = &edits_made_here
             && w.events.try_iter().count() > 0
         {
             worker.nudge();
