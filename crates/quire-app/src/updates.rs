@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Opt-in check for a newer release on GitHub.
-//!
-//! Off until the user turns it on (Settings → About, or the last tour card).
-//! When on, Quire asks the GitHub Releases API at most once a day. The request
-//! carries no identifiers: just `User-Agent: Quire/<version>`. Nothing is
-//! downloaded or installed; a newer version shows a link to its release page.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,22 +7,17 @@ use crossbeam_channel::Receiver;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// Seconds between automatic checks.
 const CHECK_EVERY_SECS: i64 = 24 * 60 * 60;
+const GITHUB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The version this build reports.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    /// Without the leading `v`, e.g. `0.4.1`.
     pub version: String,
-    /// The release page.
     pub url: String,
 }
 
-/// A parsed `MAJOR.MINOR.PATCH[-pre]` version, ordered as `SemVer` orders them
-/// (a pre-release sorts before its release).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Version {
     core: (u64, u64, u64),
@@ -37,12 +26,11 @@ struct Version {
 
 impl Version {
     fn parse(s: &str) -> Option<Self> {
-        let s = s.trim().trim_start_matches('v');
-        let s = s.split('+').next()?; // build metadata never affects order
-        let (core, pre) = match s.split_once('-') {
+        let without_build_metadata = s.trim().trim_start_matches('v').split('+').next()?;
+        let (core, pre) = match without_build_metadata.split_once('-') {
             Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
             Some(_) => return None,
-            None => (s, None),
+            None => (without_build_metadata, None),
         };
         let mut it = core.split('.').map(str::parse::<u64>);
         let v = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
@@ -71,7 +59,6 @@ impl Ord for Version {
     }
 }
 
-/// Dot-separated identifiers: numbers compare numerically and sort before words.
 fn cmp_pre(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (mut x, mut y) = (a.split('.'), b.split('.'));
@@ -95,7 +82,6 @@ fn cmp_pre(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Is `candidate` a newer version than `current`? Input that isn't a version is never newer.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     match (Version::parse(candidate), Version::parse(current)) {
         (Some(c), Some(cur)) => c > cur,
@@ -103,7 +89,6 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// `https://github.com/OWNER/REPO` → the "latest release" API URL.
 pub fn latest_release_api(repo_url: &str) -> Option<String> {
     let rest = repo_url.trim_end_matches('/').strip_prefix("https://github.com/")?;
     let mut parts = rest.split('/');
@@ -114,8 +99,6 @@ pub fn latest_release_api(repo_url: &str) -> Option<String> {
     Some(format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"))
 }
 
-/// Read the API's answer: `tag_name` and `html_url` of the latest
-/// non-draft, non-pre-release.
 pub fn parse_latest(json: &str) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("unexpected reply: {e}"))?;
     let tag = v.get("tag_name").and_then(serde_json::Value::as_str).ok_or("reply has no tag_name")?;
@@ -133,11 +116,8 @@ pub fn parse_latest(json: &str) -> Result<Release, String> {
 
 fn fetch_latest(api_url: &str) -> Result<Release, String> {
     use quire_base::net::{Redirects, Timeouts};
-    // GitHub's API answers an error status for a problem: kept as an error.
-    let agent: ureq::Agent = quire_base::net::config("", Timeouts::total(std::time::Duration::from_secs(15)), Redirects::Follow(10))
-        .http_status_as_error(true)
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        quire_base::net::config("", Timeouts::total(GITHUB_TIMEOUT), Redirects::Follow(10)).http_status_as_error(true).build().into();
     let body = agent
         .get(api_url)
         .header("Accept", "application/vnd.github+json")
@@ -153,23 +133,17 @@ fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// What the update check knows right now.
 #[derive(Debug)]
 pub struct UpdateState {
-    /// Where to ask. Defaults to this repository's releases.
     pub api_url: Option<String>,
     rx: Option<Receiver<Result<Release, String>>>,
-    /// A started check was asked for by the user (so report "up to date" too).
     manual: bool,
-    /// A newer release, if one was found and not skipped.
     pub available: Option<Release>,
-    /// The last check's outcome, for Settings → About.
     pub status: Option<String>,
 }
 
 impl Default for UpdateState {
     fn default() -> Self {
-        // QUIRE_UPDATE_URL points the check elsewhere (a fork's releases, or a test server).
         let api_url =
             std::env::var("QUIRE_UPDATE_URL").ok().filter(|u| !u.is_empty()).or_else(|| latest_release_api(env!("CARGO_PKG_REPOSITORY")));
         Self { api_url, rx: None, manual: false, available: None, status: None }
@@ -183,8 +157,6 @@ impl UpdateState {
 }
 
 impl Workspace {
-    /// Ask GitHub for the latest release in the background. `manual` checks
-    /// run even when automatic checks are off, and report "up to date".
     pub fn check_for_updates(&mut self, manual: bool) {
         if self.updates.rx.is_some() {
             return;
@@ -208,7 +180,6 @@ impl Workspace {
         self.updates.status = Some("Checking…".into());
     }
 
-    /// Start the daily check when it's on and due.
     pub(crate) fn maybe_check_updates(&mut self) {
         if self.settings.check_updates
             && self.updates.rx.is_none()
@@ -218,7 +189,6 @@ impl Workspace {
         }
     }
 
-    /// Collect a finished check. Returns true when something changed.
     pub(crate) fn poll_updates(&mut self) -> bool {
         let Some(rx) = &self.updates.rx else { return false };
         let Ok(res) = rx.try_recv() else { return false };
@@ -247,7 +217,6 @@ impl Workspace {
         true
     }
 
-    /// Stop showing the available update until an even newer one appears.
     pub fn skip_update(&mut self) {
         if let Some(r) = self.updates.available.take() {
             self.settings.skip_update_version = r.version;
@@ -293,7 +262,6 @@ mod tests {
         assert!(parse_latest("<html>").is_err());
     }
 
-    /// Serve one canned HTTP reply on a local port.
     fn serve_once(body: &'static str) -> String {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -334,9 +302,8 @@ mod tests {
         wait(&mut w);
         assert_eq!(w.updates.available.as_ref().map(|r| r.version.as_str()), Some("99.0.0"));
         assert!(w.settings.last_update_check > 0);
-        // Not due again for a day.
         w.maybe_check_updates();
-        assert!(!w.updates.checking());
+        assert!(!w.updates.checking(), "not due again for a day");
 
         w.skip_update();
         assert!(w.updates.available.is_none());

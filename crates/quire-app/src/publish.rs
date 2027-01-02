@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Publish notes as a static website: plain HTML files in a folder, ready
-//! for GitHub Pages, Netlify, Cloudflare Pages or any web server.
-//!
-//! Only notes marked `publish: true` in their properties go out, unless
-//! everything is asked for (then `publish: false` still keeps a note out).
-//! Links to notes that aren't published become plain text, so a site never
-//! points at, or names the file of, a private note.
-//!
-//! The site has a page per note with its backlinks and tags, a home page
-//! (the note called `index` or `Home`, if published, then a list of pages),
-//! a tags page, and search that runs in the browser.
 
 use quire_base::dates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -22,21 +11,15 @@ use quire_markdown::Value;
 use quire_markdown::render::{self, escape_html};
 use quire_vault::{NotePath, Vault};
 
-/// Which notes go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Selection {
-    /// Notes with `publish: true`.
     #[default]
     Marked,
-    /// Every note, except ones with `publish: false` and templates.
     All,
 }
 
-/// Whether pages get the breadcrumbs trail and "Links by type" (0.13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TypedLinks {
-    /// As the vault's `[links] trail` says: on when some note has a
-    /// hierarchy field (the default there too).
     #[default]
     Auto,
     On,
@@ -44,7 +27,6 @@ pub enum TypedLinks {
 }
 
 impl TypedLinks {
-    /// `auto`, `on` or `off` (also `true`/`false`).
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -59,9 +41,7 @@ impl TypedLinks {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublishReport {
     pub pages: usize,
-    /// Images and other files the pages embed, copied alongside.
     pub files: usize,
-    /// Links left as plain text because their note isn't published.
     pub private_links: usize,
 }
 
@@ -78,7 +58,6 @@ fn excluded_folder(p: &NotePath) -> bool {
     p.as_str().contains('/') && ["Templates", "Exports"].iter().any(|f| top.eq_ignore_ascii_case(f))
 }
 
-/// A URL-safe file name for a note, unique within the site.
 fn slug(p: &NotePath, taken: &mut BTreeSet<String>) -> String {
     let mut s = String::new();
     for c in p.without_ext().chars() {
@@ -99,8 +78,6 @@ fn slug(p: &NotePath, taken: &mut BTreeSet<String>) -> String {
     out
 }
 
-/// A heading's `id`: lowercase words joined by `-`. A paragraph id (`^id`)
-/// stays as written, matching the anchor the renderer gives it.
 fn anchor(text: &str) -> String {
     if let Some(id) = text.strip_prefix('^') {
         return format!("^{}", render::encode_url(id));
@@ -115,7 +92,6 @@ fn anchor(text: &str) -> String {
     out
 }
 
-/// Give `<h1>`…`<h6>` an `id`, so `[[Note#Heading]]` links land on them.
 fn add_heading_ids(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + 64);
     let mut rest = html;
@@ -131,7 +107,6 @@ fn add_heading_ids(html: &str) -> String {
         let close = format!("</h{}>", level as char);
         let Some(end) = rest[i..].find(&close) else { break };
         let inner = &rest[i + 4..i + end];
-        // The text without tags, for the id.
         let mut text = String::new();
         let mut in_tag = false;
         for c in inner.chars() {
@@ -149,8 +124,6 @@ fn add_heading_ids(html: &str) -> String {
     out
 }
 
-/// Replace each `quire-view` code block with the view it describes, listing
-/// only published notes (a view never reveals a private note's title).
 fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn(&NotePath) -> Option<String>) -> String {
     use quire_index::views::{self, Layout};
     let open = "<pre><code class=\"language-quire-view\">";
@@ -243,31 +216,19 @@ fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn
     out
 }
 
-/// Where a rendered note's links go. A link whose target gets `None`
-/// becomes plain text (a note that isn't published, or that the reader
-/// may not see), and is counted.
 pub struct Links<'a> {
-    /// A note's URL.
     pub note: &'a dyn Fn(&NotePath) -> Option<String>,
-    /// An embedded file's URL (images, PDFs).
     pub file: &'a dyn Fn(&NotePath) -> Option<String>,
-    /// A tag's URL; `None` leaves the tag as text.
     pub tag: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// A note rendered to an HTML fragment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedNote {
     pub html: String,
-    /// Files the note embeds that got a URL.
     pub files: Vec<NotePath>,
-    /// Links left as text because their target got no URL.
     pub private_links: usize,
 }
 
-/// Render the note at `path` (text `src`) the way a published site shows
-/// it: callouts, wikilinks and embeds, tags, citations, views, heading
-/// anchors. Shared by publishing and `quire-cli serve`'s web app.
 pub fn render_note(
     vault: &Vault,
     ix: &Index,
@@ -280,8 +241,6 @@ pub fn render_note(
     let private = std::cell::Cell::new(0);
     let embedded = std::cell::RefCell::new(Vec::new());
     let html = render::to_html(src, &|l| {
-        // 0.10: an Excalidraw drawing (`.excalidraw`, or a drawing note)
-        // goes in as an SVG picture, if the reader may see it.
         if l.embed
             && let Some(d) = vault
                 .resolve_file(&l.target)
@@ -293,8 +252,6 @@ pub fn render_note(
                 private.set(private.get() + 1);
                 return None;
             }
-            // The pictures it embeds pass the same checks as any file the
-            // reader may see (0.10.1: they used to be read unchecked).
             if let Some(svg) = crate::drawings::svg(vault, &d, &|f| (links.file)(f).is_some()) {
                 return Some(crate::drawings::data_url(&svg));
             }
@@ -331,8 +288,6 @@ pub fn render_note(
             body = body.replace(&from, &to);
         }
     }
-    // Raw HTML in the note is cleaned to an allow-list: no `<meta>`
-    // refresh, `<base>`, forms, frames or scripts (0.10.1 security review #4).
     RenderedNote { html: crate::sanitize::note_html(&body), files: embedded.into_inner(), private_links: private.get() }
 }
 
@@ -341,12 +296,9 @@ fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
-/// An SVG with its width and height in points; `None` when it failed.
 #[cfg(feature = "typeset")]
 type Svg = Option<(String, f32, f32)>;
 
-/// Math and Mermaid diagrams in rendered note HTML as SVG images (full
-/// edition), for the web app and "Copy as HTML". Errors leave the source.
 #[cfg(feature = "typeset")]
 pub fn typeset(html: &str) -> String {
     use base64::Engine as _;
@@ -417,7 +369,6 @@ pub fn typeset(html: &str) -> String {
     done
 }
 
-/// Quire Lite shows math and diagrams as their source.
 #[cfg(not(feature = "typeset"))]
 pub fn typeset(html: &str) -> String {
     html.to_string()
@@ -484,15 +435,10 @@ fn page(site: &str, title: &str, body: &str) -> String {
     )
 }
 
-/// Write the site for `vault` into `out` (created if needed; files Quire
-/// writes there are replaced, others are left alone).
 pub fn publish(vault: &Vault, ix: &Index, out: &Path, site_title: &str, which: Selection) -> Result<PublishReport, String> {
     publish_with(vault, ix, out, site_title, which, TypedLinks::Auto)
 }
 
-/// [`publish`], saying whether pages show typed links. The trail and the
-/// typed links name only published notes: a note that isn't published is
-/// left out of both, and a trail stops below it.
 pub fn publish_with(
     vault: &Vault,
     ix: &Index,
@@ -533,13 +479,11 @@ pub fn publish_with(
     let mut tags: BTreeMap<String, Vec<&quire_index::NoteRecord>> = BTreeMap::new();
     let mut search = Vec::new();
 
-    // `[@key]` citations as author-date text and a reference list.
     let library = crate::citations::vault_library(vault);
     let note_url = |p: &NotePath| url.get(p).cloned();
     let show_typed = match typed {
         TypedLinks::On => true,
         TypedLinks::Off => false,
-        // Only published notes can turn it on.
         TypedLinks::Auto => crate::links_web::auto_on(ix, &note_url),
     };
     let file_url = |f: &NotePath| Some(format!("files/{}", render::encode_url(f.as_str())));
@@ -560,7 +504,6 @@ pub fn publish_with(
         for t in &rec.tags {
             tags.entry(t.to_lowercase()).or_default().push(rec);
         }
-        // Published notes that link here.
         let mut seen = BTreeSet::new();
         let back: Vec<String> = ix
             .backlinks(&rec.path)
@@ -592,7 +535,6 @@ pub fn publish_with(
         report.pages += 1;
     }
 
-    // Home: the note called index or Home first, then every page by folder.
     let home = chosen.iter().find(|r| ["index", "home"].contains(&r.path.stem().to_lowercase().as_str()));
     let mut body = String::new();
     if let Some(h) = home {
@@ -643,7 +585,6 @@ pub fn publish_with(
 }
 
 impl crate::workspace::Workspace {
-    /// Save open notes, then publish the vault's site to `out`.
     pub fn publish_site(&mut self, out: &Path, site_title: &str, which: Selection) -> Result<PublishReport, String> {
         self.save_all();
         self.index().flush();
@@ -692,7 +633,6 @@ mod tests {
         assert!(garden.contains("Linked from") && garden.contains("home.html"), "backlinks from published notes");
         assert!(!garden.contains("diary.html") && !garden.contains("Secret"), "backlinks from private notes stay out");
         assert_eq!(std::fs::read(dir.path().join("files/attachments/pic.png")).unwrap(), b"PNG");
-        // Nothing private anywhere on the site.
         for f in ["index.html", "tags.html", "search.js", "home.html", "notes-garden.html"] {
             assert!(!read(f).contains("Secret plans"), "{f} leaks the diary");
         }
@@ -700,7 +640,6 @@ mod tests {
         assert!(read("index.html").contains("home.html"));
         assert!(read("search.js").contains("Tomatoes"));
 
-        // Everything, except notes that opt out and templates.
         let dir2 = tempfile::tempdir().unwrap();
         let r = publish(&vault, &ix, dir2.path(), "All", Selection::All).unwrap();
         assert_eq!(r.pages, 3);

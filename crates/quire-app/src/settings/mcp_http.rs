@@ -1,25 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `[mcp_http]` in settings.toml: MCP over HTTP (`docs/design/0.9.md` §4.6).
-//!
-//! Off by default; always needs a token.
-//!
-//! Every field defaults to off or unchanged; keys this
-//! version doesn't know are kept in `other`, so older and newer Quire
-//! versions can share the file.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpHttpSettings {
-    /// Serve MCP over HTTP while Quire runs.
     pub enabled: bool,
-    /// Address to listen on.
     pub bind: String,
-    /// Port to listen on.
     pub port: u16,
-    /// The URL clients use when behind a proxy or tunnel.
     pub public_url: String,
     #[serde(flatten)]
     pub other: toml::Table,

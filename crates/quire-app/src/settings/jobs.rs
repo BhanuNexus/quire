@@ -1,19 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `[jobs]` in settings.toml: background work (`docs/design/0.9.md` §9).
-//!
-//! Every field defaults to off or unchanged; keys this
-//! version doesn't know are kept in `other`, so older and newer Quire
-//! versions can share the file.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JobSettings {
-    /// Jobs wait this long after the last keystroke.
     pub pause_on_typing_ms: u64,
-    /// Worker threads for background jobs.
     pub max_threads: u32,
     #[serde(flatten)]
     pub other: toml::Table,
