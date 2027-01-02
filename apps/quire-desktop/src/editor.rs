@@ -11,6 +11,7 @@ use egui::{Event, Key, Modifiers, TextBuffer, TextEdit};
 use quire_app::text::Selection;
 use quire_app::{DocId, Workspace};
 
+use crate::design::tokens::inset;
 use crate::highlight::HighlightCache;
 use crate::theme::{FontSupport, Palette};
 
@@ -156,7 +157,7 @@ impl EditorState {
                 let out = TextEdit::multiline(&mut mirror.text)
                     .id(id)
                     .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(2, 28))
+                    .margin(inset::EDITOR)
                     .desired_width(w)
                     .desired_rows(24)
                     .lock_focus(true)

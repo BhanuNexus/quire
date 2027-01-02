@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli eval <suite> …` (`docs/design/0.9.md` §B.6), built only with the `eval`
-//! feature and never in releases. The suites and metrics are in
-//! `quire_mcp::eval`; this writes `target/eval/<suite>-<date>.json`.
 
 use super::{CliCommand, arg};
 
@@ -59,8 +56,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let builder = match flag(args, "--embedder") {
         None | Some("lsa") => None,
         Some("mock") => {
-            let m = mock::MockEmbeddings::start()?;
-            let b = endpoint_builder(&m.url, mock::MODEL);
+            let m = hashed_features_server::MockEmbeddings::start()?;
+            let b = endpoint_builder(&m.url, hashed_features_server::MODEL);
             _mock = m;
             Some(b)
         }
@@ -90,7 +87,6 @@ fn write_report(name: &str, report: &quire_mcp::eval::Report, args: &[String]) -
     Ok(())
 }
 
-/// An index builder that embeds through an OpenAI-compatible `/v1/embeddings`.
 fn endpoint_builder(url: &str, model: &str) -> quire_app::index::EmbedderSetup {
     use quire_app::index::semantic::{Embedder, VectorCache};
     let (url, model) = (url.to_string(), model.to_string());
@@ -100,15 +96,7 @@ fn endpoint_builder(url: &str, model: &str) -> quire_app::index::EmbedderSetup {
     })
 }
 
-/// A loopback `/v1/embeddings` server with deterministic vectors, so the
-/// endpoint path (requests, batching, the neural `τ_sem`) runs offline.
-///
-/// The vectors are hashed features, not a trained model: signed hashes of
-/// words, word pairs and character 4-grams in 384 dimensions, normalized.
-/// Their similarities show how the abstain rule behaves with a non-LSA
-/// embedder; a real model's scale differs, so re-run with
-/// `--embedder endpoint` against one before trusting a threshold.
-mod mock {
+mod hashed_features_server {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -123,8 +111,7 @@ mod mock {
         s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
     }
 
-    /// The vector for `text`.
-    pub(super) fn embed(text: &str) -> Vec<f32> {
+    pub(super) fn signed_hashes_of_words_pairs_and_4_grams(text: &str) -> Vec<f32> {
         let lower = text.to_lowercase();
         let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).collect();
         let mut v = vec![0f32; DIMS];
@@ -191,8 +178,11 @@ mod mock {
             serde_json::Value::Array(a) => a.iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect(),
             _ => Vec::new(),
         };
-        let data: Vec<serde_json::Value> =
-            inputs.iter().enumerate().map(|(i, t)| serde_json::json!({"index": i, "embedding": embed(t)})).collect();
+        let data: Vec<serde_json::Value> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| serde_json::json!({"index": i, "embedding": signed_hashes_of_words_pairs_and_4_grams(t)}))
+            .collect();
         let out = serde_json::json!({"data": data, "model": MODEL}).to_string();
         write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len())?;
         s.flush()
@@ -203,9 +193,12 @@ mod mock {
         #[test]
         fn mock_vectors_are_deterministic_and_lexical() {
             let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-            let (a, b, c) =
-                (super::embed("Why is undo cheap with ropes?"), super::embed("ropes make undo cheap"), super::embed("sourdough bread"));
-            assert_eq!(a, super::embed("Why is undo cheap with ropes?"));
+            let (a, b, c) = (
+                super::signed_hashes_of_words_pairs_and_4_grams("Why is undo cheap with ropes?"),
+                super::signed_hashes_of_words_pairs_and_4_grams("ropes make undo cheap"),
+                super::signed_hashes_of_words_pairs_and_4_grams("sourdough bread"),
+            );
+            assert_eq!(a, super::signed_hashes_of_words_pairs_and_4_grams("Why is undo cheap with ropes?"));
             assert!(dot(&a, &b) > dot(&a, &c) + 0.2);
             assert!((dot(&a, &a) - 1.0).abs() < 1e-5);
         }

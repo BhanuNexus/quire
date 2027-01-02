@@ -1,22 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The engine protocol: one JSON object per line over the engine's stdio
-//! (`docs/design/0.9.md` §D.3, docs/formats/engine-protocol.md).
-//!
-//! Requests are `{id, method, params}`. Replies are `{id, result}` or
-//! `{id, error}`, and streams send `{id, event}` lines before the final
-//! reply. `hello` must come first, and the app and engine versions must match.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The protocol this build speaks. 2 added `transcribe` (and the
-/// `transcribe` model kind); nothing else changed, so an engine also accepts
-/// a client that says 1 (it just won't ask to transcribe).
 pub const PROTOCOL_VERSION: u32 = 2;
-/// The oldest protocol an engine still accepts in `hello`.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-/// The first protocol with `transcribe`.
 pub const TRANSCRIBE_SINCE: u32 = 2;
 
 pub mod method {
@@ -25,27 +14,20 @@ pub mod method {
     pub const EMBED: &str = "embed";
     pub const GENERATE: &str = "generate";
     pub const OCR: &str = "ocr";
-    /// Speech to text (protocol 2).
     pub const TRANSCRIBE: &str = "transcribe";
     pub const CANCEL: &str = "cancel";
     pub const UNLOAD: &str = "unload";
     pub const SHUTDOWN: &str = "shutdown";
-    /// What is loaded and how much memory the engine uses.
     pub const STATUS: &str = "status";
 }
 
-/// Error codes in replies.
 pub mod code {
-    /// The method doesn't exist in this engine build.
     pub const UNKNOWN_METHOD: i32 = -32601;
     pub const BAD_PARAMS: i32 = -32602;
-    /// App and engine versions differ.
     pub const VERSION_MISMATCH: i32 = 1;
     pub const MODEL_NOT_LOADED: i32 = 2;
     pub const CANCELLED: i32 = 3;
-    /// The model file couldn't be read or isn't what `sha256` says.
     pub const LOAD_FAILED: i32 = 4;
-    /// Inference failed (out of memory, a bad input).
     pub const FAILED: i32 = 5;
 }
 
@@ -63,7 +45,6 @@ pub struct ErrorObj {
     pub message: String,
 }
 
-/// One line from the engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     pub id: u64,
@@ -71,7 +52,6 @@ pub struct Reply {
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObj>,
-    /// A streamed event (`generate`); more lines follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,
 }
@@ -100,7 +80,6 @@ pub struct HelloParams {
 pub struct HelloResult {
     pub engine_version: String,
     pub protocol: u32,
-    /// `cpu`, `metal`.
     pub devices: Vec<String>,
     pub threads: u32,
 }
@@ -111,7 +90,6 @@ pub enum ModelKind {
     Embed,
     Llm,
     Ocr,
-    /// Speech recognition (Whisper; protocol 2).
     Transcribe,
 }
 
@@ -123,16 +101,12 @@ pub struct LoadParams {
     pub kind: ModelKind,
     #[serde(default)]
     pub ctx: u32,
-    /// Unload after this many idle seconds (0: the engine's default, 300).
     #[serde(default)]
     pub idle_unload_s: u64,
-    /// Threads for inference (0: automatic).
     #[serde(default)]
     pub threads: u32,
-    /// `"auto"`, `"on"` or `"off"` (Metal on macOS).
     #[serde(default)]
     pub gpu: String,
-    /// Model options from the catalog (pooling, prefixes, file names).
     #[serde(default)]
     pub options: Value,
 }
@@ -146,11 +120,9 @@ pub struct LoadResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbedParams {
     pub model: String,
-    /// At most 64 per request.
     pub texts: Vec<String>,
     #[serde(default)]
     pub normalize: bool,
-    /// `query: `, `passage: ` or empty (multilingual-e5 wants them).
     #[serde(default)]
     pub prefix: String,
 }
@@ -158,7 +130,6 @@ pub struct EmbedParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbedResult {
     pub dims: u32,
-    /// Row-major little-endian f16 vectors, base64.
     pub vectors_f16_b64: String,
 }
 
@@ -167,7 +138,6 @@ pub struct GenerateParams {
     pub model: String,
     #[serde(default)]
     pub system: String,
-    /// Chat messages in `quire_intel::chat::ChatMessage` JSON form.
     pub messages: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Value>>,
@@ -179,7 +149,6 @@ pub struct GenerateParams {
     pub json: bool,
 }
 
-/// Streamed `generate` events. A tool call is `{"id", "name", "input"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GenerateEvent {
@@ -188,12 +157,10 @@ pub enum GenerateEvent {
     Done { done: bool, usage: GenUsage },
 }
 
-/// `generate` usage and why it stopped (the `done` event).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GenUsage {
     pub input_tokens: u32,
     pub output_tokens: u32,
-    /// `end_turn`, `tool_use`, `max_tokens`, `stop_sequence`.
     #[serde(default)]
     pub stop: StopKind,
 }
@@ -208,11 +175,9 @@ pub enum StopKind {
     StopSequence,
 }
 
-/// A `status` result.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StatusResult {
     pub loaded: Vec<LoadedModel>,
-    /// Resident memory of the engine process, when the OS reports it.
     #[serde(default)]
     pub rss_bytes: u64,
 }
@@ -227,14 +192,12 @@ pub struct LoadedModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfPage {
     pub path: String,
-    /// 0-based.
     pub page: u32,
     pub dpi: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OcrParams {
-    /// The loaded OCR model (`ocrs`).
     pub model_set: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
@@ -245,7 +208,6 @@ pub struct OcrParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OcrLine {
     pub text: String,
-    /// Four corners, clockwise from top-left, in pixels.
     pub quad: [[f32; 2]; 4],
     pub conf: f32,
 }
@@ -258,9 +220,7 @@ pub struct OcrResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscribeParams {
     pub model: String,
-    /// A WAV file on this computer.
     pub audio_path: String,
-    /// A language code (`en`, `de`) or empty to detect it.
     #[serde(default)]
     pub language: String,
 }
@@ -268,10 +228,8 @@ pub struct TranscribeParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscribeResult {
     pub text: String,
-    /// The language used (given or detected).
     #[serde(default)]
     pub language: String,
-    /// Length of the audio.
     #[serde(default)]
     pub seconds: f32,
 }

@@ -14,6 +14,7 @@ use quire_app::vault::{NotePath, Vault};
 use quire_app::workspace::NoticeLevel;
 use quire_canvas::ink::{self, Item, Point, Shape, ShapeKind, Sketch, Stroke as InkStroke, Tool};
 
+use crate::design::tokens::{font, inset, radius, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
@@ -162,7 +163,7 @@ pub(crate) fn paint_shape(painter: &egui::Painter, s: &Shape, at: Place, pal: &P
     let b = at.to_screen(s.to.0, s.to.1);
     match s.kind {
         ShapeKind::Rect => {
-            painter.rect_stroke(egui::Rect::from_two_pos(a, b), 0.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(egui::Rect::from_two_pos(a, b), radius::SQUARE, stroke, egui::StrokeKind::Middle);
         }
         ShapeKind::Ellipse => {
             let r = egui::Rect::from_two_pos(a, b);
@@ -260,7 +261,7 @@ impl Gesture {
             Some(Item::Shape(s)) => paint_shape(painter, &s, at, pal),
             _ => {
                 if let Some(p) = self.points.last() {
-                    painter.circle_stroke(at.to_screen(p.x, p.y), self.size * at.scale / 2.0, Stroke::new(1.0, pal.muted));
+                    painter.circle_stroke(at.to_screen(p.x, p.y), self.size * at.scale / 2.0, Stroke::new(stroke::HAIRLINE, pal.muted));
                 }
             }
         }
@@ -299,7 +300,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, tool: &mut Option<InkTool>, settings: &
     let mut changed = false;
     for t in InkTool::ALL {
         let on = *tool == Some(t);
-        if ui.selectable_label(on, RichText::new(t.icon()).size(15.0)).on_hover_text(t.label()).clicked() {
+        if ui.selectable_label(on, RichText::new(t.icon()).size(font::LEAD)).on_hover_text(t.label()).clicked() {
             *tool = if on { None } else { Some(t) };
             changed = true;
         }
@@ -312,7 +313,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, tool: &mut Option<InkTool>, settings: &
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
             ui.painter().circle_filled(r.center(), 7.0, ink_color(hex, pal, 1.0));
             if chosen {
-                ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.5, pal.accent));
+                ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(stroke::REGULAR, pal.accent));
             }
             if resp.on_hover_text(*name).clicked() {
                 if hl {
@@ -510,7 +511,7 @@ impl Surface for SketchSurface {
         }
         let mut undo_now = false;
         let mut redo_now = false;
-        egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.panel).inner_margin(inset::TOOLBAR).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.path.file_name()).color(pal.strong));
                 ui.separator();
@@ -552,12 +553,12 @@ impl Surface for SketchSurface {
         let avail = ui.available_rect_before_wrap();
         let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, pal.bg);
+        painter.rect_filled(rect, radius::SQUARE, pal.bg);
         let (w, h) = (sketch.width.max(1.0), sketch.height.max(1.0));
         let scale = ((rect.width() - 48.0) / w).min((rect.height() - 48.0) / h).clamp(0.1, 3.0);
         let paper = egui::Rect::from_center_size(rect.center(), Vec2::new(w * scale, h * scale));
-        painter.rect_filled(paper, 4.0, if pal.dark { pal.panel } else { Color32::WHITE });
-        painter.rect_stroke(paper, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Outside);
+        painter.rect_filled(paper, radius::CHIP, if pal.dark { pal.panel } else { Color32::WHITE });
+        painter.rect_stroke(paper, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Outside);
         let at = Place { origin: paper.min, scale };
         paint_sketch(&painter, &sketch, at, pal);
         if has_foreign(&sketch) {
@@ -565,7 +566,7 @@ impl Surface for SketchSurface {
                 rect.left_bottom() + Vec2::new(12.0, -10.0),
                 egui::Align2::LEFT_BOTTOM,
                 "Some of this drawing was made in another app; Quire keeps it but doesn't show it.",
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(font::SMALL),
                 pal.muted,
             );
         }

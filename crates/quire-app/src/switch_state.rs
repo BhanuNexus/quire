@@ -30,6 +30,7 @@ use quire_markdown::linter::{Cx, Options, Outcome};
 use quire_vault::{NotePath, Vault, VaultEvent, VaultPrefs};
 use serde::{Deserialize, Serialize};
 
+use crate::bookmarks::{Bookmark, NamedBookmark};
 use crate::commands::Command;
 use crate::decor::{Decoration, DecorationEvent, StatusItem};
 use crate::document::Document;
@@ -50,7 +51,7 @@ struct LintSection {
 /// The Home page's sections, in the order they appear unless `[home] sections` says otherwise.
 pub const HOME_SECTIONS: &[(&str, &str)] = &[
     ("recent", "Recent notes"),
-    ("pinned", "Pinned"),
+    ("pinned", "Bookmarks"),
     ("tasks", "Today"),
     ("view", "View"),
     ("inbox", "Inbox"),
@@ -70,7 +71,7 @@ pub struct HomeConfig {
     pub sections: Vec<String>,
     /// Rows in "Recent notes".
     pub recent: usize,
-    /// Pinned notes, as vault paths.
+    /// Bookmarks, as [`crate::bookmarks::Bookmark`] writes them.
     pub pinned: Vec<String>,
     /// For the "view" section: a `quire-view` spec (`from: #project`…), or the path of a `.base` file.
     pub view: String,
@@ -341,17 +342,20 @@ pub fn lint_options(vault: &Vault) -> Options {
 ///
 /// History before and after
 /// (the new version with provenance), and only over the text the change was
-/// made from. `Ok(false)` when the note changed meanwhile and nothing was written.
+/// made from. `Ok(false)` when the note changed meanwhile and nothing was
+/// written. Without the version from before, nothing is written either.
 pub fn write_tidied(vault: &Vault, path: &NotePath, before: &str, after: &str, device: &str, now_ms: i64) -> Result<bool, String> {
     if !is_utf8_note(vault, path) {
         return Err(format!("{} isn't UTF-8 text; it was left alone", path.stem()));
     }
     let prov = quire_agent::Provenance::new(quire_agent::Actor::human(device), quire_agent::Op::Write, after, now_ms).to_json();
-    let _ = vault.snapshot(path, before, now_ms - 1, true);
+    vault
+        .snapshot(path, before, now_ms - 1, true)
+        .map_err(|e| format!("{} was left alone: its version from before couldn't be kept ({e})", path.stem()))?;
     if !vault.write_if(path, Some(before), after).map_err(|e| format!("couldn't write {}: {e}", path.stem()))? {
         return Ok(false);
     }
-    let _ = vault.snapshot_with(path, after, now_ms, true, Some(&prov));
+    crate::history_ops::keep_or_tell(vault, path, after, now_ms, Some(&prov));
     Ok(true)
 }
 
@@ -387,7 +391,7 @@ pub struct HomeStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HomeData {
     pub recent: Vec<HomeNote>,
-    pub pinned: Vec<HomeNote>,
+    pub pinned: Vec<NamedBookmark>,
     /// Pinned paths that no longer exist.
     pub missing_pins: Vec<String>,
     pub overdue: Vec<HomeTask>,
@@ -650,22 +654,6 @@ impl Workspace {
 
     // ----------------------------------------------------------------- home
 
-    pub fn is_pinned(&self, path: &NotePath) -> bool {
-        self.switch_prefs().home.pinned.iter().any(|p| p == path.as_str())
-    }
-
-    /// Pin or unpin a note on Home.
-    pub fn set_pinned(&mut self, path: &NotePath, pin: bool) {
-        let mut home = self.switch_prefs().home.clone();
-        home.pinned.retain(|p| p != path.as_str());
-        if pin {
-            home.pinned.push(path.as_str().to_string());
-        }
-        if self.set_home_config(home) {
-            self.notify(NoticeLevel::Info, format!("{} “{}” on Home", if pin { "Pinned" } else { "Unpinned" }, path.stem()));
-        }
-    }
-
     /// A note picked at random (not the open one, not a template).
     pub fn random_note(&self) -> Option<NotePath> {
         let active = self.active_doc().and_then(|d| d.path.clone());
@@ -735,9 +723,11 @@ impl Workspace {
             || {
                 if let Some(p) = &file {
                     if let Some(dir) = p.parent() {
+                        #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
                         let _ = std::fs::create_dir_all(dir);
                     }
                     let json = serde_json::to_string(&Baseline { day: day.clone(), words: words_now }).unwrap_or_default();
+                    #[expect(clippy::let_underscore_must_use, reason = "not saved, today's word count starts again at the next start")]
                     let _ = crate::atomic::write(p, json.as_bytes(), false);
                 }
                 words_now
@@ -782,13 +772,14 @@ impl Workspace {
             let Some(ix) = self.index.try_read() else { return keep() };
             data.recent = home_titles(&ix, key.recent.iter().cloned());
             if cfg.shows("pinned") {
-                let (mut found, mut missing) = (Vec::new(), Vec::new());
-                for p in &cfg.pinned {
-                    let path = NotePath::new(p);
-                    if ix.get(&path).is_some() { found.push(path) } else { missing.push(p.clone()) }
+                let title_of = |note: &NotePath| ix.get(note).map(|record| record.title.clone());
+                for entry in &cfg.pinned {
+                    let bookmark = Bookmark::from_entry(entry);
+                    match bookmark.name(title_of) {
+                        Some(name) => data.pinned.push(NamedBookmark { bookmark, name }),
+                        None => data.missing_pins.push(bookmark.location()),
+                    }
                 }
-                data.pinned = home_titles(&ix, found.into_iter());
-                data.missing_pins = missing;
             }
         }
         if cfg.shows("tasks") {
@@ -858,8 +849,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         Command::LintNote => ws.lint_active_note(),
         Command::PinToHome => {
             let path = ws.active_doc().and_then(|d| d.path.clone())?;
-            let pinned = ws.is_pinned(&path);
-            ws.set_pinned(&path, !pinned);
+            ws.toggle_bookmark(&Bookmark::Note(path));
         }
         Command::UndoImport => ws.undo_last_import(),
         _ => return Some(UiRequest::Feature(cmd)),
@@ -887,11 +877,11 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
 pub(crate) const fn status(_ws: &Workspace, _out: &mut Vec<StatusItem>) {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Settings;
 
-    fn ws(files: &[(&str, &str)]) -> Workspace {
+    pub(crate) fn ws(files: &[(&str, &str)]) -> Workspace {
         let mut ws = Workspace::new(Settings::default());
         ws.attach_vault(Vault::in_memory(files));
         ws.index().flush();
@@ -949,6 +939,25 @@ mod tests {
         assert_eq!(vault.storage().read_bytes(&bad).expect("bytes"), bytes);
         // A plain UTF-8 note, with a BOM, still goes through.
         assert!(plan.files.iter().any(|f| f.path == NotePath::new("A.md")));
+    }
+
+    #[test]
+    fn nothing_is_tidied_without_the_version_from_before() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (note, history) = (dir.path().join("A.md"), dir.path().join(".quire/history"));
+        std::fs::write(&note, "a   \n").expect("write");
+        std::fs::create_dir_all(dir.path().join(".quire")).expect("folder");
+        std::fs::write(&history, "x").expect("write");
+        let vault = Vault::open_local(dir.path()).expect("vault");
+        let path = NotePath::new("A.md");
+        let err = write_tidied(&vault, &path, "a   \n", "a\n", "dev", 5).expect_err("refused");
+        assert!(err.contains("version from before couldn't be kept"), "{err}");
+        assert_eq!(std::fs::read_to_string(&note).expect("read"), "a   \n");
+        crate::history_ops::keep_or_tell(&vault, &path, "a\n", 5, None);
+        assert!(vault.take_history_trouble().is_some_and(|t| t.contains("couldn't be kept in its history")));
+        std::fs::remove_file(&history).expect("remove");
+        assert_eq!(write_tidied(&vault, &path, "a   \n", "a\n", "dev", 5), Ok(true));
+        assert_eq!(std::fs::read_to_string(&note).expect("read"), "a\n");
     }
 
     #[test]
@@ -1028,13 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn pinning_toggles_and_sections_are_checked() {
-        let mut w = ws(&[("A.md", "# A\n")]);
-        let p = NotePath::new("A.md");
-        w.set_pinned(&p, true);
-        assert!(w.is_pinned(&p));
-        w.set_pinned(&p, false);
-        assert!(!w.is_pinned(&p));
+    fn sections_are_checked() {
         let cfg = HomeConfig { sections: vec!["stats".into(), "nope".into(), "stats".into(), "recent".into()], ..HomeConfig::default() };
         assert_eq!(cfg.active_sections(), ["stats", "recent"]);
     }

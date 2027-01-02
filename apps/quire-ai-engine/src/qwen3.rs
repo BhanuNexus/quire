@@ -1,26 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-FileCopyrightText: 2024 The HuggingFace Inc. team (candle)
 // SPDX-License-Identifier: AGPL-3.0-or-later AND (MIT OR Apache-2.0)
-//! Qwen3 from GGUF, adapted from candle-transformers 0.11.1
-//! (`models/quantized_qwen3.rs`, MIT or Apache-2.0) to use less memory.
-//!
-//! Two changes from candle's model (measured in docs/formats/model-catalog.md):
-//!
-//! * **The token-embedding table stays quantized.** Candle dequantizes it to
-//!   f32 (1.2 GB for Qwen3's 152k × 2048 table); here a lookup dequantizes
-//!   only the rows it needs. Qwen3 ties the output projection to the same
-//!   table, so the one quantized copy serves both.
-//! * **Weights stay in their GGUF blocks on x86** (`MatMul::Compact`).
-//!   Candle repacks `Q4_K` and `Q8_0` weights into wider tiles the first time
-//!   each is used (on CPUs with AVX2 or AVX-512), a second copy larger than
-//!   the first. The compact path uses candle's own block kernels (the
-//!   ones it already uses for `Q6_K` when decoding). [`Options::repack`]
-//!   chooses which weights candle may still repack ([`Repack::Q8`] by
-//!   default: the Small model's `Q8_0`, where tiles cost no extra size
-//!   beyond the copy and are much faster).
-//!
-//! The KV cache is kept once (candle keeps a second copy for prefill), and
-//! the rotary tables only cover the context the engine allows.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
@@ -34,27 +14,19 @@ use candle_nn::kv_cache::{ConcatKvCache, RawInterleavedKvCache};
 use candle_transformers::quantized_nn::RmsNorm;
 use candle_transformers::utils::repeat_kv;
 
-/// Which weights candle may repack into its x86 tiles.
+const KV_POSITIONS_TO_START_WITH: usize = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repack {
-    /// None: the least memory.
     Never,
-    /// `Q8_0` only (the Small model): its tiles are the size of the blocks,
-    /// and on x86 they make prompts 2–4× and replies about 1.8× faster
-    /// (measured, docs/formats/model-catalog.md). K-quant tiles are larger
-    /// than their blocks and were no faster at writing replies.
     #[default]
     Q8,
-    /// Every weight candle can repack (faster prompts, about twice the memory
-    /// for `Q4_K`).
     All,
 }
 
-/// How to hold the weights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub repack: Repack,
-    /// The longest context the caller will use (bounds the rotary tables).
     pub max_ctx: usize,
 }
 
@@ -64,8 +36,6 @@ impl Default for Options {
     }
 }
 
-/// A quantized weight `(n, k)`: candle's `QMatMul` (with its repacking), or
-/// the GGUF blocks multiplied by candle's block kernels.
 #[derive(Clone)]
 pub(crate) enum MatMul {
     Candle(QMatMul),
@@ -94,7 +64,6 @@ impl MatMul {
     }
 }
 
-/// The token table: quantized blocks, looked up a row at a time.
 #[derive(Clone)]
 pub(crate) enum Embed {
     Candle(Arc<QTensor>),
@@ -118,7 +87,6 @@ impl Embed {
     }
 }
 
-/// Reads tensors from the GGUF file.
 pub(crate) struct Gguf<'a, R: Read + Seek> {
     pub(crate) ct: gguf_file::Content,
     pub(crate) reader: &'a mut R,
@@ -149,9 +117,7 @@ impl<R: Read + Seek> Gguf<'_, R> {
         self.ct.tensor(self.reader, name, &self.device)
     }
 
-    /// The tensor's GGUF blocks, read straight from the file (no `QTensor`
-    /// in between, so there is one copy).
-    fn blocks(&mut self, name: &str) -> Result<(Arc<dyn QuantizedType>, usize, usize)> {
+    fn read_blocks_without_a_qtensor(&mut self, name: &str) -> Result<(Arc<dyn QuantizedType>, usize, usize)> {
         let Some(info) = self.ct.tensor_infos.get(name) else { bail!("cannot find tensor {name}") };
         let (n, k) = info.shape.dims2()?;
         let dtype = info.ggml_dtype;
@@ -163,9 +129,7 @@ impl<R: Read + Seek> Gguf<'_, R> {
         Ok((Arc::from(w), n, k))
     }
 
-    /// Whether a weight stays in compact blocks here (the CPU, a quantized
-    /// type, and not one [`Options::repack`] gives to candle).
-    fn compact(&self, name: &str) -> bool {
+    fn stays_in_its_blocks(&self, name: &str) -> bool {
         let Some(dtype) = self.ct.tensor_infos.get(name).map(|i| i.ggml_dtype) else { return false };
         let repacked = match self.opts.repack {
             Repack::Never => false,
@@ -176,8 +140,8 @@ impl<R: Read + Seek> Gguf<'_, R> {
     }
 
     pub(crate) fn matmul(&mut self, name: &str) -> Result<MatMul> {
-        if self.compact(name) {
-            let (w, n, k) = self.blocks(name)?;
+        if self.stays_in_its_blocks(name) {
+            let (w, n, k) = self.read_blocks_without_a_qtensor(name)?;
             return Ok(MatMul::Compact { w, n, k });
         }
         Ok(MatMul::Candle(QMatMul::from_arc(Arc::new(self.qtensor(name)?))?))
@@ -187,12 +151,10 @@ impl<R: Read + Seek> Gguf<'_, R> {
         RmsNorm::from_qtensor(self.qtensor(name)?, eps)
     }
 
-    /// The token table and, when the model ties them, the output projection
-    /// sharing its blocks.
     pub(crate) fn embed_and_head(&mut self) -> Result<(Embed, MatMul)> {
         let tied = !self.has("output.weight");
-        if self.compact("token_embd.weight") {
-            let (w, rows, hidden) = self.blocks("token_embd.weight")?;
+        if self.stays_in_its_blocks("token_embd.weight") {
+            let (w, rows, hidden) = self.read_blocks_without_a_qtensor("token_embd.weight")?;
             let head = if tied { MatMul::Compact { w: Arc::clone(&w), n: rows, k: hidden } } else { self.matmul("output.weight")? };
             return Ok((Embed::Compact { w, rows, hidden }, head));
         }
@@ -242,8 +204,6 @@ impl Rotary {
     }
 }
 
-/// The KV cache: one interleaved buffer on the CPU, candle's concatenating
-/// cache elsewhere.
 enum Kv {
     Cpu(RawInterleavedKvCache),
     Other(ConcatKvCache),
@@ -276,19 +236,17 @@ impl Attention {
         match &mut self.kv {
             Kv::Cpu(cache) if b == 1 && q.dtype() == DType::F32 => {
                 let scale = 1.0 / (self.head_dim as f32).sqrt();
-                // (1, H, L, D) → rows of (L, H·D).
-                let rows =
+                let by_position_then_head =
                     |t: &Tensor| -> Result<Vec<f32>> { t.squeeze(0)?.transpose(0, 1)?.contiguous()?.flatten_all()?.to_vec1::<f32>() };
-                cache.write_kv_batch(&rows(&k)?, &rows(&v)?, l);
+                cache.write_kv_batch(&by_position_then_head(&k)?, &by_position_then_head(&v)?, l);
                 let len = cache.len();
                 let ctx = if l == 1 {
                     let q = q.flatten_all()?.to_vec1::<f32>()?;
                     causal_decode_f32_interleaved(&q, cache.data(), self.heads, self.kv_heads, self.head_dim, len, scale)?
                 } else {
-                    // Prefill reads the same buffer: (S, H_kv, 2·D), K then V per head.
-                    let kv = Tensor::from_slice(cache.data(), (len, self.kv_heads, 2 * self.head_dim), x.device())?;
-                    let k = kv.narrow(2, 0, self.head_dim)?.unsqueeze(0)?.contiguous()?;
-                    let v = kv.narrow(2, self.head_dim, self.head_dim)?.unsqueeze(0)?.contiguous()?;
+                    let key_then_value = Tensor::from_slice(cache.data(), (len, self.kv_heads, 2 * self.head_dim), x.device())?;
+                    let k = key_then_value.narrow(2, 0, self.head_dim)?.unsqueeze(0)?.contiguous()?;
+                    let v = key_then_value.narrow(2, self.head_dim, self.head_dim)?.unsqueeze(0)?.contiguous()?;
                     let q = q.transpose(1, 2)?.contiguous()?;
                     flash_attn::<f32>(&q, &k, &v, scale, AttnMask::causal_with_offset(offset), None, None)?.transpose(1, 2)?
                 };
@@ -326,7 +284,6 @@ struct Layer {
     ln2: RmsNorm,
 }
 
-/// Qwen3 weights and caches.
 pub struct Qwen3 {
     embed: Embed,
     layers: Vec<Layer>,
@@ -351,8 +308,7 @@ impl Qwen3 {
         for i in 0..n_layers {
             let p = format!("blk.{i}");
             let kv = if device.is_cpu() {
-                // Room for 512 positions to start with; it doubles as needed.
-                Kv::Cpu(RawInterleavedKvCache::new(kv_heads, head_dim, 512))
+                Kv::Cpu(RawInterleavedKvCache::new(kv_heads, head_dim, KV_POSITIONS_TO_START_WITH))
             } else {
                 Kv::Other(ConcatKvCache::new(2))
             };
@@ -383,7 +339,6 @@ impl Qwen3 {
         Ok(Self { embed, layers, norm, head, device: device.clone() })
     }
 
-    /// Logits for the last position of `input` (`(1, L)` token ids) placed at `offset`.
     pub fn forward(&mut self, input: &Tensor, offset: usize) -> Result<Tensor> {
         let (_, l) = input.dims2()?;
         let mut h = self.embed.forward(input)?.to_device(&self.device)?;

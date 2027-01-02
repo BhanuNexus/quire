@@ -1,60 +1,30 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Typed links (0.12): where a link sits in a field, the field names it.
-//!
-//! Three places give a link a type, the same ones Dataview and Breadcrumbs
-//! read (docs/formats/links.md):
-//!
-//! * an inline field on its own line: `parent:: [[Rope]]` (also after a
-//!   list marker or `>`; a task line needs the bracketed form);
-//! * a bracketed inline field anywhere: `[supports:: [[Claim]]]`, or with
-//!   parentheses, `(source:: [[Book]])`;
-//! * a front-matter property: `up: "[[Rope]]"`, `up: ["[[A]]", "[[B]]"]` or
-//!   a block list of links.
-//!
-//! The type is the field's name normalized as Dataview does: formatting
-//! (`**`, `_`, `~`) dropped, lower case, spaces as `-`. Nothing here
-//! decides what a type means (`up` is a parent); `quire-index` does, from
-//! the vault's `[links]` settings.
 
 use std::ops::Range;
 
 use crate::extract::{Link, LinkKind};
 use crate::scan::{Cursor, Inline, Overlap};
 
-/// How a field is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldStyle {
-    /// `key:: value` on its own line.
     Line,
-    /// `[key:: value]`.
     Bracket,
-    /// `(key:: value)`: the key is hidden in reading view.
     Paren,
-    /// A front-matter property.
     FrontMatter,
 }
 
-/// An inline field in the body of a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineField {
-    /// The normalized name (`parent`, `see-also`).
     pub name: String,
-    /// The whole field, brackets included for the bracketed forms; for a
-    /// line field, the line from the key to its end (without the newline).
     pub range: Range<usize>,
     pub key_range: Range<usize>,
-    /// The value, trimmed.
     pub value_range: Range<usize>,
     pub style: FieldStyle,
 }
 
-/// The longest key read as a field name; longer text before `::` is prose.
-const MAX_KEY: usize = 64;
+const LONGEST_KEY: usize = 64;
 
-/// A field name as Dataview indexes it: wrapping formatting (`**`, `_`,
-/// `~`) dropped, lower case, runs of spaces as one `-`. `**Parent Note**`
-/// → `parent-note`; `see_also` stays `see_also`.
 pub fn normalize_key(key: &str) -> String {
     let mut out = String::with_capacity(key.len());
     let mut space = false;
@@ -75,31 +45,23 @@ pub fn normalize_key(key: &str) -> String {
     out
 }
 
-/// Whether `key` (as written, before `::`) can be a field name. As in
-/// Dataview: letters, digits, `-`, `_`, `/` and spaces (emoji and other
-/// non-ASCII letters too), starting with a letter or digit, optionally
-/// wrapped in `**`, `_` or `~` formatting.
 fn is_key(key: &str) -> bool {
     let k = key.trim().trim_matches(['*', '_', '~']);
-    k.len() <= MAX_KEY
+    k.len() <= LONGEST_KEY
         && k.chars().next().is_some_and(|c| c.is_alphanumeric() || !c.is_ascii())
         && k.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | ' ' | '\t' | '*' | '~') || (!c.is_ascii() && !c.is_whitespace()))
 }
 
-/// Whether `name` can name a typed-link field (what [`add_link`] writes).
 pub fn is_field_name(name: &str) -> bool {
     is_key(name)
 }
 
-/// Is byte `pos` inside one of the sorted, merged `verbatim` ranges?
 fn in_verbatim(verbatim: &[Range<usize>], pos: usize) -> bool {
     let i = verbatim.partition_point(|r| r.end <= pos);
     verbatim.get(i).is_some_and(|r| r.start <= pos)
 }
 
-/// Where the text of a line starts after quote markers and a list marker,
-/// and whether the line is a task (`- [ ] …`).
 fn line_body(line: &str) -> (usize, bool) {
     let b = line.as_bytes();
     let mut i = 0;
@@ -132,8 +94,6 @@ fn line_body(line: &str) -> (usize, bool) {
     (i, false)
 }
 
-/// The bracket that closes the one at `open` (`[` or `(`), counting nested
-/// pairs of the same kind, on the same line.
 fn closing(line: &str, open: usize) -> Option<usize> {
     let b = line.as_bytes();
     let (o, c) = if b[open] == b'[' { (b'[', b']') } else { (b'(', b')') };
@@ -157,8 +117,6 @@ fn trimmed(src: &str, r: Range<usize>) -> Range<usize> {
     r.start + lead..r.start + lead + s.trim().len()
 }
 
-/// Every inline field in `src` outside `verbatim` (code, math, front
-/// matter…), in order. Cheap when the note has no `::`.
 pub fn inline_fields_with(src: &str, verbatim: &[Range<usize>]) -> Vec<InlineField> {
     let mut out = Vec::new();
     if !src.contains("::") {
@@ -173,7 +131,6 @@ pub fn inline_fields_with(src: &str, verbatim: &[Range<usize>]) -> Vec<InlineFie
             continue;
         }
         let mut bracketed: Vec<Range<usize>> = Vec::new();
-        // Bracketed and parenthesised fields, anywhere on the line.
         let b = line.as_bytes();
         let mut i = 0;
         while i < b.len() {
@@ -200,7 +157,6 @@ pub fn inline_fields_with(src: &str, verbatim: &[Range<usize>]) -> Vec<InlineFie
             }
             i += 1;
         }
-        // A line field: `key:: value` with nothing before the key.
         let (body, task) = line_body(line);
         if task || bracketed.iter().any(|r| r.start == body) {
             continue;
@@ -224,13 +180,10 @@ pub fn inline_fields_with(src: &str, verbatim: &[Range<usize>]) -> Vec<InlineFie
     out
 }
 
-/// [`inline_fields_with`] for a whole note (parses it for code ranges).
 pub fn inline_fields(src: &str) -> Vec<InlineField> {
     inline_fields_with(src, &crate::scan::verbatim_ranges(src))
 }
 
-/// The key of a front-matter line (`key: …` or `key:`), its byte range in
-/// the line, and where its value starts.
 fn fm_key(line: &str) -> Option<(Range<usize>, usize)> {
     let lead = line.len() - line.trim_start().len();
     let t = &line[lead..];
@@ -254,60 +207,52 @@ fn fm_key(line: &str) -> Option<(Range<usize>, usize)> {
     Some((lead..lead + key.trim_end().len(), lead + colon + 1))
 }
 
-/// What a left-to-right read of a property's value text found.
 struct ValueScan {
-    /// The quote (`'` or `"`) still open at the end.
     quote: Option<char>,
-    /// Where a `# comment` starts (a `#` after a space, outside quotes).
     comment: Option<usize>,
-    /// Where the flow list or map that opens the value closes, if it does.
     close: Option<usize>,
 }
 
-/// Read `value` (text of a property's value, from where it starts) the way
-/// YAML does. A quote opens only at the start of a scalar (at the start,
-/// after `[`, `{`, `,` or a list dash), so the apostrophe in `Bob's` opens
-/// nothing. In single quotes `''` is a quote; in double quotes `\` escapes
-/// the next character.
 fn scan_value(value: &str) -> ValueScan {
-    scan(value, false)
+    scan(value, Comments::EndTheValue)
 }
 
-/// [`scan_value`]; with `lines`, a comment ends at its line and the read goes on.
-fn scan(value: &str, lines: bool) -> ValueScan {
-    let mut reader = Reader::new(value, lines);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comments {
+    EndTheValue,
+    EndAtTheirLine,
+}
+
+fn scan(value: &str, comments: Comments) -> ValueScan {
+    let mut reader = Reader::new(value, comments);
     reader.read_to(usize::MAX);
     reader.finish()
 }
 
-/// A left-to-right read of a value that can stop and go on, so the quote open at
-/// several places along one line costs one pass over the line and not one pass for each
-/// place (`docs/design/0.14-index-startup.md` §3.7).
 struct Reader {
     chars: Vec<(usize, char)>,
-    /// The character to read next.
     k: usize,
     open: Option<char>,
-    at_start: bool,
+    at_scalar_start: bool,
     depth: usize,
     prev: Option<char>,
     close: Option<usize>,
     comment: Option<usize>,
-    lines: bool,
+    comments: Comments,
 }
 
 impl Reader {
-    fn new(value: &str, lines: bool) -> Self {
+    fn new(value: &str, comments: Comments) -> Self {
         Self {
             chars: value.char_indices().collect(),
             k: 0,
             open: None,
-            at_start: true,
+            at_scalar_start: true,
             depth: 0,
             prev: None,
             close: None,
             comment: None,
-            lines,
+            comments,
         }
     }
 
@@ -315,8 +260,6 @@ impl Reader {
         self.chars.get(k + 1).is_none_or(|(_, c)| c.is_whitespace())
     }
 
-    /// Reads the characters that start before byte `end` (what a read of `value[..end]`
-    /// reads, but for the look ahead at the one that comes next).
     fn read_to(&mut self, end: usize) {
         while self.comment.is_none() && self.k < self.chars.len() && self.chars[self.k].0 < end {
             #[cfg(test)]
@@ -328,13 +271,13 @@ impl Reader {
                         self.k += 1;
                     } else {
                         self.open = None;
-                        self.at_start = false;
+                        self.at_scalar_start = false;
                     }
                 } else if q == '"' && c == '\\' {
                     self.k += 1;
                 } else if q == '"' && c == '"' {
                     self.open = None;
-                    self.at_start = false;
+                    self.at_scalar_start = false;
                 }
                 self.k += 1;
                 continue;
@@ -342,7 +285,7 @@ impl Reader {
             match c {
                 ' ' | '\t' | '\n' | '\r' => {}
                 '#' if self.prev.is_none_or(char::is_whitespace) => {
-                    if !self.lines {
+                    if self.comments == Comments::EndTheValue {
                         self.comment = Some(i);
                         return;
                     }
@@ -350,29 +293,28 @@ impl Reader {
                         self.k += 1;
                     }
                 }
-                '\'' | '"' if self.at_start => self.open = Some(c),
-                '[' | '{' if self.at_start => {
+                '\'' | '"' if self.at_scalar_start => self.open = Some(c),
+                '[' | '{' if self.at_scalar_start => {
                     self.depth += 1;
-                    self.at_start = true;
+                    self.at_scalar_start = true;
                 }
-                ',' if self.depth > 0 => self.at_start = true,
+                ',' if self.depth > 0 => self.at_scalar_start = true,
                 ']' | '}' if self.depth > 0 => {
                     self.depth -= 1;
-                    self.at_start = false;
+                    self.at_scalar_start = false;
                     if self.depth == 0 && self.close.is_none() {
                         self.close = Some(i);
                     }
                 }
-                ':' if self.depth > 0 && self.ws_after(self.k) => self.at_start = true,
-                '-' | '?' if self.at_start && self.depth == 0 && self.ws_after(self.k) => {}
-                _ => self.at_start = false,
+                ':' if self.depth > 0 && self.ws_after(self.k) => self.at_scalar_start = true,
+                '-' | '?' if self.at_scalar_start && self.depth == 0 && self.ws_after(self.k) => {}
+                _ => self.at_scalar_start = false,
             }
             self.prev = Some(c);
             self.k += 1;
         }
     }
 
-    /// The quote open where the read has got to (none once a comment began).
     const fn quote(&self) -> Option<char> {
         if self.comment.is_some() { None } else { self.open }
     }
@@ -382,15 +324,10 @@ impl Reader {
     }
 }
 
-/// The YAML quote (`'` or `"`) still open at the end of `value`, if any.
-///
-/// `value` is the text of a property's value up to some point (see
-/// [`front_matter_context`] for a whole note).
 pub fn yaml_quote_at(value: &str) -> Option<char> {
     scan_value(value).quote
 }
 
-/// The text of a double-quoted YAML scalar's body (`\"`, `\\`, `\t`, `\uXXXX`).
 fn unescape_dq(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars();
@@ -419,18 +356,12 @@ fn unescape_dq(s: &str) -> String {
     out
 }
 
-/// One line of front matter, by what it can hold.
 enum LineKind {
-    /// Blank, or only a comment: nothing to read.
-    Skip,
-    /// `key: value`: the key's range and where its value starts.
+    BlankOrComment,
     Key(Range<usize>, usize),
-    /// `- value`.
     Item(usize),
-    /// Inside a block scalar (`|` or `>`): plain text, no comments or quotes.
-    Literal,
-    /// Anything else: a later line of a multi-line value.
-    Cont,
+    BlockScalarText,
+    LaterLineOfValue,
 }
 
 struct FmLine<'a> {
@@ -455,19 +386,19 @@ fn fm_lines(src: &str, end: usize) -> Vec<FmLine<'_>> {
         let t = &text[lead..];
         if let Some(k) = literal_in {
             if t.is_empty() || lead > k {
-                out.push(FmLine { start, text, kind: LineKind::Literal });
+                out.push(FmLine { start, text, kind: LineKind::BlockScalarText });
                 continue;
             }
             literal_in = None;
         }
         let kind = if t.is_empty() || t.starts_with('#') {
-            LineKind::Skip
+            LineKind::BlankOrComment
         } else if let Some((k, v)) = fm_key(text) {
             LineKind::Key(k, v)
         } else if t == "-" || t.starts_with("- ") {
             LineKind::Item(lead + 1 + t[1..].len() - t[1..].trim_start().len())
         } else {
-            LineKind::Cont
+            LineKind::LaterLineOfValue
         };
         let value_from = match &kind {
             LineKind::Key(_, v) | LineKind::Item(v) => Some(*v),
@@ -481,7 +412,6 @@ fn fm_lines(src: &str, end: usize) -> Vec<FmLine<'_>> {
     out
 }
 
-/// Byte ranges (in `s`) of backtick code spans.
 fn code_spans(s: &str) -> Vec<Range<usize>> {
     let b = s.as_bytes();
     let mut out = Vec::new();
@@ -517,13 +447,6 @@ fn code_spans(s: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The links in front-matter values, each typed by its property's name
-/// (the nearest key above it, for list items and nested maps). `end` is
-/// where the front-matter block ends.
-///
-/// Comments (`# …` after a value, or on a line of their own) and code
-/// spans are not read. Only wikilinks and embeds count; Markdown links in
-/// properties are not links (docs/formats/links.md).
 pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
     let mut out = Vec::new();
     if !src[..end.min(src.len())].contains("[[") {
@@ -532,27 +455,24 @@ pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
     let mut key: Option<String> = None;
     for l in fm_lines(src, end) {
         let value_from = match &l.kind {
-            LineKind::Skip => continue,
+            LineKind::BlankOrComment => continue,
             LineKind::Key(k, v) => {
                 key = Some(normalize_key(&l.text[k.clone()]));
                 *v
             }
             LineKind::Item(v) => *v,
-            LineKind::Literal | LineKind::Cont => 0,
+            LineKind::BlockScalarText | LineKind::LaterLineOfValue => 0,
         };
         let Some(name) = key.as_ref().filter(|k| !k.is_empty()) else { continue };
         let value_from = value_from.min(l.text.len());
-        let limit = if matches!(l.kind, LineKind::Literal) {
+        let limit = if matches!(l.kind, LineKind::BlockScalarText) {
             l.text.len()
         } else {
             scan_value(&l.text[value_from..]).comment.map_or(l.text.len(), |c| value_from + c)
         };
         let spans = code_spans(&l.text[..limit]);
-        // The links come in order, so the spans and the quote are read forward once for the line
-        // (`docs/design/0.14-index-startup.md` §3.7).
         let mut in_span = Overlap::new(&spans);
         let mut quotes: Option<Reader> = None;
-        // One cursor for the line: its `]]` is searched for within the line only.
         let mut cursor = Cursor::at(&l.text[..limit], l.start);
         let mut i = value_from;
         while let Some(off) = l.text[i.min(limit)..limit].find("[[") {
@@ -565,11 +485,10 @@ pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
             match cursor.wikilink_at(l.start + open) {
                 Some((Inline::WikiLink { range, link }, end)) if end - l.start <= limit => {
                     let range = if embed { range.start - 1..range.end } else { range };
-                    let reader = quotes.get_or_insert_with(|| Reader::new(&l.text[value_from..limit], false));
+                    let reader = quotes.get_or_insert_with(|| Reader::new(&l.text[value_from..limit], Comments::EndTheValue));
                     reader.read_to(open - value_from);
                     let q = reader.quote();
                     let unq = |s: &str| match q {
-                        // In a single-quoted YAML value, `''` is one `'`.
                         Some('\'') => s.replace("''", "'"),
                         Some(_) => unescape_dq(s),
                         None => s.to_string(),
@@ -591,36 +510,25 @@ pub(crate) fn front_matter_links(src: &str, end: usize) -> Vec<Link> {
     out
 }
 
-/// How YAML reads the text at a place in front matter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmContext {
-    /// Inside single quotes (`'` is written `''`).
     Single,
-    /// Inside double quotes (`\` and `"` are escaped).
     Double,
-    /// Inside a block scalar: text as it is.
     Literal,
-    /// In a flow list or map, not in quotes.
     Flow,
-    /// An unquoted scalar, in block context: the bytes it spans (without
-    /// trailing space and comment).
     Plain(Range<usize>),
-    /// A later line of a multi-line value: can't be told.
     Unknown,
 }
 
-/// How YAML reads byte `at` of `src`, a position inside the front matter
-/// that ends at byte `end`.
 pub fn front_matter_context(src: &str, end: usize, at: usize) -> FmContext {
     for l in fm_lines(src, end) {
         if at < l.start || at > l.start + l.text.len() {
             continue;
         }
         let value_from = match l.kind {
-            LineKind::Literal => return FmContext::Literal,
-            LineKind::Skip => return FmContext::Unknown,
-            // A later line of a multi-line value: a quote can still be read from the line's own start.
-            LineKind::Cont => {
+            LineKind::BlockScalarText => return FmContext::Literal,
+            LineKind::BlankOrComment => return FmContext::Unknown,
+            LineKind::LaterLineOfValue => {
                 return match scan_value(&l.text[..(at - l.start).min(l.text.len())]).quote {
                     Some('\'') => FmContext::Single,
                     Some(_) => FmContext::Double,
@@ -646,29 +554,22 @@ pub fn front_matter_context(src: &str, end: usize, at: usize) -> FmContext {
     FmContext::Unknown
 }
 
-/// Give each link inside an inline field's value that field's name.
 pub(crate) fn type_links(links: &mut [Link], fields: &[InlineField]) {
     if fields.is_empty() {
         return;
     }
     for l in links.iter_mut().filter(|l| l.field.is_none() && l.is_internal()) {
-        // The innermost field holding the link (a bracketed field inside a line field wins).
         let i = fields.partition_point(|f| f.range.start <= l.range.start);
-        let best = fields[..i]
+        let innermost = fields[..i]
             .iter()
             .filter(|f| f.value_range.start <= l.range.start && l.range.end <= f.value_range.end)
             .min_by_key(|f| f.range.len());
-        if let Some(f) = best {
+        if let Some(f) = innermost {
             l.field = Some(f.name.clone());
         }
     }
 }
 
-/// How a note already writes its typed links: in front matter or as inline fields.
-///
-/// A note with neither uses front matter (Obsidian's properties,
-/// Breadcrumbs' default), unless it already has inline fields of other
-/// kinds (`status:: done`).
 pub fn preferred_style(src: &str) -> FieldStyle {
     let ex = crate::extract(src);
     let fm_end = ex.front_matter.as_ref().map_or(0, |f| f.range.end);
@@ -681,39 +582,19 @@ pub fn preferred_style(src: &str) -> FieldStyle {
     }
 }
 
-/// A double-quoted YAML scalar holding `s`.
 fn dq(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// `raw` (one plain scalar) as an item of a flow list.
 fn flow_item(raw: &str) -> String {
     let t = crate::frontmatter::yaml_scalar(raw);
     if !t.starts_with('"') && t.contains([',', '[', ']', '{', '}']) { dq(&t) } else { t }
 }
 
-/// The edit that adds a link to `target` in field `field` of a note.
-///
-/// `target` is a note name (written `[[target]]`), `field` a name as
-/// [`is_field_name`] allows, `style` [`FieldStyle::Line`] or
-/// [`FieldStyle::FrontMatter`]. `None` when the note already has that link
-/// in that field, or when it can't be added without rewriting what the
-/// note has there ([`try_add_link`] says which).
-///
-/// * Front matter: a list field gets another item in its own style (`[…,
-///   "[[X]]"]`, also over several lines, or `- "[[X]]"`); a single value
-///   becomes a list of two, with its text and trailing comment as they were;
-///   a missing field is added as `field: "[[X]]"`.
-/// * Inline: an existing `field:: …` line gets `, [[X]]`; else a new line
-///   `field:: [[X]]` goes after the last line field, or after the title
-///   heading, or at the top of the body.
 pub fn add_link(src: &str, field: &str, target: &str, style: FieldStyle) -> Option<crate::frontmatter::Edit> {
     try_add_link(src, field, target, style).ok().flatten()
 }
 
-/// [`add_link`] that says why it didn't: `Ok(None)` is "already linked";
-/// `Err` is a value it won't rewrite (a block scalar, a multi-line text,
-/// an anchor, a nested map) or a front matter it can't read.
 pub fn try_add_link(src: &str, field: &str, target: &str, style: FieldStyle) -> Result<Option<crate::frontmatter::Edit>, &'static str> {
     use crate::frontmatter::{self, Edit, Value};
     let name = normalize_key(field);
@@ -735,7 +616,6 @@ pub fn try_add_link(src: &str, field: &str, target: &str, style: FieldStyle) -> 
             None => frontmatter::set_field(src, &key, &Value::Str(link)),
             Some(text) => add_to_field(src, text, &key, &item, fm.and_then(|f| f.fields.get(&key)))?,
         };
-        // Never hand back front matter that no longer parses.
         let out = edit.apply(src);
         if frontmatter::yaml_valid(src) == Some(true) && frontmatter::yaml_valid(&out) != Some(true) {
             return Err("the result wouldn't be valid YAML");
@@ -764,19 +644,7 @@ pub fn try_add_link(src: &str, field: &str, target: &str, style: FieldStyle) -> 
     Ok(Some(Edit { range: at..at, text: format!("{pre}{key}:: {link}{nl}") }))
 }
 
-/// The edit that adds the YAML item `item` to an existing property whose
-/// lines are `text` (a slice of `src`).
-fn add_to_field(
-    src: &str,
-    text: &str,
-    key: &str,
-    item: &str,
-    value: Option<&crate::frontmatter::Value>,
-) -> Result<crate::frontmatter::Edit, &'static str> {
-    use crate::frontmatter::{self, Edit, Value};
-    // `text` is a slice of `src`: its offset there.
-    let at = text.as_ptr() as usize - src.as_ptr() as usize;
-    // Blank and comment lines after the value aren't part of it.
+fn without_blank_and_comment_lines_at_the_end(text: &str) -> &str {
     let mut content = text.trim_end_matches(['\n', '\r']);
     while let Some(i) = content.rfind('\n') {
         let last = content[i + 1..].trim();
@@ -786,6 +654,23 @@ fn add_to_field(
             break;
         }
     }
+    content
+}
+
+fn offset_in(whole: &str, slice: &str) -> usize {
+    slice.as_ptr() as usize - whole.as_ptr() as usize
+}
+
+fn add_to_field(
+    src: &str,
+    text: &str,
+    key: &str,
+    item: &str,
+    value: Option<&crate::frontmatter::Value>,
+) -> Result<crate::frontmatter::Edit, &'static str> {
+    use crate::frontmatter::{self, Edit, Value};
+    let at = offset_in(src, text);
+    let content = without_blank_and_comment_lines_at_the_end(text);
     let first_end = content.find('\n').unwrap_or(content.len());
     let first = content[..first_end].trim_end_matches('\r');
     let multiline = first_end < content.len();
@@ -807,13 +692,12 @@ fn add_to_field(
         };
     }
     if vtext.starts_with('[') && !vtext.starts_with("[[") {
-        // A flow list, maybe over several lines, maybe with comments inside.
         let open = at + vstart;
         let list = &src[open..at + content.len()];
-        let close = scan(list, true).close.ok_or("its list isn't closed on a line the reader can follow")?;
+        let close = scan(list, Comments::EndAtTheirLine).close.ok_or("its list isn't closed on a line the reader can follow")?;
         let before = list[..close].trim_end();
         let last_line = before.rfind('\n').map_or(0, |i| i + 1);
-        if scan(&before[last_line..], false).comment.is_some() {
+        if scan_value(&before[last_line..]).comment.is_some() {
             return Err("its last item is followed by a comment");
         }
         let sep = match before.chars().next_back() {
@@ -827,7 +711,6 @@ fn add_to_field(
     if multiline || vtext.starts_with(['|', '>', '&', '*', '!']) {
         return Err("it is a multi-line text, block scalar, anchor or alias");
     }
-    // One value on one line: make it a list of two, leaving its text and the comment alone.
     let quoted = vtext.len() >= 2
         && vtext.starts_with(['"', '\''])
         && vtext.ends_with(vtext.chars().next().unwrap_or('"'))
@@ -926,7 +809,6 @@ mod tests {
             let style = preferred_style(src);
             add_link(src, f, t, style).map(|e| e.apply(src))
         };
-        // Front matter: a new field, then a list from a single link, then a flow list.
         assert_eq!(add("# A\nbody\n", "up", "Root").unwrap(), "---\nup: \"[[Root]]\"\n---\n# A\nbody\n");
         let one = "---\ntitle: A  # kept\nup: \"[[Root]]\"\n---\nbody\n";
         assert_eq!(add(one, "up", "Other").unwrap(), "---\ntitle: A  # kept\nup: [\"[[Root]]\", \"[[Other]]\"]\n---\nbody\n");
@@ -937,7 +819,6 @@ mod tests {
         assert!(add(block, "down", "a").is_none(), "already linked");
         let bare = "---\nup: [[A]]\n---\n";
         assert_eq!(add(bare, "up", "B").unwrap(), "---\nup: [\"[[A]]\", \"[[B]]\"]\n---\n");
-        // Inline: append to the field's line, else a new line after the others or the title.
         let inline = "# T\nparent:: [[A]]\nstatus:: draft\n\nText.\n";
         assert_eq!(add(inline, "parent", "B").unwrap(), "# T\nparent:: [[A]], [[B]]\nstatus:: draft\n\nText.\n");
         assert_eq!(add(inline, "supports", "C").unwrap(), "# T\nparent:: [[A]]\nstatus:: draft\nsupports:: [[C]]\n\nText.\n");
@@ -945,7 +826,6 @@ mod tests {
         assert_eq!(preferred_style(titled), FieldStyle::Line);
         assert_eq!(add(titled, "next", "N").unwrap(), "---\ntags: [x]\n---\n# T\r\nstatus:: x [[Q]]\r\nnext:: [[N]]\r\n");
         assert_eq!(add_link("# T", "up", "R", FieldStyle::Line).unwrap().apply("# T"), "# T\nup:: [[R]]\n");
-        // Every edit reads back as the typed link it adds.
         for src in [one, flow, block, inline, titled] {
             let out = add(src, "see also", "Zed").unwrap();
             assert!(extract(&out).links.iter().any(|l| l.field.as_deref() == Some("see-also") && l.target == "Zed"), "{out}");
@@ -957,8 +837,7 @@ mod tests {
         assert_eq!(yaml_quote_at(" [\"[[A's]]\", '"), Some('\''));
         assert_eq!(yaml_quote_at(" 'it''s "), Some('\''));
         assert_eq!(yaml_quote_at(" ['a', \"b\\\"c"), Some('"'));
-        // An apostrophe inside a plain value opens nothing.
-        assert_eq!(yaml_quote_at(" Bob's "), None);
+        assert_eq!(yaml_quote_at(" Bob's "), None, "an apostrophe inside a plain value opens nothing");
         assert_eq!(yaml_quote_at(" a 'b "), None);
         assert_eq!(yaml_quote_at(" 'a' "), None);
         let links = extract("---\nup: [\"[[A's]]\", '[[B''s|x]]']\n---\n").links;
@@ -970,33 +849,38 @@ mod tests {
         let src = "---\nup: x # see [[Old]]\n# [[Whole line]]\nrel: \"[[Kept # not a comment]]\"  # [[Gone]]\ncode: \"`[[In code]]`\"\nlist:\n  - \"[[A]]\" # [[B]]\n  # [[C]]\n  - '[[D]]'\nlit: |\n  # [[Literal]] stays\n---\n";
         let got: Vec<_> = extract(src).links.into_iter().map(|l| l.target).collect();
         assert_eq!(got, ["Kept", "A", "D", "Literal"]);
-        // A Markdown link in a property is not a typed link (docs/formats/links.md).
-        assert_eq!(typed("---\nup: \"[P](Projects.md)\"\n---\n"), []);
+        assert_eq!(typed("---\nup: \"[P](Projects.md)\"\n---\n"), [], "a Markdown link in a property is not a typed link");
     }
 
     #[test]
     fn adding_a_link_keeps_comments_layout_and_nesting() {
         let add = |src: &str, f: &str, t: &str| try_add_link(src, f, t, FieldStyle::FrontMatter).map(|e| e.map(|e| e.apply(src)));
-        // Trailing comment survives; the value keeps its own quotes.
         assert_eq!(
             add("---\nup: \"[[A]]\"   # parent\n---\n", "up", "X").unwrap().unwrap(),
             "---\nup: [\"[[A]]\", \"[[X]]\"]   # parent\n---\n"
         );
-        assert_eq!(add("---\nup: 'a'  # c\n---\n", "up", "X").unwrap().unwrap(), "---\nup: ['a', \"[[X]]\"]  # c\n---\n");
-        // A multi-line flow list stays multi-line.
+        assert_eq!(
+            add("---\nup: 'a'  # c\n---\n", "up", "X").unwrap().unwrap(),
+            "---\nup: ['a', \"[[X]]\"]  # c\n---\n",
+            "the value keeps its own quotes and the comment stays"
+        );
         let multi = "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\"\n]\nz: 1\n---\n";
-        assert_eq!(add(multi, "up", "X").unwrap().unwrap(), "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\", \"[[X]]\"\n]\nz: 1\n---\n");
-        // Block scalars and the like are refused, not collapsed.
-        assert!(add("---\nup: >\n  folded\n---\n", "up", "X").is_err());
-        assert!(add("---\nup: &a x\n---\n", "up", "X").is_err());
-        // A nested key's link doesn't become a top-level property of its own.
+        assert_eq!(
+            add(multi, "up", "X").unwrap().unwrap(),
+            "---\nup: [\n  \"[[A]]\",   # first\n  \"[[B]]\", \"[[X]]\"\n]\nz: 1\n---\n",
+            "a list over several lines stays so"
+        );
+        assert!(add("---\nup: >\n  folded\n---\n", "up", "X").is_err(), "a block scalar is refused, not collapsed");
+        assert!(add("---\nup: &a x\n---\n", "up", "X").is_err(), "an anchor is refused");
         let nested = "---\nmeta:\n  up: \"[[A]]\"\n---\n";
-        assert_eq!(add(nested, "up", "X").unwrap().unwrap(), "---\nmeta:\n  up: \"[[A]]\"\nup: \"[[X]]\"\n---\n");
-        // With the key twice, only the one being changed changes.
+        assert_eq!(
+            add(nested, "up", "X").unwrap().unwrap(),
+            "---\nmeta:\n  up: \"[[A]]\"\nup: \"[[X]]\"\n---\n",
+            "the nested key's link is not copied up"
+        );
         let dup = "---\nup: \"[[A]]\"\nup: \"[[B]]\"\n---\n";
         let out = add(dup, "up", "X").unwrap().unwrap();
-        assert!(out.contains("up: \"[[A]]\"\n") && !out.contains("[[A]]\", \"[[B]]"), "{out}");
-        // A target with a quote or backslash is escaped, in every form.
+        assert!(out.contains("up: \"[[A]]\"\n") && !out.contains("[[A]]\", \"[[B]]"), "of a key written twice only one changes: {out}");
         for src in ["---\nz: 1\n---\n", "---\nup: [\"[[A]]\"]\n---\n", "---\nup:\n  - \"[[A]]\"\n---\n", "---\nup: \"[[A]]\"\n---\n"] {
             let out = add(src, "up", "Say \"hi\" \\ there").unwrap().unwrap();
             assert_eq!(crate::frontmatter::yaml_valid(&out), Some(true), "{out}");
@@ -1006,16 +890,12 @@ mod tests {
 
     #[test]
     fn only_dataview_keys_make_fields() {
-        // Keys are words (as Dataview reads them); a link or a URL before `::` isn't one.
-        assert!(typed("[[X]]:: y [[Z]]\n").iter().all(|l| l.0.is_none()));
-        assert_eq!(inline_fields("see http://x.y::z\n"), []);
-        assert_eq!(typed("**Up**:: [[X]]\n"), vec![t("up", "X")]);
+        assert!(typed("[[X]]:: y [[Z]]\n").iter().all(|l| l.0.is_none()), "a link before `::` is no key");
+        assert_eq!(inline_fields("see http://x.y::z\n"), [], "a URL before `::` is no key");
+        assert_eq!(typed("**Up**:: [[X]]\n"), vec![t("up", "X")], "formatting around a key is dropped");
         assert_eq!(typed("🎅:: [[Gift]]\n"), vec![t("🎅", "Gift")]);
     }
 
-    /// The readers and the link finder as they were before the quote was carried along a
-    /// line (a read from the value's start for every link, a look at every code span),
-    /// kept as the oracle: the new ones must give the same answers on every text.
     mod old {
         use super::super::{Cursor, Inline, LineKind, Link, LinkKind, ValueScan, code_spans, fm_lines, normalize_key, unescape_dq};
 
@@ -1085,17 +965,17 @@ mod tests {
             let mut key: Option<String> = None;
             for l in fm_lines(src, end) {
                 let value_from = match &l.kind {
-                    LineKind::Skip => continue,
+                    LineKind::BlankOrComment => continue,
                     LineKind::Key(k, v) => {
                         key = Some(normalize_key(&l.text[k.clone()]));
                         *v
                     }
                     LineKind::Item(v) => *v,
-                    LineKind::Literal | LineKind::Cont => 0,
+                    LineKind::BlockScalarText | LineKind::LaterLineOfValue => 0,
                 };
                 let Some(name) = key.as_ref().filter(|k| !k.is_empty()) else { continue };
                 let value_from = value_from.min(l.text.len());
-                let limit = if matches!(l.kind, LineKind::Literal) {
+                let limit = if matches!(l.kind, LineKind::BlockScalarText) {
                     l.text.len()
                 } else {
                     scan_value(&l.text[value_from..]).comment.map_or(l.text.len(), |c| value_from + c)
@@ -1141,8 +1021,7 @@ mod tests {
         old::scan(value, false)
     }
 
-    /// Text a value is made of: the characters YAML quoting, comments and flow lists turn on.
-    const PIECES: &[&str] = &[
+    const YAML_PIECES: &[&str] = &[
         "[[a]]",
         "![[e]]",
         "[[b|c]]",
@@ -1181,9 +1060,7 @@ mod tests {
         "a b",
     ];
 
-    /// Short runs with a link after a comment marker, a quote or a flow bracket, in the
-    /// shapes the value reader tells apart; `fm_pieces` draws these often.
-    const SHAPES: &[&str] = &[
+    const SHAPES_THE_READER_TELLS_APART: &[&str] = &[
         " # [[c]]",
         " # 'q [[c]]",
         "#[[c]]",
@@ -1213,12 +1090,11 @@ mod tests {
         "'\u{e9}' \"\u{65e5}\" '[[a]]'",
     ];
 
-    /// Front matter whose lines are shapes and pieces YAML quoting, comments and links meet in.
     fn fm_pieces() -> impl proptest::strategy::Strategy<Value = String> {
         use proptest::prelude::*;
         let token = prop_oneof![
-            5 => prop::sample::select(SHAPES),
-            3 => prop::sample::select(PIECES),
+            5 => prop::sample::select(SHAPES_THE_READER_TELLS_APART),
+            3 => prop::sample::select(YAML_PIECES),
         ];
         let prefix =
             prop::sample::select(vec!["up: ", "key: ", "up: [", "up: {k: ", "  - ", "up: - ", "up: # c ", "up: '", "up: \"", "", "up: "]);
@@ -1257,7 +1133,7 @@ mod tests {
     }
 
     fn read(v: &str, lines: bool) -> (Option<char>, Option<usize>, Option<usize>) {
-        let s = scan(v, lines);
+        let s = scan(v, if lines { Comments::EndAtTheirLine } else { Comments::EndTheValue });
         (s.quote, s.comment, s.close)
     }
 
@@ -1266,23 +1142,17 @@ mod tests {
         (s.quote, s.comment, s.close)
     }
 
-    /// Each row is a value text, how it is read (`lines`: a comment ends at its line), and
-    /// what the read finds, as a literal and as the old reader finds it; the first word of
-    /// the name is the mutant of the reader that the row tells apart from the real one.
     #[test]
     fn the_reader_finds_what_the_old_one_finds_where_each_mutant_goes_wrong() {
         type Row = (&'static str, &'static str, bool, (Option<char>, Option<usize>, Option<usize>));
         let rows: &[Row] = &[
-            // `+ 1` as `- 1` or `* 1` when a comment skips to the end of its line: the next line is read from its first character, and the line end is read.
             ("comment-skip: the line after a comment is read from its start", "[ # c\n]", true, (None, None, Some(6))),
             ("comment-skip: the line end after a comment is read", "[ # c\n# ]\n]", true, (None, None, Some(10))),
             ("comment-skip: a quote opens on the line after a comment", "[ # c\n'a", true, (Some('\''), None, None)),
-            // `&&` as `||` when the list closes: only the `]` that closes the outer list is the close.
             ("close: a list that is not closed has no close", "[[a], b", false, (None, None, None)),
             ("close: a map in a list that is not closed has no close", "[{a: 1}, b", false, (None, None, None)),
             ("close: an inner list's `]` is not the close", "[[a], b]", false, (None, None, Some(7))),
             ("close: an inner map's `}` is not the close", "[{a: 1}, b]", false, (None, None, Some(10))),
-            // The look ahead: `:`, `-` and `?` act only before white space.
             ("ws_after: a quote opens after `: ` in a map", "{k: 'a", false, (Some('\''), None, None)),
             ("ws_after: no quote opens after `:` and a letter", "{k:'a", false, (None, None, None)),
             ("ws_after: a quote opens after a dash and a space", "- 'a", false, (Some('\''), None, None)),
@@ -1293,16 +1163,15 @@ mod tests {
             ("depth: a colon outside a list does not let a quote open", "a: 'b", false, (None, None, None)),
             ("depth: a dash at the end of a value is read", "[a, -", false, (None, None, None)),
         ];
-        for (name, v, lines, want) in rows {
-            assert_eq!(read(v, *lines), *want, "{name}: {v:?}");
-            assert_eq!(read_old(v, *lines), *want, "the old reader, {name}: {v:?}");
+        for (mutant_and_rule, v, lines, want) in rows {
+            assert_eq!(read(v, *lines), *want, "{mutant_and_rule}: {v:?}");
+            assert_eq!(read_old(v, *lines), *want, "the old reader, {mutant_and_rule}: {v:?}");
         }
     }
 
-    /// `read_to(end)` reads the characters before byte `end` and not the one at it.
     #[test]
     fn the_reader_stops_before_the_byte_it_is_given() {
-        let mut r = Reader::new("'ab'", false);
+        let mut r = Reader::new("'ab'", Comments::EndTheValue);
         r.read_to(0);
         assert_eq!(r.quote(), None, "the quote at byte 0 is not read yet");
         r.read_to(1);
@@ -1311,19 +1180,16 @@ mod tests {
         assert_eq!(r.quote(), Some('\''), "the closing quote at byte 3 is not read yet");
         r.read_to(4);
         assert_eq!(r.quote(), None);
-        // Going on after a stop gives what one read gives.
-        let mut r = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", false);
+        let mut r = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", Comments::EndTheValue);
         let at: Vec<usize> = r.chars.iter().map(|(i, _)| *i).collect();
         for e in at {
             r.read_to(e);
-            let mut fresh = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", false);
+            let mut fresh = Reader::new("a: 'x' [[l]] \"y\\\" [[m]]\"", Comments::EndTheValue);
             fresh.read_to(e);
             assert_eq!(r.quote(), fresh.quote(), "at {e}");
         }
     }
 
-    /// Links whose text is told apart by the quote open at them, with what each reads as:
-    /// the first word of the name is the mutant of the reader that gets it wrong.
     #[test]
     fn the_links_after_a_quote_or_a_comment_are_read_as_the_old_code_reads_them() {
         let rows: &[(&str, &str, &[&str])] = &[
@@ -1346,17 +1212,16 @@ mod tests {
             ("quote: a quote that closes right at a link", "up: 'x' [[it''s]]", &["it''s"]),
             ("quote: a doubled quote stays inside the string", "up: 'a''[[it''s]]'", &["it's"]),
         ];
-        for (name, fm, want) in rows {
+        for (mutant_and_rule, fm, want) in rows {
             let src = format!("---\n{fm}\n---\nbody\n");
             let end = src.len() - 5;
             let got: Vec<String> = front_matter_links(&src, end).into_iter().map(|l| l.target).collect();
-            assert_eq!(got, *want, "{name}: {fm:?}");
+            assert_eq!(got, *want, "{mutant_and_rule}: {fm:?}");
             let old: Vec<String> = old::front_matter_links(&src, end, fresh_scan).into_iter().map(|l| l.target).collect();
-            assert_eq!(old, *want, "the old function, {name}: {fm:?}");
+            assert_eq!(old, *want, "the old function, {mutant_and_rule}: {fm:?}");
         }
     }
 
-    /// The links of one line, with the code spans between them, as a list of targets.
     #[test]
     fn a_link_inside_a_code_span_is_skipped_and_one_right_after_it_is_not() {
         let src = "---\nup: `[[a]]` [[b]] `x` `[[c]]` [[d]]``[[e]]``[[f]]\n---\nbody\n";
@@ -1367,10 +1232,8 @@ mod tests {
         assert_eq!(old, ["b", "d", "f"]);
     }
 
-    /// The generator must keep drawing the shapes the reader's mutants hide in; if it
-    /// went blind to them the oracle tests would pass on anything.
     #[test]
-    fn the_generated_front_matter_is_mostly_made_of_the_shapes_the_reader_tells_apart() {
+    fn the_generator_is_not_blind_its_front_matter_is_mostly_made_of_the_shapes_the_reader_tells_apart() {
         use proptest::strategy::{Strategy, ValueTree};
         let mut runner = proptest::test_runner::TestRunner::deterministic();
         let strategy = fm_pieces();
@@ -1381,12 +1244,11 @@ mod tests {
             let end = src.find("\n---\nbody").map_or(src.len(), |x| x + 5);
             let links = front_matter_links(&src, end);
             nonempty += usize::from(!links.is_empty());
-            // A line with a `[[` after a quote, a comment marker, a flow bracket.
-            let before: Vec<&str> = src.lines().filter_map(|l| l.find("[[").map(|at| &l[..at])).collect();
-            quote += usize::from(before.iter().any(|b| b.contains(['\'', '"'])));
-            comment += usize::from(before.iter().any(|b| b.contains('#')));
-            flow += usize::from(before.iter().any(|b| b.contains(['[', '{'])));
-            escaped += usize::from(before.iter().any(|b| b.contains("\\\"") || b.contains("\\\\")));
+            let before_links: Vec<&str> = src.lines().filter_map(|l| l.find("[[").map(|at| &l[..at])).collect();
+            quote += usize::from(before_links.iter().any(|b| b.contains(['\'', '"'])));
+            comment += usize::from(before_links.iter().any(|b| b.contains('#')));
+            flow += usize::from(before_links.iter().any(|b| b.contains(['[', '{'])));
+            escaped += usize::from(before_links.iter().any(|b| b.contains("\\\"") || b.contains("\\\\")));
             doubled += usize::from(links.iter().any(|l| l.target.contains('\'')));
         }
         let at_least =
@@ -1409,7 +1271,6 @@ mod tests {
 
         #[test]
         fn the_reader_reads_the_values_of_generated_front_matter_as_the_old_one_does(v in fm_pieces()) {
-            // The whole text, and each line of it as a value, in both modes.
             for text in std::iter::once(v.as_str()).chain(v.lines()) {
                 proptest::prop_assert_eq!(read(text, false), read_old(text, false), "{:?}", text);
                 proptest::prop_assert_eq!(read(text, true), read_old(text, true), "{:?}", text);
@@ -1418,9 +1279,7 @@ mod tests {
 
         #[test]
         fn the_reader_gives_the_old_quote_at_every_place(v in fm_pieces()) {
-            // Read on through the text, stopping at each `[[`: the quote open there is what
-            // a fresh read of the text before it finds.
-            let mut reader = Reader::new(&v, false);
+            let mut reader = Reader::new(&v, Comments::EndTheValue);
             for (at, _) in v.match_indices("[[") {
                 reader.read_to(at);
                 proptest::prop_assert_eq!(reader.quote(), old::scan(&v[..at], false).quote, "{:?} at {}", v, at);

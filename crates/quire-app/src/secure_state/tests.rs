@@ -929,7 +929,7 @@ impl quire_vault::Storage for Gate {
         if quire_vault::lock::is_encrypted_name(p.as_str())
             && let Some(go) = self.go.lock().unwrap().take()
         {
-            let _ = go.recv();
+            go.recv().unwrap();
         }
         self.inner.write_bytes_if(p, still, b)
     }
@@ -1045,4 +1045,45 @@ fn clearing_the_caches_keeps_the_index_writer_lock() {
     a.flush();
     a.flush_cache();
     assert!(idx.exists(), "the first is still the writer");
+}
+
+#[test]
+fn caches_that_cant_be_deleted_when_a_folder_locks_are_told() {
+    let (_d, root) = vault_dir(&[("Journal/Day.md", "# Day\nx\n")]);
+    let mut ws = open(&root);
+    std::fs::create_dir_all(root.join(".quire/cache")).unwrap();
+    std::fs::write(root.join(".quire/cache/claims"), "x").unwrap();
+    lock_and_wait(&mut ws, "Journal");
+    let text = notices(&ws);
+    assert!(text.contains("couldn't delete") && text.contains("may hold text of the notes in Journal/"), "{text}");
+}
+
+#[test]
+fn plain_history_that_cant_be_encrypted_on_unlocking_is_told() {
+    let (_d, root) = vault_dir(&[("Journal/Day.md", "# Day\nx\n")]);
+    let mut ws = open(&root);
+    lock_and_wait(&mut ws, "Journal");
+    ws.vault().unwrap().snapshot(&np("Journal/Day.md"), "# Day\nx\n", 2_000, true).unwrap();
+    let kept = ws.vault().unwrap().history(&np("Journal/Day.md")).remove(0).file;
+    let dir = root.join(kept.folder());
+    std::fs::write(dir.join("1000.md.gz"), "plain").unwrap();
+    std::fs::create_dir_all(dir.join("1000.md.gz.qenc")).unwrap();
+    ws.lock_folder_now("Journal");
+    ws.unlock_folder("Journal", PASS, false).unwrap();
+    until(&mut [&mut ws], "the notice", |w| notices(w[0]).contains("couldn't be encrypted and are still plain text"));
+}
+
+#[test]
+fn another_vault_waits_for_a_folder_being_converted() {
+    let (_d, root) = vault_dir(&[("A.md", "a\n")]);
+    let (_e, other) = vault_dir(&[("B.md", "b\n")]);
+    let mut ws = open(&root);
+    let (_tx, rx) = crossbeam_channel::bounded(1);
+    let job = super::Job { label: "Locking Journal/…".into(), folder: "Journal".into(), what: super::Conversion::Lock, rx };
+    ws.features.secure.job = Some(job);
+    assert!(ws.open_vault(&other).unwrap_err().contains("Wait for it to finish"));
+    assert!(ws.open_single_file(&other.join("B.md")).is_err());
+    assert!(ws.vault().unwrap().exists(&np("A.md")) && ws.lock_job().is_some());
+    ws.features.secure.job = None;
+    ws.open_vault(&other).unwrap();
 }

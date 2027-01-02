@@ -142,7 +142,7 @@ fn add_heading_ids(html: &str) -> String {
                 _ => {}
             }
         }
-        let _ = write!(out, "{}<h{} id=\"{}\">", &rest[..i], level as char, anchor(&text.replace("&amp;", "&")));
+        write!(out, "{}<h{} id=\"{}\">", &rest[..i], level as char, anchor(&text.replace("&amp;", "&"))).expect("a String takes any text");
         rest = &rest[i + 4..];
     }
     out.push_str(rest);
@@ -183,14 +183,14 @@ fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn
                 out.push_str("<table><thead><tr><th>Note</th>");
                 let fields: Vec<&String> = spec.fields.iter().filter(|f| f.as_str() != "title").collect();
                 for f in &fields {
-                    let _ = write!(out, "<th>{}</th>", escape_html(f));
+                    write!(out, "<th>{}</th>", escape_html(f)).expect("a String takes any text");
                 }
                 out.push_str("</tr></thead><tbody>");
                 for row in &r.rows {
-                    let _ = write!(out, "<tr><td>{}</td>", link(row));
+                    write!(out, "<tr><td>{}</td>", link(row)).expect("a String takes any text");
                     for (f, c) in spec.fields.iter().zip(&row.cells) {
                         if f != "title" {
-                            let _ = write!(out, "<td>{}</td>", escape_html(c));
+                            write!(out, "<td>{}</td>", escape_html(c)).expect("a String takes any text");
                         }
                     }
                     out.push_str("</tr>");
@@ -202,7 +202,8 @@ fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn
                 for g in &r.groups {
                     let cards: Vec<_> = r.rows.iter().filter(|row| &row.group == g).collect();
                     let name = if g.is_empty() { "(none)" } else { g };
-                    let _ = write!(out, "<section><h4>{} <span class=\"muted\">{}</span></h4>", escape_html(name), cards.len());
+                    write!(out, "<section><h4>{} <span class=\"muted\">{}</span></h4>", escape_html(name), cards.len())
+                        .expect("a String takes any text");
                     for row in cards {
                         let details: Vec<String> = spec
                             .fields
@@ -211,7 +212,8 @@ fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn
                             .filter(|(f, c)| f.as_str() != "title" && !c.is_empty())
                             .map(|(_, c)| escape_html(c))
                             .collect();
-                        let _ = write!(out, "<div class=\"card\">{}<small>{}</small></div>", link(row), details.join(" · "));
+                        write!(out, "<div class=\"card\">{}<small>{}</small></div>", link(row), details.join(" · "))
+                            .expect("a String takes any text");
                     }
                     out.push_str("</section>");
                 }
@@ -222,14 +224,15 @@ fn render_views(html: &str, src: &str, ix: &Index, from: &NotePath, url: &dyn Fn
                 rows.sort_by(|a, b| a.date.cmp(&b.date));
                 out.push_str("<ul class=\"dates\">");
                 for row in rows {
-                    let _ = write!(out, "<li><time>{}</time> {}</li>", escape_html(row.date.as_deref().unwrap_or_default()), link(row));
+                    write!(out, "<li><time>{}</time> {}</li>", escape_html(row.date.as_deref().unwrap_or_default()), link(row))
+                        .expect("a String takes any text");
                 }
                 out.push_str("</ul>");
             }
             _ => {
                 out.push_str("<ul>");
                 for row in &r.rows {
-                    let _ = write!(out, "<li>{}</li>", link(row));
+                    write!(out, "<li>{}</li>", link(row)).expect("a String takes any text");
                 }
                 out.push_str("</ul>");
             }
@@ -403,7 +406,8 @@ pub fn typeset(html: &str) -> String {
         match svg {
             Some((svg, ..)) => {
                 let data = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-                let _ = write!(done, "<figure class=\"diagram\"><img src=\"data:image/svg+xml;base64,{data}\" alt=\"Diagram\"></figure>");
+                write!(done, "<figure class=\"diagram\"><img src=\"data:image/svg+xml;base64,{data}\" alt=\"Diagram\"></figure>")
+                    .expect("a String takes any text");
             }
             None => done.push_str(&rest[i..i + len + 13]),
         }
@@ -573,10 +577,10 @@ pub fn publish_with(
             })
             .collect();
         if !back.is_empty() {
-            let _ = writeln!(body, "<aside><strong>Linked from</strong><ul>{}</ul></aside>", back.concat());
+            writeln!(body, "<aside><strong>Linked from</strong><ul>{}</ul></aside>", back.concat()).expect("a String takes any text");
         }
         if !typed_html.is_empty() {
-            let _ = writeln!(body, "<aside>{typed_html}</aside>");
+            writeln!(body, "<aside>{typed_html}</aside>").expect("a String takes any text");
         }
         write(&url[&rec.path], &page(site_title, &rec.title, &body))?;
         search.push(format!(
@@ -592,9 +596,9 @@ pub fn publish_with(
     let home = chosen.iter().find(|r| ["index", "home"].contains(&r.path.stem().to_lowercase().as_str()));
     let mut body = String::new();
     if let Some(h) = home {
-        let _ = write!(body, "<p><a href=\"{}\">{}</a></p>", url[&h.path], escape_html(&h.title));
+        write!(body, "<p><a href=\"{}\">{}</a></p>", url[&h.path], escape_html(&h.title)).expect("a String takes any text");
     } else {
-        let _ = write!(body, "<h1>{}</h1>", escape_html(site_title));
+        write!(body, "<h1>{}</h1>", escape_html(site_title)).expect("a String takes any text");
     }
     let mut folder = None;
     body.push_str("<ul class=\"pages\">");
@@ -602,20 +606,20 @@ pub fn publish_with(
         let f = r.path.folder();
         if folder != Some(f) {
             if !f.is_empty() {
-                let _ = write!(body, "</ul><div class=\"folder\">{}</div><ul class=\"pages\">", escape_html(f));
+                write!(body, "</ul><div class=\"folder\">{}</div><ul class=\"pages\">", escape_html(f)).expect("a String takes any text");
             }
             folder = Some(f);
         }
-        let _ = write!(body, "<li><a href=\"{}\">{}</a></li>", url[&r.path], escape_html(&r.title));
+        write!(body, "<li><a href=\"{}\">{}</a></li>", url[&r.path], escape_html(&r.title)).expect("a String takes any text");
     }
     body.push_str("</ul>\n");
     write("index.html", &page(site_title, site_title, &body))?;
 
     let mut body = String::from("<h1>Tags</h1>\n");
     for (t, notes) in &tags {
-        let _ = write!(body, "<h2 id=\"{}\">#{}</h2><ul class=\"pages\">", tag_anchor(t), escape_html(t));
+        write!(body, "<h2 id=\"{}\">#{}</h2><ul class=\"pages\">", tag_anchor(t), escape_html(t)).expect("a String takes any text");
         for r in notes {
-            let _ = write!(body, "<li><a href=\"{}\">{}</a></li>", url[&r.path], escape_html(&r.title));
+            write!(body, "<li><a href=\"{}\">{}</a></li>", url[&r.path], escape_html(&r.title)).expect("a String takes any text");
         }
         body.push_str("</ul>\n");
     }

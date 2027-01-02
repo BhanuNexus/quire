@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Variants of each source's export format that the format's public
-//! documentation (or the app's own help and well-known open-source tools that
-//! read the format) describes, written by hand because real third-party
-//! exports can't be downloaded in the test environment. Each test says which
-//! variant it covers. See docs/design/0.13.1-qa.md for what is still only
-//! verified against hand-built text.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -41,13 +35,6 @@ fn note<'a>(p: &'a ImportPlan, name: &str) -> &'a str {
     )
 }
 
-// ---------------------------------------------------------------- Evernote
-
-/// ENEX (evernote-export4.dtd): `en-export` with attributes, wrapped base64
-/// with CRLF, a resource without `file-name` (named from its MIME type), an
-/// unchecked and a checked `en-todo`, `en-crypt`, `en-media` whose hash has
-/// no resource, the `reminder-*`, `latitude` and `author` attributes, and a
-/// `recognition` blob in the resource (which must not end up in the note).
 #[test]
 fn evernote_dtd_variants() {
     let pdf = b"%PDF-1.4 fake";
@@ -105,12 +92,6 @@ fn evernote_dtd_variants() {
     assert!(n.contains(&format!("[[{}]]", p.files[0].path.file_name())), "the media is linked: {n}");
 }
 
-// ---------------------------------------------------------------- Google Keep
-
-/// Takeout's Keep folder: a `Labels.txt` and `.html` copies beside the
-/// `.json` notes (neither is a note), a list note with checked items, a
-/// pinned, archived, coloured text note with labels and link annotations,
-/// an audio attachment, and a trashed note.
 #[test]
 fn keep_takeout_folder_variants() {
     let list = r#"{"color":"DEFAULT","isTrashed":false,"isPinned":false,"isArchived":false,
@@ -148,12 +129,6 @@ fn keep_takeout_folder_variants() {
     assert_eq!(p.files.len(), 1);
 }
 
-// ---------------------------------------------------------------- Day One
-
-/// Day One's `Export → JSON`: `metadata`, entries with `richText` (a JSON
-/// string), photos by `identifier` and `md5` named `photos/<md5>.<type>`,
-/// `dayone-moment://` links in the text, a PDF and an audio entry, `starred`,
-/// `isPinned`, `timeZone`, `location` and `weather`.
 #[test]
 fn dayone_json_variants() {
     let json = r#"{"metadata":{"version":"1.0"},"entries":[
@@ -186,12 +161,6 @@ fn dayone_json_variants() {
     assert!(p.files.iter().any(|f| f.bytes == b"JPEG"), "the photo comes across");
 }
 
-// ---------------------------------------------------------------- Roam
-
-/// Roam's JSON: millisecond `create-time`, attributes, TODO/DONE macros,
-/// `((uid))` references, `{{embed: ((uid))}}`, `#[[multi word]]`, Roam's
-/// `^^highlight^^` and `__italic__`, `:block/heading`, daily-note titles
-/// ("November 5th, 2026"), and children nested three deep.
 #[test]
 fn roam_json_variants() {
     let json = r#"[
@@ -221,12 +190,6 @@ fn roam_json_variants() {
     assert!(note(&p, "Launch.md").contains("[[2026-11-05]]"), "links to a daily note follow its new name: {}", note(&p, "Launch.md"));
 }
 
-// ---------------------------------------------------------------- Joplin
-
-/// A RAW export folder: an HTML-markup note (`markup_language: 2`), a todo
-/// with `todo_completed`, a note with `source_url`, an encrypted-resource
-/// placeholder-free resource with a `.bin` file, and `:/id` links to a note
-/// and to a resource.
 #[test]
 fn joplin_raw_variants() {
     let folder = "Work\n\nid: 0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\nparent_id: \ncreated_time: 2026-11-01T10:00:00.000Z\nupdated_time: 2026-11-01T10:00:00.000Z\nis_shared: 0\ntype_: 2";
@@ -254,12 +217,6 @@ fn joplin_raw_variants() {
     assert_eq!(p.files.len(), 1);
 }
 
-// ---------------------------------------------------------------- Bear
-
-/// A folder of text bundles as Bear exports them: `info.json` with Bear's
-/// `net.shinyfrog.bear` block, tags in the text (`#tag`, `#nested/tag`,
-/// `#two words#` closed with a hash), `[[note links]]`, `::highlight::`, a
-/// trashed note (`trashed: 1`) and an image in `assets/`.
 #[test]
 fn bear_textbundle_variants() {
     let info = |extra: &str| {
@@ -286,13 +243,6 @@ fn bear_textbundle_variants() {
     assert_eq!(p.files.len(), 1);
 }
 
-// ---------------------------------------------------------------- Notion
-
-/// Notion's "Markdown & CSV" export: names end with the 32-character id,
-/// links are percent-encoded relative paths, the page properties sit in the
-/// first lines (`Created: …`), a database is a CSV beside a folder of its
-/// rows, images live in a folder named like the page, and `<aside>` and
-/// `<details>` blocks appear as raw HTML.
 #[test]
 fn notion_markdown_and_csv_variants() {
     let id_a = "0123456789abcdef0123456789abcdef";
@@ -323,13 +273,6 @@ fn notion_markdown_and_csv_variants() {
     assert!(names.iter().any(|n| n.contains("Write")) || names.iter().any(|n| n.contains("Ship")), "database rows become notes: {names:?}");
 }
 
-// ---------------------------------------------------------------- Logseq
-
-/// A Logseq graph: `pages/` and `journals/` (`2026_11_05.md`), a namespaced
-/// page file (`a___b.md`) with a `title::` property, block ids and
-/// `((uuid))` references, `{{embed ((uuid))}}`, `collapsed:: true`, `TODO`
-/// / `DONE` markers, `SCHEDULED`, `[[links]]`, `#tags`, `#[[multi word]]`,
-/// and assets referenced as `../assets/x.png`.
 #[test]
 fn logseq_graph_variants() {
     let (_d, p) = import(&[
@@ -352,12 +295,6 @@ fn logseq_graph_variants() {
     assert_eq!(p.files.len(), 1);
 }
 
-// ---------------------------------------------------------------- HTML folder
-
-/// Saved pages and app exports: Word-style `MsoNormal` paragraphs with
-/// `<o:p>`, conditional comments, `<script>` and `<style>` (dropped), a
-/// table, nested lists, `<pre><code>`, `<br>`, an image from a `_files`
-/// folder with a percent-encoded name, and a charset declared in a meta tag.
 #[test]
 #[expect(clippy::literal_string_with_formatting_args, reason = "CSS braces in an HTML sample")]
 fn html_folder_variants() {
@@ -377,14 +314,6 @@ fn html_folder_variants() {
     assert!(!n.contains("<o:p>"), "{n}");
 }
 
-// ---------------------------------------------------------------- Obsidian
-
-/// The Kanban plugin's file as the plugin writes it (front matter with
-/// blank lines inside the fences and `kanban-plugin: board`, a lane marked
-/// `**Complete**`, cards with links, tags and `@{date}` / `@@{time}`, the
-/// archive after `***`, and the `%% kanban:settings` footer), and a Bases
-/// file as Obsidian's documentation shows one (`and` / `or` filters, a
-/// formula, `properties`, a table view with `order` and `sort`).
 #[test]
 fn obsidian_kanban_and_bases_variants() {
     use quire_import::obsidian::{base, kanban};
@@ -397,7 +326,6 @@ fn obsidian_kanban_and_bases_variants() {
     assert!(b.columns[0].cards[0].text.contains("[[Post]]") && b.columns[0].cards[1].text.contains("second line"));
     assert_eq!(b.columns[1].cards.len(), 1, "the archive's card isn't a card of the board");
     assert!(b.columns[1].cards[0].done);
-    // Moving a card keeps every other byte.
     let moved = kanban::move_card(board, 0, 0, 1, 1).unwrap();
     assert!(moved.contains("## Done\n\n**Complete**\n\n- [x] Ship v1\n- [ ] Write the post [[Post]] #blog"), "{moved}");
     assert!(moved.ends_with("%%\n") && moved.contains("## Archive\n\n- [x] Old card"), "{moved}");

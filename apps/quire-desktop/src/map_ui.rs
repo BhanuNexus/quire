@@ -13,6 +13,7 @@ use quire_app::geo::{self, Pin};
 use quire_app::index::views::ViewResult;
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, radius, stroke};
 use crate::theme::Palette;
 
 /// Where the map looks: centre (lng, lat) and degrees of longitude per point.
@@ -58,7 +59,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, r: &ViewResult, k
         if missing > 0 {
             let _ = write!(s, " · {missing} without a place (lat and lng, or location: [lat, lng])");
         }
-        ui.label(RichText::new(s).size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new(s).size(font::CAPTION).color(pal.muted).strong());
     });
     map(ui, pal, &pins, key)
 }
@@ -93,17 +94,17 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     let sea = if pal.dark { Color32::from_rgb(0x15, 0x1d, 0x26) } else { Color32::from_rgb(0xe8, 0xf0, 0xf7) };
     let land_fill = if pal.dark { Color32::from_rgb(0x2a, 0x30, 0x36) } else { Color32::from_rgb(0xf6, 0xf3, 0xea) };
     let coast = if pal.dark { Color32::from_rgb(0x55, 0x60, 0x6b) } else { Color32::from_rgb(0xa8, 0xb4, 0xbf) };
-    painter.rect_filled(rect, 6.0, sea);
+    painter.rect_filled(rect, radius::CONTROL, sea);
     // Graticule every 30°.
     for g in (-150..=180).step_by(30) {
         let a = project(&cam, rect, f64::from(g), -85.0);
         let b = project(&cam, rect, f64::from(g), 85.0);
-        painter.line_segment([a, b], Stroke::new(0.5, coast.gamma_multiply(0.35)));
+        painter.line_segment([a, b], Stroke::new(stroke::HAIRLINE, coast.gamma_multiply(0.35)));
     }
     for g in (-60..=60).step_by(30) {
         let a = project(&cam, rect, -180.0, f64::from(g));
         let b = project(&cam, rect, 180.0, f64::from(g));
-        painter.line_segment([a, b], Stroke::new(0.5, coast.gamma_multiply(0.35)));
+        painter.line_segment([a, b], Stroke::new(stroke::HAIRLINE, coast.gamma_multiply(0.35)));
     }
     // Land: triangles (worked out once), then the coast.
     let (pts, idx) = geo::land_mesh();
@@ -116,7 +117,7 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     for ring in geo::land() {
         let pts: Vec<Pos2> = ring.iter().map(|(x, y)| project(&cam, rect, f64::from(*x), f64::from(*y))).collect();
         if Rect::from_points(&pts).intersects(rect) {
-            painter.add(Shape::line(pts, Stroke::new(1.0, coast)));
+            painter.add(Shape::line(pts, Stroke::new(stroke::HAIRLINE, coast)));
         }
     }
     // Pins.
@@ -140,12 +141,12 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     if let Some(p) = hovered {
         let at = project(&cam, rect, p.lng, p.lat);
         let text = format!("{}  ({:.2}, {:.2})", p.title, p.lat, p.lng);
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), pal.text);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(font::SMALL), pal.text);
         let size = galley.size() + Vec2::new(10.0, 6.0);
         // Left of the pin when it would run off the map.
         let dx = if at.x + 10.0 + size.x > rect.right() { -10.0 - size.x } else { 10.0 };
         let bg = Rect::from_min_size(at + Vec2::new(dx, -34.0), size);
-        painter.rect(bg, 4.0, pal.raised, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        painter.rect(bg, 4.0, pal.raised, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
         painter.galley(bg.min + Vec2::new(5.0, 3.0), galley, pal.text);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if resp.clicked() {
@@ -155,7 +156,7 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     // Zoom buttons, and the credit.
     let btn = |ui: &mut Ui, at: Pos2, label: &str| {
         let r = Rect::from_min_size(at - Vec2::new(10.0, 0.0), Vec2::new(32.0, 22.0));
-        ui.put(r, egui::Button::new(RichText::new(label).size(11.0)).small()).clicked()
+        ui.put(r, egui::Button::new(RichText::new(label).size(font::CAPTION)).small()).clicked()
     };
     if btn(ui, rect.right_top() + Vec2::new(-30.0, 8.0), "+") {
         zoom *= 1.6;
@@ -170,7 +171,7 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
         rect.left_bottom() + Vec2::new(6.0, -4.0),
         egui::Align2::LEFT_BOTTOM,
         "Made with Natural Earth",
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(font::CAPTION),
         pal.faint,
     );
     if (zoom - 1.0).abs() > 1e-6 {

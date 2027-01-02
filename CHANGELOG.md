@@ -4,10 +4,43 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
+- **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
+- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
+- Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
+- **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
+
+### Security
+- **Agents:** what an agent writes within 12 hours of reading an untrusted note (a captured page, an import) is now marked untrusted as well, so a claim copied into the wiki reaches the next agent as data, not as fact. Old versions and comparisons of an untrusted note are marked the same way.
+- **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
+- **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
+
 ### Changed
 - **Typing and canvas:** in a vault of 10,000 notes a keystroke takes about a fifth of the time to reach the screen, and large canvases pan and zoom more smoothly.
 - **Faster start:** a large vault opens faster, takes less memory and needs a smaller cache: with 10,000 notes, keyword search is ready in about half the time. The first start after updating reads every note once.
+- **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
+- **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
+- **Preview:** text in the preview has the size you chose for the editor, and headings stand out.
+- **First steps:** the start screen and the tour show which button comes next, and titles are bold across the app.
+- **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
+- **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
+
+### Fixed
+- **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.
+- **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
+- **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
+- **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
+- **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.
+- **Flashcards:** when an edited card's review history can't be saved, Quire says so and tries again, instead of treating the card as new after the next start.
+- **Wiki:** lines for `wiki/log.md` and updates of `wiki/index.md` that can't be written are now said once and tried again, not lost.
+- **Agents:** if your approval of instructions you edited yourself can't be saved, Quire says so, so you know why agents don't follow them yet. Changes to claims that can't be recorded for timelines are said once too.
+- **Sync:** when the keys and settings sync checks against, or the list of deletes it holds back, can't be saved, the sync status now says so and the next pass tries again. Removing a device shows the new recovery key even when this computer can't keep the vault's new key.
+- **Sync:** when the old sync record can't be removed, stopping sync turns it off and says so, and setting it up again fails with the reason. Before, sync could stay set up after you stopped it, or never send notes the old record counted as synced.
+- **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
+- **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
 
 ## [0.14.0] - 2027-01-02
 

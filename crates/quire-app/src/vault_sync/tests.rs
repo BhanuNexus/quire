@@ -391,7 +391,7 @@ fn a_vault_moves_from_a_folder_to_webdav() {
     sync_once_at(&va).unwrap();
     // B (here in the same test process, so A's stop took the shared
     // key from this secrets file too): stop, then join the new vault.
-    sync_stop_at(&vb);
+    sync_stop_at(&vb).unwrap();
     let new_space = sync_list(&dav).unwrap().remove(0).space;
     sync_join_at(&vb, &dav, &new_space, "another passphrase", "phone", &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
@@ -611,6 +611,7 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     while !vb.join("Work/Plan.md").exists() {
         assert!(start.elapsed() < Duration::from_secs(30), "the selected note never arrived");
         a.tick(Instant::now());
+        #[expect(clippy::let_underscore_must_use, reason = "the other device may be writing; the loop tries again")]
         let _ = sync_once_at(&vb);
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -889,6 +890,106 @@ fn many_deletes_wait_until_the_person_allows_them() {
     assert_eq!(r.pushed, 20);
     assert!(HeldDeletes::load(&va).is_none(), "allowed once");
     assert!(sync_allow_deletes_at(&va, &seen).is_err(), "nothing held back now");
+}
+
+fn block(root: &Path, name: &str) -> PathBuf {
+    let p = sync_dir(root).join(name);
+    std::fs::create_dir_all(p.join("x")).unwrap();
+    p
+}
+
+#[test]
+fn held_deletes_that_cant_be_listed_say_so() {
+    let (_dir, va, _, target) = setup_dirs();
+    for i in 0..20 {
+        std::fs::write(va.join(format!("{i:02}.md")), format!("note {i}\n")).unwrap();
+    }
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    for i in 0..12 {
+        std::fs::remove_file(va.join(format!("{i:02}.md"))).unwrap();
+    }
+    let blocked = block(&va, "held-deletes.json");
+    let err = sync_once_at(&va).unwrap_err();
+    assert!(err.contains("couldn't save the list of them") && !err.contains("choose Send these deletes"), "{err}");
+    std::fs::remove_dir_all(blocked).unwrap();
+    assert!(sync_once_at(&va).unwrap_err().contains("choose Send these deletes"));
+}
+
+#[test]
+fn sync_keys_and_levels_that_cant_be_saved_are_told() {
+    let (_dir, va, _, target) = setup_dirs();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    for name in ["hardening.json", "peers.json"] {
+        let file = sync_dir(&va).join(name);
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        block(&va, name);
+        let err = sync_once_at(&va).unwrap_err();
+        assert!(err.contains("Couldn't save what sync did"), "{name}: {err}");
+        std::fs::remove_dir_all(&file).unwrap();
+        sync_once_at(&va).unwrap();
+        assert!(file.is_file(), "{name}");
+    }
+}
+
+#[test]
+fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
+    let (_dir, va, vb, target) = setup_dirs();
+    std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
+    let blocked = block(&va, "state-partial.json");
+    assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
+    assert!(SyncConfig::load(&va).is_none());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    let cfg = SyncConfig::load(&va).unwrap();
+    block(&vb, "state.json");
+    assert!(sync_join_at(&vb, &target, &cfg.space, "correct horse battery", "phone", &Selection::default()).is_err());
+    assert!(SyncConfig::load(&vb).is_none());
+
+    let mut a = Workspace::new(crate::Settings::default());
+    a.open_vault(&va).unwrap();
+    a.start_sync();
+    block(&va, "state-partial.json");
+    assert!(a.stop_sync().unwrap_err().starts_with("Sync is off on this device"));
+    assert!(a.sync.config.is_none() && SyncConfig::load(&va).is_none());
+    assert!(secrets::store().get(&key_name(&cfg.space)).is_none());
+    assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+}
+
+#[test]
+fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
+    let (_dir, va, _, target) = setup_dirs();
+    for name in ["Plan.md", "Old.md", "Older.md"] {
+        std::fs::write(va.join(name), name).unwrap();
+    }
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    let space = SyncConfig::load(&va).unwrap().space;
+    let (config, aside) = (sync_dir(&va).join("config.json"), sync_dir(&va).join("aside.json"));
+    let stop = || sync_stop_at(&va);
+    let join = || sync_join_at(&va, &target, &space, "correct horse battery", "laptop", &Selection::default());
+    let fails_and_keeps_deleted = |attempt: &dyn Fn() -> Result<(), String>, deleted: &str| {
+        std::fs::remove_file(va.join(deleted)).unwrap();
+        std::fs::rename(&config, &aside).unwrap();
+        block(&va, "config.json");
+        assert!(attempt().is_err());
+        std::fs::remove_dir_all(&config).unwrap();
+        std::fs::rename(&aside, &config).unwrap();
+        sync_once_at(&va).unwrap();
+        assert!(!va.join(deleted).exists(), "{deleted}");
+    };
+    fails_and_keeps_deleted(&stop, "Old.md");
+    fails_and_keeps_deleted(&join, "Older.md");
+
+    let blocked = block(&va, "state-partial.json");
+    assert!(join().unwrap_err().starts_with("Sync is off on this device"));
+    assert!(SyncConfig::load(&va).is_none());
+    std::fs::remove_dir_all(&blocked).unwrap();
 }
 
 /// A vault synced by Quire 0.13 (its `state.json`) moves to the 0.14

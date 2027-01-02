@@ -441,7 +441,7 @@ impl Workspace {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == doc_id) else { return false };
         let start = doc.buffer().line_to_char(line_no);
         let end = start + line.chars().count();
-        let _ = doc.apply(Transaction::replace(start, end, new_line), EditKind::Other);
+        doc.apply_own(Transaction::replace(start, end, new_line), EditKind::Other);
         true
     }
 
@@ -510,13 +510,18 @@ impl Workspace {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == doc_id) else { return false };
         let start = doc.buffer().line_to_char(line_no);
         let end = start + line.chars().count();
-        let _ = doc.apply(Transaction::replace(start, end, new_line), EditKind::Other);
+        // The note may go to the trash below: only once the line holds the task.
+        if doc.apply(Transaction::replace(start, end, new_line), EditKind::Other).is_err() {
+            return false;
+        }
         if body_empty && left.is_empty() && !self.docs.iter().any(|d| d.path.as_ref() == Some(&path)) {
-            if let Some(v) = self.vault().cloned()
-                && v.trash(&path).is_ok()
-            {
-                self.index.remove(path.clone());
-                self.notify(NoticeLevel::Info, format!("Moved “{}” to .trash", path.stem()));
+            match self.vault().cloned().map(|v| v.trash(&path)) {
+                Some(Ok(())) => {
+                    self.index.remove(path.clone());
+                    self.notify(NoticeLevel::Info, format!("Moved “{}” to .trash", path.stem()));
+                }
+                Some(Err(e)) => self.notify(NoticeLevel::Warn, format!("Kept “{}”: it couldn't be moved to the trash ({e})", path.stem())),
+                None => {}
             }
         } else if !left.is_empty() {
             self.notify(NoticeLevel::Info, format!("Kept “{}”: a task line can't hold its {}", path.stem(), left.join(", ")));
@@ -548,9 +553,9 @@ impl Workspace {
         let t = b.translate();
         let mut block = String::from("```quire-view\n");
         let source = if b.lang == "tasks" { "Tasks" } else { "Dataview" };
-        let _ = writeln!(block, "# Converted from a {source} query");
+        writeln!(block, "# Converted from a {source} query").expect("a String takes any text");
         for u in &t.unsupported {
-            let _ = writeln!(block, "# Not converted: {u}");
+            writeln!(block, "# Not converted: {u}").expect("a String takes any text");
         }
         block.push_str(&t.spec);
         block.push_str("```");
@@ -560,7 +565,7 @@ impl Workspace {
         let start = buf.line_to_char(open);
         let end_line_text = buf.line(close);
         let end = buf.line_to_char(close) + end_line_text.trim_end_matches(['\n', '\r']).chars().count();
-        let _ = self.docs[i].apply(Transaction::replace(start, end, block), EditKind::Other);
+        self.docs[i].apply_own(Transaction::replace(start, end, block), EditKind::Other);
         self.features.decor_generation += 1;
         true
     }
@@ -661,7 +666,7 @@ fn complete_ticked(ws: &mut Workspace) -> bool {
     let sel = doc.selection();
     if let Ok(tx) = Transaction::new(changes) {
         let tx = tx.with_selection(sel);
-        let _ = doc.apply(tx, EditKind::Other);
+        doc.apply_own(tx, EditKind::Other);
     }
     let (rev, keys) = (doc.revision(), open_recurring(&doc.text()));
     ws.features.tasks.recurring.insert(id, (rev, keys));
@@ -901,11 +906,15 @@ fn set_board(ws: &mut Workspace, target: &BoardTarget, setting: &BoardSetting) {
             };
             if out != text {
                 let now = crate::history_ops::now_ms();
-                let _ = vault.snapshot(path, &text, now - 1, true);
+                if let Err(e) = vault.snapshot(path, &text, now - 1, true) {
+                    let why = format!("Didn't change {}: its version from before couldn't be kept in history ({e})", path.stem());
+                    ws.notify(NoticeLevel::Error, why);
+                    return;
+                }
                 // Only over the text it was worked out from (0.11 review L8).
                 match vault.write_if(path, Some(&text), &out) {
                     Ok(true) => {
-                        let _ = vault.snapshot(path, &out, now, true);
+                        crate::history_ops::keep_or_tell(&vault, path, &out, now, None);
                         ws.features.decor_generation += 1;
                     }
                     Ok(false) => ws.notify(NoticeLevel::Warn, format!("{} changed just now; try again", path.stem())),
@@ -1357,7 +1366,7 @@ mod tests {
         let doc = w.active_doc_mut().unwrap();
         let start = doc.buffer().line_to_char(1);
         let end = start + doc.buffer().line(1).trim_end().chars().count();
-        let _ = doc.apply(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
+        doc.apply_own(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
         doc.set_selection(quire_text::Selection::cursor(start + 3));
         assert!(w.convert_task_to_note());
         assert!(w.doc(id).unwrap().text().contains("- [ ] [[Ship it]] ^ship\n"));
@@ -1406,7 +1415,7 @@ mod tests {
             let doc = w.active_doc_mut().unwrap();
             let start = doc.buffer().line_to_char(1);
             let end = start + doc.buffer().line(1).chars().count();
-            let _ = doc.apply(Transaction::replace(start, end, "- [ ] [[Keep]]".to_string()), EditKind::Other);
+            doc.apply_own(Transaction::replace(start, end, "- [ ] [[Keep]]".to_string()), EditKind::Other);
             caret_on_line(&mut w, 1);
             assert!(w.convert_note_to_task());
             assert_eq!(v.read(&"Tasks/Keep.md".into()).unwrap(), note, "{extra} keeps the note");
@@ -1455,6 +1464,26 @@ mod tests {
         w2.features.tasks.agenda_board_file = Some(file);
         assert_eq!(order(&w2), ["C", "A", "B"]);
         assert!(w2.agenda_board_spec().contains("color.open: teal"));
+    }
+
+    #[test]
+    fn a_bases_board_is_not_changed_without_the_version_from_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "views:\n  - type: cards\n    name: Board\n";
+        std::fs::write(dir.path().join("Work.base"), text).unwrap();
+        std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
+        let history = dir.path().join(".quire/history");
+        std::fs::write(&history, "x").unwrap();
+        let mut w = Workspace::new(crate::Settings::default());
+        w.open_vault(dir.path()).unwrap();
+        let target = BoardTarget::Base { path: NotePath::new("Work.base"), view: 0 };
+        let read = || std::fs::read_to_string(dir.path().join("Work.base")).unwrap();
+        set_board(&mut w, &target, &BoardSetting::Lanes(Some("status".into())));
+        assert_eq!(read(), text);
+        assert!(w.notices.iter().any(|n| n.text.contains("its version from before couldn't be kept")));
+        std::fs::remove_file(&history).unwrap();
+        set_board(&mut w, &target, &BoardSetting::Lanes(Some("status".into())));
+        assert!(read().contains("swimlaneBy"), "{}", read());
     }
 
     /// 0.12 review (locked-overlay low): the agenda board's file is plain text on this device.

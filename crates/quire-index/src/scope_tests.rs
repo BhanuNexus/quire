@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Agent views (`docs/design/0.14-agent-index.md` §2 G1, G3, G9; §6): a
-//! view ranks exactly as an index of only its notes, its patched
-//! statistics equal a rebuild, and the registry keeps at most 32.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,7 +16,6 @@ fn np(s: &str) -> NotePath {
     NotePath::new(s)
 }
 
-/// A small xorshift: tests are deterministic (P10).
 struct Rng(u64);
 
 impl Rng {
@@ -41,7 +37,6 @@ fn pdf(path: &str, pages: Vec<String>) -> AttachmentText {
     AttachmentText { path: np(path), kind: AttachmentKind::Pdf, pages, source_hash: "ab".into(), by: TextSource::Embedded }
 }
 
-/// An index of `notes` and `pdfs`.
 fn index_of(notes: &BTreeMap<NotePath, String>, pdfs: &[AttachmentText]) -> Index {
     let mut ix = Index::new();
     for (p, t) in notes {
@@ -55,8 +50,7 @@ fn index_of(notes: &BTreeMap<NotePath, String>, pdfs: &[AttachmentText]) -> Inde
     ix
 }
 
-/// What a person or agent is told of a search: paths, exact scores, snippets.
-fn hits(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
+fn everything_told_of_searches(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
     let mut out = String::new();
     for q in queries {
         for h in ix.search_in(q, 50, scope) {
@@ -76,7 +70,6 @@ fn hits(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
     out
 }
 
-/// A note of random words from [`WORDS`], with tags.
 fn random_note(rng: &mut Rng) -> String {
     let mut s = String::new();
     if rng.next(3) == 0 {
@@ -106,15 +99,10 @@ fn random_query(rng: &mut Rng) -> String {
     }
 }
 
-/// A view keeps the notes `visible` accepts (by path and tags).
 fn view(ix: &Index, visible: impl Fn(&NotePath, &[String]) -> bool + Send + Sync + 'static) -> Scope {
     Scope::build(ix, crate::scope::visible(visible))
 }
 
-/// The leak (`docs/design/0.14-agent-index.md` §1): a word found only in
-/// notes a caller can't see changes nothing it is told: hits, order and
-/// every score equal an index holding only its notes. Two callers with
-/// different views get different statistics.
 #[test]
 fn a_word_only_in_hidden_notes_changes_nothing_a_view_ranks() {
     let mut visible: BTreeMap<NotePath, String> = BTreeMap::new();
@@ -131,21 +119,29 @@ fn a_word_only_in_hidden_notes_changes_nothing_a_view_ranks() {
     let not_private = |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/");
     let v = view(&full, not_private);
     let queries: Vec<String> = ["shared", "shared words", "words", "secretzq", "sh", "secret", "plan"].map(String::from).to_vec();
-    assert_eq!(hits(&full, ScopeRead::View(&v), &queries), hits(&mine, ScopeRead::Full, &queries));
-    // The whole index ranks differently: the hidden notes' words count there.
-    assert_ne!(hits(&full, ScopeRead::Full, &queries), hits(&mine, ScopeRead::Full, &queries));
-    // Another caller who also may not see the wiki: its own statistics.
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&v), &queries),
+        everything_told_of_searches(&mine, ScopeRead::Full, &queries)
+    );
+    assert_ne!(
+        everything_told_of_searches(&full, ScopeRead::Full, &queries),
+        everything_told_of_searches(&mine, ScopeRead::Full, &queries),
+        "hidden words count in the whole index"
+    );
     let narrower = view(&full, move |p: &NotePath, t: &[String]| not_private(p, t) && !p.as_str().starts_with("wiki/"));
     assert_ne!(v.notes().n(), narrower.notes().n());
     let only: BTreeMap<NotePath, String> =
         visible.iter().filter(|(p, _)| !p.as_str().starts_with("wiki/")).map(|(p, t)| (p.clone(), t.clone())).collect();
-    assert_eq!(hits(&full, ScopeRead::View(&narrower), &queries), hits(&index_of(&only, &[]), ScopeRead::Full, &queries));
-    assert_ne!(hits(&full, ScopeRead::View(&narrower), &queries), hits(&full, ScopeRead::View(&v), &queries));
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&narrower), &queries),
+        everything_told_of_searches(&index_of(&only, &[]), ScopeRead::Full, &queries)
+    );
+    assert_ne!(
+        everything_told_of_searches(&full, ScopeRead::View(&narrower), &queries),
+        everything_told_of_searches(&full, ScopeRead::View(&v), &queries)
+    );
 }
 
-/// G1, randomised: random notes, attachments, members (by path or tag) and
-/// queries (words, prefixes, phrases, tags, exclusions); a view ranks as an
-/// index of only its notes, bit for bit.
 #[test]
 fn keyword_scope_ranks_like_an_index_of_its_notes() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -177,18 +173,20 @@ fn keyword_scope_ranks_like_an_index_of_its_notes() {
         let kept_pdfs: Vec<AttachmentText> = pdfs.iter().filter(|a| visible(&a.path, &[])).cloned().collect();
         let mine = index_of(&kept, &kept_pdfs);
         let queries: Vec<String> = (0..6).map(|_| random_query(&mut rng)).collect();
-        assert_eq!(hits(&full, ScopeRead::View(&v), &queries), hits(&mine, ScopeRead::Full, &queries), "case {case}, rule {rule}");
+        assert_eq!(
+            everything_told_of_searches(&full, ScopeRead::View(&v), &queries),
+            everything_told_of_searches(&mine, ScopeRead::Full, &queries),
+            "case {case}, rule {rule}"
+        );
         assert_eq!(v.hides_nothing(), kept.len() == notes.len() && kept_pdfs.len() == pdfs.len());
     }
 }
 
-/// Prefix completions count only members: 70 terms of hidden notes that
-/// share a prefix take none of the 64 places.
 #[test]
 fn prefix_completions_count_only_members() {
     let mut all: BTreeMap<NotePath, String> = BTreeMap::new();
     let mut hidden = String::new();
-    for i in 0..70 {
+    for i in 0..crate::fulltext::MAX_PREFIX_COMPLETIONS + 6 {
         let _ = write!(hidden, "zz{i:03}a ");
     }
     all.insert(np("Private/H.md"), format!("# H\n\n{hidden}\n"));
@@ -198,11 +196,13 @@ fn prefix_completions_count_only_members() {
     let full = index_of(&all, &[]);
     let v = view(&full, |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/"));
     let q = ["zz".to_string(), "zzv".to_string()];
-    assert_eq!(hits(&full, ScopeRead::View(&v), &q), hits(&index_of(&visible, &[]), ScopeRead::Full, &q));
+    assert_eq!(
+        everything_told_of_searches(&full, ScopeRead::View(&v), &q),
+        everything_told_of_searches(&index_of(&visible, &[]), ScopeRead::Full, &q)
+    );
     assert_eq!(full.search_in("zz", 5, ScopeRead::View(&v)).len(), 1);
 }
 
-/// The membership and totals of a view, as text.
 fn stats_text(ix: &Index, s: &Scope) -> String {
     let ft = ix.fulltext();
     let members: Vec<String> = (0..ft.doc_slots())
@@ -213,8 +213,6 @@ fn stats_text(ix: &Index, s: &Scope) -> String {
     format!("{members:?} n={} total={} pages={} ptotal={}", s.notes().n(), s.notes().total_len(), s.pages().n(), s.pages().total_len())
 }
 
-/// G3: a view the worker patches through random edits, removals, tag
-/// changes, attachments and a load equals one built afresh.
 #[test]
 fn scope_stats_patched_equal_a_rebuild() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
@@ -246,8 +244,6 @@ fn scope_stats_patched_equal_a_rebuild() {
     }
 }
 
-/// G9: at most 32 views; past that the least recently used goes, and a
-/// view built again answers as a fresh one.
 #[test]
 fn at_most_32_views_and_a_dropped_one_comes_back_the_same() {
     let svc = IndexService::spawn();
@@ -259,9 +255,9 @@ fn at_most_32_views_and_a_dropped_one_comes_back_the_same() {
     for round in 0..3 {
         for i in 0..40u8 {
             let sc = svc.scoped([i; 32], rule(i));
-            let got = hits(sc.index(), sc.scope(), &["rope".to_string(), "tree".to_string()]);
+            let got = everything_told_of_searches(sc.index(), sc.scope(), &["rope".to_string(), "tree".to_string()]);
             let fresh = Scope::build(sc.index(), rule(i));
-            assert_eq!(got, hits(sc.index(), ScopeRead::View(&fresh), &["rope".to_string(), "tree".to_string()]));
+            assert_eq!(got, everything_told_of_searches(sc.index(), ScopeRead::View(&fresh), &["rope".to_string(), "tree".to_string()]));
             if round == 0 {
                 first.insert(i, got);
             } else {
@@ -274,8 +270,6 @@ fn at_most_32_views_and_a_dropped_one_comes_back_the_same() {
     assert_eq!(svc.scope_count(), MAX_SCOPES);
 }
 
-/// Views built on many threads while the worker applies edits agree with
-/// the records once the worker is done (`docs/design/0.14-agent-index.md` §6).
 #[test]
 fn views_built_during_writes_are_consistent() {
     let svc = Arc::new(IndexService::spawn());
@@ -305,9 +299,6 @@ fn views_built_during_writes_are_consistent() {
     }
 }
 
-/// Fable's review, S2: an empty note is a document of length 0, and still
-/// a member: a view that may see it counts it, and one that may see every
-/// note hides nothing (so it keeps meaning search).
 #[test]
 fn an_empty_note_is_a_member() {
     let mut notes: BTreeMap<NotePath, String> = BTreeMap::new();
@@ -322,26 +313,20 @@ fn an_empty_note_is_a_member() {
     assert!(ScopeRead::View(&all).meaning(), "a view that hides nothing keeps meaning search");
     assert!(ScopeRead::View(&all).has_note(&ix, &np("🙂.md")));
     let q: Vec<String> = ["ropes", "ro", "trees"].map(String::from).to_vec();
-    assert_eq!(hits(&ix, ScopeRead::View(&all), &q), hits(&ix, ScopeRead::Full, &q));
-    // A view without `Private/` counts the empty note too, as an index of its notes does.
+    assert_eq!(everything_told_of_searches(&ix, ScopeRead::View(&all), &q), everything_told_of_searches(&ix, ScopeRead::Full, &q));
     let mine: BTreeMap<NotePath, String> =
         notes.iter().filter(|(p, _)| !p.as_str().starts_with("Private/")).map(|(p, t)| (p.clone(), t.clone())).collect();
     let fresh = index_of(&mine, &[]);
     let part = view(&ix, |p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/"));
     assert_eq!(part.notes().n(), fresh.fulltext().doc_count());
-    assert_eq!(hits(&ix, ScopeRead::View(&part), &q), hits(&fresh, ScopeRead::Full, &q));
+    assert_eq!(everything_told_of_searches(&ix, ScopeRead::View(&part), &q), everything_told_of_searches(&fresh, ScopeRead::Full, &q));
     assert!(!ScopeRead::View(&part).meaning());
 }
 
-/// Fable's review, S1: the meaning model is fitted on every note. A view
-/// that hid a note gets meaning search back only from a model fitted after
-/// that: not the moment it hides nothing (its hidden note deleted) while the
-/// model still holds the note's words.
 #[test]
 fn meaning_comes_back_only_after_a_refit() {
     let (go, wait) = crossbeam_channel::unbounded::<()>();
     let svc = IndexService::spawn();
-    // Each fit waits for a go.
     svc.set_fit_hook(Some(Arc::new(move || {
         let _ = wait.recv();
     })));
@@ -358,7 +343,6 @@ fn meaning_comes_back_only_after_a_refit() {
     let key = [3u8; 32];
     assert!(svc.semantic().is_some());
     assert!(svc.scoped(key, Arc::clone(&visible)).semantic().is_none(), "a view that hides a note has no meaning");
-    // The hidden note goes: the view hides nothing, but the model still holds it.
     svc.remove(np("Private/s.md"));
     svc.flush();
     {
@@ -368,8 +352,10 @@ fn meaning_comes_back_only_after_a_refit() {
         assert!(sc.semantic().is_none(), "the model was fitted with the hidden note");
         assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().all(|h| !h.by_meaning));
     }
-    // A caller who may read every note the model was fitted on keeps meaning search meanwhile.
-    assert!(svc.scoped([4u8; 32], crate::scope::visible(|_: &NotePath, _: &[String]| true)).semantic().is_some());
+    assert!(
+        svc.scoped([4u8; 32], crate::scope::visible(|_: &NotePath, _: &[String]| true)).semantic().is_some(),
+        "a caller who may read every fitted note keeps meaning"
+    );
     go.send(()).unwrap();
     svc.refit_semantic();
     assert!(svc.semantic_fits() > fitted);
@@ -378,12 +364,6 @@ fn meaning_comes_back_only_after_a_refit() {
     assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().any(|h| h.by_meaning));
 }
 
-/// Fable's review, S3: the worker never asks a view's predicate to read the
-/// vault (it patches under its write lock). What it can't decide stays
-/// hidden until the next caller with the same key decides it, with that
-/// caller's own predicate, on that caller's thread. A predicate made while
-/// a folder was locked (the first caller's, here) is not the one that
-/// decides once it is unlocked.
 #[test]
 fn the_worker_never_asks_for_a_storage_call() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -392,14 +372,13 @@ fn the_worker_never_asks_for_a_storage_call() {
     svc.flush();
     let me = std::thread::current().id();
     let off_thread = Arc::new(AtomicBool::new(false));
-    // A caller's predicate: `A/` known when it was made; `New/` locked (`locked`) or not when asked.
-    let caller = |locked: bool| -> Visible {
+    let caller = |new_folder_is_locked: bool| -> Visible {
         let seen = Arc::clone(&off_thread);
         Arc::new(move |p: &NotePath, _: &[String], storage: bool| {
             let in_a = p.as_str().starts_with("A/");
             if storage {
                 seen.fetch_or(std::thread::current().id() != me, Ordering::Relaxed);
-                Some(in_a || !locked)
+                Some(in_a || !new_folder_is_locked)
             } else {
                 in_a.then_some(true)
             }
@@ -407,19 +386,16 @@ fn the_worker_never_asks_for_a_storage_call() {
     };
     let key = [9u8; 32];
     drop(svc.scoped(key, caller(true)));
-    // A note in a folder the first caller's predicate never checked.
     svc.upsert(np("New/y.md"), "# Y\nrope tree\n".into());
     svc.flush();
-    // The folder was unlocked since: the next caller, with the same key, finds it plain.
     let sc = svc.scoped(key, caller(false));
-    assert!(!sc.view().undecided(), "the caller decided it");
+    assert!(!sc.view().undecided(), "this caller's predicate decided it, not the one made while the folder was locked");
     assert_eq!(sc.view().notes().n(), 2);
     assert_eq!(sc.search("tree", 5).len(), 1);
     drop(sc);
     assert!(!off_thread.load(Ordering::Relaxed), "a storage call was asked for off the caller's thread");
 }
 
-/// Notes for the fresh-view tests: three visible, one hidden in `Private/`.
 const FRESH: &[(&str, &str)] = &[
     ("Cars.md", "# Cars\nThe car engine needs oil. A vehicle with a strong engine drives fast on the road."),
     ("Autos.md", "# Autos\nMy automobile is a vehicle with a loud engine; the road trip was long."),
@@ -427,8 +403,6 @@ const FRESH: &[(&str, &str)] = &[
     ("Private/s.md", "# S\nThe automobile secret is a vehicle engine road."),
 ];
 
-/// A service over [`FRESH`] whose meaning fits each wait for a go (one is
-/// given for the first), fitted once; and the go sender.
 fn held_fits() -> (IndexService, crossbeam_channel::Sender<()>) {
     let (go, wait) = crossbeam_channel::unbounded::<()>();
     let svc = IndexService::spawn();
@@ -446,9 +420,6 @@ fn no_private() -> Visible {
     visible(|p: &NotePath, _: &[String]| !p.as_str().starts_with("Private/"))
 }
 
-/// A view built fresh after the hidden note went (`how`) hides nothing,
-/// but the model still holds the note: keyword only until a fit that
-/// started after the removal, then meaning (Fable's re-check, N1).
 fn fresh_view_waits_for_a_refit(svc: &IndexService, go: &crossbeam_channel::Sender<()>, key: ScopeKey, how: &str) {
     let fitted = svc.semantic_fits();
     {
@@ -458,9 +429,9 @@ fn fresh_view_waits_for_a_refit(svc: &IndexService, go: &crossbeam_channel::Send
         assert!(sc.semantic().is_none(), "{how}: the model was fitted with the removed note");
         assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().all(|h| !h.by_meaning), "{how}");
     }
-    // One go for a build already waiting (after a load), one for the refit.
-    go.send(()).unwrap();
-    go.send(()).unwrap();
+    let (build_waiting_after_a_load, refit) = ((), ());
+    go.send(build_waiting_after_a_load).unwrap();
+    go.send(refit).unwrap();
     svc.refit_semantic();
     assert!(svc.semantic_fits() > fitted, "{how}");
     assert!(svc.scoped(key, no_private()).semantic().is_some(), "{how}: refitted without the note");
@@ -481,7 +452,6 @@ fn a_view_built_again_after_eviction_waits_for_a_refit() {
     assert!(svc.scoped(key, no_private()).semantic().is_none(), "it hides the note");
     svc.remove(np("Private/s.md"));
     svc.flush();
-    // 32 other callers push it out.
     for i in 0..MAX_SCOPES {
         drop(svc.scoped([u8::try_from(i).unwrap_or(0).wrapping_add(100); 32], visible(|_: &NotePath, _: &[String]| true)));
     }
@@ -492,15 +462,11 @@ fn a_view_built_again_after_eviction_waits_for_a_refit() {
 #[test]
 fn a_view_built_after_a_reload_waits_for_a_refit() {
     let (svc, go) = held_fits();
-    // The vault loaded again without the hidden note (deleted while nothing watched).
     svc.load(quire_vault::Vault::in_memory(&FRESH[..3]));
     svc.flush();
     fresh_view_waits_for_a_refit(&svc, &go, [42; 32], "after a reload");
 }
 
-/// After the vault is loaded again with nothing removed (as at a start with
-/// a model from before), a fresh view that may read every fitted note has
-/// meaning at once, and one that may not has none (the coordinator's rule).
 #[test]
 fn after_a_reload_with_nothing_removed_meaning_is_there_at_once() {
     let (svc, _go) = held_fits();
@@ -512,8 +478,6 @@ fn after_a_reload_with_nothing_removed_meaning_is_there_at_once() {
     assert!(svc.scoped([45; 32], no_private()).semantic().is_none(), "the model was fitted on the hidden note");
 }
 
-/// A hidden note added after the fit is not in the model: a view that
-/// hides it keeps meaning search (its hits come only from its own notes).
 #[test]
 fn a_note_hidden_and_added_after_the_fit_costs_no_meaning() {
     let (go, wait) = crossbeam_channel::unbounded::<()>();
@@ -532,8 +496,6 @@ fn a_note_hidden_and_added_after_the_fit_costs_no_meaning() {
     assert!(sc.search_sections("automobile", &SearchFilters::default(), 5).iter().all(|h| h.path.as_str() != "Private/new.md"));
 }
 
-/// A removed note's document id is given again to the next new note: the
-/// model's text of the removed one must not pass as the new one's.
 #[test]
 fn a_reused_document_id_does_not_hide_a_removed_note() {
     let (svc, _go) = held_fits();
@@ -546,8 +508,6 @@ fn a_reused_document_id_does_not_hide_a_removed_note() {
     assert!(sc.semantic().is_none(), "the removed hidden note is still in the model");
 }
 
-/// With no removal since the last fit, a fresh view that hides nothing
-/// keeps meaning search.
 #[test]
 fn a_fresh_view_with_no_removal_since_the_fit_has_meaning() {
     let (svc, _go) = held_fits();
@@ -556,9 +516,6 @@ fn a_fresh_view_with_no_removal_since_the_fit_has_meaning() {
     assert!(svc.scoped([43; 32], visible(|_: &NotePath, _: &[String]| true)).semantic().is_some());
 }
 
-/// "Meaning search is loading" is said by the view a call reads through,
-/// and only to a view that would get the model: a view that hides notes has
-/// no meaning search at all, so it is never told it is loading.
 #[test]
 fn only_a_view_that_would_get_meaning_is_told_it_is_loading() {
     let (go, wait) = crossbeam_channel::unbounded::<()>();
@@ -568,7 +525,6 @@ fn only_a_view_that_would_get_meaning_is_told_it_is_loading() {
     })));
     svc.load(quire_vault::Vault::in_memory(FRESH));
     svc.flush();
-    // The first fit waits: no model yet.
     assert!(svc.scoped([60; 32], visible(|_: &NotePath, _: &[String]| true)).meaning_loading());
     assert!(!svc.scoped([61; 32], no_private()).meaning_loading(), "a restricted view never gets meaning search");
     go.send(()).unwrap();

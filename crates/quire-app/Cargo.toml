@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish.workspace = true
 
 [features]
@@ -54,6 +53,7 @@ quire-agent.workspace = true
 quire-ai = { workspace = true, features = ["client"] }
 # WS-E: quire-plan
 quire-plan.workspace = true
+notify.workspace = true
 notify-rust.workspace = true
 quire-import.workspace = true
 # WS-G: quire-canvas, quire-pdf (and "quire-pdf/render" in `typeset` above)

@@ -15,6 +15,7 @@ use quire_app::Workspace;
 use quire_app::vault::NotePath;
 use quire_app::voice::{self, Place, TranscribeJob};
 
+use crate::design::tokens::{font, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -230,10 +231,10 @@ impl VoiceDialog {
 
 fn level_bar(ui: &mut egui::Ui, level: f32, pal: &Palette) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(240.0), 8.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, pal.border);
+    ui.painter().rect_filled(rect, radius::CHIP, pal.border);
     let mut fill = rect;
     fill.set_width(rect.width() * level.sqrt().clamp(0.0, 1.0));
-    ui.painter().rect_filled(fill, 4.0, pal.accent);
+    ui.painter().rect_filled(fill, radius::CHIP, pal.accent);
 }
 
 impl OverlayView for VoiceDialog {
@@ -269,12 +270,12 @@ impl OverlayView for VoiceDialog {
         }
         // 0.11: a vault with AI off sends no recording anywhere.
         let transcription = if quire_app::secure_state::ai_off(ws) { None } else { voice::transcription(&ws.settings) };
-        egui::Modal::new(egui::Id::unique("quire-voice")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-voice", pal).show(ctx, |ui| {
             let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            ui.label(RichText::new("Voice note").size(20.0).strong().color(pal.strong));
-            ui.add_space(2.0);
+            ui.label(RichText::new("Voice note").size(font::HEADING).strong().color(pal.strong));
+            ui.add_space(space::HAIR);
             let where_to = if self.to_capture { "today's note" } else { "this note, at the cursor" };
             match &self.state {
                 State::Ready => {
@@ -284,7 +285,7 @@ impl OverlayView for VoiceDialog {
                         ))
                         .color(pal.muted),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(space::SNUG);
                     match (&transcription, voice::unavailable_reason(&ws.settings)) {
                         (Some(t), _) if t.place == Place::Provider => {
                             ui.label(RichText::new(format!("Transcript: the recording will be sent to {} to be transcribed.", t.label)).color(pal.warn));
@@ -299,7 +300,7 @@ impl OverlayView for VoiceDialog {
                             ui.label(RichText::new("No transcript: choose where transcription runs in Settings → AI → Voice notes.").color(pal.muted));
                         }
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(space::ROOMY);
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new("●  Record").color(pal.danger).strong())).clicked() {
                             start = true;
@@ -324,11 +325,11 @@ impl OverlayView for VoiceDialog {
                     let (secs, level, device, err): (f32, f32, String, Option<String>) = (*sample_seconds, 0.35, "Microphone".into(), None);
                     let _ = started;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("●").color(pal.danger).size(16.0));
+                        ui.label(RichText::new("●").color(pal.danger).size(font::LEAD));
                         ui.label(RichText::new(format!("Recording · {}", voice::duration_label(secs))).strong().color(pal.text));
                     });
-                    ui.label(RichText::new(format!("From {device}. Stops by itself after {} minutes.", MAX_SECONDS / 60)).size(12.0).color(pal.muted));
-                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("From {device}. Stops by itself after {} minutes.", MAX_SECONDS / 60)).size(font::SMALL).color(pal.muted));
+                    ui.add_space(space::TIGHT);
                     level_bar(ui, level, pal);
                     if let Some(e) = err {
                         ui.label(RichText::new(e).color(pal.danger));
@@ -336,7 +337,7 @@ impl OverlayView for VoiceDialog {
                     if secs >= MAX_SECONDS as f32 {
                         stop = true;
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(space::ROOMY);
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new("■  Stop").strong())).clicked() {
                             stop = true;
@@ -352,14 +353,14 @@ impl OverlayView for VoiceDialog {
                         ui.add(egui::Spinner::new());
                         ui.label(RichText::new(format!("Transcribing with {}…", job.label)).color(pal.text));
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(space::ROOMY);
                     if ui.button("Add without a transcript").on_hover_text("Stop transcribing; the recording is added on its own").clicked() {
                         skip_transcript = true;
                     }
                 }
                 State::Failed(e) => {
                     ui.label(RichText::new(e).color(pal.danger));
-                    ui.add_space(10.0);
+                    ui.add_space(space::ROOMY);
                     ui.horizontal(|ui| {
                         if ui.button("Try again").clicked() {
                             start = true;

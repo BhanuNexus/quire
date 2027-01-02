@@ -27,6 +27,7 @@ use quire_app::import_run::{ImportRecord, UndoPlan};
 use quire_app::workspace::NoticeLevel;
 use quire_import::{ImportPlan, ImportReport, Limits, Source};
 
+use crate::design::tokens::{font, inset, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -38,6 +39,8 @@ enum Step {
     Importing,
     Report,
 }
+
+const SHORTEST_WITH_A_SAMPLE: f32 = 450.0;
 
 impl Step {
     const ALL: [Self; 5] = [Self::Source, Self::Preview, Self::Folder, Self::Importing, Self::Report];
@@ -306,10 +309,10 @@ impl ImportWizard {
     fn steps_bar(&self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal_wrapped(|ui| {
             for (i, s) in Step::ALL.iter().enumerate() {
-                let t = RichText::new(format!("{} {}", i + 1, s.title())).size(12.5);
+                let t = RichText::new(format!("{} {}", i + 1, s.title())).size(font::SMALL);
                 ui.label(if *s == self.step { t.strong().color(pal.strong) } else { t.color(pal.muted) });
                 if i + 1 < Step::ALL.len() {
-                    ui.label(RichText::new("›").color(pal.faint));
+                    ui.label(RichText::new("›").color(pal.muted));
                 }
             }
         });
@@ -317,7 +320,7 @@ impl ImportWizard {
 
     fn source_step(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.label(RichText::new("Pick what you are importing from, then the file or folder. Quire reads it and shows you what would happen before anything is written.").color(pal.muted));
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         ui.horizontal(|ui| {
             ui.label("From");
             let current = self.kind.map_or_else(|| "Find out for me".to_string(), |k| k.label().to_string());
@@ -329,15 +332,15 @@ impl ImportWizard {
             });
         });
         if let Some(k) = self.kind {
-            ui.label(RichText::new(format!("Pick {}.", k.hint())).size(12.5).color(pal.muted));
+            ui.label(RichText::new(format!("Pick {}.", k.hint())).size(font::SMALL).color(pal.muted));
         } else {
             ui.label(
                 RichText::new("Logseq, Notion, Bear, Evernote, Roam, Google Keep, Joplin, Day One, a folder of Markdown or HTML files.")
-                    .size(12.5)
+                    .size(font::SMALL)
                     .color(pal.muted),
             );
         }
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         ui.horizontal_wrapped(|ui| {
             ui.add(TextEdit::singleline(&mut self.typed).hint_text("a file or folder").desired_width(300.0));
             if ui.button("Folder…").clicked()
@@ -371,11 +374,11 @@ impl ImportWizard {
         }
         let Some(plan) = self.plan.clone() else { return };
         ui.label(RichText::new(plan.summary()).strong().color(pal.strong));
-        if avail_h >= 520.0 {
-            ui.label(RichText::new("This is a dry run: nothing has been written.").size(12.5).color(pal.muted));
+        if avail_h >= 530.0 {
+            ui.label(RichText::new("This is a dry run: nothing has been written.").size(font::SMALL).color(pal.muted));
         }
         if !self.clashes.is_empty() {
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             ui.label(
                 RichText::new(format!(
                     "{} names are taken in {}; those notes will be saved under another name.",
@@ -385,22 +388,22 @@ impl ImportWizard {
                 .color(pal.warn),
             );
             for (want, saved) in self.clashes.iter().take(if avail_h < 600.0 { 1 } else { 3 }) {
-                ui.add(egui::Label::new(RichText::new(format!("{want} → {saved}")).size(12.0).color(pal.muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("{want} → {saved}")).size(font::SMALL).color(pal.muted)).truncate());
             }
             if self.clashes.len() > if avail_h < 600.0 { 1 } else { 3 } {
                 ui.label(
                     RichText::new(format!("and {} more", self.clashes.len() - if avail_h < 600.0 { 1 } else { 3 }))
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(pal.muted),
                 );
             }
         }
         if !plan.warnings.is_empty() {
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             ui.label(RichText::new(format!("{} warnings", plan.warnings.len())).color(pal.warn));
             egui::ScrollArea::vertical()
                 .id_salt("quire-import-warnings")
-                .max_height(if avail_h < 520.0 {
+                .max_height(if avail_h < 530.0 {
                     20.0
                 } else if avail_h < 600.0 {
                     36.0
@@ -410,15 +413,15 @@ impl ImportWizard {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for w in plan.warnings.iter().take(100) {
-                        ui.add(egui::Label::new(RichText::new(format!("⚠ {w}")).size(12.0).color(pal.warn)).wrap());
+                        ui.add(egui::Label::new(RichText::new(format!("⚠ {w}")).size(font::SMALL).color(pal.warn)).wrap());
                     }
                 });
         }
         if plan.notes.is_empty() {
             return;
         }
-        ui.add_space(if avail_h < 520.0 { 2.0 } else { 6.0 });
-        if avail_h >= 520.0 {
+        ui.add_space(if avail_h < 530.0 { 2.0 } else { 6.0 });
+        if avail_h >= 530.0 {
             ui.label(RichText::new("A few converted notes").color(pal.muted));
         }
         // Up to six, spread over the list.
@@ -427,21 +430,24 @@ impl ImportWizard {
         ui.horizontal_wrapped(|ui| {
             for (slot, &i) in picks.iter().enumerate() {
                 let name = plan.notes[i].path.stem().to_string();
-                ui.selectable_value(&mut self.sample, slot, RichText::new(name).size(12.5));
+                ui.selectable_value(&mut self.sample, slot, RichText::new(name).size(font::SMALL));
             }
         });
         let i = picks.get(self.sample).copied().unwrap_or(0);
         let note = &plan.notes[i];
-        if avail_h >= 520.0 {
-            ui.add(egui::Label::new(RichText::new(note.path.as_str()).size(12.0).color(pal.faint)).truncate());
+        if avail_h >= 530.0 {
+            ui.add(egui::Label::new(RichText::new(note.path.as_str()).size(font::SMALL).color(pal.muted)).truncate());
+        }
+        if avail_h < SHORTEST_WITH_A_SAMPLE {
+            return;
         }
         egui::ScrollArea::vertical()
             .id_salt("quire-import-sample")
-            .max_height((avail_h - 470.0).clamp(30.0, 150.0))
+            .max_height((avail_h - 480.0).clamp(16.0, 150.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let head: String = note.content.lines().take(40).collect::<Vec<_>>().join("\n");
-                ui.add(egui::Label::new(RichText::new(head).monospace().size(12.0)).wrap());
+                ui.add(egui::Label::new(RichText::new(head).monospace().size(font::SMALL)).wrap());
             });
     }
 
@@ -452,7 +458,7 @@ impl ImportWizard {
             )
             .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         ui.horizontal(|ui| {
             ui.label("Into folder");
             ui.add(TextEdit::singleline(&mut self.folder).hint_text("the vault's top folder").desired_width(260.0));
@@ -461,7 +467,7 @@ impl ImportWizard {
             ws.vault().map_or_default(quire_app::vault::Vault::folders).into_iter().filter(|f| !f.contains('/')).take(8).collect();
         if !existing.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Folders:").size(12.0).color(pal.muted));
+                ui.label(RichText::new("Folders:").size(font::SMALL).color(pal.muted));
                 for f in existing {
                     if ui.small_button(&f).clicked() {
                         self.folder = f;
@@ -469,18 +475,20 @@ impl ImportWizard {
                 }
             });
         }
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         ui.label(
-            RichText::new("Existing notes are never overwritten: a name that is taken gets another name.").size(12.5).color(pal.muted),
+            RichText::new("Existing notes are never overwritten: a name that is taken gets another name.")
+                .size(font::SMALL)
+                .color(pal.muted),
         );
         if self.clash_rx.is_some() {
-            ui.label(RichText::new("Checking for names that are taken…").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Checking for names that are taken…").size(font::SMALL).color(pal.muted));
         } else if self.clashes.is_empty() {
-            ui.label(RichText::new(format!("No names are taken in {}.", folder_label(&self.folder))).size(12.5).color(pal.muted));
+            ui.label(RichText::new(format!("No names are taken in {}.", folder_label(&self.folder))).size(font::SMALL).color(pal.muted));
         } else {
             ui.label(
                 RichText::new(format!("{} names are taken in {}.", self.clashes.len(), folder_label(&self.folder)))
-                    .size(12.5)
+                    .size(font::SMALL)
                     .color(pal.warn),
             );
         }
@@ -496,7 +504,9 @@ impl ImportWizard {
         ui.label(RichText::new(format!("Importing into {}…", folder_label(&self.folder))).color(pal.strong));
         ui.add(ProgressBar::new(frac).text(format!("{done} of {total}")));
         ui.label(
-            RichText::new("Cancel stops after the file being written. What was written can still be undone.").size(12.5).color(pal.muted),
+            RichText::new("Cancel stops after the file being written. What was written can still be undone.")
+                .size(font::SMALL)
+                .color(pal.muted),
         );
     }
 
@@ -504,7 +514,7 @@ impl ImportWizard {
         match &self.result {
             Some(Err(e)) => {
                 ui.add(egui::Label::new(RichText::new(format!("The import failed: {e}")).color(pal.danger)).wrap());
-                ui.label(RichText::new("Nothing outside the folder you chose was changed.").size(12.5).color(pal.muted));
+                ui.label(RichText::new("Nothing outside the folder you chose was changed.").size(font::SMALL).color(pal.muted));
             }
             Some(Ok((rep, rec))) => {
                 let head = if rep.cancelled { "Cancelled" } else { "Done" };
@@ -550,15 +560,15 @@ impl ImportWizard {
                     facts.push(format!("{} refused as unsafe", rep.refused.len()));
                 }
                 for f in facts {
-                    ui.label(RichText::new(format!("• {f}")).size(12.5).color(pal.muted));
+                    ui.label(RichText::new(format!("• {f}")).size(font::SMALL).color(pal.muted));
                 }
                 for (a, b) in rep.renamed.iter().take(3) {
-                    ui.add(egui::Label::new(RichText::new(format!("{a} → {b}")).size(12.0).color(pal.faint)).truncate());
+                    ui.add(egui::Label::new(RichText::new(format!("{a} → {b}")).size(font::SMALL).color(pal.muted)).truncate());
                 }
                 for r in rep.refused.iter().take(3) {
-                    ui.add(egui::Label::new(RichText::new(r).size(12.0).color(pal.warn)).truncate());
+                    ui.add(egui::Label::new(RichText::new(r).size(font::SMALL).color(pal.warn)).truncate());
                 }
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 if let Some(plan) = &self.undone {
                     ui.label(
                         RichText::new(format!(
@@ -607,76 +617,73 @@ impl OverlayView for ImportWizard {
         let mut cancel_run = false;
         let mut start_read = false;
         let mut start_run = false;
-        egui::Modal::new(egui::Id::unique("quire-import-wizard")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(
-            ctx,
-            |ui| {
-                let w = 620.0_f32.min(ctx.content_rect().width() - 48.0);
-                ui.set_width(w);
-                ui.set_max_width(w);
-                ui.heading("Import notes");
-                self.steps_bar(ui, pal);
-                ui.separator();
-                // One step's content in a box of its own, so the buttons stay put.
-                match self.step {
-                    Step::Source => self.source_step(ui, pal),
-                    Step::Preview => self.preview_step(ui, pal, ctx.content_rect().height()),
-                    Step::Folder => self.folder_step(ui, ws, pal),
-                    Step::Importing => self.importing_step(ui, pal),
-                    Step::Report => self.report_step(ui, ws, pal),
+        crate::design::parts::dialog(ctx, "quire-import-wizard", pal).show(ctx, |ui| {
+            let w = 620.0_f32.min(ctx.content_rect().width() - 48.0);
+            ui.set_width(w);
+            ui.set_max_width(w);
+            ui.heading("Import notes");
+            self.steps_bar(ui, pal);
+            ui.separator();
+            // One step's content in a box of its own, so the buttons stay put.
+            match self.step {
+                Step::Source => self.source_step(ui, pal),
+                Step::Preview => self.preview_step(ui, pal, ctx.content_rect().height() - inset::DIALOG.sum().y),
+                Step::Folder => self.folder_step(ui, ws, pal),
+                Step::Importing => self.importing_step(ui, pal),
+                Step::Report => self.report_step(ui, ws, pal),
+            }
+            ui.add_space(space::BASE);
+            ui.separator();
+            ui.horizontal(|ui| match self.step {
+                Step::Source => {
+                    if ui.add_enabled(!self.typed.trim().is_empty(), egui::Button::new("Read it")).clicked() {
+                        start_read = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
                 }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.horizontal(|ui| match self.step {
-                    Step::Source => {
-                        if ui.add_enabled(!self.typed.trim().is_empty(), egui::Button::new("Read it")).clicked() {
-                            start_read = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
+                Step::Preview => {
+                    if ui.button("Back").clicked() {
+                        go = Some(Step::Source);
                     }
-                    Step::Preview => {
-                        if ui.button("Back").clicked() {
-                            go = Some(Step::Source);
-                        }
-                        let ready = self.plan.as_ref().is_some_and(|p| !p.notes.is_empty());
-                        if ui.add_enabled(ready, egui::Button::new("Choose folder")).clicked() {
-                            go = Some(Step::Folder);
-                        }
-                        if self.plan.as_ref().is_some_and(|p| p.notes.is_empty()) {
-                            ui.label(RichText::new("Nothing to import was found.").color(pal.warn));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
+                    let ready = self.plan.as_ref().is_some_and(|p| !p.notes.is_empty());
+                    if ui.add_enabled(ready, egui::Button::new("Choose folder")).clicked() {
+                        go = Some(Step::Folder);
                     }
-                    Step::Folder => {
-                        if ui.button("Back").clicked() {
-                            go = Some(Step::Preview);
-                        }
-                        if ui.add_enabled(self.clash_rx.is_none(), egui::Button::new("Import")).clicked() {
-                            start_run = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
+                    if self.plan.as_ref().is_some_and(|p| p.notes.is_empty()) {
+                        ui.label(RichText::new("Nothing to import was found.").color(pal.warn));
                     }
-                    Step::Importing => {
-                        if ui.button("Cancel import").clicked() {
-                            cancel_run = true;
-                        }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
                     }
-                    Step::Report => {
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
-                        if self.result.as_ref().is_some_and(Result::is_err) && ui.button("Back to the start").clicked() {
-                            go = Some(Step::Source);
-                        }
+                }
+                Step::Folder => {
+                    if ui.button("Back").clicked() {
+                        go = Some(Step::Preview);
                     }
-                });
-            },
-        );
+                    if ui.add_enabled(self.clash_rx.is_none(), egui::Button::new("Import")).clicked() {
+                        start_run = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                }
+                Step::Importing => {
+                    if ui.button("Cancel import").clicked() {
+                        cancel_run = true;
+                    }
+                }
+                Step::Report => {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    if self.result.as_ref().is_some_and(Result::is_err) && ui.button("Back to the start").clicked() {
+                        go = Some(Step::Source);
+                    }
+                }
+            });
+        });
         if start_read {
             self.start_reading();
         }

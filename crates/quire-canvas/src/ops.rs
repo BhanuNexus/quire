@@ -1,15 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Changes to a canvas as data: the operations agents send (`canvas_apply`,
-//! `docs/design/0.9.md` §G.1) and a node-level description of what changed between two
-//! versions (for review and tool results).
 
 use serde_json::{Map, Value, json};
 
 use crate::geom::Side;
 use crate::model::{Canvas, Color, Edge, Node, NodeKind};
 
-/// Why an operation was refused. `index` is its position in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
     pub index: usize,
@@ -22,15 +18,12 @@ impl std::fmt::Display for OpError {
     }
 }
 
-/// Keys a node or edge update may not set (the id is the identity; the type
-/// changes what the node is).
 const FIXED: [&str; 2] = ["id", "type"];
 
 fn err(index: usize, message: impl Into<String>) -> OpError {
     OpError { index, message: message.into() }
 }
 
-/// Default size of a new node by type, as Obsidian makes them.
 pub const fn default_size(kind: NodeKind) -> (i64, i64) {
     match kind {
         NodeKind::Text => (250, 60),
@@ -40,12 +33,6 @@ pub const fn default_size(kind: NodeKind) -> (i64, i64) {
     }
 }
 
-/// Apply `ops` in order, all or nothing.
-///
-/// Each op is `{"op": "add_node", "node": {…}}`, `{"op": "update_node", "id", "set": {…}}`,
-/// `{"op": "remove_node", "id"}`, `{"op": "add_edge", "edge": {…}}`,
-/// `{"op": "update_edge", "id", "set": {…}}` or `{"op": "remove_edge", "id"}`.
-/// New nodes and edges without an id get one; the ids are returned in order.
 pub fn apply(c: &mut Canvas, ops: &[Value], seed: &mut u64) -> Result<Vec<String>, OpError> {
     let mut work = c.clone();
     let mut ids = Vec::new();
@@ -168,7 +155,6 @@ fn check_edge(c: &Canvas, i: usize, e: &Edge) -> Result<(), OpError> {
     Ok(())
 }
 
-/// `update_node` / `update_edge`: merge `set` into the object; `null` removes a key.
 fn update(c: &mut Canvas, i: usize, op: &Value, node: bool) -> Result<(), OpError> {
     let id = op_id(i, op)?;
     let Some(Value::Object(set)) = op.get("set") else { return Err(err(i, "\"set\": {…} is required")) };
@@ -205,53 +191,19 @@ fn update(c: &mut Canvas, i: usize, op: &Value, node: bool) -> Result<(), OpErro
     Ok(())
 }
 
-/// One node-level change between two versions of a canvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    AddNode {
-        id: String,
-        kind: String,
-        title: String,
-    },
-    RemoveNode {
-        id: String,
-        kind: String,
-        title: String,
-    },
-    /// Position or size only.
-    MoveNode {
-        id: String,
-        title: String,
-    },
-    /// Content, colour or other keys (and maybe position).
-    EditNode {
-        id: String,
-        title: String,
-        fields: Vec<String>,
-    },
-    AddEdge {
-        id: String,
-        from: String,
-        to: String,
-        label: Option<String>,
-    },
-    RemoveEdge {
-        id: String,
-        from: String,
-        to: String,
-    },
-    EditEdge {
-        id: String,
-        from: String,
-        to: String,
-        fields: Vec<String>,
-    },
-    /// Nodes changed order (front/back) without other changes.
+    AddNode { id: String, kind: String, title: String },
+    RemoveNode { id: String, kind: String, title: String },
+    MoveNode { id: String, title: String },
+    EditNode { id: String, title: String, fields: Vec<String> },
+    AddEdge { id: String, from: String, to: String, label: Option<String> },
+    RemoveEdge { id: String, from: String, to: String },
+    EditEdge { id: String, from: String, to: String, fields: Vec<String> },
     Reorder,
 }
 
 impl Change {
-    /// In plain words: `Add text node “Ropes”`.
     pub fn describe(&self) -> String {
         match self {
             Self::AddNode { kind, title, .. } => format!("Add {kind} node “{title}”"),
@@ -268,7 +220,6 @@ impl Change {
         }
     }
 
-    /// The node or edge it is about (empty for `Reorder`).
     pub fn id(&self) -> &str {
         match self {
             Self::AddNode { id, .. }
@@ -283,8 +234,6 @@ impl Change {
     }
 }
 
-/// Which keys differ between two JSON objects (`x`/`y`/`width`/`height` as
-/// "position"/"size").
 fn changed_fields(a: &Value, b: &Value) -> Vec<String> {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return Vec::new() };
     let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
@@ -307,7 +256,6 @@ fn changed_fields(a: &Value, b: &Value) -> Vec<String> {
     out
 }
 
-/// What changed from `old` to `new`, node by node, in a stable order.
 pub fn diff(old: &Canvas, new: &Canvas) -> Vec<Change> {
     let mut out = Vec::new();
     let title = |c: &Canvas, id: &str| c.node(id).map_or_else(|| id.to_string(), Node::title);

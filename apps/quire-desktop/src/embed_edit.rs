@@ -17,6 +17,7 @@ use quire_app::text::{EditKind, Selection, Transaction};
 use quire_app::vault::NotePath;
 use quire_app::{DocId, Workspace, nav};
 
+use crate::design::tokens::{radius, stroke};
 use crate::highlight::HighlightCache;
 use crate::theme::{FontSupport, Palette};
 
@@ -153,8 +154,8 @@ impl EmbedEditors {
         };
         let frame = egui::Frame::NONE
             .fill(pal.code_bg.gamma_multiply(0.55))
-            .stroke(egui::Stroke::new(1.0, pal.border))
-            .corner_radius(6.0)
+            .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+            .corner_radius(radius::CONTROL)
             .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 8 });
         let r = frame.show(ui, |ui| {
             ui.set_width(at.width - 24.0);
@@ -177,7 +178,7 @@ impl EmbedEditors {
                 out.open = Some(path.clone());
             }
             if cycle {
-                ui.label(RichText::new("It embeds this note, so it isn't shown here again.").size(at.size * 0.72).color(pal.faint));
+                ui.label(RichText::new("It embeds this note, so it isn't shown here again.").size(at.size * 0.72).color(pal.muted));
                 return;
             }
             let Some(doc_id) = nav::embed_doc(ws, &path) else { return };

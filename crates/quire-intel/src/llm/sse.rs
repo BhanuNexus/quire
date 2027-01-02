@@ -1,14 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server-sent events, read line by line from any `BufRead`.
-//!
-//! The providers stream their replies this way. Follows the WHATWG rules that matter here: `event:`
-//! and `data:` fields, several `data:` lines joined with `\n`, comments
-//! (`:`) skipped, an empty line ends an event, and CR, LF or CRLF endings.
 
 use std::io::BufRead;
 
-/// One event: its `event:` name (empty when not given) and its data.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SseEvent {
     pub event: String,
@@ -25,8 +19,6 @@ impl<R: BufRead> SseReader<R> {
         Self { inner, line: Vec::new() }
     }
 
-    /// The next event, or `None` at the end of the stream. An event cut off
-    /// by the end of the stream is still returned if it has data.
     pub fn next_event(&mut self) -> std::io::Result<Option<SseEvent>> {
         let mut ev = SseEvent::default();
         let mut has_data = false;
@@ -39,7 +31,6 @@ impl<R: BufRead> SseReader<R> {
             while matches!(self.line.last(), Some(b'\n' | b'\r')) {
                 self.line.pop();
             }
-            // A bare CR in the middle ends a line too (rare; old servers).
             let text = String::from_utf8_lossy(&self.line).into_owned();
             for line in text.split('\r') {
                 if line.is_empty() {
@@ -82,6 +73,16 @@ mod tests {
             out.push(e);
         }
         out
+    }
+
+    #[test]
+    fn a_bare_cr_ends_a_line_too() {
+        assert_eq!(all("event: x\rdata: a\n\n"), [SseEvent { event: "x".into(), data: "a".into() }]);
+    }
+
+    #[test]
+    fn an_event_cut_off_by_the_end_of_the_stream_is_kept() {
+        assert_eq!(all("data: tail"), [SseEvent { event: String::new(), data: "tail".into() }]);
     }
 
     #[test]

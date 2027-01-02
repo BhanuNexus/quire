@@ -24,6 +24,7 @@ One short section per job: where the code goes, what to register, which test mus
 - Implement `OverlayView` in its own `*_ui.rs` file under `apps/quire-desktop/src/`, and open it through `ui_target` in `registry.rs` (`UiTarget::Overlay`) from a command's `UiRequest::Feature`. Do not grow `dialogs.rs` for a new dialog.
 - Add every interesting state (empty, long text, an error) to `layout_samples` (`registry.rs`). `every_kind_of_dialog_has_a_sample` (`layout_check.rs`) fails while a new `OverlayView` or `Overlay` variant has none.
 - Avoid vertical separators and `available_size()` that fill the height: a dialog then grows on every repaint (`layout_check.rs` explains). `cargo test -p quire-desktop layout_check` runs the check.
+- Build it from `crate::design::parts` and take every size from `crate::design::tokens` ([the design system](design/design-system.md)); `sizes_and_spaces_come_from_the_design_tokens` fails on a number. Look at it with `QUIRE_SHOTS=/tmp/shots QUIRE_SHOT=<name> cargo test -p quire-desktop photograph_every_screen`.
 - No disk, index-lock or vault-sized work in `show`/`ui` (it runs every frame): compute once and cache it.
 - Escape, close, quit and lock must not drop unsaved text.
 - Code behind the Lite edition (typeset, math, Mermaid, PDF, voice) must compile with `--no-default-features`: run the Lite clippy line of the gate.
@@ -47,7 +48,7 @@ One short section per job: where the code goes, what to register, which test mus
 ## Change sync
 
 - Never drop text. Edits beat deletes. A failed listing or read is an error, never a set of deletes (tests: `a_listing_that_lost_a_folder_is_retried_then_refused` in `crates/quire-vault/src/storage.rs` and the held-deletes tests).
-- The wire format is `docs/formats/sync-protocol.md`; the engine is `crates/quire-sync/src/engine.rs` (read its `//!` header first); the app side is `crates/quire-app/src/vault_sync/`.
+- The wire format is `docs/formats/sync-protocol.md`; the engine is `crates/quire-sync/src/engine.rs` (read `crates/quire-sync/AGENTS.md` first); the app side is `crates/quire-app/src/vault_sync/`.
 - State files are written with the atomic writer, not `fs::write`.
 - The randomised folder tests (`crates/quire-sync/tests/folder_sync.rs`) are the guard: 150 seeds by default, `SYNC_SEEDS=<n>` to change. They must pass on Linux, macOS and Windows; do not weaken them to go faster, and do not loop them on a small machine.
 - File names Windows cannot store are handled in `quire_sync::names`.

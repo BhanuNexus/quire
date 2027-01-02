@@ -23,6 +23,8 @@ use quire_app::history_ops::{DiffKind, diff};
 use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::parts::section_title;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -57,17 +59,18 @@ pub(crate) fn label(ws: &Workspace) -> String {
 }
 
 fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, n: usize) {
-    ui.add_space(10.0);
-    let t = if n > 0 { format!("{} · {n}", title.to_uppercase()) } else { title.to_uppercase() };
-    ui.label(RichText::new(t).size(11.0).color(pal.muted).strong());
-    ui.add_space(2.0);
+    if n > 0 {
+        section_title(ui, &format!("{title} · {n}"), pal);
+    } else {
+        section_title(ui, title, pal);
+    }
 }
 
 /// Something to do once drawing is over (drawing borrows the data).
 type Act = crate::registry::InboxAct;
 
 fn snooze_menu(ui: &mut egui::Ui, fingerprint: &str, act: &mut Option<Act>) {
-    ui.menu_button(RichText::new("Snooze").size(12.0), |ui| {
+    ui.menu_button(RichText::new("Snooze").size(font::SMALL), |ui| {
         for (label, days) in [("For a day", 1), ("For a week", 7)] {
             if ui.button(label).clicked() {
                 let fp = fingerprint.to_string();
@@ -96,7 +99,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     let ui_st = &mut st.inbox;
     ws.features.agent.loader.set_want_resolved(ui_st.filters.show_resolved);
     egui::ScrollArea::vertical().id_salt("quire-inbox").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         filters(ui, ws, ui_st, pal);
         let mut act: Option<Act> = None;
         body(ui, ws, ui_st, pal, &mut act);
@@ -135,15 +138,15 @@ fn filters(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette) {
             let f = st.folder.trim().trim_matches('/').to_string();
             st.filters.folder = (!f.is_empty()).then_some(f);
         }
-        ui.checkbox(&mut st.filters.show_snoozed, RichText::new("Snoozed").size(12.0).color(pal.muted));
-        ui.checkbox(&mut st.filters.show_resolved, RichText::new("Resolved").size(12.0).color(pal.muted));
+        ui.checkbox(&mut st.filters.show_snoozed, RichText::new("Snoozed").size(font::SMALL).color(pal.muted));
+        ui.checkbox(&mut st.filters.show_resolved, RichText::new("Resolved").size(font::SMALL).color(pal.muted));
     });
 }
 
 fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act: &mut Option<Act>) {
     let data = &ws.features.agent.inbox;
     if data.loaded_at_ms == 0 {
-        ui.add_space(12.0);
+        ui.add_space(space::ROOMY);
         ui.label(RichText::new("Loading…").color(pal.muted));
         return;
     }
@@ -180,8 +183,8 @@ fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act:
     // Agents on a server (quire-cli serve) keep their suggestions there
     // unless review history travels with sync.
     if ws.sync.config.is_some() && !ws.sync_shares_state() && f.section.is_none_or(|s| s == Section::Suggested) {
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(OTHER_DEVICES_OFF).size(11.5).color(pal.faint)).wrap());
+        ui.add_space(space::BASE);
+        ui.add(egui::Label::new(RichText::new(OTHER_DEVICES_OFF).size(font::CAPTION).color(pal.muted)).wrap());
     }
     // Looking at checks resets the weekly digest.
     if digest_seen && data.digest_due() && act.is_none() {
@@ -194,7 +197,7 @@ fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act:
         }));
     }
     if shown == 0 {
-        ui.add_space(16.0);
+        ui.add_space(space::LOOSE);
         let filtered = f != Filters { show_resolved: f.show_resolved, ..Filters::default() };
         let text = if filtered {
             "Nothing matches these filters."
@@ -203,22 +206,22 @@ fn body(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palette, act:
         };
         ui.add(egui::Label::new(RichText::new(text).color(pal.muted)).wrap());
         if !filtered {
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             if ui.button("Check the vault now").clicked() {
                 *act = Some(Box::new(|_ws: &mut Workspace, out: &mut PanelOut| out.run = Some(quire_app::Command::LintVault)));
             }
         }
     }
-    ui.add_space(12.0);
+    ui.add_space(space::ROOMY);
 }
 
 /// A card around one entry.
 fn card<R>(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::NONE
         .fill(pal.bg)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::TOOLBAR)
         .outer_margin(egui::Margin { bottom: 6, ..egui::Margin::ZERO })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -232,12 +235,12 @@ fn group(ui: &mut egui::Ui, g: &Group<'_>, st: &mut InboxUi, pal: &Palette, act:
     let open = st.expanded.contains(&key);
     card(ui, pal, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(review_ui::group_line(g)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(review_ui::group_line(g)).size(font::SMALL).color(pal.muted));
         });
         let title = if g.proposals.len() > 1 { format!("{} (and {} more)", g.title, g.proposals.len() - 1) } else { g.title.to_string() };
         ui.add(egui::Label::new(RichText::new(title).color(pal.strong)).wrap());
         let n = g.changes();
-        ui.label(RichText::new(format!("{n} change{}", if n == 1 { "" } else { "s" })).size(12.0).color(pal.muted));
+        ui.label(RichText::new(format!("{n} change{}", if n == 1 { "" } else { "s" })).size(font::SMALL).color(pal.muted));
         for p in &g.proposals {
             review_ui::untrusted_chip(ui, p, pal);
         }
@@ -279,11 +282,11 @@ fn group(ui: &mut egui::Ui, g: &Group<'_>, st: &mut InboxUi, pal: &Palette, act:
         if open {
             for p in &g.proposals {
                 ui.separator();
-                ui.label(RichText::new(&p.title).strong().size(12.5).color(pal.text));
+                ui.label(RichText::new(&p.title).strong().size(font::SMALL).color(pal.text));
                 review_ui::rationale(ui, p, pal);
                 for c in p.pending_changes() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("• {}", review_ui::change_words(c))).size(12.0).color(pal.text));
+                        ui.label(RichText::new(format!("• {}", review_ui::change_words(c))).size(font::SMALL).color(pal.text));
                         if let Some(path) = c.subject().cloned() {
                             let id = p.id.clone();
                             if ui.small_button("Review").clicked() {
@@ -306,7 +309,7 @@ fn checks(ui: &mut egui::Ui, ws: &Workspace, items: &[&StoredItem], st: &mut Inb
     if let Ok(Some(run)) = ws.features.agent.lint.last.lock().map(|l| l.clone()) {
         let mins = run.at.elapsed().as_secs() / 60;
         let when = if mins == 0 { "just now".to_string() } else { format!("{mins} min ago") };
-        ui.label(RichText::new(format!("Checked {} notes {when}", run.notes)).size(11.5).color(pal.faint));
+        ui.label(RichText::new(format!("Checked {} notes {when}", run.notes)).size(font::CAPTION).color(pal.muted));
     }
     let mut start = 0;
     while start < items.len() {
@@ -339,8 +342,8 @@ fn checks(ui: &mut egui::Ui, ws: &Workspace, items: &[&StoredItem], st: &mut Inb
             for s in batch {
                 let InboxItem::Lint { path, detail, fix, .. } = &s.item else { continue };
                 ui.separator();
-                ui.add(egui::Label::new(RichText::new(path.as_str()).size(12.5).color(pal.text)).wrap());
-                ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(pal.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(path.as_str()).size(font::SMALL).color(pal.text)).wrap());
+                ui.add(egui::Label::new(RichText::new(detail).size(font::SMALL).color(pal.muted)).wrap());
                 ui.horizontal_wrapped(|ui| {
                     open_button(ui, path, act);
                     if let Some(cs) = fix.clone() {
@@ -446,7 +449,7 @@ fn finding(ui: &mut egui::Ui, ws: &Workspace, s: &StoredItem, pal: &Palette, act
         InboxItem::Proposal(_) | InboxItem::PolicyChanged { .. } | InboxItem::InstructionsChanged { .. } => String::new(),
     };
     card(ui, pal, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.text)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.text)).wrap());
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = item_path(&s.item) {
                 open_button(ui, &NotePath::new(p), act);
@@ -463,23 +466,33 @@ fn finding(ui: &mut egui::Ui, ws: &Workspace, s: &StoredItem, pal: &Palette, act
 /// A small line diff (old → new), for policy and instructions changes.
 pub(crate) fn diff_view(ui: &mut egui::Ui, old: &str, new: &str, pal: &Palette, scroll_id: &str) {
     let lines = diff(old, new, 2);
-    egui::Frame::NONE.fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
-        egui::ScrollArea::vertical().id_salt(("quire-diff", scroll_id)).max_height(200.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if lines.is_empty() {
-                ui.label(RichText::new("No difference in the text.").size(12.0).color(pal.muted));
-            }
-            for l in lines {
-                let (mark, color) = match l.kind {
-                    DiffKind::Added => ("+ ", review_ui::added(pal)),
-                    DiffKind::Removed => ("− ", pal.danger),
-                    DiffKind::Same => ("  ", pal.muted),
-                    DiffKind::Gap => ("", pal.faint),
-                };
-                ui.add(egui::Label::new(RichText::new(format!("{mark}{}", l.text.trim_end())).monospace().size(11.5).color(color)).wrap());
-            }
+    egui::Frame::NONE
+        .fill(pal.bg)
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::MENU)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("quire-diff", scroll_id)).max_height(200.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if lines.is_empty() {
+                    ui.label(RichText::new("No difference in the text.").size(font::SMALL).color(pal.muted));
+                }
+                for l in lines {
+                    let (mark, color) = match l.kind {
+                        DiffKind::Added => ("+ ", review_ui::added(pal)),
+                        DiffKind::Removed => ("− ", pal.danger),
+                        DiffKind::Same => ("  ", pal.muted),
+                        DiffKind::Gap => ("", pal.faint),
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{mark}{}", l.text.trim_end())).monospace().size(font::CAPTION).color(color),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
         });
-    });
 }
 
 /// Policy and instructions changed elsewhere: waiting for approval here.
@@ -498,13 +511,13 @@ fn permissions(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palett
             ui.add(
                 egui::Label::new(
                     RichText::new("Agent permissions for this vault changed on another device (or outside Quire). Until you approve them here, agents keep the rules they had.")
-                        .size(12.5)
+                        .size(font::SMALL)
                         .color(pal.warn),
                 )
                 .wrap(),
             );
             for w in &p.widenings {
-                ui.add(egui::Label::new(RichText::new(format!("• {}", w.what)).size(12.0).color(pal.text)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("• {}", w.what)).size(font::SMALL).color(pal.text)).wrap());
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button(if st.show_policy_diff { "Hide the file" } else { "Show the file" }).clicked() {
@@ -540,7 +553,7 @@ fn permissions(ui: &mut egui::Ui, ws: &Workspace, st: &mut InboxUi, pal: &Palett
                         "The vault's agent instructions ({}) {what}. Agents are told they await review until you approve them.",
                         i.path
                     ))
-                    .size(12.5)
+                    .size(font::SMALL)
                     .color(pal.warn),
                 )
                 .wrap(),
@@ -575,7 +588,7 @@ fn resolved(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, act: &mut Option<A
     let list = &ws.features.agent.inbox.resolved;
     heading(ui, pal, "Resolved", list.len());
     if list.is_empty() {
-        ui.label(RichText::new("None in the last 90 days.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("None in the last 90 days.").size(font::SMALL).color(pal.muted));
     }
     for p in list.iter().take(100) {
         ui.horizontal_wrapped(|ui| {
@@ -591,13 +604,15 @@ fn resolved(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, act: &mut Option<A
                 Some((id, name)) => format!("{} on {}", p.actor.label, quire_app::agent::device_label(id, name)),
                 None => p.actor.label.clone(),
             };
-            ui.label(RichText::new(format!("{} · {who} · {status}", review_ui::short_time(p.updated))).size(11.5).color(pal.muted));
-            ui.label(RichText::new(&p.title).size(12.0).color(pal.text));
+            ui.label(
+                RichText::new(format!("{} · {who} · {status}", review_ui::short_time(p.updated))).size(font::CAPTION).color(pal.muted),
+            );
+            ui.label(RichText::new(&p.title).size(font::SMALL).color(pal.text));
             // Settled here by decisions made on another device: say so,
             // and let the person reopen it here (0.10.1 security review #11).
             if let Some(dev) = &p.settled_by {
                 let on = ws.agent_store().map_or_else(|| quire_app::agent::device_label(dev, ""), |s| s.device_label(dev));
-                ui.label(RichText::new(format!("decided on {on}")).size(11.5).color(pal.warn));
+                ui.label(RichText::new(format!("decided on {on}")).size(font::CAPTION).color(pal.warn));
                 let id = p.id.clone();
                 if ui
                     .small_button("Reopen")

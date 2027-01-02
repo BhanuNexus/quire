@@ -1,25 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reading text back with a strftime pattern, as chrono 0.4's
-//! `parse_from_str` did: padding-agnostic numbers (`2026-1-5` reads with
-//! `%Y-%m-%d`), spaces in the pattern match any run of spaces or none,
-//! names in any letter case, and every field given must agree with the
-//! date found. A port of chrono's `parse_internal` and `Parsed`, checked
-//! against chrono by `tests/chrono_oracle.rs`.
 
 use jiff::civil::{Date, DateTime, Time, Weekday};
 
-use super::strftime::{Fixed, FormatError, Item, Num, items};
+use super::strftime::{Fixed, FormatError, Item, Num, SECONDS_PER_DAY, items};
 
-/// Why text didn't read as a date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseError {
     BadPattern,
-    /// The text doesn't match the pattern, or has text left over.
     Invalid,
-    /// A field is out of range, or two fields disagree.
     Impossible,
-    /// The pattern doesn't give enough to make the value (no day, no minute).
     NotEnough,
 }
 
@@ -129,7 +119,7 @@ impl Parsed {
             }
             Minute => ranged(&mut self.minute, v, 0, 59),
             Second => ranged(&mut self.second, v, 0, 60),
-            Nanosecond => ranged(&mut self.nanosecond, v, 0, 999_999_999),
+            Nanosecond => ranged(&mut self.nanosecond, v, 0, LAST_NANOSECOND),
             Timestamp => set(&mut self.timestamp, v),
         }
     }
@@ -143,34 +133,36 @@ impl Parsed {
     }
 }
 
-/// Up to `max` digits (at least `min`): chrono's `scan::number`.
-fn number(s: &str, min: usize, max: usize) -> R<(&str, i64)> {
+fn number(s: &str, min_digits: usize, max_digits: usize) -> R<(&str, i64)> {
     let b = s.as_bytes();
-    if b.len() < min {
+    if b.len() < min_digits {
         return Err(ParseError::Invalid);
     }
     let mut n = 0i64;
-    for (i, c) in b.iter().take(max).enumerate() {
+    for (i, c) in b.iter().take(max_digits).enumerate() {
         if !c.is_ascii_digit() {
-            return if i < min { Err(ParseError::Invalid) } else { Ok((&s[i..], n)) };
+            return if i < min_digits { Err(ParseError::Invalid) } else { Ok((&s[i..], n)) };
         }
         n = n.checked_mul(10).and_then(|n| n.checked_add(i64::from(c - b'0'))).ok_or(ParseError::Impossible)?;
     }
-    Ok((&s[max.min(b.len())..], n))
+    Ok((&s[max_digits.min(b.len())..], n))
 }
 
-const SCALE: [i64; 10] = [0, 100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10, 1];
+const LAST_NANOSECOND: i64 = 999_999_999;
+const LEAP_SECOND: i64 = 60;
+const END_OF_THE_SECOND_BEFORE: (i64, i64) = (59, LAST_NANOSECOND);
+const NANOSECONDS_PER_UNIT_BY_DIGITS: [i64; 10] = [0, 100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10, 1];
 
 fn nanosecond(s: &str) -> R<(&str, i64)> {
     let len = s.len();
     let (s, v) = number(s, 1, 9)?;
-    let v = v * SCALE[len - s.len()];
+    let v = v * NANOSECONDS_PER_UNIT_BY_DIGITS[len - s.len()];
     Ok((s.trim_start_matches(|c: char| c.is_ascii_digit()), v))
 }
 
 fn nanosecond_fixed(s: &str, digits: usize) -> R<(&str, i64)> {
     let (s, v) = number(s, digits, digits)?;
-    Ok((s, v * SCALE[digits]))
+    Ok((s, v * NANOSECONDS_PER_UNIT_BY_DIGITS[digits]))
 }
 
 const MONTHS: [&[u8; 3]; 12] = [b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov", b"dec"];
@@ -214,10 +206,8 @@ fn weekday(s: &str, long: bool) -> R<(&str, Weekday)> {
     Ok((s, *w))
 }
 
-/// chrono's `scan::timezone_offset` with `colon_or_space` between hours
-/// and minutes: `+01:00`, `+0100`, `-05 30`, `Z` when `zulu`.
-fn offset(s: &str, zulu: bool, missing_minutes: bool) -> R<(&str, i64)> {
-    if zulu && matches!(s.as_bytes().first(), Some(b'Z' | b'z')) {
+fn offset(s: &str, z_means_utc: bool, minutes_may_be_missing: bool) -> R<(&str, i64)> {
+    if z_means_utc && matches!(s.as_bytes().first(), Some(b'Z' | b'z')) {
         return Ok((&s[1..], 0));
     }
     let (negative, mut s) = if let Some(r) = s.strip_prefix('+') {
@@ -241,7 +231,7 @@ fn offset(s: &str, zulu: bool, missing_minutes: bool) -> R<(&str, i64)> {
     let minutes = match digits(s) {
         Some((a @ b'0'..=b'5', b @ b'0'..=b'9')) => i64::from((a - b'0') * 10 + (b - b'0')),
         Some((b'6'..=b'9', b'0'..=b'9')) => return Err(ParseError::Impossible),
-        None if missing_minutes => 0,
+        None if minutes_may_be_missing => 0,
         Some(_) | None => return Err(ParseError::Invalid),
     };
     s = match s.len() {
@@ -281,9 +271,9 @@ fn parse_into(p: &mut Parsed, mut s: &str, pattern: &str) -> R<()> {
             }
             Item::Fixed(f) => {
                 use Fixed::{
-                    LongMonthName, LongWeekdayName, LowerAmPm, Nanosecond, Nanosecond3, Nanosecond3NoDot, Nanosecond6, Nanosecond6NoDot,
-                    Nanosecond9, Nanosecond9NoDot, Rfc3339, ShortMonthName, ShortWeekdayName, TimezoneName, TimezoneOffset,
-                    TimezoneOffsetColon, TimezoneOffsetDoubleColon, TimezoneOffsetPermissive, TimezoneOffsetTripleColon, UpperAmPm,
+                    LongMonthName, LongWeekdayName, LowerAmPm, Nanosecond3, Nanosecond3NoDot, Nanosecond6, Nanosecond6NoDot, Nanosecond9,
+                    Nanosecond9NoDot, NanosecondShortestExact, Rfc3339, ShortMonthName, ShortWeekdayName, TimezoneName, TimezoneOffset,
+                    TimezoneOffsetColon, TimezoneOffsetDoubleColon, TimezoneOffsetReadOnly, TimezoneOffsetTripleColon, UpperAmPm,
                 };
                 match f {
                     ShortMonthName | LongMonthName => {
@@ -309,7 +299,7 @@ fn parse_into(p: &mut Parsed, mut s: &str, pattern: &str) -> R<()> {
                         set(&mut p.hour_div_12, pm)?;
                         s = &s[2..];
                     }
-                    Nanosecond => {
+                    NanosecondShortestExact => {
                         if let Some(r) = s.strip_prefix('.') {
                             let (r, n) = nanosecond(r)?;
                             s = r;
@@ -344,7 +334,7 @@ fn parse_into(p: &mut Parsed, mut s: &str, pattern: &str) -> R<()> {
                         s = r;
                         p.set_offset(o)?;
                     }
-                    TimezoneOffsetPermissive => {
+                    TimezoneOffsetReadOnly => {
                         let (r, o) = offset(s.trim_start(), true, true)?;
                         s = r;
                         p.set_offset(o)?;
@@ -469,8 +459,6 @@ impl Parsed {
         Ok(d)
     }
 
-    /// The time; a leap second (`:60`) reads as the last nanosecond of
-    /// second 59 (jiff has no leap seconds; chrono kept it).
     fn to_time(&self) -> R<Time> {
         let div = self.hour_div_12.ok_or(ParseError::NotEnough)?;
         let m = self.hour_mod_12.ok_or(ParseError::NotEnough)?;
@@ -479,7 +467,7 @@ impl Parsed {
             return Err(ParseError::NotEnough);
         }
         let (second, nano) = match self.second.unwrap_or(0) {
-            60 => (59, 999_999_999),
+            LEAP_SECOND => END_OF_THE_SECOND_BEFORE,
             s => (s, self.nanosecond.unwrap_or(0)),
         };
         let n = |v: i64| i8::try_from(v).map_err(|_| ParseError::Impossible);
@@ -535,43 +523,24 @@ fn utc_seconds(dt: DateTime) -> R<i64> {
     Ok(dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).map_err(|_| ParseError::Impossible)?.timestamp().as_second())
 }
 
-/// `s` read with `pattern` as a date (chrono's `NaiveDate::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid date.
 pub fn parse_date(s: &str, pattern: &str) -> R<Date> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_date()
 }
 
-/// `s` read with `pattern` as a time of day (chrono's `NaiveTime::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid time.
 pub fn parse_time_of_day(s: &str, pattern: &str) -> R<Time> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_time()
 }
 
-/// `s` read with `pattern` as a date and time with no zone (chrono's
-/// `NaiveDateTime::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid date and time.
 pub fn parse_datetime(s: &str, pattern: &str) -> R<DateTime> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_datetime(0)
 }
 
-/// `s` read with `pattern` as a date and time with its offset in seconds
-/// east of UTC (chrono's `DateTime::<FixedOffset>::parse_from_str`; a Unix
-/// timestamp alone means UTC).
-///
-/// # Errors
-/// When `s` doesn't match `pattern`, gives no valid date and time, or no offset.
 pub fn parse_with_offset(s: &str, pattern: &str) -> R<(DateTime, i32)> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
@@ -581,20 +550,12 @@ pub fn parse_with_offset(s: &str, pattern: &str) -> R<(DateTime, i32)> {
         (None, None) => return Err(ParseError::NotEnough),
     };
     let off32 = i32::try_from(off).map_err(|_| ParseError::Impossible)?;
-    if off32.abs() >= 86_400 {
+    if i64::from(off32).abs() >= SECONDS_PER_DAY {
         return Err(ParseError::Impossible);
     }
     Ok((p.to_datetime(off)?, off32))
 }
 
-/// RFC 3339 as chrono's `parse_from_rfc3339` read it.
-///
-/// `T`, `t` or a space between date and time, any number of fraction
-/// digits, `Z`/`z` or `±hh:mm`. The date and time as written, and the
-/// offset in seconds east of UTC.
-///
-/// # Errors
-/// When `s` is not RFC 3339.
 pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
     let b = s.as_bytes();
     if b.len() < 19 {
@@ -616,16 +577,15 @@ pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
     let min = digit(14)? * 10 + digit(15)?;
     sep(16, b':')?;
     let sec = digit(17)? * 10 + digit(18)?;
-    let (sec, leap) = if sec == 60 { (59, true) } else { (sec, false) };
+    let leap = sec == LEAP_SECOND;
     let (mut rest, nano) = match s[19..].strip_prefix('.') {
         Some(r) => nanosecond(r)?,
         None => (&s[19..], 0),
     };
-    let nano = if leap { 999_999_999 } else { nano };
+    let (sec, nano) = if leap { END_OF_THE_SECOND_BEFORE } else { (sec, nano) };
     let n = |v: i64| i8::try_from(v).map_err(|_| ParseError::Impossible);
     let time = Time::new(n(hour)?, n(min)?, n(sec)?, i32::try_from(nano).map_err(|_| ParseError::Impossible)?)
         .map_err(|_| ParseError::Impossible)?;
-    // The offset: `Z`, or `±hh:mm` with exactly one colon.
     let off = if matches!(rest.as_bytes().first(), Some(b'Z' | b'z')) {
         rest = &rest[1..];
         0
@@ -653,26 +613,17 @@ pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
         return Err(ParseError::Invalid);
     }
     let off = i32::try_from(off).map_err(|_| ParseError::Impossible)?;
-    if off.abs() >= 86_400 {
+    if i64::from(off).abs() >= SECONDS_PER_DAY {
         return Err(ParseError::Impossible);
     }
     Ok((date.to_datetime(time), off))
 }
 
-/// At least one space, then the rest.
 fn space(s: &str) -> R<&str> {
     let t = s.trim_start();
     if t.len() < s.len() { Ok(t) } else { Err(ParseError::Invalid) }
 }
 
-/// An HTTP `Date` header (RFC 2822 / RFC 7231), as a UTC date and time.
-///
-/// `Tue, 1 Jul 2003 10:52:37 +0200` or `Sun, 06 Nov 1994 08:49:37 GMT`, as
-/// chrono's `parse_from_rfc2822` read it (no comments, two-digit years
-/// 2000-2049 and 1950-1999).
-///
-/// # Errors
-/// When `s` is not such a date.
 pub fn parse_rfc2822(s: &str) -> R<DateTime> {
     let mut s = s.trim_start();
     let weekday_given = if let Ok((r, w)) = weekday(s, false) {
@@ -704,7 +655,6 @@ pub fn parse_rfc2822(s: &str) -> R<DateTime> {
         r = t;
     }
     let r = space(r)?;
-    // The zone: an offset or a name.
     let upto = r.bytes().position(|c| !c.is_ascii_alphabetic()).unwrap_or(r.len());
     let (r, off) = if upto > 0 {
         let name = r[..upto].to_ascii_lowercase();
@@ -745,7 +695,8 @@ pub fn parse_rfc2822(s: &str) -> R<DateTime> {
         return Err(ParseError::Impossible);
     }
     let n = |v: i64| i8::try_from(v).map_err(|_| ParseError::Impossible);
-    let (second, nano) = if second == 60 { (59, 999_999_999) } else { (second, 0) };
+    let (second, nano) = if second == LEAP_SECOND { END_OF_THE_SECOND_BEFORE } else { (second, 0) };
+    let nano = i32::try_from(nano).map_err(|_| ParseError::Impossible)?;
     let local = date.to_datetime(Time::new(n(hour)?, n(minute)?, n(second)?, nano).map_err(|_| ParseError::Impossible)?);
     let utc = utc_seconds(local)? - off;
     Ok(jiff::Timestamp::from_second(utc).map_err(|_| ParseError::Impossible)?.to_zoned_datetime(jiff::tz::TimeZone::UTC).datetime())

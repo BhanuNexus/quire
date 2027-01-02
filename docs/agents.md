@@ -140,7 +140,15 @@ the client; reads link the note as a `resource_link`.
   open or close the block (in any letter case) have their `<` written as
   `&lt;`. Which zones are `raw` comes from every policy that limits agents
   and from the defaults, so a policy change nobody approved can't make
-  sources trusted.
+  sources trusted. What an agent writes within 12 hours of reading untrusted
+  text is untrusted too, so a claim copied from `raw/` into `wiki/` reaches the
+  next agent fenced. Quire knows only what it served: text an agent read from
+  the disk itself is not marked, and the short excerpts in `search`,
+  `neighbors`, `tasks` and `query_view` are not fenced.
+* **Who wrote it.** `last_actor` and `actor` are `unknown` when no record says
+  who wrote the text: typed in Quire, or written by another program. A
+  suggestion accepted with `quire-cli agent accept` is by `human?`, because an
+  agent with a shell can run that command too.
 * **Paths.** Every path (tool arguments, `quire://` URIs, subscriptions, ACP
   file requests, captured images) is checked the same way: NFC, relative,
   no `..`, no hidden folders (`.trash/`, `.obsidian/`, `.git/`…), and the

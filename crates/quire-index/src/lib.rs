@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Derived, rebuildable knowledge about the vault.
-//!
-//! [`Index`] is a plain synchronous data structure (easy to test).
-//! [`IndexService`] runs it as a single-writer actor on a worker thread and
-//! shares a read model behind an `RwLock`, so the UI reads without waiting
-//! for parsing and never blocks typing on indexing.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
@@ -25,7 +19,6 @@ pub mod joined;
 mod measure;
 mod plain;
 mod record;
-// 0.12: typed links and the hierarchy.
 pub mod relations;
 pub mod scope;
 mod sections;
@@ -44,9 +37,6 @@ pub use hybrid::HybridHit;
 pub use index::Index;
 pub use plain::Plain;
 
-/// Which notes a search may return, for a caller that may not see every
-/// note (an agent): a search over the notes it accepts, so the others take
-/// no places in the results.
 pub type Keep<'a> = &'a dyn Fn(&quire_vault::NotePath) -> bool;
 pub use joined::{CrossLinks, Joined};
 pub use record::NoteRecord;

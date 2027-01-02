@@ -6,6 +6,7 @@
 use egui::{RichText, Ui};
 use quire_app::Workspace;
 
+use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -15,7 +16,7 @@ pub(crate) const fn available(_ws: &Workspace) -> bool {
 }
 
 fn note(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
 }
 
 /// Settings → Editing (the Settings dialog scrolls it).
@@ -45,7 +46,7 @@ fn editing(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         );
     }
 
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     ui.label(RichText::new("Opening notes").strong());
     let reuse = e.tab_mode != "new";
     if ui.radio(reuse, "Reuse a preview tab").clicked() {
@@ -61,12 +62,12 @@ fn editing(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         "Either way, Ctrl+click or a middle click opens a note in a tab of its own, and a note that is already open is switched to, never opened twice.",
     );
 
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     ui.checkbox(&mut e.display_titles, "Show note titles instead of file names");
     note(ui, pal, "In the sidebar and on tabs: the title from front matter or the first heading. Links keep using file names.");
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.checkbox(&mut e.two_pane, "Folders and notes side by side in the sidebar");
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     let root = e.new_note_folder == "root";
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("New notes ({new_note_keys}) go"));
@@ -78,10 +79,10 @@ fn editing(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     date_format(ui, ws, pal);
 
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     ui.label(RichText::new("Homepage").strong());
     note(ui, pal, "Opens when Quire starts without notes from last time, and with Go: Open homepage note.");
     let active = ws.active_doc().and_then(|d| d.path.clone());
@@ -100,7 +101,7 @@ fn editing(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     });
     let home = ws.settings.editing.homepage.trim().trim_end_matches(".md").to_string();
     if !home.is_empty() && ws.index().read().resolve(&home, None).is_none() {
-        ui.label(RichText::new(format!("No note called “{home}” in this vault")).size(12.0).color(pal.warn));
+        ui.label(RichText::new(format!("No note called “{home}” in this vault")).size(font::SMALL).color(pal.warn));
     }
 }
 
@@ -129,12 +130,14 @@ fn date_format(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     if !f.trim().is_empty() && !valid(&f) {
         ui.label(
             RichText::new("That isn't a date format that shows the day, the month and the year, so dates stay as stored.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.warn),
         );
     } else if !f.trim().is_empty() && !round_trips(&f) {
         ui.label(
-            RichText::new("Dates in this format can't be typed back; type them as 2026-11-05 to change one.").size(12.0).color(pal.warn),
+            RichText::new("Dates in this format can't be typed back; type them as 2026-11-05 to change one.")
+                .size(font::SMALL)
+                .color(pal.warn),
         );
     }
     note(

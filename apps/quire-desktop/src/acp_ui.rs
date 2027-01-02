@@ -11,6 +11,7 @@ use quire_app::{Command, Workspace};
 use quire_assistant::acp::{PRESETS, PermissionRequest, WARNING, may_allow_always};
 
 use super::Pending;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -44,14 +45,14 @@ impl ConnectOverlay {
 impl OverlayView for ConnectOverlay {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        egui::Modal::new(egui::Id::unique("quire-acp-connect")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-acp-connect", pal).show(ctx, |ui| {
             let w = 560.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            ui.label(RichText::new("Connect an external agent").size(20.0).strong().color(pal.strong));
-            ui.add_space(4.0);
+            ui.label(RichText::new("Connect an external agent").size(font::HEADING).strong().color(pal.strong));
+            ui.add_space(space::TIGHT);
             ui.label(RichText::new("The agent panel can talk to a coding agent you have installed, over the Agent Client Protocol.").color(pal.muted));
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             egui::Grid::new("quire-acp-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Agent");
                 ui.horizontal_wrapped(|ui| {
@@ -74,25 +75,25 @@ impl OverlayView for ConnectOverlay {
                 ui.add(egui::TextEdit::singleline(&mut self.args).hint_text("optional").desired_width(f32::INFINITY));
                 ui.end_row();
             });
-            ui.add_space(10.0);
-            egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(1.0, pal.warn)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+            ui.add_space(space::ROOMY);
+            egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.12)).stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CARD).inner_margin(inset::CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("⚠ Before you connect").strong().color(pal.warn));
-                ui.add_space(2.0);
+                ui.add_space(space::HAIR);
                 ui.add(egui::Label::new(RichText::new(WARNING).color(pal.text)).wrap());
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 ui.add(
                     egui::Label::new(
                         RichText::new("Its edits to your notes through Quire arrive as suggestions. When it asks to run commands, fetch from the web or delete, Quire's answer starts on Deny.")
-                            .size(12.0)
+                            .size(font::SMALL)
                             .color(pal.muted),
                     )
                     .wrap(),
                 );
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 ui.checkbox(&mut self.understood, "I understand that this agent runs with my permissions");
             });
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
                     res.close = true;
@@ -141,14 +142,11 @@ pub(crate) fn permission_modal(ctx: &egui::Context, p: &mut Pending, pal: &Palet
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         answer = Some(Choice::Cancelled);
     }
-    egui::Modal::new(egui::Id::unique("quire-acp-permission")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(
-        ctx,
-        |ui| {
-            if let Some(a) = permission_body(ui, ctx, &p.req, default.as_deref(), pal) {
-                answer = Some(a);
-            }
-        },
-    );
+    crate::design::parts::dialog(ctx, "quire-acp-permission", pal).show(ctx, |ui| {
+        if let Some(a) = permission_body(ui, ctx, &p.req, default.as_deref(), pal) {
+            answer = Some(a);
+        }
+    });
     if let Some(a) = answer {
         if let Some(tx) = p.reply.take() {
             let _ = tx.send(match a {
@@ -182,27 +180,27 @@ fn permission_body(
     ui.set_width(w);
     ui.set_max_width(w);
     let risky = quire_assistant::acp::denied_by_default(&req.kind);
-    ui.label(RichText::new(format!("The external agent wants to {}", kind_words(&req.kind))).size(18.0).strong().color(if risky {
+    ui.label(RichText::new(format!("The external agent wants to {}", kind_words(&req.kind))).size(font::TITLE).strong().color(if risky {
         pal.warn
     } else {
         pal.strong
     }));
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.add(egui::Label::new(RichText::new(&req.title).color(pal.text)).wrap());
     if !req.detail.trim().is_empty() {
-        ui.add_space(6.0);
-        egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        ui.add_space(space::SNUG);
+        egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().id_salt("quire-acp-perm-detail").max_height(160.0).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(req.detail.trim()).monospace().size(12.0).color(pal.text)).wrap());
+                ui.add(egui::Label::new(RichText::new(req.detail.trim()).monospace().size(font::SMALL).color(pal.text)).wrap());
             });
         });
     }
     if risky {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Quire can't see or undo what this does. Deny unless you expected it.").size(12.0).color(pal.warn));
+        ui.add_space(space::SNUG);
+        ui.label(RichText::new("Quire can't see or undo what this does. Deny unless you expected it.").size(font::SMALL).color(pal.warn));
     }
-    ui.add_space(10.0);
+    ui.add_space(space::ROOMY);
     ui.horizontal_wrapped(|ui| {
         for o in req.offered() {
             let is_default = default == Some(o.id.as_str());
@@ -210,7 +208,8 @@ fn permission_body(
             if is_default {
                 text = text.strong();
             }
-            let b = ui.add(egui::Button::new(text).stroke(if is_default { Stroke::new(1.5, pal.accent) } else { Stroke::NONE }));
+            let b =
+                ui.add(egui::Button::new(text).stroke(if is_default { Stroke::new(stroke::REGULAR, pal.accent) } else { Stroke::NONE }));
             let b = if o.kind.ends_with("_always") && may_allow_always(&req.kind) {
                 b.on_hover_text("For the rest of this session")
             } else {
@@ -221,7 +220,7 @@ fn permission_body(
             }
         }
     });
-    ui.label(RichText::new("Enter chooses the highlighted answer · Escape cancels").size(11.0).color(pal.faint));
+    ui.label(RichText::new("Enter chooses the highlighted answer · Escape cancels").size(font::CAPTION).color(pal.muted));
     answer
 }
 
@@ -248,12 +247,9 @@ impl OverlayView for PermissionOverlay {
     fn show(&mut self, ctx: &egui::Context, _ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
         let default = self.0.default_option().map(|o| o.id.clone());
-        egui::Modal::new(egui::Id::unique("quire-acp-permission")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(
-            ctx,
-            |ui| {
-                res.close = permission_body(ui, ctx, &self.0, default.as_deref(), pal).is_some();
-            },
-        );
+        crate::design::parts::dialog(ctx, "quire-acp-permission", pal).show(ctx, |ui| {
+            res.close = permission_body(ui, ctx, &self.0, default.as_deref(), pal).is_some();
+        });
         res
     }
 }

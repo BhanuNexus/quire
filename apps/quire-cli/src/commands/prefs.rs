@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `prefs-copy`: take a vault's preferences (`.quire/shared/vault.toml`) to another vault (0.12).
 
 use quire_app::vault::{
     VaultPrefs,

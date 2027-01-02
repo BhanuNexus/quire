@@ -2,8 +2,9 @@
 
 Who made a version of a note. It sits next to the history snapshot with the
 same `<ms>` and is written before the snapshot, so a snapshot is never
-visible without it. Absent means the person typing, or a version from
-before 0.9. Owner: WS-A. Type: `quire_agent::Provenance`.
+visible without it. Absent means nobody recorded the writer: the person
+typing in Quire, another program writing the file, or a version from before
+0.9. These look the same, so agents are told `unknown`, never `human`. Owner: WS-A. Type: `quire_agent::Provenance`.
 
 ```json
 {
@@ -24,12 +25,14 @@ before 0.9. Owner: WS-A. Type: `quire_agent::Provenance`.
 
 * `hash` is the content hash of the snapshot's text.
 * `actor.kind`: `human`, `agent`, `job`, `import`. `actor.id` is assigned by
-  Quire (`human`, `mcp:<key>`, `oauth:<client>`, `panel:<provider>`,
+  Quire (`human`, `human?`, `mcp:<key>`, `oauth:<client>`, `panel:<provider>`,
   `acp:<name>`, `job:<name>`, `import:<source>`), never taken from what a
   client says about itself; that goes in `client` with `self_reported`.
   `actor.unverified: true` marks an id made from a client's own name
   because it connected without a Quire-assigned key (policy can narrow it,
-  never widen it; see [policy.md](policy.md)).
+  never widen it; see [policy.md](policy.md)). `human?` is a decision made
+  with `quire-cli agent accept` or `reject`: the person, or a program running
+  the command for them. It has `kind: human`, `via: cli` and `unverified: true`.
 * `via`: `mcp-stdio`, `mcp-http`, `panel`, `acp`, `cli`, `app`,
   `client-approval`, `sync`, and from 0.10 `web` (an edit in the web app of
   `quire-cli serve`; `actor.device_name` then names the server). Quire 0.9
@@ -40,8 +43,13 @@ before 0.9. Owner: WS-A. Type: `quire_agent::Provenance`.
   `actor` is the person, `op` is `accept`, and `proposal`, `run` and
   `sources` come from the proposal. A revert by `job:revert` has `op:
   revert` and its `batch` id in `batch`.
+* A source with `read: true` is an untrusted note Quire gave this agent in the
+  12 hours before the write (at most the 16 newest). Quire adds it; an agent
+  can't leave it out.
 * `trust` is `untrusted` for imports and for content derived from untrusted
-  sources (design §A.3). Optional fields are left out when empty.
+  sources (design §A.3), those with `read: true` too. It stays
+  with the note through later edits, whoever makes them; undoing the change
+  that brought it in removes it. Sync does not carry it to other devices yet. Optional fields are left out when empty.
 
 **History rules that depend on it** (`quire_vault::history`): a typing save
 replaces the newest snapshot only when that snapshot was also a typing save

@@ -108,7 +108,7 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
         let Some(a) = &c.anchor else { continue };
         let drift = InboxItem::CitationDrift { in_note: in_note.clone(), anchor: a.clone(), status: c.status };
         if c.status.holds() {
-            let _ = inbox.resolve(&drift.fingerprint());
+            crate::dropped::finding(inbox.resolve(&drift.fingerprint()));
         } else {
             inbox.upsert(drift);
         }
@@ -119,7 +119,7 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
                 inbox.upsert(failed);
             }
             Some(_) => {
-                let _ = inbox.resolve(&failed.fingerprint());
+                crate::dropped::finding(inbox.resolve(&failed.fingerprint()));
             }
             None => {}
         }
@@ -132,10 +132,10 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
             continue;
         }
         let drift = InboxItem::CitationDrift { in_note: in_note.clone(), anchor: a.clone(), status: p.status };
-        let _ = inbox.resolve(&drift.fingerprint());
+        crate::dropped::finding(inbox.resolve(&drift.fingerprint()));
         let failed =
             InboxItem::VerifyFailed { in_note: in_note.clone(), anchor: a.clone(), claim: p.citation.claim.clone().unwrap_or_default() };
-        let _ = inbox.resolve(&failed.fingerprint());
+        crate::dropped::finding(inbox.resolve(&failed.fingerprint()));
     }
 }
 

@@ -5888,6 +5888,7 @@ dependencies = [
  "directories",
  "flate2",
  "keyring",
+ "notify",
  "notify-rust",
  "png",
  "quire-agent",
@@ -6000,6 +6001,7 @@ dependencies = [
  "resvg",
  "rfd",
  "skrifa 0.49.0",
+ "tempfile",
  "vello_cpu 0.4.0",
  "winresource",
 ]
@@ -6273,6 +6275,30 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "ra-ap-rustc_lexer"
+version = "0.193.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa2bb3b00ddf90b863f63bee07e769ce0293f801d30c9c9d6f9ab05bfb1f7147"
+dependencies = [
+ "memchr",
+ "ra-ap-rustc_unicode",
+]
+
+[[package]]
+name = "ra-ap-rustc_unicode"
+version = "0.193.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61ea87579a9ad7215cf004ed7bb3a15a9d2fe5c26420820a51aae3a17cbef484"
+dependencies = [
+ "unicode-ident",
+ "unicode-normalization",
+ "unicode-properties",
+ "unicode-script",
+ "unicode-security",
+ "unicode-width",
+]
 
 [[package]]
 name = "radium"
@@ -8656,6 +8682,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
 
 [[package]]
+name = "unicode-security"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"
+dependencies = [
+ "unicode-normalization",
+ "unicode-script",
+]
+
+[[package]]
 name = "unicode-segmentation"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9926,6 +9962,15 @@ name = "xmp-writer"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
+
+[[package]]
+name = "xtask"
+version = "0.14.0"
+dependencies = [
+ "ra-ap-rustc_lexer",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
 
 [[package]]
 name = "xxhash-rust"

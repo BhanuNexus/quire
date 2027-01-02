@@ -94,7 +94,7 @@ fn claims_of(path: &NotePath, text: &str, how: &mut Extract<'_>, cancel: &Cancel
                 **left -= 1;
                 let (reply, _) = chat_text(*model, &claims::extraction_request(&c.text), cancel).ok()?;
                 let found = claims::parse_claims(&reply, &c.text).unwrap_or_default();
-                let _ = cache.put(&hash, &found);
+                crate::dropped::cache(cache.put(&hash, &found));
                 Some(found)
             }),
         };
@@ -245,7 +245,7 @@ impl TimelineState {
             let name = model.as_ref().map(|m| m.name().to_string());
             let m = model.as_deref().zip(name.as_deref());
             let r = build(&vault, &notes, &topic, m, cache_model.as_deref(), &flag);
-            let _ = tx.send(r);
+            crate::dropped::unheard(tx.send(r));
         });
         match spawned {
             Ok(_) => self.pending = Some((rx, cancel, backfill)),

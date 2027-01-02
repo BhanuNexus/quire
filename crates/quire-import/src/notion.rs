@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Notion: "Markdown & CSV" export (zip or folder).
-//!
-//! Every page and folder carries a 32-hex id: `Roadmap 0123…cdef.md`.
-//! Ids are stripped, links become `[[Title]]`, images become attachments
-//! and database CSVs become front matter (one note per row) plus a
-//! `quire-view` table over the rows.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -15,12 +9,10 @@ use quire_vault::NotePath;
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Stamp, Tree, attachment, file_name, rewrite_links};
 
-/// Does any path segment end with a Notion id?
 pub(crate) fn has_id(path: &str) -> bool {
     path.split('/').any(|seg| split_id(seg).1.is_some())
 }
 
-/// `Roadmap 0123…cdef.md` → (`Roadmap.md`, Some(id)).
 fn split_id(seg: &str) -> (String, Option<&str>) {
     let (stem, ext) = match seg.rsplit_once('.') {
         Some((s, e)) if e.len() <= 8 && !e.contains(' ') => (s, Some(e)),
@@ -44,7 +36,6 @@ fn clean_path(path: &str) -> String {
     path.split('/').map(|s| clean_segment(&split_id(s).0)).collect::<Vec<_>>().join("/")
 }
 
-/// Sanitize a file or folder name, keeping its extension.
 fn clean_segment(seg: &str) -> String {
     match seg.rsplit_once('.') {
         Some((stem, ext)) if ext.len() <= 8 && !ext.contains(' ') => format!("{}.{ext}", quire_vault::sanitize_title(stem)),
@@ -54,12 +45,11 @@ fn clean_segment(seg: &str) -> String {
 
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
-    // id → clean title, for links.
-    let mut titles: HashMap<String, String> = HashMap::new();
+    let mut title_by_id: HashMap<String, String> = HashMap::new();
     for p in tree.paths().filter(|p| Tree::is_markdown(p)) {
         let seg = file_name(p);
         if let (clean, Some(id)) = split_id(seg) {
-            titles.insert(id.to_string(), NotePath::new(clean).stem().to_string());
+            title_by_id.insert(id.to_string(), NotePath::new(clean).stem().to_string());
         }
     }
     let mut taken_files = HashSet::new();
@@ -88,7 +78,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             }
             let seg = file_name(&l.dest);
             if let (_, Some(id)) = split_id(seg) {
-                let title = titles.get(id)?;
+                let title = title_by_id.get(id)?;
                 return Some(if l.text == title || l.text.is_empty() { format!("[[{title}]]") } else { format!("[[{title}|{}]]", l.text) });
             }
             None
@@ -96,7 +86,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         notes.push((clean_path(p), body));
     }
 
-    // Databases: `DB <id>.csv` with row pages in the `DB <id>/` folder.
     let csvs: Vec<&str> = tree.paths().filter(|p| p.to_ascii_lowercase().ends_with(".csv") && !p.ends_with("_all.csv")).collect();
     for csv_path in csvs {
         let Some(text) = tree.text(csv_path) else { continue };
@@ -138,8 +127,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             .chain(header.iter().skip(1).take(4).map(|h| h.trim().to_lowercase().replace(' ', "_")))
             .collect();
         let index = format!("{db_folder}.md");
-        // Relative, so the view still works when the import goes into a folder.
-        let view = format!("```quire-view\nfrom: \"./{db_name}/\"\nlayout: table\nfields: [{}]\n```\n", fields.join(", "));
+        let from = format!("./{db_name}/");
+        let view = format!("```quire-view\nfrom: \"{from}\"\nlayout: table\nfields: [{}]\n```\n", fields.join(", "));
         if let Some(n) = notes.iter_mut().find(|(p, _)| p.eq_ignore_ascii_case(&index)) {
             let _ = write!(n.1, "\n{view}");
         } else {
@@ -153,7 +142,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     plan
 }
 
-/// Resolve `.` and `..` in a relative path.
 fn normalize(p: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for seg in p.split('/') {
@@ -168,11 +156,9 @@ fn normalize(p: &str) -> String {
     parts.join("/")
 }
 
-/// Notion repeats database columns as `Key: value` lines under the title.
 fn strip_property_lines(body: &str, header: &[String]) -> String {
     let mut out = Vec::new();
     let mut lines = body.lines().peekable();
-    // Title line and blank lines are kept; then skip the property run.
     while let Some(l) = lines.peek() {
         if l.starts_with("# ") || l.trim().is_empty() {
             out.push(*l);
@@ -199,7 +185,6 @@ fn strip_property_lines(body: &str, header: &[String]) -> String {
     s
 }
 
-/// Minimal RFC 4180 parser: quoted fields, doubled quotes, embedded newlines.
 #[expect(clippy::match_same_arms, reason = "arm order matters: quoted and unquoted chars are pushed after the special cases")]
 pub(crate) fn parse_csv(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();

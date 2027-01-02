@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-sync-server`: run your own end-to-end encrypted sync for Quire.
-//!
-//! Configuration comes from the environment:
-//!
-//! | Variable | Default | Meaning |
-//! |---|---|---|
-//! | `QUIRE_SYNC_TOKEN` | (required) | Shared secret devices send as a bearer token. Use 32+ random characters |
-//! | `QUIRE_SYNC_TOKEN_FILE` | | Read the token from this file instead |
-//! | `QUIRE_SYNC_ADDR` | `127.0.0.1:8787` | Address to listen on. Put it behind HTTPS (Caddy, nginx) |
-//! | `QUIRE_SYNC_DB` | `quire-sync.sqlite` | Database file |
-//! | `QUIRE_SYNC_KEEP_DAYS` | (keep everything) | 0.13: once a day, drop revisions replaced more than this many days ago |
-//! | `QUIRE_SYNC_KEEP_VERSIONS` | `20` | …but always keep each file's newest this many (at least 2) |
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -24,6 +12,10 @@ use std::sync::Arc;
 
 use quire_sync_server::{AppState, Store, app};
 
+const SHORTEST_TOKEN: usize = 24;
+const DEFAULT_KEEP_VERSIONS: u32 = 20;
+const BETWEEN_COMPACTIONS: std::time::Duration = std::time::Duration::from_hours(24);
+
 fn token() -> Result<String, String> {
     let t = match (std::env::var("QUIRE_SYNC_TOKEN"), std::env::var("QUIRE_SYNC_TOKEN_FILE")) {
         (Ok(t), _) => t,
@@ -31,8 +23,8 @@ fn token() -> Result<String, String> {
         _ => return Err("set QUIRE_SYNC_TOKEN (or QUIRE_SYNC_TOKEN_FILE) to a long random secret".into()),
     };
     let t = t.trim().to_string();
-    if t.len() < 24 {
-        return Err("the token is too short: use at least 24 random characters".into());
+    if t.len() < SHORTEST_TOKEN {
+        return Err(format!("the token is too short: use at least {SHORTEST_TOKEN} random characters"));
     }
     Ok(t)
 }
@@ -87,7 +79,8 @@ async fn main() -> ExitCode {
     eprintln!("quire-sync-server {} listening on {addr}, database {db_path}", env!("CARGO_PKG_VERSION"));
     let state = Arc::new(AppState::new(store, &token));
     if let Some(days) = std::env::var("QUIRE_SYNC_KEEP_DAYS").ok().and_then(|d| d.trim().parse::<u32>().ok()) {
-        let versions = std::env::var("QUIRE_SYNC_KEEP_VERSIONS").ok().and_then(|d| d.trim().parse::<u32>().ok()).unwrap_or(20);
+        let versions =
+            std::env::var("QUIRE_SYNC_KEEP_VERSIONS").ok().and_then(|d| d.trim().parse::<u32>().ok()).unwrap_or(DEFAULT_KEEP_VERSIONS);
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             loop {
@@ -99,7 +92,7 @@ async fn main() -> ExitCode {
                     Ok(Err(e)) => eprintln!("quire-sync-server: compaction failed: {e}"),
                     _ => {}
                 }
-                tokio::time::sleep(std::time::Duration::from_hours(24)).await;
+                tokio::time::sleep(BETWEEN_COMPACTIONS).await;
             }
         });
     }

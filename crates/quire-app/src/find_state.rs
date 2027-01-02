@@ -121,7 +121,7 @@ impl Workspace {
         let byte = doc.buffer().char_to_byte(r.start)..doc.buffer().char_to_byte(r.end);
         let rep = expand(&re, &text, &byte, &replacement, opts);
         let caret = r.start + rep.chars().count();
-        let _ = doc.apply(Transaction::replace(r.start, r.end, rep).with_selection(Selection::cursor(caret)), EditKind::Other);
+        doc.apply_own(Transaction::replace(r.start, r.end, rep).with_selection(Selection::cursor(caret)), EditKind::Other);
         self.find_step(false);
     }
 
@@ -133,7 +133,7 @@ impl Workspace {
         let text = doc.text();
         let (tx, n) = replace_all(doc.buffer(), &text, &re, &replacement, opts);
         if n > 0 {
-            let _ = doc.apply(tx, EditKind::Other);
+            doc.apply_own(tx, EditKind::Other);
         }
         self.notify(NoticeLevel::Info, format!("Replaced {n} match{}", if n == 1 { "" } else { "es" }));
         n
@@ -185,7 +185,7 @@ impl Workspace {
                 let text = doc.text();
                 let (tx, n) = replace_all(doc.buffer(), &text, &re, &rep, opts);
                 if n > 0 {
-                    let _ = doc.apply(tx, EditKind::Other);
+                    doc.apply_own(tx, EditKind::Other);
                     let id = doc.id;
                     self.save(id);
                     files += 1;

@@ -46,12 +46,11 @@ env:
   CARGO_TERM_COLOR: always
   IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
   # An unpinned model can't be downloaded: Quire shows it as not available in
-  # this build. For now unpinned models only warn. Once the OCR row is pinned
-  # (`python3 packaging/pin-models.py --only ocrs`), set this to "true": a tag
-  # release then fails while any row outside MODELS_ALLOWED_UNPINNED is
-  # unpinned. That list holds the rows that ship unavailable: the embedders,
-  # and the language and voice models (the pack offers OCR only).
-  REQUIRE_MODEL_PINS: "false"
+  # this build. A tag release fails while any row outside
+  # MODELS_ALLOWED_UNPINNED is unpinned. That list holds the rows that ship
+  # unavailable: the embedders, and the language and voice models (the pack
+  # offers OCR only).
+  REQUIRE_MODEL_PINS: "true"
   MODELS_ALLOWED_UNPINNED: "bge-small-en-v1.5,multilingual-e5-small,qwen3-0.6b-q8,qwen3-1.7b-q4km,qwen3-4b-q4km,qwen3.5-4b-q4km,qwen3.5-9b-q4km,whisper-tiny,whisper-base,whisper-small"
 
 jobs:
@@ -280,7 +279,7 @@ jobs:
           # The desktop entry lists Markdown files and takes a file argument
           # (CI's packaging job validates the entry and the AppStream file).
           grep -q '^MimeType=text/markdown;' /usr/share/applications/io.github.bhanunexus.Quire.desktop
-          grep -q '^Exec=quire %f$' /usr/share/applications/io.github.bhanunexus.Quire.desktop
+          grep -q '^Exec=quire %u$' /usr/share/applications/io.github.bhanunexus.Quire.desktop
           appimage=(dist/Quire-*-linux-"$ARCH".AppImage)
           APPIMAGE_EXTRACT_AND_RUN=1 "./${appimage[0]}" --version
           tar -xzf dist/Quire-*-linux-"$ARCH".tar.gz -C "$RUNNER_TEMP"

@@ -7,11 +7,16 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use egui_commonmark::CommonMarkCache;
+use quire_app::app_links::Place;
 use quire_app::keymap::{Action, Keymap};
 use quire_app::vault::NotePath;
 use quire_app::workspace::{NoticeLevel, UiRequest};
 use quire_app::{Command, DocId, Session, Settings, Theme, Workspace};
 
+use crate::app_links_ui::{AppLinks, Follow, StartWith};
+use crate::design::icon::Icon;
+use crate::design::parts::{Tab, empty_state, icon_tabs, panel_title};
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::editor::EditorState;
 use crate::overlays::{self, Mode, Overlay};
 use crate::panels::{self, PanelOut, SidebarState, SidebarTab, WelcomeAction};
@@ -52,6 +57,7 @@ pub(crate) struct QuireApp {
     /// stops retrying after it couldn't be.
     capture_key: Option<crate::capture_key::CaptureKey>,
     capture_key_failed: bool,
+    app_links: AppLinks,
     sidebar: SidebarState,
     preview_cache: CommonMarkCache,
     overlay: Option<Overlay>,
@@ -100,7 +106,12 @@ fn write_sample(dir: &Path) -> std::io::Result<()> {
 }
 
 impl QuireApp {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, vault_arg: Option<PathBuf>) -> Self {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, start_with: StartWith) -> Self {
+        let (vault_arg, link) = match start_with {
+            StartWith::Nothing => (None, None),
+            StartWith::Path(path) => (Some(path), None),
+            StartWith::Link(link) => (None, Some(link)),
+        };
         let fonts = theme::install_fonts(&cc.egui_ctx);
         let (settings, settings_problem) = Settings::load_reporting();
         let session = Session::path().map_or_default(|p| Session::load_from(&p));
@@ -149,10 +160,21 @@ impl QuireApp {
                 Err(e) => ws.notify(NoticeLevel::Error, e),
             }
         }
-        egui_extras::install_image_loaders(&cc.egui_ctx);
+        let mut app = Self::with_workspace(&cc.egui_ctx, fonts, ws);
+        app.app_links = AppLinks::starting_with(link);
+        app
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn workspace(&mut self) -> &mut Workspace {
+        &mut self.ws
+    }
+
+    pub(crate) fn with_workspace(ctx: &egui::Context, fonts: FontSupport, ws: Workspace) -> Self {
+        egui_extras::install_image_loaders(ctx);
         // Quire sketches (`*-ink-*.svg`) as pictures in notes, both editions.
-        crate::canvas_ui::install_sketch_loader(&cc.egui_ctx);
-        crate::drawing_ui::install(&cc.egui_ctx);
+        crate::canvas_ui::install_sketch_loader(ctx);
+        crate::drawing_ui::install(ctx);
         let mut editor = EditorState::default();
         editor.request_focus = true;
         let mut fast = FastEditor::default();
@@ -170,6 +192,7 @@ impl QuireApp {
             html_board: None,
             capture_key: None,
             capture_key_failed: false,
+            app_links: AppLinks::default(),
             sidebar: SidebarState::default(),
             preview_cache: CommonMarkCache::default(),
             overlay: None,
@@ -223,7 +246,7 @@ impl QuireApp {
     }
 
     /// Open a file that isn't a note in its surface (`registry::open_surface`).
-    fn open_file(&mut self, path: &NotePath) {
+    pub(crate) fn open_file(&mut self, path: &NotePath) {
         // 0.13: a drawing (`.excalidraw`, or an `.excalidraw.md` note) opens in the drawing editor.
         if quire_canvas::excalidraw::is_drawing(path.as_str()) {
             crate::drawing_edit::open(&mut self.ws, &mut self.surfaces, path);
@@ -237,6 +260,25 @@ impl QuireApp {
             self.surfaces.open(s);
         } else {
             self.ws.notify(NoticeLevel::Info, format!("Quire can't open {} files", path.as_str().rsplit('.').next().unwrap_or("these")));
+        }
+    }
+
+    fn follow_app_link(&mut self) {
+        match self.app_links.follow_unless_dialog_open(&mut self.ws, &mut self.surfaces, self.overlay.is_some()) {
+            Some(Follow::ShowNote { path, place }) => {
+                self.open_file(&path);
+                match place {
+                    Some(Place::HeadingOrBlockId(heading)) => self.ws.jump_to_heading(&heading),
+                    Some(Place::LineFromOne(line)) => self.ws.jump_to_line(line),
+                    None => {}
+                }
+                self.reveal_caret();
+            }
+            Some(Follow::Search(words)) => {
+                self.request(UiRequest::Search);
+                self.sidebar.query = words;
+            }
+            None => {}
         }
     }
 
@@ -284,7 +326,7 @@ impl QuireApp {
         self.fast.scroll_to_caret = true;
     }
 
-    fn run(&mut self, cmd: Command) {
+    pub(crate) fn run(&mut self, cmd: Command) {
         // 0.11: formatting goes to every cursor of the fast editor, as one undo step.
         if quire_app::format_cmds::handles(cmd) && !self.classic() && self.surfaces.active.is_none() && self.ws.active_doc().is_some() {
             self.fast.format(cmd, &mut self.ws);
@@ -389,6 +431,11 @@ impl QuireApp {
                 self.ws.focus_mode = false;
                 self.sidebar.tab = SidebarTab::Search;
                 self.sidebar.focus_query = true;
+                return;
+            }
+            UiRequest::SearchFor(query) => {
+                self.sidebar.query = query;
+                self.request(UiRequest::Search);
                 return;
             }
             UiRequest::Rename => match self.ws.active_doc() {
@@ -677,7 +724,8 @@ impl QuireApp {
         let mid = full.center().x;
         let left = egui::Rect::from_min_max(full.min, egui::pos2(mid - 0.5, full.max.y));
         let right = egui::Rect::from_min_max(egui::pos2(mid + 0.5, full.min.y), full.max);
-        ui.painter().line_segment([egui::pos2(mid, full.top()), egui::pos2(mid, full.bottom())], egui::Stroke::new(1.0, pal.border));
+        ui.painter()
+            .line_segment([egui::pos2(mid, full.top()), egui::pos2(mid, full.bottom())], egui::Stroke::new(stroke::HAIRLINE, pal.border));
         let (active_rect, other_rect) = if self.split_left { (right, left) } else { (left, right) };
         let header = |ui: &mut egui::Ui, ws: &Workspace, id: DocId, active: bool| -> bool {
             let title = ws.docs().iter().find(|d| d.id == id).map_or_default(quire_app::Document::title);
@@ -687,13 +735,13 @@ impl QuireApp {
                 egui::pos2(r.left() + 16.0, r.center().y),
                 egui::Align2::LEFT_CENTER,
                 title,
-                egui::FontId::proportional(12.5),
+                egui::FontId::proportional(font::SMALL),
                 color,
             );
             if active {
                 ui.painter().line_segment(
                     [egui::pos2(r.left() + 16.0, r.bottom() - 1.0), egui::pos2(r.right() - 16.0, r.bottom() - 1.0)],
-                    egui::Stroke::new(1.5, pal.accent.gamma_multiply(0.6)),
+                    egui::Stroke::new(stroke::REGULAR, pal.accent.gamma_multiply(0.6)),
                 );
             }
             resp.clicked()
@@ -732,18 +780,28 @@ impl QuireApp {
         let tabs = crate::registry::offered(crate::registry::RIGHT_TABS, &self.ws);
         let tab = tabs.iter().find(|t| t.id == self.right_tab).or_else(|| tabs.first()).copied();
         if tabs.len() > 1 {
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for t in &tabs {
-                    if ui.selectable_label(tab.is_some_and(|c| c.id == t.id), (t.label)(&self.ws)).clicked() {
-                        self.right_tab = t.id;
-                    }
-                }
-            });
+            ui.add_space(space::SNUG);
+            let names: Vec<String> = tabs.iter().map(|t| (t.label)(&self.ws)).collect();
+            let choices: Vec<Tab<'_>> = tabs
+                .iter()
+                .zip(&names)
+                .map(|(t, name)| Tab {
+                    icon: t.icon,
+                    name,
+                    selected: tab.is_some_and(|c| c.id == t.id),
+                    needs_attention: name.contains(crate::registry::COUNT_MARK),
+                })
+                .collect();
+            if let Some(chosen) = icon_tabs(ui, &choices, pal) {
+                self.right_tab = tabs[chosen].id;
+            }
             ui.separator();
         }
         match tab {
-            Some(t) => (t.show)(ui, &mut self.ws, &mut self.features, pal),
+            Some(t) => {
+                panel_title(ui, &(t.label)(&self.ws), pal, |_| {});
+                (t.show)(ui, &mut self.ws, &mut self.features, pal)
+            }
             None => PanelOut::default(),
         }
     }
@@ -811,8 +869,12 @@ impl eframe::App for QuireApp {
             self.ws.start_deferred();
         } else {
             self.first_frame_shown = true;
+            self.app_links.listen(ctx);
+            crate::clipper_ui::keep_browsers_connected_after_an_update();
             ctx.request_repaint();
         }
+        self.app_links.receive(ctx);
+        self.app_links.let_links_name_open_vault(&mut self.ws);
         crate::drawing_ui::set_vault_root(self.ws.vault().and_then(|v| v.storage().absolute(&NotePath::new(""))));
         let now = Instant::now();
         let changed = self.ws.tick(now);
@@ -973,6 +1035,7 @@ impl QuireApp {
         self.ws.jobs.set_modal_open(self.overlay.is_some());
         self.handle_shortcuts(&ctx);
         self.take_ui_requests();
+        self.follow_app_link();
         // 0.13: a drawing note opened as a note opens in the drawing editor
         // (not while a dialog acts on it, such as Rename), and drawings not
         // shown autosave.
@@ -1038,17 +1101,13 @@ impl QuireApp {
             let focus = self.ws.focus_mode;
             if !focus {
                 let out = egui::Panel::top("quire-tabs")
-                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)))
-                    .show(ui, |ui| {
-                        let out = panels::tab_bar(ui, &mut self.ws, pal);
-                        self.surfaces.tab_strip(ui, &mut self.ws, pal);
-                        out
-                    })
+                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(inset::TOOLBAR))
+                    .show(ui, |ui| panels::tab_bar(ui, &mut self.ws, &mut self.surfaces, pal))
                     .inner;
                 self.after_panel(&out);
             }
             let status = egui::Panel::bottom("quire-status")
-                .frame(egui::Frame::NONE.fill(if focus { pal.bg } else { pal.panel }).inner_margin(egui::Margin::symmetric(12, 4)))
+                .frame(egui::Frame::NONE.fill(if focus { pal.bg } else { pal.panel }).inner_margin(inset::PANEL))
                 .show(ui, |ui| panels::status_bar(ui, &self.ws, pal, self.surfaces.active.is_some()))
                 .inner;
             self.after_panel(&status);
@@ -1059,7 +1118,7 @@ impl QuireApp {
                     .resizable(true)
                     .default_size(250.0)
                     .size_range(170.0..=480.0)
-                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
+                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(inset::PANEL))
                     .show(ui, |ui| panels::sidebar(ui, &mut self.ws, &mut self.sidebar, &mut self.features, pal))
                     .inner;
                 self.after_panel(&out);
@@ -1069,7 +1128,7 @@ impl QuireApp {
                     .resizable(true)
                     .default_size(300.0)
                     .size_range(220.0..=520.0)
-                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(12, 4)))
+                    .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(inset::PANEL))
                     .show(ui, |ui| {
                         let t = Instant::now();
                         let out = self.right_panel(ui, pal);
@@ -1084,14 +1143,14 @@ impl QuireApp {
                 let out = egui::Panel::right("quire-preview")
                     .resizable(true)
                     .default_size(ui.available_width() / 2.0)
-                    .frame(egui::Frame::NONE.fill(pal.bg).stroke(egui::Stroke::new(1.0, pal.border)))
+                    .frame(egui::Frame::NONE.fill(pal.bg).stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border)))
                     .show(ui, |ui| panels::preview(ui, &mut self.ws, &mut self.preview_cache, pal))
                     .inner;
                 self.after_panel(&out);
             }
             if self.ws.active_doc().is_some_and(|d| d.pending_merge.is_some()) {
                 let out = egui::Panel::top("quire-merge")
-                    .frame(egui::Frame::NONE.fill(pal.mark_bg).inner_margin(egui::Margin::symmetric(12, 8)))
+                    .frame(egui::Frame::NONE.fill(pal.mark_bg).inner_margin(inset::BANNER))
                     .show(ui, |ui| panels::merge_banner(ui, &mut self.ws, pal))
                     .inner;
                 self.after_panel(&out);
@@ -1101,8 +1160,8 @@ impl QuireApp {
                     .frame(
                         egui::Frame::NONE
                             .fill(pal.panel)
-                            .inner_margin(egui::Margin::symmetric(12, 6))
-                            .stroke(egui::Stroke::new(1.0, pal.border)),
+                            .inner_margin(inset::TOOLBAR)
+                            .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border)),
                     )
                     .show(ui, |ui| panels::find_bar(ui, &mut self.ws, &mut self.focus_find, pal))
                     .inner;
@@ -1118,8 +1177,8 @@ impl QuireApp {
                         .frame(
                             egui::Frame::NONE
                                 .fill(pal.panel)
-                                .inner_margin(egui::Margin::symmetric(12, 8))
-                                .stroke(egui::Stroke::new(1.0, pal.border)),
+                                .inner_margin(inset::BANNER)
+                                .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border)),
                         )
                         .show(ui, |ui| (b.show)(ui, &mut self.ws, &mut self.features, pal))
                         .inner;
@@ -1133,8 +1192,8 @@ impl QuireApp {
                     .frame(
                         egui::Frame::NONE
                             .fill(pal.panel)
-                            .inner_margin(egui::Margin::symmetric(10, 3))
-                            .stroke(egui::Stroke::new(1.0, pal.border)),
+                            .inner_margin(inset::CONTROL)
+                            .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border)),
                     )
                     .show(ui, |ui| crate::toolbar_ui::bar(ui, &self.ws, &keymap, pal, &mut self.features.toolbar))
                     .inner;
@@ -1159,27 +1218,22 @@ impl QuireApp {
                     }
                     if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                         let r = ui.max_rect().shrink(24.0);
-                        ui.painter().rect_filled(r, 12.0, pal.selection.gamma_multiply(0.5));
+                        ui.painter().rect_filled(r, radius::DIALOG, pal.selection.gamma_multiply(0.5));
                         ui.painter().text(
                             r.center(),
                             egui::Align2::CENTER_CENTER,
                             "Drop to add to this note",
-                            egui::FontId::proportional(22.0),
+                            egui::FontId::proportional(font::HEADING),
                             pal.strong,
                         );
                     }
                 } else {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(ui.available_height() * 0.3);
-                        ui.label(egui::RichText::new("No note open").size(22.0).color(pal.muted));
-                        ui.label(
-                            egui::RichText::new(crate::commands_ui::fill_keys(
-                                &self.ws,
-                                "{NewNote} new note  ·  {QuickOpen} quick open  ·  {DailyNote} today  ·  {CommandPalette} commands",
-                            ))
-                            .color(pal.faint),
-                        );
-                    });
+                    ui.add_space(ui.available_height() * 0.3);
+                    let keys = crate::commands_ui::fill_keys(
+                        &self.ws,
+                        "{NewNote} new note  ·  {QuickOpen} quick open  ·  {DailyNote} today  ·  {CommandPalette} commands",
+                    );
+                    empty_state(ui, Icon::Note, "No note open", &keys, pal);
                 }
             });
         }

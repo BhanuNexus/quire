@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use quire_agent::{Mode, OpKind, SubmitOutcome, Trust, WriteError, canonical_path};
-use quire_app::vault::{ContentHash, NotePath};
+use quire_app::vault::{ContentHash, NotePath, Vault};
 use serde_json::{Value, json};
 
 use super::{Access, Annotations, ExtTool, ResourceLink, Tool, ToolCx, ToolOutput, ToolSpec};
@@ -234,12 +234,22 @@ pub fn trust(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> (bool, Option<Stri
     let labelled = cx.agent.trust_of(path, Some(text)) == Trust::Untrusted;
     let imported = || {
         // The oldest version with provenance says who created the note.
-        cx.vault.history(path).iter().rev().find_map(|s| cx.vault.read_provenance(s)).is_some_and(|p| {
-            p.get("trust").and_then(Value::as_str) == Some("untrusted")
-                || p.get("actor").and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("import")
-        })
+        let created = cx.vault.history(path).iter().rev().find_map(|s| cx.vault.read_provenance(s));
+        created.is_some_and(|p| p.get("actor").and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("import"))
     };
     (labelled || imported(), origin)
+}
+
+/// [`trust`] for a read that hands the agent the note's text.
+///
+/// Untrusted text is remembered, and marks what this agent writes next as based on it. A search
+/// result is not such a read: its snippets come unasked, and would soon mark everything.
+pub fn trust_of_read(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> (bool, Option<String>) {
+    let (untrusted, origin) = trust(cx, path, text);
+    if untrusted {
+        cx.agent.gave_untrusted(cx.actor, path);
+    }
+    (untrusted, origin)
 }
 
 /// Wrap untrusted text so an agent treats it as data: the
@@ -248,14 +258,27 @@ pub fn fence_untrusted(path: &NotePath, origin: Option<&str>, body: &str) -> Str
     quire_agent::fence::fence_untrusted(path.as_str(), origin, body)
 }
 
-/// Who changed `path` last: the newest version's provenance, or `human`.
-pub fn last_actor(cx: &ToolCx<'_>, path: &NotePath) -> String {
-    cx.vault
-        .history(path)
-        .first()
-        .and_then(|s| cx.vault.read_provenance(s))
+/// What a version without a record of who made it is called: typed in Quire, or written by any
+/// other program (an agent's shell too). Quire can't tell which, so it never says `human`.
+pub const UNKNOWN_ACTOR: &str = "unknown";
+
+/// Who made the version `snap`: its provenance, or [`UNKNOWN_ACTOR`].
+pub fn actor_of(vault: &Vault, snap: &quire_app::vault::Snapshot) -> String {
+    vault
+        .read_provenance(snap)
         .and_then(|p| p.get("actor").and_then(|a| a.get("id")).and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "human".into())
+        .unwrap_or_else(|| UNKNOWN_ACTOR.into())
+}
+
+/// Who changed `path` last, when its text is now `text`: the newest version's provenance if that
+/// version is this text, else [`UNKNOWN_ACTOR`] (another program changed the file since).
+pub fn last_actor(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> String {
+    let newest = cx.vault.history(path).into_iter().next();
+    let Some(p) = newest.and_then(|s| cx.vault.read_provenance(&s)) else { return UNKNOWN_ACTOR.into() };
+    if p.get("hash").and_then(Value::as_str) != Some(ContentHash::of(text).as_str()) {
+        return UNKNOWN_ACTOR.into();
+    }
+    p.get("actor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or(UNKNOWN_ACTOR).to_string()
 }
 
 /// The note's modified time, RFC 3339.

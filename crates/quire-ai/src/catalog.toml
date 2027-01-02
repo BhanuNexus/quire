@@ -1,16 +1,4 @@
-# Models Quire can download for on-device AI (docs/formats/model-catalog.md).
-#
-# A file downloads only when its `sha256` and `size` are pinned. Unpinned
-# entries are shown in Settings → AI as not available in this build.
-# `packaging/pin-models.py` resolves each repository's revision to a commit
-# and fills in the hashes and sizes; run it before a release (the release
-# workflow refuses to build with unpinned entries).
-#
-# The engine binary isn't listed here: it comes from the same GitHub release
-# as the app, and its hash is embedded at build time (crates/quire-ai/build.rs).
 format = 1
-
-# ---------------------------------------------------------------- embeddings
 
 [[model]]
 id = "bge-small-en-v1.5"
@@ -56,18 +44,6 @@ url = "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/config
 [[model.files]]
 name = "tokenizer.json"
 url = "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/tokenizer.json"
-
-# ---------------------------------------------------------------- language models
-# One family (Qwen3), so the chat template and tool-call format are built
-# into the engine. Every size shares one tokenizer.
-#
-# `ram_mb` is what the engine uses on x86-64 with a prompt of about 2,000
-# tokens, from the 0.10 measurements (docs/formats/model-catalog.md): the
-# engine's own Qwen3 keeps the token table quantized and the K-quant weights
-# in their GGUF blocks, so a model takes its file size plus the KV cache
-# (about 0.23 MB per token for 0.6B and 1.7B, 0.29 MB for 4B). 4B is
-# estimated from the same breakdown. `min_ram_gb` leaves room for the app,
-# the system and other programs.
 
 [[model]]
 id = "qwen3-0.6b-q8"
@@ -123,14 +99,6 @@ url = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gg
 name = "tokenizer.json"
 url = "https://huggingface.co/Qwen/Qwen3-4B/resolve/main/tokenizer.json"
 
-# Qwen 3.5 (0.14, docs/design/0.14-local-ai.md): the on-device pack's writing
-# model. Text only (no vision encoder is downloaded), Apache 2.0. No official
-# GGUF exists for these sizes, so the files are unsloth's Q4_K_M; each one is
-# pinned only after it passes the reference check against Qwen's own weights
-# (packaging/model-checks/, enforced by pin-models.py). The tokenizer comes
-# from Qwen's repository. `ram_mb` is the design's estimate at a 2,000-token
-# prompt, rounded up, until the speed record measures it.
-
 [[model]]
 id = "qwen3.5-4b-q4km"
 purpose = "llm"
@@ -167,16 +135,10 @@ url = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4
 name = "tokenizer.json"
 url = "https://huggingface.co/Qwen/Qwen3.5-9B/resolve/main/tokenizer.json"
 
-# ---------------------------------------------------------------- OCR
-# Licence checked on 2026-11-03 in github.com/robertknight/ocrs-models
-# (LICENSE.md): the code is MIT/Apache-2.0; the trained models inherit the
-# HierText dataset's CC BY-SA 4.0, with the attribution below. Quire doesn't
-# redistribute them: each computer downloads them from the author's host.
-
 [[model]]
 id = "ocrs"
 purpose = "ocr"
-label = "Latin script"
+label = "English and other text without accents"
 model_name = "ocrs"
 licence = "CC-BY-SA-4.0"
 attribution = "Ocrs models (github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research. Licensed under CC BY-SA 4.0."
@@ -186,16 +148,13 @@ revision = "ocrs-0.13"
 [[model.files]]
 name = "text-detection.onnx"
 url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx"
+sha256 = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe"
+size = 2499479
 [[model.files]]
 name = "text-recognition.onnx"
 url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx"
-
-# ---------------------------------------------------------------- speech
-# Whisper (OpenAI, MIT) for voice notes, multilingual, through candle's
-# `whisper` model: safetensors (f32) with the model's own config and
-# tokenizer. `ram_mb` is the engine's peak for one 30-second window decoded
-# to the 224-token limit, measured with random weights of these shapes
-# (docs/formats/model-catalog.md, 0.10); real speech ends sooner.
+sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5"
+size = 9713177
 
 [[model]]
 id = "whisper-tiny"

@@ -407,7 +407,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut g = None;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                g = Some(ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), Color32::RED));
+                g = Some(ui.painter().layout_no_wrap(t.into(), FontId::proportional(crate::design::tokens::font::SMALL), Color32::RED));
             });
             out.textures_delta.clear();
             egui::Shape::Text(egui::epaint::TextShape::new(egui::pos2(0.0, y), g.expect("laid out"), Color32::BLUE))

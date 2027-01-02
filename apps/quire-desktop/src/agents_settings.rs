@@ -14,6 +14,8 @@ use quire_app::agent::policy_edit::PolicyDoc;
 use quire_app::agent::{ActorKind, Policy};
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::parts::{close_button, section_title};
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -53,9 +55,7 @@ pub(crate) const fn available(ws: &Workspace) -> bool {
 }
 
 fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal.muted).strong());
-    ui.add_space(2.0);
+    section_title(ui, title, pal);
 }
 
 /// What a client's own `default` means, in the list's words.
@@ -79,7 +79,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut st.connections, false, "Rules");
             ui.selectable_value(&mut st.connections, true, "Connections");
-            ui.add_space(12.0);
+            ui.add_space(space::ROOMY);
             let mut off = quire_app::secure_state::ai_off(ws);
             if ui
                 .checkbox(&mut off, "AI off for this vault")
@@ -127,7 +127,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
             );
         }
         if state.needs_review() {
-            egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.15)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.15)).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
                     egui::Label::new(
@@ -137,7 +137,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                     .wrap(),
                 );
                 for w in &state.widenings {
-                    ui.add(egui::Label::new(RichText::new(format!("• {}", w.what)).size(12.5).color(pal.text)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("• {}", w.what)).size(font::SMALL).color(pal.text)).wrap());
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Approve on this device").clicked() {
@@ -164,7 +164,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
 
         heading(ui, pal, "Zones");
         ui.add(egui::Label::new(RichText::new(shown.sentence()).color(pal.text)).wrap());
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         // Path and role side by side when there's room, else one under the other.
         let narrow = ui.available_width() < 380.0;
         let combo_w = (ui.available_width() - 40.0).clamp(100.0, 210.0);
@@ -172,7 +172,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
             if narrow {
                 ui.horizontal(|ui| label(ui));
                 ui.horizontal(|ui| control(ui));
-                ui.add_space(4.0);
+                ui.add_space(space::TIGHT);
             } else {
                 ui.horizontal(|ui| {
                     ui.allocate_ui(egui::vec2(150.0, 20.0), |ui| ui.horizontal(|ui| label(ui)));
@@ -187,7 +187,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                 ui,
                 &mut |ui| {
                     ui.add(egui::Label::new(RichText::new(&z.path).monospace()).truncate());
-                    if can_edit && ui.small_button("×").on_hover_text("Remove this zone").clicked() {
+                    if can_edit && close_button(ui, "Remove this zone", pal).clicked() {
                         remove = true;
                     }
                 },
@@ -229,7 +229,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
             edit = Some(Box::new(move |d: &mut PolicyDoc| d.set_default(m)));
         }
         if can_edit {
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let folders = ws.vault().map_or_default(quire_app::vault::Vault::folders);
             let free: Vec<&String> = folders.iter().filter(|f| !shown.zones.iter().any(|z| z.path.trim_end_matches('/').eq_ignore_ascii_case(f))).collect();
             ui.horizontal(|ui| {
@@ -266,7 +266,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         ui.add(
             egui::Label::new(
                 RichText::new("Agent-owned: agents write directly. Sources: agents add captured pages but never change them. Your notes: agents only suggest changes, which you review. Private: agents can't see it.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
             )
             .wrap(),
@@ -284,14 +284,14 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         heading(ui, pal, "Activity log");
         let mut reads = store.device_state().log_reads;
         let changed = ui.checkbox(&mut reads, "Log which notes agents read").changed();
-        ui.label(RichText::new("Kept for 30 days, on this computer only.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Kept for 30 days, on this computer only.").size(font::SMALL).color(pal.muted));
         if changed {
             let r = store.update_device_state(|s| s.log_reads = reads);
             if let Err(e) = r {
                 st.error = Some(format!("Couldn't save: {e}"));
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
     });
     if let Some(f) = edit {
         let mut doc = match PolicyDoc::parse(state.file_text.as_deref().filter(|_| state.file_policy().is_some())) {
@@ -329,7 +329,7 @@ fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pa
     if known.is_empty() {
         ui.add(
             egui::Label::new(
-                RichText::new("No agent has connected yet. When one does, you can limit it here.").size(12.5).color(pal.muted),
+                RichText::new("No agent has connected yet. When one does, you can limit it here.").size(font::SMALL).color(pal.muted),
             )
             .wrap(),
         );
@@ -337,11 +337,11 @@ fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pa
     }
     for (key, label) in known {
         let entry = shown.clients.get(&key);
-        ui.add_space(2.0);
+        ui.add_space(space::HAIR);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&label).color(pal.text));
             if label != key {
-                ui.label(RichText::new(&key).size(11.0).color(pal.faint).monospace());
+                ui.label(RichText::new(&key).size(font::CAPTION).color(pal.muted).monospace());
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -371,7 +371,7 @@ fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pa
     ui.add(
         egui::Label::new(
             RichText::new("An agent connected without a Quire key (it only reported its name) can be limited here, never given more.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         )
         .wrap(),
@@ -379,10 +379,15 @@ fn clients(ui: &mut egui::Ui, ws: &Workspace, shown: &Policy, can_edit: bool, pa
 }
 
 fn copy_row(ui: &mut egui::Ui, text: &str, pal: &Palette) {
-    egui::Frame::NONE.fill(pal.code_bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5).color(pal.text)).wrap().selectable(true));
-    });
+    egui::Frame::NONE
+        .fill(pal.code_bg)
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CHIP)
+        .inner_margin(inset::MENU)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(text).monospace().size(font::CAPTION).color(pal.text)).wrap().selectable(true));
+        });
     if ui.small_button("Copy").clicked() {
         ui.ctx().copy_text(text.to_string());
     }
@@ -390,9 +395,9 @@ fn copy_row(ui: &mut egui::Ui, text: &str, pal: &Palette) {
 
 fn connect(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
     let vault = ws.vault_root().map_or_else(|| "<vault>".to_string(), |p| p.display().to_string());
-    ui.label(RichText::new("Claude Code (in a terminal):").size(12.5).color(pal.text));
+    ui.label(RichText::new("Claude Code (in a terminal):").size(font::SMALL).color(pal.text));
     copy_row(ui, &format!("claude mcp add quire -- quire-cli mcp \"{vault}\" --allow-write --client claude-code"), pal);
-    ui.label(RichText::new("Claude Desktop and other MCP apps (in their config file):").size(12.5).color(pal.text));
+    ui.label(RichText::new("Claude Desktop and other MCP apps (in their config file):").size(font::SMALL).color(pal.text));
     let quoted = vault.replace('\\', "\\\\").replace('"', "\\\"");
     let json = format!(
         "{{\n  \"mcpServers\": {{\n    \"quire\": {{\n      \"command\": \"quire-cli\",\n      \"args\": [\"mcp\", \"{quoted}\", \"--allow-write\", \"--client\", \"claude-desktop\"]\n    }}\n  }}\n}}"
@@ -401,7 +406,7 @@ fn connect(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
     ui.add(
         egui::Label::new(
             RichText::new("Without --allow-write an agent can only read. With it, changes outside agent-owned zones arrive as suggestions in the Inbox.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         )
         .wrap(),
@@ -414,7 +419,7 @@ fn instructions(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, after: &mut Op
             ui.add(
                 egui::Label::new(
                     RichText::new("AGENTS.md tells agents how this vault works: where to write, how to cite, what to treat as data.")
-                        .size(12.5)
+                        .size(font::SMALL)
                         .color(pal.text),
                 )
                 .wrap(),

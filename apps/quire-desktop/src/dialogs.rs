@@ -12,6 +12,9 @@ use quire_app::workspace::NoticeLevel;
 use quire_app::{Command, Theme, Workspace};
 use quire_base::dates;
 
+use crate::design::icon::Icon;
+use crate::design::parts::{danger_button, disclosure, primary_button};
+use crate::design::tokens::{font, height, inset, radius, space};
 use crate::theme::Palette;
 
 fn modal_width(ctx: &egui::Context, want: f32) -> f32 {
@@ -26,7 +29,7 @@ fn modal_body_height(ctx: &egui::Context, want: f32, chrome: f32) -> f32 {
 
 /// A modal on the panel colour, so text fields (drawn on the page colour) stand out.
 fn modal(ctx: &egui::Context, name: &str, pal: &Palette) -> egui::Modal {
-    egui::Modal::new(egui::Id::unique(name)).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel))
+    crate::design::parts::dialog(ctx, name, pal)
 }
 
 // ------------------------------------------------------------------ settings
@@ -253,16 +256,16 @@ impl SyncForm {
     fn show_test(&self, ui: &mut Ui, pal: &Palette) {
         if self.test.is_some() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(RichText::new("Testing…").size(12.0).color(pal.muted));
+                ui.add(egui::Spinner::new().size(font::SMALL));
+                ui.label(RichText::new("Testing…").size(font::SMALL).color(pal.muted));
             });
         }
         match &self.test_result {
             Some(Ok(m)) => {
-                ui.add(egui::Label::new(RichText::new(m).size(12.5).color(pal.accent)).wrap());
+                ui.add(egui::Label::new(RichText::new(m).size(font::SMALL).color(pal.accent)).wrap());
             }
             Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(e).size(12.5).color(pal.danger)).wrap());
+                ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).wrap());
             }
             None => {}
         }
@@ -278,7 +281,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
         let w = modal_width(ctx, 720.0);
         // Every tab gets the same fixed-height body, scrolled when it needs
         // more: the dialog keeps its size between tabs and on small windows.
-        let body_h = modal_body_height(ctx, 500.0, 110.0);
+        let body_h = modal_body_height(ctx, 500.0, 150.0);
         ui.set_width(w);
         ui.set_max_width(w);
         let feature_tabs = crate::registry::offered(crate::registry::SETTINGS_TABS, ws);
@@ -300,27 +303,29 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
             egui::ScrollArea::vertical().id_salt("quire-settings-tabs").max_height(body_h).auto_shrink([true, false]).show(ui, |ui| {
                 // The scroll area keeps the parent's (sideways) layout: stack the tabs.
                 ui.vertical(|ui| {
-                    ui.set_width(132.0);
-                    let mut tab = |ui: &mut Ui, value: SettingsTab, label: String| {
-                        let r = crate::theme::row(ui, st.tab == value, 28.0, pal, |painter, rect| {
+                    ui.set_width(148.0);
+                    let mut tab = |ui: &mut Ui, value: SettingsTab, icon: Icon, label: String| {
+                        let r = crate::design::parts::row(ui, &label, st.tab == value, height::ROW, pal, |painter, rect| {
+                            let ink = if st.tab == value { pal.strong } else { pal.text };
+                            icon.paint(painter, rect.left_center() + egui::vec2(space::LOOSE, 0.0), font::LEAD, ink);
                             painter.text(
-                                egui::pos2(rect.left() + 8.0, rect.center().y),
+                                rect.left_center() + egui::vec2(space::PAGE, 0.0),
                                 egui::Align2::LEFT_CENTER,
-                                label,
-                                egui::FontId::proportional(13.5),
-                                if st.tab == value { pal.strong } else { pal.text },
+                                &label,
+                                egui::FontId::proportional(font::BODY),
+                                ink,
                             );
                         });
                         if r.clicked() {
                             st.tab = value;
                         }
                     };
-                    tab(ui, SettingsTab::Editor, "Editor".into());
-                    tab(ui, SettingsTab::Sync, "Sync".into());
+                    tab(ui, SettingsTab::Editor, Icon::Note, "Editor".into());
+                    tab(ui, SettingsTab::Sync, Icon::Sync, "Sync".into());
                     for t in &feature_tabs {
-                        tab(ui, SettingsTab::Feature(t.id), (t.label)(ws));
+                        tab(ui, SettingsTab::Feature(t.id), t.icon, (t.label)(ws));
                     }
-                    tab(ui, SettingsTab::About, "About".into());
+                    tab(ui, SettingsTab::About, Icon::Help, "About".into());
                 });
             });
             ui.separator();
@@ -351,7 +356,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
             if ui.button("Done").clicked() {
                 close = true;
             }
-            ui.label(RichText::new("Changes apply immediately and are saved.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Changes apply immediately and are saved.").size(font::SMALL).color(pal.muted));
         });
     });
     let s = &ws.settings;
@@ -380,7 +385,7 @@ fn held_deletes(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, h: &quire_app
     } else {
         ("notes", "this vault's folder", "the notes are back")
     };
-    egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+    egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
         ui.label(RichText::new(format!("{n} {what} are gone from {place}")).strong().color(pal.danger));
         ui.add(
             egui::Label::new(
@@ -389,7 +394,7 @@ fn held_deletes(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, h: &quire_app
                      If you deleted them on purpose, send these deletes. If not, check that the vault's folder is all there \
                      (a drive or cloud folder that went missing); sync goes on by itself once {back}."
                 ))
-                .size(12.5)
+                .size(font::SMALL)
                 .color(pal.muted),
             )
             .wrap(),
@@ -408,13 +413,17 @@ fn held_deletes(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, h: &quire_app
             }
         });
         if let Some(e) = &f.held_error {
-            ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.danger)).wrap());
+            ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).wrap());
         }
-        ui.label(RichText::new("Also possible from a terminal: quire-cli sync allow-deletes <vault folder>.").size(11.5).color(pal.muted));
+        ui.label(
+            RichText::new("Also possible from a terminal: quire-cli sync allow-deletes <vault folder>.")
+                .size(font::CAPTION)
+                .color(pal.muted),
+        );
         if f.show_held {
             egui::ScrollArea::vertical().id_salt("held-deletes").max_height(160.0).show(ui, |ui| {
                 for note in &h.notes {
-                    ui.add(egui::Label::new(RichText::new(&note.path).size(12.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(&note.path).size(font::SMALL)).wrap());
                 }
             });
         }
@@ -434,7 +443,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
     }
     if let Some(h) = ws.sync.held.clone() {
         held_deletes(ui, f, ws, &h, pal);
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
     }
     if ws.vault_root().is_none() {
         ui.label(RichText::new("Open a notes folder first; sync works per folder.").color(pal.muted));
@@ -447,12 +456,12 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 "If you forget the passphrase, this key is the only way to get your synced notes onto a new device. \
                  Nobody can reset it for you. Keep it in a password manager or on paper.",
             )
-            .size(12.5)
+            .size(font::SMALL)
             .color(pal.muted),
         );
-        ui.add_space(6.0);
-        egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(&rk).monospace().size(14.0).color(pal.strong)).wrap());
+        ui.add_space(space::SNUG);
+        egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(&rk).monospace().size(font::BODY).color(pal.strong)).wrap());
         });
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() {
@@ -480,7 +489,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(label).color(color).strong());
                 if !detail.is_empty() {
-                    ui.label(RichText::new(detail).size(12.0).color(pal.muted));
+                    ui.label(RichText::new(detail).size(font::SMALL).color(pal.muted));
                 }
             });
             ui.end_row();
@@ -502,7 +511,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             ui.label(RichText::new(&cfg.space.0[..12.min(cfg.space.0.len())]).monospace());
             ui.end_row();
         });
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Sync now").clicked() {
                 ws.sync_nudge();
@@ -511,7 +520,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 f.show_key = !f.show_key;
             }
             let stop = if f.confirm_stop { "Click again to stop syncing" } else { "Stop syncing on this device" };
-            if ui.button(RichText::new(stop).color(pal.danger)).clicked() {
+            if ui.add(danger_button(stop, pal)).clicked() {
                 if f.confirm_stop {
                     if let Err(e) = ws.stop_sync() {
                         f.error = Some(e);
@@ -530,7 +539,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
         if let Some(profile) = cfg.remote.clone() {
             remote_configured(ui, f, ws, &cfg, &profile, pal);
         }
-        ui.add_space(4.0);
+        ui.add_space(space::TIGHT);
         let mut shared = f.shared_pending.as_ref().map_or(cfg.shared_state, |(on, _)| *on);
         if let Some((on, rx)) = &f.shared_pending {
             match rx.try_recv() {
@@ -557,7 +566,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 }
             }
             if f.shared_pending.is_some() {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(egui::Spinner::new().size(font::SMALL));
             }
         });
         ui.label(
@@ -568,7 +577,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             } else {
                 "Every device needs Quire 0.9 or later."
             })
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         ui.label(
@@ -579,14 +588,14 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             } else {
                 "Stopping leaves your notes here as they are, and the server copy for your other devices."
             })
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         if let Some(e) = &f.error {
             ui.label(RichText::new(e).color(pal.danger));
         }
-        ui.add_space(8.0);
-        egui::CollapsingHeader::new("Devices and sync format").id_salt("sync-devices").show(ui, |ui| {
+        ui.add_space(space::BASE);
+        egui::CollapsingHeader::new("Devices and sync format").icon(disclosure).id_salt("sync-devices").show(ui, |ui| {
             sync_devices(ui, &mut f.devices, ws, cfg.server.is_empty(), pal);
         });
         return;
@@ -597,10 +606,10 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             "Keep this notes folder the same on all your devices. Notes are encrypted on this device with your passphrase \
              before they go anywhere, so nothing in between can read them or their names.",
         )
-        .size(12.5)
+        .size(font::SMALL)
         .color(pal.muted),
     );
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.horizontal_wrapped(|ui| {
         let before = f.via;
         ui.selectable_value(&mut f.via, SyncVia::Folder, "A synced folder (free)");
@@ -621,12 +630,12 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                     "Pick a folder that Dropbox, iCloud Drive, Google Drive, OneDrive or Syncthing keeps on all your devices. \
                      Quire keeps an encrypted “Quire Sync” folder inside it.",
                 )
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
             );
         }
         SyncVia::Server => {
-            ui.hyperlink_to(RichText::new("Run your own server").size(12.5), format!("{SOURCE_URL}/blob/main/docs/self-hosting.md"));
+            ui.hyperlink_to(RichText::new("Run your own server").size(font::SMALL), format!("{SOURCE_URL}/blob/main/docs/self-hosting.md"));
         }
         SyncVia::S3 | SyncVia::WebDav => {
             ui.label(
@@ -637,16 +646,16 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                     "Nextcloud, ownCloud, Fastmail, Synology, rclone or any WebDAV folder. The server sees only encrypted \
                      files with random names. Use an app password if the server has them."
                 })
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
             );
             ui.hyperlink_to(
-                RichText::new("Setup, permissions and costs per provider").size(12.5),
+                RichText::new("Setup, permissions and costs per provider").size(font::SMALL),
                 format!("{SOURCE_URL}/blob/main/docs/sync-backends.md"),
             );
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if f.device.is_empty() {
         f.device = quire_app::vault_sync::default_device_name();
     }
@@ -672,7 +681,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                     });
                     if !suggested.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("On this computer:").size(12.0).color(pal.muted));
+                            ui.label(RichText::new("On this computer:").size(font::SMALL).color(pal.muted));
                             for (label, p) in &suggested {
                                 if ui.small_button(label).on_hover_text(p.display().to_string()).clicked() {
                                     f.folder = p.display().to_string();
@@ -738,7 +747,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                         f.error = ws.sync_list_in_background(sync_target(f)).err();
                     }
                     if ws.sync_setup_running() == Some(quire_app::vault_sync::SetupKind::List) {
-                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.add(egui::Spinner::new().size(font::SMALL));
                     }
                     match &f.spaces {
                         Some(Ok(list)) if list.is_empty() => {
@@ -771,7 +780,7 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
             }
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     let reachable = match f.via {
         SyncVia::Folder => !f.folder.trim().is_empty(),
         SyncVia::Server => !f.server.trim().is_empty() && !f.token.trim().is_empty(),
@@ -793,11 +802,11 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 }
             }
             if ws.sync_setup_running() == Some(quire_app::vault_sync::SetupKind::Create) {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(egui::Spinner::new().size(font::SMALL));
             }
             ui.label(
                 RichText::new("You'll type the passphrase once on each new device. It never leaves your devices.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
             );
         }
@@ -814,11 +823,11 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 }
             }
             if ws.sync_setup_running() == Some(quire_app::vault_sync::SetupKind::Join) {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(egui::Spinner::new().size(font::SMALL));
             }
             ui.label(
                 RichText::new("Notes already in this folder are kept and synced too. Same-named notes are kept side by side.")
-                    .size(12.0)
+                    .size(font::SMALL)
                     .color(pal.muted),
             );
         }
@@ -905,7 +914,7 @@ fn s3_fields(ui: &mut Ui, f: &mut SyncForm, pal: &Palette) {
     ui.vertical(|ui| {
         ui.add(egui::TextEdit::singleline(&mut f.s3_endpoint).hint_text("https://s3.us-east-1.amazonaws.com").desired_width(320.0));
         if f.s3_endpoint.contains("ACCOUNT_ID") {
-            ui.label(RichText::new("Put your Cloudflare account ID in the address.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Put your Cloudflare account ID in the address.").size(font::SMALL).color(pal.muted));
         }
     });
     ui.end_row();
@@ -1013,7 +1022,7 @@ fn remote_configured(
                 f.saving_credentials = None;
             }
             Err(crossbeam_channel::TryRecvError::Empty) => {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(egui::Spinner::new().size(font::SMALL));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
             Err(crossbeam_channel::TryRecvError::Disconnected) => f.saving_credentials = None,
@@ -1030,25 +1039,25 @@ const MATH_FONT_NOTICE: &[(&str, &str)] = &[
 
 fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     let edition = if crate::typeset_ui::AVAILABLE { "" } else { " Lite" };
-    ui.label(RichText::new(format!("Quire{edition} {}", env!("CARGO_PKG_VERSION"))).strong().size(16.0));
+    ui.label(RichText::new(format!("Quire{edition} {}", env!("CARGO_PKG_VERSION"))).strong().size(font::LEAD));
     if !crate::typeset_ui::AVAILABLE {
         ui.label(
             RichText::new(
                 "This is the smaller edition: math, diagrams and PDF export come with the full download. Everything else is the \
                  same, and switching keeps your notes and settings.",
             )
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         ui.hyperlink_to("Get the full edition", format!("{SOURCE_URL}/releases/latest"));
     }
     ui.label(RichText::new("A fast, local-first Markdown notepad.").color(pal.muted));
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     ui.label(
         "Quire is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General \
          Public License, version 3 or (at your option) any later version. It comes with no warranty.",
     );
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal_wrapped(|ui| {
         ui.hyperlink_to("Source code", SOURCE_URL);
         ui.label("·");
@@ -1058,7 +1067,7 @@ fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         ui.label("·");
         ui.hyperlink_to("Discussions", format!("{SOURCE_URL}/discussions"));
     });
-    ui.add_space(12.0);
+    ui.add_space(space::ROOMY);
     ui.separator();
     ui.collapsing("Third-party notices", |ui| {
         ui.label(
@@ -1067,7 +1076,7 @@ fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
                  word lists for spell checking from SCOWL by Kevin Atkinson and the sources it draws on, including the UK \
                  Advanced Cryptics Dictionary. Their notices follow.",
             )
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         let notices: Vec<(&str, &str)> = quire_spell::DICTIONARY_NOTICES
@@ -1082,7 +1091,7 @@ fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         for (name, text) in notices {
             ui.collapsing(name, |ui| {
                 egui::ScrollArea::vertical().id_salt(("notice", name)).max_height(220.0).show(ui, |ui| {
-                    ui.label(RichText::new(text).monospace().size(11.0));
+                    ui.label(RichText::new(text).monospace().size(font::CAPTION));
                 });
             });
         }
@@ -1092,7 +1101,7 @@ fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     ui.checkbox(&mut ws.settings.check_updates, "Check for a new version once a day");
     ui.label(
         RichText::new("Asks GitHub for the latest release. Nothing about you or your notes is sent, and nothing is installed for you.")
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
     );
     ui.horizontal(|ui| {
@@ -1103,7 +1112,7 @@ fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
         if let Some(r) = ws.updates.available.clone() {
             ui.hyperlink_to(format!("Get Quire {}", r.version), r.url);
         } else if let Some(s) = &ws.updates.status {
-            ui.add(egui::Label::new(RichText::new(s).size(12.5).color(pal.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(s).size(font::SMALL).color(pal.muted)).wrap());
         }
     });
 }
@@ -1173,7 +1182,7 @@ fn editor_settings(ui: &mut Ui, ws: &mut Workspace) {
             {
                 ui.label(
                     RichText::new(format!("The shortcut isn't available here ({why}). Quick capture is still in the command palette."))
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(ui.visuals().weak_text_color()),
                 );
             }
@@ -1302,13 +1311,13 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
         // the title and buttons on small windows. It must be fixed: a modal
         // lays out in last frame's size, so anything sized by the space left
         // (like the divider between the lists) would grow it every repaint.
-        let body_h = modal_body_height(ctx, 440.0, 170.0);
+        let body_h = modal_body_height(ctx, 440.0, 200.0);
         ui.set_width(w);
         ui.set_max_width(w);
         ui.horizontal(|ui| {
             ui.heading(format!("Version history · {title}"));
             if syncing || git_repo {
-                ui.add_space(12.0);
+                ui.add_space(space::ROOMY);
                 ui.selectable_value(&mut st.view, HistoryView::Local, "This device");
                 if syncing {
                     ui.selectable_value(&mut st.view, HistoryView::AllDevices, "All devices");
@@ -1325,7 +1334,7 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
             HistoryView::Local => "Saved automatically in the vault's .quire folder. Restoring is undoable.",
             HistoryView::Git => "The commits that changed this note.",
         };
-        ui.label(RichText::new(note).size(12.0).color(pal.muted));
+        ui.label(RichText::new(note).size(font::SMALL).color(pal.muted));
         ui.separator();
         if st.view == HistoryView::Git {
             egui::ScrollArea::vertical().id_salt("hist-git").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
@@ -1354,7 +1363,7 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                                 });
                             }
                             Some(Err(e)) => {
-                                ui.label(RichText::new(e).color(pal.danger).size(12.5));
+                                ui.label(RichText::new(e).color(pal.danger).size(font::SMALL));
                             }
                             Some(Ok(v)) if v.is_empty() => {
                                 ui.label(RichText::new("This note hasn't synced yet.").color(pal.muted));
@@ -1363,20 +1372,20 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                                 for (i, x) in v.iter().enumerate() {
                                     let date = if x.at > 0 { when(x.at, "%b %-d · %H:%M:%S") } else { "Earlier".to_string() };
                                     let device = if x.deleted { format!("{} · deleted", x.device) } else { x.device.clone() };
-                                    let r = crate::theme::row(ui, i == st.sync_selected, 40.0, pal, |painter, rect| {
+                                    let r = crate::design::parts::row(ui, &date, i == st.sync_selected, 40.0, pal, |painter, rect| {
                                         let left = rect.left() + 8.0;
                                         painter.text(
                                             egui::pos2(left, rect.top() + 12.0),
                                             egui::Align2::LEFT_CENTER,
                                             &date,
-                                            egui::FontId::proportional(13.0),
+                                            egui::FontId::proportional(font::BODY),
                                             pal.text,
                                         );
                                         painter.text(
                                             egui::pos2(left, rect.top() + 28.0),
                                             egui::Align2::LEFT_CENTER,
                                             &device,
-                                            egui::FontId::proportional(11.5),
+                                            egui::FontId::proportional(font::CAPTION),
                                             pal.muted,
                                         );
                                     });
@@ -1391,28 +1400,34 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                             let label = when(s.at_ms, "%b %-d · %H:%M:%S");
                             let prov = st.provenance.entry(i).or_insert_with(|| ws.snapshot_provenance(s));
                             let who = prov.as_ref().map(provenance_words);
-                            let r =
-                                crate::theme::row(ui, i == st.selected, if who.is_some() { 40.0 } else { 26.0 }, pal, |painter, rect| {
+                            let r = crate::design::parts::row(
+                                ui,
+                                &label,
+                                i == st.selected,
+                                if who.is_some() { 40.0 } else { 26.0 },
+                                pal,
+                                |painter, rect| {
                                     let left = rect.left() + 8.0;
                                     let y = if who.is_some() { rect.top() + 12.0 } else { rect.center().y };
                                     painter.text(
                                         egui::pos2(left, y),
                                         egui::Align2::LEFT_CENTER,
                                         &label,
-                                        egui::FontId::proportional(13.0),
+                                        egui::FontId::proportional(font::BODY),
                                         pal.text,
                                     );
                                     if let Some(w) = &who {
                                         let mut job = egui::text::LayoutJob::simple_singleline(
                                             w.clone(),
-                                            egui::FontId::proportional(11.5),
+                                            egui::FontId::proportional(font::CAPTION),
                                             pal.muted,
                                         );
                                         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
                                         let galley = painter.layout_job(job);
                                         painter.galley(egui::pos2(left, rect.top() + 28.0 - galley.size().y / 2.0), galley, pal.muted);
                                     }
-                                });
+                                },
+                            );
                             if r.clicked() {
                                 st.selected = i;
                             }
@@ -1426,10 +1441,10 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                     && let Some(Some(p)) = st.provenance.get(&st.selected)
                 {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(provenance_words(p)).size(12.5).color(pal.text));
+                        ui.label(RichText::new(provenance_words(p)).size(font::SMALL).color(pal.text));
                         if p.actor.kind != quire_app::agent::ActorKind::Human || p.accepted_from.is_some() {
                             if p.trust == quire_app::agent::Trust::Untrusted {
-                                ui.label(RichText::new("· based on untrusted content").size(12.0).color(pal.danger));
+                                ui.label(RichText::new("· based on untrusted content").size(font::SMALL).color(pal.danger));
                             }
                             if ui.small_button("Agent activity").on_hover_text("What this agent did, and undo it").clicked() {
                                 run = Some(Command::ShowAgentActivity);
@@ -1456,12 +1471,14 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                     }
                     let d = st.diffed.as_ref().expect("just set");
                     let (added, removed) = d.stats;
-                    ui.label(RichText::new(format!("Changes since this version: +{added} −{removed} lines")).size(12.0).color(pal.muted));
+                    ui.label(
+                        RichText::new(format!("Changes since this version: +{added} −{removed} lines")).size(font::SMALL).color(pal.muted),
+                    );
                     if d.lines.iter().all(|l| l.kind == DiffKind::Same) {
                         ui.label(RichText::new("Identical to the current text.").color(pal.muted));
                     }
                     // Every line, however long the diff, but only the visible rows are drawn.
-                    let font = egui::FontId::monospace(12.5);
+                    let font = egui::FontId::monospace(font::SMALL);
                     let row_h = 19.0;
                     egui::ScrollArea::vertical().id_salt("hist-diff").max_height(body_h - 44.0).auto_shrink([false, true]).show_rows(
                         ui,
@@ -1477,7 +1494,7 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                                 };
                                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
                                 let painter = ui.painter_at(rect);
-                                painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 3.0, bg);
+                                painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), radius::CHIP, bg);
                                 painter.text(
                                     egui::pos2(rect.left() + 4.0, rect.center().y),
                                     egui::Align2::LEFT_CENTER,
@@ -1488,7 +1505,11 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                             }
                         },
                     );
-                    ui.label(RichText::new("+ lines are in your current text, − lines only in this version.").size(11.0).color(pal.faint));
+                    ui.label(
+                        RichText::new("+ lines are in your current text, − lines only in this version.")
+                            .size(font::CAPTION)
+                            .color(pal.muted),
+                    );
                 }
             });
         });
@@ -1565,10 +1586,10 @@ pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut W
             RichText::new(
                 "A note in Projects/ with status, due date and owner. It appears on the project board, which is created if needed.",
             )
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Name");
             let r = ui.add(egui::TextEdit::singleline(&mut st.p.name).hint_text("Website relaunch").desired_width(260.0));
@@ -1593,9 +1614,9 @@ pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut W
             ui.end_row();
         });
         if let Some(e) = &st.error {
-            ui.label(RichText::new(e).color(pal.danger).size(12.5));
+            ui.label(RichText::new(e).color(pal.danger).size(font::SMALL));
         }
-        ui.label(RichText::new("Customise new projects by adding Templates/Project.md.").size(11.5).color(pal.faint));
+        ui.label(RichText::new("Customise new projects by adding Templates/Project.md.").size(font::CAPTION).color(pal.muted));
         ui.separator();
         ui.horizontal(|ui| {
             create |= ui.add_enabled(!st.p.name.trim().is_empty(), egui::Button::new("Create project")).clicked();
@@ -1639,10 +1660,10 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
                 "Turns notes into a folder of web pages with links, backlinks, tags and search. Put it on GitHub Pages, \
                  Netlify, Cloudflare Pages or any web server. Links to notes you don't publish become plain text.",
             )
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         egui::Grid::new("pub-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Site title");
             ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(300.0));
@@ -1677,7 +1698,7 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
                 }
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(e).color(pal.danger).size(12.5));
+                ui.label(RichText::new(e).color(pal.danger).size(font::SMALL));
             }
             None => {}
         }
@@ -1732,10 +1753,10 @@ pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut 
         });
         ui.label(
             RichText::new("Pick a folder or type a new one, e.g. Work/Clients. Leave empty for the vault root.")
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SNUG);
         let r = ui.add(egui::TextEdit::singleline(&mut st.input).hint_text("Folder").desired_width(f32::INFINITY));
         if !st.focused {
             r.request_focus();
@@ -1751,7 +1772,7 @@ pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut 
             }
         });
         if let Some(e) = &st.error {
-            ui.label(RichText::new(e).color(pal.danger).size(12.5));
+            ui.label(RichText::new(e).color(pal.danger).size(font::SMALL));
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -1762,7 +1783,7 @@ pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut 
             go |= ui.button(label).clicked();
             close |= ui.button("Cancel").clicked();
             if st.mode == FolderMode::Move {
-                ui.label(RichText::new("Links to the note keep working.").size(12.0).color(pal.muted));
+                ui.label(RichText::new("Links to the note keep working.").size(font::SMALL).color(pal.muted));
             }
         });
     });
@@ -1803,7 +1824,7 @@ const TOUR: [(&str, &str, &str); 5] = [
     ),
     (
         "Organise without a database",
-        "+ New → Project makes a project note with status and due date, and a board to drag projects across. Right-click any note or folder for more. Properties and views are still plain text.",
+        "Project… in the + menu above your files makes a project note with status and due date, and a board to drag projects across. Right-click any note or folder for more. Properties and views are still plain text.",
         "{NewProject} new project  ·  right-click a note  ·  {ShowHistory} version history",
     ),
     (
@@ -1823,23 +1844,23 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
         ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Enter)));
     modal(ctx, "quire-tour", pal).show(ctx, |ui| {
         ui.set_width(modal_width(ctx, 480.0));
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("{} of {}", *step + 1, TOUR.len())).size(11.0).color(pal.muted));
-        ui.label(RichText::new(title).size(22.0).strong().color(pal.strong));
-        ui.add_space(6.0);
-        ui.label(RichText::new(body).size(15.0).color(pal.text));
-        ui.add_space(10.0);
-        egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        ui.add_space(space::TIGHT);
+        ui.label(RichText::new(format!("{} of {}", *step + 1, TOUR.len())).size(font::CAPTION).color(pal.muted));
+        ui.label(RichText::new(title).font(crate::theme::title_font(font::HEADING)).color(pal.strong));
+        ui.add_space(space::SNUG);
+        ui.label(RichText::new(body).size(font::LEAD).color(pal.text));
+        ui.add_space(space::ROOMY);
+        egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(crate::commands_ui::fill_keys(ws, keys)).monospace().size(12.5).color(pal.accent));
+            ui.label(RichText::new(crate::commands_ui::fill_keys(ws, keys)).monospace().size(font::SMALL).color(pal.accent));
         });
         if *step == last {
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             if ui.checkbox(&mut ws.settings.check_updates, "Tell me when a new version is out (checks GitHub once a day)").changed() {
                 let _ = ws.settings.save();
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(space::ROOMY);
         ui.horizontal(|ui| {
             // Progress dots.
             for i in 0..TOUR.len() {
@@ -1849,7 +1870,7 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let next = if *step == last { "Start writing" } else { "Next" };
-                if ui.button(RichText::new(next).strong()).clicked() || right {
+                if ui.add(primary_button(next, pal)).clicked() || right {
                     if *step == last {
                         close = true;
                     } else {
@@ -1884,7 +1905,7 @@ pub(crate) fn sync_conflicts(ctx: &egui::Context, ws: &mut Workspace, pal: &Pale
                 "Your sync tool saved these as separate copies because two devices changed the same note. \
                  Merging combines both, using version history to find what changed on each side.",
             )
-            .size(12.5)
+            .size(font::SMALL)
             .color(pal.muted),
         );
         ui.separator();
@@ -1896,7 +1917,7 @@ pub(crate) fn sync_conflicts(ctx: &egui::Context, ws: &mut Workspace, pal: &Pale
                 let preview = ws.preview_copy_merge(c);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(c.original.stem()).strong());
-                    ui.label(RichText::new(format!("· {} copy · {}", c.tool, c.copy.file_name())).size(12.0).color(pal.muted));
+                    ui.label(RichText::new(format!("· {} copy · {}", c.tool, c.copy.file_name())).size(font::SMALL).color(pal.muted));
                 });
                 let summary = match &preview {
                     Some(r) if r.is_clean() => ("Merges cleanly".to_string(), pal.accent),
@@ -1910,7 +1931,7 @@ pub(crate) fn sync_conflicts(ctx: &egui::Context, ws: &mut Workspace, pal: &Pale
                     ),
                     None => ("Couldn't read one of the files".to_string(), pal.danger),
                 };
-                ui.label(RichText::new(summary.0).size(12.5).color(summary.1));
+                ui.label(RichText::new(summary.0).size(font::SMALL).color(summary.1));
                 ui.horizontal(|ui| {
                     if ui.add_enabled(preview.is_some(), egui::Button::new("Merge into original")).clicked() {
                         action = Some((i, 0));
@@ -2040,12 +2061,12 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
         p.upgrade = r.err().map(Err);
         p.list = None;
     }
-    let small = |t: &str| RichText::new(t.to_string()).size(12.0).color(pal.muted);
+    let small = |t: &str| RichText::new(t.to_string()).size(font::SMALL).color(pal.muted);
     let upgraded = p.list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.upgraded);
     match &p.list {
         None => {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(egui::Spinner::new().size(font::SMALL));
                 ui.label(small("Looking up the vault's devices…"));
             });
         }
@@ -2087,7 +2108,7 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
                         }
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(space::TIGHT);
             }
             if let Some(c) = clicked {
                 p.removing = Some(c);
@@ -2098,8 +2119,8 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
         }
     }
     if let Some((id, label)) = p.removing.clone() {
-        ui.add_space(6.0);
-        egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        ui.add_space(space::SNUG);
+        egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(format!("Remove “{label}”?")).strong()).wrap());
             ui.add(
                 egui::Label::new(small(
@@ -2128,16 +2149,16 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
                     p.pass2.clear();
                 }
                 if removing_now {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.add(egui::Spinner::new().size(font::SMALL));
                 }
             });
         });
     }
     match &p.removed {
         Some(Ok(r)) => {
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.label(RichText::new("Removed. The vault's new recovery key:").strong());
-            egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+            egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(&r.recovery_key).monospace().color(pal.strong)).wrap());
             });
             ui.add(egui::Label::new(small("Save it: the old recovery key opens only what was written before.")).wrap());
@@ -2161,7 +2182,7 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
         }
         None => {}
     }
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     if upgraded {
         ui.add(
             egui::Label::new(small(
@@ -2199,7 +2220,7 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
             }
             Some(Ok(info)) => {
                 let info = info.clone();
-                egui::Frame::NONE.fill(pal.bg).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new("Every device needs Quire 0.13 afterwards.").strong()).wrap());
                     ui.add(
                         egui::Label::new(small("Devices on Quire 0.12 or older stop syncing and say “update Quire” until they are updated. This can't be undone."))
@@ -2222,7 +2243,7 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
                             p.upgrade = None;
                         }
                         if p.upgrading.is_some() {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.add(egui::Spinner::new().size(font::SMALL));
                         }
                     });
                 });

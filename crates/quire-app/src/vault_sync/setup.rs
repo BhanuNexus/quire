@@ -15,7 +15,7 @@ pub(super) fn in_background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 's
     std::thread::Builder::new()
         .name("quire-sync-setup".into())
         .spawn(move || {
-            let _ = tx.send(f());
+            crate::dropped::unheard(tx.send(f()));
         })
         .expect("the system starts a thread");
     rx
@@ -220,6 +220,7 @@ fn create_at(
             HttpTransport::new(url.trim(), cfg.space.clone(), token.trim()).create_space(&wrapped).map_err(|e| e.to_string())?;
             // A 0.13 server: this device's own token, then the 0.13 minimum.
             if let Ok(own) = HttpTransport::enroll(url.trim(), &cfg.space, token.trim(), &cfg.device) {
+                #[expect(clippy::let_underscore_must_use, reason = "the vault works at the old level, and Settings offers the newer one")]
                 let _ = HttpTransport::new(url.trim(), cfg.space.clone(), &own).set_min_protocol(quire_sync::protocol::HARDENED_PROTOCOL);
                 own_token = Some(own);
             }
@@ -227,7 +228,7 @@ fn create_at(
         (SyncTarget::Folder(_), None) => return Err("No sync folder".into()),
     }
     store_sync_secrets(&cfg, target, &key)?;
-    remove_sync_files(root);
+    remove_sync_files(root)?;
     cfg.save(root)?;
     if let Some(own) = &own_token {
         secrets::store().set(&token_name(&cfg.space), own)?;
@@ -274,6 +275,8 @@ pub fn sync_join_at(
     };
     let keys = harden::join_keys(wrapped.as_ref(), &records, secret)?;
     let key = keys.current_raw().ok_or("no key")?.clone();
+    turn_sync_off(root)?;
+    remove_records(root)?;
     store_sync_secrets(&cfg, target, &key)?;
     harden::store_keys(&cfg.space, &keys)?;
     if let Some(own) = &own_token {
@@ -281,11 +284,9 @@ pub fn sync_join_at(
     }
     cfg.save(root)?;
     Hardening { device_token: own_token.is_some(), ..Hardening::default() }.save(root)?;
-    // A new device id: what sync did here before is not this device's.
-    journal::remove(root, state_file(&cfg));
-    let _ = std::fs::remove_file(sync_dir(root).join("folder-seq"));
-    // A new device id: a mirror from an earlier setup holds nothing to send.
-    let _ = std::fs::remove_dir_all(remote_dir(root));
+    crate::dropped::leftover(std::fs::remove_file(sync_dir(root).join("folder-seq")));
+    // A new device id: a mirror or record from an earlier setup isn't this device's.
+    crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
     Ok(())
 }
 
@@ -301,32 +302,50 @@ pub fn sync_set_remote_secret_at(root: &Path, secret: &RemoteSecret) -> Result<S
 
 /// Stop syncing the vault at `root` on this device: its sync settings,
 /// state and secrets go; notes stay as they are, and so does the copy
-/// other devices sync with.
-pub fn sync_stop_at(root: &Path) {
-    if let Some(cfg) = SyncConfig::load(root) {
-        remove_sync_secrets(&cfg.space);
-        let _ = secrets::store().delete(&harden::device_secret_name(&cfg.device));
-    }
-    remove_sync_files(root);
+/// other devices sync with. An error says whether sync is still on.
+pub fn sync_stop_at(root: &Path) -> Result<(), String> {
+    let cfg = SyncConfig::load(root);
+    turn_sync_off(root).map_err(|e| format!("{e}. This vault still syncs on this device."))?;
+    let records_removed = remove_sync_files(root);
+    let secrets_forgotten = cfg.map_or(Ok(()), |cfg| forget_sync_secrets(&cfg));
+    let problems: Vec<String> = [records_removed, secrets_forgotten].into_iter().filter_map(Result::err).collect();
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
-fn remove_sync_secrets(space: &SpaceId) {
+fn forget_sync_secrets(cfg: &SyncConfig) -> Result<(), String> {
     let store = secrets::store();
-    let _ = store.delete(&token_name(space));
-    let _ = store.delete(&key_name(space));
+    remove_sync_secrets(&cfg.space)
+        .and_then(|()| store.delete(&harden::device_secret_name(&cfg.device)))
+        .map_err(|e| format!("Sync is off on this device, but the vault's sync key is still in the {}: {e}", store.kind()))
 }
 
-/// A sync setup's files on this device: config, engine state, the S3 or
-/// WebDAV mirror.
-fn remove_sync_files(root: &Path) {
+fn remove_sync_secrets(space: &SpaceId) -> Result<(), String> {
+    let store = secrets::store();
+    store.delete(&token_name(space))?;
+    store.delete(&key_name(space))
+}
+
+fn turn_sync_off(root: &Path) -> Result<(), String> {
+    let config = sync_dir(root).join("config.json");
+    journal::gone(&config, std::fs::remove_file(&config))
+}
+
+fn remove_records(root: &Path) -> Result<(), String> {
+    ["state.json", "state-partial.json", "state-shared.json"]
+        .iter()
+        .try_for_each(|name| journal::remove(root, name))
+        .map_err(|e| format!("Sync is off on this device, but its old record is still there: {e}"))
+}
+
+fn remove_sync_files(root: &Path) -> Result<(), String> {
     let dir = sync_dir(root);
-    for name in ["state.json", "state-partial.json", "state-shared.json"] {
-        journal::remove(root, name);
+    turn_sync_off(root)?;
+    remove_records(root)?;
+    for f in ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"] {
+        crate::dropped::leftover(std::fs::remove_file(dir.join(f)));
     }
-    for f in ["config.json", "last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"] {
-        let _ = std::fs::remove_file(dir.join(f));
-    }
-    let _ = std::fs::remove_dir_all(remote_dir(root));
+    crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
+    Ok(())
 }
 
 /// Move the vault at `root` to another place (a folder, a server, S3 or WebDAV).
@@ -372,12 +391,17 @@ pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: b
     let _held = held;
     let (rk, new) = create_at(root, target, passphrase, &cfg.device_name, &cfg.selection())?;
     if new.space != cfg.space {
-        remove_sync_secrets(&cfg.space);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "keys of the vault moved away from, which nothing here reads; the new recovery key must come back"
+        )]
+        let _ = remove_sync_secrets(&cfg.space);
     }
-    if cfg.shared_state {
-        let _ = sync_share_at(root, true);
-    }
-    Ok((rk, last))
+    // The new vault stands, and its recovery key must come back: told with the last pass's problem.
+    let unshared = cfg.shared_state.then(|| sync_share_at(root, true).err()).flatten();
+    let unshared = unshared.map(|e| format!("the new vault doesn't sync vault settings yet; turn that on again: {e}"));
+    let problems: Vec<String> = last.into_iter().chain(unshared).collect();
+    Ok((rk, (!problems.is_empty()).then(|| problems.join("; "))))
 }
 
 /// A pass for `sync move` under `lock`: its problem, if any; how many

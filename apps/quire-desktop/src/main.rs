@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Quire desktop: an egui adapter over `quire-app`.
 //!
-//! Usage: `quire [VAULT_DIR]`. Without an argument the last vault is reopened.
+//! Usage: `quire [VAULT_DIR | NOTE.md | quire://LINK]`. Without an argument the last vault is reopened.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
@@ -13,19 +13,23 @@ mod agent_panel_ui;
 mod agents_settings;
 mod ai_settings_ui;
 mod app;
+mod app_links_ui;
 mod ask_ui;
 mod audio_ui;
 mod base_surface;
 #[cfg(feature = "bench")]
 mod bench;
 mod board_ui;
+mod bookmarks_ui;
 mod calendar_ui;
 mod canvas_ui;
 mod capture_key;
 mod cite_ui;
+mod clipper_ui;
 mod commands_ui;
 mod connections_ui;
 mod decor;
+mod design;
 mod diagram_ui;
 mod dialogs;
 mod drawing_edit;
@@ -42,6 +46,7 @@ mod inbox_ui;
 mod layout_check;
 mod links_out;
 // 0.12: typed links, trail, hierarchy.
+mod link_preview_ui;
 mod links_ui;
 mod lint_ui;
 mod lock_ui;
@@ -69,9 +74,10 @@ mod trust_ui;
 mod typeset_ui;
 mod view;
 mod view_ui;
+#[cfg(test)]
+mod visual;
 mod voice_ui;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Window/taskbar icon (macOS uses the bundle's .icns instead).
@@ -94,9 +100,12 @@ fn main() -> eframe::Result {
         println!("Quire {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "typeset") { "" } else { " (Lite)" });
         return Ok(());
     }
+    let start_with = app_links_ui::StartWith::from_argument(std::env::args_os().nth(1));
+    if start_with.was_taken_by_running_quire() {
+        return Ok(());
+    }
     // Quire Lite's bundled fonts are gzipped: unpack them while the window opens.
     let _ = std::thread::Builder::new().name("quire-fonts".into()).spawn(theme::unpack_fonts);
-    let vault_arg: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
     // The Linux window's application id (Wayland app id, X11 class): the desktop matches it to
     // the installed `io.github.bhanunexus.Quire.desktop` for the icon, the name and grouping
     // (the .deb, AppImage and Flatpak all name their files so). Ignored elsewhere.
@@ -113,5 +122,5 @@ fn main() -> eframe::Result {
     // Ctrl+V a paste and drop the key, so Vim's Ctrl+V (Visual block) never
     // arrived, and with an empty clipboard nothing arrived at all.
     let options = eframe::NativeOptions { viewport, clipboard_shortcuts: false, ..Default::default() };
-    eframe::run_native("Quire", options, Box::new(move |cc| Ok(Box::new(app::QuireApp::new(cc, vault_arg)))))
+    eframe::run_native("Quire", options, Box::new(move |cc| Ok(Box::new(app::QuireApp::new(cc, start_with)))))
 }

@@ -6,6 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 if [ "${1:-}" = "--uninstall" ]; then
+  [ -x "$bin/quire-cli" ] && "$bin/quire-cli" clipper off >/dev/null 2>&1 || true
   rm -f "$bin/quire" "$bin/quire-cli" "$bin/quire-ai-engine" "$data/applications/quire.desktop" "$data/icons/hicolor/256x256/apps/quire.png"
   echo "Quire removed. Your notes were not touched."
   exit 0

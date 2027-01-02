@@ -1,45 +1,30 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The `:` command line. Commands that only move or edit text are done by
-//! the state machine; the rest come back to the editor as [`Ex`].
 
 use std::ops::Range;
 
-/// A `:` command for the editor to carry out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ex {
-    /// `:w`
     Write,
-    /// `:q` (closes the note's tab)
     Quit,
-    /// `:wq`, `:x`, `ZZ`
     WriteQuit,
-    /// `:wa`
     WriteAll,
-    /// `:qa` (closes every tab)
     QuitAll,
-    /// `:wqa`, `:xa`
     WriteQuitAll,
-    /// `:s` and `:%s`: replace `pattern` (a regular expression) on these lines.
     Substitute(Substitute),
-    /// `:noh`: nothing to clear (search matches aren't highlighted).
     NoHighlight,
 }
 
-/// `:[range]s/pattern/replacement/[g][i]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Substitute {
-    /// 0-based lines, end exclusive.
     pub lines: Range<usize>,
     pub pattern: String,
-    /// In Vim's syntax: `&` is the match, `\1`… are groups.
     pub replacement: String,
     pub global: bool,
     pub ignore_case: bool,
 }
 
 impl Substitute {
-    /// The replacement in Rust `regex` syntax (`$0`, `${1}`).
     pub fn regex_replacement(&self) -> String {
         let mut out = String::new();
         let mut chars = self.replacement.chars();
@@ -64,14 +49,11 @@ impl Substitute {
         out
     }
 
-    /// The pattern in Rust `regex` syntax: Vim's `\(`, `\)`, `\|`, `\{`, `\<` and `\>`
-    /// become their regex forms.
     pub fn regex_pattern(&self) -> String {
         vim_to_regex(&self.pattern)
     }
 }
 
-/// Vim's "magic" pattern escapes to Rust regex.
 pub fn vim_to_regex(p: &str) -> String {
     let mut out = String::new();
     let mut chars = p.chars();
@@ -93,7 +75,6 @@ pub fn vim_to_regex(p: &str) -> String {
     out
 }
 
-/// What a command line asks for, before the state machine acts on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Parsed {
     Nothing,
@@ -104,18 +85,14 @@ pub(super) enum Parsed {
     Error(String),
 }
 
-/// Where a command runs: `cur` is the cursor's line, `last` the last line,
-/// `visual` the lines of the last Visual selection (for `'<,'>`).
 pub(super) struct Lines {
     pub cur: usize,
     pub last: usize,
     pub visual: Option<(usize, usize)>,
-    /// Lines of the marks `'a`–`'z` (and `'.`, `''`) for ranges like `'a,'b`.
     pub marks: Vec<(char, usize)>,
 }
 
-fn address(s: &str, at: &Lines) -> Option<(usize, usize)> {
-    // (line, bytes used); lines 0-based.
+fn line_and_bytes_of_address(s: &str, at: &Lines) -> Option<(usize, usize)> {
     let bytes = s.as_bytes();
     match bytes.first()? {
         b'.' => Some((at.cur, 1)),
@@ -135,15 +112,14 @@ fn address(s: &str, at: &Lines) -> Option<(usize, usize)> {
     }
 }
 
-/// `%`, `a,b` or `a`: the range and the rest of the command.
 fn range<'a>(s: &'a str, at: &Lines) -> (Option<(usize, usize)>, &'a str) {
     if let Some(rest) = s.strip_prefix('%') {
         return (Some((0, at.last)), rest);
     }
-    let Some((a, n)) = address(s, at) else { return (None, s) };
+    let Some((a, n)) = line_and_bytes_of_address(s, at) else { return (None, s) };
     let rest = &s[n..];
     if let Some(r2) = rest.strip_prefix(',')
-        && let Some((b, m)) = address(r2, at)
+        && let Some((b, m)) = line_and_bytes_of_address(r2, at)
     {
         return (Some((a.min(b), a.max(b))), &r2[m..]);
     }
@@ -155,7 +131,6 @@ fn substitute(rest: &str, lines: (usize, usize)) -> Parsed {
     let Some(sep) = chars.next().filter(|c| !c.is_alphanumeric() && *c != '\\' && *c != ' ') else {
         return Parsed::Error("Usage: :s/pattern/replacement/g".into());
     };
-    // Split on unescaped separators.
     let mut parts = vec![String::new()];
     let mut esc = false;
     for c in chars {
@@ -208,7 +183,6 @@ pub(super) fn parse(line: &str, at: &Lines) -> Parsed {
     if rest.is_empty() {
         return r.map_or(Parsed::Nothing, |(_, b)| Parsed::Goto(b));
     }
-    // The command's name runs to the first non-letter.
     let name_len = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
     let (name, args) = rest.split_at(name_len);
     let bang = args.starts_with('!');

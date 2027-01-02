@@ -38,6 +38,7 @@ use quire_canvas::ink::Sketch;
 use quire_canvas::{Canvas, Color, Edge, Node, NodeKind};
 
 use self::ink::{Gesture, InkSettings, InkTool, Place};
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
@@ -1031,9 +1032,9 @@ impl CanvasSurface {
         let editing_this = matches!(&self.editing, Some(Editing::EdgeLabel { id, .. }) if *id == e.id);
         if let Some(l) = e.label.as_deref().filter(|l| !l.is_empty() && !editing_this) {
             let mid = self.to_screen(rect, geom::bezier_point(&c, 0.5));
-            let g = painter.layout_no_wrap(l.to_string(), FontId::proportional(12.0 * self.zoom.clamp(0.6, 1.4)), pal.text);
+            let g = painter.layout_no_wrap(l.to_string(), FontId::proportional(font::SMALL * self.zoom.clamp(0.6, 1.4)), pal.text);
             let r = Rect::from_center_size(mid, g.size() + Vec2::new(10.0, 4.0));
-            painter.rect_filled(r, 4.0, pal.bg);
+            painter.rect_filled(r, radius::CHIP, pal.bg);
             painter.galley(r.min + Vec2::new(5.0, 2.0), g, pal.text);
         }
     }
@@ -1103,13 +1104,19 @@ impl CanvasSurface {
                 NodeKind::Link => {
                     let url = n.url.clone().unwrap_or_default();
                     let host = url.split("://").nth(1).and_then(|s| s.split('/').next()).unwrap_or(&url).to_string();
-                    clip.text(inner.min, Align2::LEFT_TOP, format!("🔗 {host}"), FontId::proportional(14.0 * z), pal.strong);
-                    clip.text(inner.min + Vec2::new(0.0, 22.0 * z), Align2::LEFT_TOP, &url, FontId::proportional(11.0 * z), pal.link);
+                    clip.text(inner.min, Align2::LEFT_TOP, format!("🔗 {host}"), FontId::proportional(font::BODY * z), pal.strong);
+                    clip.text(
+                        inner.min + Vec2::new(0.0, 22.0 * z),
+                        Align2::LEFT_TOP,
+                        &url,
+                        FontId::proportional(font::CAPTION * z),
+                        pal.link,
+                    );
                     clip.text(
                         inner.left_bottom(),
                         Align2::LEFT_BOTTOM,
                         "Double-click to open in the browser",
-                        FontId::proportional(11.0 * z),
+                        FontId::proportional(font::CAPTION * z),
                         pal.faint,
                     );
                 }
@@ -1118,7 +1125,7 @@ impl CanvasSurface {
                         inner.min,
                         Align2::LEFT_TOP,
                         format!("{} (kept as it is)", n.kind),
-                        FontId::proportional(12.0 * z),
+                        FontId::proportional(font::SMALL * z),
                         pal.muted,
                     );
                 }
@@ -1138,10 +1145,10 @@ impl CanvasSurface {
             }
         }
         if selected {
-            painter.rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(2.0, pal.accent), StrokeKind::Outside);
+            painter.rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(stroke::STRONG, pal.accent), StrokeKind::Outside);
             if self.sel.len() == 1 {
                 let h = Rect::from_center_size(r.right_bottom(), Vec2::splat(9.0));
-                painter.rect_filled(h, 2.0, pal.accent);
+                painter.rect_filled(h, radius::MARK, pal.accent);
             }
         }
     }
@@ -1158,10 +1165,10 @@ impl CanvasSurface {
                 painter.image(p.texture.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             crate::typeset_ui::Out::Pending => {
-                painter.text(inner.center(), Align2::CENTER_CENTER, "Drawing the diagram…", FontId::proportional(12.0), pal.muted);
+                painter.text(inner.center(), Align2::CENTER_CENTER, "Drawing the diagram…", FontId::proportional(font::SMALL), pal.muted);
             }
             crate::typeset_ui::Out::Failed(e) => {
-                painter.text(inner.min, Align2::LEFT_TOP, format!("Diagram error: {e}"), FontId::proportional(12.0), pal.danger);
+                painter.text(inner.min, Align2::LEFT_TOP, format!("Diagram error: {e}"), FontId::proportional(font::SMALL), pal.danger);
             }
         }
         true
@@ -1184,13 +1191,19 @@ impl CanvasSurface {
                     g.paint(painter, Place { origin: r.min, scale }, pal);
                 }
             } else {
-                painter.text(inner.min, Align2::LEFT_TOP, format!("Missing drawing: {file}"), FontId::proportional(12.0 * z), pal.warn);
+                painter.text(
+                    inner.min,
+                    Align2::LEFT_TOP,
+                    format!("Missing drawing: {file}"),
+                    FontId::proportional(font::SMALL * z),
+                    pal.warn,
+                );
             }
             return;
         }
         let exists = ws.vault().is_some_and(|v| v.exists(&path));
         if !exists {
-            painter.text(inner.min, Align2::LEFT_TOP, format!("Missing: {file}"), FontId::proportional(13.0 * z), pal.warn);
+            painter.text(inner.min, Align2::LEFT_TOP, format!("Missing: {file}"), FontId::proportional(font::BODY * z), pal.warn);
             return;
         }
         let title_h = 22.0 * z;
@@ -1198,7 +1211,7 @@ impl CanvasSurface {
             inner.min,
             Align2::LEFT_TOP,
             format!("{}{}", path.file_name(), n.subpath.as_deref().unwrap_or_default()),
-            FontId::new(13.0 * z, egui::FontFamily::Name(crate::theme::BOLD.into())),
+            FontId::new(font::BODY * z, egui::FontFamily::Name(crate::theme::BOLD.into())),
             pal.muted,
         );
         let body = Rect::from_min_max(inner.min + Vec2::new(0.0, title_h), inner.max);
@@ -1228,10 +1241,10 @@ impl CanvasSurface {
                     painter.image(t.id(), rr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     return;
                 }
-                painter.text(body.center(), Align2::CENTER_CENTER, "PDF", FontId::proportional(28.0 * z), pal.faint);
+                painter.text(body.center(), Align2::CENTER_CENTER, "PDF", FontId::proportional(font::DISPLAY * z), pal.faint);
             }
             _ => {
-                painter.text(body.center(), Align2::CENTER_CENTER, ext.to_uppercase(), FontId::proportional(22.0 * z), pal.faint);
+                painter.text(body.center(), Align2::CENTER_CENTER, ext.to_uppercase(), FontId::proportional(font::HEADING * z), pal.faint);
             }
         }
     }
@@ -1242,9 +1255,9 @@ impl CanvasSurface {
         // One row (two on a narrow window): card tools give way to the ink
         // options while drawing.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = space::TIGHT;
             for (m, icon, tip) in [(Mode::Select, "⬉", "Select (V)"), (Mode::Hand, "✋", "Move the view (H, or hold Space)")] {
-                if ui.selectable_label(self.mode == m, RichText::new(icon).size(15.0)).on_hover_text(tip).clicked() {
+                if ui.selectable_label(self.mode == m, RichText::new(icon).size(font::LEAD)).on_hover_text(tip).clicked() {
                     self.mode = m;
                 }
             }
@@ -1345,7 +1358,7 @@ impl CanvasSurface {
                 }
             }
             if self.dirty {
-                ui.label(RichText::new("●").color(pal.faint)).on_hover_text("Saving…");
+                ui.label(RichText::new("●").color(pal.muted)).on_hover_text("Saving…");
             }
         });
     }
@@ -1389,7 +1402,7 @@ impl CanvasSurface {
                     if ui.button("Cancel").clicked() {
                         close = true;
                     }
-                    ui.label(RichText::new("Notes show their first lines; PDFs their first page.").size(11.0).color(pal.muted));
+                    ui.label(RichText::new("Notes show their first lines; PDFs their first page.").size(font::CAPTION).color(pal.muted));
                 });
             });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -1531,8 +1544,8 @@ impl CanvasSurface {
         };
         let id = Id::unique(("quire-canvas-edit", self.path.as_str()));
         let font = FontId::proportional((14.0 * z).clamp(9.0, 40.0));
-        ui.painter().rect_filled(area.expand(4.0), 4.0, pal.raised);
-        ui.painter().rect_stroke(area.expand(4.0), 4.0, Stroke::new(1.0, pal.accent), StrokeKind::Outside);
+        ui.painter().rect_filled(area.expand(4.0), radius::CHIP, pal.raised);
+        ui.painter().rect_stroke(area.expand(4.0), radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent), StrokeKind::Outside);
         let te = if multiline { egui::TextEdit::multiline(buf) } else { egui::TextEdit::singleline(buf) };
         let r = ui.put(area, te.id(id).font(font).frame(egui::Frame::NONE).desired_width(area.width()).text_color(pal.text));
         if !r.has_focus() && !r.lost_focus() {
@@ -1555,7 +1568,7 @@ impl CanvasSurface {
             self.fit(rect);
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, pal.bg);
+        painter.rect_filled(rect, radius::SQUARE, pal.bg);
         if self.grid {
             self.paint_grid(&painter, rect, pal);
         }
@@ -1634,7 +1647,7 @@ impl CanvasSurface {
             for s in Side::ALL {
                 let p = self.to_screen(rect, s.anchor(r));
                 painter.circle_filled(p, 5.0, pal.bg);
-                painter.circle_stroke(p, 5.0, Stroke::new(1.5, pal.accent));
+                painter.circle_stroke(p, 5.0, Stroke::new(stroke::REGULAR, pal.accent));
             }
         }
 
@@ -1759,8 +1772,8 @@ impl CanvasSurface {
                 if let Some(p) = pointer {
                     let a = self.to_screen(rect, *start);
                     let r = Rect::from_two_pos(a, p);
-                    painter.rect_filled(r, 2.0, pal.selection.gamma_multiply(0.35));
-                    painter.rect_stroke(r, 2.0, Stroke::new(1.0, pal.accent), StrokeKind::Inside);
+                    painter.rect_filled(r, radius::MARK, pal.selection.gamma_multiply(0.35));
+                    painter.rect_stroke(r, radius::MARK, Stroke::new(stroke::HAIRLINE, pal.accent), StrokeKind::Inside);
                 }
             }
             Some(Drag::Connect { from, side, to }) => {
@@ -1771,7 +1784,7 @@ impl CanvasSurface {
                         None => geom::curve(n.rect(), Some(*side), geom::Rect::new(to.0, to.1, 0.0, 0.0), None),
                     };
                     let pts: Vec<Pos2> = geom::flatten(&c, 24).into_iter().map(|p| self.to_screen(rect, p)).collect();
-                    painter.add(egui::Shape::line(pts, Stroke::new(2.0, pal.accent)));
+                    painter.add(egui::Shape::line(pts, Stroke::new(stroke::STRONG, pal.accent)));
                 }
             }
             Some(Drag::Ink { node, gesture, .. }) if self.canvas.node(node).is_some_and(|n| n.width <= 1) => {
@@ -1788,7 +1801,7 @@ impl CanvasSurface {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 "Double-click to add a card · drag from a card's side to connect · P to draw",
-                FontId::proportional(15.0),
+                FontId::proportional(font::LEAD),
                 pal.muted,
             );
         }
@@ -2231,7 +2244,7 @@ impl Surface for CanvasSurface {
             let mut out = PanelOut::default();
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.3);
-                ui.label(RichText::new(self.path.file_name()).size(20.0).color(pal.strong));
+                ui.label(RichText::new(self.path.file_name()).size(font::HEADING).color(pal.strong));
                 ui.label(RichText::new(format!("This canvas can't be read: {e}")).color(pal.muted));
                 ui.label(RichText::new("Quire won't change the file. Open it as text to fix it.").color(pal.muted));
                 if ui.button("Open as text").clicked() {
@@ -2242,7 +2255,7 @@ impl Surface for CanvasSurface {
         }
         let rect_hint = ui.available_rect_before_wrap();
         let canvas_rect = Rect::from_min_max(rect_hint.min + Vec2::new(0.0, 36.0), rect_hint.max);
-        egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.panel).inner_margin(inset::TOOLBAR).show(ui, |ui| {
             self.toolbar(ui, Some(canvas_rect), pal);
         });
         let out = self.canvas_area(ui, ws, pal);

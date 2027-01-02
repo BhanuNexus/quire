@@ -9,6 +9,7 @@
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
+use crate::design::tokens::{font, radius, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 use crate::typeset_ui::{Job, Out, Picture};
@@ -128,9 +129,9 @@ fn corner_button(ui: &Ui, r: Rect, id: Id, text: &str, tip: &str, pal: &Palette)
     let resp = ui.interact(r, id, Sense::click()).on_hover_text(tip);
     let fill = if resp.hovered() { pal.hover } else { pal.panel };
     let p = ui.painter();
-    p.rect_filled(r, 4.0, fill.gamma_multiply(0.95));
-    p.rect_stroke(r, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-    p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), pal.text);
+    p.rect_filled(r, radius::CHIP, fill.gamma_multiply(0.95));
+    p.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(font::SMALL), pal.text);
     resp.clicked()
 }
 
@@ -167,7 +168,7 @@ pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Pale
     let texture = sharp_texture(ctx, id, pic, &job, shown.width() / pic.size.x.max(1.0));
     painter.image(texture, shown, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     if !pan.is_default() {
-        painter.rect_stroke(frame, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        painter.rect_stroke(frame, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
     }
     let mut asked = None;
     // Buttons on the top-right corner while the pointer is over the diagram.
@@ -223,14 +224,14 @@ impl OverlayView for DiagramOverlay {
         let out = crate::typeset_ui::request(ctx, &job);
         egui::Area::new(Id::unique("quire-diagram-full")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (area, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
-            ui.painter().rect_filled(area, 0.0, pal.bg);
+            ui.painter().rect_filled(area, radius::SQUARE, pal.bg);
             let bar = Rect::from_min_size(area.min, Vec2::new(area.width(), 40.0));
-            ui.painter().rect_filled(bar, 0.0, pal.panel);
+            ui.painter().rect_filled(bar, radius::SQUARE, pal.panel);
             ui.painter().text(
                 Pos2::new(bar.left() + 16.0, bar.center().y),
                 egui::Align2::LEFT_CENTER,
                 "Diagram · drag to move · wheel to zoom · double-click to reset · Escape to close",
-                egui::FontId::proportional(13.0),
+                egui::FontId::proportional(font::BODY),
                 pal.muted,
             );
             let close = Rect::from_min_size(Pos2::new(bar.right() - 76.0, bar.top() + 7.0), Vec2::new(64.0, 26.0));
@@ -275,7 +276,7 @@ impl OverlayView for DiagramOverlay {
                         frame.center(),
                         egui::Align2::CENTER_CENTER,
                         "Drawing diagram…",
-                        egui::FontId::proportional(15.0),
+                        egui::FontId::proportional(font::LEAD),
                         pal.faint,
                     );
                 }
@@ -284,7 +285,7 @@ impl OverlayView for DiagramOverlay {
                         frame.center(),
                         egui::Align2::CENTER_CENTER,
                         format!("Diagram not drawn: {e}"),
-                        egui::FontId::proportional(14.0),
+                        egui::FontId::proportional(font::BODY),
                         pal.danger,
                     );
                 }

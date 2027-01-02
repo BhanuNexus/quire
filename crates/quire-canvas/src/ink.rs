@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Ink: hand-drawn strokes and shapes stored as SVG
-//! (`attachments/<canvas>-ink-<n>.svg`, docs/formats/canvas.md).
-//!
-//! Each stroke is a filled `<path>` outline that any SVG viewer draws, with
-//! the input points kept in `data-quire-points="x,y,p;…"` and the tool in
-//! `data-quire-tool`, so Quire can edit strokes later. Shapes are plain SVG
-//! elements marked `data-quire-shape`. Elements Quire didn't write are kept
-//! as they are.
-//!
-//! Input goes through [`simplify`] (Ramer–Douglas–Peucker, ε 0.5) when a
-//! stroke ends; drawing smooths the kept points with Catmull–Rom
-//! ([`smooth`]) and builds a perfect-freehand-style outline whose width
-//! follows the pressure ([`outline`]).
 
 use std::fmt::Write as _;
 
@@ -38,7 +25,6 @@ impl Tool {
         Self::ALL.into_iter().find(|t| t.name() == s)
     }
 
-    /// The default width in canvas units.
     pub const fn default_size(self) -> f32 {
         match self {
             Self::Pen => 3.0,
@@ -47,7 +33,6 @@ impl Tool {
         }
     }
 
-    /// How much pressure thins the line (0 = not at all).
     pub const fn thinning(self) -> f32 {
         match self {
             Self::Pen => 0.6,
@@ -63,7 +48,6 @@ impl Tool {
     }
 }
 
-/// An input point: position and pen pressure (0–1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -77,12 +61,10 @@ impl Point {
     }
 }
 
-/// `x,y,p;x,y,p…` with two decimals.
 pub fn encode_points(points: &[Point]) -> String {
     points.iter().map(|p| format!("{:.2},{:.2},{:.2}", p.x, p.y, p.pressure)).collect::<Vec<_>>().join(";")
 }
 
-/// The inverse of [`encode_points`]; malformed points are skipped.
 pub fn decode_points(s: &str) -> Vec<Point> {
     s.split(';')
         .filter_map(|t| {
@@ -93,8 +75,6 @@ pub fn decode_points(s: &str) -> Vec<Point> {
         .collect()
 }
 
-/// Ramer–Douglas–Peucker: drop points within `epsilon` of the line through
-/// their neighbours. The first and last points stay.
 pub fn simplify(points: &[Point], epsilon: f32) -> Vec<Point> {
     if points.len() < 3 {
         return points.to_vec();
@@ -121,8 +101,6 @@ pub fn simplify(points: &[Point], epsilon: f32) -> Vec<Point> {
     points.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
 }
 
-/// Catmull–Rom through the points, `steps` segments between each pair
-/// (pressure is interpolated linearly).
 pub fn smooth(points: &[Point], steps: usize) -> Vec<Point> {
     if points.len() < 3 || steps < 2 {
         return points.to_vec();
@@ -149,14 +127,11 @@ pub fn smooth(points: &[Point], steps: usize) -> Vec<Point> {
     out
 }
 
-/// The radius at a point: `size / 2`, thinned by low pressure.
 fn radius(size: f32, thinning: f32, pressure: f32) -> f32 {
     let p = pressure.clamp(0.0, 1.0);
     (size * (0.5 - thinning * (0.5 - p))).max(size * 0.12).max(0.25)
 }
 
-/// One point of a stroke drawn as a ribbon: its centre, its left and right
-/// edges and its radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RibbonPoint {
     pub center: (f32, f32),
@@ -165,10 +140,11 @@ pub struct RibbonPoint {
     pub radius: f32,
 }
 
-/// A stroke as a ribbon (smoothed, repeated points dropped): what the
-/// outline is made of, and what a UI draws as triangles plus round ends.
+const SEGMENTS_BETWEEN_POINTS: usize = 4;
+const CAP_SEGMENTS: u8 = 8;
+
 pub fn ribbon(points: &[Point], size: f32, thinning: f32) -> Vec<RibbonPoint> {
-    let pts = smooth(points, 4);
+    let pts = smooth(points, SEGMENTS_BETWEEN_POINTS);
     let mut p: Vec<Point> = Vec::with_capacity(pts.len());
     for q in pts {
         if p.last().is_none_or(|l: &Point| (l.x - q.x).hypot(l.y - q.y) > 0.01) {
@@ -194,36 +170,30 @@ pub fn ribbon(points: &[Point], size: f32, thinning: f32) -> Vec<RibbonPoint> {
         .collect()
 }
 
-/// The filled outline of a stroke (a closed polygon), in the style of
-/// perfect-freehand: each point offset left and right by its radius, with
-/// round caps. The points are smoothed first.
 pub fn outline(points: &[Point], size: f32, thinning: f32) -> Vec<(f32, f32)> {
     let rib = ribbon(points, size, thinning);
     let (Some(first), Some(last)) = (rib.first(), rib.last()) else { return Vec::new() };
-    // Half a circle from angle `from`, turning towards the stroke's outside.
-    let cap = |c: (f32, f32), r: f32, from: f32, out: &mut Vec<(f32, f32)>| {
-        for k in 0..=8 {
-            let a = from - std::f32::consts::PI * k as f32 / 8.0;
+    let round_cap = |c: (f32, f32), r: f32, from: f32, out: &mut Vec<(f32, f32)>| {
+        for k in 0..=CAP_SEGMENTS {
+            let a = from - std::f32::consts::PI * f32::from(k) / f32::from(CAP_SEGMENTS);
             out.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
         }
     };
     let angle = |p: &RibbonPoint| (p.left.1 - p.center.1).atan2(p.left.0 - p.center.0);
     if rib.len() == 1 {
         let mut out = Vec::new();
-        cap(first.center, first.radius, 0.0, &mut out);
-        cap(first.center, first.radius, std::f32::consts::PI, &mut out);
+        round_cap(first.center, first.radius, 0.0, &mut out);
+        round_cap(first.center, first.radius, std::f32::consts::PI, &mut out);
         return out;
     }
-    let mut out = Vec::with_capacity(2 * rib.len() + 18);
+    let mut out = Vec::with_capacity(2 * (rib.len() + usize::from(CAP_SEGMENTS) + 1));
     out.extend(rib.iter().map(|p| p.left));
-    // End cap: from the left edge round the tip to the right edge.
-    cap(last.center, last.radius, angle(last), &mut out);
+    round_cap(last.center, last.radius, angle(last), &mut out);
     out.extend(rib.iter().rev().map(|p| p.right));
-    cap(first.center, first.radius, angle(first) + std::f32::consts::PI, &mut out);
+    round_cap(first.center, first.radius, angle(first) + std::f32::consts::PI, &mut out);
     out
 }
 
-/// SVG path data for a closed outline: quadratic curves through midpoints.
 pub fn path_data(poly: &[(f32, f32)]) -> String {
     let Some(&(x0, y0)) = poly.first() else { return String::new() };
     let mut d = format!("M{x0:.2} {y0:.2}");
@@ -239,7 +209,6 @@ pub fn path_data(poly: &[(f32, f32)]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub tool: Tool,
-    /// `#rrggbb`.
     pub color: String,
     pub size: f32,
     pub points: Vec<Point>,
@@ -250,7 +219,6 @@ impl Stroke {
         outline(&self.points, self.size, self.tool.thinning())
     }
 
-    /// Whether a circle at `p` of radius `r` touches the stroke.
     pub fn hit(&self, p: (f32, f32), r: f32) -> bool {
         let reach = r + self.size / 2.0;
         match self.points.as_slice() {
@@ -286,7 +254,6 @@ impl ShapeKind {
     }
 }
 
-/// A shape between two corners (rect, ellipse) or two ends (line, arrow).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     pub kind: ShapeKind,
@@ -297,7 +264,6 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The two lines of an arrow's head at `to`.
     pub fn arrow_head(&self) -> [(f32, f32); 2] {
         let (dx, dy) = (self.to.0 - self.from.0, self.to.1 - self.from.1);
         let len = dx.hypot(dy).max(f32::EPSILON);
@@ -330,12 +296,10 @@ impl Shape {
 pub enum Item {
     Stroke(Stroke),
     Shape(Shape),
-    /// An element Quire didn't write, kept verbatim.
     Raw(String),
 }
 
 impl Item {
-    /// Bounds of what it draws (raw elements have none).
     pub fn bounds(&self) -> Option<crate::geom::Rect> {
         use crate::geom::Rect;
         match self {
@@ -374,7 +338,6 @@ impl Item {
     }
 }
 
-/// A sketch: what one ink SVG holds.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sketch {
     pub width: f32,
@@ -382,18 +345,13 @@ pub struct Sketch {
     pub items: Vec<Item>,
 }
 
-/// The default ink colour (drawn light on a dark theme).
 pub const INK: &str = "#1e1e1e";
 
 impl Sketch {
-    /// The bounds of everything drawn.
     pub fn content_bounds(&self) -> Option<crate::geom::Rect> {
         self.items.iter().filter_map(Item::bounds).reduce(crate::geom::Rect::union)
     }
 
-    /// Grow (or shrink) the drawing area to its content plus `pad`, moving
-    /// everything so it starts at `pad`. Returns how far the content moved,
-    /// which is how far the node's position moves the other way.
     pub fn fit(&mut self, pad: f32) -> (f32, f32) {
         let Some(b) = self.content_bounds() else { return (0.0, 0.0) };
         let (dx, dy) = (pad - b.x, pad - b.y);
@@ -410,13 +368,11 @@ fn unesc(s: &str) -> String {
     s.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// A colour attribute value, or the default ink.
 fn color_attr(c: &str) -> String {
     let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
     if ok { c.to_ascii_lowercase() } else { INK.into() }
 }
 
-/// The SVG file for a sketch.
 pub fn to_svg(s: &Sketch) -> String {
     let (w, h) = (s.width.max(1.0), s.height.max(1.0));
     let mut out = format!(
@@ -482,7 +438,6 @@ pub fn to_svg(s: &Sketch) -> String {
     out
 }
 
-/// A tag found by the scanner.
 struct Tag<'a> {
     name: &'a str,
     attrs: Vec<(&'a str, String)>,
@@ -502,8 +457,6 @@ impl Tag<'_> {
     }
 }
 
-/// The next tag at or after `from`; comments, declarations and processing
-/// instructions are skipped. `None` at the end or on broken markup.
 fn next_tag(s: &str, from: usize) -> Option<Tag<'_>> {
     let mut at = from;
     loop {
@@ -519,7 +472,6 @@ fn next_tag(s: &str, from: usize) -> Option<Tag<'_>> {
         }
         let closing = rest.starts_with("</");
         let body_start = lt + if closing { 2 } else { 1 };
-        // Find the end of the tag, skipping `>` inside quoted values.
         let mut quote = None;
         let mut gt = None;
         for (i, ch) in s[body_start..].char_indices() {
@@ -556,7 +508,6 @@ fn next_tag(s: &str, from: usize) -> Option<Tag<'_>> {
     }
 }
 
-/// Read a sketch. Elements Quire doesn't recognise are kept as [`Item::Raw`].
 pub fn parse_svg(text: &str) -> Result<Sketch, String> {
     let mut at = 0;
     let root = loop {
@@ -584,7 +535,6 @@ pub fn parse_svg(text: &str) -> Result<Sketch, String> {
             at = t.end;
             continue;
         }
-        // The element's full text, including children.
         let end = if t.self_closing { t.end } else { element_end(text, &t).ok_or("the SVG file is cut off")? };
         let raw = || Item::Raw(text[t.start..end].to_string());
         let item = if let Some(tool) = t.attr("data-quire-tool").and_then(Tool::from_name) {
@@ -619,7 +569,6 @@ pub fn parse_svg(text: &str) -> Result<Sketch, String> {
     }
 }
 
-/// Where element `t`'s closing tag ends (nested elements of the same name counted).
 fn element_end(s: &str, t: &Tag<'_>) -> Option<usize> {
     let mut depth = 1;
     let mut at = t.end;
@@ -637,13 +586,11 @@ fn element_end(s: &str, t: &Tag<'_>) -> Option<usize> {
     Some(at)
 }
 
-/// Samples per pixel side when rasterizing.
-const S: usize = 4;
+const SAMPLES_PER_PIXEL_SIDE: usize = 4;
+const MAX_RASTER_SIDE: u16 = 2000;
 
-/// A polygon to fill: its points, colour and opacity.
 type Fill = (Vec<(f32, f32)>, (u8, u8, u8), f32);
 
-/// A thick line from `a` to `b` as a quad.
 fn segment(a: (f32, f32), b: (f32, f32), w: f32) -> Vec<(f32, f32)> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len = dx.hypot(dy).max(1e-3);
@@ -657,7 +604,6 @@ fn rgb(c: &str) -> (u8, u8, u8) {
     (ch(0), ch(2), ch(4))
 }
 
-/// What a sketch fills, in sketch units.
 fn fills(sk: &Sketch) -> Vec<Fill> {
     let mut out = Vec::new();
     for item in &sk.items {
@@ -695,13 +641,10 @@ fn fills(sk: &Sketch) -> Vec<Fill> {
     out
 }
 
-/// Draw a sketch into RGBA pixels on white, `scale` pixels per unit
-/// (anti-aliased, 4 × 4 samples a pixel). For showing sketches as pictures
-/// (embedded in notes); the size is capped at 2,000 pixels a side.
 pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
-    let scale = scale.min(2000.0 / sk.width.max(sk.height).max(1.0)).max(0.01);
-    let w = ((sk.width * scale).ceil() as u32).clamp(1, 2000);
-    let h = ((sk.height * scale).ceil() as u32).clamp(1, 2000);
+    let scale = scale.min(f32::from(MAX_RASTER_SIDE) / sk.width.max(sk.height).max(1.0)).max(0.01);
+    let w = ((sk.width * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE.into());
+    let h = ((sk.height * scale).ceil() as u32).clamp(1, MAX_RASTER_SIDE.into());
     let mut px = vec![255u8; (w * h * 4) as usize];
     let mut cover = vec![0u8; w as usize];
     for (poly, rgb, opacity) in fills(sk) {
@@ -715,30 +658,30 @@ pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
         for y in y0..y1 {
             cover.fill(0);
             let mut touched = false;
-            for sy in 0..S {
-                let fy = y as f32 + (sy as f32 + 0.5) / S as f32;
-                // Crossings with their winding direction (non-zero rule).
-                let mut xs: Vec<(f32, i32)> = Vec::new();
+            for sy in 0..SAMPLES_PER_PIXEL_SIDE {
+                let fy = y as f32 + (sy as f32 + 0.5) / SAMPLES_PER_PIXEL_SIDE as f32;
+                let mut crossings: Vec<(f32, i32)> = Vec::new();
                 for i in 0..pts.len() {
                     let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
                     if (a.1 <= fy) != (b.1 <= fy) {
                         let t = (fy - a.1) / (b.1 - a.1);
-                        xs.push((a.0 + t * (b.0 - a.0), if b.1 > a.1 { 1 } else { -1 }));
+                        crossings.push((a.0 + t * (b.0 - a.0), if b.1 > a.1 { 1 } else { -1 }));
                     }
                 }
-                xs.sort_by(|p, q| p.0.total_cmp(&q.0));
-                let mut wind = 0;
-                for k in 0..xs.len().saturating_sub(1) {
-                    wind += xs[k].1;
-                    if wind == 0 {
+                crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let mut winding = 0;
+                for k in 0..crossings.len().saturating_sub(1) {
+                    winding += crossings[k].1;
+                    if winding == 0 {
                         continue;
                     }
                     let (sx0, sx1) = (
-                        (xs[k].0 * S as f32).round().max(0.0) as usize,
-                        ((xs[k + 1].0 * S as f32).round().max(0.0) as usize).min(w as usize * S),
+                        (crossings[k].0 * SAMPLES_PER_PIXEL_SIDE as f32).round().max(0.0) as usize,
+                        ((crossings[k + 1].0 * SAMPLES_PER_PIXEL_SIDE as f32).round().max(0.0) as usize)
+                            .min(w as usize * SAMPLES_PER_PIXEL_SIDE),
                     );
                     for sx in sx0..sx1 {
-                        cover[sx / S] = cover[sx / S].saturating_add(1);
+                        cover[sx / SAMPLES_PER_PIXEL_SIDE] = cover[sx / SAMPLES_PER_PIXEL_SIDE].saturating_add(1);
                         touched = true;
                     }
                 }
@@ -750,7 +693,7 @@ pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
                 if *c == 0 {
                     continue;
                 }
-                let a = opacity * f32::from(*c) / (S * S) as f32;
+                let a = opacity * f32::from(*c) / (SAMPLES_PER_PIXEL_SIDE * SAMPLES_PER_PIXEL_SIDE) as f32;
                 let i = ((y * w) as usize + x) * 4;
                 for (k, v) in rgb.into_iter().enumerate() {
                     let old = f32::from(px[i + k]);
@@ -762,7 +705,6 @@ pub fn rasterize(sk: &Sketch, scale: f32) -> (u32, u32, Vec<u8>) {
     (w, h, px)
 }
 
-/// An empty sketch file (for "Insert sketch").
 pub fn empty_svg(width: f32, height: f32) -> String {
     to_svg(&Sketch { width, height, items: Vec::new() })
 }

@@ -279,12 +279,10 @@ impl Workspace {
         let note = path.as_ref().map_or_default(|p| p.as_str().to_string());
         for (old, new) in &add.renames {
             if self.features.srs.states.contains_key(old) {
-                let ev = ReviewEvent::rename(old, new, &note, at, &device);
-                if let Some(vault) = self.vault() {
-                    let _ = vault.storage().append_line(&log_path(self), &ev.to_line());
-                }
-                if let Some(s) = self.features.srs.states.remove(old) {
-                    self.features.srs.states.insert(new.clone(), s);
+                // Not in the log: the cards stay as they are, or their schedule is gone at the next start.
+                if let Err(e) = rename_card(self, old, new, &ReviewEvent::rename(old, new, &note, at, &device)) {
+                    self.notify(NoticeLevel::Error, format!("Didn't give the cards ids: their review history couldn't be saved ({e})"));
+                    return 0;
                 }
             }
         }
@@ -294,6 +292,16 @@ impl Workspace {
         }
         n
     }
+}
+
+fn rename_card(ws: &mut Workspace, old: &str, new: &str, ev: &ReviewEvent) -> Result<(), quire_vault::VaultError> {
+    if let Some(vault) = ws.vault() {
+        vault.storage().append_line(&log_path(ws), &ev.to_line())?;
+    }
+    if let Some(s) = ws.features.srs.states.remove(old) {
+        ws.features.srs.states.insert(new.to_string(), s);
+    }
+    Ok(())
 }
 
 /// Unix ms at the end of today, local time.
@@ -332,7 +340,7 @@ pub(crate) fn track_edits(ws: &mut Workspace) {
             }
         }
     }
-    ws.features.srs.known = now;
+    let known = std::mem::replace(&mut ws.features.srs.known, now);
     if renames.is_empty() {
         return;
     }
@@ -342,11 +350,15 @@ pub(crate) fn track_edits(ws: &mut Workspace) {
     let device = ws.device().id.clone();
     for (path, from, to) in renames {
         let ev = ReviewEvent::rename(&from, &to, path.as_str(), at, &device);
-        if let Some(vault) = ws.vault() {
-            let _ = vault.storage().append_line(&log_path(ws), &ev.to_line());
-        }
-        if let Some(s) = ws.features.srs.states.remove(&from) {
-            ws.features.srs.states.insert(to, s);
+        if let Err(e) = rename_card(ws, &from, &to, &ev) {
+            if let Some(vault) = ws.vault() {
+                vault.tell_once(&log_path(ws), || {
+                    format!("An edited card in {} counts as new for now: its review history couldn't be saved ({e}).", path.stem())
+                });
+            }
+            if let Some(old) = known.get(&path) {
+                ws.features.srs.known.insert(path, old.clone());
+            }
         }
     }
 }
@@ -405,5 +417,42 @@ mod tests {
         assert!(w.features.srs.states.contains_key(&new_id) && !w.features.srs.states.contains_key(&id));
         load(&mut w);
         assert!(w.features.srs.states.contains_key(&new_id), "the rename is in the log");
+    }
+
+    #[test]
+    fn review_history_that_cant_be_saved_is_told_and_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = |q: &str| format!("---\nsrs: true\n---\n{q} :: Energy currency\nThe ==nucleus== holds DNA.\n");
+        std::fs::write(dir.path().join("Bio.md"), card("What is ATP?")).unwrap();
+        let mut w = Workspace::new(crate::Settings::default());
+        w.open_vault(dir.path()).unwrap();
+        w.index().flush();
+        load(&mut w);
+        track_edits(&mut w);
+        w.srs_start(None);
+        w.srs_answer(Rating::Easy);
+        w.srs_answer(Rating::Easy);
+        let id = w.srs_cards()[0].card.id.clone();
+        let log = dir.path().join(log_path(&w).as_str());
+        let kept = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir_all(&log).unwrap();
+        let edit = |w: &mut Workspace, q: &str| {
+            w.index().upsert("Bio.md".into(), card(q));
+            w.index().flush();
+            track_edits(w);
+        };
+        edit(&mut w, "What is ATP??");
+        assert!(w.features.srs.states.contains_key(&id));
+        assert!(w.vault().unwrap().take_history_trouble().is_some_and(|t| t.contains("review history couldn't be saved")));
+        w.open_note(&"Bio.md".into()).unwrap();
+        w.active_doc_mut().unwrap().replace_minimally(&card("What is ATP?"));
+        assert_eq!(w.srs_add_ids(), 0);
+        assert!(!w.active_doc().unwrap().text().contains('^'), "no ids without the history");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, kept).unwrap();
+        edit(&mut w, "What is ATP???");
+        let new_id = w.srs_cards()[0].card.id.clone();
+        assert!(w.features.srs.states.contains_key(&new_id) && !w.features.srs.states.contains_key(&id));
     }
 }

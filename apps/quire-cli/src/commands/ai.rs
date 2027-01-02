@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! On-device AI and the wiki loop from the command line (`docs/design/0.9.md` §D.2, §D.7).
-//!
-//! * `quire-cli ai models | download <id> | install <file>… | delete <id> | engine`
-//! * `quire-cli ingest <vault> <source|url> [--yes] [--dry-run]`
 
 use quire_base::dates;
 use std::io::{IsTerminal, Write};
@@ -13,6 +9,7 @@ use std::sync::Arc;
 use quire_ai::catalog::{Catalog, human_size};
 use quire_ai::download::{Control, Downloader, Installed1, Progress, install_from_files_if};
 use quire_app::agent::{Actor, AgentStore, SystemClock, Via};
+use quire_app::ai::installed as every_file_is_installed;
 use quire_app::intel::chat::{CancelFlag, Locality};
 use quire_app::vault::NotePath;
 use quire_assistant::wiki::{Ingest, IngestEvent, estimate, ingest};
@@ -42,11 +39,9 @@ fn models_dir() -> Result<PathBuf, String> {
     quire_app::ai::models_dir().ok_or_else(|| "no folder for models on this system".to_string())
 }
 
-/// While the pack is off (`[ai_local] pack`, `docs/design/0.14-local-ai.md` §3.8).
 const PACK_OFF: &str = "on-device AI is off: `quire-cli ai download <id>` turns it on for that model, \
      or use Settings → AI → On this computer. Nothing is downloaded until then.";
 
-/// Voice models stay behind the experimental switch (0.14).
 fn voice_needs_experimental() -> String {
     format!(
         "voice transcription on this computer is experimental: tick Settings → AI → On this computer → Advanced → \
@@ -55,22 +50,16 @@ fn voice_needs_experimental() -> String {
     )
 }
 
-/// `download` and `install` are explicit acts: they turn the pack on before
-/// anything downloads (clearing what was ticked under 0.9–0.13); voice models
-/// still need the experimental switch. The model itself is chosen only once
-/// it is installed and verified ([`choose`]).
-fn allow(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
+fn turn_pack_on_before_downloading(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
     let mut settings = super::load_settings();
-    if allow_in(&mut settings.ai_local, entry)? {
+    let settings_changed = turn_pack_on_in(&mut settings.ai_local, entry)?;
+    if settings_changed {
         settings.save().map_err(|e| format!("couldn't save the settings, so nothing was downloaded: {e}"))?;
     }
     Ok(())
 }
 
-/// [`allow`] on the settings alone: turns the pack on with nothing picked yet
-/// (nothing ticked under 0.9–0.13 wakes), or refuses. `true` when the
-/// settings changed.
-fn allow_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> Result<bool, String> {
+fn turn_pack_on_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> Result<bool, String> {
     use quire_ai::catalog::Purpose;
     if entry.purpose == Purpose::Transcribe {
         return if a.on_device() { Ok(false) } else { Err(voice_needs_experimental()) };
@@ -82,24 +71,21 @@ fn allow_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::cata
         return Ok(false);
     }
     let before = a.clone();
-    a.turn_pack_on(&[]);
+    let nothing_picked_yet = &[];
+    a.turn_pack_on(nothing_picked_yet);
     Ok(*a != before)
 }
 
-/// After a verified download or install of all of `entry`'s files: turns on
-/// its capability and, for a writing model or an embedder, makes it the
-/// chosen one (a failed or cancelled download leaves `llm_model` as it
-/// was).
-fn choose(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
+fn choose_installed(entry: &quire_ai::catalog::CatalogEntry) -> Result<(), String> {
     let mut settings = super::load_settings();
-    if choose_in(&mut settings.ai_local, entry) {
+    let settings_changed = choose_installed_in(&mut settings.ai_local, entry);
+    if settings_changed {
         settings.save().map_err(|e| format!("{} is installed, but the settings couldn't be saved to use it: {e}", entry.display_name()))?;
     }
     Ok(())
 }
 
-/// [`choose`] on the settings alone. `true` when the settings changed.
-fn choose_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> bool {
+fn choose_installed_in(a: &mut quire_app::settings::AiLocalSettings, entry: &quire_ai::catalog::CatalogEntry) -> bool {
     use quire_ai::catalog::Purpose;
     use quire_app::settings::PackPick;
     let pick = match entry.purpose {
@@ -125,7 +111,7 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             }
             let m = quire_ai::download::Manifest::load(&dir);
             for e in &catalog.models {
-                let state = if quire_app::ai::installed(e) {
+                let state = if every_file_is_installed(e) {
                     "installed"
                 } else if !e.is_pinned() {
                     "not available in this build"
@@ -143,11 +129,10 @@ fn run_ai(args: &[String]) -> Result<(), String> {
         Some("download") => {
             let id = arg(args, 2)?;
             let e = catalog.get(id).ok_or_else(|| format!("no model called {id}; see `quire-cli ai models`"))?;
-            // The same free-space rule as the dialog (files + 10% + 500 MB).
             if e.is_pinned() {
                 quire_app::ai::pack::check_space(e.size(), quire_app::ai::pack::free_disk_bytes(&dir))?;
             }
-            allow(e)?;
+            turn_pack_on_before_downloading(e)?;
             let settings = super::load_settings();
             let d = Downloader::new(&settings.ai_local.mirror_url);
             let tty = std::io::stderr().is_terminal();
@@ -167,7 +152,7 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             if tty {
                 eprintln!();
             }
-            choose(e)?;
+            choose_installed(e)?;
             println!("{} is installed and verified.", e.display_name());
             Ok(())
         }
@@ -176,17 +161,14 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             if files.is_empty() {
                 return Err("give the files to install".into());
             }
-            // Each matched model is allowed (and the pack turned on for it)
-            // before its file is copied: a refused one leaves nothing behind.
-            for r in install_from_files_if(&catalog, &files, &dir, &mut |e| allow(e)) {
+            for r in install_from_files_if(&catalog, &files, &dir, &mut |e| turn_pack_on_before_downloading(e)) {
                 match r {
                     Installed1::Ok { id, file } => {
                         println!("{file}: installed for {id}");
-                        // Chosen once every file of the model is in place and verified.
                         if let Some(e) = catalog.get(&id)
-                            && quire_app::ai::installed(e)
+                            && every_file_is_installed(e)
                         {
-                            choose(e)?;
+                            choose_installed(e)?;
                         }
                     }
                     Installed1::Unknown { path } => {
@@ -320,11 +302,8 @@ mod tests {
         Catalog::parse(&text).unwrap().models.remove(0)
     }
 
-    /// From a 0.13 settings file (llm, embeddings and an old model ticked,
-    /// experimental off): downloading one model turns on that model alone, and
-    /// `ai download <writing model>` chooses it.
     #[test]
-    fn a_download_turns_on_only_its_own_capability() {
+    fn a_download_over_0_13_settings_turns_on_only_its_own_capability() {
         if std::env::var_os(quire_app::settings::EXPERIMENTAL_ENV).is_some() {
             return;
         }
@@ -337,29 +316,24 @@ mod tests {
             ..quire_app::settings::AiLocalSettings::default()
         };
         let mut a = old();
-        assert_eq!(super::allow_in(&mut a, &entry("ocrs", "ocr")), Ok(true));
+        assert_eq!(super::turn_pack_on_in(&mut a, &entry("ocrs", "ocr")), Ok(true));
         assert!(a.pack && !a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
-        assert!(super::choose_in(&mut a, &entry("ocrs", "ocr")));
+        assert!(super::choose_installed_in(&mut a, &entry("ocrs", "ocr")));
         assert!(a.pack && a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
         let mut a = old();
         let qwen = entry("qwen3.5-4b-q4km", "llm");
-        assert_eq!(super::allow_in(&mut a, &qwen), Ok(true));
+        assert_eq!(super::turn_pack_on_in(&mut a, &qwen), Ok(true));
         assert!(!a.llm_on() && a.llm_model.is_empty(), "not chosen before the download is verified");
-        assert!(super::choose_in(&mut a, &qwen));
+        assert!(super::choose_installed_in(&mut a, &qwen));
         assert!(a.llm_on() && a.llm_model == "qwen3.5-4b-q4km" && !a.embeddings_on() && !a.ocr_on());
-        // Unpinned or voice: refused, nothing changes.
         let mut a = old();
         let mut unpinned = entry("x", "llm");
         unpinned.files[0].sha256.clear();
-        assert!(super::allow_in(&mut a, &unpinned).is_err());
-        assert!(super::allow_in(&mut a, &entry("whisper-base", "transcribe")).unwrap_err().contains("experimental"));
-        assert_eq!(a, old());
+        assert!(super::turn_pack_on_in(&mut a, &unpinned).is_err());
+        assert!(super::turn_pack_on_in(&mut a, &entry("whisper-base", "transcribe")).unwrap_err().contains("experimental"));
+        assert_eq!(a, old(), "a refusal changes nothing");
     }
 
-    /// With the pack on and a
-    /// writing model chosen, allowing a download of another one changes
-    /// nothing; only [`super::choose_in`], after the verified download,
-    /// switches `llm_model`.
     #[test]
     fn the_model_is_switched_only_after_a_verified_download() {
         let on = quire_app::settings::AiLocalSettings {
@@ -371,9 +345,9 @@ mod tests {
         };
         let mut a = on.clone();
         let other = entry("qwen3-0.6b-q8", "llm");
-        assert_eq!(super::allow_in(&mut a, &other), Ok(false));
+        assert_eq!(super::turn_pack_on_in(&mut a, &other), Ok(false));
         assert_eq!(a, on, "a download that then fails leaves the old model");
-        assert!(super::choose_in(&mut a, &other));
+        assert!(super::choose_installed_in(&mut a, &other));
         assert_eq!(a.llm_model, "qwen3-0.6b-q8");
     }
 }

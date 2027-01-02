@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The engine's request loop (`docs/design/0.9.md` §D.3), shared by the real engine and
-//! the test stand-in: JSON lines on stdin, replies and streamed events on
-//! stdout, model work on one worker thread so `cancel` is heard while a
-//! model runs, idle models unloaded, and an exit after ten minutes with
-//! nothing loaded (the app starts the engine again when it needs it).
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
@@ -18,24 +13,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use quire_ai::protocol::{
     EmbedParams, EmbedResult, GenUsage, GenerateParams, HelloParams, HelloResult, LoadParams, LoadResult, LoadedModel,
-    MIN_PROTOCOL_VERSION, OcrLine, OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams,
+    MIN_PROTOCOL_VERSION, ModelKind, OcrLine, OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams,
     TranscribeResult, code, method,
 };
 use serde_json::{Value, json};
 
 pub mod template;
 
-/// The version of what the engine computes from a model file.
-///
-/// For the reference checks of pinned files: `packaging/model-checks/<id>.toml`
-/// records it, and `packaging/pin-models.py --check` requires the same number.
-///
-/// Bump it only when the numbers a supported architecture produces change:
-/// a layer's formula or order, how weights are read or dequantized, the
-/// tokenizer or a chat template. Then the reference checks run again before
-/// a release. Do not bump it for a release, a refactor that keeps the
-/// numbers, or a change to another model kind. Packaging reads this line
-/// as written (`ENGINE_COMPUTE_VERSION: u32 = <n>;`), which a test checks.
 pub const ENGINE_COMPUTE_VERSION: u32 = 1;
 
 #[cfg(feature = "models")]
@@ -55,32 +39,24 @@ pub mod whisper;
 
 pub mod fake;
 
-/// An error for a reply: a `protocol::code` and a message.
 pub type Failure = (i32, String);
 
-/// What runs the models. One instance lives on the worker thread.
 pub trait Backend: Send + 'static {
-    /// `cpu`, `metal`.
     fn devices(&self) -> Vec<String>;
-    /// Load a model; returns the memory it takes.
     fn load(&mut self, p: &LoadParams) -> Result<u64, Failure>;
     fn unload(&mut self, model: &str);
-    /// Rows of `dims` floats, one per text.
     fn embed(&mut self, p: &EmbedParams) -> Result<(u32, Vec<f32>), Failure>;
-    /// Stream `{"delta"}` and `{"tool_call"}` events through `emit`.
     fn generate(&mut self, p: &GenerateParams, cancel: &AtomicBool, emit: &mut dyn FnMut(Value)) -> Result<GenUsage, Failure>;
     fn ocr(&mut self, p: &OcrParams, cancel: &AtomicBool) -> Result<Vec<OcrLine>, Failure>;
-    /// Speech to text (protocol 2).
     fn transcribe(&mut self, p: &TranscribeParams, cancel: &AtomicBool) -> Result<TranscribeResult, Failure>;
 }
 
-/// Unload a model after this long without use when `load` didn't say.
 pub const DEFAULT_IDLE_UNLOAD: Duration = Duration::from_mins(5);
-/// Exit after this long with nothing loaded.
 pub const EXIT_WHEN_EMPTY: Duration = Duration::from_mins(10);
+const MAX_TEXTS_PER_REQUEST: usize = 64;
 
 struct Loaded {
-    kind: quire_ai::protocol::ModelKind,
+    kind: ModelKind,
     mem: u64,
     idle_after: Duration,
     last_used: Instant,
@@ -115,8 +91,6 @@ fn send(out: &Out, r: &Reply) -> bool {
     writeln!(o, "{line}").and_then(|()| o.flush()).is_ok()
 }
 
-/// Run the loop until stdin closes, `shutdown`, or ten idle minutes with
-/// nothing loaded. `idle_exit` replaces those ten minutes (tests).
 pub fn serve<B: Backend>(backend: B, idle_exit: Option<Duration>) {
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     let state = Arc::new(Mutex::new(State { empty_since: Some(Instant::now()), ..State::default() }));
@@ -187,7 +161,6 @@ enum Control {
     Exit(Reply),
 }
 
-/// Requests answered on the reading thread; the rest are queued.
 fn control(
     line: &str,
     greeted: &mut bool,
@@ -214,7 +187,7 @@ fn control(
         method::STATUS => {
             let st = lock(state);
             let loaded = st.loaded.iter().map(|(m, l)| LoadedModel { model: m.clone(), kind: l.kind, mem_bytes: l.mem }).collect();
-            let rss = rss_bytes().unwrap_or_else(|| st.loaded.values().map(|l| l.mem).sum());
+            let rss = rss_bytes_on_linux().unwrap_or_else(|| st.loaded.values().map(|l| l.mem).sum());
             Control::Reply(Reply::ok(req.id, serde_json::to_value(StatusResult { loaded, rss_bytes: rss }).unwrap_or_default()))
         }
         method::LOAD | method::UNLOAD | method::EMBED | method::GENERATE | method::OCR | method::TRANSCRIBE => {
@@ -287,7 +260,6 @@ fn worker<B: Backend>(
             continue;
         }
         lock(state).busy = true;
-        // A panic in model code ends this request, not the engine.
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut backend, &job, out, state)))
             .unwrap_or_else(|_| Reply::err(id, code::FAILED, "the model failed on this input"));
         {
@@ -313,6 +285,17 @@ fn not_loaded(id: u64, model: &str) -> Reply {
     Reply::err(id, code::MODEL_NOT_LOADED, format!("{model} isn't loaded"))
 }
 
+fn unload_other_language_models<B: Backend>(backend: &mut B, state: &Mutex<State>, keep: &str) {
+    let others: Vec<String> = {
+        let st = lock(state);
+        st.loaded.iter().filter(|(m, l)| l.kind == ModelKind::Llm && *m != keep).map(|(m, _)| m.clone()).collect()
+    };
+    for m in others {
+        backend.unload(&m);
+        lock(state).loaded.remove(&m);
+    }
+}
+
 fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) -> Reply {
     let id = job.req.id;
     let params = job.req.params.clone();
@@ -323,21 +306,8 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
                 Ok(p) => p,
                 Err(e) => return bad(e),
             };
-            // At most one language model at a time: a new one unloads the others
-            // first, so two never share memory (`docs/design/0.14-local-ai.md` §3.5).
-            if p.kind == quire_ai::protocol::ModelKind::Llm {
-                let others: Vec<String> = {
-                    let st = lock(state);
-                    st.loaded
-                        .iter()
-                        .filter(|(m, l)| l.kind == quire_ai::protocol::ModelKind::Llm && **m != p.model)
-                        .map(|(m, _)| m.clone())
-                        .collect()
-                };
-                for m in others {
-                    backend.unload(&m);
-                    lock(state).loaded.remove(&m);
-                }
+            if p.kind == ModelKind::Llm {
+                unload_other_language_models(backend, state, &p.model);
             }
             match backend.load(&p) {
                 Ok(mem) => {
@@ -365,8 +335,8 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
                 Ok(p) => p,
                 Err(e) => return bad(e),
             };
-            if p.texts.len() > 64 {
-                return Reply::err(id, code::BAD_PARAMS, "at most 64 texts per request");
+            if p.texts.len() > MAX_TEXTS_PER_REQUEST {
+                return Reply::err(id, code::BAD_PARAMS, format!("at most {MAX_TEXTS_PER_REQUEST} texts per request"));
             }
             if !touch(state, &p.model) {
                 return not_loaded(id, &p.model);
@@ -429,14 +399,13 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
     }
 }
 
-/// Resident memory of this process, where the OS tells us cheaply (Linux).
-fn rss_bytes() -> Option<u64> {
+fn rss_bytes_on_linux() -> Option<u64> {
+    const PAGE_BYTES: u64 = 4096;
     let s = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages * 4096)
+    Some(pages * PAGE_BYTES)
 }
 
-/// Arguments every engine binary understands: `--version`.
 #[expect(clippy::print_stdout, reason = "`--version` answers on stdout")]
 pub fn handle_args(name: &str) -> bool {
     if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
@@ -450,7 +419,6 @@ pub fn handle_args(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The packaging scripts read the compute version with this pattern.
     #[test]
     fn the_compute_version_is_written_as_packaging_reads_it() {
         let src = include_str!("lib.rs");
@@ -458,8 +426,6 @@ mod tests {
         assert_eq!(src.matches(line.as_str()).count(), 1, "{line}");
     }
 
-    /// Loading a language model unloads any other language model first;
-    /// embedders and OCR stay.
     #[test]
     fn one_language_model_at_a_time() {
         let mut backend = fake::FakeBackend::default();
@@ -482,9 +448,8 @@ mod tests {
         let mut loaded: Vec<String> = lock(&state).loaded.keys().cloned().collect();
         loaded.sort();
         assert_eq!(loaded, ["bge", "ocrs", "qwen3.5-9b"]);
-        // Loading the same one again keeps it.
         assert!(run(&mut backend, &load(9, "qwen3.5-9b", "llm"), &out, &state).error.is_none());
-        assert!(lock(&state).loaded.contains_key("qwen3.5-9b"));
+        assert!(lock(&state).loaded.contains_key("qwen3.5-9b"), "loading the same model again keeps it");
     }
 
     #[test]
@@ -504,10 +469,9 @@ mod tests {
         assert!(!greeted);
         let newer = format!(r#"{{"id":2,"method":"hello","params":{{"app_version":"{}","protocol":99}}}}"#, env!("CARGO_PKG_VERSION"));
         assert_eq!(call(&newer, &mut greeted).unwrap().error.unwrap().code, code::VERSION_MISMATCH, "a protocol from the future");
-        // Protocol 1 (before `transcribe`) is still accepted.
         let hello = format!(r#"{{"id":3,"method":"hello","params":{{"app_version":"{}","protocol":1}}}}"#, env!("CARGO_PKG_VERSION"));
         let h: HelloResult = serde_json::from_value(call(&hello, &mut greeted).unwrap().result.unwrap()).unwrap();
-        assert_eq!(h.protocol, PROTOCOL_VERSION);
+        assert_eq!(h.protocol, PROTOCOL_VERSION, "protocol 1, from before `transcribe`, is accepted");
         assert!(h.devices.contains(&"cpu".to_string()));
         assert!(call(r#"{"id":4,"method":"embed","params":{}}"#, &mut greeted).is_none(), "model work is queued");
         assert!(matches!(rx.try_recv(), Ok(Work::Job(_))));

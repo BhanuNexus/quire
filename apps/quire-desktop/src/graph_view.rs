@@ -10,6 +10,7 @@ use egui::{Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use quire_app::Workspace;
 use quire_app::graph::{Graph, Layout, Scope};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
 pub(crate) struct GraphState {
@@ -169,20 +170,20 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
     let frame_rect = screen.shrink2(Vec2::new(28.0, 24.0));
     let focus = ws.active_doc().and_then(|d| d.path.clone());
     egui::Area::new(egui::Id::unique("quire-graph")).order(egui::Order::Foreground).fixed_pos(frame_rect.min).show(ctx, |ui| {
-        egui::Frame::window(ui.style()).fill(pal.bg).inner_margin(14).show(ui, |ui| {
+        egui::Frame::window(ui.style()).fill(pal.bg).inner_margin(inset::CARD).show(ui, |ui| {
             ui.set_width(frame_rect.width() - 28.0);
             ui.set_height(frame_rect.height() - 28.0);
             ui.horizontal(|ui| {
                 ui.heading("Graph");
-                ui.add_space(12.0);
+                ui.add_space(space::ROOMY);
                 let has_note = focus.is_some();
                 ui.add_enabled_ui(has_note, |ui| {
                     ui.selectable_value(&mut st.local, true, "Around this note");
                 });
                 ui.selectable_value(&mut st.local, false, "All notes");
-                ui.add_space(8.0);
+                ui.add_space(space::BASE);
                 if st.local && has_note {
-                    ui.label(RichText::new("Links away").color(pal.muted).size(12.5));
+                    ui.label(RichText::new("Links away").color(pal.muted).size(font::SMALL));
                     for d in 1..=3 {
                         ui.selectable_value(&mut st.depth, d, d.to_string());
                     }
@@ -191,7 +192,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 }
                 // 0.12: draw every link, the typed ones, or one type.
                 if !st.graph.types.is_empty() {
-                    ui.add_space(8.0);
+                    ui.add_space(space::BASE);
                     let types = st.graph.types.clone();
                     egui::ComboBox::from_id_salt("quire-graph-edge-filter").selected_text(st.filter.label()).show_ui(ui, |ui| {
                         ui.selectable_value(&mut st.filter, EdgeFilter::All, "All links");
@@ -212,17 +213,17 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                     }
                     let n = st.graph.nodes.len();
                     let e = st.graph.edges.len();
-                    ui.label(RichText::new(format!("{n} notes · {e} links")).color(pal.muted).size(12.5));
+                    ui.label(RichText::new(format!("{n} notes · {e} links")).color(pal.muted).size(font::SMALL));
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 8.0, pal.panel);
+            painter.rect_filled(rect, radius::CARD, pal.panel);
             if st.graph.nodes.is_empty() {
                 let msg =
                     if st.local { "This note has no links yet." } else { "No linked notes yet. Link notes with [[double brackets]]." };
-                painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), pal.muted);
+                painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(font::BODY), pal.muted);
                 return;
             }
             if !st.fitted || (st.follow && !st.layout.settled()) {
@@ -347,7 +348,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                 let (a, b) = st.graph.edges[k];
                 let (pa, pb) = (st.to_screen(rect, st.layout.pos[a]), st.to_screen(rect, st.layout.pos[b]));
                 let color = type_color(&st.graph, t, pal);
-                painter.line_segment([pa, pb], Stroke::new(2.0, color));
+                painter.line_segment([pa, pb], Stroke::new(stroke::STRONG, color));
                 let words = format!("{} · {} — {}", t, st.graph.nodes[a].title, st.graph.nodes[b].title);
                 labels.push((pa.lerp(pb, 0.5), words, color));
             }
@@ -372,7 +373,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                     pal.muted
                 };
                 if is_focus {
-                    painter.circle_stroke(c, r + 3.5, Stroke::new(1.5, pal.accent.gamma_multiply(0.5)));
+                    painter.circle_stroke(c, r + 3.5, Stroke::new(stroke::REGULAR, pal.accent.gamma_multiply(0.5)));
                 }
                 painter.circle_filled(c, r, fill);
                 let label = hovered == Some(i) || is_focus || small || (!dim && zoomed && n.degree >= 2) || near;
@@ -390,25 +391,25 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut GraphState, ws: &mut Workspace,
                     }
                     let pos = c + Vec2::new(0.0, r + 3.0);
                     // A soft backing so labels stay readable over lines.
-                    let galley = painter.layout_no_wrap(title, FontId::proportional(11.5), color);
+                    let galley = painter.layout_no_wrap(title, FontId::proportional(font::CAPTION), color);
                     let bg = Rect::from_center_size(pos + Vec2::new(0.0, galley.size().y / 2.0), galley.size() + Vec2::new(6.0, 2.0));
-                    painter.rect_filled(bg, 3.0, pal.panel.gamma_multiply(0.85));
+                    painter.rect_filled(bg, radius::CHIP, pal.panel.gamma_multiply(0.85));
                     painter.galley(Pos2::new(pos.x - galley.size().x / 2.0, pos.y), galley, color);
                 }
             }
             // Link type labels, over everything.
             for (at, text, color) in labels {
-                let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), color);
+                let galley = painter.layout_no_wrap(text, FontId::proportional(font::CAPTION), color);
                 let bg = Rect::from_center_size(at, galley.size() + Vec2::new(8.0, 4.0));
-                painter.rect_filled(bg, 3.0, pal.panel);
-                painter.rect_stroke(bg, 3.0, Stroke::new(1.0, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                painter.rect_filled(bg, radius::CHIP, pal.panel);
+                painter.rect_stroke(bg, radius::CHIP, Stroke::new(stroke::HAIRLINE, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
                 painter.galley(at - galley.size() / 2.0, galley, color);
             }
             painter.text(
                 rect.left_bottom() + Vec2::new(10.0, -8.0),
                 Align2::LEFT_BOTTOM,
                 "Scroll to zoom · drag to move · click a note to open it",
-                FontId::proportional(11.0),
+                FontId::proportional(font::CAPTION),
                 pal.faint,
             );
         });

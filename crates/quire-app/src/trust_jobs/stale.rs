@@ -99,7 +99,7 @@ impl Seen {
 
     pub fn save(&self, vault: &Vault) {
         if let Ok(b) = serde_json::to_vec(&Self { format: 1, ..self.clone() }) {
-            let _ = vault.storage().write_bytes_atomic(&NotePath::new(SEEN_FILE), &b);
+            crate::dropped::cache(vault.storage().write_bytes_atomic(&NotePath::new(SEEN_FILE), &b));
         }
     }
 }
@@ -363,7 +363,7 @@ fn sync_inbox(vault: &Vault, agent: &quire_agent::AgentStore, found: &[(InboxIte
     #[expect(clippy::iter_over_hash_type, reason = "each stale item is resolved on its own")]
     for (fp, s) in &stored {
         if !live.contains(fp) {
-            let _ = inbox.resolve(fp);
+            crate::dropped::finding(inbox.resolve(fp));
             if let InboxItem::Stale { path, .. } = &s.item {
                 seen.notes.remove(path.as_str());
             }

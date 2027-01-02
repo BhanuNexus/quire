@@ -411,7 +411,7 @@ impl Workspace {
                     "openai" => probe(ProviderKind::OpenAiCompatible, &base, key.as_deref()).map_err(|e| e.to_string()),
                     _ => Ok("Offline assistant — nothing to connect".to_string()),
                 };
-                let _ = tx.send(r);
+                crate::dropped::unheard(tx.send(r));
             })
             .expect("the system starts a thread");
         rx
@@ -498,10 +498,10 @@ impl Workspace {
                 let r = match pack::check_space(entry.size().saturating_sub(have), pack::free_disk_bytes(&dir)) {
                     Err(why) => Err(DownloadError::Refused(why)),
                     Ok(()) => Downloader::new(&mirror).fetch(&entry, &dir, &ctl, &mut |p| {
-                        let _ = tx.send(DlMsg::Progress(id.clone(), p));
+                        crate::dropped::unheard(tx.send(DlMsg::Progress(id.clone(), p)));
                     }),
                 };
-                let _ = tx.send(DlMsg::Finished(id, r));
+                crate::dropped::unheard(tx.send(DlMsg::Finished(id, r)));
             })
         };
         // Without its thread the download would show as running forever.
@@ -541,6 +541,7 @@ impl Workspace {
         if let (Some(d), Some(entry)) = (models_dir(), catalog().get(id))
             && !installed(entry)
         {
+            #[expect(clippy::let_underscore_must_use, reason = "parts of a cancelled download are used or replaced by the next one")]
             let _ = quire_ai::download::delete(&d, id);
         }
         st.installed = None;
@@ -605,7 +606,7 @@ impl Workspace {
                 .name("quire-ai-status".into())
                 .spawn(move || {
                     e.refresh_status();
-                    let _ = tx.send(e.snapshot());
+                    crate::dropped::unheard(tx.send(e.snapshot()));
                 })
                 .expect("the system starts a thread");
             st.status_rx = Some(rx);

@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Flashcards written in notes (`docs/design/0.9.md` §E.6).
-//!
-//! Three forms, in notes tagged `#flashcards` or with `srs: true`:
-//!
-//! * `Question :: Answer` on one line;
-//! * a question paragraph, a line with only `?`, then the answer, ending at
-//!   a blank line;
-//! * clozes: each `==highlight==` in a paragraph is a card that hides it.
-//!
-//! A card's id is its `^block-id` (clozes add `:1`, `:2`…), or else
-//! `k_` + 12 hex digits of a hash of its folded question. [`add_ids`] writes
-//! `^k-…` ids so edits to the question keep the card's history.
 
 use std::ops::Range;
 
@@ -19,11 +7,8 @@ use crate::scan::{Inline, scan_with, verbatim_ranges};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardKind {
-    /// `Question :: Answer`
     Basic,
-    /// Question, `?`, answer.
     MultiLine,
-    /// `==hidden==` in a paragraph.
     Cloze,
 }
 
@@ -31,40 +16,34 @@ pub enum CardKind {
 pub struct Card {
     pub id: String,
     pub kind: CardKind,
-    /// Shown first. For a cloze: the paragraph with the hidden part as `[…]`.
     pub question: String,
-    /// Shown after Space. For a cloze: the hidden text.
     pub answer: String,
-    /// For a cloze: the whole paragraph without highlight marks.
     pub context: String,
-    /// 0-based lines the card spans.
     pub lines: Range<usize>,
-    /// The card's `^id`, if written.
     pub block_id: Option<String>,
-    /// Byte offset where [`add_ids`] puts ` ^id` (end of the id line).
     pub id_at: usize,
 }
 
-/// Lower case, single spaces, no markup characters that don't change meaning.
 pub fn fold(s: &str) -> String {
     s.split_whitespace().map(|w| w.trim_matches(['*', '_', '`']).to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn fnv64(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv1a_64(s: &str) -> u64 {
+    let mut h = FNV_1A_OFFSET_BASIS;
     for b in s.bytes() {
         h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+        h = h.wrapping_mul(FNV_1A_PRIME);
     }
     h
 }
 
-/// 12 hex digits of the FNV-1a hash of the folded text.
 pub fn hash12(text: &str) -> String {
-    format!("{:016x}", fnv64(&fold(text)))[..12].to_string()
+    format!("{:016x}", fnv1a_64(&fold(text)))[..12].to_string()
 }
 
-/// The card id for a `^block-id` (`^k-3fa1…` is `k_3fa1…`).
 fn id_from_block(block: &str) -> String {
     match block.strip_prefix("k-") {
         Some(hex) if hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => format!("k_{hex}"),
@@ -72,7 +51,6 @@ fn id_from_block(block: &str) -> String {
     }
 }
 
-/// A `^id` at the end of a line: (start of ` ^id`, the id).
 fn trailing_block_id(line: &str) -> Option<(usize, &str)> {
     let t = line.trim_end();
     let caret = t.rfind('^')?;
@@ -98,7 +76,6 @@ fn strip_bullet(s: &str) -> &str {
     t
 }
 
-/// The `::` that splits a one-line card, outside `[…]` and `(…)`.
 fn basic_split(line: &str) -> Option<usize> {
     let mut depth = 0i32;
     let b = line.as_bytes();
@@ -109,8 +86,10 @@ fn basic_split(line: &str) -> Option<usize> {
             b'[' | b'(' => depth += 1,
             b']' | b')' => depth -= 1,
             b':' if b[i + 1] == b':' && depth == 0 => {
-                if found.is_some() || b.get(i + 2) == Some(&b':') {
-                    return None; // `:::` or two splits: not a card
+                let second_split = found.is_some();
+                let three_colons = b.get(i + 2) == Some(&b':');
+                if second_split || three_colons {
+                    return None;
                 }
                 found = Some(i);
                 i += 1;
@@ -124,11 +103,9 @@ fn basic_split(line: &str) -> Option<usize> {
 
 struct LineInfo<'a> {
     start: usize,
-    /// Without the newline.
     text: &'a str,
 }
 
-/// Every card in a note, in order.
 pub fn cards(src: &str) -> Vec<Card> {
     let verbatim = verbatim_ranges(src);
     let mut overlap = crate::scan::Overlap::new(&verbatim);
@@ -148,8 +125,6 @@ pub fn cards(src: &str) -> Vec<Card> {
     let mut out: Vec<Card> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        // A paragraph: consecutive non-blank lines outside code and front matter.
-        // A line that gets as far as `hits` is not blank, so `from..to` is not empty.
         let mut usable = |l: &LineInfo<'_>| !l.text.trim().is_empty() && !overlap.hits(l.start, l.start + l.text.len());
         if !usable(&lines[i]) {
             i += 1;
@@ -187,7 +162,7 @@ pub fn cards(src: &str) -> Vec<Card> {
         for (k, l) in para.iter().enumerate() {
             let t = l.text.trim_start();
             if t.starts_with('#') && t.trim_start_matches('#').starts_with(' ') {
-                continue; // headings aren't cards
+                continue;
             }
             let is_task = crate::tasks::marker_in_line(l.text).is_some();
             if !is_task && let Some(split) = basic_split(l.text) {
@@ -217,11 +192,8 @@ pub fn cards(src: &str) -> Vec<Card> {
             }
             cloze_lines.push(k);
         }
-        // Clozes in the rest of the paragraph.
         let (pa, pb) = (para[0].start, para[para.len() - 1].start + para[para.len() - 1].text.len());
-        // The highlights are in order: those inside the paragraph start at or after `pa` and before `pb`.
         let first = highlights.partition_point(|r| r.start < pa);
-        // Highlights do not overlap, so those that end by `pb` come first.
         let window = highlights[first..].iter().take_while(|r| r.end <= pb);
         #[cfg(test)]
         let window = window.inspect(|_| crate::scan::work::step());
@@ -268,7 +240,6 @@ pub fn cards(src: &str) -> Vec<Card> {
             });
         }
     }
-    // The same question twice in a note: later copies get `-2`, `-3`…
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for c in &mut out {
         let n = seen.entry(c.id.clone()).or_insert(0);
@@ -280,8 +251,6 @@ pub fn cards(src: &str) -> Vec<Card> {
     out
 }
 
-/// What [`add_ids`] does: insertions into the note (offset, ` ^id`) and the
-/// cards whose id changes (old, new), for the review log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AddIds {
     pub inserts: Vec<(usize, String)>,
@@ -289,7 +258,6 @@ pub struct AddIds {
 }
 
 impl AddIds {
-    /// The note with the ids written.
     pub fn apply(&self, src: &str) -> String {
         let mut s = src.to_string();
         for (at, text) in self.inserts.iter().rev() {
@@ -299,11 +267,6 @@ impl AddIds {
     }
 }
 
-/// Give every card without a `^id` one, so editing its question later
-/// keeps its history.
-///
-/// Basic and multi-line cards get `^k-` + their current hash, so their id
-/// doesn't change; a paragraph of clozes gets one id.
 pub fn add_ids(src: &str) -> AddIds {
     let all = cards(src);
     let mut out = AddIds::default();
@@ -330,7 +293,6 @@ pub fn add_ids(src: &str) -> AddIds {
     out
 }
 
-/// How alike two questions are, 0–1 (Dice coefficient of letter pairs of the folded text).
 pub fn similarity(a: &str, b: &str) -> f64 {
     let pairs = |s: &str| -> Vec<(char, char)> {
         let c: Vec<char> = fold(s).chars().collect();
@@ -355,7 +317,6 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 mod tests {
     use super::*;
 
-    /// `cards` as it was before the range cursor, the oracle for the new one.
     mod old {
         use super::super::*;
 
@@ -378,7 +339,6 @@ mod tests {
             let mut out: Vec<Card> = Vec::new();
             let mut i = 0;
             while i < lines.len() {
-                // A paragraph: consecutive non-blank lines outside code and front matter.
                 let usable = |l: &LineInfo<'_>| !l.text.trim().is_empty() && !in_verbatim(l.start, l.start + l.text.len());
                 if !usable(&lines[i]) {
                     i += 1;
@@ -416,7 +376,7 @@ mod tests {
                 for (k, l) in para.iter().enumerate() {
                     let t = l.text.trim_start();
                     if t.starts_with('#') && t.trim_start_matches('#').starts_with(' ') {
-                        continue; // headings aren't cards
+                        continue;
                     }
                     let is_task = crate::tasks::marker_in_line(l.text).is_some();
                     if !is_task && let Some(split) = basic_split(l.text) {
@@ -446,7 +406,6 @@ mod tests {
                     }
                     cloze_lines.push(k);
                 }
-                // Clozes in the rest of the paragraph.
                 let (pa, pb) = (para[0].start, para[para.len() - 1].start + para[para.len() - 1].text.len());
                 let hl: Vec<&Range<usize>> = highlights
                     .iter()
@@ -495,7 +454,6 @@ mod tests {
                     });
                 }
             }
-            // The same question twice in a note: later copies get `-2`, `-3`…
             let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             for c in &mut out {
                 let n = seen.entry(c.id.clone()).or_insert(0);
@@ -544,8 +502,7 @@ mod tests {
         assert!(c[0].id.starts_with("k_") && c[0].id.len() == 14);
         assert_eq!(c[3].context, "The nucleus holds the DNA.");
         assert_eq!(c[2].lines, 9..13);
-        // Ids follow the folded question.
-        assert_eq!(hash12("What  is **ATP?**"), hash12("what is atp?"));
+        assert_eq!(hash12("What  is **ATP?**"), hash12("what is atp?"), "ids follow the folded question");
     }
 
     #[test]

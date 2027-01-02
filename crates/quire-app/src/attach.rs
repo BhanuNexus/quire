@@ -250,7 +250,7 @@ impl Workspace {
         let vault = vault.clone();
         let spawned = std::thread::Builder::new().name("quire-file-list".into()).spawn(move || {
             quire_index::background::lower_priority();
-            let _ = tx.send(list_files(&vault));
+            crate::dropped::unheard(tx.send(list_files(&vault)));
         });
         if spawned.is_ok() {
             c.pending = Some(rx);

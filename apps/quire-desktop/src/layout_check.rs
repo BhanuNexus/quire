@@ -30,7 +30,7 @@ fn lines(n: u32, pattern: &str) -> String {
 }
 
 /// The test workspace, with on-device AI's experimental switch on or off.
-fn workspace_with(experimental: bool) -> Workspace {
+pub(crate) fn workspace_with(experimental: bool) -> Workspace {
     let long: String = lines(300, "Line {} of a long note");
     let notes: Vec<(String, String)> = (0..40)
         .map(|i| (format!("Folder {}/Note {i}.md", i % 5), format!("# Note {i}\n\n[[Note {}]] [[Note {}]]\n", (i + 1) % 40, (i + 7) % 40)))
@@ -67,7 +67,7 @@ fn sync_versions() -> Vec<quire_app::vault_sync::SyncVersion> {
         .collect()
 }
 
-fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
+pub(crate) fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
     let mut v = vec![
         ("palette", Overlay::palette(Mode::Commands)),
         ("quick open", Overlay::palette(Mode::Notes)),
@@ -520,9 +520,8 @@ fn on_device_rows_follow_the_pack() {
         onboarding.contains("No AI") && onboarding.contains("Use a provider") && onboarding.contains("On this computer"),
         "{onboarding}"
     );
-    // This build pins no model yet, so Settings says so instead of promising one.
-    assert!(settings.contains("no on-device models to download") && settings.contains("Advanced"), "{settings}");
-    assert!(!settings.contains("Turn on on-device AI"), "{settings}");
+    assert!(settings.contains("Text in images and scanned PDFs, read on this computer.") && settings.contains("Advanced"), "{settings}");
+    assert!(settings.contains("Turn on on-device AI") && !settings.contains("Qwen"), "{settings}");
     for row in ["Writing and agent", "Read text in images", "Engine", "Install from file"] {
         assert!(!settings.contains(row), "{row} shown while off: {settings}");
     }

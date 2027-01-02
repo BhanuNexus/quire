@@ -29,6 +29,12 @@ quire-assistant, quire-cli. Edition: both (P5).
 - Other devices' review files are untrusted input: a file belongs to the device in its path, every path is re-checked, trust is only
   lowered. [test] `forged_ledger_lines_never_write_hidden_absolute_or_other_devices_paths`,
   `mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in` (`shared_tests.rs`)
+- No write or delete here replaces a text it has not seen: each goes through `AgentStore::write_over` or `trash_over`, which
+  compare and write under the vault's lock. [test] `a_save_that_lands_just_before_an_agents_write_is_kept` (`honest_tests.rs`)
+- What an agent writes after Quire gave it untrusted text is untrusted: a caller that hands a note's text to an agent reports
+  untrusted text with `AgentStore::gave_untrusted`. [test] `what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next`
+- `human` means the person in the app. A decision from a command is `human?` (`decided_from_command_line`), and a version with no
+  provenance is by nobody known. [test] `a_suggestion_accepted_by_a_command_is_not_recorded_as_the_person`
 - An agent delete, rename or edit of a note, and an undo of one, writes only when the "before" version was saved to history (`?`, not `let _ =`).
   [test] `no_edit_is_written_without_the_version_from_before`, `an_undo_is_not_written_without_the_version_from_before`
 

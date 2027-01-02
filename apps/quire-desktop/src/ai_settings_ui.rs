@@ -18,6 +18,8 @@ use quire_app::ai::{self, ModelState, catalog};
 use quire_app::workspace::NoticeLevel;
 use quire_app::{Command, Workspace};
 
+use crate::design::parts::disclosure;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::onboarding_ui::size_text;
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -47,28 +49,33 @@ fn section(ui: &mut egui::Ui, pal: &Palette, title: &str) {
 }
 
 fn section_badge(ui: &mut egui::Ui, pal: &Palette, title: &str, badge: Option<&str>) {
-    ui.add_space(14.0);
+    ui.add_space(space::LOOSE);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new(title).size(font::SMALL).color(pal.muted).strong());
         if let Some(b) = badge {
             experimental_label(ui, pal, b);
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
 }
 
 /// A small amber label such as "Experimental".
 pub(crate) fn experimental_label(ui: &mut egui::Ui, pal: &Palette, text: &str) {
-    egui::Frame::NONE.stroke(Stroke::new(1.0, pal.warn)).corner_radius(4.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).size(10.5).color(pal.warn)).extend());
-    });
+    egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CHIP).inner_margin(inset::CHIP).show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(text).size(font::CAPTION).color(pal.warn)).extend());
+        },
+    );
 }
 
 /// The experimental switch (Settings → AI → On this computer → Advanced).
 fn experimental_switch(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
     ui.checkbox(&mut ws.settings.ai_local.experimental, "Experimental: voice transcription on this computer, and older models");
     if !ws.settings.ai_local.experimental && ws.settings.ai_local.on_device() {
-        ui.label(RichText::new(format!("On for now: {}=1 is set.", quire_app::settings::EXPERIMENTAL_ENV)).size(11.5).color(pal.faint));
+        ui.label(
+            RichText::new(format!("On for now: {}=1 is set.", quire_app::settings::EXPERIMENTAL_ENV)).size(font::CAPTION).color(pal.muted),
+        );
     }
 }
 
@@ -79,12 +86,12 @@ fn device_off(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: 
         .off
         .get_or_insert_with(|| ai::pack::off_text(&ai::pack::offer(catalog(), quire_app::onboarding::memory_gb(), ai::engine_installed())))
         .clone();
-    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.text)).wrap());
-    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.text)).wrap());
+    ui.add_space(space::TIGHT);
     if can && ui.button(RichText::new("Turn on on-device AI…").strong()).clicked() {
         out.run = Some(Command::AiPack);
     }
-    egui::CollapsingHeader::new(RichText::new("Advanced").color(pal.text)).id_salt("quire-ai-advanced").show(ui, |ui| {
+    egui::CollapsingHeader::new(RichText::new("Advanced").color(pal.text)).icon(disclosure).id_salt("quire-ai-advanced").show(ui, |ui| {
         experimental_switch(ui, ws, pal);
     });
 }
@@ -105,7 +112,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         RichText::new(
             "Quire works without AI. Nothing leaves this computer unless you choose a provider, and nothing downloads unless you ask.",
         )
-        .size(12.5)
+        .size(font::SMALL)
         .color(pal.muted),
     );
     let before = ws.settings.ai_local.clone();
@@ -138,8 +145,8 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
 
 /// A label above its control, so the tab works at any width.
 fn field(ui: &mut egui::Ui, pal: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(4.0);
-    ui.label(RichText::new(label).size(12.5).color(pal.muted));
+    ui.add_space(space::TIGHT);
+    ui.label(RichText::new(label).size(font::SMALL).color(pal.muted));
     add(ui);
 }
 
@@ -186,9 +193,12 @@ fn provider(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &P
             }
         });
         let note = if provider == "openai" { " · not needed for local servers" } else { "" };
-        ui.add(egui::Label::new(RichText::new(format!("Stored in {}{note}", ai::secret_store_kind())).size(11.5).color(pal.muted)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(format!("Stored in {}{note}", ai::secret_store_kind())).size(font::CAPTION).color(pal.muted))
+                .wrap(),
+        );
     });
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(s.test.is_none(), egui::Button::new("Test connection")).clicked() {
             s.test = Some(ws.test_ai_connection());
@@ -210,8 +220,8 @@ fn provider(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &P
     ui.add(
         egui::Label::new(
             RichText::new("Your notes go to this provider only when you use an AI feature (Ask with a model, the agent panel, summaries).")
-                .size(11.5)
-                .color(pal.faint),
+                .size(font::CAPTION)
+                .color(pal.muted),
         )
         .wrap(),
     );
@@ -234,19 +244,19 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
         // A bundled engine downloads nothing, so its size says nothing.
         let bundled = entry.purpose == ai::Purpose::Engine && ai::engine_source() == Some(ai::EngineSource::Bundled);
         if !bundled {
-            ui.label(RichText::new(size_text(id)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(size_text(id)).size(font::SMALL).color(pal.muted));
         }
         if entry.ram_mb > 0 && entry.purpose != ai::Purpose::Engine {
             ui.label(
                 RichText::new(format!("· about {} of memory in use", ai::human_size(u64::from(entry.ram_mb) * 1_000_000)))
-                    .size(12.0)
-                    .color(pal.faint),
+                    .size(font::SMALL)
+                    .color(pal.muted),
             );
         }
     });
     ui.horizontal_wrapped(|ui| match &state {
         ModelState::Unavailable => {
-            ui.label(RichText::new("Not available in this build").color(pal.faint))
+            ui.label(RichText::new("Not available in this build").color(pal.muted))
                 .on_hover_text("This build of Quire has no verified hash for it, so it won't download it. Release builds do.");
         }
         ModelState::NotInstalled => {
@@ -271,7 +281,7 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
                     ai::human_size(*bytes_per_s as u64),
                     eta(total.saturating_sub(*done), *bytes_per_s)
                 ))
-                .size(12.0)
+                .size(font::SMALL)
                 .color(pal.text),
             );
             if ui.button("Pause").clicked() {
@@ -282,13 +292,13 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
             }
         }
         ModelState::Verifying => {
-            ui.add(egui::Spinner::new().size(12.0));
+            ui.add(egui::Spinner::new().size(font::SMALL));
             ui.label(RichText::new("Verifying").color(pal.text));
         }
         ModelState::Paused { done, total } => {
             let frac = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
             ui.add(egui::ProgressBar::new(frac).desired_width(text_width(ui, 140.0)).desired_height(8.0).fill(pal.muted));
-            ui.label(RichText::new(format!("Paused at {:.0}%", frac * 100.0)).size(12.0).color(pal.muted));
+            ui.label(RichText::new(format!("Paused at {:.0}%", frac * 100.0)).size(font::SMALL).color(pal.muted));
             if ui.button("Resume").clicked() {
                 ws.ai_download(id);
             }
@@ -302,9 +312,9 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
             // QUIRE_AI_ENGINE isn't Quire's to delete.
             let source = if id == ai::ENGINE_ID { ai::engine_source() } else { None };
             if source == Some(ai::EngineSource::Bundled) {
-                ui.label(RichText::new("· Included with Quire").size(12.0).color(pal.faint));
+                ui.label(RichText::new("· Included with Quire").size(font::SMALL).color(pal.muted));
             } else if source == Some(ai::EngineSource::Override) {
-                ui.label(RichText::new("· from QUIRE_AI_ENGINE").size(12.0).color(pal.faint));
+                ui.label(RichText::new("· from QUIRE_AI_ENGINE").size(font::SMALL).color(pal.muted));
             } else if s.confirm_delete.as_deref() == Some(id) {
                 ui.label(RichText::new("Delete its files?").color(pal.warn));
                 if ui.button("Delete").clicked() {
@@ -320,31 +330,32 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
         }
         ModelState::Failed(e) => {
             ui.label(RichText::new("Error").color(pal.danger)).on_hover_text(e);
-            ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.danger)).truncate());
+            ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).truncate());
             if ui.button("Retry").clicked() {
                 ws.ai_download(id);
             }
         }
     });
     if !entry.attribution.is_empty() {
-        ui.label(RichText::new(&entry.attribution).size(11.0).color(pal.faint));
+        ui.label(RichText::new(&entry.attribution).size(font::CAPTION).color(pal.muted));
     }
 }
 
 fn capability_frame(ui: &mut egui::Ui, pal: &Palette, on: bool, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.stroke(Stroke::new(1.0, if on { pal.accent } else { pal.border })).corner_radius(8.0).inner_margin(10.0).show(
-        ui,
-        |ui| {
+    egui::Frame::NONE
+        .stroke(Stroke::new(stroke::HAIRLINE, if on { pal.accent } else { pal.border }))
+        .corner_radius(radius::CARD)
+        .inner_margin(inset::CARD)
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
-        },
-    );
-    ui.add_space(6.0);
+        });
+    ui.add_space(space::SNUG);
 }
 
 fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette) {
-    ui.label(RichText::new("Small models that run here, in a separate engine process. They download once (from Hugging Face; the engine from Quire's GitHub releases), are checked against hashes built into Quire, and then work offline.").size(12.0).color(pal.muted));
-    ui.add_space(6.0);
+    ui.label(RichText::new("Small models that run here, in a separate engine process. They download once (from Hugging Face; the engine from Quire's GitHub releases), are checked against hashes built into Quire, and then work offline.").size(font::SMALL).color(pal.muted));
+    ui.add_space(space::SNUG);
     // Meaning search.
     let on = ws.settings.ai_local.embeddings;
     capability_frame(ui, pal, on, |ui| {
@@ -360,7 +371,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
                 ws.settings.embeddings.clone()
             };
         }
-        ui.label(RichText::new("Better “find by meaning” and related notes.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Better “find by meaning” and related notes.").size(font::SMALL).color(pal.muted));
         if v {
             ui.horizontal_wrapped(|ui| {
                 let m = &mut ws.settings.ai_local.embed_model;
@@ -379,7 +390,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             ws.settings.ai_local.llm = v;
             ws.settings.ai_local.engine |= v;
         }
-        ui.label(RichText::new("Summaries, tags, the agent panel and claim checks.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Summaries, tags, the agent panel and claim checks.").size(font::SMALL).color(pal.muted));
         if v {
             ui.horizontal_wrapped(|ui| {
                 let experimental = ws.settings.ai_local.experimental;
@@ -407,7 +418,9 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             ws.settings.ai_local.engine |= v;
         }
         ui.label(
-            RichText::new("Makes their text searchable. Latin script only. Runs while you're not typing.").size(12.0).color(pal.muted),
+            RichText::new("Makes their text searchable. Latin script only. Runs while you're not typing.")
+                .size(font::SMALL)
+                .color(pal.muted),
         );
         if v {
             model_row(ui, ws, s, pal, "ocrs");
@@ -428,12 +441,12 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
         ws.ai_install_files(&paths);
     }
     if let Some(dir) = ai::models_dir() {
-        ui.add(egui::Label::new(RichText::new(format!("Stored in {}", dir.display())).size(11.5).color(pal.faint)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("Stored in {}", dir.display())).size(font::CAPTION).color(pal.muted)).wrap());
         // Files no model of this version uses (a test build's, an older model's): listed, deleted only on a click.
         let strays = s.strays.get_or_insert_with(|| ai::pack::stray_folders(&dir, catalog())).clone();
         for (name, bytes) in strays {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Files from an older model, {}", ai::human_size(bytes))).size(12.0).color(pal.muted))
+                ui.label(RichText::new(format!("Files from an older model, {}", ai::human_size(bytes))).size(font::SMALL).color(pal.muted))
                     .on_hover_text(&name);
                 if ui.small_button("Delete").clicked() {
                     ws.delete_stray_models(&name);
@@ -450,7 +463,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
     {
         ws.pack_turn_off();
     }
-    egui::CollapsingHeader::new(RichText::new("Advanced").color(pal.text)).id_salt("quire-ai-advanced").show(ui, |ui| {
+    egui::CollapsingHeader::new(RichText::new("Advanced").color(pal.text)).icon(disclosure).id_salt("quire-ai-advanced").show(ui, |ui| {
         experimental_switch(ui, ws, pal);
         let a = &mut ws.settings.ai_local;
         field(ui, pal, "Download mirror (keeps each file's path and hash)", |ui| {
@@ -461,7 +474,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
                 ui.add(egui::DragValue::new(&mut a.threads).range(0..=64));
                 ui.label(
                     RichText::new(if a.threads == 0 { "automatic" } else { "used when the engine next starts" })
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(pal.muted),
                 );
             });
@@ -472,7 +485,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
                     ui.radio_value(&mut a.gpu, "auto".to_string(), "Automatic");
                     ui.radio_value(&mut a.gpu, "off".to_string(), "Off");
                     if a.llm_model.starts_with("qwen3.5") {
-                        ui.label(RichText::new("Qwen 3.5 runs on the processor.").size(12.0).color(pal.muted));
+                        ui.label(RichText::new("Qwen 3.5 runs on the processor.").size(font::SMALL).color(pal.muted));
                     }
                 });
             });
@@ -490,7 +503,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
 
 /// Voice notes (0.10): where recordings are transcribed, if anywhere.
 fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette) {
-    let muted = |t: &str| RichText::new(t.to_string()).size(12.0).color(pal.muted);
+    let muted = |t: &str| RichText::new(t.to_string()).size(font::SMALL).color(pal.muted);
     if crate::voice_ui::CAN_RECORD {
         ui.add(
             egui::Label::new(muted(
@@ -535,7 +548,7 @@ fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pale
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("Each recording you transcribe is sent to {base} (/v1/audio/transcriptions)."))
-                            .size(12.0)
+                            .size(font::SMALL)
                             .color(pal.warn),
                     )
                     .wrap(),
@@ -545,7 +558,7 @@ fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pale
         _ => {}
     }
     if let Some(why) = quire_app::voice::unavailable_reason(&ws.settings) {
-        ui.add(egui::Label::new(RichText::new(why).size(12.0).color(pal.warn)).wrap());
+        ui.add(egui::Label::new(RichText::new(why).size(font::SMALL).color(pal.warn)).wrap());
     }
     if !ws.settings.voice.transcribe.is_empty() {
         field(ui, pal, "Language (empty: detect it)", |ui| {
@@ -560,7 +573,7 @@ fn engine_status(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
     let snap = ws.ai_engine_status();
     ui.horizontal_wrapped(|ui| {
         if let Some(why) = &snap.gave_up {
-            ui.add(egui::Label::new(RichText::new(why).size(12.0).color(pal.danger)).wrap());
+            ui.add(egui::Label::new(RichText::new(why).size(font::SMALL).color(pal.danger)).wrap());
             if ui.button("Restart").clicked() {
                 ws.ai_stop_engine();
             }
@@ -574,12 +587,12 @@ fn engine_status(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
                 .collect();
             let mem = if snap.rss_bytes > 0 { format!(", {} in use", ai::human_size(snap.rss_bytes)) } else { String::new() };
             let what = if names.is_empty() { "nothing loaded".to_string() } else { names.join(", ") };
-            ui.label(RichText::new(format!("● Running{mem} · {what}")).size(12.0).color(pal.accent));
+            ui.label(RichText::new(format!("● Running{mem} · {what}")).size(font::SMALL).color(pal.accent));
             if ui.button("Stop").on_hover_text("Free its memory now; it starts again when needed").clicked() {
                 ws.ai_stop_engine();
             }
         } else if snap.installed {
-            ui.label(RichText::new("Not running · starts when a feature needs it").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Not running · starts when a feature needs it").size(font::SMALL).color(pal.muted));
         }
     });
 }
@@ -624,25 +637,27 @@ fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut Pane
             }
         } else if s.embeddings == "local" {
             // Kept for when on-device AI is on; the built-in index is used meanwhile.
-            ui.label(RichText::new("Using the built-in index until on-device AI is available.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Using the built-in index until on-device AI is available.").size(font::SMALL).color(pal.muted));
         }
         ui.radio_value(&mut s.embeddings, "endpoint".to_string(), "From a server (/v1/embeddings)");
         if s.embeddings == "endpoint" {
             let w = text_width(ui, 240.0);
-            ui.label(RichText::new("Model").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Model").size(font::SMALL).color(pal.muted));
             ui.add(egui::TextEdit::singleline(&mut s.embed_model).desired_width(w));
-            ui.label(RichText::new("Server").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Server").size(font::SMALL).color(pal.muted));
             ui.add(egui::TextEdit::singleline(&mut s.embed_base_url).hint_text("same as the provider").desired_width(w));
         }
         if let Some(e) = ws.index().semantic_error() {
             ui.add(
-                egui::Label::new(RichText::new(format!("Not available ({e}); using the built-in index.")).size(12.0).color(pal.warn))
-                    .wrap(),
+                egui::Label::new(
+                    RichText::new(format!("Not available ({e}); using the built-in index.")).size(font::SMALL).color(pal.warn),
+                )
+                .wrap(),
             );
         }
         if let Some(e) = ws.index().semantic().as_deref().and_then(|s| s.cache_problem().map(str::to_string)) {
             let text = format!("Search works, but {e}; the next start embeds the notes again.");
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal.warn)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.warn)).wrap());
         }
     });
 }
@@ -650,7 +665,7 @@ fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut Pane
 fn jobs(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
     let statuses = ws.jobs.statuses();
     if statuses.is_empty() {
-        ui.label(RichText::new("Nothing running.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Nothing running.").size(font::SMALL).color(pal.muted));
         return;
     }
     for j in statuses {
@@ -662,8 +677,10 @@ fn jobs(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette) {
         };
         let last = j.last_step.map_or_else(|| "not yet".to_string(), |t| format!("{} s ago", t.elapsed().as_secs()));
         ui.add(
-            egui::Label::new(RichText::new(format!("{} · {state} · {} steps · last {last}", j.id, j.steps)).size(12.0).color(pal.muted))
-                .wrap(),
+            egui::Label::new(
+                RichText::new(format!("{} · {state} · {} steps · last {last}", j.id, j.steps)).size(font::SMALL).color(pal.muted),
+            )
+            .wrap(),
         );
     }
 }

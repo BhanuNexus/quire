@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The thinking timeline (`docs/design/0.9.md` §C.7): when claims about a topic appeared,
-//! were taken back, or were contradicted.
-//!
-//! Events come from two places. The claim job appends to
-//! `.quire/cache/claims/seen.jsonl` (device-local) whenever a passage's
-//! claims change. And a note's history can be replayed: each saved version's
-//! claims (from a model, or the offline sentence heuristic) compared with
-//! the previous version's. See docs/formats/claims.md.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -17,21 +9,18 @@ use serde::{Deserialize, Serialize};
 use crate::claims::Claim;
 
 pub const SEEN_FILE: &str = ".quire/cache/claims/seen.jsonl";
-/// History versions replayed per note.
 pub const MAX_VERSIONS: usize = 20;
+const NEWEST_SEEN_FORMAT: u32 = 1;
+const REPEATED_CONTRADICTION_MS: i64 = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
-    /// ● The claim appeared.
     Added,
-    /// ○ It was taken out (or its note was superseded).
     Removed,
-    /// ⚡ Another note contradicts it.
     Contradicted,
 }
 
-/// One line of `seen.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub v: u32,
@@ -39,14 +28,12 @@ pub struct Seen {
     pub path: NotePath,
     pub event: Event,
     pub at: i64,
-    /// The claim's text, so taken-back claims can still be shown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Append events (one line each).
 pub fn append_seen(vault: &Vault, events: &[Seen]) -> Result<(), String> {
     for e in events {
         let line = serde_json::to_string(e).map_err(|e| e.to_string())?;
@@ -55,22 +42,19 @@ pub fn append_seen(vault: &Vault, events: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-/// Every event recorded on this device (lines that don't read are skipped).
 pub fn read_seen(vault: &Vault) -> Vec<Seen> {
     vault
         .storage()
         .read(&NotePath::new(SEEN_FILE))
-        .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= 1).collect())
+        .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= NEWEST_SEEN_FORMAT).collect())
 }
 
-/// What changed between two claim sets of a passage or note.
 pub fn changes<'a>(old: &'a [Claim], new: &'a [Claim]) -> (Vec<&'a Claim>, Vec<&'a Claim>) {
     let o: HashSet<&str> = old.iter().map(|c| c.id.as_str()).collect();
     let n: HashSet<&str> = new.iter().map(|c| c.id.as_str()).collect();
     (new.iter().filter(|c| !o.contains(c.id.as_str())).collect(), old.iter().filter(|c| !n.contains(c.id.as_str())).collect())
 }
 
-/// A point on the timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub at: i64,
@@ -80,8 +64,6 @@ pub struct Item {
     pub path: NotePath,
 }
 
-/// Events from a note's versions, oldest first: `versions` are (time, claims).
-/// The first version's claims count as added at its time.
 pub fn replay(path: &NotePath, versions: &[(i64, Vec<Claim>)]) -> Vec<Item> {
     let mut out = Vec::new();
     let mut prev: &[Claim] = &[];
@@ -106,7 +88,6 @@ pub fn replay(path: &NotePath, versions: &[(i64, Vec<Claim>)]) -> Vec<Item> {
     out
 }
 
-/// Timeline items from `seen.jsonl` lines for the notes in `scope`.
 pub fn from_seen<S: std::hash::BuildHasher>(seen: &[Seen], scope: &HashSet<NotePath, S>) -> Vec<Item> {
     seen.iter()
         .filter(|s| scope.contains(&s.path))
@@ -114,15 +95,9 @@ pub fn from_seen<S: std::hash::BuildHasher>(seen: &[Seen], scope: &HashSet<NoteP
         .collect()
 }
 
-/// Items in time order, without repeats.
-///
-/// A claim's "added" and "taken out" alternate in each note: adding a claim the note already has (the
-/// same claim seen again in a later version, or reported by both the
-/// replay and the claims job) is not shown again, nor is taking out one it
-/// no longer has. The same contradiction within a minute shows once.
 pub fn merge(mut items: Vec<Item>) -> Vec<Item> {
     items.sort_by(|a, b| a.at.cmp(&b.at).then(a.event.cmp(&b.event)).then_with(|| a.claim.cmp(&b.claim)));
-    let mut last: HashMap<(String, Event, NotePath), i64> = HashMap::new();
+    let mut contradicted_at: HashMap<(String, NotePath), i64> = HashMap::new();
     let mut present: HashMap<(String, NotePath), bool> = HashMap::new();
     items.retain(|i| {
         let state = (i.claim.clone(), i.path.clone());
@@ -130,10 +105,9 @@ pub fn merge(mut items: Vec<Item>) -> Vec<Item> {
             Event::Added => present.insert(state, true) != Some(true),
             Event::Removed => present.insert(state, false) != Some(false),
             Event::Contradicted => {
-                let key = (i.claim.clone(), i.event, i.path.clone());
-                let keep = last.get(&key).is_none_or(|t| i.at - t > 60_000);
+                let keep = contradicted_at.get(&state).is_none_or(|t| i.at - t > REPEATED_CONTRADICTION_MS);
                 if keep {
-                    last.insert(key, i.at);
+                    contradicted_at.insert(state, i.at);
                 }
                 keep
             }
@@ -142,7 +116,6 @@ pub fn merge(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// Items grouped by day (`YYYY-MM-DD`, local time), oldest day first.
 pub fn by_day(items: &[Item]) -> BTreeMap<String, Vec<&Item>> {
     let mut out: BTreeMap<String, Vec<&Item>> = BTreeMap::new();
     for i in items {
@@ -158,7 +131,7 @@ mod tests {
     use crate::claims::heuristic_claims;
 
     #[test]
-    fn review_a_claim_shows_once_however_many_versions_have_it() {
+    fn a_claim_shows_once_however_many_versions_have_it() {
         let p = NotePath::new("Plan.md");
         let item = |at: i64, event: Event| Item { at, event, claim: "c_1".into(), text: "The launch is in March.".into(), path: p.clone() };
         let items = vec![
@@ -210,7 +183,7 @@ mod tests {
         append_seen(&vault, &[s.clone(), Seen { path: NotePath::new("B.md"), ..s.clone() }]).unwrap();
         vault.storage().append_line(&NotePath::new(SEEN_FILE), "{\"v\": 9, \"claim\": \"future\"}").unwrap();
         let all = read_seen(&vault);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 2, "a line of a newer format is skipped");
         let scope = HashSet::from([NotePath::new("A.md")]);
         assert_eq!(from_seen(&all, &scope).len(), 1);
         let line = serde_json::to_value(&s).unwrap();

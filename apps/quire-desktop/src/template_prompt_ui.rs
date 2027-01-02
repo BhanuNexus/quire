@@ -16,6 +16,7 @@ use quire_app::tasks_state::Action;
 use quire_app::vault::NotePath;
 use quire_app::vault::templates::Prompt;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -94,7 +95,7 @@ pub(crate) fn new_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &View
     let template = NotePath::new(if std::path::Path::new(tpl).extension().is_some() { tpl.to_string() } else { format!("{tpl}.md") });
     let id = key.with("quire-new");
     let mut form: Form = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     if !form.open {
         let r = ui.small_button("+ New").on_hover_text(format!("A new note from {}", template.stem()));
         if r.clicked() {
@@ -112,15 +113,20 @@ pub(crate) fn new_button(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &View
     let mut create = false;
     let mut cancel = false;
     // A panel fill so the text boxes (drawn in `bg`) stand out.
-    egui::Frame::NONE.fill(pal.panel).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-        ui.label(RichText::new(format!("New note from {}", template.stem())).size(12.0).color(pal.muted).strong());
-        let column = spec.group.as_deref().filter(|_| groups.len() > 1).map(|f| (f, groups, &mut form.column));
-        create |= fields(ui, id, column, &form.prompts, &mut form.answers);
-        ui.horizontal(|ui| {
-            create |= ui.button("Create").clicked();
-            cancel |= ui.button("Cancel").clicked();
+    egui::Frame::NONE
+        .fill(pal.panel)
+        .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::CARD)
+        .show(ui, |ui| {
+            ui.label(RichText::new(format!("New note from {}", template.stem())).size(font::SMALL).color(pal.muted).strong());
+            let column = spec.group.as_deref().filter(|_| groups.len() > 1).map(|f| (f, groups, &mut form.column));
+            create |= fields(ui, id, column, &form.prompts, &mut form.answers);
+            ui.horizontal(|ui| {
+                create |= ui.button("Create").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
         });
-    });
     if create {
         submit(ws, spec, from, &template, &form);
         form = Form::default();
@@ -156,21 +162,26 @@ pub(crate) fn fill_widget(ui: &mut Ui, ws: &Workspace, doc: DocId, pal: &Palette
     let id = ui.scope_id().with(("quire-fill", doc.0));
     let mut answers: HashMap<String, String> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut go = false;
-    egui::Frame::NONE.fill(pal.panel).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-        ui.set_width(ui.available_width().min(460.0));
-        ui.label(
-            RichText::new(format!(
-                "This note has {} template field{} to fill in",
-                prompts.len(),
-                if prompts.len() == 1 { "" } else { "s" }
-            ))
-            .size(12.0)
-            .color(pal.muted)
-            .strong(),
-        );
-        go |= fields(ui, id, None, &prompts, &mut answers);
-        go |= ui.button("Fill in").on_hover_text("One change you can undo").clicked();
-    });
+    egui::Frame::NONE
+        .fill(pal.panel)
+        .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CONTROL)
+        .inner_margin(inset::CARD)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(460.0));
+            ui.label(
+                RichText::new(format!(
+                    "This note has {} template field{} to fill in",
+                    prompts.len(),
+                    if prompts.len() == 1 { "" } else { "s" }
+                ))
+                .size(font::SMALL)
+                .color(pal.muted)
+                .strong(),
+            );
+            go |= fields(ui, id, None, &prompts, &mut answers);
+            go |= ui.button("Fill in").on_hover_text("One change you can undo").clicked();
+        });
     if go {
         ws.plan_request(Action::FillTemplate { doc, answers: answers.drain().collect() });
     }
@@ -198,35 +209,32 @@ impl OverlayView for TemplateDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
         let id = Id::unique(("quire-template-dialog", self.template.as_str()));
-        egui::Modal::new(Id::unique("quire-template-dialog")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(
-            ctx,
-            |ui| {
-                let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
-                ui.set_width(w);
-                ui.set_max_width(w);
-                ui.heading(format!("New note from {}", self.template.stem()));
-                if let Some(t) = &self.title {
-                    ui.label(RichText::new(format!("Named “{t}”")).size(12.0).color(pal.muted));
+        crate::design::parts::dialog(ctx, "quire-template-dialog", pal).show(ctx, |ui| {
+            let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
+            ui.set_width(w);
+            ui.set_max_width(w);
+            ui.heading(format!("New note from {}", self.template.stem()));
+            if let Some(t) = &self.title {
+                ui.label(RichText::new(format!("Named “{t}”")).size(font::SMALL).color(pal.muted));
+            }
+            ui.add_space(space::SNUG);
+            let h = (ctx.content_rect().height() - 200.0).clamp(80.0, 360.0);
+            let mut enter = false;
+            egui::ScrollArea::vertical().id_salt("quire-template-fields").max_height(h).show(ui, |ui| {
+                enter = fields(ui, id, None, &self.prompts, &mut self.answers);
+            });
+            ui.add_space(space::SNUG);
+            ui.horizontal(|ui| {
+                if ui.button("Create").clicked() || enter {
+                    let done = ws.new_note_from_template_titled(&self.template, self.title.as_deref(), None, &self.answers, &[]);
+                    res.close = true;
+                    res.jumped = done.is_some();
                 }
-                ui.add_space(6.0);
-                let h = (ctx.content_rect().height() - 200.0).clamp(80.0, 360.0);
-                let mut enter = false;
-                egui::ScrollArea::vertical().id_salt("quire-template-fields").max_height(h).show(ui, |ui| {
-                    enter = fields(ui, id, None, &self.prompts, &mut self.answers);
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Create").clicked() || enter {
-                        let done = ws.new_note_from_template_titled(&self.template, self.title.as_deref(), None, &self.answers, &[]);
-                        res.close = true;
-                        res.jumped = done.is_some();
-                    }
-                    if ui.button("Cancel").clicked() {
-                        res.close = true;
-                    }
-                });
-            },
-        );
+                if ui.button("Cancel").clicked() {
+                    res.close = true;
+                }
+            });
+        });
         res
     }
 }

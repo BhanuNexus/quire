@@ -37,6 +37,8 @@ use quire_assistant::conversation::{self, Conversation, Item};
 use quire_assistant::runner::{self, Capability, RunEvent, RunLimits, RunSpec, ToolHost};
 use quire_base::time::now_ms;
 
+use crate::design::parts::disclosure;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
@@ -187,8 +189,8 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     }
     // 0.11: "AI off" for this vault: no model, no external agent.
     if quire_app::secure_state::ai_off(ws) {
-        ui.add_space(12.0);
-        ui.label(RichText::new("AI is off for this vault").size(16.0).color(pal.strong));
+        ui.add_space(space::ROOMY);
+        ui.label(RichText::new("AI is off for this vault").size(font::LEAD).color(pal.strong));
         ui.add(
             egui::Label::new(
                 RichText::new("No agent or AI provider can use these notes. Turn it back on in Settings → Agents.").color(pal.muted),
@@ -235,16 +237,16 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
 }
 
 fn header(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Palette, ext: Option<&AcpAgent>, model: Option<&PanelModel>) {
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     ui.horizontal(|ui| {
         if let Some(a) = ext {
             egui::Frame::NONE
                 .fill(pal.warn.gamma_multiply(0.18))
-                .stroke(Stroke::new(1.0, pal.warn))
-                .corner_radius(10.0)
-                .inner_margin(egui::Margin::symmetric(8, 2))
+                .stroke(Stroke::new(stroke::HAIRLINE, pal.warn))
+                .corner_radius(radius::DIALOG)
+                .inner_margin(inset::CHIP)
                 .show(ui, |ui| {
-                    ui.label(RichText::new(format!("External: {}", a.label)).size(12.0).strong().color(pal.warn))
+                    ui.label(RichText::new(format!("External: {}", a.label)).size(font::SMALL).strong().color(pal.warn))
                         .on_hover_text(quire_assistant::acp::WARNING);
                 });
         } else if let Some((m, _, _)) = model {
@@ -283,7 +285,7 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Pal
                 }
             });
             if !p.conv.title.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&p.conv.title).size(12.0).color(pal.faint)).truncate());
+                ui.add(egui::Label::new(RichText::new(&p.conv.title).size(font::SMALL).color(pal.muted)).truncate());
             }
         });
     });
@@ -291,15 +293,15 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Pal
     if ext.is_none()
         && let Some((m, _, tier)) = model
     {
-        ui.label(RichText::new(Capability::for_model(m.as_ref(), *tier).label()).size(11.5).color(pal.faint));
+        ui.label(RichText::new(Capability::for_model(m.as_ref(), *tier).label()).size(font::CAPTION).color(pal.muted));
     }
 }
 
 fn empty_setup(ui: &mut egui::Ui, pal: &Palette, device: bool, out: &mut PanelOut) {
-    ui.add_space(30.0);
+    ui.add_space(space::PAGE);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new("The agent needs an AI model").size(16.0).color(pal.strong));
-        ui.add_space(4.0);
+        ui.label(RichText::new("The agent needs an AI model").size(font::LEAD).color(pal.strong));
+        ui.add_space(space::TIGHT);
         ui.add(
             egui::Label::new(
                 RichText::new(if device {
@@ -311,7 +313,7 @@ fn empty_setup(ui: &mut egui::Ui, pal: &Palette, device: bool, out: &mut PanelOu
             )
             .wrap(),
         );
-        ui.add_space(10.0);
+        ui.add_space(space::ROOMY);
         if ui.button(RichText::new("Set up AI…").strong()).clicked() {
             out.run = Some(Command::AiSetup);
         }
@@ -336,7 +338,7 @@ fn reading_line(done: u32, total: u32) -> String {
 
 fn bubble(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        egui::Frame::NONE.fill(pal.active_bg).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.active_bg).corner_radius(radius::DIALOG).inner_margin(inset::BANNER).show(ui, |ui| {
             ui.set_max_width(ui.available_width() * 0.85);
             // Lines read left to right even though the bubble sits on the right.
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -347,12 +349,14 @@ fn bubble(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 }
 
 fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Palette, out: &mut PanelOut) {
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if p.conv.items.is_empty() {
-        ui.add_space(20.0);
+        ui.add_space(space::SECTION);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Ask about your notes, or ask for changes.").color(pal.muted));
-            ui.label(RichText::new("“Summarize what I wrote about ropes”, “Link this note to related ones”").size(12.0).color(pal.faint));
+            ui.label(
+                RichText::new("“Summarize what I wrote about ropes”, “Link this note to related ones”").size(font::SMALL).color(pal.muted),
+            );
         });
         return;
     }
@@ -363,9 +367,9 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
     for (i, item) in p.conv.items.iter().enumerate() {
         match item {
             Item::User { text } => {
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
                 bubble(ui, pal, text);
-                ui.add_space(4.0);
+                ui.add_space(space::TIGHT);
             }
             Item::Assistant { text } => {
                 CommonMarkViewer::new().show(ui, &mut p.md, text);
@@ -391,15 +395,16 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
                 } else {
                     full.clone()
                 };
-                let r = egui::CollapsingHeader::new(RichText::new(format!("{icon} {shown}")).size(12.5).color(color))
+                let r = egui::CollapsingHeader::new(RichText::new(format!("{icon} {shown}")).size(font::SMALL).color(color))
+                    .icon(disclosure)
                     .id_salt(("quire-agent-tool", id, i))
                     .default_open(false)
                     .show(ui, |ui| {
                         if detail.is_empty() {
-                            ui.label(RichText::new("No details.").size(12.0).color(pal.faint));
+                            ui.label(RichText::new("No details.").size(font::SMALL).color(pal.muted));
                         } else {
                             egui::ScrollArea::vertical().id_salt(("quire-agent-tool-detail", i)).max_height(160.0).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(detail).monospace().size(11.5).color(pal.text)).wrap());
+                                ui.add(egui::Label::new(RichText::new(detail).monospace().size(font::CAPTION).color(pal.text)).wrap());
                             });
                         }
                     });
@@ -408,13 +413,16 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
                 }
             }
             Item::Proposal { proposal, path } => {
-                ui.add_space(4.0);
-                egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.added)).corner_radius(8.0).inner_margin(10.0).show(
-                    ui,
-                    |ui| {
+                ui.add_space(space::TIGHT);
+                egui::Frame::NONE
+                    .fill(pal.panel)
+                    .stroke(Stroke::new(stroke::HAIRLINE, pal.added))
+                    .corner_radius(radius::CARD)
+                    .inner_margin(inset::CARD)
+                    .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Suggested change").size(11.0).strong().color(pal.added));
+                            ui.label(RichText::new("Suggested change").size(font::CAPTION).strong().color(pal.added));
                             ui.label(RichText::new(NotePath::from(path.as_str()).stem()).strong().color(pal.strong));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Review").clicked() {
@@ -423,15 +431,18 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
                             });
                         });
                         ui.label(
-                            RichText::new("Nothing changes until you accept it. It also waits in the Inbox.").size(11.5).color(pal.muted),
+                            RichText::new("Nothing changes until you accept it. It also waits in the Inbox.")
+                                .size(font::CAPTION)
+                                .color(pal.muted),
                         );
-                    },
-                );
-                ui.add_space(4.0);
+                    });
+                ui.add_space(space::TIGHT);
             }
             Item::Applied { path } => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("✎ Changed {}", NotePath::from(path.as_str()).stem())).size(12.5).color(pal.muted));
+                    ui.label(
+                        RichText::new(format!("✎ Changed {}", NotePath::from(path.as_str()).stem())).size(font::SMALL).color(pal.muted),
+                    );
                     if ui.small_button("Open").clicked() {
                         open = Some(NotePath::from(path.as_str()));
                     }
@@ -439,14 +450,15 @@ fn conversation(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal
             }
             Item::Notice { text, error } => {
                 ui.add(
-                    egui::Label::new(RichText::new(text).size(12.0).italics().color(if *error { pal.danger } else { pal.muted })).wrap(),
+                    egui::Label::new(RichText::new(text).size(font::SMALL).italics().color(if *error { pal.danger } else { pal.muted }))
+                        .wrap(),
                 );
             }
         }
     }
     // Shown while the model reads; no estimate of the wait (the owner's decision).
     if let Some((done, total)) = p.reading.filter(|_| p.running.is_some()) {
-        ui.label(RichText::new(reading_line(done, total)).size(12.0).italics().color(pal.muted));
+        ui.label(RichText::new(reading_line(done, total)).size(font::SMALL).italics().color(pal.muted));
     }
     if let Some(id) = review.and_then(|s| ProposalId::parse(&s)) {
         if ws.start_review(&id, None) {
@@ -469,31 +481,31 @@ fn strip_md(s: &str) -> String {
 
 fn history_list(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palette, list: Vec<Conversation>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("EARLIER CONVERSATIONS").size(11.0).strong().color(pal.muted));
+        ui.label(RichText::new("EARLIER CONVERSATIONS").size(font::CAPTION).strong().color(pal.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Back").clicked() {
                 p.history = None;
             }
         });
     });
-    ui.label(RichText::new("Kept on this computer for 30 days after the last message.").size(11.5).color(pal.faint));
+    ui.label(RichText::new("Kept on this computer for 30 days after the last message.").size(font::CAPTION).color(pal.muted));
     if list.is_empty() {
         ui.label(RichText::new("None yet.").color(pal.muted));
     }
     for c in list {
-        let r = crate::theme::row(ui, c.id == p.conv.id, 40.0, pal, |painter, rect| {
+        let r = crate::design::parts::row(ui, &c.title, c.id == p.conv.id, 40.0, pal, |painter, rect| {
             painter.text(
                 rect.left_top() + egui::vec2(8.0, 4.0),
                 egui::Align2::LEFT_TOP,
                 &c.title,
-                egui::FontId::proportional(13.5),
+                egui::FontId::proportional(font::BODY),
                 pal.text,
             );
             painter.text(
                 rect.left_top() + egui::vec2(8.0, 22.0),
                 egui::Align2::LEFT_TOP,
                 format!("{} · {}", quire_app::local_time_fmt(c.updated), c.model),
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(font::CAPTION),
                 pal.faint,
             );
         });
@@ -564,7 +576,7 @@ fn composer(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palet
     }
     if !options.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Mention:").size(11.0).color(pal.faint));
+            ui.label(RichText::new("Mention:").size(font::CAPTION).color(pal.muted));
             for (label, m) in &options {
                 if ui.small_button(label).on_hover_text("Add it to the message (Tab adds the first)").clicked() {
                     p.add_mention(m.clone());
@@ -582,7 +594,7 @@ fn composer(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palet
             if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "■ Stop" })).clicked() {
                 p.stop();
             }
-            ui.add(egui::Spinner::new().size(14.0));
+            ui.add(egui::Spinner::new().size(font::SMALL));
         } else {
             let send = ui.add_enabled(!p.input.trim().is_empty(), egui::Button::new(RichText::new("Send").strong()));
             if (send.clicked() || enter) && !p.input.trim().is_empty() {
@@ -604,8 +616,8 @@ fn composer(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palet
             {
                 ui.label(
                     RichText::new(format!("{} in · {} out tokens", thousands(p.usage.input_tokens), thousands(p.usage.output_tokens)))
-                        .size(11.0)
-                        .color(pal.faint),
+                        .size(font::CAPTION)
+                        .color(pal.muted),
                 );
             }
         });
@@ -615,7 +627,7 @@ fn composer(ui: &mut egui::Ui, ws: &Workspace, p: &mut AgentPanelUi, pal: &Palet
     } else {
         "Edits to your notes arrive as suggestions in the Inbox."
     };
-    ui.label(RichText::new(note_line).size(11.0).color(pal.faint));
+    ui.label(RichText::new(note_line).size(font::CAPTION).color(pal.muted));
 }
 
 /// The `@word` or `#word` being typed at the end of `input`, if any.
@@ -661,12 +673,12 @@ fn chip(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, label: &str) {
     let (fill, text) = if *on { (pal.active_bg, pal.strong) } else { (pal.bg, pal.faint) };
     let r = egui::Frame::NONE
         .fill(fill)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(8, 2))
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::DIALOG)
+        .inner_margin(inset::CHIP)
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(12.0).color(text));
-            ui.label(RichText::new(if *on { "×" } else { "+" }).size(11.0).color(pal.muted));
+            ui.label(RichText::new(label).size(font::SMALL).color(text));
+            ui.label(RichText::new(if *on { "×" } else { "+" }).size(font::CAPTION).color(pal.muted));
         });
     let r = ui.interact(r.response.rect, ui.scope_id().with(("quire-agent-chip", label)), egui::Sense::click());
     if r.clicked() {

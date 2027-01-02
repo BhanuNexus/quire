@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Markdown (as Quire writes it) -> Typst markup -> PDF.
-//!
-//! Every piece of note text is escaped for Typst markup or passed as a Typst
-//! string literal, so nothing the user typed is interpreted as Typst syntax.
-//! Formulas, diagrams and images are checked on their own first; one that
-//! fails is shown as source text instead of failing the whole document.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -21,32 +15,19 @@ use crate::{MathStyle, TypesetError, diagram_svg, math_svg, typst_string};
 
 const PREAMBLE: &str = include_str!("pdf-preamble.typ");
 
-/// Paper size for [`markdown_pdf`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageSize {
-    /// ISO A4 (210 × 297 mm).
     #[default]
     A4,
-    /// US Letter (8.5 × 11 in).
     Letter,
 }
 
-/// Loads an image's bytes by the path written in the note.
 pub type ImageLoader<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
 
-/// Options for [`markdown_pdf`].
 pub struct PdfOptions<'a> {
-    /// Document title: shown at the top (unless the note starts with the same
-    /// `# heading`) and stored in the PDF metadata. A `title` in the note's
-    /// YAML front matter takes precedence. May be empty.
     pub title: String,
-    /// Loads an embedded image by the path written in the note (`![](path)`
-    /// or `![[name]]`). Return `None` when it can't be found; the PDF then
-    /// shows the name instead. PNG, JPEG, GIF, WebP and SVG are supported.
     pub load_image: ImageLoader<'a>,
-    /// Paper size.
     pub page: PageSize,
-    /// Citations and the works they cite; `None` for none.
     pub bibliography: Option<Bibliography>,
 }
 
@@ -56,64 +37,45 @@ impl Default for PdfOptions<'_> {
     }
 }
 
-/// How a cited work appears in the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CiteForm {
-    /// `(Lovelace 1843)`.
     #[default]
     Normal,
-    /// `Lovelace (1843)`: the author named in the sentence.
     Prose,
-    /// `(1843)`: the author already named.
     Year,
 }
 
-/// One work in a citation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BibCite {
     pub key: String,
-    /// Text before it (`see`).
     pub prefix: String,
-    /// Where in the work (`p. 4`).
     pub supplement: String,
     pub form: CiteForm,
 }
 
-/// The note's citations for the PDF.
-///
-/// The Markdown holds the placeholder ([`cite_placeholder`]) where each citation goes;
-/// the PDF gets Typst's citations and a `References` list in an embedded
-/// style. If Typst can't read the bibliography, the PDF is made with each
-/// citation's fallback text instead.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bibliography {
-    /// BibTeX of the cited works.
     pub bibtex: String,
-    /// `apa`, `chicago-author-date` or `ieee` (Typst's built-in styles; no
-    /// other style is accepted).
     pub style: String,
-    /// Each citation's works, and its text when Typst can't be used.
     pub cites: Vec<(Vec<BibCite>, String)>,
 }
 
-/// The styles a [`Bibliography`] may name.
 pub const BIB_STYLES: [&str; 3] = ["apa", "chicago-author-date", "ieee"];
 
-/// Where citation `i` goes in the Markdown given to [`markdown_pdf`]
-/// (private-use characters, which survive escaping).
+const PLACEHOLDER_START: char = '\u{e000}';
+const PLACEHOLDER_END: char = '\u{e001}';
+
 pub fn cite_placeholder(i: usize) -> String {
-    format!("\u{e000}{i}\u{e001}")
+    format!("{PLACEHOLDER_START}{i}{PLACEHOLDER_END}")
 }
 
-/// Replace the citation placeholders in generated Typst: with Typst
-/// citations (`with_typst`), or with the fallback text.
 fn place_citations(source: &str, bib: &Bibliography, with_typst: bool) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(open) = rest.find('\u{e000}') {
+    while let Some(open) = rest.find(PLACEHOLDER_START) {
         out.push_str(&rest[..open]);
-        let after = &rest[open + '\u{e000}'.len_utf8()..];
-        let Some(close) = after.find('\u{e001}') else {
+        let after = &rest[open + PLACEHOLDER_START.len_utf8()..];
+        let Some(close) = after.find(PLACEHOLDER_END) else {
             rest = after;
             continue;
         };
@@ -143,7 +105,7 @@ fn place_citations(source: &str, bib: &Bibliography, with_typst: bool) -> String
             Some((_, fallback)) => out.push_str(&escaped(fallback)),
             None => {}
         }
-        rest = &after[close + '\u{e001}'.len_utf8()..];
+        rest = &after[close + PLACEHOLDER_END.len_utf8()..];
     }
     out.push_str(rest);
     out
@@ -155,13 +117,10 @@ impl std::fmt::Debug for PdfOptions<'_> {
     }
 }
 
-/// Typesets a Markdown note as a PDF document.
 pub fn markdown_pdf(markdown: &str, opts: &PdfOptions<'_>) -> Result<Vec<u8>, TypesetError> {
     let doc = to_typst(markdown, opts);
     let paged = match &opts.bibliography {
         Some(bib) if !bib.cites.is_empty() => {
-            // With Typst's citations and reference list; if Typst can't read
-            // the bibliography, the citations are written as text instead.
             let style = BIB_STYLES.iter().find(|s| **s == bib.style).copied().unwrap_or("apa");
             let mut source = place_citations(&doc.source, bib, true);
             let _ = write!(source, "\n\n#bibliography(\"/references.bib\", title: [References], style: {})\n", typst_string(style));
@@ -173,7 +132,8 @@ pub fn markdown_pdf(markdown: &str, opts: &PdfOptions<'_>) -> Result<Vec<u8>, Ty
             if let Ok(p) = world.compile() {
                 p
             } else {
-                let mut world = TypesetWorld::new(place_citations(&doc.source, bib, false));
+                let with_citations_as_text = place_citations(&doc.source, bib, false);
+                let mut world = TypesetWorld::new(with_citations_as_text);
                 for (path, data) in doc.files {
                     world.add_file(&path, data);
                 }
@@ -196,15 +156,11 @@ pub fn markdown_pdf(markdown: &str, opts: &PdfOptions<'_>) -> Result<Vec<u8>, Ty
     }
 }
 
-/// The generated Typst document and the files it references.
 pub(crate) struct TypstDoc {
     pub(crate) source: String,
     pub(crate) files: Vec<(String, Bytes)>,
 }
 
-/// The pulldown-cmark options Quire uses (see `quire-markdown`), with
-/// wikilinks on and GitHub alerts off: callouts are detected here, the
-/// Obsidian way (`> [!type] Optional title`).
 fn parser_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -215,15 +171,8 @@ fn parser_options() -> Options {
         | Options::ENABLE_WIKILINKS
 }
 
-/// Marks where a paragraph id (` ^id`) was, for links to it: `<a id="^id"></a>`.
-const BLOCK_MARK: &str = "<a id=\"^";
+const PARAGRAPH_ID_ANCHOR: &str = "<a id=\"^";
 
-/// Obsidian's paragraph ids aren't for print: a trailing ` ^id` becomes an
-/// invisible anchor, and `[[Note#^id]]` shows as `Note` and
-/// `[[Note#Heading]]` as `Note › Heading`. Links into this note itself
-/// (`[[#Heading]]`, `[[#^id]]`, `[[name#Heading]]` where `name` is `name`)
-/// keep their target, so they can become links in the PDF. Code blocks are
-/// left alone.
 fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
     if !markdown.contains('^') && !markdown.contains("[[") {
         return std::borrow::Cow::Borrowed(markdown);
@@ -247,7 +196,6 @@ fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
             out.push_str(line);
             continue;
         }
-        // Display math (`$$` … `$$`) keeps its `^`.
         let dollars = t.matches("$$").count();
         if in_math || dollars % 2 == 1 {
             if dollars % 2 == 1 {
@@ -258,7 +206,6 @@ fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
         }
         let mut b = body;
         let mut anchor = None;
-        // ` ^id` at the end (letters, digits and `-`), after a space or alone.
         if let Some(caret) = b.trim_end().rfind('^') {
             let id = &b.trim_end()[caret + 1..];
             let before = &b[..caret];
@@ -275,7 +222,6 @@ fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
             let inner = &rest[open + 2..open + 2 + close];
             let (target, alias) = inner.split_once('|').map_or((inner, None), |(t, a)| (t, Some(a)));
             match (target.split_once('#'), alias) {
-                // This note: `[[#Heading]]`, `[[#^id]]`, `[[ThisNote#Heading|alias]]`.
                 (Some((note, frag)), _)
                     if !rest[..open].ends_with('!')
                         && !frag.trim().is_empty()
@@ -299,7 +245,7 @@ fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
         }
         out.push_str(rest);
         if let Some(id) = anchor {
-            let _ = write!(out, "{BLOCK_MARK}{id}\"></a>");
+            let _ = write!(out, "{PARAGRAPH_ID_ANCHOR}{id}\"></a>");
         }
         out.push_str(eol);
     }
@@ -329,7 +275,6 @@ pub(crate) fn to_typst(markdown: &str, opts: &PdfOptions<'_>) -> TypstDoc {
     TypstDoc { source, files: renderer.files }
 }
 
-/// `title:` from YAML front matter, if the note starts with some.
 fn front_matter_title(events: &[(Event<'_>, Range<usize>)]) -> Option<String> {
     let mut iter = events.iter();
     if !matches!(iter.next(), Some((Event::Start(Tag::MetadataBlock(MetadataBlockKind::YamlStyle)), _))) {
@@ -355,7 +300,6 @@ fn front_matter_title(events: &[(Event<'_>, Range<usize>)]) -> Option<String> {
     })
 }
 
-/// Whether the first block (after front matter) is a level-1 heading reading `title`.
 fn first_heading_is(events: &[(Event<'_>, Range<usize>)], title: &str) -> bool {
     let mut iter = events.iter().map(|(e, _)| e).skip_while(|e| !matches!(e, Event::Start(_)));
     if matches!(iter.clone().next(), Some(Event::Start(Tag::MetadataBlock(_)))) {
@@ -375,9 +319,6 @@ fn first_heading_is(events: &[(Event<'_>, Range<usize>)], title: &str) -> bool {
     text.trim().eq_ignore_ascii_case(title.trim())
 }
 
-/// Escapes `text` for Typst markup: every ASCII punctuation character gets a
-/// backslash, line breaks become spaces and other control characters are
-/// dropped, so the text always comes out literally.
 pub(crate) fn escape_markup(text: &str, out: &mut String) {
     for c in text.chars() {
         if c.is_ascii_punctuation() {
@@ -397,29 +338,17 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// What an open Markdown container needs at its end.
 enum Open {
-    /// Ends with the given Typst text.
     Close(&'static str),
-    /// A table header or row: padded to the column count, then closed.
     Row(&'static str),
-    /// A table: column count and cells written in the current row.
     Table { columns: usize, cell: usize },
-    /// A cell beyond the header's column count: its output is dropped.
     DroppedCell,
-    /// A fenced or indented code block (its text is collected).
     Code { lang: String },
-    /// An image (its alt text is collected).
     Image { dest: String, wiki_pothole: bool },
-    /// A link that is written as a Typst link.
     Link,
-    /// A link that is written as plain text.
     PlainLink,
-    /// A heading; its anchor label (a link inside the document can point here).
     Heading(Option<usize>),
-    /// A block quote or callout.
     Quote { skip_until: Option<usize> },
-    /// Anything that needs nothing at its end.
     Nothing,
 }
 
@@ -427,28 +356,20 @@ struct Renderer<'r, 'a> {
     src: &'r str,
     opts: &'r PdfOptions<'a>,
     events: &'r [(Event<'r>, Range<usize>)],
-    /// Output buffers; nested buffers collect text (code, alt text).
     out: Vec<String>,
     open: Vec<Open>,
     files: Vec<(String, Bytes)>,
     images: HashMap<String, Option<(String, f64)>>,
     diagrams: usize,
-    /// Footnote label -> event range of its definition (exclusive of Start/End).
     footnote_defs: HashMap<String, Range<usize>>,
-    /// Footnote label -> Typst label number, once referenced.
     footnote_ids: HashMap<String, usize>,
     rendering_footnotes: HashSet<String>,
-    /// Inline events starting before this source offset are a callout header.
-    skip_until: Option<usize>,
-    /// Targets of links inside the document (headings and paragraph ids).
+    callout_header_until: Option<usize>,
     anchors: Anchors,
-    /// The event being rendered (anchors are found by event index).
-    at: usize,
-    /// Anchor labels already written (a label may only occur once).
+    event_index: usize,
     placed: HashSet<usize>,
 }
 
-/// GitHub-style slug, as `quire_markdown::outline::slugify` makes it.
 fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.trim().chars().flat_map(char::to_lowercase) {
@@ -461,18 +382,12 @@ fn slugify(s: &str) -> String {
     out
 }
 
-/// What a link inside the document can point to, each with a Typst label
-/// number (`<qa-N>`). Found before rendering, so a link may come first.
 #[derive(Default)]
 struct Anchors {
-    /// Heading slugs, made unique as the outline does (`intro`, `intro-1`).
     headings: HashMap<String, usize>,
-    /// Lower-case heading text, the first of each.
     texts: HashMap<String, usize>,
-    /// Paragraph ids (`^id`), the first of each.
     blocks: HashMap<String, usize>,
-    /// Event index of a heading's start or a paragraph id's mark -> label.
-    at: HashMap<usize, usize>,
+    label_at_event: HashMap<usize, usize>,
 }
 
 impl Anchors {
@@ -498,16 +413,16 @@ impl Anchors {
                         *n += 1;
                         a.headings.insert(slug, next);
                         a.texts.entry(text.to_lowercase()).or_insert(next);
-                        a.at.insert(start, next);
+                        a.label_at_event.insert(start, next);
                         next += 1;
                     }
                 }
                 Event::Html(h) | Event::InlineHtml(h) => {
-                    if let Some(id) = block_mark(h)
+                    if let Some(id) = paragraph_id_of_anchor(h)
                         && !a.blocks.contains_key(id)
                     {
                         a.blocks.insert(id.to_string(), next);
-                        a.at.insert(i, next);
+                        a.label_at_event.insert(i, next);
                         next += 1;
                     }
                 }
@@ -517,8 +432,6 @@ impl Anchors {
         a
     }
 
-    /// The label a link's target (`#Heading`, `#^id`, a slug, or the same
-    /// with `quire-anchor:`) points to, if the document has it.
     fn find(&self, dest: &str) -> Option<usize> {
         let frag = dest.strip_prefix('#')?;
         let frag = percent_decode(frag);
@@ -530,9 +443,8 @@ impl Anchors {
     }
 }
 
-/// `<a id="^id"></a>` (what `tidy_links` leaves for a paragraph id): the id.
-fn block_mark(html: &str) -> Option<&str> {
-    let rest = html.trim().strip_prefix(BLOCK_MARK)?;
+fn paragraph_id_of_anchor(html: &str) -> Option<&str> {
+    let rest = html.trim().strip_prefix(PARAGRAPH_ID_ANCHOR)?;
     rest.split('"').next().filter(|id| !id.is_empty())
 }
 
@@ -560,9 +472,9 @@ impl<'r, 'a> Renderer<'r, 'a> {
             footnote_defs,
             footnote_ids: HashMap::new(),
             rendering_footnotes: HashSet::new(),
-            skip_until: None,
+            callout_header_until: None,
             anchors: Anchors::scan(events),
-            at: 0,
+            event_index: 0,
             placed: HashSet::new(),
         }
     }
@@ -577,7 +489,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
 
     fn render_all(&mut self) -> String {
         self.render_range(0..self.events.len());
-        // Close anything left open (pulldown-cmark balances its events, but be safe).
         while let Some(open) = self.open.pop() {
             self.close(open);
         }
@@ -590,9 +501,8 @@ impl<'r, 'a> Renderer<'r, 'a> {
         let mut i = range.start;
         while i < range.end {
             let (event, span) = &self.events[i];
-            self.at = i;
+            self.event_index = i;
             match event {
-                // Footnotes are rendered where referenced; front matter is metadata.
                 Event::Start(Tag::FootnoteDefinition(_) | Tag::MetadataBlock(_)) => {
                     i = matching_end(self.events, i);
                 }
@@ -603,7 +513,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
                 }
                 Event::Start(tag) => {
                     if self.skip_inline(tag_is_inline(tag), span) {
-                        // Skip the whole inline element of a callout header.
                         i = matching_end(self.events, i);
                     } else {
                         self.start(tag, span);
@@ -624,9 +533,8 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// Whether an inline event at `span` belongs to a callout's `[!type] title` line.
     fn skip_inline(&self, inline: bool, span: &Range<usize>) -> bool {
-        inline && self.skip_until.is_some_and(|until| span.start <= until)
+        inline && self.callout_header_until.is_some_and(|until| span.start <= until)
     }
 
     fn start(&mut self, tag: &Tag<'_>, span: &Range<usize>) {
@@ -638,7 +546,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
             Tag::Paragraph | Tag::HtmlBlock => Open::Close("\n\n"),
             Tag::Heading { level, .. } => {
                 let _ = write!(self.w(), "\n#heading(level: {})[", *level as usize);
-                Open::Heading(self.anchors.at.get(&self.at).copied().filter(|n| self.placed.insert(*n)))
+                Open::Heading(self.anchors.label_at_event.get(&self.event_index).copied().filter(|n| self.placed.insert(*n)))
             }
             Tag::BlockQuote(_) => self.quote(span),
             Tag::CodeBlock(kind) => {
@@ -704,7 +612,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
                 Open::Close("]")
             }
             Tag::Link { link_type, dest_url, .. } => {
-                // `[[#Heading]]`, `[[#^id]]` and `[text](#heading)`: a link inside the PDF when the target is there.
                 if let Some(n) = self.anchors.find(dest_url) {
                     let _ = write!(self.w(), "#link(<qa-{n}>)[");
                     Open::Link
@@ -738,7 +645,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// Counts a new cell; `false` when the row already has all its columns.
     fn next_cell_fits(&mut self) -> bool {
         if let Some(Open::Table { columns, cell }) = self.open.iter_mut().rev().find(|o| matches!(o, Open::Table { .. })) {
             *cell += 1;
@@ -748,7 +654,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// Pads the current row with empty cells.
     fn pad_row(&mut self) {
         let missing = match self.open.iter().rev().find(|o| matches!(o, Open::Table { .. })) {
             Some(Open::Table { columns, cell }) => columns.saturating_sub(*cell),
@@ -788,7 +693,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
             }
             Open::Quote { skip_until } => {
                 if skip_until.is_some() {
-                    self.skip_until = None;
+                    self.callout_header_until = None;
                 }
                 self.w().push_str("]\n");
             }
@@ -796,7 +701,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// Inside a code block or an image's alt text, only plain text is collected.
     fn collecting_text(&self) -> bool {
         self.open.iter().any(|o| matches!(o, Open::Code { .. } | Open::Image { .. }))
     }
@@ -818,9 +722,8 @@ impl<'r, 'a> Renderer<'r, 'a> {
             }
             Event::InlineMath(t) => self.math(t, false),
             Event::DisplayMath(t) => self.math(t, true),
-            Event::Html(html) | Event::InlineHtml(html) if block_mark(html).is_some() => {
-                // A paragraph id: an invisible anchor, once.
-                if let Some(n) = self.anchors.at.get(&self.at).copied().filter(|n| self.placed.insert(*n)) {
+            Event::Html(html) | Event::InlineHtml(html) if paragraph_id_of_anchor(html).is_some() => {
+                if let Some(n) = self.anchors.label_at_event.get(&self.event_index).copied().filter(|n| self.placed.insert(*n)) {
                     let _ = write!(self.w(), "#metadata(none) <qa-{n}>");
                 }
             }
@@ -841,14 +744,13 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// A block quote, or a callout when its first line is `[!type] Optional title`.
     fn quote(&mut self, span: &Range<usize>) -> Open {
         let start = span.start.min(self.src.len());
         let line_end = self.src[start..].find('\n').map_or(span.end, |n| start + n).min(self.src.len());
         let line = &self.src[start..line_end];
         if let Some((kind, title)) = parse_callout(line) {
             let _ = write!(self.w(), "\n#callout({}, {})[", typst_string(&kind), typst_string(&title));
-            self.skip_until = Some(line_end);
+            self.callout_header_until = Some(line_end);
             Open::Quote { skip_until: Some(line_end) }
         } else {
             self.w().push_str("\n#md-quote[");
@@ -856,7 +758,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// A list, rendered as a Typst `list`/`enum` call with one content block per item.
     fn list(&mut self, start: Option<u64>, open_index: usize, end_index: usize) {
         let (tight, has_tasks) = list_shape(self.events, open_index, end_index);
         let w = self.w();
@@ -868,7 +769,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         } else {
             let _ = write!(w, "#list(tight: {tight})");
         }
-        // Items: render each child range, adding a bullet to non-task items of task lists.
         let mut i = open_index + 1;
         while i < end_index {
             if matches!(self.events[i].0, Event::Start(Tag::Item)) {
@@ -926,8 +826,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
     }
 
     fn math(&mut self, latex: &str, display: bool) {
-        // Each formula is checked on its own (and cached), so one bad formula
-        // can't break the document.
         let checked = math_svg(latex, display, &MathStyle::default()).and_then(|_| crate::math::latex_to_typst(latex));
         if let Ok(code) = checked {
             let _ = write!(self.w(), "#mitex-math({}, block: {display})", typst_string(&code));
@@ -938,7 +836,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
     }
 
     fn image(&mut self, dest: &str, alt: &str, wiki_pothole: bool) {
-        // `![[image.png|300]]` sets a width in pixels.
         let width_override = if wiki_pothole { parse_wiki_size(alt) } else { None };
         let alt = if wiki_pothole && width_override.is_some() { "" } else { alt };
         if let Some((path, natural)) = self.load_image(dest) {
@@ -950,7 +847,6 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
     }
 
-    /// Loads, checks and registers an image; returns its virtual path and natural width in pt.
     fn load_image(&mut self, dest: &str) -> Option<(String, f64)> {
         if let Some(known) = self.images.get(dest) {
             return known.clone();
@@ -982,15 +878,13 @@ impl<'r, 'a> Renderer<'r, 'a> {
             return;
         };
         if !self.rendering_footnotes.insert(label.to_owned()) {
-            // A footnote that (indirectly) references itself.
             let _ = write!(self.w(), "{}", escaped(&format!("[^{label}]")));
             return;
         }
         let id = self.footnote_ids.len();
         self.footnote_ids.insert(label.to_owned(), id);
-        // Render the definition into its own buffer with fresh container state.
         let saved_open = std::mem::take(&mut self.open);
-        let saved_skip = self.skip_until.take();
+        let saved_skip = self.callout_header_until.take();
         self.out.push(String::new());
         self.render_range(range);
         while let Some(open) = self.open.pop() {
@@ -998,13 +892,12 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
         let content = self.out.pop().unwrap_or_default();
         self.open = saved_open;
-        self.skip_until = saved_skip;
+        self.callout_header_until = saved_skip;
         self.rendering_footnotes.remove(label);
         let _ = write!(self.w(), "#footnote[{}]<quire-fn-{id}>", content.trim());
     }
 }
 
-/// Inline tags (whose events can belong to a callout header line).
 fn tag_is_inline(tag: &Tag<'_>) -> bool {
     matches!(
         tag,
@@ -1012,7 +905,6 @@ fn tag_is_inline(tag: &Tag<'_>) -> bool {
     )
 }
 
-/// Index of the `End` matching the `Start` at `start` (or the last index).
 fn matching_end(events: &[(Event<'_>, Range<usize>)], start: usize) -> usize {
     let mut depth = 0usize;
     for (i, (event, _)) in events.iter().enumerate().skip(start) {
@@ -1030,7 +922,6 @@ fn matching_end(events: &[(Event<'_>, Range<usize>)], start: usize) -> usize {
     events.len().saturating_sub(1)
 }
 
-/// (tight, has task items) for the list whose `Start`/`End` are at the given indices.
 fn list_shape(events: &[(Event<'_>, Range<usize>)], start: usize, end: usize) -> (bool, bool) {
     let mut depth = 0usize;
     let mut tight = true;
@@ -1060,7 +951,6 @@ fn item_has_task_marker(events: &[(Event<'_>, Range<usize>)], start: usize, end:
     false
 }
 
-/// `[!type]` + optional fold marker + optional title from a block quote's first line.
 fn parse_callout(line: &str) -> Option<(String, String)> {
     let line = line.trim_start().strip_prefix('>')?.trim_start();
     let rest = line.strip_prefix("[!")?;
@@ -1080,7 +970,6 @@ fn parse_callout(line: &str) -> Option<(String, String)> {
     Some((kind, title))
 }
 
-/// `[[note|alias]]` -> `alias`, `[[note]]` -> `note` (for plain-text titles).
 fn unwiki(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1105,7 +994,6 @@ fn is_br(html: &str) -> bool {
     tag == "<br>"
 }
 
-/// Text content of an HTML fragment (tags and comments removed).
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -1124,7 +1012,6 @@ fn strip_tags(html: &str) -> String {
     out.trim().to_owned()
 }
 
-/// `300` or `300x200` (pixels) -> width in points.
 fn parse_wiki_size(spec: &str) -> Option<f64> {
     let width = spec.trim().split('x').next()?.trim();
     let px: f64 = width.parse().ok()?;
@@ -1135,8 +1022,6 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(quire_base::enc::percent_decode_bytes(s)).unwrap_or_else(|_| s.to_owned())
 }
 
-/// The file extension Typst should see and the natural width in points, if
-/// `data` is an image Typst can draw.
 fn check_image(data: &Bytes) -> Option<(&'static str, f64)> {
     if let Some(format) = ExchangeFormat::detect(data) {
         let image = RasterImage::new(data.clone(), format, Smart::Auto).ok()?;
@@ -1164,8 +1049,6 @@ mod tests {
     use typst::layout::{Frame, FrameItem};
     use typst::model::Destination;
 
-    /// Every link in a compiled document: external URLs, and for links inside
-    /// it whether the target is really somewhere in the document.
     fn links(md: &str, name: &str) -> (Vec<String>, Vec<bool>) {
         fn walk(frame: &Frame, out: &mut Vec<Destination>) {
             for (_, item) in frame.items() {
@@ -1198,18 +1081,14 @@ mod tests {
         (urls, internal)
     }
 
-    /// 0.12 verify: links inside the note are links in the PDF; links to other
-    /// notes are plain text (never a link that goes nowhere).
     #[test]
-    fn links_inside_the_note_work_in_the_pdf() {
+    fn links_inside_the_note_work_in_the_pdf_and_links_to_other_notes_are_text() {
         let md = "# Intro\n\nSee [[#Details]], [[Me#Details|the details]], [text](#details), [[#^para]], [[Me#^para]] and [up](#intro).\n\n\
                   An outside [site](https://example.com), a [[Other Note]], [[Other Note#Part|part]], [[#No such heading]] and [x](#nowhere).\n\n\
                   ## Details\n\nA paragraph. ^para\n\n## Details\n\n[[#Details-1]]\n";
         let (urls, internal) = links(md, "Me");
         assert_eq!(urls, ["https://example.com"]);
-        // #Details, the details, (details), #^para, Me#^para, #intro, #Details-1.
-        assert_eq!(internal, [true; 7]);
-        // No target, no link: the text stays.
+        assert_eq!(internal, [true; 7], "the target of each link inside the note is in the document");
         let t = to_typst(md, &PdfOptions { title: "Me".into(), ..PdfOptions::default() }).source;
         assert!(t.contains("No such heading") && t.contains("Other Note"), "{t}");
         assert_eq!(t.matches("#link(<qa-").count(), 7, "{t}");
@@ -1250,25 +1129,22 @@ mod tests {
         assert!(!t.contains(" ^para1") && t.contains("<a id=\"^para1\"></a>") && t.contains("code ^keep"), "{t}");
         let m = tidy_links("$$\nx = y ^2\n$$\nafter ^id\n", "Me");
         assert!(m.contains("y ^2") && !m.contains(" ^id"), "{m}");
-        // Links into this note keep their target.
-        let t = tidy_links("[[#Part two]] [[me#Part two|go]] [[Me#^abc]] [[Other#Part two]] [[#^x|here]]", "Me");
-        assert_eq!(t, "[[#Part two|Part two]] [[#Part two|go]] [[#^abc|¶]] [[Other|Other › Part two]] [[#^x|here]]");
+        let links_into_this_note = tidy_links("[[#Part two]] [[me#Part two|go]] [[Me#^abc]] [[Other#Part two]] [[#^x|here]]", "Me");
+        assert_eq!(links_into_this_note, "[[#Part two|Part two]] [[#Part two|go]] [[#^abc|¶]] [[Other|Other › Part two]] [[#^x|here]]");
     }
 
     #[test]
-    fn escaped_text_comes_out_literally() {
+    fn escaped_text_comes_out_literally_and_runs_nothing() {
         let nasty = [
             r#"# $ * _ @ < > [ ] ` \ ~ / = - + . ' " ^ { } ( ) ; : | ! ? % &"#,
             r"\\ \ \n #let x = 1 #import \u{1F600} \u{",
             r#"#set page(width: 1pt) #read("/etc/passwd") #include "x.typ""#,
-            // 0.12: Typst's other ways to run something (WebAssembly plugins, eval, packages) stay text too.
             r#"#plugin("/evil.wasm") #eval("1+1", mode: "code") #import "@preview/x:1.0.0": * #context here() #[#read("/etc/hostname")]"#,
             "// line comment /* block comment */ https://example.com <label> @ref",
             "= heading - list + enum / Term: x 1. 2) -- --- ... -? ~nbsp",
             "]]]]] [[[[ ))))) ((((( }}}}} {{{{{",
             "*strong* _emph_ `raw` $math$ $$block$$",
             "text#strong[x](y).field;more",
-            // (No CJK here: whether it has glyphs depends on the machine's fallback fonts.)
             "Ünïcödé — “curly” «quotes» emoji 😀",
         ];
         for s in nasty {
@@ -1279,7 +1155,6 @@ mod tests {
 
     #[test]
     fn markdown_text_comes_out_literally() {
-        // Markdown that pulldown-cmark passes through as plain text.
         let md = "Costs 5 $ or #3 @home = [x] / {y} ~z + 1. 'a' \"b\" ^c | d; e: f % g & h";
         let doc = to_typst(md, &PdfOptions::default());
         let text = compiled_text(doc.source, doc.files);
@@ -1314,10 +1189,9 @@ mod tests {
     }
 
     #[test]
-    fn escaping_covers_markup_syntax() {
+    fn every_punctuation_character_is_escaped() {
         let nasty = r#"# $x$ *b* _i_ @ref <lbl> [a] `c` \ ~ // /* = - + 1. "q" 'q' ... -- -? ^ { } ( ) ; : https://x.y"#;
         let out = escaped(nasty);
-        // Every punctuation character is the second half of a `\x` pair.
         let mut chars = out.chars();
         while let Some(c) = chars.next() {
             if c == '\\' {

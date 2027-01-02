@@ -110,7 +110,8 @@ jobs:
       - name: On-device models are pinned (when the Release workflow requires it)
         run: |
           if grep -q '^  REQUIRE_MODEL_PINS: "true"' .github/workflows/release.yml; then
-            python3 packaging/pin-models.py --check
+            allowed="$(sed -n 's/^  MODELS_ALLOWED_UNPINNED: "\(.*\)"$/\1/p' .github/workflows/release.yml)"
+            python3 packaging/pin-models.py --check --allow-unpinned "$allowed"
           else
             echo "The Release workflow doesn't require pinned models (REQUIRE_MODEL_PINS)."
           fi
