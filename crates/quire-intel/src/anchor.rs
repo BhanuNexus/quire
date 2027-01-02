@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use quire_markdown::comment;
+use quire_text::diff::{DiffTag, LineDiff};
 use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
@@ -267,13 +268,13 @@ enum Edge {
 fn map_through_diff(old: &str, new: &str, r: &Range<usize>) -> Range<usize> {
     let (a, b) = lines_of(old, r);
     let (a, b) = (a as usize - 1, b as usize - 1);
-    let diff = similar::TextDiff::from_lines(old, new);
+    let diff = LineDiff::between(old, new);
     let map = |line: usize, edge: Edge| -> usize {
         for op in diff.ops() {
             let (o, n) = (op.old_range(), op.new_range());
             if o.contains(&line) {
                 return match op.tag() {
-                    similar::DiffTag::Equal => n.start + (line - o.start),
+                    DiffTag::Equal => n.start + (line - o.start),
                     _ if edge == Edge::Last => n.end.saturating_sub(1).max(n.start),
                     _ => n.start,
                 };

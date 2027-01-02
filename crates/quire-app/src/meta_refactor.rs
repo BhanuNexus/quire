@@ -113,15 +113,15 @@ pub struct FileEdit {
 
 impl FileEdit {
     pub fn diff(&self, max: usize) -> Vec<(Vec<String>, Vec<String>)> {
-        use similar::{ChangeTag, TextDiff};
-        let d = TextDiff::from_lines(&self.before, &self.after);
+        use quire_text::diff::{ChangeTag, LineDiff};
+        let d = LineDiff::between(&self.before, &self.after);
         let mut out = Vec::new();
-        for group in d.grouped_ops(0) {
+        for group in d.hunks(0) {
             let (mut gone, mut new) = (Vec::new(), Vec::new());
             for op in group {
-                for c in d.iter_changes(&op) {
-                    let l = c.value().trim_end_matches(['\n', '\r']).to_string();
-                    match c.tag() {
+                for (tag, line) in d.lines_of(&op) {
+                    let l = line.trim_end_matches(['\n', '\r']).to_string();
+                    match tag {
                         ChangeTag::Delete => gone.push(l),
                         ChangeTag::Insert => new.push(l),
                         ChangeTag::Equal => {}

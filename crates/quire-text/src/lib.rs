@@ -5,6 +5,7 @@
 
 mod buffer;
 mod change;
+pub mod diff;
 mod history;
 pub mod merge;
 pub mod motion;

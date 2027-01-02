@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use quire_agent::{Mode, OpKind, SubmitOutcome, WriteError, canonical_path};
+use quire_app::text::diff::LineDiff;
 use quire_app::vault::{ContentHash, NotePath, Vault};
 use serde_json::{Value, json};
 
@@ -336,8 +337,10 @@ pub fn version_any(a: &Value, keys: &[&str]) -> Result<Option<ContentHash>, Tool
     }
 }
 
+const UNIFIED_CONTEXT_LINES: usize = 3;
+
 pub fn unified(old: &str, new: &str, name: &str) -> String {
-    similar::TextDiff::from_lines(old, new).unified_diff().context_radius(3).header(name, name).to_string()
+    LineDiff::between(old, new).unified(UNIFIED_CONTEXT_LINES, name, name)
 }
 
 #[cfg(test)]
