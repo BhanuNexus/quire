@@ -85,7 +85,7 @@ impl Job for LintJob {
                         .index
                         .read()
                         .map_or_default(|ix| take.into_iter().filter_map(|p| Some((p.clone(), ix.source(&p)?.to_string()))).collect());
-                    notes.extend(sources.into_iter().map(|(p, t)| LintNote::from_source(p, t)));
+                    notes.extend(sources.into_iter().map(|(p, t)| LintNote::from_source(p, &t)));
                     return Step::Continue;
                 }
                 let notes = std::mem::take(notes);
@@ -110,10 +110,16 @@ pub fn prefs(vault: &quire_vault::Vault) -> LintPrefs {
 }
 
 pub fn run_checks(cx: &JobCx, notes: &[LintNote]) -> Result<Vec<Finding>, String> {
-    check_vault(&cx.vault, &cx.agent, notes)
+    let text_of = |p: &NotePath| cx.index.read().ok()?.source(p).map(str::to_string);
+    check_vault(&cx.vault, &cx.agent, notes, &text_of)
 }
 
-pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, notes: &[LintNote]) -> Result<Vec<Finding>, String> {
+pub fn check_vault(
+    vault: &quire_vault::Vault,
+    agent: &quire_agent::AgentStore,
+    notes: &[LintNote],
+    text_of: &dyn Fn(&NotePath) -> Option<String>,
+) -> Result<Vec<Finding>, String> {
     let listing = vault.storage().list().map_err(|e| format!("couldn't list the vault's files: {e}"))?;
     let mut files: Vec<NotePath> = listing.into_iter().filter(|p| !p.is_markdown()).collect();
     let notes_in_locked_folders: Vec<NotePath> = files
@@ -128,6 +134,7 @@ pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, 
     let prefs = prefs(vault);
     Ok(lint(&LintInput {
         notes,
+        text_of,
         files: &files,
         policy: &policy,
         contracts: &contracts,
@@ -218,7 +225,7 @@ mod tests {
         let before = agent.inbox().stored();
         assert_ne!(before.len(), 0);
         storage.fail_listings(true);
-        assert!(check_vault(&cx.vault, &agent, &[]).is_err());
+        assert!(check_vault(&cx.vault, &agent, &[], &|_| None).is_err());
         check_now();
         assert_eq!(agent.inbox().stored(), before, "the check is put off, not run on an empty vault");
     }
