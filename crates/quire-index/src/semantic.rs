@@ -555,6 +555,10 @@ impl SemanticIndex {
         matches!(self.model, Model::Lsa(_))
     }
 
+    pub(crate) const fn fusion_weight(&self) -> f32 {
+        if self.is_lsa() { LSA_FUSION_WEIGHT } else { 1.0 }
+    }
+
     fn rows(&self) -> impl Iterator<Item = (usize, &Row)> {
         self.blocks.iter().enumerate().flat_map(|(b, block)| {
             block.rows.iter().enumerate().filter_map(move |(s, r)| Some((b * ROWS_COPIED_TOGETHER + s, r.as_ref()?)))
@@ -729,6 +733,7 @@ const MAX_VOCABULARY: usize = 8000;
 const TEXTS_THAT_DROP_WORDS_USED_ONCE: usize = 40;
 const SKETCH_EXTRA_DIMS: usize = 10;
 const HASH_DIMS: usize = 512;
+const LSA_FUSION_WEIGHT: f32 = 0.1;
 const LEXICAL_WEIGHT: f32 = 0.7;
 
 pub struct Lsa {

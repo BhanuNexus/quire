@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use quire_app::index::IndexService;
+use quire_app::index::tokenize::is_stopword;
 use quire_app::intel::ask::{extractive_picks, should_abstain};
 use quire_app::intel::retrieve;
 use quire_app::vault::{NotePath, Vault};
@@ -19,6 +20,7 @@ const PASSAGES: usize = 6;
 const TYPO_SOURCES: &[&str] = &["title", "heading", "phrase", "rare-and-common", "inflection"];
 const SHORTEST_TYPO_WORD: usize = 5;
 const LOG_EVERY: usize = 30;
+const PAIRS_PER_NOTE: usize = 3;
 
 const PEOPLE: &[&str] =
     &["Asha", "Bruno", "Chen", "Dalia", "Emeka", "Freya", "Goran", "Hana", "Ivo", "Kofi", "Lena", "Mateo", "Omar", "Priya"];
@@ -193,6 +195,24 @@ fn with_typo(rng: &mut SplitMix64, query: &Query) -> Option<Query> {
     (wrong != word).then(|| Query { kind: format!("typo ({})", query.kind), text: query.text.replace(word, &wrong), ..query.clone() })
 }
 
+fn adjacent_words(rng: &mut SplitMix64, authored: &[(String, String)], everything: &[(String, String)]) -> Vec<Query> {
+    let usable = |word: &str| word.len() > 3 && word.chars().all(|c| c.is_ascii_lowercase()) && !is_stopword(word);
+    let mut out = Vec::new();
+    for (path, text) in authored {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let pairs: Vec<String> = words.windows(2).filter(|w| usable(w[0]) && usable(w[1])).map(|w| w.join(" ")).collect();
+        for _ in 0..PAIRS_PER_NOTE.min(pairs.len()) {
+            let pair = &pairs[rng.below(pairs.len())];
+            let only_here = everything.iter().all(|(other, text)| other == path || !text.contains(pair.as_str()));
+            if only_here && !out.iter().any(|q: &Query| q.text == *pair) {
+                let held_out = out.len() % 2 == 1;
+                out.push(Query { kind: "adjacent words".into(), text: pair.clone(), gold: Some(path.clone()), fact: None, held_out });
+            }
+        }
+    }
+    out
+}
+
 fn labelled() -> Vec<Query> {
     QUERIES
         .lines()
@@ -213,8 +233,10 @@ pub fn suite(seed: u64, filler_notes: usize, extra: Vec<(String, String)>) -> Su
     let typos: Vec<Query> =
         queries.iter().filter(|q| TYPO_SOURCES.contains(&q.kind.as_str())).filter_map(|q| with_typo(&mut rng, q)).collect();
     queries.extend(typos);
+    let authored = notes.clone();
     notes.extend(echoes);
     notes.extend(extra);
+    queries.extend(adjacent_words(&mut rng, &authored, &notes));
     let present: BTreeSet<&str> = notes.iter().map(|(path, _)| path.as_str()).collect();
     queries.retain(|q| q.gold.as_deref().is_none_or(|gold| present.contains(gold)));
     Suite { notes, queries, seed }

@@ -377,9 +377,15 @@ impl Index {
                 })
                 && keep(path)
         };
-        let mut shown = crate::fulltext::best(ft.rank_all_words(&plan, stats), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
+        let mut shown = crate::fulltext::best(
+            self.emphasise(ft, &plan, ft.rank_all_words(&plan, stats)),
+            limit,
+            |a, b| ft.by_rank(*a, *b),
+            &mut accept,
+        );
         if shown.is_empty() && q.phrases.is_empty() && plan.required().count() >= crate::sections::MIN_TERMS_FOR_PARTIAL_MATCHES {
-            shown = crate::fulltext::best(ft.rank_some_words(&plan), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
+            shown =
+                crate::fulltext::best(self.emphasise(ft, &plan, ft.rank_some_words(&plan)), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
         }
         shown
             .into_iter()

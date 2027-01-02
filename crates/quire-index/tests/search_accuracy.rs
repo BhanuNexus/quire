@@ -87,3 +87,37 @@ fn a_question_finds_the_note_with_most_of_its_rare_words() {
     assert_eq!(found(&ix, "how do I bake sourdough bread?"), [] as [&str; 0]);
     assert_eq!(found(&ix, "zebra certificates"), [] as [&str; 0]);
 }
+
+#[test]
+fn a_note_or_section_named_as_asked_beats_one_that_repeats_the_word() {
+    let log = "The budget and the receipts again. ".repeat(40);
+    let ix = index(&[
+        ("Log.md", &log),
+        ("Budget.md", "# Budget\n\nThe total for the year, in a table with every cost we could think of."),
+        ("Budget archive.md", "# Budget archive\n\nbudget budget budget"),
+        ("Tax.md", "# Tax return\n\nSubmit by July.\n\n## Receipts\n\nScan them on the day they arrive."),
+        ("Cluster.md", "---\naliases: [k8s, the fleet]\n---\n# Cluster\n\nThree nodes."),
+        ("Fleet log.md", "the fleet the fleet the fleet the fleet"),
+    ]);
+    for (query, note) in [
+        ("budget", "Budget.md"),
+        ("budget ", "Budget.md"),
+        ("budget archive", "Budget archive.md"),
+        ("bugdet", "Budget.md"),
+        ("receipts", "Tax.md"),
+        ("fleet ", "Cluster.md"),
+    ] {
+        assert_eq!(found(&ix, query)[0], note, "{query}");
+    }
+}
+
+#[test]
+fn words_side_by_side_beat_the_same_words_apart() {
+    let ix = index(&[
+        ("Apart.md", "A paper for the list, and a list of the paper."),
+        ("Together.md", "I tried three timers and abandoned all of them; a paper-list at the end of the day works better."),
+        ("Backwards.md", "list, list and paper"),
+    ]);
+    assert_eq!(found(&ix, "paper list ")[0], "Together.md");
+    assert_eq!(found(&ix, "papers lists ")[0], "Together.md");
+}

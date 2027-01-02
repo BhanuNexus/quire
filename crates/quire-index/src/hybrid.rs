@@ -84,7 +84,7 @@ impl IndexService {
                 }
                 let rank = seen.len();
                 seen.insert(c.path.clone(), rank);
-                let score = sim.clamp(0.0, 1.0) / (RRF_K_FROM_THE_ORIGINAL_PAPER + rank as f32 + 1.0);
+                let score = sem.fusion_weight() * sim.clamp(0.0, 1.0) / (RRF_K_FROM_THE_ORIGINAL_PAPER + rank as f32 + 1.0);
                 match fused.get_mut(&c.path) {
                     Some(hit) => {
                         hit.score += score;

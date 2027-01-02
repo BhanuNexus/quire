@@ -69,6 +69,10 @@ reads the vault through `quire-vault`. Designs: `docs/design/0.14-index-startup.
   word. [test] `folds_diacritics_and_special_letters`. nucleo leaves `Ł` and `ß`, so the folded path is matched and mapped back.
   [test] `accents_are_optional_everywhere`
 - A view's `where` is one line: a line break could add `limit:` and leak counts. [test] `a_where_condition_is_one_line`
+- Ranking constants are set with `quire-cli eval search` (feature `eval`) on its first half; the held-out half only checks
+  them. The built-in meaning model counts a tenth of a trained one in a mixed ranking, for the same reason. [review only]
+- Corrections of a word are tried only when no note the reader may see has it, so a view's ranking tells nothing of hidden
+  words. [test] `keyword_scope_ranks_like_an_index_of_its_notes`
 - Partial section hits never pass full ones, and a quoted phrase gets no meaning hits. [test] `a_partial_hit_found_by_meaning_too_stays_below_full_ones`
 - Passages and section hits share `chunk::parts`, so their boundaries match. [review only]
 - `quire-plan` is here for TaskNotes names and time entries in `from: tasks` views, `flate2` for the cache segments, and

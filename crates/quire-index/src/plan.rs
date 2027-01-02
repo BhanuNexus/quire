@@ -41,6 +41,22 @@ pub(crate) struct Group {
 }
 
 impl Group {
+    pub(crate) fn weight_of(&self, word: &str) -> f32 {
+        self.variants.iter().filter(|v| v.term == word).map(|v| v.weight).fold(0.0, f32::max)
+    }
+
+    pub(crate) fn starts(&self, text: &str) -> bool {
+        self.variants.iter().take(HIGHLIGHTS_PER_WORD).any(|v| text.starts_with(&v.term))
+    }
+
+    pub(crate) fn places_in<'a>(&'a self, text: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.variants.iter().take(HIGHLIGHTS_PER_WORD).flat_map(move |v| {
+            text.match_indices(v.term.as_str())
+                .filter(move |(at, _)| !text[..*at].chars().next_back().is_some_and(char::is_alphanumeric))
+                .map(|(at, found)| at + found.len())
+        })
+    }
+
     fn share_of_query(&self) -> f32 {
         let is_pair = self.variants.first().is_some_and(|v| v.term.chars().next().is_some_and(is_unspaced));
         match (self.docs.is_empty(), is_pair) {

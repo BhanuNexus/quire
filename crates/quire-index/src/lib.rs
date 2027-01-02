@@ -9,6 +9,7 @@ pub mod background;
 pub mod chunk;
 mod codec;
 mod derived;
+mod emphasis;
 mod fulltext;
 mod fuzzy;
 mod graph;
