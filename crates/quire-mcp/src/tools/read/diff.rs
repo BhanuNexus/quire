@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `diff`: the change between two versions.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use std::fmt::Write as _;
 
@@ -32,7 +29,6 @@ fn diff(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(p) => p,
         Err(e) => return e,
     };
-    // `from` and `to` are the 0.9 spellings.
     let get = |keys: &[&str]| -> Result<Option<String>, ToolOutput> {
         match version_any(a, keys)? {
             None => Ok(None),
@@ -53,7 +49,6 @@ fn diff(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     };
     let whole = unified(&from, &to, path.as_str());
     let (added, removed) = quire_app::history_ops::diff_stats(&from, &to);
-    // In lines, within `max_tokens`; the cursor is the next line of this diff (another diff is stale).
     let version = format!("d:{}", ContentHash::of(&whole).hex());
     let first = match bounds::start(a, &version) {
         Start::Beginning => 0,

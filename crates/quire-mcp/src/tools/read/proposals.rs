@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `proposals`: the caller's suggestions.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -36,7 +33,6 @@ fn proposals(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             Err(_) => return ToolOutput::error("invalid_args", format!("Unknown status {other}.")),
         },
     };
-    // `mine: true/false` is the 0.9 spelling of `actor: "me"/"all"`; `actor` wins.
     let actor = match (opt(a, "actor"), a.get("mine").and_then(Value::as_bool)) {
         (Some(x), _) if x == "me" => Some(cx.actor.id.clone()),
         (Some(x), _) if x == "all" => None,
@@ -48,7 +44,6 @@ fn proposals(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let filter = ProposalFilter { status, actor, path: None };
     let mut list = cx.agent.proposals(&filter);
     list.retain(|p| p.files.iter().all(|f| visible(cx, f)));
-    // Newest first by when each was made, then by id (the cursor's key).
     let key = |p: &ProposalSummary| format!("{}\u{0}{}", bounds::num_key(u64::MAX - u64::try_from(p.created).unwrap_or(0)), p.id);
     list.sort_by_cached_key(key);
     let render = |p: &ProposalSummary| json!({"id": p.id, "status": p.status, "title": p.title, "files": p.files, "created": iso(p.created), "decided_hunks": p.decided_hunks, "uri": format!("quire://proposal/{}", p.id)});

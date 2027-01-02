@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `outline`: a note's headings.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -64,7 +61,6 @@ fn outline_tool(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         ));
         rows.push(json!({"level": h.level, "text": h.text, "line": line, "end_line": end, "block_ids": ids}));
     }
-    // By line (the cursor's key).
     let fingerprint = bounds::fingerprint("o", a);
     let limit = int(a, "limit", 500, 1, 2000);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);

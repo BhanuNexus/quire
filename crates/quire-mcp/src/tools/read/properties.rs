@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `properties`: front-matter properties across notes.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -43,7 +40,6 @@ fn properties(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
     let mut keys: BTreeMap<String, (usize, BTreeSet<&'static str>, Vec<String>)> = BTreeMap::new();
-    // In path order, so `limit` and the examples are the same on every call.
     let mut notes: Vec<_> = ix.records().filter(|r| vis.allows_with_tags(&r.path, &r.tags)).collect();
     notes.sort_unstable_by(|x, y| x.path.cmp(&y.path));
     for r in notes {
@@ -51,14 +47,12 @@ fn properties(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             if only.as_ref().is_some_and(|o| *o != k.to_lowercase()) {
                 continue;
             }
-            // A key seen before is found without copying it.
             let e = match keys.get_mut(k.as_str()) {
                 Some(e) => e,
                 None => keys.entry(k.clone()).or_default(),
             };
             e.0 += 1;
             e.1.insert(value_type(v));
-            // Only while there is room for another example.
             if e.2.len() < 5 {
                 let ex = match v {
                     FmValue::Str(s) => s.clone(),
@@ -71,7 +65,6 @@ fn properties(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             }
         }
     }
-    // By key name (the cursor's key).
     let rows: Vec<_> = keys.into_iter().collect();
     drop(ix);
     let fingerprint = bounds::fingerprint("p", a);

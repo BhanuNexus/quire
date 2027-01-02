@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! MCP over stdio (`docs/design/0.9.md` §B.1): newline-delimited JSON-RPC.
-//!
-//! The calling thread reads; two workers answer requests, so a slow `ask`
-//! doesn't hold up `notifications/cancelled`; one writer owns the output,
-//! and subscriptions push through it. Answers may come out of order (each
-//! carries its request's id). A cancelled request gets no answer.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -28,7 +22,6 @@ struct Job {
     cancel: CancelFlag,
 }
 
-/// Serve until `input` closes. Subscriptions end gracefully at the end.
 pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
     let (out_tx, out_rx) = mpsc::channel::<Value>();
     let (job_tx, job_rx) = mpsc::channel::<Job>();
@@ -104,8 +97,6 @@ pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) ->
                 continue;
             }
             let id = msg.get("id").cloned();
-            // The handshake and subscriptions change this connection's state, so
-            // they're handled here, in order.
             if method == "initialize"
                 || method == "subscriptions/listen"
                 || (method.starts_with("resources/") && method.ends_with("subscribe"))
@@ -150,10 +141,7 @@ pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) ->
             let _ = job_tx.send(Job { msg, id, conn: conn.clone(), cancel });
         }
         drop(job_tx);
-        // Workers finish what they have; then subscriptions end with their results.
         drop(sink);
-        // The scope joins workers before the writer is dropped below; close
-        // subscriptions now so their results go out before the writer stops.
         while Arc::strong_count(&job_rx) > 1 {
             std::thread::yield_now();
             std::thread::sleep(std::time::Duration::from_millis(2));

@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! OAuth Client ID Metadata Documents (`docs/design/0.9.md` §4.6): a client's `client_id`
-//! is an `https://` URL whose JSON says its name and redirect URIs.
-//!
-//! The document is fetched with a 5 s timeout, at most 64 KB and no
-//! redirects; hosts that resolve to private, loopback or link-local
-//! addresses are refused. It must name the same `client_id`, list
-//! `redirect_uris`, and use `token_endpoint_auth_method: "none"`. Documents
-//! are cached as `Cache-Control` allows, at most a day. `logo_uri` is never
-//! loaded (it would tell the client when its consent screen is shown).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,36 +12,26 @@ const MAX_DOC: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CACHE: Duration = Duration::from_hours(24);
 
-/// How documents may be fetched.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// Tests only: accept `http://` documents on loopback addresses.
     pub allow_http_loopback: bool,
 }
 
-/// A validated client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::struct_field_names, reason = "`client_id` is OAuth's name for it")]
 pub struct Client {
     pub client_id: String,
-    /// As the client names itself (shown with the host, never trusted alone).
     pub name: String,
-    /// The `client_id`'s host, with its port when it isn't the default:
-    /// exactly whose document this is, shown prominently on the consent screen.
     pub host: String,
-    /// `host/path`, for the actor id `oauth:<host/path>`.
     pub host_path: String,
     pub redirect_uris: Vec<String>,
 }
 
 impl Client {
-    /// The actor id agents using this client act as.
     pub fn actor(&self) -> String {
         format!("oauth:{}", self.host_path)
     }
 
-    /// Whether `uri` is one of the client's redirect URIs: exactly, or a
-    /// loopback `http` URI that differs only in its port (RFC 8252 §7.3).
     pub fn allows_redirect(&self, uri: &str) -> bool {
         if self.redirect_uris.iter().any(|r| r == uri) {
             return true;
@@ -66,7 +47,6 @@ impl Client {
     }
 }
 
-/// Fetched documents by `client_id`.
 #[derive(Debug)]
 pub struct Cache {
     policy: Policy,
@@ -89,7 +69,6 @@ impl Cache {
         Self { policy, entries: Mutex::new(HashMap::new()) }
     }
 
-    /// The client behind `client_id`, fetched and checked. Blocking.
     pub fn get(&self, client_id: &str) -> Result<Client, String> {
         if let Some((c, until)) = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(client_id)
             && Instant::now() < *until
@@ -105,7 +84,6 @@ impl Cache {
         if path == "/" || url.rest.contains('#') {
             return Err("client_id must name a document (a URL with a path and no fragment)".into());
         }
-        // The consent screen shows the host as it is: no look-alike letters.
         if !url.host.is_ascii() || url.host.ends_with('.') {
             return Err("client_id's host must be written in ASCII (punycode for international names), without a trailing dot".into());
         }

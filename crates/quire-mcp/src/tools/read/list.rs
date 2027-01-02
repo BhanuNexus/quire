@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `list`: notes and folders, with filters.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -36,7 +33,6 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let vis = cx.visibility_in(&ix);
     let folder = s(a, "folder").trim_matches('/').to_lowercase();
     let under = format!("{folder}/");
-    // `tag` (one) is the 0.9 spelling of `tags`.
     let tags: Vec<String> = list_any(a, &["tags", "tag"]).into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
     let now = cx.agent.now_ms();
     let (since, until) = match (time_any(a, &["since"], now), until_any(a, &["until"], now)) {
@@ -46,7 +42,6 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let limit = int(a, "limit", 100, 1, 500);
     let allowed: Option<BTreeSet<NotePath>> = match opt(a, "where") {
         None => None,
-        // Only notes the caller may see are run through the condition.
         Some(w) => match views::parse_where(&w) {
             Ok(spec) => Some(
                 views::run_over(&spec, &ix, &quire_base::dates::today_ymd(), None, &|p| vis.allows(p))
@@ -62,7 +57,6 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         .records()
         .filter(|r| folder.is_empty() || r.path.as_str().to_lowercase().starts_with(&under))
         .filter(|r| tags.iter().all(|t| r.has_tag(t)))
-        // The index knows each note's time: a range reads no file.
         .filter(|r| {
             (since.is_none() && until.is_none())
                 || modified_ms(cx, ix.modified(&r.path), &r.path)
@@ -70,12 +64,9 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         })
         .filter(|r| allowed.as_ref().is_none_or(|set| set.contains(&r.path)))
         .filter(|r| vis.allows_with_tags(&r.path, &r.tags));
-    // Each note's place in the order, as text that sorts the same way: the cursor carries the
-    // last one, so the next page starts after it whatever was added or removed meanwhile.
     let sort = s(a, "sort");
     let sort_key = |r: &&quire_app::index::NoteRecord| -> String {
         let lead = match sort.as_str() {
-            // Newest first; the index knows each note's time, so this reads no file.
             "modified" => {
                 bounds::num_key(u64::MAX - modified_ms(cx, ix.modified(&r.path), &r.path).map_or(0, |ms| u64::try_from(ms).unwrap_or(0)))
             }

@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Access tokens for MCP over HTTP: personal tokens (`quire-cli mcp token
-//! create`, Settings → Agents) and the OAuth access and refresh tokens
-//! Quire's authorization server issues.
-//!
-//! Design: `docs/design/0.9.md` §4.6.
-//!
-//! Tokens are 256-bit random strings shown once. Only their SHA-256 is kept,
-//! in `<config>/mcp/tokens.json` (mode 0600), with who they belong to, their
-//! scopes and expiry. Refresh tokens rotate: each works once, and using one
-//! twice revokes its whole family (someone copied it).
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -24,11 +14,9 @@ use crate::tools::Grant;
 pub const TOKENS_FORMAT: u32 = 1;
 pub const ACCESS_TTL_MS: i64 = 3_600_000;
 pub const REFRESH_TTL_MS: i64 = 30 * 86_400_000;
-/// `last_used` is written at most this often per token.
 const TOUCH_EVERY_MS: i64 = 60_000;
 const PREFIX: &str = "qmcp_";
 
-/// What a token may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Scopes {
     pub read: bool,
@@ -40,7 +28,6 @@ pub struct Scopes {
 pub const SCOPE_NAMES: [&str; 4] = ["notes:read", "notes:propose", "notes:write", "notes:ask"];
 
 impl Scopes {
-    /// From `notes:read,notes:propose` or `notes:read notes:propose`.
     pub fn parse(s: &str) -> Result<Self, String> {
         let mut out = Self::default();
         for part in s.split([',', ' ']).map(str::trim).filter(|p| !p.is_empty()) {
@@ -52,7 +39,6 @@ impl Scopes {
                 other => return Err(format!("unknown scope {other} (use {})", SCOPE_NAMES.join(", "))),
             }
         }
-        // Anything more than reading includes reading.
         if out.propose || out.write || out.ask {
             out.read = true;
         }
@@ -74,24 +60,19 @@ impl Scopes {
         v
     }
 
-    /// Space-separated, as OAuth writes scopes.
     pub fn to_oauth(self) -> String {
         self.names().join(" ")
     }
 
-    /// Whether every scope of `other` is in `self`.
     pub const fn covers(self, other: Self) -> bool {
         (self.read || !other.read) && (self.propose || !other.propose) && (self.write || !other.write) && (self.ask || !other.ask)
     }
 
-    /// The tools these scopes offer.
     pub const fn grant(self) -> Grant {
         let w = self.propose || self.write;
         Grant { write: w, ask: self.ask, network: w }
     }
 
-    /// The most a token with these scopes may do anywhere:
-    /// read; propose (so `direct` zones become proposals); or what the zones say.
     pub const fn cap(self) -> Option<Mode> {
         if self.write {
             None
@@ -102,7 +83,6 @@ impl Scopes {
         }
     }
 
-    /// Plain words for the consent screen.
     pub fn describe(self) -> Vec<&'static str> {
         let mut v = vec!["Read and search your notes (not private folders)"];
         if self.write {
@@ -125,21 +105,15 @@ pub enum Kind {
     Refresh,
 }
 
-/// One stored token (its hash, never the token).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// Hex SHA-256 of the token.
     pub hash: String,
     pub kind: Kind,
-    /// Personal tokens: the name given. OAuth: the client's name.
     pub name: String,
-    /// The OAuth `client_id` (a URL), or empty for personal tokens.
     #[serde(default)]
     pub client: String,
-    /// The actor id agents act as: `token:<name>` or `oauth:<host/path>`.
     pub actor: String,
     pub scopes: Vec<String>,
-    /// The MCP endpoint the token is for (OAuth audience); empty for personal tokens.
     #[serde(default)]
     pub resource: String,
     pub created: i64,
@@ -147,10 +121,8 @@ pub struct Record {
     pub last_used: Option<i64>,
     #[serde(default)]
     pub expires: Option<i64>,
-    /// Tokens issued together and rotated together.
     #[serde(default)]
     pub family: String,
-    /// A refresh token that was already exchanged.
     #[serde(default)]
     pub used: bool,
     #[serde(flatten)]
@@ -176,7 +148,6 @@ struct File {
     other: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Who a valid token belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenGrant {
     pub actor_id: String,
@@ -186,7 +157,6 @@ pub struct TokenGrant {
     pub client: String,
 }
 
-/// A new token pair from the authorization server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pair {
     pub access: String,
@@ -203,26 +173,21 @@ fn new_token() -> Result<String, String> {
     Ok(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(b)))
 }
 
-/// A token family's id: an error, never all zeros (one family for every
-/// token), when the system has no random numbers (0.14).
 fn new_family() -> Result<String, String> {
     let b: [u8; 9] = quire_base::rand::bytes().map_err(|e| e.to_string())?;
     Ok(URL_SAFE_NO_PAD.encode(b))
 }
 
-/// The token file, read and written under a lock so the app and the CLI can share it.
 #[derive(Debug, Clone)]
 pub struct TokenStore {
     path: PathBuf,
 }
 
 impl TokenStore {
-    /// `<dir>/tokens.json`.
     pub fn in_dir(dir: &Path) -> Self {
         Self { path: dir.join("tokens.json") }
     }
 
-    /// `<config>/mcp/tokens.json`.
     pub fn default_store() -> Option<Self> {
         Some(Self::in_dir(&quire_app::settings::config_dir()?.join("mcp")))
     }
@@ -245,7 +210,6 @@ impl TokenStore {
         }
     }
 
-    /// Read, change and write the file under an exclusive lock.
     fn update<T>(&self, f: impl FnOnce(&mut Vec<Record>) -> Result<T, String>) -> Result<T, String> {
         let dir = self.path.parent().ok_or("bad token path")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -260,12 +224,10 @@ impl TokenStore {
         Ok(out)
     }
 
-    /// Every token record (expired refresh tokens and used ones are pruned on write).
     pub fn list(&self) -> Vec<Record> {
         self.read().map_or_default(|f| f.tokens)
     }
 
-    /// A personal token. The token is returned once and never stored.
     pub fn create_personal(&self, name: &str, scopes: Scopes, expires: Option<i64>, now: i64) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')) {
@@ -297,7 +259,6 @@ impl TokenStore {
         Ok(token)
     }
 
-    /// Issue an access and a refresh token for an OAuth client.
     pub fn issue(&self, client_id: &str, label: &str, actor: &str, scopes: Scopes, resource: &str, now: i64) -> Result<Pair, String> {
         self.issue_in(client_id, label, actor, scopes, resource, now, &new_family()?)
     }
@@ -338,16 +299,13 @@ impl TokenStore {
         Ok(Pair { access, refresh, scopes })
     }
 
-    /// Exchange a refresh token (once). `scopes`, if given, may only narrow.
     pub fn refresh(&self, token: &str, client_id: &str, resource: &str, scopes: Option<Scopes>, now: i64) -> Result<Pair, String> {
         let h = hash(token);
-        // The inner result: the replay revocation must be saved even though the refresh fails.
         let found = self.update(|list| {
             let Some(i) = list.iter().position(|r| r.hash == h && r.kind == Kind::Refresh) else {
                 return Ok(Err("invalid_grant".to_string()));
             };
             if list[i].used {
-                // Replayed: someone else has a copy. End the whole family.
                 let fam = list[i].family.clone();
                 list.retain(|r| r.family != fam);
                 return Ok(Err("invalid_grant: refresh token was already used; sign in again".into()));
@@ -363,11 +321,9 @@ impl TokenStore {
         })?;
         let rec = found?;
         let scopes = scopes.unwrap_or_else(|| rec.scopes());
-        // The old access tokens of the family stay valid until they expire (≤ 1 h).
         self.issue_in(&rec.client, &rec.name, &rec.actor, scopes, &rec.resource, now, &rec.family)
     }
 
-    /// Check a bearer token for `resource` (the MCP endpoint's canonical URI).
     pub fn authenticate(&self, token: &str, resource: &str, now: i64) -> Option<TokenGrant> {
         if !token.starts_with(PREFIX) {
             return None;
@@ -378,7 +334,6 @@ impl TokenStore {
             return None;
         }
         if rec.last_used.is_none_or(|t| now - t > TOUCH_EVERY_MS) {
-            // Only when it was last used, for the list in Settings: the token works either way.
             #[expect(clippy::let_underscore_must_use, reason = "see above")]
             let _ = self.update(|list| {
                 if let Some(r) = list.iter_mut().find(|r| r.hash == h) {
@@ -390,8 +345,6 @@ impl TokenStore {
         Some(TokenGrant { actor_id: rec.actor.clone(), label: rec.name.clone(), scopes: rec.scopes(), kind: rec.kind, client: rec.client })
     }
 
-    /// Revoke a personal token by name, or an OAuth client's tokens by
-    /// `client_id`. Returns how many records went.
     pub fn revoke(&self, name_or_client: &str) -> Result<usize, String> {
         self.update(|list| {
             let before = list.len();
@@ -402,9 +355,6 @@ impl TokenStore {
         })
     }
 
-    /// Delete every token that acts as `actor` (`token:<name>`,
-    /// `oauth:<client>`): Settings → Agents → Connections → Revoke (0.11).
-    /// Returns how many went.
     pub fn revoke_actor(&self, actor: &str) -> Result<usize, String> {
         self.update(|list| {
             let before = list.len();
@@ -413,7 +363,6 @@ impl TokenStore {
         })
     }
 
-    /// RFC 7009: revoke the family of a presented token. Unknown tokens are fine.
     pub fn revoke_token(&self, token: &str) -> Result<(), String> {
         let h = hash(token);
         self.update(|list| {
@@ -424,7 +373,6 @@ impl TokenStore {
         })
     }
 
-    /// Clients and personal tokens, one row each, for Settings and `token list`.
     pub fn summary(&self, now: i64) -> Vec<Record> {
         let mut out: Vec<Record> = Vec::new();
         for r in self.list().into_iter().filter(|r| r.live(now) && !r.used) {
@@ -440,7 +388,6 @@ impl TokenStore {
     }
 }
 
-/// `30d`, `12h`, `90m` or `never` as milliseconds from now.
 pub fn parse_expiry(s: &str, now: i64) -> Result<Option<i64>, String> {
     let s = s.trim();
     if s.eq_ignore_ascii_case("never") {
@@ -502,9 +449,6 @@ mod tests {
         assert!(st.authenticate(&exp, "x", 9).is_some() && st.authenticate(&exp, "x", 10).is_none(), "expires");
     }
 
-    /// D2 (0.14): without random numbers no token is issued, rather than
-    /// one in the all-zero family every such token would share (a replay
-    /// of one would revoke them all).
     #[test]
     fn no_token_without_random_numbers() {
         let dir = tempfile::tempdir().unwrap();
@@ -531,7 +475,6 @@ mod tests {
         assert!(st.refresh(&p.refresh, cid, res, Some(Scopes::parse("notes:write").unwrap()), 1).is_err(), "can't widen");
         let p2 = st.refresh(&p.refresh, cid, res, None, 2).unwrap();
         assert!(st.authenticate(&p2.access, res, 3).is_some());
-        // Replaying the first refresh token ends the family.
         assert!(st.refresh(&p.refresh, cid, res, None, 4).is_err());
         assert!(st.authenticate(&p2.access, res, 5).is_none());
         assert!(st.refresh(&p2.refresh, cid, res, None, 5).is_err());

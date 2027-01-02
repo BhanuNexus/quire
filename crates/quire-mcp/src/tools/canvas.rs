@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `canvas_read` and `canvas_apply` (`docs/design/0.9.md` §G.1, §4.2). Registered
-//! after the read tools in `ToolRegistry::standard`.
-//!
-//! A canvas is a JSON Canvas file. Agents read its nodes and edges (text
-//! cut to what fits in each node and to the token budget) and change it with
-//! operations by id. The result is written in Quire's one-node-per-line
-//! form through `AgentStore::submit`, so outside agent zones it is a
-//! proposal the person reviews node by node.
 
 use quire_agent::{Change, ChangeSet, Mode, RunId, SubmitOutcome, WriteError, canonical_path};
 use quire_app::canvas_state::canvas::{self as qc, Canvas, NodeKind, ops};
@@ -17,7 +9,6 @@ use serde_json::{Value, json};
 use super::common::{int, note_link, note_uri, opt, outcome, outcome_schema, req, tool, version_arg, visible, write_error};
 use super::{Access, Annotations, CallExt, Tool, ToolCx, ToolOutput};
 
-/// The canvas tools, in their fixed order.
 pub fn tools() -> Vec<Box<dyn Tool>> {
     vec![
         tool(
@@ -57,7 +48,6 @@ pub fn tools() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// The canvas path an agent named (`.canvas` added when missing), checked.
 fn canvas_path(a: &Value) -> Result<NotePath, ToolOutput> {
     let raw = req(a, "path")?;
     let mut p = raw.trim().trim_start_matches("./").to_string();
@@ -83,7 +73,6 @@ fn unreadable(p: &NotePath, why: &str) -> ToolOutput {
     }
 }
 
-/// About how much text fits in a node of this size at the default font.
 fn fits(w: i64, h: i64) -> usize {
     let lines = (h.max(20) / 24).max(1);
     let cols = (w.max(40) / 8).max(5);
@@ -113,7 +102,6 @@ fn canvas_read(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Err(e) => return unreadable(&path, &e),
     };
     let version = ContentHash::of(&text);
-    // About four characters per token.
     let mut budget = int(a, "max_tokens", 4000, 200, 20_000) * 4;
     let mut truncated = false;
     let mut nodes = Vec::new();
@@ -220,7 +208,6 @@ fn canvas_apply(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Err(e) => {
             let stale = expected.as_ref().is_some_and(|v| *v != current_v);
             if stale {
-                // Made against an older version and no longer fits.
                 return write_error(&WriteError::VersionConflict {
                     path,
                     expected: expected.unwrap_or_else(|| current_v.clone()),
@@ -357,7 +344,6 @@ mod tests {
         assert_eq!(list.len(), 1);
         let p = agent.proposal(&list[0].id).unwrap();
         let new_text = p.changes.iter().find_map(|c| c.new_text.clone()).expect("an edit");
-        // One node per line: the proposal's hunks are whole nodes.
         let diff = similar::TextDiff::from_lines(BOARD, &new_text);
         let changed: Vec<String> =
             diff.iter_all_changes().filter(|c| c.tag() != similar::ChangeTag::Equal).map(|c| c.value().trim().to_string()).collect();

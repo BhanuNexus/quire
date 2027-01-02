@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Resources, resource templates and prompts (`docs/design/0.9.md` §4.3).
-//!
-//! * `quire://note/{+path}` and `quire://note/{+path}{?section,lines}`: a note
-//!   (or part of it) as Markdown, with its version in `_meta`.
-//! * `quire://vault/instructions`: the approved `AGENTS.md` / `CLAUDE.md`.
-//! * `quire://vault/index`: `wiki/index.md`, or a generated listing.
-//! * `quire://proposal/{id}`: a proposal as JSON plus a unified diff.
-//! * `quire://attachment/{+path}`: the text extracted from a PDF or image.
-//!
-//! Paths are percent-encoded per segment. Notes in `deny` zones are never
-//! listed or readable.
 
 use std::fmt::Write as _;
 
@@ -30,19 +19,15 @@ pub const RESOURCES_TTL_MS: u64 = 10_000;
 const INDEX_URI: &str = "quire://vault/index";
 const INSTRUCTIONS_URI: &str = "quire://vault/instructions";
 
-/// One built-in prompt (texts come from `quire-assistant::prompts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptDef {
     pub name: String,
     pub title: String,
     pub description: String,
-    /// (name, description, required)
     pub args: Vec<(String, String, bool)>,
-    /// The text, with `{arg}` placeholders.
     pub text: String,
 }
 
-/// What a resource read needs.
 pub struct ReadCx<'a> {
     pub vault: &'a Vault,
     pub index: &'a IndexService,
@@ -57,17 +42,12 @@ impl ReadCx<'_> {
         self.agent.effective_mode(self.actor, p, OpKind::Read) != Mode::Deny
     }
 
-    /// The path guard: the canonical path, if the actor may read it.
     fn guard(&self, p: &NotePath) -> Result<NotePath, ReadError> {
-        // A path the actor may not read is invisible: "not found", whatever the reason.
         #[expect(clippy::map_err_ignore, reason = "see above")]
         self.agent.guard(self.actor, p, OpKind::Read).map_err(|_| ReadError::NotFound)
     }
 }
 
-/// Whether `actor` may hear about changes to `uri` (subscriptions): notes
-/// and attachments it may read, proposals whose files it may read, and the
-/// vault's index and instructions. Anything else is refused.
 pub fn uri_visible(agent: &AgentStore, actor: &Actor, uri: &str) -> bool {
     let sees = |p: &NotePath| agent.guard(actor, p, OpKind::Read).is_ok();
     if uri == INDEX_URI || uri == INSTRUCTIONS_URI {
@@ -82,12 +62,10 @@ pub fn uri_visible(agent: &AgentStore, actor: &Actor, uri: &str) -> bool {
     parse_note_uri(uri).is_some_and(|(p, _, _)| sees(&p))
 }
 
-/// Why a read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadError {
     NotFound,
     BadRequest(String),
-    /// It is there, but couldn't be read now (held open, no permission).
     Unreadable(String),
 }
 
@@ -100,7 +78,6 @@ pub fn templates() -> Value {
     ])
 }
 
-/// `resources/list`: the fixed resources, then notes 500 at a time.
 pub fn list(cx: &ReadCx<'_>, params: &Value) -> Result<Value, ReadError> {
     let ix = cx.index.read();
     let paths: Vec<NotePath> = ix.paths().into_iter().filter(|p| cx.visible(p)).collect();
@@ -135,11 +112,8 @@ pub fn list(cx: &ReadCx<'_>, params: &Value) -> Result<Value, ReadError> {
     Ok(v)
 }
 
-/// A note URI's parts: path, `section`, `lines`.
 type NoteUri = (NotePath, Option<String>, Option<(usize, usize)>);
 
-/// The note path and query of a `quire://note/…` URI. The path is
-/// canonical (NFC, relative, no `..` or hidden folders), as tools take it.
 fn parse_note_uri(uri: &str) -> Option<NoteUri> {
     let rest = uri.strip_prefix("quire://note/")?;
     let (path, query) = rest.split_once('?').map_or((rest, ""), |(p, q)| (p, q));
@@ -152,7 +126,6 @@ fn parse_note_uri(uri: &str) -> Option<NoteUri> {
         match k {
             "section" => section = Some(v),
             "lines" => {
-                // `10-40`, `10,40` or `[10,40]`, as the tool takes it.
                 let v = v.trim().trim_matches(['[', ']']);
                 let (a, b) = v.split_once(['-', ',']).unwrap_or((v, v));
                 lines = Some((a.trim().parse().ok()?, b.trim().parse().ok()?));
@@ -163,7 +136,6 @@ fn parse_note_uri(uri: &str) -> Option<NoteUri> {
     Some((path, section, lines))
 }
 
-/// `resources/read`.
 pub fn read(cx: &ReadCx<'_>, uri: &str) -> Result<Value, ReadError> {
     if uri == INSTRUCTIONS_URI {
         let (path, approved, text) = instructions::for_agents(cx.vault, cx.state_dir, usize::MAX).ok_or(ReadError::NotFound)?;
@@ -192,7 +164,6 @@ pub fn read(cx: &ReadCx<'_>, uri: &str) -> Result<Value, ReadError> {
     if !path.is_markdown() {
         return Err(ReadError::NotFound);
     }
-    // Only a missing note is "not found"; one that can't be read now says why.
     let full = cx.vault.read(&path).map_err(|e| match e {
         quire_app::vault::VaultError::NotFound(_) => ReadError::NotFound,
         e => ReadError::Unreadable(e.to_string()),
@@ -231,7 +202,6 @@ pub fn read(cx: &ReadCx<'_>, uri: &str) -> Result<Value, ReadError> {
     Ok(json!({ "contents": [item] }))
 }
 
-/// `wiki/index.md` if there is one, else a listing by folder.
 fn vault_index(cx: &ReadCx<'_>) -> String {
     let wiki = NotePath::new("wiki/index.md");
     if cx.visible(&wiki)
@@ -278,7 +248,6 @@ fn proposal(cx: &ReadCx<'_>, uri: &str, id: &str) -> Result<Value, ReadError> {
     ]}))
 }
 
-/// `prompts/list`.
 pub fn prompts_list(prompts: &[PromptDef]) -> Value {
     let list: Vec<Value> = prompts
         .iter()
@@ -290,7 +259,6 @@ pub fn prompts_list(prompts: &[PromptDef]) -> Value {
     json!({ "prompts": list })
 }
 
-/// `prompts/get`.
 pub fn prompts_get(prompts: &[PromptDef], params: &Value) -> Result<Value, ReadError> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let p = prompts.iter().find(|p| p.name == name).ok_or(ReadError::NotFound)?;
@@ -306,7 +274,6 @@ pub fn prompts_get(prompts: &[PromptDef], params: &Value) -> Result<Value, ReadE
     Ok(json!({"description": p.description, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}))
 }
 
-/// Paths in URIs, for tests and the server's change notifications.
 pub fn uri_for_path(p: &NotePath) -> String {
     if p.is_markdown() { note_uri(p) } else { format!("quire://attachment/{}", encode_path(p.as_str())) }
 }

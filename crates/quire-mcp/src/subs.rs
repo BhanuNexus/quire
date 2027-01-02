@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Change notifications (`docs/design/0.9.md` §4.3): `subscriptions/listen` (2026-07-28)
-//! and the older `resources/subscribe`, in one table.
-//!
-//! Each subscription has a sink (the stdio writer or an HTTP event stream).
-//! `notifications/resources/updated` fire at most once per URI every 300 ms;
-//! list changes fire at once. Modern notifications carry the subscription id
-//! (the JSON-RPC id of its `subscriptions/listen`) in `_meta`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,16 +10,12 @@ use serde_json::{Value, json};
 
 use crate::protocol::{META_SUBSCRIPTION, modern_result};
 
-/// Where a subscription's messages go.
 pub type Sink = Arc<dyn Fn(Value) + Send + Sync>;
 
-/// What a subscriber may hear about: whether a resource URI is visible to
-/// it (asked again for every notification, so a policy change applies).
 #[derive(Clone)]
 pub struct UriVisibility(pub Arc<dyn Fn(&str) -> bool + Send + Sync>);
 
 impl UriVisibility {
-    /// Every URI (tests, and nothing to hide).
     pub fn all() -> Self {
         Self(Arc::new(|_| true))
     }
@@ -42,12 +31,9 @@ impl std::fmt::Debug for UriVisibility {
     }
 }
 
-/// Most URIs one subscription may watch.
 pub const MAX_URIS: usize = 200;
-/// Updates to one URI are sent at most this often.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
-/// What a client asked to hear about.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     pub tools: bool,
@@ -56,8 +42,6 @@ pub struct Filter {
 }
 
 impl Filter {
-    /// From `params.notifications`; returns what Quire honours (prompts
-    /// never change, so `promptsListChanged` is dropped).
     pub fn from_params(params: &Value) -> Self {
         let n = params.get("notifications").cloned().unwrap_or_default();
         let mut uris: Vec<String> = n
@@ -73,7 +57,6 @@ impl Filter {
         }
     }
 
-    /// The `notifications` object of the acknowledgement.
     pub fn agreed(&self) -> Value {
         let mut o = serde_json::Map::new();
         if self.tools {
@@ -91,9 +74,7 @@ impl Filter {
 
 struct Sub {
     handle: u64,
-    /// The connection it belongs to (one stdio process, one HTTP stream).
     conn: u64,
-    /// The `subscriptions/listen` request id; `None` for `resources/subscribe`.
     id: Option<Value>,
     tools: bool,
     resources_list: bool,
@@ -118,7 +99,6 @@ impl Sub {
 #[derive(Default)]
 pub struct Subscriptions {
     subs: Mutex<Vec<Sub>>,
-    /// URIs changed, and when their update may go out.
     due: Mutex<HashMap<String, Instant>>,
     next: AtomicU64,
 }
@@ -128,14 +108,10 @@ impl Subscriptions {
         self.subs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new connection id.
     pub fn conn(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Start a `subscriptions/listen` subscription: sends the acknowledgement
-    /// first, then notifications. URIs the subscriber can't see are dropped
-    /// (the acknowledgement lists what was agreed). Returns its handle.
     pub fn listen(&self, conn: u64, id: Value, filter: &Filter, sink: Sink, sees: UriVisibility) -> u64 {
         let handle = self.conn();
         let mut filter = filter.clone();
@@ -155,8 +131,6 @@ impl Subscriptions {
         handle
     }
 
-    /// Legacy `resources/subscribe`: one subscription per connection, URIs
-    /// added to it. A URI the subscriber can't see is refused (`false`).
     pub fn subscribe_legacy(&self, conn: u64, uri: &str, sink: Sink, sees: UriVisibility) -> bool {
         if !sees.sees(uri) {
             return false;
@@ -179,7 +153,6 @@ impl Subscriptions {
         }
     }
 
-    /// End the subscription opened by request `id` on `conn` (the client cancelled it).
     pub fn cancel(&self, conn: u64, id: &Value) -> bool {
         let mut subs = self.subs();
         let before = subs.len();
@@ -191,8 +164,6 @@ impl Subscriptions {
         self.subs().retain(|s| s.handle != handle);
     }
 
-    /// End every subscription of `conn` gracefully: each `subscriptions/listen`
-    /// gets its result, so the client knows it wasn't a dropped connection.
     pub fn close_conn(&self, conn: u64) {
         let gone: Vec<Sub> = {
             let mut subs = self.subs();
@@ -208,12 +179,10 @@ impl Subscriptions {
         }
     }
 
-    /// Whether any subscription is open (the pump idles otherwise).
     pub fn any(&self) -> bool {
         !self.subs().is_empty()
     }
 
-    /// `uri` changed: its update goes out after the debounce.
     pub fn changed(&self, uri: &str, now: Instant) {
         if !self.subs().iter().any(|s| s.watches(uri)) {
             return;
@@ -221,7 +190,6 @@ impl Subscriptions {
         self.due.lock().unwrap_or_else(PoisonError::into_inner).entry(uri.to_string()).or_insert(now + DEBOUNCE);
     }
 
-    /// Send updates whose debounce has passed.
     pub fn flush(&self, now: Instant) {
         let ready: Vec<String> = {
             let mut due = self.due.lock().unwrap_or_else(PoisonError::into_inner);
@@ -236,7 +204,6 @@ impl Subscriptions {
         }
         let subs = self.subs();
         for uri in ready {
-            // A policy change since subscribing applies: no news of what it can't see.
             for s in subs.iter().filter(|s| s.sees.sees(&uri)) {
                 for watched in s.uris.iter().filter(|w| w.as_str() == uri || w.split('?').next() == Some(uri.as_str())) {
                     (s.sink)(s.note("notifications/resources/updated", json!({ "uri": watched })));
@@ -245,15 +212,12 @@ impl Subscriptions {
         }
     }
 
-    /// The list of resources changed (a note was created, renamed or
-    /// deleted at `uris`). Only subscribers that can see one of them hear it.
     pub fn resources_list_changed(&self, uris: &[String]) {
         for s in self.subs().iter().filter(|s| s.resources_list && uris.iter().any(|u| s.sees.sees(u))) {
             (s.sink)(s.note("notifications/resources/list_changed", json!({})));
         }
     }
 
-    /// The tools on offer may have changed (the agent policy changed).
     pub fn tools_changed(&self) {
         for s in self.subs().iter().filter(|s| s.tools) {
             (s.sink)(s.note("notifications/tools/list_changed", json!({})));
@@ -327,7 +291,6 @@ mod tests {
         subs.flush(t0 + DEBOUNCE);
         subs.resources_list_changed(&["quire://note/Private/new.md".into()]);
         assert_eq!(got.lock().unwrap().len(), 1, "nothing about the private note");
-        // A.md becomes hidden after subscribing (the policy changed).
         hidden.lock().unwrap().push("quire://note/A.md".into());
         subs.changed("quire://note/A.md", t0);
         subs.flush(t0 + DEBOUNCE);

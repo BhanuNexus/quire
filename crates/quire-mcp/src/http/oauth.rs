@@ -1,26 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Quire's OAuth 2.1 authorization server for MCP over HTTP (`docs/design/0.9.md` §4.6).
-//!
-//! 1. A client calls `/mcp` without a token and gets `401` pointing at the
-//!    protected-resource metadata (RFC 9728), which names this server as the
-//!    issuer (RFC 8414 metadata at `/.well-known/oauth-authorization-server`).
-//! 2. `/oauth/authorize` checks the client's metadata document, the redirect
-//!    URI, PKCE (S256 only), the resource and the scopes, then files a consent
-//!    request and shows "Approve this request in Quire" with the client's
-//!    host and a verification code that Quire shows too. It sets a secret,
-//!    unguessable per request, in an `HttpOnly` cookie: the browser that
-//!    started the request.
-//! 3. The person approves in Quire (or with `quire-cli mcp approve <id>`);
-//!    the waiting page, in that browser only, redirects with `code`, `state`
-//!    and `iss`. Knowing the request id isn't enough to get the code. One
-//!    code per approval; codes work once, for 60 s.
-//! 4. `/oauth/token` swaps the code (with the PKCE verifier) for a 1-hour
-//!    access token and a rotating 30-day refresh token, bound to the MCP
-//!    endpoint. `/oauth/revoke` revokes a token's family.
-//!
-//! Dynamic Client Registration is not offered; clients without a metadata
-//! document use personal tokens.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -39,10 +18,8 @@ use super::{HttpState, html, no_store, now_ms};
 use crate::consent::State as ConsentState;
 use crate::tokens::{SCOPE_NAMES, Scopes, hash};
 
-/// How long an authorization code works.
 pub const CODE_TTL_MS: i64 = 60_000;
 
-/// An issued, unredeemed code.
 #[derive(Debug, Clone)]
 pub struct Code {
     client_id: String,
@@ -55,7 +32,6 @@ pub struct Code {
     expires: i64,
 }
 
-/// Codes by their hash.
 #[derive(Debug, Default)]
 pub struct Codes(HashMap<String, Code>);
 
@@ -75,7 +51,6 @@ fn error_page(message: &str) -> Response {
     html(StatusCode::BAD_REQUEST, page("Quire can't connect this app", &format!("<p>{}</p>", escape(message)), None))
 }
 
-/// Append query parameters to a redirect URI.
 fn with_params(uri: &str, params: &[(&str, &str)]) -> String {
     let enc = |s: &str| quire_base::enc::percent_encode(s, b"");
     let q: Vec<String> = params.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", enc(v))).collect();
@@ -134,7 +109,6 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
     };
     let redirect_uri = get("redirect_uri");
     if !client.allows_redirect(redirect_uri) {
-        // Never redirect to an address the client didn't register.
         return error_page("The app asked to return to an address it didn't register.");
     }
     let state = get("state");
@@ -168,7 +142,6 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
     let (cid, name, host, redirect, resource) =
         (client.client_id.clone(), client.name.clone(), client.host.clone(), redirect_uri.to_string(), st.urls.resource.clone());
     let (challenge, state_s, actor) = (challenge.to_string(), state.to_string(), client.actor());
-    // The browser's secret (only its hash is kept) and the code to compare.
     let (Ok(raw), Ok(code)) = (quire_base::rand::bytes::<32>(), crate::consent::verify_code()) else {
         return error_page("No randomness available.");
     };
@@ -177,7 +150,6 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
     let code2 = code.clone();
     let created = tokio::task::spawn_blocking(move || {
         let id = consent.create(&cid, &name, &host, &redirect, &names, &resource, now_ms())?;
-        // What the code needs later; only the browser secret's hash is kept.
         consent.annotate(
             &id,
             &[("code_challenge", &challenge), ("oauth_state", &state_s), ("actor", &actor), ("browser", &browser), ("verify_code", &code2)],
@@ -195,12 +167,10 @@ pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<
     res
 }
 
-/// The cookie that holds request `id`'s browser secret.
 fn cookie_name(id: &str) -> String {
     format!("quire_oauth_{id}")
 }
 
-/// Whether the request comes from the browser that started consent `r`.
 fn same_browser(headers: &HeaderMap, id: &str, r: &crate::consent::Request) -> bool {
     let want = r.other.get("browser").and_then(|v| v.as_str()).unwrap_or_default();
     let name = cookie_name(id);
@@ -248,8 +218,6 @@ pub(crate) async fn wait(State(st): State<Arc<HttpState>>, Query(q): Query<HashM
     let Ok(Some(r)) = tokio::task::spawn_blocking(move || consent.get(&id2)).await else {
         return error_page("This request doesn't exist. Start connecting again from the app.");
     };
-    // Only the browser that started the request may continue it: the code
-    // is never handed to someone who only knows the request id.
     if !same_browser(&headers, &id, &r) {
         return html(
             StatusCode::FORBIDDEN,
@@ -378,11 +346,8 @@ pub(crate) async fn token(State(st): State<Arc<HttpState>>, Form(f): Form<HashMa
 pub(crate) async fn revoke(State(st): State<Arc<HttpState>>, Form(f): Form<HashMap<String, String>>) -> Response {
     let token = f.get("token").cloned().unwrap_or_default();
     let tokens = st.tokens.clone();
-    // An unknown token is fine (RFC 7009: 200); a revocation that couldn't be
-    // saved is not, or the client would drop a token that still works.
     match tokio::task::spawn_blocking(move || tokens.revoke_token(&token)).await {
         Ok(Ok(())) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")]).into_response(),
-        // The endpoint needs no sign-in: the reply names no file or path.
         Ok(Err(_)) | Err(_) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "temporarily_unavailable",

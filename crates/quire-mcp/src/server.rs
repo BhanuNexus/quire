@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The MCP server core, shared by stdio (`quire-cli mcp <vault>`) and
-//! Streamable HTTP (`quire-cli mcp serve-http`, the app).
-//!
-//! Lets AI assistants (Claude Desktop, Claude Code, Cursor…) search, read and
-//! change one vault. Nothing runs unless the user adds this command to their
-//! client or turns the HTTP server on. Writing needs `--allow-write` (or a
-//! token with a write scope), and then goes through the vault's agent policy:
-//! direct in agent zones (`wiki/`), suggestions for the person to review
-//! everywhere else.
-//!
-//! Clients that `initialize` (2024-11-05 to 2025-11-25) get the answers Quire
-//! 0.8 gave, plus what their version defines. A 2026-07-28 client names the
-//! version in each request's `_meta` and may begin with `server/discover`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -36,34 +23,21 @@ use crate::subs::{Filter, Sink, Subscriptions, UriVisibility};
 use crate::tokens::TokenGrant;
 use crate::tools::{CallExt, Grant, ToolCx, ToolOutput, ToolRegistry};
 
-/// How long a client may cache lists.
 const TOOLS_TTL_MS: u64 = 300_000;
 const DISCOVER_TTL_MS: u64 = 60_000;
-/// The background pump's period.
 const PUMP_EVERY: Duration = Duration::from_millis(150);
 
-/// What the server is allowed to do, set by whoever starts it.
 #[derive(Clone)]
 pub struct ServerConfig {
-    /// stdio: `--allow-write` (writes per policy). Over HTTP, each token's
-    /// scopes decide instead.
     pub allow_write: bool,
-    /// Every caller only reads, HTTP tokens included (`quire-cli serve --read-only`).
     pub read_only: bool,
-    /// stdio: `--client KEY`, the key Quire gave this client (verified).
     pub client_key: Option<String>,
-    /// URL capture may reach private and loopback addresses.
     pub allow_private_urls: bool,
-    /// The user's AI provider, for `ask` in `model` mode.
     pub chat: Option<Arc<dyn ChatModel>>,
-    /// Built-in prompts (the texts of `quire-assistant::prompts`).
     pub prompts: Vec<PromptDef>,
-    /// `<config>/vaults/<key>/` (approvals, MRTR key). `None`: nothing approved.
     pub state_dir: Option<PathBuf>,
     pub device: Option<DeviceInfo>,
     pub clock: Arc<dyn Clock>,
-    /// [`Server::open_with`] loads the index through its startup cache
-    /// (`docs/design/0.14-index-startup.md` §3.6); `false`: `--no-cache`.
     pub index_cache: bool,
 }
 
@@ -90,26 +64,19 @@ impl std::fmt::Debug for ServerConfig {
     }
 }
 
-/// Who is on the other end of a connection, as the transport established it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
-    /// stdio: the user started the process; [`ServerConfig`] says what it may do.
     Stdio,
-    /// HTTP: a valid access token.
     Token(TokenGrant),
 }
 
-/// One connection's view of the protocol.
 #[derive(Debug, Clone)]
 pub struct Conn {
     pub id: u64,
     pub principal: Principal,
-    /// stdio: the version `initialize` chose.
     pub legacy: Option<String>,
-    /// From `initialize` (legacy clients report it once).
     pub client: Option<ClientInfo>,
     pub client_caps: Value,
-    /// HTTP: the `MCP-Protocol-Version` header.
     pub http_version: Option<String>,
     pub http: bool,
 }
@@ -132,25 +99,17 @@ impl Conn {
     }
 }
 
-/// What to do with a message.
 #[derive(Debug)]
 pub enum Reply {
-    /// A notification: nothing to send.
     None,
-    /// The JSON-RPC response.
     Response(Value),
-    /// `initialize`: the response, and the session it starts (stdio keeps it).
     Initialized { response: Value, version: String, client: Option<ClientInfo>, caps: Value },
-    /// `subscriptions/listen`: the transport registers it with a sink and keeps
-    /// the request open. `sees` is what the subscriber may hear about.
     Listen { id: Value, filter: Filter, sees: UriVisibility },
-    /// Legacy `resources/subscribe` (`subscribe = true`) or `unsubscribe`.
     Subscribe { response: Value, uri: String, subscribe: bool, sees: UriVisibility },
 }
 
 pub(crate) struct Core {
     vault: Vault,
-    /// Its own, or the desktop workspace's (shared: [`Server::with_shared_index`]).
     index: Arc<IndexService>,
     watcher: Mutex<Option<VaultWatcher>>,
     registry: ToolRegistry,
@@ -158,29 +117,18 @@ pub(crate) struct Core {
     pub(crate) subs: Subscriptions,
     config: ServerConfig,
     device: DeviceInfo,
-    /// One store per (actor, cap), so a grant never leaks to another caller.
     stores: Mutex<HashMap<(String, Option<Mode>), AgentStore>>,
     sealer: Sealer,
     policy_hash: Mutex<Option<ContentHash>>,
-    /// stdio without `--client`: the client each connection (one per
-    /// process) named in its first request. It can't rename itself later.
     stdio_clients: Mutex<HashMap<u64, Option<ClientInfo>>>,
-    /// The start-up pass that reads every PDF's text (search says how far
-    /// it got while it runs).
     pub(crate) pdf_indexing: Arc<PdfIndexing>,
-    /// With a shared index: this server's vault folder. The index may hold
-    /// another vault after a vault switch; then nothing is answered
-    /// ([`VAULT_SWITCHING`]) until the host is started again for that vault.
     bound: Option<PathBuf>,
 }
 
-/// The answer while the shared index holds no vault yet (Quire is opening one).
 pub const VAULT_OPENING: &str = "Quire is still opening the vault, so there is nothing to answer from yet. Try again in a moment.";
 
-/// The answer while the shared index holds another vault than this server's.
 pub const VAULT_SWITCHING: &str = "Quire is switching to another vault, so this connection has nothing to answer from. Connect again when Quire has the vault open: its MCP server restarts for that vault.";
 
-/// The MCP server for one vault. Cheap to clone.
 #[derive(Clone)]
 pub struct Server {
     pub(crate) core: Arc<Core>,
@@ -193,13 +141,10 @@ impl std::fmt::Debug for Server {
 }
 
 impl Server {
-    /// Why the stdio client may not connect at all (0.11): its key was
-    /// revoked, or AI is off for the vault. The CLI exits with this.
     pub fn refusal(&self) -> Option<String> {
         self.core.refusal()
     }
 
-    /// Open the vault at `root` (stdio, 0.8's signature).
     pub fn open(root: &str, allow_write: bool) -> Result<Self, String> {
         Self::open_with(root, ServerConfig { allow_write, ..ServerConfig::default() })
     }
@@ -211,10 +156,6 @@ impl Server {
         if config.state_dir.is_none() {
             config.state_dir = instructions::state_dir(&vault);
         }
-        // The vault on disk: through the startup cache the app writes (only
-        // the notes changed since are read), and ready once keyword search
-        // and links are complete. The meaning model is fitted in the
-        // background, as in the app; until then search answers by keyword.
         let index = IndexService::spawn();
         if config.index_cache {
             index.load_cached(vault.clone(), quire_app::vault::changes::Manifest::open(&vault));
@@ -225,13 +166,10 @@ impl Server {
         Ok(Self::with_index(vault, watcher, config, Arc::new(index), true))
     }
 
-    /// A server over any vault (tests use an in-memory one).
     pub fn with_vault(vault: Vault, watcher: Option<VaultWatcher>, allow_write: bool) -> Self {
         Self::with_config(vault, watcher, ServerConfig { allow_write, ..ServerConfig::default() })
     }
 
-    /// A server over any vault, indexed afresh with its meaning model fitted
-    /// before it answers (tests, benches).
     pub fn with_config(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig) -> Self {
         let index = IndexService::spawn();
         index.load(vault.clone());
@@ -239,19 +177,6 @@ impl Server {
         Self::with_index(vault, watcher, config, Arc::new(index), true)
     }
 
-    /// A server over the desktop workspace's vault and index (the in-app
-    /// HTTP server): nothing is indexed again, and the workspace reads the
-    /// vault's PDFs into that index itself.
-    ///
-    /// The index follows the workspace from vault to vault, so it is used only
-    /// while it holds this one: before each request the index must hold `vault`
-    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
-    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
-    /// the answer is a `vault_switching` error and nothing read is given out.
-    /// Updates this server sends carry that count and are dropped if the index
-    /// holds another vault by their turn; watcher events are ignored while it
-    /// does. Each caller still reads through its own view of the index (keyed
-    /// by its visibility), never the whole index.
     pub fn with_shared_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>) -> Self {
         Self::with_index(vault, watcher, config, index, false)
     }
@@ -259,8 +184,6 @@ impl Server {
     fn with_index(vault: Vault, watcher: Option<VaultWatcher>, config: ServerConfig, index: Arc<IndexService>, own_pdfs: bool) -> Self {
         let device = config.device.clone().unwrap_or_else(quire_app::device::this_device);
         let sealer = config.state_dir.as_deref().map_or_else(Sealer::ephemeral, |d| Sealer::load_or_create(&d.join("mrtr.key")));
-        // A shared index answers only while it holds this vault; one with no
-        // place on disk can't be checked, so it never answers.
         let bound = (!own_pdfs).then(|| quire_app::index::vault_folder(&vault).unwrap_or_default());
         let core = Core {
             served: ServedCache::new(vault.clone()),
@@ -286,28 +209,20 @@ impl Server {
         s
     }
 
-    /// PDF pages are searchable too ("paper.pdf p. 3"). Reading a vault
-    /// full of PDFs takes a while the first time (the text is cached
-    /// afterwards), so it runs in the background: the server answers at
-    /// once, and pages show up in search as they are read.
     fn index_pdfs(&self) {
         let weak: Weak<Core> = Arc::downgrade(&self.core);
         quire_app::pdf_state::index_pdfs_in_background(self.core.vault.clone(), Arc::clone(&self.core.pdf_indexing), move |text| {
             let Some(core) = weak.upgrade() else { return false };
             core.index.upsert_attachment(text);
-            // Counted as done once a search can find it.
             core.index.flush();
             true
         });
     }
 
-    /// `(done, total)` while the start-up pass over the vault's PDFs runs.
     pub fn pdf_indexing(&self) -> Option<(usize, usize)> {
         self.core.pdf_indexing.in_progress()
     }
 
-    /// Wait until every PDF that was in the vault at start-up is searchable,
-    /// or `timeout` passes. Returns whether it finished (tests, the CLI).
     pub fn wait_for_pdfs(&self, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
         while self.pdf_indexing().is_some() {
@@ -323,9 +238,6 @@ impl Server {
         &self.core.vault
     }
 
-    /// The vault's index, kept fresh by [`Self::start_pump`] (the web app
-    /// of `quire-cli serve` searches the same one; the eval sets its
-    /// embedder).
     pub fn index(&self) -> &IndexService {
         &self.core.index
     }
@@ -334,16 +246,12 @@ impl Server {
         &self.core.config
     }
 
-    /// A new connection id (for subscriptions).
     pub fn new_conn(&self) -> u64 {
         self.core.subs.conn()
     }
 
-    /// Watch the vault in the background: index edits made elsewhere and send
-    /// change notifications. Stops when the last handle to the server goes.
     pub fn start_pump(&self) {
         let weak: Weak<Core> = Arc::downgrade(&self.core);
-        // Without the thread, edits made elsewhere reach the index and subscribers only when the vault is read again.
         #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
         let _ = std::thread::Builder::new().name("mcp-pump".into()).spawn(move || {
             let mut ticks = 0u32;
@@ -360,7 +268,6 @@ impl Server {
         });
     }
 
-    /// Register a subscription the transport will keep open.
     pub fn listen(&self, conn: u64, id: Value, filter: &Filter, sink: Sink, sees: UriVisibility) -> u64 {
         self.core.subs.listen(conn, id, filter, sink, sees)
     }
@@ -377,12 +284,10 @@ impl Server {
         self.core.subs.cancel(conn, id)
     }
 
-    /// The access a tool needs, by name.
     pub fn tool_access(&self, name: &str) -> Option<crate::tools::Access> {
         self.core.registry.get(name).map(|t| t.spec().access)
     }
 
-    /// End a connection's subscriptions gracefully.
     pub fn close_conn(&self, conn: u64) {
         self.core.subs.close_conn(conn);
         self.core.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&conn);
@@ -392,31 +297,19 @@ impl Server {
         self.core.subs.remove(handle);
     }
 
-    /// Take in changes to the vault as the watcher reports them, without a
-    /// watcher: an embedder that watches the folder itself, and tests that
-    /// need the events in a known order.
     pub fn vault_events(&self, events: Vec<VaultEvent>) {
         self.core.take_events(events);
     }
 
-    /// Handle one JSON-RPC message from `conn`.
     pub fn handle(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
         self.core.handle(msg, conn, cancel)
     }
 
-    /// Serve newline-delimited JSON-RPC on stdio-like streams until the input
-    /// closes (see [`crate::stdio`]).
     pub fn serve(&self, input: impl std::io::BufRead, output: impl std::io::Write + Send) -> std::io::Result<()> {
         crate::stdio::serve(self, input, output)
     }
 }
 
-/// The actor id for a client key Quire gave out (`--client KEY`).
-///
-/// `claude-code` acts as `mcp:claude-code`. A key with Quire's `acp:` or
-/// `mcp:` prefix is used as is: Quire starts an external agent's MCP server
-/// with `--client acp:<name>`, so the agent's tool calls and its file
-/// requests are one actor. The CLI checks keys with this too.
 pub fn client_actor_id(key: &str) -> Result<String, String> {
     let (prefix, bare) = match key.split_once(':') {
         Some((p @ ("acp" | "mcp"), b)) => (p, b),
@@ -463,9 +356,7 @@ impl Core {
         self.take_events(events);
     }
 
-    /// Bring the index up to date with `events`, as they came from the watcher.
     fn take_events(&self, events: Vec<VaultEvent>) {
-        // A shared index holding another vault takes nothing from this vault's watcher.
         let epoch = match &self.bound {
             Some(r) => match self.index.bound_to(r) {
                 Some(e) => Some(e),
@@ -478,7 +369,6 @@ impl Core {
         let now = Instant::now();
         for ev in events {
             changed = true;
-            // A change to a link (or below a linked folder) is a removal: never read through it.
             match ev.regular(&self.vault) {
                 VaultEvent::Changed(p) => {
                     match self.vault.read_regular(&p) {
@@ -488,7 +378,6 @@ impl Core {
                             }
                             self.index.upsert_bound(p.clone(), src, epoch);
                         }
-                        // Swapped for a link between the event and the read: gone.
                         Ok(None) => {
                             self.index.remove_bound(p.clone(), epoch);
                             list_changed.push(resources::uri_for_path(&p));
@@ -503,7 +392,6 @@ impl Core {
                     self.note_changed(&p, now);
                 }
                 VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-                    // A shared index gets PDF text from the workspace, which reads its own vault's.
                     if self.bound.is_none() {
                         quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
                     }
@@ -530,9 +418,6 @@ impl Core {
         }
     }
 
-    /// Why this server's stdio client may not connect (revoked in
-    /// Settings → Agents → Connections, or AI off for the vault), checked
-    /// before serving; `None` when it may.
     pub(crate) fn refusal(&self) -> Option<String> {
         let id = self.config.client_key.as_deref().map(|k| client_actor_id(k).unwrap_or_else(|_| format!("mcp:{k}")));
         let store = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
@@ -542,7 +427,6 @@ impl Core {
         store.refused(id.as_deref().unwrap_or(""))
     }
 
-    /// Whether the agent policy file changed since last asked.
     fn policy_changed(&self) -> bool {
         let text = self.vault.storage().read(&NotePath::new(quire_agent::policy::POLICY_PATH)).unwrap_or_default();
         let h = ContentHash::of(&text);
@@ -568,16 +452,10 @@ impl Core {
         }
     }
 
-    /// The actor for a request: the key Quire assigned (`--client`, a token)
-    /// or, unverified, the name the client reported in its first request.
     fn actor(&self, conn: &Conn, params: &Value) -> Actor {
         self.actor_as(conn, params, true)
     }
 
-    /// [`Self::actor`]; with `pin` false (the handshake: `initialize`,
-    /// `server/discover`) an unverified stdio client's name is not fixed yet,
-    /// so a bare discover can't make every later request `mcp:unknown?` and
-    /// escape the `[clients]` entry of the name the client reports.
     fn actor_as(&self, conn: &Conn, params: &Value, pin: bool) -> Actor {
         let meta = params.get("_meta");
         let mut client =
@@ -589,8 +467,6 @@ impl Core {
                     let id = client_actor_id(key).unwrap_or_else(|_| format!("mcp:{key}"));
                     Actor::agent(id, label, Via::McpStdio, &self.device.id)
                 } else {
-                    // Fixed at the first request, so a client can't get a fresh
-                    // rate limit or another client's ledger by renaming itself.
                     let mut pinned = self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner);
                     client = match pinned.get(&conn.id) {
                         Some(first) => first.clone(),
@@ -604,9 +480,6 @@ impl Core {
                         .chars()
                         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
                         .collect();
-                    // Self-reported: per-client policy overrides can't widen
-                    //, and the id ends in `?`, so it is never a
-                    // verified client's id.
                     Actor::unverified_agent(&format!("mcp:{key}"), name, Via::McpStdio, &self.device.id)
                 }
             }
@@ -620,7 +493,6 @@ impl Core {
         a
     }
 
-    /// What the caller of a subscription request may hear about.
     fn visibility(&self, conn: &Conn, params: &Value) -> UriVisibility {
         let actor = self.actor(conn, params);
         let store = self.store(&actor, self.cap(conn));
@@ -633,7 +505,6 @@ impl Core {
             .entry((actor.id.clone(), cap))
             .or_insert_with(|| {
                 let s = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
-                // The approvals the server was given (the default is the same folder).
                 if let Some(d) = &self.config.state_dir {
                     s.set_state_dir(Some(d.clone()));
                 }
@@ -645,11 +516,8 @@ impl Core {
             .clone()
     }
 
-    /// What `conn` is told when it connects. The note count is of the notes that connection may see:
-    /// a count of every note would tell it how many are hidden (`docs/design/0.14-agent-index.md` §1).
     fn instructions(&self, conn: &Conn, params: &Value) -> String {
         let grant = self.grant(conn);
-        // Not pinned: a handshake must not fix the client's name before its first request.
         let actor = self.actor_as(conn, params, false);
         let store = self.store(&actor, self.cap(conn));
         let n = self.visible_notes(&store, &actor);
@@ -665,9 +533,6 @@ impl Core {
         s
     }
 
-    /// How many indexed notes `actor` may see, by its `Visibility`: no disk read per note, and the
-    /// index is read only to copy its paths (the folder checks and the count run without its lock).
-    /// Tags are copied only for a client with a tag allow list, in a second short read.
     fn visible_notes(&self, store: &AgentStore, actor: &Actor) -> usize {
         let (paths, folders) = {
             let ix = self.index.read();
@@ -693,9 +558,6 @@ impl Core {
         })
     }
 
-    /// [`Self::handle_bound`] for a server on its own index; with a shared
-    /// one, only while the index holds this server's vault from before the
-    /// request to after it.
     fn handle(&self, msg: &Value, conn: &Conn, cancel: &CancelFlag) -> Reply {
         let Some(root) = &self.bound else { return self.handle_bound(msg, conn, cancel) };
         let id = msg.get("id").cloned();
@@ -704,7 +566,6 @@ impl Core {
         if epoch.is_some_and(|e| self.index.still_bound(e)) {
             return reply;
         }
-        // Another vault's notes may have been read: none of it leaves.
         let Some(id) = id else { return Reply::None };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -723,7 +584,6 @@ impl Core {
         };
         let id = obj.get("id").cloned();
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
-            // A response from the client: Quire never sends requests, so ignore it.
             return id.map_or(Reply::None, |id| Reply::Response(rpc_error(id, protocol::error(code::INVALID_REQUEST, "missing method"))));
         };
         let params = obj.get("params").cloned().unwrap_or(Value::Null);
@@ -746,7 +606,6 @@ impl Core {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default().to_string();
                 let sees = self.visibility(conn, &params);
                 let subscribe = method == "resources/subscribe";
-                // A note it may not read doesn't exist, for subscriptions too.
                 if subscribe && !sees.sees(&uri) {
                     return Reply::Response(rpc_error(id, protocol::resource_not_found(&era, &uri)));
                 }
@@ -755,7 +614,6 @@ impl Core {
             _ => {}
         }
         self.refresh();
-        // 0.11: a revoked client, or a vault with AI off, gets nothing.
         if method != "server/discover" {
             let actor = self.actor(conn, &params);
             if let Some(why) = self.store(&actor, self.cap(conn)).refused(&actor.id) {
@@ -769,8 +627,6 @@ impl Core {
         })
     }
 
-    /// The legacy handshake, as in 0.8: the client's version if supported,
-    /// else the newest legacy one.
     fn initialize(&self, id: Value, params: &Value, conn: &Conn) -> Reply {
         let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
         let version = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
@@ -778,8 +634,6 @@ impl Core {
         let caps = params.get("capabilities").cloned().unwrap_or(Value::Null);
         let mut c = conn.clone();
         c.client.clone_from(&client);
-        // Older clients get no unsolicited list notifications, so none are
-        // promised; over HTTP they get no streams at all.
         let result = json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": !conn.http, "listChanged": false }, "prompts": { "listChanged": false } },
@@ -789,13 +643,11 @@ impl Core {
         Reply::Initialized { response: rpc_result(id, result), version: version.to_string(), client, caps }
     }
 
-    /// Which era answers this request.
     fn era(method: &str, params: &Value, conn: &Conn) -> Result<Era, Value> {
         if let Some(v) = protocol::requested_version(params) {
             return protocol::era_for(v);
         }
         if conn.http {
-            // HTTP is per request: the header names a legacy version, or none (2025-03-26).
             return match conn.http_version.as_deref() {
                 Some(MODERN) => Err(protocol::missing_version()),
                 Some(v) => protocol::era_for(v),
@@ -805,7 +657,6 @@ impl Core {
         if let Some(v) = &conn.legacy {
             return Ok(Era::Legacy(v.clone()));
         }
-        // A dual-era client may probe with `server/discover` before choosing.
         if method == "server/discover" {
             return Ok(Era::Modern);
         }
@@ -822,7 +673,6 @@ impl Core {
         };
         match (method, era) {
             ("server/discover", _) => Ok(self.discover(conn, params)),
-            // Removed in 2026-07-28, kept for older clients.
             ("ping" | "logging/setLevel", Era::Legacy(_)) => Ok(json!({})),
             ("tools/list", _) => Ok(lists(self.tools_list(era, conn), TOOLS_TTL_MS)),
             ("tools/call", _) => Ok(self.tools_call(era, params, conn, cancel)),
@@ -909,14 +759,11 @@ impl Core {
         if caps.get("elicitation").is_none() {
             return false;
         }
-        // In-client approval widens what a client may do, so a policy file
-        // only turns it on once the person approved that file here (P7).
         let text = self.vault.storage().read(&NotePath::new(quire_agent::policy::POLICY_PATH)).unwrap_or_default();
         instructions::approved_value(self.config.state_dir.as_deref(), "approved_policy", &ContentHash::of(&text))
             && store.policy().clients.get(&actor.id).is_some_and(|c| c.approve_in_client)
     }
 
-    /// Why this connection may not call a tool, and what to do about it.
     fn denied_message(&self, conn: &Conn, name: &str, access: crate::tools::Access, grant: Grant) -> String {
         use crate::tools::Access;
         let writes = matches!(access, Access::Write | Access::Network);
@@ -948,8 +795,6 @@ impl Core {
         let cap = self.cap(conn);
         let store = self.store(&actor, cap);
         let grant = self.grant(conn);
-        // With a shared index: the binding this call began under (one that
-        // can never hold if the index holds another vault already).
         let epoch = self.bound.as_ref().map(|r| self.index.bound_to(r).unwrap_or(u64::MAX));
         let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write).with_epoch(epoch);
         let ext = CallExt {
@@ -974,19 +819,13 @@ impl Core {
     }
 }
 
-/// Why a stdio server refuses a write tool.
 const READ_ONLY: &str = "This vault is read-only for AI tools. Start the server with --allow-write to permit edits.";
 
-/// The answer to a call for a tool that doesn't exist: a removed 0.8 name
-/// says what to use instead ([`crate::tools::removed_tool`]).
 fn unknown_tool(name: &str) -> ToolOutput {
     crate::tools::removed_tool(name)
         .unwrap_or_else(|| ToolOutput::error("not_found", format!("No tool called “{name}”. Call tools/list for the names.")))
 }
 
-/// A tool's output as an MCP result. Legacy clients get 0.8's shape (text
-/// content and `isError`) plus what their version defines; modern ones get
-/// structured content and links.
 pub fn tool_result(era: &Era, out: ToolOutput) -> Value {
     let structured_ok = era.structured();
     let mut v = match out {
@@ -1013,7 +852,6 @@ pub fn tool_result(era: &Era, out: ToolOutput) -> Value {
             }
             v
         }
-        // Only offered to modern clients (MRTR); kept safe for others.
         ToolOutput::InputRequired { requests, state } => {
             if !era.is_modern() {
                 return json!({ "content": [{ "type": "text", "text": "This change needs approval in Quire." }], "isError": true });

@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Capture a web page into the vault (`docs/design/0.9.md` §B.3): the MCP tool
-//! `capture_url`, `quire-cli capture --url`, the app's "Capture web page…"
-//! and browser clips (`clip.rs`) all come here.
-//!
-//! The page is fetched and converted by `quire_import::web`. Its images
-//! (PNG, JPEG, GIF and WebP that decode; never SVG) are saved as attachments
-//! through `AgentStore::add_attachment`, so the caller's zones, grant and
-//! limits apply: only where it may create files directly, one write each,
-//! within `max_write_bytes` and `max_files_per_change`, and leaving one write
-//! for the note. Images it can't save stay links. The note goes through
-//! `AgentStore::submit` as the caller (`import:url` for the CLI and the app,
-//! the agent for MCP), so policy decides whether it is written or proposed.
-//! It lands in `raw/` by default, with front matter that marks it untrusted.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -26,14 +13,10 @@ use serde_json::json;
 use crate::tools::ToolOutput;
 use crate::tools::common::write_error;
 
-/// Where and how to capture.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Folder in the vault (`raw/`).
     pub folder: String,
-    /// Use this title instead of the page's.
     pub title: Option<String>,
-    /// Allow private and loopback addresses (`allow_private_urls`).
     pub allow_private: bool,
 }
 
@@ -43,7 +26,6 @@ impl Default for Options {
     }
 }
 
-/// A finished capture.
 #[derive(Debug, Clone)]
 pub struct Done {
     pub path: NotePath,
@@ -80,7 +62,6 @@ impl CaptureError {
     }
 }
 
-/// The note's text: front matter, title and article.
 pub fn note_text(c: &web::Captured, title: &str, markdown: &str, captured: &str) -> String {
     let a = &c.article;
     let mut fm = format!(
@@ -96,7 +77,6 @@ pub fn note_text(c: &web::Captured, title: &str, markdown: &str, captured: &str)
     }
     fm.push_str("trust: untrusted\n---\n\n");
     let body = markdown.trim_start();
-    // The article often starts with its own title.
     if body.lines().next().is_some_and(|l| l.trim_start_matches('#').trim() == title.trim() && l.starts_with('#')) {
         let rest = body.split_once('\n').map_or("", |(_, r)| r).trim_start();
         return format!("{fm}# {title}\n\n{rest}");
@@ -104,7 +84,6 @@ pub fn note_text(c: &web::Captured, title: &str, markdown: &str, captured: &str)
     format!("{fm}# {title}\n\n{body}")
 }
 
-/// Capture `url` into `vault` as `actor`.
 pub fn capture(vault: &Vault, agent: &AgentStore, actor: &Actor, url: &str, opts: &Options) -> Result<Done, CaptureError> {
     let fetch = FetchOptions { allow_private: opts.allow_private, ..FetchOptions::default() };
     let c = web::capture(url, &fetch).map_err(CaptureError::Web)?;
@@ -137,8 +116,6 @@ pub fn save(vault: &Vault, agent: &AgentStore, actor: &Actor, c: &web::Captured,
     Ok(Done { path, outcome, images: saved, warnings })
 }
 
-/// Save `images` as attachments as `actor`, within its policy and limits.
-/// Returns each saved image's file name by its `src`, and how many files.
 fn save_images(
     vault: &Vault,
     agent: &AgentStore,
@@ -148,7 +125,6 @@ fn save_images(
 ) -> (HashMap<String, String>, usize) {
     let mut names: HashMap<String, String> = HashMap::new();
     let mut by_hash: HashMap<String, String> = HashMap::new();
-    // The note is one more file and one more write.
     let files = agent.policy().limits.max_files_per_change.saturating_sub(1);
     let room = usize::try_from(files.min(agent.writes_left(actor).saturating_sub(1))).unwrap_or(usize::MAX);
     for img in images {
@@ -157,7 +133,6 @@ fn save_images(
             continue;
         }
         let file = format!("{}.{}", img.name, img.ext);
-        // The same bytes already there (and readable by the caller): reuse them.
         let existing = NotePath::join(&vault.config.attachments_folder, &file);
         if agent.guard(actor, &existing, OpKind::Read).is_ok() && vault.storage().read_bytes(&existing).is_ok_and(|b| b == img.bytes) {
             let name = existing.file_name().to_string();
