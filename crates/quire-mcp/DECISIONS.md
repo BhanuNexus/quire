@@ -40,7 +40,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 ## Approval in the client (`mrtr.rs`)
 - It widens what a client may do, so a policy file turns it on only once the person approved that file on this device, and never for an unverified client. [review only]
 - The sealed state binds the caller, the call and its arguments, the version and a 10-minute expiry. Every way it fails to open is `Unreadable`, so a client learns nothing more. [test] `states_bind_principal_request_and_time`
-- Without random numbers a `Sealer`'s key comes from the time and an address, never zeros, and that sealer can seal nothing until there are random numbers. [test] `no_state_is_sealed_without_random_numbers` (the key: [review only])
+- A `Sealer` makes its key at the first state it seals, from random numbers only. Without them it seals nothing and keeps no `mrtr.key`, and tries again at the next state. [test] `no_state_is_sealed_without_random_numbers`, `a_key_is_made_and_kept_only_from_random_numbers`
 
 ## The index shared with the app (`Server::with_shared_index`)
 - The workspace's index moves from vault to vault. It must hold this server's vault before a request, with the same count of vault changes after it; else the answer is `vault_switching` and nothing that was read leaves. Updates carry that count and are dropped once it is old. [test] `a_session_on_a_shared_index_never_sees_another_vaults_notes`
@@ -80,3 +80,21 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## The evaluation (`eval/`)
 - The `synthetic-edits` suite comes from a seed, and old values stay in the notes as distractors. LongMemEval-S is not in the repository: the person supplies the file. [test] `the_synthetic_suite_is_deterministic` (the rest [review only])
+
+## Write tools (`tools/write/`)
+- An edit made against an older version goes on the current text when it finds its place by text and still fits; the result says `rebased`, with a diff of what changed in between. Otherwise it is `version_conflict`, with that diff and, if a three-way merge is clean, the merged text. [test] `edits_use_optimistic_concurrency`
+- An agent with its own suggestion waiting for a note edits that suggestion, and names the suggestion's version as `expected`: the store then replaces its text instead of merging the edit in a second time. [review only]
+- A change approved in the client is written as the person, with the agent recorded as its source. If the note changed while they decided, they are asked again about the new change. [test] `approval_in_the_client` (the second part: [review only])
+- After a write, the index takes the note with `read_regular`: a path that is a link is removed from it, never read through. [test] `a_write_to_a_link_never_indexes_through_it`
+- `revert` names only notes the caller may see, and is a suggestion in agent zones too. [review only]
+- Old argument names (`heading`, `under_heading`, `from`, `mine`, `filters.*`) keep working, and the canonical one wins when both are given. [test] `tests/aliases.rs`
+
+## Tests that compare (`tests/`)
+- `KNOWN_GAPS` and `OVER_BUDGET` fail in both directions: a new gap, and a listed one that is gone. `QUIRE_SHOW_GAPS=1` prints today's. [test] `every_list_tool_is_bounded_or_a_known_gap`, `listings_make_no_storage_call_per_note_or_are_known_gaps`, `aliases_agree_with_their_canonical_names_or_are_known_gaps`
+- `tests/visibility.rs` ignores order, as notes of equal rank come in any order, but compares scores. With a limit under 10, which equal note makes the cut varies, so only the number of items and lines is compared: a hidden note that took a place still shows. Meaning search is off in both vaults, as a view that hides notes has none. [test] `read_tools_never_tell_a_vault_with_hidden_notes_apart`
+- The meaning model is fitted on every note, so a caller whose view hides one gets nothing from it: no hits, no choice of sentences in `ask`, no abstaining. [test] `meaning_on_with_hidden_notes_answers_as_the_plain_vault_without_meaning`
+- A line break in `where` would add view keys: `sort` and `limit: 1` could pick a hidden note before it is hidden, which tells that it exists. [test] `read_tools_never_tell_a_vault_with_hidden_notes_apart`
+- macOS reports files written just before the server started, after the load read them. Such an event for an unchanged note keeps the note's time. [test] `a_late_watcher_event_for_an_unchanged_note_keeps_its_time`
+- While the app rewrites the startup cache, a server only reads it, and a missing or half-written file costs reading notes, never a wrong answer. [test] `a_server_starting_while_the_app_rewrites_the_cache_answers_as_a_cold_one`
+- The budget of `tests/bench.rs` is for release builds on 10,000 notes (`docs/design/0.9.md` §9); `QUIRE_BENCH_ENFORCE=1` makes it fail when over. [review only]
+- `tests/capture.rs` compares with a golden file: `QUIRE_BLESS=1` records it again, after reading the diff. [test] `a_fixture_page_becomes_an_untrusted_note_with_its_images`

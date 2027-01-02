@@ -4,6 +4,7 @@
 use egui::{RichText, Ui};
 use quire_app::Workspace;
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -116,7 +117,9 @@ fn date_format(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
                     ws.settings.editing.date_format = f.to_string();
                 }
             }
-        });
+        })
+        .response
+        .named("Dates in properties and views");
     ui.horizontal_wrapped(|ui| {
         ui.label("Custom format");
         let w = ui.available_width().min(160.0);

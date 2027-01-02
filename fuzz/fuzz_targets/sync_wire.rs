@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The sync wire format: the JSON a server, a bucket or another device's folder
-//! hands back (a revision, a snapshot manifest) and the names of its folders and
-//! parts. Reading any bytes returns; what is read once writes back and reads again
-//! the same. (The sealed payload inside a revision is checked by its tag, not
-//! parsed: `Payload::open` needs the vault's keys.)
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

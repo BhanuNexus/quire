@@ -9,6 +9,7 @@ use quire_app::ask_state::AskStep;
 use quire_app::intel::Source;
 use quire_app::vault::NotePath;
 
+use crate::design::access::text_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -164,8 +165,7 @@ impl OverlayView for AskOverlay {
                                             c.members.len(),
                                             if c.members.len() == 1 { "" } else { "s" }
                                         );
-                                        if ui
-                                            .add(egui::Label::new(RichText::new(head).color(pal.strong)).sense(egui::Sense::click()))
+                                        if text_button(ui, egui::Label::new(RichText::new(head).color(pal.strong)), pal)
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {

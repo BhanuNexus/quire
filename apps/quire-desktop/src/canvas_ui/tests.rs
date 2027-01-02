@@ -56,6 +56,32 @@ fn edits_save_in_canonical_form_and_keep_unknown_keys() {
 }
 
 #[test]
+fn the_pointer_is_a_hand_over_a_link_in_a_card_and_only_there() {
+    let mut ws = Workspace::new(quire_app::Settings::default());
+    ws.attach_vault(Vault::in_memory(&[]));
+    let card = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"[the site](https://example.com)\",\"x\":0,\"y\":0,\"width\":250,\"height\":90}],\"edges\":[]}";
+    let mut s = surface_with(&ws, "L.canvas", card);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let mut cursor_at = |s: &mut CanvasSurface, pointer: Option<Pos2>| {
+        let events = pointer.map(egui::Event::PointerMoved).into_iter().collect();
+        let mut out = ctx.run_ui(egui::RawInput { events, ..raw() }, |ui| {
+            s.show(ui, &mut ws, &crate::theme::LIGHT);
+        });
+        out.textures_delta.clear();
+        out.platform_output.cursor_icon
+    };
+    for _ in 0..4 {
+        cursor_at(&mut s, None);
+    }
+    let mut around_the_card = (200..600).step_by(8).flat_map(|y| (300..900).step_by(24).map(move |x| Pos2::new(x as f32, y as f32)));
+    let over_link = around_the_card.find(|p| cursor_at(&mut s, Some(*p)) == egui::CursorIcon::PointingHand);
+    assert!(over_link.is_some(), "nowhere on the card");
+    let empty_place = Pos2::new(100.0, 700.0);
+    assert_eq!(cursor_at(&mut s, Some(empty_place)), egui::CursorIcon::Default);
+}
+
+#[test]
 fn copy_paste_group_align_and_outside_changes() {
     let mut ws = Workspace::new(quire_app::Settings::default());
     ws.attach_vault(Vault::in_memory(&[]));

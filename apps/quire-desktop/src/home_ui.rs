@@ -8,6 +8,7 @@ use quire_app::workspace::UiRequest;
 use quire_app::{Command, Workspace};
 
 use crate::bookmarks_ui::{bookmark_row, icon_row};
+use crate::design::access::Access;
 use crate::design::icon::Icon;
 use crate::design::parts::{card, hint, section_title};
 use crate::design::tokens::{font, height, space};
@@ -397,11 +398,11 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, fui: &mut FeatureUi,
     ui.add_space(space::BASE);
     ui.horizontal_wrapped(|ui| {
         ui.label("Recent notes");
-        ui.add(egui::DragValue::new(&mut cfg.recent).range(1..=50));
+        ui.add(egui::DragValue::new(&mut cfg.recent).range(1..=50)).named("Recent notes to show");
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Words a day to aim for");
-        ui.add(egui::DragValue::new(&mut cfg.word_goal).range(0..=20_000));
+        ui.add(egui::DragValue::new(&mut cfg.word_goal).range(0..=20_000)).named("Words per day");
         ui.label(RichText::new("0 for no goal").size(font::SMALL).color(pal.muted));
     });
     ui.add_space(space::BASE);
@@ -419,7 +420,7 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, fui: &mut FeatureUi,
     if cfg.view.trim().to_ascii_lowercase().ends_with(".base") {
         ui.horizontal_wrapped(|ui| {
             ui.label("View number in the base");
-            ui.add(egui::DragValue::new(&mut cfg.base_view).range(0..=50));
+            ui.add(egui::DragValue::new(&mut cfg.base_view).range(0..=50)).named("View of the base");
         });
         ui.label(RichText::new("Formulas and summaries in a base aren't computed on Home.").size(font::SMALL).color(pal.muted));
     }

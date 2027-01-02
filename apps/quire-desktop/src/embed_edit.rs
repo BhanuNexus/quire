@@ -9,6 +9,7 @@ use quire_app::text::{EditKind, Selection, Transaction};
 use quire_app::vault::NotePath;
 use quire_app::{DocId, Workspace, nav};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{radius, stroke};
 use crate::highlight::HighlightCache;
 use crate::theme::{FontSupport, Palette};
@@ -142,8 +143,7 @@ impl EmbedEditors {
             let header = ui.horizontal(|ui| {
                 let verb = if cycle { "Embeds" } else { "Editing" };
                 ui.label(RichText::new(verb).size(at.size * 0.72).color(pal.muted));
-                let link = ui
-                    .add(egui::Label::new(RichText::new(&label).size(at.size * 0.72).italics().color(pal.link)).sense(egui::Sense::click()))
+                let link = text_button(ui, egui::Label::new(RichText::new(&label).size(at.size * 0.72).italics().color(pal.link)), pal)
                     .on_hover_text("Open this note")
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 link.clicked()
@@ -226,6 +226,7 @@ impl EmbedEditors {
                         .show(ui)
                 })
                 .inner;
+            (*resp.response).clone().named("Text of the embedded note");
             if resp.response.changed() {
                 let old = &text[section_range(&text, e.section.as_deref()).unwrap_or(0..0)];
                 let changed = changed_chars(old, &m.text);

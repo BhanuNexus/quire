@@ -13,6 +13,7 @@ use quire_app::import_run::{ImportRecord, UndoPlan};
 use quire_app::workspace::NoticeLevel;
 use quire_import::{ImportPlan, ImportReport, Limits, Source};
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -302,12 +303,17 @@ impl ImportWizard {
         ui.horizontal(|ui| {
             ui.label("From");
             let current = self.kind.map_or_else(|| "Find out for me".to_string(), |k| k.label().to_string());
-            ComboBox::from_id_salt("quire-import-kind").selected_text(current).width(220.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.kind, None, "Find out for me");
-                for k in Source::ALL {
-                    ui.selectable_value(&mut self.kind, Some(k), k.label());
-                }
-            });
+            ComboBox::from_id_salt("quire-import-kind")
+                .selected_text(current)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.kind, None, "Find out for me");
+                    for k in Source::ALL {
+                        ui.selectable_value(&mut self.kind, Some(k), k.label());
+                    }
+                })
+                .response
+                .named("From");
         });
         if let Some(k) = self.kind {
             ui.label(RichText::new(format!("Pick {}.", k.hint())).size(font::SMALL).color(pal.muted));

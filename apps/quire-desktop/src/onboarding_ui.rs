@@ -6,6 +6,7 @@ use quire_app::ai::{catalog, installed};
 use quire_app::onboarding::{DeviceChoice, LlmSize};
 use quire_app::{Command, Workspace};
 
+use crate::design::access::Access;
 use crate::design::parts::close_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{Overlay, OverlayResult, OverlayView};
@@ -104,7 +105,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, selected: bool, w: f32, h: f32, title:
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.clicked()
+    resp.choice(ui, &format!("{title}. {body}"), selected, pal).clicked()
 }
 
 const OFF_BODY: &str = "Everything stays as it is: search, links and suggestions work on this computer without AI models.";

@@ -80,7 +80,7 @@ fn imports_merge_by_key_after_a_dry_run() {
             {"id":"new1","type":"book","title":"New Book","author":[{"family":"Hopper","given":"Grace"}],"issued":{"date-parts":[[1952]]}}]"#,
     )
     .unwrap();
-    let plan = plan_import(BIB, incoming);
+    let plan = plan_import(BIB, incoming).unwrap();
     assert_eq!(plan.summary(), "1 new, 1 updated, 0 already there");
     let out = apply_import(BIB, &plan);
     assert!(out.starts_with("% My library\n@string{sm = {Scientific Memoirs}}\n"), "everything else stays");
@@ -93,11 +93,11 @@ fn imports_merge_by_key_after_a_dry_run() {
     assert!(out.contains("  abstract = {On the {Engine}.},\n}"), "fields Quire doesn't read stay: {out}");
     assert_eq!(ada.volume, "3", "what the import leaves out stays");
     let bib = "@book{new2, author = {Liskov, Barbara}, title = {Abstraction}, year = {1986}, isbn = {0-262-12112-3}}";
-    let mut plan = plan_import(&out, parse_any(bib).unwrap());
+    let mut plan = plan_import(&out, parse_any(bib).unwrap()).unwrap();
     plan.extras = other_fields(bib);
     let out2 = apply_import(&out, &plan);
     assert!(out2.contains("  isbn = {0-262-12112-3},\n}"), "{out2}");
-    let again = plan_import(&out, parse_bibtex(&out).unwrap());
+    let again = plan_import(&out, parse_bibtex(&out).unwrap()).unwrap();
     assert!(again.is_empty(), "importing the same again changes nothing: {}", again.summary());
     assert_eq!(bib_spans(BIB).iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["ada", "knuth1", "knuth2"]);
 }
@@ -116,7 +116,7 @@ fn an_import_rewrites_only_the_fields_that_changed() {
 ";
     let csl = r#"[{"id":"k1","type":"chapter","title":"The DNA of things, 2nd","author":[{"literal":"World Health Organization"}],
         "container-title":"Proceedings","issued":{"date-parts":[[2020]]},"publisher":"MIT","page":"1-9"}]"#;
-    let plan = plan_import(lib, parse_any(csl).unwrap());
+    let plan = plan_import(lib, parse_any(csl).unwrap()).unwrap();
     assert_eq!(plan.updated.len(), 1, "{}", plan.summary());
     let out = apply_import(lib, &plan);
     for kept in [
@@ -135,7 +135,7 @@ fn an_import_rewrites_only_the_fields_that_changed() {
     let mut newer = back[0].clone();
     newer.year = "2021".into();
     newer.authors = vec![Name { family: "United Nations".into(), given: String::new() }];
-    let plan = plan_import(&out, vec![newer.clone()]);
+    let plan = plan_import(&out, vec![newer.clone()]).unwrap();
     let out2 = apply_import(&out, &plan);
     assert!(out2.contains("  date = {2021-05-17},") && out2.contains("author = {{United Nations}}"), "{out2}");
     assert_eq!(parse_bibtex(&out2).unwrap()[0].authors, newer.authors);
@@ -213,4 +213,33 @@ fn bibtex_nested_100000_deep_does_not_overflow_the_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_library_that_cant_be_read_gets_no_import() {
+    let broken = "@article{ada,\n  title = {Notes\n}\n@book{knuth1, title = {TAOCP}}\n";
+    let incoming = parse_any("@book{knuth1, title = {Another title}}").unwrap();
+    assert!(plan_import(broken, incoming.clone()).is_err(), "not a plan for an empty library");
+    let (_, vault) = crate::test_storage::Interfering::vault(&[("Library.bib", broken)]);
+    let mut ws = Workspace::new(crate::Settings::default());
+    ws.attach_vault(vault);
+    let target = NotePath::new("Library.bib");
+    let why = import_now(&mut ws, &target, &incoming, &HashMap::new()).unwrap_err();
+    assert!(why.contains("Library.bib") && why.contains("Nothing was imported"), "{why}");
+    assert_eq!(ws.vault().unwrap().read(&target).unwrap(), broken);
+}
+
+#[test]
+fn a_reference_saved_during_an_import_stays() {
+    for before in [Some("@book{one, title = {One}}\n"), None] {
+        let files: Vec<(&str, &str)> = before.map(|t| ("Library.bib", t)).into_iter().collect();
+        let (storage, vault) = crate::test_storage::Interfering::vault(&files);
+        let mut ws = Workspace::new(crate::Settings::default());
+        ws.attach_vault(vault);
+        storage.another_program_saves_before_the_next_write("Library.bib", "@book{two, title = {Two}}\n");
+        let target = NotePath::new("Library.bib");
+        import_now(&mut ws, &target, &parse_any("@book{three, title = {Three}}").unwrap(), &HashMap::new()).unwrap();
+        let after = ws.vault().unwrap().read(&target).unwrap();
+        assert!(after.contains("{Two}") && after.contains("{Three}"), "{after}");
+    }
 }

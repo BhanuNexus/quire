@@ -727,6 +727,104 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
         assert!(widenings(&relabel, &d).is_empty(), "making a zone raw narrows");
     }
 
+    fn widened(old: &Policy, new: &Policy) -> Vec<String> {
+        widenings(old, new).into_iter().map(|w| w.what).collect()
+    }
+
+    fn with_client(client: ClientPolicy) -> Policy {
+        Policy { clients: [("mcp:x".to_string(), client)].into(), ..Policy::default() }
+    }
+
+    fn limited_to(tags: Option<&[&str]>, folders: Option<&[&str]>) -> Policy {
+        let list = |l: Option<&[&str]>| l.map(|l| l.iter().map(|s| (*s).to_string()).collect());
+        with_client(ClientPolicy { allow_tags: list(tags), allow_folders: list(folders), ..ClientPolicy::default() })
+    }
+
+    #[test]
+    fn raising_any_limit_is_a_widening_and_lowering_it_is_not() {
+        type Raise = fn(&mut Limits);
+        let d = Policy::default();
+        let raise: [(&str, Raise); 4] = [
+            ("writes per minute", |l| l.writes_per_minute += 1),
+            ("bytes per write", |l| l.max_write_bytes += 1),
+            ("files per change", |l| l.max_files_per_change += 1),
+            ("waiting suggestions per agent", |l| l.max_pending_per_client += 1),
+        ];
+        for (name, raise) in raise {
+            let mut higher = Policy::default();
+            raise(&mut higher.limits);
+            let found = widened(&d, &higher);
+            assert!(found.len() == 1 && found[0].contains(name), "{name}: {found:?}");
+            assert_eq!(widened(&higher, &d), Vec::<String>::new(), "{name} lowered");
+        }
+    }
+
+    #[test]
+    fn approval_in_the_agents_own_app_is_a_widening() {
+        let on = with_client(ClientPolicy { approve_in_client: true, ..ClientPolicy::default() });
+        let off = with_client(ClientPolicy::default());
+        for before in [&off, &Policy::default()] {
+            assert_eq!(widened(before, &on), ["Agent mcp:x could apply changes after approval in its own app"]);
+        }
+        assert_eq!(widened(&on, &off), Vec::<String>::new());
+    }
+
+    #[test]
+    fn turning_ai_back_on_is_a_widening_and_turning_it_off_is_not() {
+        let off = Policy { ai: AiSwitch::Off, ..Policy::default() };
+        assert_eq!(widened(&off, &Policy::default()), ["AI would be turned back on for this vault"]);
+        assert_eq!(widened(&Policy::default(), &off), Vec::<String>::new());
+    }
+
+    #[test]
+    fn taking_back_a_revoke_is_a_widening_however_it_is_done() {
+        let revoked = with_client(ClientPolicy { revoked: true, ..ClientPolicy::default() });
+        let back = with_client(ClientPolicy::default());
+        for after in [&back, &Policy::default()] {
+            assert_eq!(widened(&revoked, after), ["Agent mcp:x would get its access back (it was revoked)"]);
+        }
+        assert_eq!(widened(&back, &revoked), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_longer_or_missing_allow_list_is_a_widening() {
+        let old = limited_to(Some(&["work"]), None);
+        for (why, new) in [
+            ("one more tag", limited_to(Some(&["work", "home"]), None)),
+            ("another tag", limited_to(Some(&["home"]), None)),
+            ("folders beside the tags: either lets a note through", limited_to(Some(&["work"]), Some(&["Home"]))),
+            ("no lists", limited_to(None, None)),
+            ("no entry", Policy::default()),
+        ] {
+            assert_eq!(widened(&old, &new), ["Agent mcp:x could see notes outside the tags and folders it was limited to"], "{why}");
+        }
+        let folders = limited_to(None, Some(&["Work"]));
+        assert_eq!(widened(&folders, &limited_to(None, Some(&["Work", "Home"]))).len(), 1);
+        for (old, new) in [
+            (limited_to(Some(&["work", "home"]), Some(&["Work"])), limited_to(Some(&["work"]), None)),
+            (limited_to(Some(&["work"]), Some(&["Work/"])), limited_to(Some(&["#Work"]), Some(&["work"]))),
+            (limited_to(None, None), limited_to(Some(&["work"]), None)),
+        ] {
+            assert_eq!(widened(&old, &new), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn dropping_a_zone_or_an_entry_that_was_stricter_is_a_widening() {
+        for hidden in ["Private/", "Work/*/Secret/", "Diary.md"] {
+            let mut old = Policy::default();
+            old.zones.push(Zone { path: hidden.into(), role: ZoneRole::Human, mode: Mode::Deny, other: toml::Table::new() });
+            assert!(!widened(&old, &Policy::default()).is_empty(), "{hidden}");
+            assert_eq!(widened(&Policy::default(), &old), Vec::<String>::new(), "{hidden} added");
+        }
+        let read_only = with_client(ClientPolicy { default: Some(Mode::Read), ..ClientPolicy::default() });
+        let hidden_wiki = with_client(ClientPolicy { zones: [("wiki/".into(), Mode::Deny)].into(), ..ClientPolicy::default() });
+        for old in [read_only, hidden_wiki] {
+            let found = widened(&old, &Policy::default());
+            assert!(!found.is_empty() && found.iter().all(|w| w.starts_with("Agent mcp:x could")), "{found:?}");
+        }
+    }
+
     #[test]
     fn zones_match_in_either_unicode_form() {
         let mut p = Policy::default();

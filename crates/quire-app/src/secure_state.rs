@@ -56,7 +56,7 @@ pub struct SecureState {
     lock_waiting: Vec<(String, Instant)>,
     quit_confirmed: bool,
     quit_now: bool,
-    first_pass: Option<Receiver<FirstPass>>,
+    first_pass: Option<Receiver<Result<FirstPass, String>>>,
     pub show_connections: bool,
     ai_off_last_read: std::cell::Cell<Option<(Instant, bool)>>,
     cross: overlay::CrossCache,
@@ -751,7 +751,15 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     ws.apply_ai_switch();
     if let Some(pass) = ws.features.secure.first_pass.as_ref().and_then(|rx| rx.try_recv().ok()) {
         ws.features.secure.first_pass = None;
-        take_in_first_pass(ws, &pass);
+        match pass {
+            Ok(pass) => take_in_first_pass(ws, &pass),
+            Err(why) => ws.notify(
+                NoticeLevel::Warn,
+                format!(
+                    "Couldn't look for locked folders in this vault: {why}. The ones Quire knew stay locked. Check the vault's folder, then open it again."
+                ),
+            ),
+        }
         changed = true;
     }
     if let Some(done) = news_of_the_conversion(ws) {
@@ -1232,14 +1240,18 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
     std::thread::Builder::new()
         .name("quire-lock-scan".into())
         .spawn(move || {
-            let listing = vault.storage().list().unwrap_or_default();
-            vault.remember_locked_folders_in(local.as_deref(), &listing);
-            let folders = vault.locked_folders_in(&listing);
-            let plain_left = if folders.is_empty() { Vec::new() } else { lock::plain_left_in(&vault, &listing) };
-            crate::dropped::unheard(tx.send(FirstPass { folders, plain_left }));
+            crate::dropped::unheard(tx.send(look_for_locked_folders(&vault, local.as_deref())));
         })
         .expect("the system starts a thread");
     ws.features.secure.first_pass = Some(rx);
+}
+
+fn look_for_locked_folders(vault: &Vault, local_record: Option<&std::path::Path>) -> Result<FirstPass, String> {
+    let listing = vault.storage().list().map_err(|e| e.to_string())?;
+    vault.remember_locked_folders_in(local_record, &listing);
+    let folders = vault.locked_folders_in(&listing);
+    let plain_left = if folders.is_empty() { Vec::new() } else { lock::plain_left_in(vault, &listing) };
+    Ok(FirstPass { folders, plain_left })
 }
 
 fn take_in_first_pass(ws: &mut Workspace, pass: &FirstPass) {

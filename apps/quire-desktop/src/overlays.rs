@@ -10,6 +10,7 @@ use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 use quire_app::{COMMANDS, Command, Workspace};
 
+use crate::design::access::{Access, text_button};
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, height, inset, space, stroke};
 use crate::theme::Palette;
@@ -367,7 +368,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                 ui.heading("Rename note");
                 ui.label(RichText::new("Links to this note are updated across the vault.").color(pal.muted));
                 ui.add_space(space::BASE);
-                let r = ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY));
+                let r = ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY)).named("New name");
                 if !*focused {
                     r.request_focus();
                     *focused = true;
@@ -417,7 +418,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                 ui.add_space(space::SNUG);
                 egui::Grid::new("vr-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Find");
-                    let r = ui.add(egui::TextEdit::singleline(&mut ws.find.vault_query).desired_width(420.0));
+                    let r = ui.add(egui::TextEdit::singleline(&mut ws.find.vault_query).desired_width(420.0)).named("Find");
                     if !*focused {
                         r.request_focus();
                         *focused = true;
@@ -426,7 +427,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                     refresh |= r.changed();
                     ui.end_row();
                     ui.label("Replace");
-                    ui.add(egui::TextEdit::singleline(&mut ws.find.vault_replacement).desired_width(420.0));
+                    ui.add(egui::TextEdit::singleline(&mut ws.find.vault_replacement).desired_width(420.0)).named("Replace");
                     ui.end_row();
                 });
                 ui.horizontal(|ui| {
@@ -468,9 +469,8 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                                 let label = egui::Label::new(
                                     RichText::new(format!("{}: {ctx_line}{more}", l.line)).size(font::SMALL).color(pal.text),
                                 )
-                                .truncate()
-                                .sense(egui::Sense::click());
-                                if ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                .truncate();
+                                if text_button(ui, label, pal).clicked() {
                                     open_at = Some((f.path.clone(), l.offset));
                                 }
                             });

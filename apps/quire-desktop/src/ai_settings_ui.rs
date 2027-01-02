@@ -7,6 +7,7 @@ use quire_app::ai::{self, ModelState, catalog};
 use quire_app::workspace::NoticeLevel;
 use quire_app::{Command, Workspace};
 
+use crate::design::access::Access;
 use crate::design::parts::disclosure;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::onboarding_ui::size_text;
@@ -158,7 +159,8 @@ fn provider(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &P
                     .password(true)
                     .hint_text(if has { "•••••• saved" } else { "paste key" })
                     .desired_width(text_width(ui, 200.0)),
-            );
+            )
+            .named("API key");
             if ui.add_enabled(!s.key_input.trim().is_empty(), egui::Button::new("Save key")).clicked() {
                 match ws.save_api_key(&provider, &s.key_input) {
                     Ok(()) => ws.notify(NoticeLevel::Info, "Key saved"),
@@ -442,7 +444,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
         });
         field(ui, pal, "Threads", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::DragValue::new(&mut a.threads).range(0..=64));
+                ui.add(egui::DragValue::new(&mut a.threads).range(0..=64)).named("Threads");
                 ui.label(
                     RichText::new(if a.threads == 0 { "automatic" } else { "used when the engine next starts" })
                         .size(font::SMALL)
@@ -465,7 +467,7 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             .on_hover_text("On Intel and AMD processors, the writing model reads long prompts about twice as fast, but Balanced uses about 4 GB of memory instead of 1.7 GB. Takes effect when the model next loads.");
         field(ui, pal, "Free the memory of a model unused for", |ui| {
             let mut mins = (a.idle_unload_s / 60).max(1);
-            if ui.add(egui::DragValue::new(&mut mins).range(1..=240).suffix(" min")).changed() {
+            if ui.add(egui::DragValue::new(&mut mins).range(1..=240).suffix(" min")).named("Minutes before the model is unloaded").changed() {
                 a.idle_unload_s = mins * 60;
             }
         });
@@ -512,7 +514,8 @@ fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pale
                     egui::TextEdit::singleline(&mut ws.settings.voice.provider_model)
                         .hint_text("whisper-1")
                         .desired_width(text_width(ui, 200.0)),
-                );
+                )
+                .named("Transcription model");
             });
             if ws.settings.ai_provider == "openai" {
                 ui.add(
@@ -583,7 +586,7 @@ fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut Pane
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Steps per message");
-            ui.add(egui::DragValue::new(&mut ws.settings.agent_panel.max_steps).range(1..=50));
+            ui.add(egui::DragValue::new(&mut ws.settings.agent_panel.max_steps).range(1..=50)).named("Most steps per request");
         });
         if ws.settings.agent_panel.backend == "acp" && ws.settings.agent_panel.acp_risk_ack {
             ui.horizontal_wrapped(|ui| {
@@ -611,9 +614,9 @@ fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut Pane
         if s.embeddings == "endpoint" {
             let w = text_width(ui, 240.0);
             ui.label(RichText::new("Model").size(font::SMALL).color(pal.muted));
-            ui.add(egui::TextEdit::singleline(&mut s.embed_model).desired_width(w));
+            ui.add(egui::TextEdit::singleline(&mut s.embed_model).desired_width(w)).named("Model");
             ui.label(RichText::new("Server").size(font::SMALL).color(pal.muted));
-            ui.add(egui::TextEdit::singleline(&mut s.embed_base_url).hint_text("same as the provider").desired_width(w));
+            ui.add(egui::TextEdit::singleline(&mut s.embed_base_url).hint_text("same as the provider").desired_width(w)).named("Server");
         }
         if let Some(e) = ws.index().semantic_error() {
             ui.add(

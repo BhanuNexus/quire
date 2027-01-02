@@ -23,6 +23,7 @@ use quire_assistant::conversation::{self, Conversation, Item};
 use quire_assistant::runner::{self, Capability, RunEvent, RunLimits, RunSpec, ToolHost};
 use quire_base::time::now_ms;
 
+use crate::design::access::Access;
 use crate::design::parts::disclosure;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
@@ -649,6 +650,7 @@ fn chip(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, label: &str) {
             ui.label(RichText::new(if *on { "×" } else { "+" }).size(font::CAPTION).color(pal.muted));
         });
     let r = ui.interact(r.response.rect, ui.scope_id().with(("quire-agent-chip", label)), egui::Sense::click());
+    let r = r.choice(ui, label, *on, pal);
     if r.clicked() {
         *on = !*on;
     }

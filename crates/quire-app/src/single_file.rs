@@ -23,8 +23,8 @@ pub fn resolve(file: &Path, last_vault: Option<&Path>) -> FileTarget {
     let Ok(file) = file.canonicalize() else { return FileTarget::Single };
     let note_in = |root: &Path| -> Option<NotePath> {
         let rel = file.strip_prefix(root).ok()?;
-        let in_hidden_folder = rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-        if in_hidden_folder {
+        let is_hidden = rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        if is_hidden {
             return None;
         }
         Some(NotePath::new(rel.to_string_lossy().replace('\\', "/")))

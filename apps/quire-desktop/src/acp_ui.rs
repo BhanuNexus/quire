@@ -156,6 +156,11 @@ enum Choice {
     Cancelled,
 }
 
+fn not_shown_warning(characters: usize) -> String {
+    let (characters, are) = if characters == 1 { ("1 character".to_string(), "is") } else { (format!("{characters} characters"), "are") };
+    format!("The request is too long to show whole: {characters} at its end {are} missing here. Deny it unless you know what it says.")
+}
+
 fn permission_body(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -183,6 +188,10 @@ fn permission_body(
                 ui.add(egui::Label::new(RichText::new(req.detail.trim()).monospace().size(font::SMALL).color(pal.text)).wrap());
             });
         });
+    }
+    if req.characters_not_shown > 0 {
+        ui.add_space(space::SNUG);
+        ui.label(RichText::new(not_shown_warning(req.characters_not_shown)).size(font::SMALL).strong().color(pal.warn));
     }
     if risky {
         ui.add_space(space::SNUG);
@@ -224,6 +233,7 @@ impl PermissionOverlay {
             title: "Run `cargo test --workspace` in the vault folder".into(),
             kind: kind.into(),
             detail: "cargo test --workspace --all-targets -- --nocapture\n".repeat(12),
+            characters_not_shown: 1200,
             options: vec![opt("a1", "Allow", "allow_once"), opt("a2", "Always allow", "allow_always"), opt("r1", "Deny", "reject_once")],
         })
     }

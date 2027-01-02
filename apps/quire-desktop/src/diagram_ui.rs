@@ -3,6 +3,7 @@
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -109,14 +110,15 @@ fn corner_button(ui: &Ui, r: Rect, id: Id, text: &str, tip: &str, pal: &Palette)
     p.rect_filled(r, radius::CHIP, fill.gamma_multiply(0.95));
     p.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
     p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(font::SMALL), pal.text);
-    resp.clicked()
+    resp.pressable(ui, tip, pal).clicked()
 }
 
 pub(crate) fn show(ui: &Ui, frame: Rect, pic: &Picture, source: &str, pal: &Palette, editable: bool) -> Option<Asked> {
     let id = key(source);
     let ctx = ui.ctx();
     let mut pan: Pan = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    let resp = ui.interact(frame, id.with("area"), Sense::click_and_drag());
+    let resp =
+        ui.interact(frame, id.with("area"), Sense::click_and_drag()).drawing_surface("Diagram: drag to move, scroll with Ctrl to zoom");
     let hovered = resp.hovered() || ui.rect_contains_pointer(frame);
     if resp.dragged() {
         pan.offset += resp.drag_delta();
@@ -216,7 +218,9 @@ impl OverlayView for DiagramOverlay {
                     let fit = (frame.width() / p.size.x).min(frame.height() / p.size.y).min(4.0);
                     let base = p.size * fit;
                     let origin = frame.min + ((frame.size() - base) / 2.0).max(Vec2::ZERO);
-                    let resp = ui.interact(frame, Id::unique("quire-diagram-full-area"), Sense::click_and_drag());
+                    let resp = ui
+                        .interact(frame, Id::unique("quire-diagram-full-area"), Sense::click_and_drag())
+                        .drawing_surface("Diagram: drag to move, scroll to zoom");
                     if resp.dragged() {
                         self.pan.offset += resp.drag_delta();
                     }

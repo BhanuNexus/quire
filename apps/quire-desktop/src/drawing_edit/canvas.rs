@@ -12,6 +12,7 @@ use super::paint::View;
 use super::tool::Tool;
 use super::view::{Handle, Handles};
 use super::{Drag, DrawingEditor, GRID, ZOOM_REST, paint};
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -44,7 +45,7 @@ impl DrawingEditor {
     }
 
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, rect: Rect, out: &mut PanelOut) {
-        let resp = ui.interact(rect, Id::unique(("quire-drawing-canvas", self.uid)), Sense::click_and_drag());
+        let resp = ui.interact(rect, Id::unique(("quire-drawing-canvas", self.uid)), Sense::click_and_drag()).drawing_surface("Drawing");
         if !self.fitted {
             self.fit(rect);
         }

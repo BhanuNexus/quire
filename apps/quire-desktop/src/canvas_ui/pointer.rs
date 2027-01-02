@@ -10,6 +10,7 @@ use quire_canvas::{Edge, Node, NodeKind};
 
 use super::ink::{InkTool, Place};
 use super::{CanvasSurface, Drag, Editing, GRID, MenuTarget, Mode, ink};
+use crate::design::access::Access;
 use crate::design::tokens::{font, radius, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -110,6 +111,7 @@ impl CanvasSurface {
         let mut out = PanelOut::default();
         let avail = ui.available_rect_before_wrap();
         let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
+        let resp = resp.drawing_surface("Canvas");
         let focus_id = resp.id;
         if !self.fitted {
             self.fit(rect);
@@ -246,12 +248,9 @@ impl CanvasSurface {
     }
 
     fn show_link_under_pointer(&self, ui: &egui::Ui, rect: Rect, pointer: Option<Pos2>) {
-        if self.mode == Mode::Select
-            && self.drag.is_none()
-            && let Some(p) = pointer
-            && let Some(url) = self.link_at(rect, p)
+        if let Some(p) = pointer
+            && let Some(url) = self.link_to_follow(rect, p)
         {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             let shown = quire_app::markdown::render::parse_note_url(&url).map_or_else(
                 || url.clone(),
                 |(t, h)| match h {
@@ -262,6 +261,10 @@ impl CanvasSurface {
             egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), Id::unique("quire-card-link"), egui::PopupAnchor::Pointer)
                 .show(|ui| ui.label(format!("Open {shown}")));
         }
+    }
+
+    fn link_to_follow(&self, rect: Rect, pointer: Pos2) -> Option<String> {
+        if self.mode == Mode::Select && self.drag.is_none() { self.link_at(rect, pointer) } else { None }
     }
 
     fn paint_side_handles(&self, painter: &egui::Painter, rect: Rect, canvas_p: Option<(f32, f32)>, pal: &Palette) {
@@ -328,6 +331,7 @@ impl CanvasSurface {
             (_, Mode::Ink(_)) => CursorIcon::Crosshair,
             (Some(Drag::Move { .. }), _) => CursorIcon::Move,
             _ if self.is_over_resize_handle(rect, pointer) => CursorIcon::ResizeNwSe,
+            _ if self.link_to_follow(rect, pointer).is_some() => CursorIcon::PointingHand,
             _ => CursorIcon::Default,
         }
     }

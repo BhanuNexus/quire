@@ -18,6 +18,7 @@ use quire_pdf::text::LinkTarget;
 use quire_pdf::text::{PageLink, Quad};
 use quire_pdf::{PageInfo, PageText, PdfDoc};
 
+use crate::design::access::{Access, swatch};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
@@ -530,12 +531,8 @@ impl PdfSurface {
             if quire_pdf::CAN_RENDER {
                 ui.separator();
                 for (i, name) in annot::COLORS.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 6.0, highlight_color(name, pal).to_opaque());
-                    if self.color == i {
-                        ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(stroke::REGULAR, pal.accent));
-                    }
-                    if resp.on_hover_text(format!("Highlight colour: {name}")).clicked() {
+                    let color = highlight_color(name, pal).to_opaque();
+                    if swatch(ui, color, &format!("Highlight colour: {name}"), self.color == i, pal).clicked() {
                         self.color = i;
                     }
                 }
@@ -623,12 +620,14 @@ impl PdfSurface {
                             ui.label(RichText::new(&h.comment).size(font::SMALL).color(pal.muted).italics());
                         }
                         if chosen {
-                            let r = ui.add(
-                                egui::TextEdit::multiline(&mut self.comment)
-                                    .hint_text("Your comment")
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY),
-                            );
+                            let r = ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut self.comment)
+                                        .hint_text("Your comment")
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .named("Your comment");
                             if std::mem::take(&mut self.focus_comment) {
                                 r.request_focus();
                             }
@@ -650,7 +649,7 @@ impl PdfSurface {
                         }
                     })
                     .response;
-                if !chosen && resp.interact(Sense::click()).clicked() {
+                if !chosen && resp.interact(Sense::click()).pressable(ui, &format!("Highlight on page {}", h.anchor.p), pal).clicked() {
                     self.chosen = Some(h.id.clone());
                     self.comment.clone_from(&h.comment);
                     if !self.pages.is_empty() {
@@ -702,6 +701,7 @@ impl PdfSurface {
         }
         area.show_viewport(ui, |ui, viewport| {
             let (full, resp) = ui.allocate_exact_size(Vec2::new(total_w.max(avail), total_h), Sense::click_and_drag());
+            let resp = resp.drawing_surface("Pages");
             let painter = ui.painter_at(full.intersect(ui.clip_rect()));
             let pointer = ui.input(|i| i.pointer.hover_pos());
             let mut y = GAP;

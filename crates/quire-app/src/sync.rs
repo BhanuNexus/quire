@@ -98,18 +98,23 @@ impl Workspace {
     }
 
     pub fn preview_copy_merge(&self, c: &ConflictCopy) -> Option<MergeResult> {
+        self.merge_copy(c).map(|(_, merged)| merged)
+    }
+
+    fn merge_copy(&self, c: &ConflictCopy) -> Option<(String, MergeResult)> {
         let vault = self.vault.as_ref()?;
         let mine = self.doc_text_or_file(&c.original)?;
         let theirs = vault.read(&c.copy).ok()?;
         self.history.flush();
         let snapshots: Vec<String> =
             vault.history(&c.original).iter().take(SNAPSHOTS_TRIED_AS_BASE).filter_map(|s| vault.read_snapshot(s).ok()).collect();
-        Some(merge::merge(best_base(&snapshots, &mine, &theirs), &mine, &theirs))
+        let merged = merge::merge(best_base(&snapshots, &mine, &theirs), &mine, &theirs);
+        Some((mine, merged))
     }
 
     pub fn merge_conflict_copy(&mut self, c: &ConflictCopy) -> Result<usize, String> {
-        let r = self.preview_copy_merge(c).ok_or("couldn't read the notes")?;
-        self.write_note_text(&c.original, &r.text)?;
+        let (mine, r) = self.merge_copy(c).ok_or("couldn't read the notes")?;
+        self.write_note_text(&c.original, &mine, &r.text)?;
         self.discard_conflict_copy(c)?;
         Ok(r.conflicts)
     }
@@ -132,17 +137,18 @@ impl Workspace {
         }
     }
 
-    fn write_note_text(&mut self, p: &NotePath, text: &str) -> Result<(), String> {
+    fn write_note_text(&mut self, p: &NotePath, before: &str, text: &str) -> Result<(), String> {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(p)) {
             self.docs[i].replace_minimally(text);
             let id = self.docs[i].id;
             return if self.save(id) { Ok(()) } else { Err("couldn't save".into()) };
         }
         let vault = self.vault.clone().ok_or("no vault")?;
-        let old = vault.read(p).map_err(|e| e.to_string())?;
         let now = crate::history_ops::now_ms();
-        self.history.keep(&vault, p, &old, now - 1, true);
-        vault.write(p, text).map_err(|e| e.to_string())?;
+        self.history.keep(&vault, p, before, now - 1, true);
+        if !vault.write_if(p, Some(before), text).map_err(|e| e.to_string())? {
+            return Err(format!("another program changed “{}” meanwhile; try again", p.stem()));
+        }
         self.history.keep(&vault, p, text, now, true);
         self.index.upsert(p.clone(), text.to_string());
         Ok(())
@@ -167,6 +173,21 @@ mod tests {
         assert_eq!(conflict_original("Plan (draft)"), None);
         assert_eq!(conflict_original("Plan.sync-conflict-later"), None);
         assert_eq!(conflict_original("Plan 2"), None, "iCloud-style names are ambiguous, not guessed");
+    }
+
+    #[test]
+    fn a_change_saved_while_a_conflict_copy_is_merged_stays() {
+        let (storage, vault) =
+            crate::test_storage::Interfering::vault(&[("Plan.md", "one\n"), ("Plan (conflicted copy 2026-11-01).md", "one\ntwo\n")]);
+        let mut w = Workspace::new(Settings::default());
+        w.attach_vault(vault);
+        w.index().flush();
+        let found = w.conflict_copies();
+        storage.another_program_saves_before_the_next_write("Plan.md", "one\nTyped elsewhere.\n");
+        assert!(w.merge_conflict_copy(&found[0]).unwrap_err().contains("try again"));
+        let text = |w: &Workspace, p: &NotePath| w.vault().unwrap().read(p).unwrap();
+        assert_eq!(text(&w, &found[0].original), "one\nTyped elsewhere.\n");
+        assert_eq!(text(&w, &found[0].copy), "one\ntwo\n", "the copy is still there to merge");
     }
 
     fn ws(files: &[(&str, &str)]) -> Workspace {

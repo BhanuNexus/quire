@@ -9,6 +9,7 @@ use quire_app::Workspace;
 use quire_app::periodic::{add_months, first_weekday};
 use quire_app::plan::periodic::{Period, PeriodicPrefs};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -46,7 +47,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             st.month = Some(add_months(y, m, -1));
         }
         let title = dates::ymd_opt(y, m, 1).map_or_else(String::new, |d| d.render("%B %Y"));
-        let r = ui.add(egui::Label::new(RichText::new(title).size(font::BODY).color(pal.strong).strong()).sense(Sense::click()));
+        let r = text_button(ui, egui::Label::new(RichText::new(title).size(font::BODY).color(pal.strong).strong()), pal);
         if r.on_hover_text("Open this month's note").clicked()
             && let Some(d) = dates::ymd_opt(y, m, 1)
             && ws.open_period(Period::Monthly, d).is_some()
@@ -90,11 +91,8 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             painter.rect_filled(wr.shrink(2.0), radius::CHIP, pal.hover);
         }
         painter.text(wr.center(), egui::Align2::CENTER_CENTER, monday.iso_week_date().week().to_string(), small.clone(), pal.faint);
-        if wresp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("Open week {}", monday.iso_week_date().week()))
-            .clicked()
-        {
+        let week = format!("Open week {}", monday.iso_week_date().week());
+        if wresp.pressable(ui, &week, pal).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(week).clicked() {
             open_week = Some(monday);
         }
         for col in 0..7 {
@@ -151,7 +149,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
             if mk.due > 0 {
                 let _ = write!(tip, "\n{} task{} due", mk.due, if mk.due == 1 { "" } else { "s" });
             }
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            if resp.pressable(ui, &tip, pal).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                 open_day = Some(date);
             }
         }
@@ -224,16 +222,21 @@ pub(crate) fn periodic_settings(ui: &mut Ui, ws: &mut Workspace, st: &mut Calend
             };
             ui.label(RichText::new(name).strong()).on_hover_text(format!("Today's: {example}"));
             let mut folder = c.folder.clone().unwrap_or_else(|| resolved.folder.clone());
-            if ui.add_sized([fw, h], egui::TextEdit::singleline(&mut folder)).changed() {
+            if ui.add_sized([fw, h], egui::TextEdit::singleline(&mut folder)).named(&format!("{name}: folder")).changed() {
                 c.folder = Some(folder);
             }
             let mut format = c.format.clone().unwrap_or_else(|| resolved.format.clone());
-            if ui.add_sized([nw, h], egui::TextEdit::singleline(&mut format).font(egui::TextStyle::Monospace)).changed() {
+            if ui
+                .add_sized([nw, h], egui::TextEdit::singleline(&mut format).font(egui::TextStyle::Monospace))
+                .named(&format!("{name}: name of the note"))
+                .changed()
+            {
                 c.format = Some(format);
             }
             let mut tpl = c.template.clone().unwrap_or_else(|| resolved.template.clone());
             if ui
                 .add_sized([tw, h], egui::TextEdit::singleline(&mut tpl).hint_text("none"))
+                .named(&format!("{name}: template"))
                 .on_hover_text("A note in the templates folder")
                 .changed()
             {
