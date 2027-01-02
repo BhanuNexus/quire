@@ -1633,6 +1633,13 @@ impl Workspace {
                     return Some(UiRequest::Copy(link));
                 }
             }
+            C::CopyNoteLink => match self.active_note_link() {
+                Some(link) => {
+                    self.notify(NoticeLevel::Info, format!("Copied {link}"));
+                    return Some(UiRequest::Copy(link));
+                }
+                None => self.notify(NoticeLevel::Warn, "Only a note in a vault has a link for other apps"),
+            },
             C::ShowGraph => return self.vault.is_some().then_some(UiRequest::Graph),
             C::PublishSite => return self.vault.is_some().then_some(UiRequest::Publish),
             C::OpenSettings => return Some(UiRequest::Settings),

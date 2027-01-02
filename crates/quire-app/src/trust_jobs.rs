@@ -298,7 +298,7 @@ impl Workspace {
         self.request_ui(UiRequest::RevealCaret);
     }
 
-    fn jump_to_line(&mut self, line: u32) {
+    pub fn jump_to_line(&mut self, line: u32) {
         let byte = self.active_doc().map_or(0, |d| {
             let t = d.text();
             t.split_inclusive('\n').take(line.saturating_sub(1) as usize).map(str::len).sum()

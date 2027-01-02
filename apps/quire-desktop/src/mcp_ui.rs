@@ -43,6 +43,7 @@ pub(crate) struct McpUi {
     network_ok: bool,
     bind_text: String,
     consent: Option<ConsentDialog>,
+    clipper: crate::clipper_ui::ClipperUi,
 }
 
 impl Default for McpUi {
@@ -59,6 +60,7 @@ impl Default for McpUi {
             network_ok: false,
             bind_text: String::new(),
             consent: None,
+            clipper: crate::clipper_ui::ClipperUi::default(),
         }
     }
 }
@@ -205,6 +207,8 @@ fn body(
     ui.label(
         "AI apps can search, read and suggest changes to this vault. Changes outside wiki/ arrive as suggestions in the Inbox; you decide.",
     );
+    section(ui, pal, "Save pages from your browser");
+    me.clipper.show(ui, pal);
     section(ui, pal, "Connect an app on this computer");
     snippet(
         ui,

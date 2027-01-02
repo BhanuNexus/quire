@@ -87,6 +87,7 @@ pub enum WebError {
     Status(u16),
     /// Not HTML or text.
     NotAPage(String),
+    NothingToKeep,
     Network(String),
 }
 
@@ -99,6 +100,7 @@ impl std::fmt::Display for WebError {
             Self::TooManyRedirects => f.write_str("the page redirects too many times"),
             Self::Status(s) => write!(f, "the server answered HTTP {s}"),
             Self::NotAPage(t) => write!(f, "the address is {t}, not a web page"),
+            Self::NothingToKeep => f.write_str("there is no text here to save"),
             Self::Network(m) => write!(f, "couldn't fetch the page: {m}"),
         }
     }
@@ -115,6 +117,7 @@ impl WebError {
             Self::TooManyRedirects => "too_many_redirects",
             Self::Status(_) => "http_error",
             Self::NotAPage(_) => "not_a_page",
+            Self::NothingToKeep => "empty",
             Self::Network(_) => "network",
         }
     }
@@ -1079,6 +1082,51 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
         }
         other => return Err(WebError::NotAPage(other.to_string())),
     };
+    Ok(with_images(page.url, article, opts, &mut |_| None))
+}
+
+pub fn article_from_browser(url: &str, html: &str, selection: Option<&str>, opts: &FetchOptions) -> Result<(HttpUrl, Article), WebError> {
+    let url = HttpUrl::parse(url)?;
+    if (html.len() + selection.map_or(0, str::len)) as u64 > opts.max_page_bytes {
+        return Err(WebError::TooLarge(opts.max_page_bytes));
+    }
+    let mut article = extract(html, &url);
+    if let Some(part) = selection {
+        let limits = markup::Limits::for_page(part.len());
+        article.markdown = extract_within(part, &url, EXTRACT_TIME, limits, selection_here, &ABANDONED).markdown;
+        article.whole_page = false;
+    }
+    if article.markdown.trim().is_empty() {
+        return Err(WebError::NothingToKeep);
+    }
+    Ok((url, article))
+}
+
+fn selection_here(html: &str, url: &HttpUrl, limits: markup::Limits) -> Article {
+    if markup::measure(html, MAX_NESTING, MAX_ELEMENTS, limits.count).is_err() {
+        return whole_page_as_text(html, url, limits);
+    }
+    let markdown = absolutize(&tidy(&to_markdown(html)), url);
+    Article { title: String::new(), byline: None, published: None, site_name: None, markdown, whole_page: false }
+}
+
+pub fn image_sources(article: &Article, max: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    link_targets(&article.markdown)
+        .into_iter()
+        .filter(|(_, _, is_image)| *is_image)
+        .map(|(s, e, _)| target_url(&article.markdown[s..e]).to_string())
+        .filter(|src| seen.insert(src.clone()))
+        .take(max)
+        .collect()
+}
+
+pub fn with_images(
+    url: HttpUrl,
+    article: Article,
+    opts: &FetchOptions,
+    image_from_browser: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Captured {
     let mut images: Vec<Image> = Vec::new();
     let mut warnings = Vec::new();
     let mut seen_src = std::collections::HashSet::new();
@@ -1094,7 +1142,9 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
             warnings.push(format!("Only the first {} images were saved.", opts.max_images));
             break;
         }
-        let bytes = if src.starts_with("data:") {
+        let bytes = if let Some(b) = image_from_browser(&src).filter(|b| b.len() as u64 <= opts.max_image_bytes) {
+            b
+        } else if src.starts_with("data:") {
             let Some(b) = decode_data_uri(&src, opts.max_image_bytes) else {
                 warnings.push("An embedded image couldn't be decoded or is too large.".into());
                 continue;
@@ -1122,7 +1172,7 @@ pub fn capture(url: &str, opts: &FetchOptions) -> Result<Captured, WebError> {
         let name = image_name(&src, ext);
         images.push(Image { src, bytes, ext, sha256, name });
     }
-    Ok(Captured { url: page.url, article, images, warnings })
+    Captured { url, article, images, warnings }
 }
 
 /// Replace each image `![alt](src)` whose `src` is in `names` by `![[file]]`
@@ -1153,6 +1203,49 @@ pub fn embed_images<S: std::hash::BuildHasher>(md: &str, names: &std::collection
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_and_its_selection_share_one_size_limit() {
+        let (html, selection) = ("<p>A page.</p>", "<b>Part</b>");
+        let limited_to = |bytes: usize| {
+            let opts = FetchOptions { max_page_bytes: bytes as u64, ..FetchOptions::default() };
+            article_from_browser("https://example.org/", html, Some(selection), &opts)
+        };
+        let both = html.len() + selection.len();
+        assert!(limited_to(both).is_ok());
+        let refusal = limited_to(both - 1).unwrap_err();
+        assert_eq!(refusal.code(), "too_large");
+        assert!(refusal.to_string().starts_with("the page is larger than"), "{refusal}");
+    }
+
+    #[test]
+    fn a_private_page_is_read_from_the_browser_and_never_fetched() {
+        let png = decode_data_uri(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+            1000,
+        )
+        .unwrap();
+        let opts = FetchOptions::default();
+        let prose =
+            "<p>Ropes store text in a tree, so an edit in the middle of a long note costs little, whatever its length.</p>".repeat(6);
+        let html = format!(
+            "<html><head><title>Ropes</title><meta name=author content=Asha></head><body><article><h1>Ropes</h1>{prose}<img src=/r.png></article></body></html>"
+        );
+        let (url, article) = article_from_browser("http://127.0.0.1:1/wiki/ropes", &html, None, &opts).unwrap();
+        assert!(article.markdown.contains("Ropes store text"), "{}", article.markdown);
+        assert_eq!(image_sources(&article, 20), ["http://127.0.0.1:1/r.png"]);
+        let c = with_images(url.clone(), article.clone(), &opts, &mut |_| Some(png.clone()));
+        assert_eq!((c.images.len(), c.warnings.len()), (1, 0), "{:?}", c.warnings);
+        assert_eq!(with_images(url.clone(), article.clone(), &opts, &mut |_| Some(b"<svg onload=x>".to_vec())).images.len(), 0);
+        assert_eq!(with_images(url, article, &opts, &mut |_| None).images.len(), 0);
+
+        let part = "<p>An <b>edit</b> costs <a href=/cost>little</a> <a href='javascript:x()'>now</a>.</p>";
+        let (_, a) = article_from_browser("https://example.org/ropes", &html, Some(part), &opts).unwrap();
+        assert_eq!(a.markdown.trim(), "An **edit** costs [little](https://example.org/cost) now.");
+        assert_eq!(a.title, "Ropes", "the page's own title");
+        assert_eq!(article_from_browser("https://example.org/", &html, Some("<p> </p>"), &opts), Err(WebError::NothingToKeep));
+        assert!(matches!(article_from_browser("file:///etc/passwd", &html, None, &opts), Err(WebError::BadUrl(_))));
+    }
 
     #[test]
     fn urls_parse_and_join() {
