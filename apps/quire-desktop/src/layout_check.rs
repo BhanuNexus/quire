@@ -60,10 +60,10 @@ pub(crate) fn overlays(ws: &mut Workspace) -> Vec<(&'static str, Overlay)> {
         ("quick open", Overlay::palette(Mode::Notes)),
         ("tasks", Overlay::palette(Mode::Tasks)),
         ("new note from template", Overlay::palette(Mode::Templates)),
-        ("quick capture", Overlay::Capture { text: String::new(), focused: false, minimize: false }),
+        ("quick capture", Overlay::Capture { text: String::new(), focused: false, minimize_after: false }),
         (
             "quick capture: long text",
-            Overlay::Capture { text: lines(40, "Captured line {} with some words"), focused: false, minimize: true },
+            Overlay::Capture { text: lines(40, "Captured line {} with some words"), focused: false, minimize_after: true },
         ),
         ("rename", Overlay::Rename { input: "Long".into(), focused: false }),
         ("delete", Overlay::ConfirmDelete),

@@ -72,10 +72,17 @@ pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePat
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NoteState {
+    doc: quire_app::DocId,
+    revision: u64,
+    index_version: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct InsightsRows {
-    shown: Option<(quire_app::DocId, u64, u64)>,
-    seen: Option<((quire_app::DocId, u64, u64), std::time::Instant)>,
+    made_from: Option<NoteState>,
+    newest: Option<(NoteState, std::time::Instant)>,
     outline: Rc<Vec<quire_app::markdown::Heading>>,
     outgoing: Rc<Vec<(String, Option<NotePath>)>>,
     links_at: Option<(f32, Vec<egui::Rect>, f32)>,
@@ -102,28 +109,28 @@ impl MentionWords {
 }
 
 const MENTIONS_SHOWN: usize = 8;
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl InsightsRows {
     fn refresh(&mut self, ws: &Workspace, ctx: &egui::Context) {
         let Some(doc) = ws.active_doc() else { return };
-        let key = (doc.id, doc.revision(), ws.index().version());
+        let state = NoteState { doc: doc.id, revision: doc.revision(), index_version: ws.index().version() };
         let now = std::time::Instant::now();
-        if self.seen.is_none_or(|(k, _)| k != key) {
-            self.seen = Some((key, now));
+        if self.newest.is_none_or(|(s, _)| s != state) {
+            self.newest = Some((state, now));
         }
-        if self.shown == Some(key) {
+        if self.made_from == Some(state) {
             return;
         }
-        let since = self.seen.map_or(SETTLE, |(_, t)| now.duration_since(t));
-        let other_note = self.shown.is_none_or(|(id, _, _)| id != doc.id);
-        if other_note || since >= SETTLE {
+        let since = self.newest.map_or(TYPING_PAUSE, |(_, t)| now.duration_since(t));
+        let other_note = self.made_from.is_none_or(|s| s.doc != doc.id);
+        if other_note || since >= TYPING_PAUSE {
             self.outline = Rc::new(doc.outline());
             self.outgoing = Rc::new(ws.outgoing());
             self.links_at = None;
-            self.shown = Some(key);
+            self.made_from = Some(state);
         } else {
-            ctx.request_repaint_after(SETTLE.saturating_sub(since));
+            ctx.request_repaint_after(TYPING_PAUSE.saturating_sub(since));
         }
     }
 }

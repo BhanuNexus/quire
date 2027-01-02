@@ -199,7 +199,7 @@ mod tests {
             out
         };
         let ctx = egui::Context::default();
-        assert!(frame(&ctx).platform_output.accesskit_update.is_none());
+        assert!(frame(&ctx).platform_output.accesskit_update.is_none(), "no screen reader, no work");
         ctx.enable_accesskit();
         let out = frame(&ctx);
         let update = out.platform_output.accesskit_update.expect("a tree update");

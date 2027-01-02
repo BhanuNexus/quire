@@ -4,11 +4,15 @@
 mod a11y;
 mod folds;
 mod heights;
+mod keyboard;
 mod line_layout;
+mod line_paint;
 mod live_preview;
+mod mouse;
 mod pane;
 mod selections;
 pub(crate) mod settings;
+mod spelling_menu;
 mod suggestions;
 mod table;
 mod theme_colors;
@@ -29,6 +33,7 @@ use quire_app::index::views::ViewBlock;
 use quire_app::markdown::{StyleRun, blocks};
 use quire_app::suggest::SuggestKind;
 use quire_app::text::Selection;
+use spelling_menu::SpellMenu;
 use table::TableLayout;
 
 const TOP_MARGIN: f32 = 36.0;
@@ -129,11 +134,21 @@ pub(crate) struct FastEditor {
     pub selection_rect: Option<Rect>,
 }
 
-#[derive(Debug, Clone)]
-struct SpellMenu {
-    range: Range<usize>,
-    word: String,
-    suggestions: Vec<String>,
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Changes {
+    moved: bool,
+    edited: bool,
+}
+
+impl Changes {
+    const fn any(self) -> bool {
+        self.moved || self.edited
+    }
+
+    const fn add(&mut self, other: Self) {
+        self.moved |= other.moved;
+        self.edited |= other.edited;
+    }
 }
 
 impl FastEditor {
@@ -148,5 +163,11 @@ impl FastEditor {
 
     pub(crate) const fn suggesting(&self) -> bool {
         self.suggesting
+    }
+
+    fn forget_layouts(&mut self) {
+        self.galleys.clear();
+        self.decos.clear();
+        self.tables.clear();
     }
 }

@@ -31,6 +31,22 @@ pub(super) struct Cx<'a> {
     pub(super) theme: Option<ThemeCx>,
 }
 
+pub(super) struct Placement {
+    pub(super) origin: Pos2,
+    pub(super) text_left: f32,
+    pub(super) viewport: Rect,
+}
+
+impl Placement {
+    pub(super) fn line_top(&self, view: &mut DocView, line: usize) -> f32 {
+        self.origin.y + TOP_MARGIN + view.heights.top(line)
+    }
+
+    pub(super) fn visible_rect(&self) -> Rect {
+        self.viewport.translate(self.origin.to_vec2())
+    }
+}
+
 impl Cx<'_> {
     pub(super) fn row_h(&self) -> f32 {
         self.size * 1.55
@@ -407,36 +423,27 @@ impl FastEditor {
         g
     }
 
-    pub(super) fn hit(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, origin: Pos2, x0: f32, pos: Pos2) -> usize {
+    pub(super) fn hit(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, at: &Placement, pos: Pos2) -> usize {
         let buf = doc.buffer();
-        let y = pos.y - origin.y - TOP_MARGIN;
+        let y = pos.y - at.origin.y - TOP_MARGIN;
         if y < 0.0 {
             return 0;
         }
         let line = view.heights.line_at(y).min(buf.len_lines().saturating_sub(1));
         let g = self.galley(ui, view, doc, line, cx);
-        let local = Vec2::new(pos.x - x0, (y - view.heights.top(line)).min(g.size().y - 1.0).max(0.0));
+        let local = Vec2::new(pos.x - at.text_left, (y - view.heights.top(line)).min(g.size().y - 1.0).max(0.0));
         let c = g.cursor_from_pos(local);
         let lr = buf.line_range(line);
         lr.start + c.index.0.min(lr.len())
     }
 
-    pub(super) fn caret_rect(
-        &mut self,
-        ui: &Ui,
-        view: &mut DocView,
-        doc: &Document,
-        cx: &Cx<'_>,
-        origin: Pos2,
-        x0: f32,
-        pos: usize,
-    ) -> Rect {
+    pub(super) fn caret_rect(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, at: &Placement, pos: usize) -> Rect {
         let buf = doc.buffer();
         let line = buf.char_to_line(pos);
         let g = self.galley(ui, view, doc, line, cx);
         let col = pos - buf.line_to_char(line);
         let r = g.pos_from_cursor(CCursor::new(col));
-        r.translate(Vec2::new(x0, origin.y + TOP_MARGIN + view.heights.top(line)))
+        r.translate(Vec2::new(at.text_left, at.line_top(view, line)))
     }
 
     pub(super) fn vertical(

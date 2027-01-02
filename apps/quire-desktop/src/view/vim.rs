@@ -8,7 +8,7 @@ use quire_app::text::{Buffer, EditKind, Selection};
 use quire_app::{Workspace, nav};
 
 use super::line_layout::Cx;
-use super::{DocView, FastEditor};
+use super::{Changes, DocView, FastEditor};
 
 #[derive(Default)]
 pub(crate) struct VimView {
@@ -75,7 +75,7 @@ impl FastEditor {
         ws: &mut Workspace,
         cx: &Cx<'_>,
         page: usize,
-    ) -> Option<(bool, bool)> {
+    ) -> Option<Changes> {
         let typing = ws.features.nav.vim.typing();
         let keys: Vec<VKey> = match ev {
             Event::Text(t) | Event::Ime(egui::ImeEvent::Commit(t)) if typing => {
@@ -86,14 +86,13 @@ impl FastEditor {
             Event::Key { key, pressed: true, modifiers, .. } => match vim_key(*key, *modifiers) {
                 Some(k) => vec![k],
                 None if typing => return None,
-                None => return Some((false, false)),
+                None => return Some(Changes::default()),
             },
             Event::Paste(text) if !typing => return Some(self.vim_paste(text, ui, view, ws)),
-            Event::Key { .. } | Event::Ime(_) if !typing => return Some((false, false)),
+            Event::Key { .. } | Event::Ime(_) if !typing => return Some(Changes::default()),
             _ => return None,
         };
-        let mut moved = false;
-        let mut edited = false;
+        let mut changes = Changes::default();
         for k in keys {
             if k == VKey::Esc && ws.features.nav.vim.mode() == Mode::Normal && !view.extra.is_empty() {
                 view.extra.clear();
@@ -102,7 +101,7 @@ impl FastEditor {
             let out = {
                 let Some(doc) = ws.active_doc() else {
                     ws.features.nav.vim = machine;
-                    return Some((moved, edited));
+                    return Some(changes);
                 };
                 let (buf, sel) = (doc.buffer().clone(), doc.selection());
                 let mut rows = |pos: usize, down: bool| -> Option<usize> {
@@ -118,17 +117,15 @@ impl FastEditor {
                 nav::vim_say(ws, m);
             }
             if !out.consumed {
-                return (moved || edited).then_some((moved, edited));
+                return changes.any().then_some(changes);
             }
-            let (m, e) = self.apply_vim(out, ui, view, ws);
-            moved |= m;
-            edited |= e;
+            changes.add(self.apply_vim(out, ui, view, ws));
         }
-        Some((moved, edited))
+        Some(changes)
     }
 
-    fn vim_paste(&mut self, text: &str, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> (bool, bool) {
-        let Some(doc) = ws.active_doc() else { return (false, false) };
+    fn vim_paste(&mut self, text: &str, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> Changes {
+        let Some(doc) = ws.active_doc() else { return Changes::default() };
         let (id, buf, sel) = (doc.id, doc.buffer().clone(), doc.selection());
         let paste = match self.vim.paste.take() {
             Some((pid, p)) if pid == id => p,
@@ -141,7 +138,7 @@ impl FastEditor {
                     view.own_rev = d.revision();
                 }
                 ws.features.nav.vim.reset();
-                return (true, true);
+                return Changes { moved: true, edited: true };
             }
             _ => Paste { before: true, count: 1 },
         };
@@ -149,9 +146,9 @@ impl FastEditor {
         self.apply_vim(out, ui, view, ws)
     }
 
-    fn apply_vim(&mut self, out: Outcome, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> (bool, bool) {
+    fn apply_vim(&mut self, out: Outcome, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> Changes {
         let ctx = ui.ctx();
-        let Some(doc) = ws.active_doc_mut() else { return (false, false) };
+        let Some(doc) = ws.active_doc_mut() else { return Changes::default() };
         let id = doc.id;
         let rev = doc.revision();
         if out.group == vim::Group::Begin {
@@ -194,7 +191,7 @@ impl FastEditor {
             nav::vim_say(ws, m);
         }
         view.preferred_x = None;
-        (true, edited)
+        Changes { moved: true, edited }
     }
 }
 

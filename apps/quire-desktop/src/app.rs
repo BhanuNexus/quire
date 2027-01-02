@@ -36,6 +36,10 @@ const SAMPLE: &[(&str, &str)] = &[
     ("Templates/Meeting.md", include_str!("../../../sample-vault/Templates/Meeting.md")),
 ];
 
+const FRAMES_ALT_TEXT_CAN_ARRIVE_IN: u8 = 2;
+const OUTSIDE_EDIT_POLL: Duration = Duration::from_secs(1);
+const SLOW_SECTION_MS: f64 = 8.0;
+
 pub(crate) struct QuireApp {
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Run>,
@@ -46,7 +50,7 @@ pub(crate) struct QuireApp {
     focus_find: bool,
     clipboard: Option<String>,
     clipboard_html: Option<quire_app::copy_html::CopiedHtml>,
-    html_board: Option<arboard::Clipboard>,
+    html_clipboard: Option<arboard::Clipboard>,
     capture_key: Option<crate::capture_key::CaptureKey>,
     capture_key_failed: bool,
     app_links: AppLinks,
@@ -57,15 +61,15 @@ pub(crate) struct QuireApp {
     applied: Option<(bool, u32)>,
     last_title: String,
     last_version: u64,
-    split: Option<DocId>,
-    split_left: bool,
+    other_half: Option<DocId>,
+    other_half_is_left: bool,
     last_active: Option<DocId>,
-    pick_side: Option<DocId>,
+    waiting_for_other_half: Option<DocId>,
     features: crate::registry::FeatureUi,
     right_tab: &'static str,
     surfaces: crate::surfaces::Surfaces,
-    drop_alt_text: u8,
-    front_note: (Option<DocId>, usize),
+    alt_text_frames_left: u8,
+    notes_last_frame: (Option<DocId>, usize),
 }
 
 fn sample_dir() -> PathBuf {
@@ -166,7 +170,7 @@ impl QuireApp {
             focus_find: false,
             clipboard: None,
             clipboard_html: None,
-            html_board: None,
+            html_clipboard: None,
             capture_key: None,
             capture_key_failed: false,
             app_links: AppLinks::default(),
@@ -177,15 +181,15 @@ impl QuireApp {
             applied: None,
             last_title: String::new(),
             last_version: 0,
-            split: None,
-            split_left: false,
+            other_half: None,
+            other_half_is_left: false,
             last_active: None,
-            pick_side: None,
+            waiting_for_other_half: None,
             features: crate::registry::FeatureUi::default(),
             right_tab: crate::registry::INSIGHTS,
             surfaces: crate::surfaces::Surfaces::default(),
-            drop_alt_text: 0,
-            front_note: (None, 0),
+            alt_text_frames_left: 0,
+            notes_last_frame: (None, 0),
         }
     }
 
@@ -443,7 +447,7 @@ impl QuireApp {
                 self.clipboard_html = Some(c);
                 return;
             }
-            UiRequest::Capture => Overlay::Capture { text: String::new(), focused: false, minimize: false },
+            UiRequest::Capture => Overlay::Capture { text: String::new(), focused: false, minimize_after: false },
             UiRequest::Import => {
                 if self.ws.vault().is_none() {
                     self.ws.notify(NoticeLevel::Info, "Open a vault first, then import into it");
@@ -532,10 +536,10 @@ impl QuireApp {
             }
         });
         if alt_only {
-            self.drop_alt_text = 2;
+            self.alt_text_frames_left = FRAMES_ALT_TEXT_CAN_ARRIVE_IN;
         }
-        if self.drop_alt_text > 0 {
-            self.drop_alt_text -= 1;
+        if self.alt_text_frames_left > 0 {
+            self.alt_text_frames_left -= 1;
             ctx.input_mut(|i| drop_typed_text(&mut i.events));
         }
         for action in fired {
@@ -544,26 +548,26 @@ impl QuireApp {
     }
 
     fn settle_split(&mut self) {
-        let Some(other) = self.split else { return };
+        let Some(other) = self.other_half else { return };
         let active = self.ws.active_doc().map(|d| d.id);
         let open = |id: DocId| self.ws.docs().iter().any(|d| d.id == id);
         if !open(other) || active.is_none() || self.ws.settings.show_preview || self.classic() || self.ws.focus_mode {
-            self.split = None;
+            self.other_half = None;
             return;
         }
         if active == Some(other) {
             match self.last_active.filter(|a| open(*a) && Some(*a) != active) {
                 Some(prev) => {
-                    self.split = Some(prev);
-                    self.split_left = !self.split_left;
+                    self.other_half = Some(prev);
+                    self.other_half_is_left = !self.other_half_is_left;
                 }
-                None => self.split = None,
+                None => self.other_half = None,
             }
         }
     }
 
     fn toggle_split(&mut self) {
-        if self.split.take().is_some() {
+        if self.other_half.take().is_some() {
             return;
         }
         if self.classic() {
@@ -574,10 +578,10 @@ impl QuireApp {
         let other = self.ws.docs().iter().rev().map(|d| d.id).find(|id| *id != active);
         if let Some(id) = other {
             self.ws.settings.show_preview = false;
-            self.split = Some(id);
-            self.split_left = false;
+            self.other_half = Some(id);
+            self.other_half_is_left = false;
         } else {
-            self.pick_side = Some(active);
+            self.waiting_for_other_half = Some(active);
             self.overlay = Some(Overlay::palette(Mode::Notes));
         }
     }
@@ -593,8 +597,8 @@ impl QuireApp {
             return;
         }
         self.ws.settings.show_preview = false;
-        self.split = Some(id_a);
-        self.split_left = true;
+        self.other_half = Some(id_a);
+        self.other_half_is_left = true;
         self.last_active = Some(id_b);
     }
 
@@ -605,8 +609,8 @@ impl QuireApp {
         };
         if self.ws.open_note(p).is_some_and(|id| id != active) {
             self.ws.settings.show_preview = false;
-            self.split = Some(active);
-            self.split_left = true;
+            self.other_half = Some(active);
+            self.other_half_is_left = true;
             self.last_active = self.ws.active_doc().map(|d| d.id);
             self.focus_editor();
         }
@@ -614,14 +618,14 @@ impl QuireApp {
 
     fn copy_html(&mut self, ctx: &egui::Context, c: quire_app::copy_html::CopiedHtml) {
         let what = if c.selection { "the selection" } else { "the note" };
-        if self.html_board.is_none() {
-            self.html_board = arboard::Clipboard::new().ok();
+        if self.html_clipboard.is_none() {
+            self.html_clipboard = arboard::Clipboard::new().ok();
         }
-        let copied = self.html_board.as_mut().is_some_and(|b| b.set_html(c.html.as_str(), Some(c.text.as_str())).is_ok());
+        let copied = self.html_clipboard.as_mut().is_some_and(|b| b.set_html(c.html.as_str(), Some(c.text.as_str())).is_ok());
         if copied {
             self.ws.notify(NoticeLevel::Info, format!("Copied {what} as HTML: paste it into mail or a document"));
         } else {
-            self.html_board = None;
+            self.html_clipboard = None;
             ctx.copy_text(c.html);
             self.ws.notify(
                 NoticeLevel::Info,
@@ -660,7 +664,7 @@ impl QuireApp {
         let right = egui::Rect::from_min_max(egui::pos2(mid + 0.5, full.min.y), full.max);
         ui.painter()
             .line_segment([egui::pos2(mid, full.top()), egui::pos2(mid, full.bottom())], egui::Stroke::new(stroke::HAIRLINE, pal.border));
-        let (active_rect, other_rect) = if self.split_left { (right, left) } else { (left, right) };
+        let (active_rect, other_rect) = if self.other_half_is_left { (right, left) } else { (left, right) };
         let header = |ui: &mut egui::Ui, ws: &Workspace, id: DocId, active: bool| -> bool {
             let title = ws.docs().iter().find(|d| d.id == id).map_or_default(quire_app::Document::title);
             let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
@@ -686,7 +690,7 @@ impl QuireApp {
         self.fast.show_pane(&mut a, &mut self.ws, pal, self.fonts, true);
         let active = self.ws.active_doc().map_or(active, |d| d.id);
         if !self.ws.activate(other) {
-            self.split = None;
+            self.other_half = None;
             return;
         }
         let mut b = ui.new_child(egui::UiBuilder::new().max_rect(other_rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -697,8 +701,8 @@ impl QuireApp {
             ctx.memory_mut(|m| m.request_focus(crate::view::editor_id(other)));
         }
         if header_clicked || ctx.memory(|m| m.has_focus(crate::view::editor_id(other))) {
-            self.split = Some(active);
-            self.split_left = !self.split_left;
+            self.other_half = Some(active);
+            self.other_half_is_left = !self.other_half_is_left;
             self.last_active = Some(other);
         } else {
             self.ws.activate(active);
@@ -748,8 +752,8 @@ impl QuireApp {
     }
 }
 
-pub(crate) fn vim_keeps(key: &str, scroll: bool) -> bool {
-    matches!(key, "V" | "Q") || (scroll && !cfg!(target_os = "macos") && matches!(key, "B" | "F" | "D" | "U"))
+pub(crate) fn vim_keeps(key: &str, scroll_keys_too: bool) -> bool {
+    matches!(key, "V" | "Q") || (scroll_keys_too && !cfg!(target_os = "macos") && matches!(key, "B" | "F" | "D" | "U"))
 }
 
 impl eframe::App for QuireApp {
@@ -820,7 +824,7 @@ impl eframe::App for QuireApp {
         if let Some(t) = self.ws.next_deadline() {
             ctx.request_repaint_after(t.saturating_duration_since(now));
         }
-        ctx.request_repaint_after(Duration::from_secs(1));
+        ctx.request_repaint_after(OUTSIDE_EDIT_POLL);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -828,11 +832,13 @@ impl eframe::App for QuireApp {
         if ui.ctx().input(|i| i.events.iter().any(|e| !matches!(e, egui::Event::WindowFocused(_)))) {
             self.ws.note_user_activity();
         }
-        let now = (self.ws.active_doc().map(|d| d.id), self.ws.docs().len());
-        if now.0.is_some() && now.0 != self.front_note.0 && now.1 >= self.front_note.1 {
+        let (active, open) = (self.ws.active_doc().map(|d| d.id), self.ws.docs().len());
+        let (active_before, open_before) = self.notes_last_frame;
+        let note_was_opened = active.is_some() && active != active_before && open >= open_before;
+        if note_was_opened {
             self.surfaces.active = None;
         }
-        self.front_note = now;
+        self.notes_last_frame = (active, open);
         #[cfg(feature = "bench")]
         if let Some(note) = self.bench.as_mut().and_then(crate::bench::Run::note_to_open) {
             self.ws.settings.tour_done = true;
@@ -844,7 +850,7 @@ impl eframe::App for QuireApp {
             self.ws.notify(NoticeLevel::Info, notice);
         }
         crate::locked_media::sweep(ui.ctx(), &self.ws);
-        self.ask_before_losing_locked_edits(ui.ctx());
+        self.ask_before_losing_unsaved_edits(ui.ctx());
         #[cfg(feature = "bench")]
         if let Some(b) = &mut self.bench {
             b.frame_done(ui.ctx());
@@ -865,7 +871,7 @@ impl eframe::App for QuireApp {
 }
 
 impl QuireApp {
-    fn ask_before_losing_locked_edits(&mut self, ctx: &egui::Context) {
+    fn ask_before_losing_unsaved_edits(&mut self, ctx: &egui::Context) {
         if self.ws.take_quit_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -911,15 +917,15 @@ impl QuireApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             match &mut self.overlay {
-                Some(Overlay::Capture { focused, minimize, .. }) => {
+                Some(Overlay::Capture { focused, minimize_after, .. }) => {
                     *focused = false;
-                    *minimize |= minimized;
+                    *minimize_after |= minimized;
                 }
                 None | Some(Overlay::Palette { .. } | Overlay::Graph(_) | Overlay::Tour { .. }) => {
-                    self.overlay = Some(Overlay::Capture { text: String::new(), focused: false, minimize: minimized });
+                    self.overlay = Some(Overlay::Capture { text: String::new(), focused: false, minimize_after: minimized });
                 }
                 Some(Overlay::Feature(v)) if v.yields_to_capture() => {
-                    self.set_overlay(Some(Overlay::Capture { text: String::new(), focused: false, minimize: minimized }));
+                    self.set_overlay(Some(Overlay::Capture { text: String::new(), focused: false, minimize_after: minimized }));
                 }
                 Some(_) => self.ws.notify(NoticeLevel::Info, "Close the open dialog to use quick capture"),
             }
@@ -1096,7 +1102,7 @@ impl QuireApp {
                     self.after_panel(&out);
                 } else if self.ws.active_doc().is_some() {
                     self.settle_split();
-                    if let Some(other) = self.split {
+                    if let Some(other) = self.other_half {
                         self.split_panes(ui, other, pal);
                     } else if self.classic() {
                         self.editor.show(ui, &mut self.ws, pal, self.fonts);
@@ -1159,12 +1165,12 @@ impl QuireApp {
             } else if res.close {
                 self.set_overlay(None);
                 self.focus_editor();
-                if let Some(keep) = self.pick_side.take()
+                if let Some(keep) = self.waiting_for_other_half.take()
                     && self.ws.active_doc().is_some_and(|d| d.id != keep)
                 {
                     self.ws.settings.show_preview = false;
-                    self.split = Some(keep);
-                    self.split_left = true;
+                    self.other_half = Some(keep);
+                    self.other_half_is_left = true;
                     self.last_active = self.ws.active_doc().map(|d| d.id);
                 }
             }
@@ -1187,8 +1193,8 @@ impl QuireApp {
     }
 }
 
-fn altgr_typed(m: Modifiers, typed: bool) -> bool {
-    typed && m.alt && m.command
+fn altgr_typed(m: Modifiers, text_typed: bool) -> bool {
+    text_typed && m.alt && m.command
 }
 
 fn drop_typed_text(events: &mut Vec<egui::Event>) {
@@ -1241,7 +1247,7 @@ fn clipboard_keys(events: &mut Vec<egui::Event>, keep: ClipboardKeys, shift_x_cu
 #[expect(clippy::print_stderr, reason = "QUIRE_TRACE: slow sections for a developer at a terminal")]
 fn trace(what: &str, since: Instant) {
     let ms = since.elapsed().as_secs_f64() * 1000.0;
-    if ms > 8.0 && std::env::var_os("QUIRE_TRACE").is_some() {
+    if ms > SLOW_SECTION_MS && std::env::var_os("QUIRE_TRACE").is_some() {
         eprintln!("  {what} {ms:.2} ms");
     }
 }
@@ -1299,18 +1305,18 @@ mod tests {
         let mut ev = typed();
         assert!(!clipboard_keys(&mut ev, ClipboardKeys::KeepAll, true));
         assert_eq!(ev, typed(), "recording a shortcut: keys stay keys");
-        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
-        let mut ev = vec![key(Key::V, cs), key(Key::C, cs), key(Key::X, cs)];
-        assert!(clipboard_keys(&mut ev, ClipboardKeys::Translate, true));
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let mut ev = vec![key(Key::V, ctrl_shift), key(Key::C, ctrl_shift), key(Key::X, ctrl_shift)];
+        assert!(clipboard_keys(&mut ev, ClipboardKeys::Translate, true), "Ctrl+Shift+V pastes too");
         assert_eq!(ev, vec![egui::Event::Copy, egui::Event::Cut]);
-        let mut ev = vec![key(Key::X, cs)];
-        assert!(!clipboard_keys(&mut ev, ClipboardKeys::Translate, false));
-        assert_eq!(ev, vec![key(Key::X, cs)]);
-        let mut ev = vec![key(Key::V, cs)];
-        assert!(!clipboard_keys(&mut ev, ClipboardKeys::KeepPaste, true));
-        assert_eq!(ev, vec![key(Key::V, cs)]);
+        let mut ev = vec![key(Key::X, ctrl_shift)];
+        assert!(!clipboard_keys(&mut ev, ClipboardKeys::Translate, false), "in the note Ctrl+Shift+X is Strikethrough");
+        assert_eq!(ev, vec![key(Key::X, ctrl_shift)]);
+        let mut ev = vec![key(Key::V, ctrl_shift)];
+        assert!(!clipboard_keys(&mut ev, ClipboardKeys::KeepPaste, true), "Vim keeps Ctrl+Shift+V");
+        assert_eq!(ev, vec![key(Key::V, ctrl_shift)]);
         let mut ev = vec![key(Key::V, Modifiers::COMMAND | Modifiers::ALT)];
-        assert!(!clipboard_keys(&mut ev, ClipboardKeys::Translate, true));
+        assert!(!clipboard_keys(&mut ev, ClipboardKeys::Translate, true), "combinations with Alt stay keys");
         assert_eq!(ev.len(), 1);
     }
 

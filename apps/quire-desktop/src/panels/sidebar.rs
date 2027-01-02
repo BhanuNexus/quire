@@ -11,7 +11,7 @@ use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
 use super::files_tab::{
-    FileEvents, FilesCache, file_tree, folder_tree, instructions_row, note_label, note_row_events, sorted_notes, two_pane,
+    FileEvents, FilesCache, FilesKey, file_tree, folder_tree, instructions_row, note_label, note_row_events, sorted_notes, two_pane,
 };
 use super::note_menu::{NoteAction, apply_note_action};
 use super::{PanelOut, section};
@@ -153,13 +153,18 @@ pub(crate) fn sidebar(
                 note_row_events(ui, ws, &r, pinned, &mut ev);
                 ui.add_space(space::TIGHT);
             }
-            let key = (ws.index().version(), ws.features.nav.sort_generation(), others, instructions.map(|(p, _)| p));
+            let key = FilesKey {
+                index_version: ws.index().version(),
+                sort_generation: ws.features.nav.sort_generation(),
+                other_files: others,
+                instructions: instructions.map(|(p, _)| p),
+            };
             let files = match st.files.take() {
                 Some(c) if c.key == key => c,
                 _ => {
                     let mut paths = ws.index().read().paths();
-                    paths.extend(key.2.iter().cloned());
-                    if let Some(pinned) = &key.3 {
+                    paths.extend(key.other_files.iter().cloned());
+                    if let Some(pinned) = &key.instructions {
                         paths.retain(|p| p != pinned);
                     }
                     let tree = folder_tree(&paths);

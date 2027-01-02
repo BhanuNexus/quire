@@ -16,7 +16,7 @@ pub(super) struct DevicesPanel {
     pass: String,
     pass2: String,
     removed: Option<Result<quire_app::vault_sync::DeviceRemoved, String>>,
-    upgrade_info: Option<Receiver<Result<quire_app::vault_sync::UpgradeInfo, String>>>,
+    checking_upgrade: Option<Receiver<Result<quire_app::vault_sync::UpgradeInfo, String>>>,
     upgrade: Option<Result<quire_app::vault_sync::UpgradeInfo, String>>,
     upgrading: Option<Receiver<Result<(), String>>>,
     pub(super) sample: bool,
@@ -92,7 +92,7 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
         p.removing = None;
         p.list = None;
     }
-    if let Some(r) = poll_rx(ui, &mut p.upgrade_info) {
+    if let Some(r) = poll_rx(ui, &mut p.checking_upgrade) {
         p.upgrade = Some(r);
     }
     if let Some(r) = poll_rx(ui, &mut p.upgrading) {
@@ -242,9 +242,9 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
         ui.add(egui::Label::new(small("Sync format: before 0.13. Upgrading authenticates every revision's header and lets you remove a device and compact old history.")).wrap());
         match &p.upgrade {
             None => {
-                if ui.add_enabled(p.upgrade_info.is_none(), egui::Button::new("Upgrade sync format…")).clicked() {
+                if ui.add_enabled(p.checking_upgrade.is_none(), egui::Button::new("Upgrade sync format…")).clicked() {
                     match ws.sync_upgrade_info_in_background() {
-                        Ok(rx) => p.upgrade_info = Some(rx),
+                        Ok(rx) => p.checking_upgrade = Some(rx),
                         Err(e) => p.upgrade = Some(Err(e)),
                     }
                 }

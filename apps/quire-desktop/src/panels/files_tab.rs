@@ -16,8 +16,16 @@ use crate::design::parts::disclosure;
 use crate::design::tokens::{font, height, radius, space, stroke};
 use crate::theme::Palette;
 
+#[derive(PartialEq, Eq)]
+pub(super) struct FilesKey {
+    pub(super) index_version: u64,
+    pub(super) sort_generation: u64,
+    pub(super) other_files: Vec<NotePath>,
+    pub(super) instructions: Option<NotePath>,
+}
+
 pub(super) struct FilesCache {
-    pub(super) key: (u64, u64, Vec<NotePath>, Option<NotePath>),
+    pub(super) key: FilesKey,
     pub(super) count: usize,
     pub(super) tree: BTreeMap<String, Vec<NotePath>>,
     pub(super) ordered: Vec<(String, Vec<NotePath>)>,
@@ -56,6 +64,7 @@ pub(super) fn note_label(ws: &Workspace, p: &NotePath) -> String {
     }
 }
 
+const EXCERPT_CHARS: usize = 160;
 const NOTE_ROW_HEIGHT: f32 = 26.0;
 
 fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&NotePath>, draggable: bool, pal: &Palette) -> egui::Response {
@@ -309,7 +318,9 @@ pub(super) fn two_pane(
         let ix = ws.index().read();
         let previews: Vec<String> = notes
             .iter()
-            .map(|p| ix.get(p).map_or_default(|r| r.plain.trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect()))
+            .map(|p| {
+                ix.get(p).map_or_default(|r| r.plain.trim().chars().take(EXCERPT_CHARS).map(|c| if c == '\n' { ' ' } else { c }).collect())
+            })
             .collect();
         drop(ix);
         for (p, preview) in notes.iter().zip(&previews) {

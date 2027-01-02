@@ -36,7 +36,7 @@ pub(crate) enum Overlay {
     Tour { step: usize },
     SyncConflicts,
     Graph(Box<crate::graph_view::GraphState>),
-    Capture { text: String, focused: bool, minimize: bool },
+    Capture { text: String, focused: bool, minimize_after: bool },
     Feature(Box<dyn OverlayView>),
 }
 
@@ -233,7 +233,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
         Overlay::Tour { step } => res.close = crate::dialogs::tour(ctx, step, ws, pal),
         Overlay::SyncConflicts => (res.close, res.jumped) = crate::dialogs::sync_conflicts(ctx, ws, pal),
         Overlay::Graph(st) => (res.close, res.jumped) = crate::graph_view::show(ctx, st, ws, pal),
-        Overlay::Capture { text, focused, minimize } => res.close = capture(ctx, text, focused, *minimize, ws, pal),
+        Overlay::Capture { text, focused, minimize_after } => res.close = capture(ctx, text, focused, *minimize_after, ws, pal),
         Overlay::Palette { mode, query, selected, focused } => {
             let list = items(ws, *mode, query, mac);
             let (down, up, enter) = ctx.input_mut(|i| {
@@ -702,7 +702,7 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
     close
 }
 
-fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize: bool, ws: &mut Workspace, pal: &Palette) -> bool {
+fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize_after: bool, ws: &mut Workspace, pal: &Palette) -> bool {
     let mut add = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let mut close = false;
     let today = dates::today_ymd();
@@ -754,7 +754,7 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
     });
     if add && !text.trim().is_empty() && ws.capture(text).is_some() {
         close = true;
-        if minimize {
+        if minimize_after {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
     }
@@ -837,7 +837,7 @@ mod vault_choice_tests {
         );
         assert!(matches!(vault_choice("Documnts/Notes", None), VaultChoice::Problem(t) if t.contains("full path")));
         assert_eq!(vault_choice("~/New", Some(dir.as_path())), VaultChoice::Make(dir.join("New")));
-        assert_eq!(vault_choice("~", Some(dir.as_path())), VaultChoice::Open(dir.clone()));
+        assert_eq!(vault_choice("~", Some(dir.as_path())), VaultChoice::Open(dir.clone()), "`~` is the home folder, not a folder named ~");
         std::fs::write(dir.join("f.md"), "x").unwrap();
         assert!(matches!(vault_choice(&s(&dir.join("f.md")), None), VaultChoice::Problem(t) if t.contains("is a file")));
         assert_eq!(vault_choice("  ", None), VaultChoice::Empty);

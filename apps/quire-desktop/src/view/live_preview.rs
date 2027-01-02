@@ -13,6 +13,7 @@ use quire_app::markdown::blocks;
 use super::{DocView, FastEditor};
 
 const MAX_IMAGE_HEIGHT: f32 = 360.0;
+const FARTHEST_CALLOUT_HEADER: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Deco {
@@ -150,7 +151,7 @@ impl FastEditor {
                 let k = quire_app::markdown::callout::KINDS.iter().position(|k| k.id == h.kind.id).unwrap_or(0);
                 return Block::Callout(k);
             }
-            if l == 0 || line - l > 400 || !is_quote_line(&buf.line(l - 1)) {
+            if l == 0 || line - l > FARTHEST_CALLOUT_HEADER || !is_quote_line(&buf.line(l - 1)) {
                 return Block::Quote;
             }
             l -= 1;
