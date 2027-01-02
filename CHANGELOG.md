@@ -54,6 +54,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** when the old sync record can't be removed, stopping sync turns it off and says so, and setting it up again fails with the reason. Before, sync could stay set up after you stopped it, or never send notes the old record counted as synced.
 - **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
 - **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
+- **External agents:** the permission dialog says when a command or its details are too long to show whole, and how much is missing. An answer Quire turned down is no longer listed as allowed.
 
 ## [0.14.0] - 2027-01-02
 

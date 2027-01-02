@@ -24,6 +24,7 @@ pub struct PermissionRequest {
     pub title: String,
     pub kind: String,
     pub detail: String,
+    pub characters_not_shown: usize,
     pub options: Vec<PermissionOption>,
 }
 
@@ -35,8 +36,8 @@ impl PermissionRequest {
             .collect()
     }
 
-    pub(super) fn offers(&self, option_id: &str) -> bool {
-        self.offered().iter().any(|o| o.id == option_id)
+    pub(super) fn offered_option(&self, id: &str) -> Option<&PermissionOption> {
+        self.offered().into_iter().find(|o| o.id == id)
     }
 
     pub fn default_option(&self) -> Option<&PermissionOption> {
@@ -61,10 +62,16 @@ mod tests {
             PermissionOption { id: "a2".into(), name: "Always".into(), kind: "allow_always".into() },
             PermissionOption { id: "r1".into(), name: "Reject".into(), kind: "reject_once".into() },
         ];
-        let exec = PermissionRequest { title: "rm -rf".into(), kind: "execute".into(), detail: String::new(), options: opts };
+        let exec = PermissionRequest {
+            title: "rm -rf".into(),
+            kind: "execute".into(),
+            detail: String::new(),
+            characters_not_shown: 0,
+            options: opts,
+        };
         assert_eq!(exec.default_option().unwrap().id, "r1");
-        assert!(!exec.offers("a2"), "an answer Quire didn't offer is no answer");
-        assert!(exec.offers("a1") && exec.offers("r1"));
+        assert!(exec.offered_option("a2").is_none(), "an answer Quire didn't offer is no answer");
+        assert!(exec.offered_option("a1").is_some() && exec.offered_option("r1").is_some());
         let read = PermissionRequest { kind: "read".into(), ..exec };
         assert_eq!(read.default_option().unwrap().id, "a1");
         assert_eq!(read.offered().len(), 3);

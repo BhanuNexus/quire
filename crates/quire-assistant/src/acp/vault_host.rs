@@ -121,10 +121,10 @@ impl AcpHost for VaultHost<'_> {
     }
 
     fn permission(&mut self, req: &PermissionRequest, cancel: &CancelFlag) -> PermissionAnswer {
-        let a = (self.ask)(req, cancel);
-        let allowed = a.as_ref().and_then(|id| req.options.iter().find(|o| &o.id == id)).is_some_and(|o| o.kind.starts_with("allow"));
+        let chosen = (self.ask)(req, cancel).and_then(|id| req.offered_option(&id));
+        let allowed = chosen.is_some_and(|o| o.kind.starts_with("allow"));
         (self.events)(AcpEvent::Permission { title: req.title.clone(), kind: req.kind.clone(), allowed });
-        a
+        chosen.map(|o| o.id.clone())
     }
 
     fn event(&mut self, ev: AcpEvent) {
