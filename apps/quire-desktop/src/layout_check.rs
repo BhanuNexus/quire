@@ -520,9 +520,8 @@ fn on_device_rows_follow_the_pack() {
         onboarding.contains("No AI") && onboarding.contains("Use a provider") && onboarding.contains("On this computer"),
         "{onboarding}"
     );
-    // This build pins no model yet, so Settings says so instead of promising one.
-    assert!(settings.contains("no on-device models to download") && settings.contains("Advanced"), "{settings}");
-    assert!(!settings.contains("Turn on on-device AI"), "{settings}");
+    assert!(settings.contains("Text in images and scanned PDFs, read on this computer.") && settings.contains("Advanced"), "{settings}");
+    assert!(settings.contains("Turn on on-device AI") && !settings.contains("Qwen"), "{settings}");
     for row in ["Writing and agent", "Read text in images", "Engine", "Install from file"] {
         assert!(!settings.contains(row), "{row} shown while off: {settings}");
     }
