@@ -55,7 +55,7 @@ mod shared;
 mod str_replace;
 
 pub(crate) use shared::edit;
-use shared::{EXPECTED, props, run_arg, submit, title_for};
+use shared::{EXPECTED, based_on_arg, props, run_arg, submit, text_props, title_for};
 
 /// The write tools after the canvas ones, in the design's order.
 pub fn tools() -> Vec<Box<dyn Tool>> {

@@ -5,7 +5,7 @@
 //! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, props, req, tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, text_props, tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -14,7 +14,7 @@ pub(super) fn register() -> Box<dyn Tool> {
         "insert",
         "Insert lines",
         "Insert text as new lines after line `line` (0 = at the top), using view's line numbers. Because it addresses a line number, a stale expected_version is a conflict. Example: {\"path\": \"Rope Notes.md\", \"line\": 3, \"text\": \"- a new point\", \"expected_version\": \"sha256:…\"}.",
-        json!({"type": "object", "properties": props(json!({
+        json!({"type": "object", "properties": text_props(json!({
                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 0}, "text": {"type": "string"},
                 "expected_version": {"type": "string", "description": EXPECTED}})), "required": ["path", "line", "text"]}),
         o(),
