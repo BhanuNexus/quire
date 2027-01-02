@@ -37,7 +37,6 @@ pub const PROTOCOL_HEADER: &str = "Quire-Sync-Protocol";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub protocol: ProtocolRange,
-    #[serde(default)]
     pub server: String,
 }
 
@@ -133,9 +132,7 @@ pub struct Content {
     pub path: String,
     pub deleted: bool,
     pub text: String,
-    #[serde(default)]
     pub from: String,
-    #[serde(default)]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<ActorRef>,

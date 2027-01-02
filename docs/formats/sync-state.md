@@ -7,10 +7,7 @@ start from. Device-local; never synced, never needed on another device
 [../design/0.14-sync-speed.md](../design/0.14-sync-speed.md) §3.2, §3.3, §3.7.
 Owner: sync (`crates/quire-app/src/vault_sync/journal.rs`).
 
-One folder per engine state: `state.d/` (the whole vault),
-`state-partial.d/` (while a folder selection is set) and `state-shared.d/`
-(a sync folder's settings lane). Quire 0.13 kept each as one JSON file,
-`state.json`, `state-partial.json`, `state-shared.json`, migrated once (below).
+One folder, whatever part of the vault syncs here.
 
 ```
 state.d/
@@ -34,12 +31,10 @@ One line, then a newline:
 
 | Field | Meaning |
 |---|---|
-| `state` | the engine state (`quire_sync::SyncState`): `cursor`, `files` (by file id: `path`, `synced_path`, `head`, `head_seq`, `base`, `deleted`, and when set `outside`, `absorbed`, `kept`, `up`, `disk`), `left`, `skipped`, `deletes_sent`. `base` (and `kept.base`, `left.*.base`) is a **print**: 64 hex of SHA-256 of the synced text (for an attachment, of its base64, the hash inside 0.13's `sha256:` fingerprint). `disk` is the vault manifest's hash of the bytes last known equal to the base. |
+| `state` | the engine state (`quire_sync::SyncState`): `cursor`, `files` (by file id: `path`, `synced_path`, `head`, `head_seq`, `base`, `deleted`, and when set `outside`, `absorbed`, `kept`, `up`, `disk`), `left`, `skipped`, `deletes_sent`. `base` (and `kept.base`, `left.*.base`) is a **print**: 64 hex of SHA-256 of the synced text (for an attachment, of its base64, as their fingerprint has it). `disk` is the vault manifest's hash of the bytes last known equal to the base. |
 | `verified_at` | Unix ms of the last pass that read every note again; 0: never |
 | `packs` | `{"<pack number>": <bytes the record names>}` |
 | `places` | `{"<print>": [pack, offset, length]}`: where each note base's record is |
-| `migrated_from` | SHA-256 of the 0.13 file it was made from, when it was |
-| `older_runs` | how many times an older Quire's file replaced this record (absent: 0) |
 
 A `format` newer than this build knows is an error ("written by a newer
 Quire; update Quire on this device"), never a fresh start.
@@ -86,10 +81,8 @@ passes 16 MiB.
   was sent, or the scrub cleared it), every pack with any unnamed bytes, the
   active one included, is compacted in that same commit, so no version of
   that text, nor the text of a note deleted earlier, stays in a pack; the
-  packs of records kept aside as damaged (`state.d.unreadable…`) and a
-  damaged 0.13 file kept aside (`state.json.unreadable`, which holds note
-  texts) are deleted then too, for all three records
-  (`docs/design/0.11-secure.md`). A purge is also when the last committed
+  packs of records kept aside as damaged (`state.d.unreadable…`) are deleted
+  then too (`docs/design/0.11-secure.md`). A purge is also when the last committed
   record named a note's text that the new one doesn't, and the new one
   tracks an encrypted file the old one didn't (a note moved into a folder
   that was already locked). A purge commit writes a checkpoint, not a
@@ -130,35 +123,12 @@ passes 16 MiB.
   is missing. A merge that needs it keeps both versions (the other device's
   as a conflict copy); a notice says so once. A pack that can't be read now
   fails the pass that needs it.
-* A folder with no checkpoint at all (a first commit or a migration that
-  stopped before its checkpoint) names nothing: it is deleted.
+* A folder with no checkpoint at all (a first commit that stopped before
+  its checkpoint) names nothing: it is deleted.
 * `sync status`, history and setup read the record without changing it.
 
-## From Quire 0.13, and back
+## Setting sync up and stopping it
 
-At the first 0.14 session over a vault with `state.json` (likewise the
-other two):
-
-1. It is read as 0.13 did (a damaged file is copied to `state.json.unreadable`
-   and sync starts afresh, saying so; that copy is deleted the next time a
-   folder is locked).
-2. Each note's text goes into a pack and each base becomes a print. No
-   `disk` is known yet, so the first pass reads each note once.
-3. The packs are flushed and `checkpoint-000001.json` is written with
-   `migrated_from`.
-4. `state.json` is deleted and the folder flushed.
-
-A `state.json` beside a folder whose `migrated_from` matches it is the
-leftover of a crash after step 3: it is deleted. One that doesn't match was
-written later by an older Quire: it wins, the folder is deleted and the
-migration runs again, carrying `older_runs` + 1. The first such time a
-notice says sync went on from the older Quire's record; from the second,
-it names the cause (an older Quire syncing the same vault on this device).
-
-Going back to 0.13: it finds no `state.json`, starts afresh and adopts the
-notes already there; a note changed here since the last 0.14 pass is kept
-beside the synced version as a copy. 0.13 ignores the folders.
-
-Changing the folder selection renames `state.d` ↔ `state-partial.d` (and a
-not yet migrated `state.json` ↔ `state-partial.json`). Stopping sync removes
-both forms.
+Changing the folder selection keeps the record. Setting sync up, joining and
+stopping remove it. Files of Quire 0.13 and before in `.quire/sync/`
+(`state.json` and the like) are neither read nor deleted.
