@@ -106,7 +106,7 @@ fn a_0_8_file_survives_a_0_9_save_and_reads_back_in_0_8() {
         assert!(text.contains(&format!("[{key}]")), "{key} written as a table");
     }
     assert!(text.starts_with("written_by = \"0.9\"\n"), "{text}");
-    assert_eq!(Settings08::load(&p), before);
+    assert_eq!(Settings08::load(&p), before, "0.8 reads exactly what it wrote");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_0_9_file_survives_a_0_8_save_and_reads_back_in_0_9() {
 }
 
 #[test]
-fn review_real_0_8_save_keeps_0_9_tables() {
+fn a_0_8_save_keeps_0_9_tables_and_its_own_change() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.toml");
     let mut s = Settings::default();
@@ -148,9 +148,9 @@ fn review_real_0_8_save_keeps_0_9_tables() {
     let mut again = back;
     again.editing.vim = false;
     again.save_to(&p).unwrap();
-    assert!(!Settings::load_from(&p).editing.vim);
+    assert!(!Settings::load_from(&p).editing.vim, "a table 0.9 writes wins over the sidecar's older copy");
     std::fs::write(super::sidecar_path(&p), "[editing]\nvim = true\n").unwrap();
-    assert!(!Settings::load_from(&p).editing.vim);
+    assert!(!Settings::load_from(&p).editing.vim, "a file 0.9 wrote is never mixed with the sidecar");
 }
 
 #[test]

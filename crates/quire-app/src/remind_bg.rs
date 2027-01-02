@@ -14,11 +14,17 @@ use quire_base::dates::{self, DateTime};
 use quire_plan::reminders::{self, Reminder};
 use serde::{Deserialize, Serialize};
 
-const KEEP_DAYS: i64 = 30;
+const FIRED_ENTRIES_KEPT_DAYS: i64 = 30;
+const FIRED_LOG_FORMAT: u32 = 1;
+const FIRED_LOGS_FOLDER: &str = "reminders";
+const SHOWN_AT_FORMAT: &str = "%Y-%m-%d %H:%M";
+const FIRST_MACOS_USER_ID: u32 = 501;
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x0100_0000_01b3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FiredLog {
-    #[serde(default = "one")]
+    #[serde(default = "first_format")]
     pub format: u32,
     #[serde(default)]
     pub vault: String,
@@ -30,28 +36,28 @@ pub struct FiredLog {
     pub fresh: bool,
 }
 
-const fn one() -> u32 {
-    1
+const fn first_format() -> u32 {
+    FIRED_LOG_FORMAT
 }
 
 pub fn vault_key(vault: &Path) -> String {
     let canon = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = FNV_1A_OFFSET_BASIS;
     for b in canon.to_string_lossy().bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_1A_PRIME);
     }
-    format!("{:08x}", h >> 32)
+    format!("{:08x}", hash >> 32)
 }
 
 impl FiredLog {
     pub fn load_in(config: &Path, vault: &Path) -> Self {
-        let path = config.join("reminders").join(format!("{}.json", vault_key(vault)));
+        let path = config.join(FIRED_LOGS_FOLDER).join(format!("{}.json", vault_key(vault)));
         let mut log = match std::fs::read_to_string(&path) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Self { fresh: true, ..Self::default() },
         };
-        log.format = 1;
+        log.format = FIRED_LOG_FORMAT;
         log.vault = vault.display().to_string();
         log.path = Some(path);
         log
@@ -69,11 +75,11 @@ impl FiredLog {
     }
 
     pub fn record(&mut self, r: &Reminder, now: DateTime) {
-        self.fired.insert(r.key(), dates::fmt_naive(now, "%Y-%m-%d %H:%M"));
+        self.fired.insert(r.key(), dates::fmt_naive(now, SHOWN_AT_FORMAT));
     }
 
     pub fn save(&mut self, now: DateTime) -> std::io::Result<()> {
-        let floor = dates::fmt_naive(dates::plus_days_dt(now, -KEEP_DAYS), "%Y-%m-%d %H:%M");
+        let floor = dates::fmt_naive(dates::plus_days_dt(now, -FIRED_ENTRIES_KEPT_DAYS), SHOWN_AT_FORMAT);
         self.fired.retain(|_, at| *at >= floor);
         let Some(p) = &self.path else { return Ok(()) };
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -108,7 +114,7 @@ pub fn take_due(all: &[Reminder], log: &mut FiredLog, now: DateTime) -> Vec<Remi
 }
 
 pub fn lock_in(config: &Path, vault: &Path) -> Option<std::fs::File> {
-    let dir = config.join("reminders");
+    let dir = config.join(FIRED_LOGS_FOLDER);
     std::fs::create_dir_all(&dir).ok()?;
     let f = std::fs::OpenOptions::new()
         .create(true)
@@ -198,7 +204,7 @@ impl Env {
     }
 }
 
-fn s(p: &Path) -> String {
+fn path_text(p: &Path) -> String {
     p.display().to_string()
 }
 
@@ -225,7 +231,7 @@ fn cron_quote(p: &str) -> String {
     format!("'{}'", p.replace('\'', "'\\''").replace('%', "\\%"))
 }
 
-fn xml(s: &str) -> String {
+fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -251,7 +257,7 @@ pub fn unsafe_path(backend: Backend, p: &str) -> Option<String> {
 
 pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Result<Plan, String> {
     let name = job_name(backend, vault);
-    let (cli_s, vault_s) = (s(cli), s(vault));
+    let (cli_s, vault_s) = (path_text(cli), path_text(vault));
     for p in [&cli_s, &vault_s] {
         if let Some(why) = unsafe_path(backend, p) {
             return Err(format!("Reminders can't be scheduled for this vault: {why}."));
@@ -286,11 +292,11 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
             }
         }
         Backend::Cron => {
-            let mut bus = env.uid.map_or_default(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus "));
+            let mut env_vars = env.uid.map_or_default(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus "));
             if let Some(t) = &env.tz {
-                bus = format!("TZ={t} {bus}");
+                env_vars = format!("TZ={t} {env_vars}");
             }
-            let line = format!("* * * * * {bus}{} remind {} >/dev/null 2>&1 # {name}", cron_quote(&cli_s), cron_quote(&vault_s));
+            let line = format!("* * * * * {env_vars}{} remind {} >/dev/null 2>&1 # {name}", cron_quote(&cli_s), cron_quote(&vault_s));
             Plan { files: Vec::new(), commands: vec![vec!["crontab".into(), "-".into()]], cron_line: Some(line) }
         }
         Backend::LaunchAgent => {
@@ -305,13 +311,13 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
                  \t<key>RunAtLoad</key>\n\t<true/>\n\
                  \t<key>ProcessType</key>\n\t<string>Background</string>\n\
                  </dict>\n</plist>\n",
-                xml(&cli_s),
-                xml(&vault_s)
+                escape_xml(&cli_s),
+                escape_xml(&vault_s)
             );
             let path = env.home.join("Library").join("LaunchAgents").join(format!("{name}.plist"));
-            let domain = format!("gui/{}", env.uid.unwrap_or(501));
+            let domain = format!("gui/{}", env.uid.unwrap_or(FIRST_MACOS_USER_ID));
             Plan {
-                commands: vec![vec!["launchctl".into(), "bootstrap".into(), domain, s(&path)]],
+                commands: vec![vec!["launchctl".into(), "bootstrap".into(), domain, path_text(&path)]],
                 files: vec![(path, plist)],
                 cron_line: None,
             }
@@ -358,9 +364,9 @@ pub fn plan_uninstall(backend: Backend, vault: &Path, env: &Env) -> Plan {
         }
         Backend::LaunchAgent => {
             let path = env.home.join("Library").join("LaunchAgents").join(format!("{name}.plist"));
-            let domain = format!("gui/{}", env.uid.unwrap_or(501));
+            let domain = format!("gui/{}", env.uid.unwrap_or(FIRST_MACOS_USER_ID));
             Plan {
-                commands: vec![vec!["launchctl".into(), "bootout".into(), domain, s(&path)]],
+                commands: vec![vec!["launchctl".into(), "bootout".into(), domain, path_text(&path)]],
                 files: vec![(path, String::new())],
                 cron_line: None,
             }
@@ -385,7 +391,7 @@ pub fn edit_crontab(current: &str, line: Option<&str>, marker: &str) -> String {
     out
 }
 
-fn ok(cmd: &str, args: &[&str]) -> bool {
+fn succeeds(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -394,7 +400,7 @@ pub fn detect() -> Backend {
         Backend::LaunchAgent
     } else if cfg!(windows) {
         Backend::TaskScheduler
-    } else if ok("systemctl", &["--user", "show-environment"]) {
+    } else if succeeds("systemctl", &["--user", "show-environment"]) {
         Backend::SystemdUser
     } else {
         Backend::Cron
@@ -434,7 +440,7 @@ pub fn installed(backend: Backend, vault: &Path, env: &Env) -> bool {
     let name = job_name(backend, vault);
     match backend {
         Backend::Cron => crontab().lines().any(|l| l.trim_end().ends_with(&format!("# {name}"))),
-        Backend::TaskScheduler => ok("schtasks", &["/Query", "/TN", &name]),
+        Backend::TaskScheduler => succeeds("schtasks", &["/Query", "/TN", &name]),
         _ => plan_install(backend, Path::new("quire-cli"), vault, env).is_ok_and(|p| p.files.iter().all(|(p, _)| p.is_file())),
     }
 }
@@ -577,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn paths_with_line_breaks_are_refused_and_others_quoted() {
+    fn a_folder_name_cant_add_a_line_to_a_job_file() {
         let cli = Path::new("/opt/Quire/quire-cli");
         for bad in [
             "/home/ada/x\nExecStartPre=/bin/sh -c 'touch /tmp/pwned'",
@@ -681,7 +687,7 @@ mod tests {
         assert_eq!(due.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Call Bo", "Field"]);
         log.save(at("2026-11-05 09:31")).unwrap();
         let mut again = FiredLog::load_in(dir.path(), Path::new("/v"));
-        assert_eq!(take_due(&all, &mut again, at("2026-11-05 09:32")), []);
+        assert_eq!(take_due(&all, &mut again, at("2026-11-05 09:32")), [], "the next run sees they were shown");
         assert_eq!(take_due(&all, &mut again, at("2026-11-05 18:00")).len(), 1);
         again.save(at("2026-12-20 00:00")).unwrap();
         assert!(again.fired.is_empty(), "old entries are forgotten");

@@ -11,6 +11,7 @@ use quire_vault::NotePath;
 use crate::workspace::{NoticeLevel, Workspace};
 
 pub const SNOOZE_MINUTES: i64 = 10;
+const SPREADS_OVER_BOTH_HALVES: u64 = 0x0001_0000_0001;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fired {
@@ -27,32 +28,32 @@ enum Reply {
 #[derive(Debug)]
 pub struct RemindersState {
     pub schedule: Vec<Reminder>,
-    version: Option<u64>,
+    schedule_version: Option<u64>,
     checked: Option<DateTime>,
     pub fired: Vec<Fired>,
     pub missed: Vec<Reminder>,
-    missed_done: bool,
+    missed_listed: bool,
     snoozed: HashMap<String, (DateTime, Reminder)>,
     pub dismissed: HashSet<String>,
     replies: (Sender<Reply>, Receiver<Reply>),
-    locked_seen: HashSet<String>,
-    locked_done: HashSet<String>,
+    locked_keys_seen: HashSet<String>,
+    locked_shown: HashSet<String>,
 }
 
 impl Default for RemindersState {
     fn default() -> Self {
         Self {
             schedule: Vec::new(),
-            version: None,
+            schedule_version: None,
             checked: None,
             fired: Vec::new(),
             missed: Vec::new(),
-            missed_done: false,
+            missed_listed: false,
             snoozed: HashMap::new(),
             dismissed: HashSet::new(),
             replies: unbounded(),
-            locked_seen: HashSet::new(),
-            locked_done: HashSet::new(),
+            locked_keys_seen: HashSet::new(),
+            locked_shown: HashSet::new(),
         }
     }
 }
@@ -77,12 +78,12 @@ impl RemindersState {
         self.checked = Some(at);
     }
 
-    fn take_new_locked(&mut self, unlocked: &[Reminder], now: DateTime) -> Vec<Reminder> {
-        let fresh: Vec<Reminder> = unlocked.iter().filter(|r| !self.locked_seen.contains(&r.key())).cloned().collect();
-        let new: Vec<Reminder> = fresh.iter().filter(|r| !self.locked_done.contains(&shown_key(r))).cloned().collect();
-        self.locked_seen.extend(fresh.iter().map(Reminder::key));
+    fn take_missed_while_locked(&mut self, unlocked: &[Reminder], now: DateTime) -> Vec<Reminder> {
+        let fresh: Vec<Reminder> = unlocked.iter().filter(|r| !self.locked_keys_seen.contains(&r.key())).cloned().collect();
+        let new: Vec<Reminder> = fresh.iter().filter(|r| !self.locked_shown.contains(&note_and_time(r))).cloned().collect();
+        self.locked_keys_seen.extend(fresh.iter().map(Reminder::key));
         let missed: Vec<Reminder> = reminders::missed(&new, now, None).into_iter().cloned().collect();
-        self.locked_done.extend(missed.iter().map(shown_key));
+        self.locked_shown.extend(missed.iter().map(note_and_time));
         missed
     }
 
@@ -92,7 +93,7 @@ impl RemindersState {
     }
 }
 
-fn shown_key(r: &Reminder) -> String {
+fn note_and_time(r: &Reminder) -> String {
     format!("{}\u{1f}{}", r.path, dates::fmt_naive(r.at, "%Y-%m-%d %H:%M"))
 }
 
@@ -134,25 +135,25 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
     let mut changed = false;
     let version = ws.index.version();
     let ready = !ws.index.status().busy && version > 0;
-    let (_, overlay) = ws.notes_version();
-    let key = version.wrapping_mul(0x0001_0000_0001) ^ overlay.rotate_left(32);
-    if ws.features.tasks.reminders.version != Some(key) && ready {
+    let (_, unlocked_version) = ws.notes_version();
+    let key = version.wrapping_mul(SPREADS_OVER_BOTH_HALVES) ^ unlocked_version.rotate_left(32);
+    if ws.features.tasks.reminders.schedule_version != Some(key) && ready {
         let schedule = ws.with_notes(|ix| {
             let tasks: Vec<(String, quire_markdown::Task)> =
                 ix.records().flat_map(|r| r.tasks.iter().map(|t| (r.path.as_str().to_string(), t.clone()))).collect();
             reminders::schedule(tasks.iter().map(|(p, t)| (p.as_str(), t)))
         });
         forget_locked_reminders(ws);
-        let in_locked: Vec<Reminder> = schedule.iter().filter(|r| locked(ws, r)).cloned().collect();
+        let in_locked: Vec<Reminder> = schedule.iter().filter(|r| is_in_a_locked_folder(ws, r)).cloned().collect();
         let st = &mut ws.features.tasks.reminders;
         st.schedule = schedule;
-        st.version = Some(key);
-        let missed = st.take_new_locked(&in_locked, now);
-        if st.missed_done {
+        st.schedule_version = Some(key);
+        let missed = st.take_missed_while_locked(&in_locked, now);
+        if st.missed_listed {
             st.missed.extend(missed);
         }
-        if !st.missed_done {
-            st.missed_done = true;
+        if !st.missed_listed {
+            st.missed_listed = true;
             st.missed = reminders::missed(&st.schedule, now, None).into_iter().cloned().collect();
             st.checked = Some(now);
             let n = st.missed.len();
@@ -165,7 +166,7 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         }
         changed = true;
     }
-    if !ws.features.tasks.reminders.missed_done {
+    if !ws.features.tasks.reminders.missed_listed {
         return changed;
     }
     while let Ok(reply) = ws.features.tasks.reminders.replies.1.try_recv() {
@@ -190,10 +191,8 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         return changed;
     }
     let root = ws.vault_root().map(std::path::Path::to_path_buf);
-    let st = &mut ws.features.tasks.reminders;
-    let due = reminders::due_in(&st.schedule, after, now).into_iter().cloned();
-    let (in_locked, plain): (Vec<Reminder>, Vec<Reminder>) =
-        due.partition(|r| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&NotePath::new(&r.path)).is_some()));
+    let due = reminders::due_in(&ws.features.tasks.reminders.schedule, after, now).into_iter().cloned();
+    let (in_locked, plain): (Vec<Reminder>, Vec<Reminder>) = due.partition(|r| is_in_a_locked_folder(ws, r));
     let mut due = crate::remind_bg::not_yet_shown(root.as_deref(), plain, now);
     due.extend(in_locked);
     let st = &mut ws.features.tasks.reminders;
@@ -205,15 +204,15 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         }
     }
     st.checked = Some(now);
-    due.retain(|r| !locked(ws, r) || ws.in_unlocked_folder(&NotePath::new(&r.path)));
+    due.retain(|r| !is_in_a_locked_folder(ws, r) || ws.in_unlocked_folder(&NotePath::new(&r.path)));
     if due.is_empty() {
         return changed;
     }
     let desktop = ws.settings.tasks.reminders && desktop_allowed();
     for r in due {
-        let in_locked = locked(ws, &r);
+        let in_locked = is_in_a_locked_folder(ws, &r);
         if in_locked {
-            ws.features.tasks.reminders.locked_done.insert(shown_key(&r));
+            ws.features.tasks.reminders.locked_shown.insert(note_and_time(&r));
         }
         ws.features.tasks.reminders.fired.push(Fired { reminder: r.clone(), at: now });
         ws.notify(NoticeLevel::Info, format!("Reminder: {} ({})", r.text, r.path.trim_end_matches(".md")));
@@ -224,12 +223,12 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
     true
 }
 
-fn locked(ws: &Workspace, r: &Reminder) -> bool {
+fn is_in_a_locked_folder(ws: &Workspace, r: &Reminder) -> bool {
     ws.vault().is_some_and(|v| v.locked_folder(&NotePath::new(&r.path)).is_some())
 }
 
 fn forget_locked_reminders(ws: &mut Workspace) {
-    let gone = |ws: &Workspace, r: &Reminder| locked(ws, r) && !ws.in_unlocked_folder(&NotePath::new(&r.path));
+    let gone = |ws: &Workspace, r: &Reminder| is_in_a_locked_folder(ws, r) && !ws.in_unlocked_folder(&NotePath::new(&r.path));
     let fired: Vec<bool> = ws.features.tasks.reminders.fired.iter().map(|f| gone(ws, &f.reminder)).collect();
     let missed: Vec<bool> = ws.features.tasks.reminders.missed.iter().map(|r| gone(ws, r)).collect();
     let snoozed: Vec<String> =
@@ -238,14 +237,14 @@ fn forget_locked_reminders(ws: &mut Workspace) {
         .features
         .tasks
         .reminders
-        .locked_seen
+        .locked_keys_seen
         .iter()
         .filter(|k| k.split('\u{1f}').next().is_none_or(|p| !ws.in_unlocked_folder(&NotePath::new(p))))
         .cloned()
         .collect();
     let st = &mut ws.features.tasks.reminders;
     for k in seen {
-        st.locked_seen.remove(&k);
+        st.locked_keys_seen.remove(&k);
     }
     let mut i = 0;
     st.fired.retain(|_| {
@@ -260,7 +259,7 @@ fn forget_locked_reminders(ws: &mut Workspace) {
     for k in snoozed {
         st.snoozed.remove(&k);
         st.dismissed.remove(&k);
-        st.locked_seen.remove(&k);
+        st.locked_keys_seen.remove(&k);
     }
 }
 
@@ -318,14 +317,14 @@ mod tests {
         let now = reminders::parse_at("2026-11-10 12:00").unwrap();
         let r = Reminder { at, path: "Journal/Day.md".into(), offset: 6, text: "call the clinic".into() };
         let mut st = RemindersState::default();
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), vec![r.clone()]);
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), []);
-        st.locked_seen.clear();
-        assert!(st.take_new_locked(std::slice::from_ref(&r), now).is_empty(), "not announced again after lock and unlock");
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&r), now), vec![r.clone()], "listed at the first unlock");
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&r), now), [], "listed once");
+        st.locked_keys_seen.clear();
+        assert!(st.take_missed_while_locked(std::slice::from_ref(&r), now).is_empty(), "not announced again after lock and unlock");
         let edited = Reminder { text: "call the clinic at noon".into(), offset: 9, ..r.clone() };
-        assert_eq!(st.take_new_locked(&[edited], now), []);
+        assert_eq!(st.take_missed_while_locked(&[edited], now), [], "other words, same note and time");
         let later = Reminder { at: reminders::parse_at("2026-11-10 10:00").unwrap(), ..r };
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&later), now), vec![later]);
-        assert!(st.locked_done.iter().all(|k| !k.contains("clinic")));
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&later), now), vec![later], "another time is another reminder");
+        assert!(st.locked_shown.iter().all(|k| !k.contains("clinic")), "what survives locking holds no words of the task");
     }
 }

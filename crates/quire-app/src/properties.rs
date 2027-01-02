@@ -38,8 +38,13 @@ fn split_list(s: &str) -> Vec<String> {
     s.split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()
 }
 
-type ViewKey = (String, Option<NotePath>);
-type ViewEntry = ((u64, u64), String, Rc<Result<ViewResult, String>>);
+const VIEWS_CACHED: usize = 64;
+
+type Spec = String;
+type NotesVersion = (u64, u64);
+type Today = String;
+type ViewKey = (Spec, Option<NotePath>);
+type ViewEntry = (NotesVersion, Today, Rc<Result<ViewResult, String>>);
 
 #[derive(Default)]
 pub struct ViewCache {
@@ -158,7 +163,7 @@ impl Workspace {
         }
         let result = Rc::new(views::parse(spec).map(|s| self.with_notes(|n| views::run_in(&s, n.records(), &today, from, &|_| true))));
         let mut cache = self.view_cache.entries.borrow_mut();
-        if cache.len() > 64 {
+        if cache.len() > VIEWS_CACHED {
             cache.clear();
         }
         cache.insert(key, (version, today, Rc::clone(&result)));

@@ -24,8 +24,8 @@ use crate::document::{DocId, Document};
 use crate::session::Positions;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-const PREFS_CHECK: Duration = Duration::from_secs(5);
-const VIM_MESSAGE: Duration = Duration::from_secs(6);
+const PREFS_CHECK_EVERY: Duration = Duration::from_secs(5);
+const VIM_MESSAGE_SHOWN_FOR: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
 pub struct NavState {
@@ -44,7 +44,7 @@ pub struct NavState {
     pub(crate) order: std::collections::BTreeMap<String, Vec<String>>,
     pub(crate) sort: std::collections::BTreeMap<String, String>,
     sort_generation: u64,
-    prefs_seen: Option<(Instant, Option<std::time::SystemTime>)>,
+    prefs_checked: Option<(Instant, Option<std::time::SystemTime>)>,
     pub reveal_folder: Option<String>,
     pub(crate) hidden: Vec<Document>,
     pub(crate) hidden_seen: Vec<(DocId, Instant)>,
@@ -70,7 +70,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     tabs::track_positions(ws, now);
     changed |= embed::tick(ws, now);
     changed |= crate::git::tick(ws, now);
-    if ws.features.nav.vim_message.as_ref().is_some_and(|(_, at)| now.duration_since(*at) > VIM_MESSAGE) {
+    if ws.features.nav.vim_message.as_ref().is_some_and(|(_, at)| now.duration_since(*at) > VIM_MESSAGE_SHOWN_FOR) {
         ws.features.nav.vim_message = None;
         changed = true;
     }
@@ -95,10 +95,10 @@ fn start(ws: &mut Workspace) -> bool {
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let st = &ws.features.nav;
     [
-        st.vim_message.as_ref().map(|(_, at)| *at + VIM_MESSAGE),
+        st.vim_message.as_ref().map(|(_, at)| *at + VIM_MESSAGE_SHOWN_FOR),
         embed::next_deadline(ws),
         crate::git::next_deadline(ws),
-        st.positions_dirty.then(|| st.last_stash.map_or_else(Instant::now, |t| t + tabs::STASH_EVERY)),
+        st.positions_dirty.then(|| st.last_stash.map_or_else(Instant::now, |t| t + tabs::POSITIONS_STASHED_EVERY)),
     ]
     .into_iter()
     .flatten()
@@ -211,12 +211,12 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
 }
 
 fn check_prefs(ws: &mut Workspace, now: Instant) -> bool {
-    if !ws.features.nav.started || ws.features.nav.prefs_seen.is_some_and(|(at, _)| now.duration_since(at) < PREFS_CHECK) {
+    if !ws.features.nav.started || ws.features.nav.prefs_checked.is_some_and(|(at, _)| now.duration_since(at) < PREFS_CHECK_EVERY) {
         return false;
     }
     let mtime = ws.vault().and_then(|v| v.storage().modified(&quire_vault::NotePath::new(quire_vault::prefs::VAULT_PREFS_PATH)).ok());
-    let before = ws.features.nav.prefs_seen.and_then(|(_, m)| m);
-    ws.features.nav.prefs_seen = Some((now, mtime));
+    let before = ws.features.nav.prefs_checked.and_then(|(_, m)| m);
+    ws.features.nav.prefs_checked = Some((now, mtime));
     if mtime != before {
         read_prefs(ws);
         return true;
@@ -232,7 +232,7 @@ fn read_prefs(ws: &mut Workspace) {
     crate::git::read_prefs(ws, &prefs);
     crate::links_state::read_prefs(ws, &prefs);
     let mtime = vault.storage().modified(&quire_vault::NotePath::new(quire_vault::prefs::VAULT_PREFS_PATH)).ok();
-    ws.features.nav.prefs_seen = Some((Instant::now(), mtime));
+    ws.features.nav.prefs_checked = Some((Instant::now(), mtime));
 }
 
 pub fn edit_prefs(ws: &mut Workspace, f: impl FnOnce(&mut VaultPrefs) -> Result<(), quire_vault::PrefsError>) -> Result<(), String> {
@@ -295,20 +295,25 @@ mod tests {
         assert!(ws.notices.len() > n, "says where to set one");
     }
 
+    fn ws_with_a_homepage() -> Workspace {
+        let mut settings = Settings::default();
+        settings.editing.homepage = "Home".into();
+        let mut ws = Workspace::new(settings);
+        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
+        ws.index().flush();
+        ws
+    }
+
     #[test]
     fn the_homepage_opens_when_nothing_was_restored() {
-        let mut s = Settings::default();
-        s.editing.homepage = "Home".into();
-        let mut ws = Workspace::new(s);
-        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
-        ws.index().flush();
+        let mut ws = ws_with_a_homepage();
         ws.tick(Instant::now());
         assert_eq!(ws.active_doc().and_then(|d| d.path.as_ref()).map(|p| p.as_str().to_string()), Some("Home.md".into()));
-        let mut s = Settings::default();
-        s.editing.homepage = "Home".into();
-        let mut ws = Workspace::new(s);
-        ws.attach_vault(Vault::in_memory(&[("Home.md", "# Home\n"), ("B.md", "b")]));
-        ws.index().flush();
+    }
+
+    #[test]
+    fn the_homepage_stays_closed_when_a_session_was_restored() {
+        let mut ws = ws_with_a_homepage();
         ws.open_note(&"B.md".into());
         ws.tick(Instant::now());
         assert_eq!(ws.docs().len(), 1);

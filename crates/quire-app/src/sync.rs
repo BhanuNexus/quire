@@ -21,6 +21,9 @@ pub struct ConflictCopy {
     pub tool: &'static str,
 }
 
+const SNAPSHOTS_TRIED_AS_BASE: usize = 50;
+const DIGITS_IN_A_DATE: usize = 8;
+
 pub fn conflict_original(stem: &str) -> Option<(String, &'static str)> {
     if let Some(i) = stem.find(".sync-conflict-") {
         let tail = &stem[i + ".sync-conflict-".len()..];
@@ -35,7 +38,7 @@ pub fn conflict_original(stem: &str) -> Option<(String, &'static str)> {
         return looks_dated.then(|| (stem[..open].to_string(), "Quire Sync"));
     }
     if inner.contains("conflicted copy") {
-        let tool = if inner.chars().filter(char::is_ascii_digit).count() > 8 { "Nextcloud" } else { "Dropbox" };
+        let tool = if inner.chars().filter(char::is_ascii_digit).count() > DIGITS_IN_A_DATE { "Nextcloud" } else { "Dropbox" };
         return Some((stem[..open].to_string(), tool));
     }
     None
@@ -99,7 +102,8 @@ impl Workspace {
         let mine = self.doc_text_or_file(&c.original)?;
         let theirs = vault.read(&c.copy).ok()?;
         self.history.flush();
-        let snapshots: Vec<String> = vault.history(&c.original).iter().take(50).filter_map(|s| vault.read_snapshot(s).ok()).collect();
+        let snapshots: Vec<String> =
+            vault.history(&c.original).iter().take(SNAPSHOTS_TRIED_AS_BASE).filter_map(|s| vault.read_snapshot(s).ok()).collect();
         Some(merge::merge(best_base(&snapshots, &mine, &theirs), &mine, &theirs))
     }
 
@@ -211,7 +215,7 @@ mod tests {
         assert!(w.save(id));
         assert_eq!(w.vault().expect("vault").read(&p).expect("read"), "# N\nONE\ntwo\nthree (phone)\n");
         w.active_doc_mut().expect("doc").undo();
-        assert_eq!(&*w.active_doc().expect("doc").text(), "# N\nONE\ntwo\nthree\n");
+        assert_eq!(&*w.active_doc().expect("doc").text(), "# N\nONE\ntwo\nthree\n", "undo takes the merged change out");
     }
 
     #[test]
@@ -257,7 +261,7 @@ mod tests {
         assert_eq!(&*doc.text(), "a\nmine\n", "nothing changes until the user decides");
         assert!(w.resolve_merge(id, Resolution::TakeTheirs));
         assert_eq!(&*w.active_doc().expect("doc").text(), "a\ntheirs\n");
-        assert!(w.absorb_external_change(&p, "a\ntheirs\n"));
+        assert!(w.absorb_external_change(&p, "a\ntheirs\n"), "our own write is recognised");
     }
 
     #[test]

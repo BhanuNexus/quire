@@ -144,7 +144,9 @@ pub fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("dev", "Quire", "Quire").map(|d| d.config_dir().to_path_buf())
 }
 
-const WRITTEN_BY: &str = "0.9";
+const WRITTEN_BY_KEY: &str = "written_by";
+const SETTINGS_GENERATION: &str = "0.9";
+const SIDECAR_FILE: &str = "settings.v09.toml";
 
 const KEYS_08: &[&str] = &[
     "theme",
@@ -200,7 +202,7 @@ pub(crate) fn use_test_dir(dir: &Path) {
 }
 
 pub fn sidecar_path(path: &Path) -> PathBuf {
-    path.with_file_name("settings.v09.toml")
+    path.with_file_name(SIDECAR_FILE)
 }
 
 fn older_than_09(written_by: Option<&toml::Value>) -> bool {
@@ -226,17 +228,17 @@ impl Settings {
             Err(e) => return (Self::default(), Some(Self::unreadable(path, &e))),
         };
         let parsed = toml::from_str::<toml::Table>(&text).and_then(|mut t| {
-            if older_than_09(t.get("written_by"))
+            if older_than_09(t.get(WRITTEN_BY_KEY))
                 && let Ok(side) = std::fs::read_to_string(sidecar_path(path))
                 && let Ok(side) = toml::from_str::<toml::Table>(&side)
             {
                 for (k, v) in side {
-                    if !KEYS_08.contains(&k.as_str()) && k != "written_by" && !t.contains_key(&k) {
+                    if !KEYS_08.contains(&k.as_str()) && k != WRITTEN_BY_KEY && !t.contains_key(&k) {
                         t.insert(k, v);
                     }
                 }
             }
-            t.remove("written_by");
+            t.remove(WRITTEN_BY_KEY);
             toml::Value::Table(t).try_into::<Self>()
         });
         match parsed {
@@ -263,13 +265,13 @@ impl Settings {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         let mut newer: toml::Table = toml::Table::try_from(self).map_err(std::io::Error::other)?;
         newer.retain(|k, _| !KEYS_08.contains(&k));
-        newer.remove("written_by");
+        newer.remove(WRITTEN_BY_KEY);
         let side = format!(
             "# Settings Quire 0.8 doesn't know, kept here in case it saves settings.toml.\n{}",
             toml::to_string_pretty(&newer).map_err(std::io::Error::other)?
         );
         crate::atomic::write(&sidecar_path(path), side.as_bytes(), false)?;
-        crate::atomic::write(path, format!("written_by = \"{WRITTEN_BY}\"\n{body}").as_bytes(), false)
+        crate::atomic::write(path, format!("written_by = \"{SETTINGS_GENERATION}\"\n{body}").as_bytes(), false)
     }
 
     pub fn save(&self) -> std::io::Result<()> {

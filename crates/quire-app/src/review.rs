@@ -15,6 +15,16 @@ use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 pub const LARGE_LINES: usize = 1_500;
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
+const ACCEPTANCES_WATCHED_FOR_UNDO: usize = 20;
+
+const ACT_BITS: u32 = 4;
+const INDEX_BITS: u32 = 20;
+const GENERATION_BITS: u32 = 24;
+const GENERATION_SHIFT: u32 = ACT_BITS + INDEX_BITS;
+const ACT_MASK: u64 = (1 << ACT_BITS) - 1;
+const INDEX_MASK: u64 = (1 << INDEX_BITS) - 1;
+const GENERATION_MASK: u64 = (1 << GENERATION_BITS) - 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HunkAct {
     Accept,
@@ -43,12 +53,12 @@ impl HunkAct {
 }
 
 pub fn encode(gen_: u64, index: usize, act: HunkAct) -> u64 {
-    ((gen_ & 0xFF_FFFF) << 24) | ((index as u64 & 0xF_FFFF) << 4) | act.code()
+    ((gen_ & GENERATION_MASK) << GENERATION_SHIFT) | ((index as u64 & INDEX_MASK) << ACT_BITS) | act.code()
 }
 
 pub fn decode(id: u64) -> Option<(u64, usize, HunkAct)> {
-    let act = HunkAct::ALL.into_iter().find(|a| a.code() == id & 0xF)?;
-    Some((id >> 24, usize::try_from((id >> 4) & 0xF_FFFF).ok()?, act))
+    let act = HunkAct::ALL.into_iter().find(|a| a.code() == id & ACT_MASK)?;
+    Some((id >> GENERATION_SHIFT, usize::try_from((id >> ACT_BITS) & INDEX_MASK).ok()?, act))
 }
 
 pub(crate) struct AcceptRecord {
@@ -74,7 +84,7 @@ pub struct ReviewSession {
 
 impl ReviewSession {
     pub fn hunk_for(&self, gen_: u64, k: usize) -> Option<&Hunk> {
-        (gen_ == self.generation & 0xFF_FFFF).then(|| self.hunks.get(k)).flatten()
+        (gen_ == self.generation & GENERATION_MASK).then(|| self.hunks.get(k)).flatten()
     }
 
     pub fn pending_files(&self) -> Vec<NotePath> {
@@ -152,12 +162,12 @@ impl Workspace {
             self.end_review();
             return true;
         };
-        let key = (r.proposal.updated, doc.revision());
-        if !force && r.computed == key {
+        let versions = (r.proposal.updated, doc.revision());
+        if !force && r.computed == versions {
             return false;
         }
         if !force
-            && r.computed.0 == key.0
+            && r.computed.0 == versions.0
             && doc.buffer().len_lines() > LARGE_LINES
             && doc.last_edit().is_some_and(|t| t.elapsed() < SETTLE)
         {
@@ -181,7 +191,7 @@ impl Workspace {
             .unwrap_or_default();
         let gen_changed = r.hunks.iter().map(|h| &h.id).ne(hunks.iter().map(|h| &h.id));
         if let Some(r) = self.review_mut() {
-            r.computed = key;
+            r.computed = versions;
             if gen_changed {
                 r.generation += 1;
                 r.editing = None;
@@ -336,7 +346,7 @@ impl Workspace {
                     let rec = AcceptRecord { doc: doc_id, before: ContentHash::of(&current), prior, updated_after: d.updated };
                     let undo = &mut self.features.agent.accept_undo;
                     undo.push(rec);
-                    if undo.len() > 20 {
+                    if undo.len() > ACCEPTANCES_WATCHED_FOR_UNDO {
                         undo.remove(0);
                     }
                 }
@@ -561,7 +571,7 @@ Undo is cheap.
             panic!("a person's note gets a proposal")
         };
         assert!(ws.command_available(crate::Command::OpenInbox) && ws.command_available(crate::Command::LintVault));
-        assert!(!ws.command_available(crate::Command::NextHunk));
+        assert!(!ws.command_available(crate::Command::NextHunk), "review keys only while reviewing");
         assert!(ws.start_review(&id, None));
         assert!(ws.command_available(crate::Command::NextHunk) && ws.command_available(crate::Command::AcceptHunk));
         assert_eq!(ws.features.agent.review.as_ref().unwrap().hunks.len(), 2);
@@ -583,7 +593,7 @@ The end.
         assert!(ws.features.agent.review.is_none(), "all decided");
         assert!(store.proposal(&id).is_none(), "settled and archived");
         ws.history.flush();
-        assert_eq!(ws.vault().unwrap().read(&"Rope Notes.md".into()).unwrap(), new);
+        assert_eq!(ws.vault().unwrap().read(&"Rope Notes.md".into()).unwrap(), new, "saved at once");
         let h = ws.vault().unwrap().history(&"Rope Notes.md".into());
         let prov = quire_agent::Provenance::from_json(&ws.vault().unwrap().read_provenance(&h[0]).unwrap()).unwrap();
         assert!(prov.actor.is_human() && prov.accepted_from.is_some_and(|a| a.id == "mcp:claude-code"));

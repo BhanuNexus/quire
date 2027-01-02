@@ -43,12 +43,12 @@ impl Workspace {
         if self.vault().is_some_and(|v| v.is_template(path)) {
             return None;
         }
-        let rank = |f: &str| if f.trim() == ANY_FOLDER { 0 } else { f.trim_matches('/').len() + 1 };
+        let depth = |f: &str| if f.trim() == ANY_FOLDER { 0 } else { f.trim_matches('/').len() + 1 };
         template_metas(self)
             .into_iter()
             .flat_map(|(p, m)| m.applies_to.into_iter().map(move |f| (f, p.clone())))
             .filter(|(f, _)| f.trim() == ANY_FOLDER || in_folder(path.as_str(), f))
-            .max_by_key(|(f, _)| rank(f))
+            .max_by_key(|(f, _)| depth(f))
             .map(|(_, p)| p)
     }
 
@@ -84,11 +84,14 @@ impl Workspace {
         let now = dates::now_local();
         let meta = templates::template_meta(&text);
         let folder = folder.map(str::to_string).or_else(|| meta.folder.clone()).unwrap_or_default();
-        let vars0 = TemplateVars { title: String::new(), now: now.clone() };
+        let vars_for_the_name = TemplateVars { title: String::new(), now: now.clone() };
         let typed = title.map(quire_vault::sanitize_title).filter(|t| !t.trim().is_empty());
         let name = typed
             .or_else(|| {
-                meta.name.as_deref().map(|n| templates::expand_name(&text, n, &vars0, &folder, answers)).filter(|n| !n.trim().is_empty())
+                meta.name
+                    .as_deref()
+                    .map(|n| templates::expand_name(&text, n, &vars_for_the_name, &folder, answers))
+                    .filter(|n| !n.trim().is_empty())
             })
             .unwrap_or_else(|| template.stem().to_string());
         let path = self.vault()?.unique_path(&folder, &name).ok()?;
@@ -228,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_default_template_for_new_notes_and_per_folder_overrides() {
+    fn the_default_template_fills_new_notes_unless_their_folder_has_its_own() {
         let mut w = Workspace::new(crate::Settings::default());
         w.attach_vault(quire_vault::Vault::in_memory(&[
             ("Templates/Default.md", "---\nquire-template:\n  applies_to: [\"*\"]\n---\n# {{title}}\n\nCreated {{date:%Y}}\n{{cursor}}\n"),
@@ -252,6 +255,6 @@ mod tests {
         assert!(!fill_new_notes(&mut w), "not filled twice");
         let mut w = ws();
         w.open_link("Plain Link", None).unwrap();
-        assert_eq!(&*w.active_doc().unwrap().text(), "# Plain Link\n\n");
+        assert_eq!(&*w.active_doc().unwrap().text(), "# Plain Link\n\n", "without a default template");
     }
 }

@@ -16,6 +16,8 @@ pub const MIN_SECONDS: i64 = 60;
 
 pub const LONG_SECONDS: i64 = 8 * 3600;
 
+const TIMER_FILE_CHECKED_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub const TIMER_FILE: &str = "task-timer.json";
 
 pub fn default_timer_path() -> Option<PathBuf> {
@@ -71,7 +73,7 @@ pub fn now() -> Zoned {
     dates::now_local()
 }
 
-fn mtime(path: &Path) -> Option<std::time::SystemTime> {
+fn modified_at(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
@@ -90,8 +92,8 @@ pub struct TimerState {
     running: Option<Running>,
     prefs: Option<TaskPrefs>,
     pub elsewhere: Option<Running>,
-    seen: Option<std::time::SystemTime>,
-    checked: Option<std::time::Instant>,
+    modified_when_read: Option<std::time::SystemTime>,
+    last_checked: Option<std::time::Instant>,
 }
 
 impl TimerState {
@@ -114,7 +116,7 @@ impl TimerState {
             return Err("The timer was changed in another window or by quire-cli; nothing was changed here".into());
         }
         save_running(&f, new).map_err(|e| format!("Couldn't save the timer: {e}"))?;
-        self.seen = mtime(&f);
+        self.modified_when_read = modified_at(&f);
         self.running = new.cloned();
         Ok(())
     }
@@ -137,12 +139,12 @@ impl Workspace {
             if st.file.is_none() {
                 st.file = default_timer_path();
             }
-        } else if st.file.as_deref().is_none_or(|f| mtime(f) == st.seen) {
+        } else if st.file.as_deref().is_none_or(|f| modified_at(f) == st.modified_when_read) {
             return false;
         }
-        st.checked = Some(std::time::Instant::now());
+        st.last_checked = Some(std::time::Instant::now());
         let Some(file) = st.file.clone() else { return false };
-        st.seen = mtime(&file);
+        st.modified_when_read = modified_at(&file);
         let found = load_running(&file);
         let before = (st.running.clone(), st.elsewhere.clone());
         st.running = None;
@@ -165,10 +167,10 @@ impl Workspace {
 
     fn timer_poll(&mut self) -> bool {
         let st = &self.features.tasks.timer;
-        if st.loaded && st.checked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+        if st.loaded && st.last_checked.is_some_and(|t| t.elapsed() < TIMER_FILE_CHECKED_EVERY) {
             return false;
         }
-        self.features.tasks.timer.checked = Some(std::time::Instant::now());
+        self.features.tasks.timer.last_checked = Some(std::time::Instant::now());
         self.timer_load()
     }
 
@@ -653,7 +655,7 @@ mod tests {
         save_running(&file, Some(&other)).unwrap();
         let mut c = ws_in(dir.path(), &[]);
         c.timer_load();
-        assert!(c.timer().is_none() && c.features.tasks.timer.elsewhere.is_some());
+        assert!(c.timer().is_none() && c.features.tasks.timer.elsewhere.is_some(), "a timer from another vault is left alone");
         assert!(!c.start_timer(TaskRef::note("B.md", "B"), false));
     }
 
@@ -681,7 +683,7 @@ mod tests {
         let earlier = time::format_instant(&ago(26));
         st.started.clone_from(&earlier);
         st.pomodoro.as_mut().unwrap().phase_started = earlier;
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        wait_for_a_later_modification_time();
         save_running(&file, Some(&st)).unwrap();
         w.timer_load();
         assert!(w.timer_tick());
@@ -705,12 +707,16 @@ mod tests {
             assert_eq!(gym(first), 25);
         } else {
             let total = gym(first) + gym(last);
-            assert!((24..=25).contains(&total), "{total}");
+            assert!((24..=25).contains(&total), "minutes are floored per day: {total}");
         }
     }
 
-    fn started_ago(file: &Path, minutes: i64) {
+    fn wait_for_a_later_modification_time() {
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    fn started_ago(file: &Path, minutes: i64) {
+        wait_for_a_later_modification_time();
         let mut r = load_running(file).unwrap().unwrap();
         r.started = time::format_instant(&ago(minutes));
         save_running(file, Some(&r)).unwrap();
@@ -728,7 +734,7 @@ mod tests {
         let kept = load_running(&file).unwrap().unwrap();
         assert!(kept.unlogged.is_some(), "the session is kept in the timer file");
         assert_eq!(std::fs::read_to_string(dir.path().join("vault/Tasks/A.md")).unwrap(), note, "A unchanged");
-        assert!(!w.start_timer(TaskRef::note("Tasks/B.md", "B"), false));
+        assert!(!w.start_timer(TaskRef::note("Tasks/B.md", "B"), false), "until it is logged or discarded");
         assert!(w.log_unlogged_to(Some(TaskRef::note("Tasks/B.md", "B"))));
         let b = std::fs::read_to_string(dir.path().join("vault/Tasks/B.md")).unwrap();
         assert!(b.contains("time_entries:\n  - start: "), "{b}");
@@ -738,7 +744,7 @@ mod tests {
         w.timer_load();
         w.open_note(&NotePath::new("Tasks/B.md")).unwrap();
         w.rename_active("C").unwrap();
-        assert_eq!(w.timer().map(|r| r.task.path.as_str()), Some("Tasks/C.md"));
+        assert_eq!(w.timer().map(|r| r.task.path.as_str()), Some("Tasks/C.md"), "the timer follows a rename");
         assert_eq!(w.stop_timer(), Some(10));
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
         started_ago(&file, 5);
@@ -751,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn a_very_long_session_asks_first() {
+    fn a_timer_left_running_for_hours_is_logged_only_when_asked() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = ws_in(dir.path(), &[("Tasks/A.md", "---\ntype: task\n---\n# A\n")]);
         let file = dir.path().join("config").join(TIMER_FILE);
@@ -771,24 +777,24 @@ mod tests {
         let mut w = ws_in(dir.path(), &[("Tasks/A.md", "---\ntype: task\n---\n# A\n"), ("Tasks/B.md", "---\ntype: task\n---\n# B\n")]);
         let file = dir.path().join("config").join(TIMER_FILE);
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        wait_for_a_later_modification_time();
         let root = w.vault_root().unwrap().to_string_lossy().into_owned();
         let b = Running::new(root, TaskRef::note("Tasks/B.md", "B"), &ago(3), false);
         save_running(&file, Some(&b)).unwrap();
-        assert_eq!(w.stop_timer(), Some(3));
+        assert_eq!(w.stop_timer(), Some(3), "what the file says is stopped, not A again");
         let a = std::fs::read_to_string(dir.path().join("vault/Tasks/A.md")).unwrap();
         assert!(!a.contains("time_entries"), "A wasn't logged by the app: {a}");
         let bt = std::fs::read_to_string(dir.path().join("vault/Tasks/B.md")).unwrap();
         assert!(bt.contains("time_entries"), "{bt}");
         assert!(w.start_timer(TaskRef::note("Tasks/A.md", "A"), false));
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        wait_for_a_later_modification_time();
         std::fs::remove_file(&file).unwrap();
         w.timer_load();
         assert!(w.timer().is_none());
     }
 
     #[test]
-    fn a_damaged_timer_file_is_kept() {
+    fn a_damaged_timer_file_is_moved_aside_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(TIMER_FILE);
         std::fs::write(&file, "{ \"started\": \"2026-11-06T10:00").unwrap();

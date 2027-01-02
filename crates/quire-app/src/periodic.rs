@@ -19,7 +19,10 @@ pub struct DayMark {
     pub words: usize,
 }
 
-type MonthCache = RefCell<HashMap<(i32, u32), (u64, Rc<Vec<DayMark>>)>>;
+const MONTHS_CACHED: usize = 24;
+
+type IndexVersion = u64;
+type MonthCache = RefCell<HashMap<(i32, u32), (IndexVersion, Rc<Vec<DayMark>>)>>;
 
 #[derive(Debug, Default)]
 pub struct PeriodicState {
@@ -128,7 +131,7 @@ impl Workspace {
         drop(ix);
         let marks = Rc::new(marks);
         let mut cache = self.features.periodic.month_cache.borrow_mut();
-        if cache.len() > 24 {
+        if cache.len() > MONTHS_CACHED {
             cache.clear();
         }
         cache.insert((year, month), (version, Rc::clone(&marks)));
@@ -141,8 +144,8 @@ impl Workspace {
 }
 
 pub fn add_months(y: i32, m: u32, n: i32) -> (i32, u32) {
-    let k = y * 12 + m as i32 - 1 + n;
-    (k.div_euclid(12), k.rem_euclid(12) as u32 + 1)
+    let months_since_year_0 = y * 12 + m as i32 - 1 + n;
+    (months_since_year_0.div_euclid(12), months_since_year_0.rem_euclid(12) as u32 + 1)
 }
 
 pub fn first_weekday(y: i32, m: u32) -> u32 {

@@ -9,6 +9,7 @@ use crate::find::{FindOptions, compile};
 use crate::workspace::Workspace;
 
 const COLLAPSE_MAX_CHARS: usize = 2_000_000;
+const REPLACE_EVERY_MATCH: usize = 0;
 
 pub(super) fn search(buf: &Buffer, pattern: &str, from: usize, backward: bool) -> Option<usize> {
     if pattern.is_empty() {
@@ -54,8 +55,8 @@ pub fn vim_undo(doc: &mut Document, n: usize, redo: bool) -> Option<String> {
         if !done {
             return (i == 0).then(|| if redo { "Already at newest change" } else { "Already at oldest change" }.to_string());
         }
-        let uh = if redo { before.line_col(cursor_before) } else { doc.buffer().line_col(doc.selection().head) };
-        let cur = undo_cursor(&before, doc.buffer(), uh);
+        let cursor_before_change = if redo { before.line_col(cursor_before) } else { doc.buffer().line_col(doc.selection().head) };
+        let cur = undo_cursor(&before, doc.buffer(), cursor_before_change);
         doc.set_selection(Selection::cursor(cur));
     }
     None
@@ -106,12 +107,12 @@ fn substitute(ws: &mut Workspace, s: &Substitute) {
     for l in s.lines.clone().filter(|l| *l < buf.len_lines()) {
         let r = buf.line_range(l);
         let line = buf.slice(r.clone());
-        let n = usize::from(!s.global);
+        let limit = if s.global { REPLACE_EVERY_MATCH } else { 1 };
         let hits = re.find_iter(&line).take(if s.global { usize::MAX } else { 1 }).count();
         if hits == 0 {
             continue;
         }
-        let new = re.replacen(&line, n, rep.as_str()).into_owned();
+        let new = re.replacen(&line, limit, rep.as_str()).into_owned();
         count += hits;
         last_line = Some(l);
         if new != line {

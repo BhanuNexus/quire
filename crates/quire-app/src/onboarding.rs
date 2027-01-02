@@ -7,7 +7,7 @@ use crate::workspace::{UiRequest, Workspace};
 #[derive(Debug, Default)]
 pub struct OnboardingState {
     started_after_tour: Option<bool>,
-    asked: bool,
+    asked_this_run: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,9 +32,12 @@ impl Default for LlmSize {
     }
 }
 
+const BYTES_PER_GB: u64 = 1 << 30;
+const GB_AN_8_GB_COMPUTER_MAY_REPORT: u64 = 7;
+
 impl LlmSize {
     pub fn for_memory_gb(gb: Option<u64>) -> Self {
-        if gb.is_some_and(|g| g >= 7) { Self::Balanced } else { Self::Small }
+        if gb.is_some_and(|g| g >= GB_AN_8_GB_COMPUTER_MAY_REPORT) { Self::Balanced } else { Self::Small }
     }
 
     pub const fn id(self) -> &'static str {
@@ -48,7 +51,7 @@ impl LlmSize {
 
 pub fn memory_gb() -> Option<u64> {
     static GB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *GB.get_or_init(|| memory_bytes().map(|b| (b + (1 << 29)) >> 30))
+    *GB.get_or_init(|| memory_bytes().map(|b| (b + BYTES_PER_GB / 2) / BYTES_PER_GB))
 }
 
 fn memory_bytes() -> Option<u64> {
@@ -126,11 +129,11 @@ pub(crate) fn tick(ws: &mut Workspace) {
     let tour_done = ws.settings.tour_done;
     let has_vault = ws.vault().is_some();
     let st = &mut ws.features.onboarding;
-    let first = *st.started_after_tour.get_or_insert(tour_done);
-    if first || st.asked || ws.settings.onboarding.ai_done || !tour_done || !has_vault {
+    let was_done_at_start = *st.started_after_tour.get_or_insert(tour_done);
+    if was_done_at_start || st.asked_this_run || ws.settings.onboarding.ai_done || !tour_done || !has_vault {
         return;
     }
-    st.asked = true;
+    st.asked_this_run = true;
     ws.request_ui(UiRequest::Feature(Command::AiSetup));
 }
 
@@ -223,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_device_choice_is_kept() {
+    fn a_device_choice_from_before_on_device_ai_was_experimental_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
         for choice in ["device", "both"] {

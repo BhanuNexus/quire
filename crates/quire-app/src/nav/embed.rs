@@ -10,7 +10,9 @@ use crate::document::{DocId, Document};
 use crate::workspace::{NoticeLevel, Workspace};
 
 pub const EMBED_DOC_BIT: u64 = 1 << 62;
-const FORGET_AFTER: Duration = Duration::from_mins(1);
+const SAVE_ATTEMPTS_ON_QUIT: usize = 3;
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+const IDLE_HIDDEN_NOTE_KEPT_FOR: Duration = Duration::from_mins(1);
 
 pub fn embed_doc(ws: &mut Workspace, path: &NotePath) -> Option<DocId> {
     if let Some(d) = ws.docs.iter().find(|d| d.path.as_ref() == Some(path)) {
@@ -80,7 +82,7 @@ fn save_hidden(ws: &mut Workspace, id: DocId) -> bool {
         Some(b) if vault.locked_folder(&path).is_some() => crate::secure_state::save_locked(&vault, &path, &b, &text),
         Some(b) => vault.storage().write_bytes_if(
             &path,
-            &|now| now.is_none_or(|n| String::from_utf8_lossy(n.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(n)) == *b),
+            &|on_disk| on_disk.is_none_or(|n| String::from_utf8_lossy(n.strip_prefix(UTF8_BOM).unwrap_or(n)) == *b),
             text.as_bytes(),
         ),
         None => vault.write(&path, &text).map(|()| true),
@@ -143,7 +145,7 @@ pub(super) fn save_all_hidden(ws: &mut Workspace) {
 }
 
 pub fn unsaved_after_retry(ws: &mut Workspace) -> Vec<String> {
-    for _ in 0..3 {
+    for _ in 0..SAVE_ATTEMPTS_ON_QUIT {
         let waiting = ws.docs.iter().chain(ws.features.nav.hidden.iter()).any(|d| d.is_dirty() && d.path.is_some());
         if !waiting {
             break;
@@ -160,6 +162,13 @@ pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if ws.features.nav.hidden.is_empty() {
         return false;
     }
+    let saved = autosave_hidden(ws, now);
+    let handed_over = hand_over_to_tabs(ws);
+    forget_idle_hidden(ws, now);
+    saved || handed_over
+}
+
+fn autosave_hidden(ws: &mut Workspace, now: Instant) -> bool {
     let delay = Duration::from_millis(ws.settings.autosave_ms);
     let due: Vec<DocId> = ws
         .features
@@ -173,6 +182,10 @@ pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     for id in due {
         changed |= save_hidden(ws, id);
     }
+    changed
+}
+
+fn hand_over_to_tabs(ws: &mut Workspace) -> bool {
     let opened: Vec<(DocId, NotePath)> = ws
         .features
         .nav
@@ -180,6 +193,7 @@ pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         .iter()
         .filter_map(|d| d.path.clone().filter(|p| ws.docs.iter().any(|t| t.path.as_ref() == Some(p))).map(|p| (d.id, p)))
         .collect();
+    let any_opened = !opened.is_empty();
     for (id, path) in opened {
         if ws.features.nav.hidden.iter().any(|d| d.id == id && d.is_dirty()) {
             save_hidden(ws, id);
@@ -192,21 +206,23 @@ pub(super) fn tick(ws: &mut Workspace, now: Instant) -> bool {
             tab.reload(&text);
         }
         drop_hidden(ws, id);
-        changed = true;
     }
+    any_opened
+}
+
+fn forget_idle_hidden(ws: &mut Workspace, now: Instant) {
     let idle: Vec<DocId> = ws
         .features
         .nav
         .hidden_seen
         .iter()
-        .filter(|(_, at)| now.duration_since(*at) > FORGET_AFTER)
+        .filter(|(_, at)| now.duration_since(*at) > IDLE_HIDDEN_NOTE_KEPT_FOR)
         .map(|(id, _)| *id)
         .filter(|id| ws.features.nav.hidden.iter().any(|d| d.id == *id && !d.is_dirty()))
         .collect();
     for id in idle {
         drop_hidden(ws, id);
     }
-    changed
 }
 
 fn drop_hidden(ws: &mut Workspace, id: DocId) {
@@ -262,10 +278,10 @@ mod tests {
         assert!(save_embedded(&mut ws, t));
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "# T\n\nbodymore \n");
         assert!(embed_doc_mut(&mut ws, t).unwrap().undo());
-        assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "# T\n\nbody\n");
+        assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "# T\n\nbody\n", "the embedded note is undone, not the host");
         assert!(!ws.doc(host).unwrap().is_dirty());
         ws.tick(Instant::now() + Duration::from_secs(5));
-        assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "# T\n\nbody\n");
+        assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "# T\n\nbody\n", "autosaved");
     }
 
     #[test]
@@ -278,7 +294,7 @@ mod tests {
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one two\n");
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(7, " three"), EditKind::Other).unwrap();
         ws.save_all();
-        assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one two three\n");
+        assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one two three\n", "Save all too");
     }
 
     #[test]
@@ -302,7 +318,7 @@ mod tests {
         ws.vault().unwrap().write(&"Target.md".into(), "one\n\ntwo there\n").unwrap();
         assert!(!save_embedded(&mut ws, t), "the checked write refuses");
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one\n\ntwo there\n", "theirs untouched");
-        assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "one here\n\ntwo there\n");
+        assert_eq!(&*embed_doc_ref(&ws, t).unwrap().text(), "one here\n\ntwo there\n", "both changes are in the embed");
         assert!(save_embedded(&mut ws, t));
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one here\n\ntwo there\n");
     }

@@ -53,6 +53,7 @@ pub enum BoardTarget {
 }
 
 pub const AGENDA_BOARD_FILE: &str = "agenda-board.json";
+const AGENDA_BOARD_FORMAT: u32 = 1;
 
 pub const AGENDA_BOARD_SPEC: &str =
     "from: tasks\nlayout: kanban\ngroup: status\nfields: [text, priority, due, time_spent, time_estimate, contexts]\n";
@@ -72,16 +73,20 @@ pub enum BoardSetting {
     Color { column: String, color: Option<String> },
 }
 
-type AgendaCache = RefCell<Option<(((u64, u64), Date), Rc<Agenda>)>>;
+type NotesVersion = (u64, u64);
+type Today = Date;
+type AgendaCache = RefCell<Option<((NotesVersion, Today), Rc<Agenda>)>>;
+
+type DocRevision = u64;
 
 #[derive(Debug, Default)]
 pub struct TasksState {
-    ready: bool,
+    periodic_loaded: bool,
     pub reminders: crate::reminders::RemindersState,
     pub(crate) agenda: AgendaCache,
     agenda_board: RefCell<Option<String>>,
     pub agenda_board_file: Option<std::path::PathBuf>,
-    recurring: HashMap<DocId, (u64, Vec<String>)>,
+    open_recurring: HashMap<DocId, (DocRevision, Vec<String>)>,
     pending: RefCell<Vec<Action>>,
     pub(crate) checked_new: HashSet<DocId>,
     pub refactor_start: Option<(bool, String)>,
@@ -89,12 +94,14 @@ pub struct TasksState {
     pub new_task_title: Option<String>,
 }
 
+const PENDING_WORK_CHECKED_EVERY: Duration = Duration::from_millis(50);
+
 const KIND_SHIFT: u32 = 56;
-const W_COMPAT: u64 = 1;
-const W_KANBAN: u64 = 2;
-const W_FILL: u64 = 3;
-const A_KANBAN: u64 = 3;
-const A_CONVERT: u64 = 4;
+const WIDGET_COMPAT: u64 = 1;
+const WIDGET_KANBAN: u64 = 2;
+const WIDGET_FILL: u64 = 3;
+const ACTION_KANBAN_MOVE: u64 = 3;
+const ACTION_CONVERT: u64 = 4;
 
 const fn id(kind: u64, payload: u64) -> u64 {
     (kind << KIND_SHIFT) | (payload & ((1 << KIND_SHIFT) - 1))
@@ -110,9 +117,9 @@ pub enum PlanWidget {
 impl PlanWidget {
     const fn encode(self) -> WidgetId {
         let (kind, doc, n) = match self {
-            Self::Compat { doc, block } => (W_COMPAT, doc, block),
-            Self::Kanban { doc } => (W_KANBAN, doc, 0),
-            Self::Fill { doc } => (W_FILL, doc, 0),
+            Self::Compat { doc, block } => (WIDGET_COMPAT, doc, block),
+            Self::Kanban { doc } => (WIDGET_KANBAN, doc, 0),
+            Self::Fill { doc } => (WIDGET_FILL, doc, 0),
         };
         WidgetId { owner: Owner::Plan, id: id(kind, ((n as u64 & 0xffff) << 32) | (doc.0 & 0xffff_ffff)) }
     }
@@ -122,9 +129,9 @@ impl PlanWidget {
         let doc = DocId(payload & 0xffff_ffff);
         let n = ((payload >> 32) & 0xffff) as usize;
         match w.id >> KIND_SHIFT {
-            W_COMPAT => Some(Self::Compat { doc, block: n }),
-            W_KANBAN => Some(Self::Kanban { doc }),
-            W_FILL => Some(Self::Fill { doc }),
+            WIDGET_COMPAT => Some(Self::Compat { doc, block: n }),
+            WIDGET_KANBAN => Some(Self::Kanban { doc }),
+            WIDGET_FILL => Some(Self::Fill { doc }),
             _ => None,
         }
     }
@@ -132,11 +139,11 @@ impl PlanWidget {
 
 pub const fn kanban_move_action(from: usize, card: usize, to: usize, index: usize) -> ActionId {
     let p = ((from as u64 & 0xff) << 40) | ((card as u64 & 0xffff) << 24) | ((to as u64 & 0xff) << 16) | (index as u64 & 0xffff);
-    ActionId { owner: Owner::Plan, id: id(A_KANBAN, p) }
+    ActionId { owner: Owner::Plan, id: id(ACTION_KANBAN_MOVE, p) }
 }
 
 pub const fn convert_action(block: usize) -> ActionId {
-    ActionId { owner: Owner::Plan, id: id(A_CONVERT, block as u64) }
+    ActionId { owner: Owner::Plan, id: id(ACTION_CONVERT, block as u64) }
 }
 
 impl Workspace {
@@ -255,7 +262,7 @@ impl Workspace {
     fn forget_recurring(&mut self, path: &NotePath) {
         if let Some(d) = self.docs.iter().find(|d| d.path.as_ref() == Some(path)) {
             let (id, rev, keys) = (d.id, d.revision(), open_recurring(&d.text()));
-            self.features.tasks.recurring.insert(id, (rev, keys));
+            self.features.tasks.open_recurring.insert(id, (rev, keys));
         }
     }
 
@@ -454,13 +461,13 @@ fn open_recurring(text: &str) -> Vec<String> {
 fn complete_ticked(ws: &mut Workspace) -> bool {
     let Some(doc) = ws.active_doc() else { return false };
     let (id, rev) = (doc.id, doc.revision());
-    if ws.features.tasks.recurring.get(&id).is_some_and(|(r, _)| *r == rev) {
+    if ws.features.tasks.open_recurring.get(&id).is_some_and(|(r, _)| *r == rev) {
         return false;
     }
     let text = doc.text();
-    let before = ws.features.tasks.recurring.get(&id).map(|(_, k)| k.clone());
+    let before = ws.features.tasks.open_recurring.get(&id).map(|(_, k)| k.clone());
     let now_open = open_recurring(&text);
-    ws.features.tasks.recurring.insert(id, (rev, now_open.clone()));
+    ws.features.tasks.open_recurring.insert(id, (rev, now_open.clone()));
     let Some(mut before) = before else { return false };
     for k in &now_open {
         if let Some(i) = before.iter().position(|b| b == k) {
@@ -510,7 +517,7 @@ fn complete_ticked(ws: &mut Workspace) -> bool {
         doc.apply_own(tx, EditKind::Other);
     }
     let (rev, keys) = (doc.revision(), open_recurring(&doc.text()));
-    ws.features.tasks.recurring.insert(id, (rev, keys));
+    ws.features.tasks.open_recurring.insert(id, (rev, keys));
     true
 }
 
@@ -625,7 +632,7 @@ impl Workspace {
         let body = out.strip_prefix("```quire-view\n").and_then(|o| o.strip_suffix("```\n")).unwrap_or_default();
         let extra = body.strip_prefix(AGENDA_BOARD_SPEC).unwrap_or(body).to_string();
         if let Some(p) = self.agenda_board_path() {
-            let file = AgendaBoardFile { format: 1, view: extra.clone() };
+            let file = AgendaBoardFile { format: AGENDA_BOARD_FORMAT, view: extra.clone() };
             let saved = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
                 let json = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
                 crate::atomic::write(&p, json.as_bytes(), false)
@@ -812,9 +819,9 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if ws.vault().is_none() {
         return false;
     }
-    let mut changed = !ws.features.tasks.ready;
+    let mut changed = !ws.features.tasks.periodic_loaded;
     if changed {
-        ws.features.tasks.ready = true;
+        ws.features.tasks.periodic_loaded = true;
         crate::periodic::load(ws);
     }
     if !ws.index.status().busy && ws.index.version() > 0 {
@@ -843,11 +850,11 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let now = dates::now_local().datetime();
     let mut due = ws.features.tasks.reminders.next_due(now).map(|t| {
-        let secs = (dates::ms_at_offset(t, 0).unwrap_or(0) - dates::ms_at_offset(now, 0).unwrap_or(0)).max(0);
-        Duration::from_millis(u64::try_from(secs).unwrap_or(0))
+        let ms = (dates::ms_at_offset(t, 0).unwrap_or(0) - dates::ms_at_offset(now, 0).unwrap_or(0)).max(0);
+        Duration::from_millis(u64::try_from(ms).unwrap_or(0))
     });
     if ws.features.meta.busy() || !ws.features.tasks.pending.borrow().is_empty() {
-        due = Some(due.map_or(Duration::from_millis(50), |d| d.min(Duration::from_millis(50))));
+        due = Some(due.map_or(PENDING_WORK_CHECKED_EVERY, |d| d.min(PENDING_WORK_CHECKED_EVERY)));
     }
     if ws.timer().is_some() {
         let ms = dates::now_local().timestamp().subsec_millisecond().clamp(0, 999);
@@ -1009,11 +1016,11 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
 pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     let payload = ev.action.id & ((1 << KIND_SHIFT) - 1);
     match ev.action.id >> KIND_SHIFT {
-        A_KANBAN => {
+        ACTION_KANBAN_MOVE => {
             let (from, card, to, index) = ((payload >> 40) & 0xff, (payload >> 24) & 0xffff, (payload >> 16) & 0xff, payload & 0xffff);
             kanban_move(ws, ev.doc, from as usize, card as usize, to as usize, index as usize);
         }
-        A_CONVERT => {
+        ACTION_CONVERT => {
             ws.convert_block(ev.doc, Some(payload as usize));
         }
         _ => {}
@@ -1109,7 +1116,7 @@ mod tests {
         );
         assert!(!complete_ticked(&mut w), "once");
         assert!(w.active_doc_mut().unwrap().undo());
-        assert_eq!(&*w.doc(id).unwrap().text(), "# T\n- [x] Rent 🔁 every month 📅 2026-12-01\n");
+        assert_eq!(&*w.doc(id).unwrap().text(), "# T\n- [x] Rent 🔁 every month 📅 2026-12-01\n", "the completion is its own undo step");
     }
 
     #[test]
@@ -1122,7 +1129,7 @@ mod tests {
             v.read(&"T.md".into()).unwrap(),
             format!("- [x] Call 📅 2026-11-02 ✅ {today}\n- [ ] Water 🔁 every day 📅 2026-11-02\n")
         );
-        assert!(w.toggle_task(&"T.md".into(), 2, "Water"));
+        assert!(w.toggle_task(&"T.md".into(), 2, "Water"), "a stale offset still finds the task by its text");
         assert!(v.read(&"T.md".into()).unwrap().contains("- [ ] Water 🔁 every day 📅 2026-11-03\n- [x] Water"));
         assert!(w.toggle_task(&"T.md".into(), 2, "Call"), "untick");
         assert!(v.read(&"T.md".into()).unwrap().starts_with("- [ ] Call 📅 2026-11-02\n"));
@@ -1163,7 +1170,7 @@ mod tests {
         doc.apply_own(Transaction::replace(start, end, "- [ ] Ship it ^ship".to_string()), EditKind::Other);
         doc.set_selection(quire_text::Selection::cursor(start + 3));
         assert!(w.convert_task_to_note());
-        assert!(w.doc(id).unwrap().text().contains("- [ ] [[Ship it]] ^ship\n"));
+        assert!(w.doc(id).unwrap().text().contains("- [ ] [[Ship it]] ^ship\n"), "a block id stays on the line");
         let decos = w.decorations(id);
         assert!(decos.iter().any(|d| matches!(d.kind, crate::decor::DecorationKind::Widget { after_line: 4, .. })));
         assert!(w.convert_block(id, Some(0)));
@@ -1179,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn conversions_keep_what_doesnt_fit() {
+    fn converting_a_task_or_its_note_drops_nothing_the_other_cant_hold() {
         let mut w = ws(&[("N.md", "# N\n- [/] 14:00 - 15:00 Call Bo [client:: Acme] 📅 2026-11-20 🆔 abc123 ⛔ xyz789 ^b1\n")]);
         let id = w.open_note(&"N.md".into()).unwrap();
         caret_on_line(&mut w, 1);
@@ -1213,14 +1220,14 @@ mod tests {
     }
 
     #[test]
-    fn board_plus_stays_in_the_vault() {
+    fn a_note_made_from_a_board_never_lands_in_a_hidden_folder_or_outside_the_vault() {
         for bad in [".quire/agent", "a/.drafts", "../x", "/etc", "C:/x", "a/../../b", ".trash"] {
             assert!(safe_new_note_folder(bad).is_err(), "{bad}");
         }
         for ok in ["", "Tasks", "Projects/2026", "Notes with spaces", "Tasks/", "Projects\\2026", "v1..v2"] {
             assert!(safe_new_note_folder(ok).is_ok(), "{ok}");
         }
-        assert!(safe_new_note_folder("a//b").is_err());
+        assert!(safe_new_note_folder("a//b").is_err(), "an empty segment");
         let mut w = ws(&[("A.md", "x\n")]);
         new_note_in(&mut w, ".quire/agent", "Plan", &[]);
         assert!(!w.vault().unwrap().exists(&".quire/agent/Plan.md".into()));
@@ -1244,10 +1251,10 @@ mod tests {
         set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Color { column: "open".into(), color: Some("teal".into()) });
         assert_eq!(order(&w), ["C", "A", "B"]);
         assert!(std::fs::read_to_string(&file).unwrap().contains("order.open"));
-        assert_eq!(w.vault().unwrap().read(&NotePath::new("Tasks/A.md")).unwrap(), a);
+        assert_eq!(w.vault().unwrap().read(&NotePath::new("Tasks/A.md")).unwrap(), a, "no note is changed");
         let mut w2 = ws(&[("Tasks/A.md", &a), ("Tasks/B.md", &b), ("Tasks/C.md", &c)]);
         w2.features.tasks.agenda_board_file = Some(file);
-        assert_eq!(order(&w2), ["C", "A", "B"]);
+        assert_eq!(order(&w2), ["C", "A", "B"], "another window on this device reads it");
         assert!(w2.agenda_board_spec().contains("color.open: teal"));
     }
 
@@ -1272,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agenda_boards_file_keeps_nothing_of_a_locked_note() {
+    fn the_agenda_boards_plain_file_keeps_nothing_of_a_locked_note() {
         let note = |s: &str| format!("---\ntype: task\nstatus: {s}\n---\n# T\n");
         let mut w = ws(&[("Tasks/A.md", &note("open")), ("Journal/T.md", &note("waiting for Dr Smith"))]);
         let vault = w.vault().unwrap().clone();
@@ -1287,13 +1294,13 @@ mod tests {
             &BoardSetting::Order { column: "waiting for Dr Smith".into(), ids: ids(&["Journal/T.md"]) },
         );
         set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Color { column: "waiting for Dr Smith".into(), color: Some("teal".into()) });
-        assert!(!file.exists(), "{:?}", std::fs::read_to_string(&file));
+        assert!(!file.exists(), "a column only a locked note makes isn't written: {:?}", std::fs::read_to_string(&file));
         set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Order { column: "open".into(), ids: ids(&["Journal/T.md", "Tasks/A.md"]) });
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("order.open") && text.contains("Tasks/A.md"), "{text}");
         assert!(!text.contains("Journal") && !text.contains("Smith"), "{text}");
         set_board(&mut w, &BoardTarget::Agenda, &BoardSetting::Order { column: "open".into(), ids: ids(&["Journal/T.md"]) });
-        assert!(!std::fs::read_to_string(&file).unwrap().contains("order.open"));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("order.open"), "only locked cards: no order line");
     }
 
     #[test]

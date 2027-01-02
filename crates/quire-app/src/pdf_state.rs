@@ -16,6 +16,8 @@ use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
 pub const CACHE_DIR: &str = ".quire/cache/pdf-text";
+const CACHE_FORMAT: u32 = 1;
+const JOB_STEP: Duration = Duration::from_millis(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedText {
@@ -52,7 +54,7 @@ pub struct Jump {
 pub struct PdfState {
     queue_tx: Option<Sender<NotePath>>,
     done_rx: Option<Receiver<Done>>,
-    needs_start: bool,
+    starts_on_next_tick: bool,
     pub texts: std::collections::HashMap<NotePath, CachedText>,
     pub ocr_queue: VecDeque<OcrRequest>,
     pub jump: Option<Jump>,
@@ -71,7 +73,7 @@ struct Done {
 }
 
 pub(crate) fn vault_opened(ws: &mut Workspace) {
-    ws.features.pdf = PdfState { needs_start: true, ..PdfState::default() };
+    ws.features.pdf = PdfState { starts_on_next_tick: true, ..PdfState::default() };
 }
 
 fn is_pdf(p: &NotePath) -> bool {
@@ -105,7 +107,7 @@ fn start(ws: &mut Workspace) {
 }
 
 pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
-    if !ws.deferred_start && std::mem::take(&mut ws.features.pdf.needs_start) {
+    if !ws.deferred_start && std::mem::take(&mut ws.features.pdf.starts_on_next_tick) {
         start(ws);
     }
     let mut changed = false;
@@ -212,7 +214,7 @@ fn write_cache(vault: &Vault, t: &CachedText) {
 fn read_cache(vault: &Vault, sha: &str) -> Option<CachedText> {
     let text = vault.storage().read(&cache_path(sha)).ok()?;
     let t: CachedText = serde_json::from_str(&text).ok()?;
-    (t.format == 1 && t.sha256 == sha).then_some(t)
+    (t.format == CACHE_FORMAT && t.sha256 == sha).then_some(t)
 }
 
 struct Current {
@@ -275,7 +277,7 @@ impl Job for PdfTextJob {
         let start = Instant::now();
         let finished = {
             let Some(cur) = self.current.as_mut() else { return Step::Continue };
-            while cur.pages.len() < cur.doc.page_count() && start.elapsed() < Duration::from_millis(15) {
+            while cur.pages.len() < cur.doc.page_count() && start.elapsed() < JOB_STEP {
                 let i = cur.pages.len();
                 let page = cur.doc.page_text(i).unwrap_or_default();
                 if page.image_only {
@@ -287,7 +289,7 @@ impl Job for PdfTextJob {
         };
         if finished && let Some(cur) = self.current.take() {
             let t = CachedText {
-                format: 1,
+                format: CACHE_FORMAT,
                 sha256: cur.sha,
                 pages: cur.pages,
                 image_only: cur.image_only,
@@ -317,7 +319,7 @@ pub fn read_text(vault: &Vault, path: &NotePath) -> Option<CachedText> {
         }
         pages.push(page.text());
     }
-    let t = CachedText { format: 1, sha256: sha, pages, image_only, ocr: Vec::new(), other: serde_json::Map::new() };
+    let t = CachedText { format: CACHE_FORMAT, sha256: sha, pages, image_only, ocr: Vec::new(), other: serde_json::Map::new() };
     write_cache(vault, &t);
     Some(t)
 }
@@ -530,7 +532,7 @@ mod tests {
         assert_eq!(highlights(&ws, &pdf)[0].comment, "Nice");
         let doc = ws.open_note(&annot::note_for(&pdf)).unwrap();
         set_comment(&mut ws, &pdf, &id, "Better").unwrap();
-        assert_eq!(annot::entries(&ws.doc(doc).unwrap().text())[0].comment, "Better");
+        assert_eq!(annot::entries(&ws.doc(doc).unwrap().text())[0].comment, "Better", "an open note is edited through its document");
         remove_highlight(&mut ws, &pdf, &id).unwrap();
         assert_eq!(highlights(&ws, &pdf), []);
         assert!(ws.vault().unwrap().read(&annot::note_for(&pdf)).unwrap().contains("# Highlights: rope"));
@@ -568,7 +570,7 @@ mod tests {
         assert_eq!(sha(&ws), old, "the note doesn't claim to match the new file");
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &gone), Some(vec![id]), "listed as detached again");
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &[page("Ropes are here")]), Some(vec![]));
-        assert_eq!(sha(&ws).as_deref(), Some("new"));
+        assert_eq!(sha(&ws).as_deref(), Some("new"), "every highlight was found in the new version");
         assert_eq!(reanchor_all(&mut ws, &pdf, "new", &[page("Ropes are here")]), None);
     }
 

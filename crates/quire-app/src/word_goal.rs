@@ -6,6 +6,8 @@ use quire_intel::format_number;
 pub const REACHED: &str = "✓ goal";
 pub const REACHED_TEXT: &str = "goal reached";
 
+const HIGHEST_PERCENT_BEFORE_THE_GOAL: u128 = 99;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordCount {
     pub text: String,
@@ -19,7 +21,7 @@ pub fn count(n: usize) -> String {
 pub fn percent(words: usize, goal: usize) -> usize {
     let goal = goal.max(1) as u128;
     let p = (words as u128 * 100 + goal / 2) / goal;
-    let p = if (words as u128) < goal { p.min(99) } else { p };
+    let p = if (words as u128) < goal { p.min(HIGHEST_PERCENT_BEFORE_THE_GOAL) } else { p };
     usize::try_from(p).unwrap_or(usize::MAX)
 }
 

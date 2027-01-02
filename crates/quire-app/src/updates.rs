@@ -8,6 +8,7 @@ use crossbeam_channel::Receiver;
 use crate::workspace::{NoticeLevel, Workspace};
 
 const CHECK_EVERY_SECS: i64 = 24 * 60 * 60;
+const GITHUB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,12 +26,11 @@ struct Version {
 
 impl Version {
     fn parse(s: &str) -> Option<Self> {
-        let s = s.trim().trim_start_matches('v');
-        let s = s.split('+').next()?;
-        let (core, pre) = match s.split_once('-') {
+        let without_build_metadata = s.trim().trim_start_matches('v').split('+').next()?;
+        let (core, pre) = match without_build_metadata.split_once('-') {
             Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
             Some(_) => return None,
-            None => (s, None),
+            None => (without_build_metadata, None),
         };
         let mut it = core.split('.').map(str::parse::<u64>);
         let v = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
@@ -116,10 +116,8 @@ pub fn parse_latest(json: &str) -> Result<Release, String> {
 
 fn fetch_latest(api_url: &str) -> Result<Release, String> {
     use quire_base::net::{Redirects, Timeouts};
-    let agent: ureq::Agent = quire_base::net::config("", Timeouts::total(std::time::Duration::from_secs(15)), Redirects::Follow(10))
-        .http_status_as_error(true)
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        quire_base::net::config("", Timeouts::total(GITHUB_TIMEOUT), Redirects::Follow(10)).http_status_as_error(true).build().into();
     let body = agent
         .get(api_url)
         .header("Accept", "application/vnd.github+json")
@@ -305,7 +303,7 @@ mod tests {
         assert_eq!(w.updates.available.as_ref().map(|r| r.version.as_str()), Some("99.0.0"));
         assert!(w.settings.last_update_check > 0);
         w.maybe_check_updates();
-        assert!(!w.updates.checking());
+        assert!(!w.updates.checking(), "not due again for a day");
 
         w.skip_update();
         assert!(w.updates.available.is_none());

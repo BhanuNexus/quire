@@ -134,14 +134,14 @@ mod tests {
         let doc = w.active_doc().unwrap();
         let caret = doc.selection().head;
         let line = doc.buffer().char_to_line(caret);
-        assert_eq!(doc.buffer().line(line - 1).trim_end(), "## Goal");
+        assert_eq!(doc.buffer().line(line - 1).trim_end(), "## Goal", "the caret is where {{{{cursor}}}} was");
         assert_eq!(doc.buffer().line(line).trim_end(), "");
         assert!(v.read(&NotePath::new("Projects/Board.md")).unwrap().contains("layout: kanban"));
         w.index().flush();
         let r = w.run_view("from: \"#project\"\nlayout: kanban", None);
-        assert_eq!(r.as_ref().as_ref().unwrap().rows[0].group, "active");
+        assert_eq!(r.as_ref().as_ref().unwrap().rows[0].group, "active", "the board shows the project");
         w.new_project(&NewProject { name: "Hiring".into(), ..Default::default() }).unwrap();
-        assert!(!v.exists(&NotePath::new("Projects/Board 1.md")));
+        assert!(!v.exists(&NotePath::new("Projects/Board 1.md")), "one board per folder");
         assert!(v.read(&NotePath::new("Projects/Hiring.md")).unwrap().contains("status: planned"));
     }
 

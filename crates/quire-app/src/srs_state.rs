@@ -246,11 +246,11 @@ impl Workspace {
         let device = self.device().id.clone();
         let note = path.as_ref().map_or_default(|p| p.as_str().to_string());
         for (old, new) in &add.renames {
-            if self.features.srs.states.contains_key(old) {
-                if let Err(e) = rename_card(self, old, new, &ReviewEvent::rename(old, new, &note, at, &device)) {
-                    self.notify(NoticeLevel::Error, format!("Didn't give the cards ids: their review history couldn't be saved ({e})"));
-                    return 0;
-                }
+            if self.features.srs.states.contains_key(old)
+                && let Err(e) = rename_card(self, old, new, &ReviewEvent::rename(old, new, &note, at, &device))
+            {
+                self.notify(NoticeLevel::Error, format!("Didn't give the cards ids: their review history couldn't be saved ({e})"));
+                return 0;
             }
         }
         let n = add.inserts.len();
@@ -299,8 +299,7 @@ pub(crate) fn track_edits(ws: &mut Workspace) {
             cur.iter().filter(|(id, _)| !old_ids.contains(id.as_str()) && !ws.features.srs.states.contains_key(id)).collect();
         for (gid, gq) in gone {
             let best = fresh.iter().enumerate().map(|(i, (_, q))| (i, srs::similarity(gq, q))).max_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((i, sim)) = best.filter(|b| b.1 >= RENAME_SIMILARITY) {
-                let _ = sim;
+            if let Some((i, _)) = best.filter(|b| b.1 >= RENAME_SIMILARITY) {
                 renames.push((path.clone(), gid.clone(), fresh.remove(i).0.clone()));
             }
         }
@@ -361,7 +360,7 @@ mod tests {
         assert_eq!(log.lines().count(), 3);
         let before = w.features.srs.states.clone();
         load(&mut w);
-        assert_eq!(w.features.srs.states, before);
+        assert_eq!(w.features.srs.states, before, "replaying the log gives the same states");
         assert!(!w.srs_start(None), "nothing due right after reviewing");
     }
 

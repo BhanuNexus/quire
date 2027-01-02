@@ -116,9 +116,10 @@ pub fn sorted(ws: &mut Workspace, folder: &str, notes: &mut [NotePath]) {
     match sort_mode(ws, folder) {
         SortMode::Name => notes.sort_by(by_name),
         mode @ (SortMode::Modified | SortMode::Created) => {
-            let t = note_times(ws, notes);
-            let pick = |p: &NotePath| t.get(p).map_or(0, |(m, c)| if mode == SortMode::Modified { *m } else { *c });
-            notes.sort_by(|a, b| pick(b).cmp(&pick(a)).then_with(|| by_name(a, b)));
+            let times = note_times(ws, notes);
+            let time =
+                |p: &NotePath| times.get(p).map_or(0, |(modified, created)| if mode == SortMode::Modified { *modified } else { *created });
+            notes.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| by_name(a, b)));
         }
         SortMode::Manual => {
             let order = ws.features.nav.order.get(&folder_key(folder)).cloned().unwrap_or_default();
@@ -153,8 +154,8 @@ pub fn move_note_in_order(
 
 pub fn display_name(ws: &Workspace, path: &NotePath) -> String {
     if let Some(plain) = quire_vault::lock::plain_name(path).filter(NotePath::is_markdown) {
-        let open = ws.locked_folder_cached(&plain).is_some_and(|f| ws.is_unlocked(&f));
-        return format!("{} {}", if open { "🔓" } else { "🔒" }, plain.stem());
+        let unlocked = ws.locked_folder_cached(&plain).is_some_and(|f| ws.is_unlocked(&f));
+        return format!("{} {}", if unlocked { "🔓" } else { "🔒" }, plain.stem());
     }
     if !path.is_markdown() {
         return path.file_name().to_string();

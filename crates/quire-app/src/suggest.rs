@@ -38,13 +38,16 @@ pub struct Suggestions {
 
 const CARET: &str = "{|}";
 const MAX_ITEMS: usize = 8;
+const MAX_TYPED_FIELDS: usize = 4;
+const LONGEST_LINK_QUERY: usize = 80;
+const LONGEST_SLASH_QUERY: usize = 24;
 
 pub fn detect(before: &str) -> Option<(SuggestKind, usize, String)> {
     let chars: Vec<char> = before.chars().collect();
     let n = chars.len();
     if let Some(open) = before.rfind("[[") {
         let query = &before[open + 2..];
-        if !query.contains(['[', ']', '|', '#']) && query.chars().count() <= 80 {
+        if !query.contains(['[', ']', '|', '#']) && query.chars().count() <= LONGEST_LINK_QUERY {
             return Some((SuggestKind::Link, before[..open].chars().count(), query.to_string()));
         }
     }
@@ -63,7 +66,7 @@ pub fn detect(before: &str) -> Option<(SuggestKind, usize, String)> {
     }
     if j > 0 && chars[j - 1] == '/' && boundary(j - 1) {
         let query: String = chars[j..].iter().collect();
-        if !query.starts_with(' ') && !query.contains("  ") && query.chars().count() <= 24 {
+        if !query.starts_with(' ') && !query.contains("  ") && query.chars().count() <= LONGEST_SLASH_QUERY {
             return Some((SuggestKind::Slash, j - 1, query));
         }
     }
@@ -163,8 +166,8 @@ impl Workspace {
             return None;
         }
         let at_line_start = before.chars().take(col).all(char::is_whitespace);
-        let after = buf.slice(sel.head..buf.line_range(line).end);
-        let end = if kind == SuggestKind::Link && after.starts_with("]]") { sel.head + 2 } else { sel.head };
+        let after_caret = buf.slice(sel.head..buf.line_range(line).end);
+        let end = if kind == SuggestKind::Link && after_caret.starts_with("]]") { sel.head + "]]".len() } else { sel.head };
         let context = SuggestContext { kind, start: line_start + col, end, query };
         let items = match kind {
             SuggestKind::Link if at_line_start && context.query.is_empty() => {
@@ -228,7 +231,7 @@ impl Workspace {
         ix.relations()
             .fields()
             .into_iter()
-            .take(4)
+            .take(MAX_TYPED_FIELDS)
             .map(|(f, n)| SuggestItem {
                 label: format!("{f}:: [[…]]"),
                 detail: format!("typed link · {n} in this vault"),

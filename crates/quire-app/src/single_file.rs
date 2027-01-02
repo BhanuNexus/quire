@@ -21,21 +21,22 @@ pub fn resolve(file: &Path, last_vault: Option<&Path>) -> FileTarget {
         return FileTarget::NotMarkdown;
     }
     let Ok(file) = file.canonicalize() else { return FileTarget::Single };
-    let inside = |root: &Path| -> Option<NotePath> {
+    let note_in = |root: &Path| -> Option<NotePath> {
         let rel = file.strip_prefix(root).ok()?;
-        if rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+        let in_hidden_folder = rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        if in_hidden_folder {
             return None;
         }
         Some(NotePath::new(rel.to_string_lossy().replace('\\', "/")))
     };
     if let Some(root) = last_vault.and_then(|v| v.canonicalize().ok())
-        && let Some(note) = inside(&root)
+        && let Some(note) = note_in(&root)
     {
         return FileTarget::Vault { root, note };
     }
     for dir in file.ancestors().skip(1) {
         if dir.join(".quire").is_dir()
-            && let Some(note) = inside(dir)
+            && let Some(note) = note_in(dir)
         {
             return FileTarget::Vault { root: dir.to_path_buf(), note };
         }
@@ -67,7 +68,7 @@ mod tests {
         assert_eq!(resolve(&t.path().join("vault/A/b.md"), None), note("A/b.md"));
         assert_eq!(resolve(&t.path().join("loose/n.md"), None), FileTarget::Single);
         assert_eq!(resolve(&t.path().join("loose/n.md"), Some(&root)), FileTarget::Single);
-        assert_eq!(resolve(&t.path().join("vault/.quire/c.md"), Some(&root)), FileTarget::Single);
+        assert_eq!(resolve(&t.path().join("vault/.quire/c.md"), Some(&root)), FileTarget::Single, "app data is not a note");
         assert_eq!(resolve(&t.path().join("loose/pic.png"), None), FileTarget::NotMarkdown);
         assert_eq!(resolve(&t.path().join("loose/n.txt"), None), FileTarget::NotMarkdown);
         assert_eq!(resolve(&t.path().join("missing.md"), None), FileTarget::Single);
