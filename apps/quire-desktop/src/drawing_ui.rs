@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 use egui::{ColorImage, Context, RichText, Ui};
@@ -234,13 +233,10 @@ pub(crate) fn picture_in(text: &str, path: &Path, root: Option<&Path>) -> Result
         .with_source_size(egui::Vec2::new(w as f32 / SCALE as f32, h as f32 / SCALE as f32)))
 }
 
-#[derive(Default)]
-pub(crate) struct DrawingLoader {
-    cache: Mutex<HashMap<u64, Arc<ColorImage>>>,
-}
+struct DrawingLoader;
 
 pub(crate) fn install(ctx: &Context) {
-    ctx.add_image_loader(Arc::new(DrawingLoader::default()));
+    ctx.add_image_loader(Arc::new(DrawingLoader));
 }
 
 impl ImageLoader for DrawingLoader {
@@ -253,31 +249,16 @@ impl ImageLoader for DrawingLoader {
             return Err(LoadError::NotSupported);
         };
         let text = std::fs::read_to_string(path).map_err(|e| LoadError::Loading(e.to_string()))?;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut h);
-        let key = h.finish();
-        let mut cache = self.cache.lock().map_err(|_| LoadError::Loading("the drawing cache is unavailable".into()))?;
-        if let Some(img) = cache.get(&key) {
-            return Ok(ImagePoll::Ready { image: Arc::clone(img) });
-        }
-        let img = Arc::new(picture(&text, Path::new(path)).map_err(LoadError::Loading)?);
-        if cache.len() > 64 {
-            cache.clear();
-        }
-        cache.insert(key, Arc::clone(&img));
-        Ok(ImagePoll::Ready { image: img })
+        let image = picture(&text, Path::new(path)).map_err(LoadError::Loading)?;
+        Ok(ImagePoll::Ready { image: Arc::new(image) })
     }
 
     fn forget(&self, _uri: &str) {}
 
-    fn forget_all(&self) {
-        if let Ok(mut c) = self.cache.lock() {
-            c.clear();
-        }
-    }
+    fn forget_all(&self) {}
 
     fn byte_size(&self) -> usize {
-        self.cache.lock().map_or(0, |c| c.values().map(|i| i.pixels().len() * 4).sum())
+        0
     }
 }
 

@@ -157,6 +157,7 @@ impl QuireApp {
         egui_extras::install_image_loaders(ctx);
         crate::canvas_ui::install_sketch_loader(ctx);
         crate::drawing_ui::install(ctx);
+        crate::picture_textures::install(ctx);
         let mut editor = EditorState::default();
         editor.request_focus = true;
         let mut fast = FastEditor::default();
