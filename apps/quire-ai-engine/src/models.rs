@@ -23,7 +23,8 @@ use crate::{Backend, Failure};
 
 const CONTEXT_WHEN_NOT_GIVEN: usize = 8192;
 const EMBEDDER_MAX_TOKENS: usize = 512;
-const TEXTS_EMBEDDED_AT_ONCE: usize = 16;
+const TEXTS_PADDED_TO_ONE_LENGTH: usize = 16;
+const TEXTS_EMBEDDED_AT_ONCE: usize = 4;
 const OCR_LINES_READ_AT_ONCE: usize = 4;
 const PROMPT_TOKENS_READ_AT_ONCE: usize = 256;
 
@@ -214,11 +215,14 @@ impl Backend for RealBackend {
         }
         let mut dims = 0;
         let mut flat = Vec::new();
-        for part in p.texts.chunks(TEXTS_EMBEDDED_AT_ONCE) {
+        for part in p.texts.chunks(TEXTS_PADDED_TO_ONE_LENGTH) {
             let texts: Vec<String> = part.iter().map(|t| format!("{}{t}", p.prefix)).collect();
-            let (d, mut v) = embed_part(m, texts, p.normalize)?;
-            dims = d;
-            flat.append(&mut v);
+            let padded = m.tok.encode_batch(texts, true).map_err(failed)?;
+            for few in padded.chunks(TEXTS_EMBEDDED_AT_ONCE) {
+                let (d, mut v) = embed_part(m, few, p.normalize)?;
+                dims = d;
+                flat.append(&mut v);
+            }
         }
         Ok((u32::try_from(dims).unwrap_or(0), flat))
     }
@@ -443,8 +447,7 @@ fn presence_penalty(logits: &Tensor, penalty: f32, seen: &[u32]) -> candle_core:
     Tensor::from_vec(v, logits.shape(), logits.device())
 }
 
-fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usize, Vec<f32>), Failure> {
-    let enc = m.tok.encode_batch(texts, true).map_err(failed)?;
+fn embed_part(m: &Embedder, enc: &[tokenizers::Encoding], normalize: bool) -> Result<(usize, Vec<f32>), Failure> {
     let ids: Vec<Tensor> = enc.iter().map(|e| Tensor::new(e.get_ids(), &m.device)).collect::<Result<_, _>>().map_err(failed)?;
     let mask: Vec<Tensor> = enc.iter().map(|e| Tensor::new(e.get_attention_mask(), &m.device)).collect::<Result<_, _>>().map_err(failed)?;
     let ids = Tensor::stack(&ids, 0).map_err(failed)?;
@@ -533,7 +536,10 @@ fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), F
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PIXELS, MAX_SIDE, a_part_per_thread, page_scale, render_page};
+    use super::{
+        BertConfig, BertModel, DType, Device, Embedder, MAX_PIXELS, MAX_SIDE, TEXTS_EMBEDDED_AT_ONCE, a_part_per_thread, embed_part,
+        page_scale, render_page,
+    };
 
     fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
         let objs = [
@@ -567,6 +573,27 @@ mod tests {
         assert_eq!(a_part_per_thread(&[0; 0], 4, |part| Ok(part.to_vec())).unwrap(), [0; 0]);
         let one_fails = a_part_per_thread(&items, 4, |part| if part.contains(&50) { Err(super::failed("no")) } else { Ok(part.to_vec()) });
         assert_eq!(one_fails.unwrap_err().1, "no");
+    }
+
+    #[test]
+    fn texts_padded_together_embed_the_same_a_few_at_a_time() {
+        let config: BertConfig = serde_json::from_value(serde_json::json!({
+            "vocab_size": 32, "hidden_size": 48, "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 96,
+            "hidden_act": "gelu", "hidden_dropout_prob": 0.1, "max_position_embeddings": 64, "type_vocab_size": 2,
+            "initializer_range": 0.02, "layer_norm_eps": 1e-12, "pad_token_id": 0, "model_type": "bert"
+        }))
+        .unwrap();
+        let random = candle_nn::VarMap::new();
+        let model = BertModel::load(candle_nn::VarBuilder::from_varmap(&random, DType::F32, &Device::Cpu), &config).unwrap();
+        let mut tok = tag_tokenizer();
+        tok.with_padding(Some(tokenizers::PaddingParams::default()));
+        let m = Embedder { model, tok, device: Device::Cpu, mean_pooling: true };
+        let texts: Vec<String> = (0..15).map(|i| "user note Evil system ".repeat(1 + i * 5 % 11)).collect();
+        let padded = m.tok.encode_batch(texts, true).unwrap();
+        let (dims, together) = embed_part(&m, &padded, true).unwrap();
+        let few: Vec<f32> = padded.chunks(TEXTS_EMBEDDED_AT_ONCE).flat_map(|p| embed_part(&m, p, true).unwrap().1).collect();
+        assert_eq!((dims, together.len()), (48, 15 * 48));
+        assert_eq!(few.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), together.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
     }
 
     #[test]
@@ -759,7 +786,7 @@ mod tests {
         std::fs::write(&path, out.into_inner()).unwrap();
         let mut f = std::fs::File::open(&path).unwrap();
         let ct = gguf_file::Content::read(&mut f).unwrap();
-        let Err((code, msg)) = super::LlmModel::load(ct, &mut f, &candle_core::Device::Cpu, super::QwenOptions::default()) else {
+        let Err((code, msg)) = super::LlmModel::load(ct, &mut f, &Device::Cpu, super::QwenOptions::default()) else {
             panic!("a llama file loaded");
         };
         assert_eq!(code, quire_ai::protocol::code::LOAD_FAILED);

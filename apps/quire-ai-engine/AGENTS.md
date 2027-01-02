@@ -34,7 +34,8 @@ formulas, sources and deviations: `docs/design/0.14-local-ai.md` §3 and "As bui
 
 ## Running models (`models.rs`, `whisper.rs`)
 - A prompt that is too long loses its oldest turns first. It is read in chunks so that the attention matrix stays small.
-- 64 passages of 256 tokens embedded at once took 1.8 GB; 16 take about a quarter.
+- Texts are padded 16 at a time but run 4 at a time. The padding decides a vector's last bits, so changing the 16 changes
+  numbers; changing the 4 doesn't. [test] `texts_padded_together_embed_the_same_a_few_at_a_time`
 - ocrs reads up to 20 text lines at once on every core, which took 1.3 GB for a full page. It is given 4 lines a thread
   instead: the same text and about the same speed for under half the memory.
 - The prompt-reuse snapshot is in memory only, and unloading the model drops it.
