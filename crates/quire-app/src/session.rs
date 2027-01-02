@@ -56,7 +56,6 @@ pub type Positions = BTreeMap<String, Position>;
 /// quit, from fields that don't include them.
 static PENDING: Mutex<Option<(Option<PathBuf>, Positions)>> = Mutex::new(None);
 
-/// What to tell the person about a session that couldn't be read.
 static UNREADABLE: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) fn take_unreadable() -> Option<String> {
@@ -99,8 +98,6 @@ impl Session {
         crate::settings::state_dir().map(|d| d.join("session.json"))
     }
 
-    /// The session in `p`; an empty one if there is none or it can't be
-    /// read, which is then told with the workspace's next notices.
     pub fn load_from(p: &Path) -> Self {
         let (s, problem) = Self::load_from_reporting(p);
         if problem.is_some()
@@ -111,8 +108,6 @@ impl Session {
         s
     }
 
-    /// [`Session::load_from`], and what to tell the person when the file
-    /// can't be read: it holds the scratchpad's text, so a copy is kept.
     fn load_from_reporting(p: &Path) -> (Self, Option<String>) {
         let why = match std::fs::read_to_string(p).map(|s| serde_json::from_str(&s)) {
             Ok(Ok(s)) => return (s, None),

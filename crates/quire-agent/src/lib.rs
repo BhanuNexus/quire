@@ -57,6 +57,8 @@ pub use store::{AgentStore, PolicyState, Resolved, canonical_path, resolve_at, r
 pub use visibility::{Predicate, Visibility};
 
 #[cfg(test)]
+mod honest_tests;
+#[cfg(test)]
 mod shared_tests;
 #[cfg(test)]
 mod tests;

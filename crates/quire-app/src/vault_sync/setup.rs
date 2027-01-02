@@ -275,7 +275,6 @@ pub fn sync_join_at(
     };
     let keys = harden::join_keys(wrapped.as_ref(), &records, secret)?;
     let key = keys.current_raw().ok_or("no key")?.clone();
-    // A new device id: what sync did here before is not this device's.
     remove_records(root)?;
     store_sync_secrets(&cfg, target, &key)?;
     harden::store_keys(&cfg.space, &keys)?;
@@ -285,7 +284,7 @@ pub fn sync_join_at(
     cfg.save(root)?;
     Hardening { device_token: own_token.is_some(), ..Hardening::default() }.save(root)?;
     crate::dropped::leftover(std::fs::remove_file(sync_dir(root).join("folder-seq")));
-    // A new device id: a mirror from an earlier setup holds nothing to send.
+    // A new device id: a mirror or record from an earlier setup isn't this device's.
     crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
     Ok(())
 }
@@ -309,7 +308,6 @@ pub fn sync_stop_at(root: &Path) -> Result<(), String> {
     cfg.map_or(Ok(()), |cfg| forget_sync_secrets(&cfg))
 }
 
-/// The secrets of a setup whose files are gone.
 fn forget_sync_secrets(cfg: &SyncConfig) -> Result<(), String> {
     let store = secrets::store();
     remove_sync_secrets(&cfg.space)
@@ -323,13 +321,10 @@ fn remove_sync_secrets(space: &SpaceId) -> Result<(), String> {
     store.delete(&key_name(space))
 }
 
-/// What the engine did in an earlier setup.
 fn remove_records(root: &Path) -> Result<(), String> {
     ["state.json", "state-partial.json", "state-shared.json"].iter().try_for_each(|name| journal::remove(root, name))
 }
 
-/// A sync setup's files on this device: engine state, config, the S3 or
-/// WebDAV mirror.
 fn remove_sync_files(root: &Path) -> Result<(), String> {
     let dir = sync_dir(root);
     remove_records(root)?;

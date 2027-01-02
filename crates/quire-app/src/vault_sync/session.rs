@@ -121,9 +121,7 @@ pub(super) struct Session {
     compacted: bool,
     /// Things to tell the person with the next pass's report (0.13.2).
     notices: Vec<String>,
-    /// The vault's newest key isn't in the keychain yet.
     key_unkept: bool,
-    /// What this pass couldn't save of sync's keys and levels.
     unsaved: Option<String>,
     /// When every note was last read again (Unix ms), and whether the next
     /// pass must do it now (`quire-cli sync once --verify`).
@@ -308,7 +306,6 @@ impl Session {
         if self.pins != before
             && let Err(e) = harden::save_pins(&self.root, &self.pins)
         {
-            // Read and saved again by the next pass.
             self.pins = before;
             self.key_news = true;
             self.unsaved = Some(e);
@@ -616,7 +613,6 @@ impl Session {
             Err(e @ quire_sync::SyncError::Bases(_)) => {
                 (SyncStatus::Error(e.to_string()), None, Duration::from_mins(5).min(poll.max(Duration::from_mins(1))))
             }
-            // Without the list there is nothing to choose "Send these deletes" for.
             Err(e @ (quire_sync::SyncError::ManyDeletes { .. } | quire_sync::SyncError::SettingsDeletes { .. }))
                 if held_unsaved.is_some() =>
             {

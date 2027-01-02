@@ -227,8 +227,6 @@ const KEYS_08: &[&str] = &[
     "spell_language",
 ];
 
-/// Where `settings.toml` and `session.json` are. Unit tests get none, or
-/// the folder they chose with [`use_test_dir`].
 #[cfg(not(test))]
 pub(crate) fn state_dir() -> Option<PathBuf> {
     config_dir()
@@ -306,7 +304,6 @@ impl Settings {
         }
     }
 
-    /// Keep a copy of the settings file that couldn't be read, and what to tell the person.
     fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> String {
         let copy = crate::atomic::keep_unreadable(path)
             .map_or_else(|| "no copy of it could be made".to_string(), |k| format!("a copy of it is at {}", k.display()));
@@ -424,7 +421,6 @@ mod tests {
         s.save_to(&p).unwrap();
         let kept = std::fs::read_to_string(dir.path().join("settings.toml.unreadable")).unwrap();
         assert!(kept.contains("not a number"));
-        // Not even text: the same, not "no settings yet".
         std::fs::write(&p, b"font_size = 18.0 # \xff\n").unwrap();
         assert!(Settings::load_from_reporting(&p).1.is_some_and(|m| m.contains("settings.toml.unreadable")));
         assert!(std::fs::read(dir.path().join("settings.toml.unreadable")).unwrap().starts_with(b"font_size = 18.0"));

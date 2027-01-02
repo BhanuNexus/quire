@@ -880,7 +880,6 @@ fn many_deletes_wait_until_the_person_allows_them() {
     assert!(sync_allow_deletes_at(&va, &seen).is_err(), "nothing held back now");
 }
 
-/// A folder in the way of `.quire/sync/<name>`, so it can't be written or removed as a file.
 fn block(root: &Path, name: &str) -> PathBuf {
     let p = sync_dir(root).join(name);
     std::fs::create_dir_all(p.join("x")).unwrap();
@@ -905,8 +904,6 @@ fn held_deletes_that_cant_be_listed_say_so() {
     assert!(sync_once_at(&va).unwrap_err().contains("choose Send these deletes"));
 }
 
-/// The level and the devices' keys seen are what a later pass checks
-/// against, so a pass that can't keep them says so and the next tries again.
 #[test]
 fn sync_keys_and_levels_that_cant_be_saved_are_told() {
     let (_dir, va, _, target) = setup_dirs();
@@ -925,8 +922,6 @@ fn sync_keys_and_levels_that_cant_be_saved_are_told() {
     }
 }
 
-/// An old record would count the vault's notes as synced in the next
-/// setup, which then never sends them.
 #[test]
 fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
     let (_dir, va, vb, target) = setup_dirs();

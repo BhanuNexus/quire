@@ -307,7 +307,6 @@ impl Workspace {
         }
     }
 
-    /// Save the settings after the person changed one, and say so if that fails.
     pub fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.notify(
@@ -2020,9 +2019,7 @@ impl Workspace {
         let _ = self.settings.save();
     }
 
-    /// Write `session.json`: the open tabs, and the scratchpad's text, which
-    /// is nowhere else. A single file isn't a vault: the last vault's session
-    /// stays as it was.
+    /// A single file isn't a vault: the last vault's session stays as it was.
     fn save_session(&self) -> std::io::Result<()> {
         match Session::path().filter(|_| self.single_file.is_none()) {
             Some(p) => self.session().save_to(&p),
@@ -2030,8 +2027,6 @@ impl Workspace {
         }
     }
 
-    /// Quitting: the scratchpad's title when it holds text that can't be
-    /// saved, which is also told.
     pub(crate) fn unsaved_scratchpad(&mut self) -> Option<String> {
         let title = self.docs.iter().find(|d| d.path.is_none() && !d.text().trim().is_empty())?.title();
         let e = self.save_session().err()?;

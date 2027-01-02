@@ -61,7 +61,6 @@ pub(crate) struct WikiJob {
     /// Entries already handled at exactly `seen_until` (several can share a millisecond).
     seen_at_edge: BTreeSet<String>,
     runs: BTreeMap<String, RunSeen>,
-    /// Log lines not written yet.
     lines: Vec<String>,
 }
 
@@ -209,7 +208,6 @@ impl WikiJob {
     }
 }
 
-/// The job tries again; the person is told once.
 fn not_written(cx: &JobCx, page: &str, e: &dyn std::fmt::Display) {
     cx.vault.tell_once(&NotePath::from(page), || format!("Quire couldn't update {page}: {e}. It tries again while it is open."));
 }
@@ -287,7 +285,6 @@ mod tests {
     #[test]
     fn a_wiki_log_that_cant_be_written_is_told_and_tried_again() {
         let dir = tempfile::tempdir().unwrap();
-        // A folder stands where the log goes.
         let in_the_way = dir.path().join(wiki::LOG);
         std::fs::create_dir_all(&in_the_way).unwrap();
         let mut ws = Workspace::new(Settings::default());

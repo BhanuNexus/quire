@@ -372,7 +372,6 @@ mod tests {
         assert_eq!(unsaved_after_retry(&mut ws), Vec::<String>::new());
         let file = dir.path().join("session.json");
         assert!(std::fs::read_to_string(&file).unwrap().contains("call Bo"));
-        // A folder stands where the file goes.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(&file).unwrap();
         assert_eq!(unsaved_after_retry(&mut ws), ["Scratchpad"]);

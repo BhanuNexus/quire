@@ -26,6 +26,7 @@ members = [
     "apps/quire-cli",
     "apps/quire-sync-server",
     "apps/quire-ai-engine",
+    "tools/xtask",
 ]
 
 [workspace.package]

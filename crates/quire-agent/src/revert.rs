@@ -456,7 +456,7 @@ impl AgentStore {
                         vault.snapshot(&s.path, &cur, now - 1, true)?;
                         e.snap_before = self.newest_snapshot(&s.path);
                         e.before = Some(ContentHash::of(&cur));
-                        vault.storage().write_atomic(&s.path, text)?;
+                        self.write_over(&s.path, Some(&cur), text)?;
                         self.keep_version(&s.path, text, now, Some(&prov(text)));
                         e.snap_after = self.newest_snapshot(&s.path);
                         e.after = Some(ContentHash::of(text));
@@ -470,7 +470,7 @@ impl AgentStore {
                         vault.snapshot(&s.path, &cur, now - 1, true)?;
                         e.snap_before = self.newest_snapshot(&s.path);
                         e.before = Some(ContentHash::of(&cur));
-                        vault.trash(&s.path)?;
+                        self.trash_over(&s.path, &cur)?;
                         e.op = Op::Delete;
                     }
                     RevertAction::RenameBack { to } => {
@@ -486,7 +486,7 @@ impl AgentStore {
                         if vault.exists(&s.path) {
                             return Err(WriteError::AlreadyExists { path: s.path.clone() });
                         }
-                        vault.storage().write_atomic(&s.path, text)?;
+                        self.write_over(&s.path, None, text)?;
                         self.keep_version(&s.path, text, now, Some(&prov(text)));
                         e.op = Op::Create;
                         e.snap_after = self.newest_snapshot(&s.path);

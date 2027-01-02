@@ -1472,7 +1472,6 @@ mod tests {
         let text = "views:\n  - type: cards\n    name: Board\n";
         std::fs::write(dir.path().join("Work.base"), text).unwrap();
         std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
-        // A file stands where the history folder goes.
         let history = dir.path().join(".quire/history");
         std::fs::write(&history, "x").unwrap();
         let mut w = Workspace::new(crate::Settings::default());

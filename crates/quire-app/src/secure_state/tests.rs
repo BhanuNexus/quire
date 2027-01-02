@@ -1051,7 +1051,6 @@ fn clearing_the_caches_keeps_the_index_writer_lock() {
 fn caches_that_cant_be_deleted_when_a_folder_locks_are_told() {
     let (_d, root) = vault_dir(&[("Journal/Day.md", "# Day\nx\n")]);
     let mut ws = open(&root);
-    // A file where the cache's folder is can't be removed as a folder.
     std::fs::create_dir_all(root.join(".quire/cache")).unwrap();
     std::fs::write(root.join(".quire/cache/claims"), "x").unwrap();
     lock_and_wait(&mut ws, "Journal");
@@ -1066,7 +1065,6 @@ fn plain_history_that_cant_be_encrypted_on_unlocking_is_told() {
     lock_and_wait(&mut ws, "Journal");
     ws.vault().unwrap().snapshot(&np("Journal/Day.md"), "# Day\nx\n", 2_000, true).unwrap();
     let kept = ws.vault().unwrap().history(&np("Journal/Day.md")).remove(0).file;
-    // A plain version from before, and a folder where its encrypted form goes.
     let dir = root.join(kept.folder());
     std::fs::write(dir.join("1000.md.gz"), "plain").unwrap();
     std::fs::create_dir_all(dir.join("1000.md.gz.qenc")).unwrap();
@@ -1075,8 +1073,6 @@ fn plain_history_that_cant_be_encrypted_on_unlocking_is_told() {
     until(&mut [&mut ws], "the notice", |w| notices(w[0]).contains("couldn't be encrypted and are still plain text"));
 }
 
-/// The new recovery key of a folder being converted comes to the vault it
-/// is in: switching vaults meanwhile would lose it.
 #[test]
 fn another_vault_waits_for_a_folder_being_converted() {
     let (_d, root) = vault_dir(&[("A.md", "a\n")]);

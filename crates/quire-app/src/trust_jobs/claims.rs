@@ -357,7 +357,6 @@ impl ClaimsJob {
     }
 }
 
-/// Add to the record timelines are made from; a failure is told once.
 fn keep_seen(cx: &JobCx, events: &[Seen]) {
     if let Err(e) = timeline::append_seen(&cx.vault, events) {
         cx.vault.tell_once(&NotePath::new("timeline"), || {

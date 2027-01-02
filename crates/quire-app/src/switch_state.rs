@@ -962,14 +962,12 @@ mod tests {
         let (note, history) = (dir.path().join("A.md"), dir.path().join(".quire/history"));
         std::fs::write(&note, "a   \n").expect("write");
         std::fs::create_dir_all(dir.path().join(".quire")).expect("folder");
-        // A file stands where the history folder goes.
         std::fs::write(&history, "x").expect("write");
         let vault = Vault::open_local(dir.path()).expect("vault");
         let path = NotePath::new("A.md");
         let err = write_tidied(&vault, &path, "a   \n", "a\n", "dev", 5).expect_err("refused");
         assert!(err.contains("version from before couldn't be kept"), "{err}");
         assert_eq!(std::fs::read_to_string(&note).expect("read"), "a   \n");
-        // A version that can't be kept after a write is told, once.
         crate::history_ops::keep_or_tell(&vault, &path, "a\n", 5, None);
         assert!(vault.take_history_trouble().is_some_and(|t| t.contains("couldn't be kept in its history")));
         std::fs::remove_file(&history).expect("remove");

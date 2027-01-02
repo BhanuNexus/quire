@@ -144,7 +144,6 @@ pub fn run(
         if p.is_markdown() {
             if let Ok(text) = vault.read(p) {
                 let prov = Provenance::new(actor.clone(), Op::Create, &text, now_ms);
-                // A note that can't get a snapshot is still imported; that is told once for the whole import.
                 if let Err(e) = vault.snapshot_with(p, &text, now_ms, true, Some(&prov.to_json())) {
                     vault.tell_once(&record_path(&id), || {
                         format!("Some imported notes have no version in their history saying where they came from: {e}.")

@@ -325,7 +325,6 @@ mod tests {
         let told = |ws: &Workspace| ws.notices.iter().filter(|n| n.text.contains("Couldn't save your settings")).count();
         ws.run(Command::ToggleToolbar);
         assert_eq!(told(&ws), 0);
-        // A folder stands where the file goes.
         let file = dir.path().join("settings.toml");
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(&file).unwrap();

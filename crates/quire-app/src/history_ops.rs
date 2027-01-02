@@ -134,7 +134,6 @@ impl HistoryWriter {
         self.send(path, Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
     }
 
-    /// Hand `job` to the writer's thread; one that ended is a version not kept.
     fn send(&self, path: &NotePath, job: Job) {
         if self.tx.send(job).is_err() {
             let ended = Ok(Err("its thread ended; start Quire again".to_string()));
@@ -167,8 +166,6 @@ pub struct DiffLine {
     pub text: String,
 }
 
-/// Keep `text`, already written to `path`, as a version. The write stands
-/// either way, so a failure is told once with the history notices.
 pub(crate) fn keep_or_tell(vault: &Vault, path: &NotePath, text: &str, at: i64, prov: Option<&serde_json::Value>) {
     if let Err(e) = vault.snapshot_with(path, text, at, true, prov) {
         vault.tell_once(path, || {

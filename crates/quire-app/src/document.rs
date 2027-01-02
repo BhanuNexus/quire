@@ -168,8 +168,6 @@ impl Document {
         Ok(())
     }
 
-    /// [`Document::apply`] for an edit worked out from this very buffer, so its
-    /// ranges fit. One that doesn't is a bug, and changes nothing.
     pub(crate) fn apply_own(&mut self, tx: Transaction, kind: EditKind) {
         let applied = self.apply(tx, kind);
         debug_assert!(applied.is_ok(), "{applied:?}");

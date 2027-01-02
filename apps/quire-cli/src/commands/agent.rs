@@ -68,6 +68,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "log" => log(&store, &LedgerQuery { since: since(args, now)?, actor: flag(args, "--actor").map(str::to_string), run: None }),
         "accept" | "reject" => {
             let hunks = flag(args, "--hunks").map(|h| h.split(',').map(str::trim).map(str::to_string).collect::<Vec<_>>());
+            store.decided_from_command_line();
             decide(&store, arg(args, 3)?, arg(args, 1)? == "accept", hunks.as_deref())?
         }
         "revert" => {

@@ -632,7 +632,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ws = Workspace::new(crate::Settings::default());
         ws.attach_vault(quire_vault::Vault::in_memory(&[("AGENTS.md", "Be brief.\n")]));
-        // A file stands where the device's state folder goes.
         let state = dir.path().join("state");
         std::fs::write(&state, "x").unwrap();
         ws.agent_store().unwrap().set_state_dir(Some(state));

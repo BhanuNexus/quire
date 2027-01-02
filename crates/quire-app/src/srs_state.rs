@@ -294,8 +294,6 @@ impl Workspace {
     }
 }
 
-/// Carry a card's review history from id `old` to `new`, in this device's
-/// log first.
 fn rename_card(ws: &mut Workspace, old: &str, new: &str, ev: &ReviewEvent) -> Result<(), quire_vault::VaultError> {
     if let Some(vault) = ws.vault() {
         vault.storage().append_line(&log_path(ws), &ev.to_line())?;
@@ -358,7 +356,6 @@ pub(crate) fn track_edits(ws: &mut Workspace) {
                     format!("An edited card in {} counts as new for now: its review history couldn't be saved ({e}).", path.stem())
                 });
             }
-            // As before the edit, so the next change to a note tries again.
             if let Some(old) = known.get(&path) {
                 ws.features.srs.known.insert(path, old.clone());
             }
@@ -436,7 +433,6 @@ mod tests {
         w.srs_answer(Rating::Easy);
         w.srs_answer(Rating::Easy);
         let id = w.srs_cards()[0].card.id.clone();
-        // A folder stands where the log goes.
         let log = dir.path().join(log_path(&w).as_str());
         let kept = std::fs::read(&log).unwrap();
         std::fs::remove_file(&log).unwrap();

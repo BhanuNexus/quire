@@ -47,7 +47,6 @@ pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
             return DeviceInfo { id: f.id, name };
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        // It can't be kept aside: this id lasts for this run, and the file stays.
         _ if crate::atomic::keep_unreadable(&path).is_none() => return DeviceInfo::generate(default_name()),
         _ => {}
     }

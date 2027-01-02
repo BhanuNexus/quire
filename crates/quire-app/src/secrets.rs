@@ -44,9 +44,6 @@ impl FileSecrets {
         Self { path: path.into() }
     }
 
-    /// The secrets in the file. An unreadable file is an error, never "no
-    /// secrets" (a save would then replace them all with one key), unless a
-    /// copy of it was kept.
     fn load(&self) -> Result<BTreeMap<String, String>, String> {
         let bytes = match std::fs::read(&self.path) {
             Ok(b) => b,
@@ -182,7 +179,6 @@ mod tests {
         let old = b"sync-key = \"abc\" # \xff\n";
         std::fs::write(&p, old).unwrap();
         let s = FileSecrets::new(&p);
-        // No copy can be made (a folder has its name): the file stays as it is.
         let copy = dir.path().join("s.toml.unreadable");
         std::fs::create_dir_all(&copy).unwrap();
         assert!(s.set("openai-api-key", "sk-1").is_err() && s.delete("other").is_err());

@@ -1241,8 +1241,6 @@ pub(crate) fn forget_derived(ws: &mut Workspace, folder: &str) {
     }
 }
 
-/// While a folder is being locked or its key changed, its new recovery key
-/// still comes to this vault: another one isn't opened until then.
 pub(crate) fn refuse_while_converting(ws: &Workspace) -> Result<(), String> {
     match &ws.features.secure.job {
         Some(j) => Err(format!("{} Wait for it to finish before you open something else.", j.label)),
@@ -1250,8 +1248,7 @@ pub(crate) fn refuse_while_converting(ws: &Workspace) -> Result<(), String> {
     }
 }
 
-/// Delete the caches under `.quire/cache/` that can hold text or vectors of
-/// notes. Returns what couldn't be deleted.
+/// Deletes caches that can hold notes' text or vectors; returns those it couldn't.
 pub fn clear_caches(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let cache = root.join(".quire").join("cache");
     let mut left = Vec::new();

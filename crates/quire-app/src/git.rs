@@ -365,7 +365,6 @@ fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, Strin
     let stderr = err_t.join().unwrap_or_else(|_| Ok(Vec::new())).unwrap_or_default();
     let stderr = String::from_utf8_lossy(&stderr);
     if status.success() {
-        // Half an answer would read as files that are gone or unchanged.
         let out = stdout.map_err(|e| format!("Couldn't read what git {} said: {e}", args.first().unwrap_or(&"")))?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     } else {

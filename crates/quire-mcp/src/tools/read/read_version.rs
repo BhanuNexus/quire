@@ -43,11 +43,7 @@ fn read_version(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             let Some(snap) = cx.vault.history(&path).into_iter().find(|s| s.at_ms <= when) else {
                 return ToolOutput::error("not_found", format!("No saved version of {path} is that old."));
             };
-            let actor = cx
-                .vault
-                .read_provenance(&snap)
-                .and_then(|p| p.get("actor").and_then(|a| a.get("id")).and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| "human".into());
+            let actor = actor_of(cx.vault, &snap);
             match cx.vault.read_snapshot(&snap) {
                 Ok(t) => (t, Some(iso(snap.at_ms)), actor),
                 Err(e) => return ToolOutput::error("io", e.to_string()),
@@ -60,7 +56,9 @@ fn read_version(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(w) => w,
         Err(e) => return e,
     };
-    let mut out = format!("# {path} at version {version} (lines {}–{} of {})\n{}", w.first, w.shown_to, w.total, w.body);
+    let (untrusted, origin) = trust_of_read(cx, &path, &text);
+    let body = if untrusted { fence_untrusted(&path, origin.as_deref(), &w.body) } else { w.body.clone() };
+    let mut out = format!("# {path} at version {version} (lines {}–{} of {})\n{body}", w.first, w.shown_to, w.total);
     if let Some(c) = &w.next {
         write!(out, "… cut; continue with cursor=\"{c}\"").expect("a String takes any text");
     }
