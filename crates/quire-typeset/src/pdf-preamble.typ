@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// Page style for Markdown -> PDF. The generated document defines
-// `quire-paper` and `quire-title` before this and appends the note after it.
 
 #let ink = rgb("#1f2328")
 #let muted = rgb("#59636e")
@@ -31,8 +28,8 @@
 #show heading.where(level: 1): it => block(width: 100%, stroke: (bottom: 0.6pt + hairline), inset: (bottom: 0.35em), it)
 #show heading.where(level: 2): it => block(width: 100%, stroke: (bottom: 0.6pt + hairline), inset: (bottom: 0.3em), it)
 
-// New Computer Modern has a smaller x-height than Inter; scale math to match.
-#show math.equation: set text(font: "STIX Two Math", size: 1.1em)
+#let math-size-beside-inter = 1.1em
+#show math.equation: set text(font: "STIX Two Math", size: math-size-beside-inter)
 #show raw: set text(font: "JetBrains Mono NL", size: 1.12em)
 #show raw.where(block: false): it => box(fill: rgb("#eff1f3"), inset: (x: 3pt), outset: (y: 2.5pt), radius: 3pt, it)
 #show raw.where(block: true): it => block(
@@ -116,8 +113,6 @@
   )
 }
 
-// Task items hang their checkbox (or bullet) into the list's indent, so the
-// text, wrapped lines and nested lists all line up after it.
 #let task-gutter = 1.32em
 #let checkbox(checked) = {
   h(-task-gutter)

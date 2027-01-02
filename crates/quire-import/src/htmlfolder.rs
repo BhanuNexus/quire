@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A folder of `.html` files: saved pages, and the exports of apps that
-//! only write HTML (Apple Notes through an exporter, the "Save as web page"
-//! of Microsoft's notebook app, Tomboy, Zoho).
-//!
-//! Each file becomes a note named from its `<title>` (or first heading, or
-//! file name). Links between the pages become wikilinks, pictures next to
-//! them are kept in `attachments/`, and the file's date is kept.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +18,6 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     tree.paths().any(is_html) && !tree.paths().any(Tree::is_markdown)
 }
 
-/// Text between `<tag …>` and `</tag>` (first one, case-insensitive).
 fn element<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
     let lower = html.to_ascii_lowercase();
     let open = lower.find(&format!("<{tag}"))?;
@@ -43,7 +35,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let pages: Vec<&str> = tree.paths().filter(|p| is_html(p)).collect();
     let mut taken_notes = HashSet::new();
     let mut taken_files = HashSet::new();
-    // First pass: each page's note name, so links between pages can be rewritten.
     let mut names: HashMap<&str, String> = HashMap::new();
     let mut texts: HashMap<&str, String> = HashMap::new();
     for p in &pages {

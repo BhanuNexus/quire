@@ -9,7 +9,7 @@ exclude_globs = ["**/tests/**", "**/tests.rs", "**/testdata/**", "**/hostile.rs"
 # "replace <impl Display for Foo>::fmt -> Result with Ok(Default::default())".)
 exclude_re = [
     "impl (Debug|Display) for",
-    # A `\n` and the `]` of `]]` are never the same byte (see the comment in `wikilink_at`).
+    # A `\n` and the `]` of `]]` are never the same byte.
     "replace < with <= in Cursor<'a>::wikilink_at",
 ]
 

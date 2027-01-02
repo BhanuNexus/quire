@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Importers: turn another app's export into Quire notes.
-//!
-//! Every importer works in two steps. [`plan`] reads the source (a folder,
-//! a `.zip`, a `.jex`, a `.bear2bk`, an `.enex` or a `.json`) into memory
-//! and produces an [`ImportPlan`] without touching the vault, so the user can
-//! review it. [`apply`] then writes the plan, never overwriting existing
-//! notes.
-//!
-//! Exports are untrusted: loading and applying refuse paths that leave the
-//! export or the target folder, links, hidden folders, device names, and
-//! files past the [`Limits`] (see `tree.rs`).
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
@@ -30,9 +19,8 @@ mod notion;
 pub mod obsidian;
 mod roam;
 mod tree;
-pub mod yaml;
-// URL capture.
 pub mod web;
+pub mod yaml;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +44,6 @@ pub enum Source {
 }
 
 impl Source {
-    /// Every source, in the order the import dialog lists them.
     pub const ALL: [Self; 10] = [
         Self::Logseq,
         Self::Notion,
@@ -85,7 +72,6 @@ impl Source {
         }
     }
 
-    /// What to pick, for the dialog and the CLI.
     pub fn hint(self) -> &'static str {
         match self {
             Self::Logseq => "the graph folder",
@@ -101,7 +87,6 @@ impl Source {
         }
     }
 
-    /// The word used on the command line (`quire-cli import --from joplin`).
     pub fn id(self) -> &'static str {
         match self {
             Self::Logseq => "logseq",
@@ -126,8 +111,6 @@ impl Source {
 pub struct PlannedNote {
     pub path: NotePath,
     pub content: String,
-    /// When the note was made and last changed in the source; set as the
-    /// file's time when written.
     pub times: Stamp,
 }
 
@@ -158,8 +141,6 @@ impl ImportPlan {
         format!("{label}: {} notes, {} attachments, {} warnings", self.notes.len(), self.files.len(), self.warnings.len())
     }
 
-    /// Notes and files that would be written, and the notes whose name is
-    /// taken in `folder` (they would be saved as `(wanted, saved as)`).
     pub fn clashes(&self, vault: &Vault, folder: &str) -> Vec<(NotePath, NotePath)> {
         let base = folder.trim_matches('/');
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -182,7 +163,6 @@ impl ImportPlan {
         out
     }
 
-    /// The notes' names and attachments that exist in `folder` already.
     pub fn existing_files(&self, vault: &Vault, folder: &str) -> usize {
         let base = folder.trim_matches('/');
         self.files.iter().filter(|f| vault.exists(&NotePath::join(base, f.path.as_str()))).count()
@@ -193,24 +173,16 @@ impl ImportPlan {
 pub struct ImportReport {
     pub notes: usize,
     pub files: usize,
-    /// Notes written under a different name because the target existed.
     pub renamed: Vec<(NotePath, NotePath)>,
     pub skipped_files: usize,
-    /// Attachments written under a different name because a different file had theirs.
     pub renamed_files: Vec<(NotePath, NotePath)>,
-    /// Everything written, in order: the notes, then the files.
     pub created: Vec<NotePath>,
-    /// Files whose time was set from the source.
     pub times_set: usize,
-    /// Planned notes or files refused as unsafe, with why.
     pub refused: Vec<String>,
-    /// The import was stopped before the end.
     pub cancelled: bool,
-    /// Why the import stopped early (what was written before is in `created`).
     pub error: Option<String>,
 }
 
-/// Guess what kind of export a loaded tree is.
 pub fn detect(tree: &Tree, original: &Path) -> Source {
     let ext = original.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     if ext == "enex" || tree.paths().any(|p| p.to_ascii_lowercase().ends_with(".enex")) {
@@ -245,18 +217,15 @@ pub fn detect(tree: &Tree, original: &Path) -> Source {
     Source::Markdown
 }
 
-/// Read a source and plan the import, finding out what kind of export it is. Nothing is written.
 pub fn plan(source: &Path) -> Result<ImportPlan, String> {
     plan_as(source, None, &Limits::default())
 }
 
-/// Read a source as `kind` (or find out what it is) within `limits`.
 pub fn plan_as(source: &Path, kind: Option<Source>, limits: &Limits) -> Result<ImportPlan, String> {
     let tree = Tree::load_with(source, limits)?;
     Ok(plan_tree(&tree, source, kind))
 }
 
-/// Plan the import of an already loaded tree (`source` is its original path).
 fn plan_tree(tree: &Tree, source: &Path, kind: Option<Source>) -> ImportPlan {
     let kind = kind.unwrap_or_else(|| detect(tree, source));
     let mut plan = match kind {
@@ -276,13 +245,11 @@ fn plan_tree(tree: &Tree, source: &Path, kind: Option<Source>) -> ImportPlan {
     if tree.warnings().len() > 50 {
         plan.warnings.insert(50, format!("… and {} more files were skipped", tree.warnings().len() - 50));
     }
-    finish(&mut plan);
+    take_unknown_file_times_from_front_matter(&mut plan);
     plan
 }
 
-/// Notes whose front matter has `created` / `updated` get those as their
-/// file times too, unless the importer already knew them.
-fn finish(plan: &mut ImportPlan) {
+fn take_unknown_file_times_from_front_matter(plan: &mut ImportPlan) {
     for n in &mut plan.notes {
         if n.times == Stamp::default()
             && let Some(fm) = quire_markdown::frontmatter::parse(&n.content)
@@ -293,10 +260,10 @@ fn finish(plan: &mut ImportPlan) {
     }
 }
 
-/// A path safe to create under the vault: plain names, no hidden folders
-/// (`.quire`, `.git`, `.trash`), nothing that leaves the folder.
+const MAX_TARGET_DEPTH: usize = 40;
+
 fn safe_target(p: &str) -> Result<(), &'static str> {
-    let l = Limits { max_depth: 40, ..Limits::default() };
+    let l = Limits { max_depth: MAX_TARGET_DEPTH, ..Limits::default() };
     let clean = tree::clean_path(p, &l)?;
     if clean != p.replace('\\', "/").trim_start_matches("./") {
         return Err("a path that isn't plain");
@@ -307,20 +274,16 @@ fn safe_target(p: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What [`apply_with`] tells its caller as it goes.
 #[derive(Debug, Clone, Copy)]
 pub struct Progress {
     pub done: usize,
     pub total: usize,
 }
 
-/// Write a plan into `folder` of the vault (`""` for the root).
 pub fn apply(plan: &ImportPlan, vault: &Vault, folder: &str) -> Result<ImportReport, String> {
     apply_with(plan, vault, folder, None, &mut |_| {})
 }
 
-/// Like [`apply`], reporting progress after every file and stopping at the
-/// next file once `cancel` is set (what was written stays; the report says so).
 pub fn apply_with(
     plan: &ImportPlan,
     vault: &Vault,
@@ -335,24 +298,11 @@ pub fn apply_with(
     }
 }
 
-/// A folder of the vault that is locked and not open: nothing can be sealed into it.
 fn closed_locked_folder(vault: &Vault, p: &NotePath) -> Option<String> {
     let f = vault.locked_folder(p)?;
     (!f.unlocking && !vault.keys().is_unlocked(&f.path)).then_some(f.path)
 }
 
-/// Like [`apply_with`], but a failure keeps what was already written.
-///
-/// The error comes back in [`ImportReport::error`] next to the report's
-/// `created` list. `written` is called after every file that was created,
-/// so the caller can keep a record that survives a crash.
-///
-/// Nothing is overwritten: every file and note is created with a
-/// create-only write (a name that appeared meanwhile is never replaced).
-/// A note whose name is taken is saved under a new name; an attachment whose
-/// name is taken by a different file is too, and the imported notes' links
-/// are rewritten to it. Targets in a locked folder go through the vault's
-/// locked path (sealed); if such a folder is locked, nothing is written.
 pub fn apply_observed(
     plan: &ImportPlan,
     vault: &Vault,
@@ -369,7 +319,6 @@ pub fn apply_observed(
         report.error = Some(format!("the folder “{folder}” isn't allowed: {why}"));
         return report;
     }
-    // Refuse before the first write when a target is in a locked folder that is closed.
     let mut checked: std::collections::HashSet<String> = std::collections::HashSet::new();
     let targets = plan.files.iter().map(|f| f.path.as_str()).chain(plan.notes.iter().map(|n| n.path.as_str()));
     for rel in targets.filter(|r| safe_target(r).is_ok()) {
@@ -384,8 +333,7 @@ pub fn apply_observed(
     let total = plan.files.len() + plan.notes.len();
     let mut done = 0;
     let stop = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
-    // Old attachment name (lower case) → the name it was saved under.
-    let mut retarget: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut saved_as_by_lowercase_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     'files: for f in &plan.files {
         if stop() {
             report.cancelled = true;
@@ -401,10 +349,11 @@ pub fn apply_observed(
         let mut target = wanted.clone();
         for _ in 0..MAX_NAME_TRIES {
             if vault.exists(&target) {
-                // The same file is already there: nothing to copy, and the links stay valid.
-                if vault.read_file(&target).is_ok_and(|b| b == f.bytes) {
+                let same_file_is_there = vault.read_file(&target).is_ok_and(|b| b == f.bytes);
+                if same_file_is_there {
                     if target != wanted {
-                        retarget.insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
+                        saved_as_by_lowercase_name
+                            .insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
                     }
                     report.skipped_files += 1;
                     continue 'files;
@@ -412,11 +361,12 @@ pub fn apply_observed(
                 target = free_file_path(vault, &wanted);
                 continue;
             }
-            match write_new_file(vault, &target, &f.bytes) {
+            match created_new_file(vault, &target, &f.bytes) {
                 Ok(true) => {
-                    set_times(vault, &target, f.times, &mut report);
+                    try_to_set_times(vault, &target, f.times, &mut report);
                     if target != wanted {
-                        retarget.insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
+                        saved_as_by_lowercase_name
+                            .insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
                         report.renamed_files.push((wanted, target.clone()));
                     }
                     report.created.push(target.clone());
@@ -424,7 +374,7 @@ pub fn apply_observed(
                     written(&target);
                     continue 'files;
                 }
-                Ok(false) => {} // somebody created it meanwhile: look again
+                Ok(_name_taken_meanwhile) => {}
                 Err(e) => {
                     report.error = Some(e);
                     return report;
@@ -446,8 +396,11 @@ pub fn apply_observed(
             continue;
         }
         let wanted = NotePath::join(base, n.path.as_str());
-        let content =
-            if retarget.is_empty() { std::borrow::Cow::Borrowed(n.content.as_str()) } else { retarget_embeds(&n.content, &retarget) };
+        let content = if saved_as_by_lowercase_name.is_empty() {
+            std::borrow::Cow::Borrowed(n.content.as_str())
+        } else {
+            retarget_embeds(&n.content, &saved_as_by_lowercase_name)
+        };
         let mut target = wanted.clone();
         let mut created = false;
         for _ in 0..MAX_NAME_TRIES {
@@ -465,7 +418,7 @@ pub fn apply_observed(
                     created = true;
                     break;
                 }
-                Ok(false) => {} // taken meanwhile: pick another name
+                Ok(_name_taken_meanwhile) => {}
                 Err(e) => {
                     report.error = Some(e.to_string());
                     return report;
@@ -476,7 +429,7 @@ pub fn apply_observed(
             report.error = Some(format!("couldn't find a free name for {wanted}"));
             return report;
         }
-        set_times(vault, &target, n.times, &mut report);
+        try_to_set_times(vault, &target, n.times, &mut report);
         if target != wanted {
             report.renamed.push((wanted, target.clone()));
         }
@@ -487,10 +440,8 @@ pub fn apply_observed(
     report
 }
 
-/// How many names are tried for one file before giving up.
 const MAX_NAME_TRIES: usize = 1000;
 
-/// A free name next to `p`: `name 1.ext`, `name 2.ext`…
 fn free_file_path(vault: &Vault, p: &NotePath) -> NotePath {
     let name = file_name(p.as_str());
     let (stem, ext) = match name.rsplit_once('.') {
@@ -507,10 +458,7 @@ fn free_file_path(vault: &Vault, p: &NotePath) -> NotePath {
     }
 }
 
-/// Create `p` with `bytes` only if nothing is there: `false` when something
-/// is. In a locked folder the bytes are sealed with the folder's key
-/// (the check and the write are two steps there).
-fn write_new_file(vault: &Vault, p: &NotePath, bytes: &[u8]) -> Result<bool, String> {
+fn created_new_file(vault: &Vault, p: &NotePath, bytes: &[u8]) -> Result<bool, String> {
     if vault.locked_folder(p).is_some() {
         if vault.exists(p) {
             return Ok(false);
@@ -521,7 +469,6 @@ fn write_new_file(vault: &Vault, p: &NotePath, bytes: &[u8]) -> Result<bool, Str
     vault.storage().write_bytes_if(p, &|now| now.is_none(), bytes).map_err(|e| e.to_string())
 }
 
-/// Point `[[old]]` / `![[old|alt]]` embeds at the names attachments were saved under.
 fn retarget_embeds<'a>(src: &'a str, map: &std::collections::HashMap<String, String>) -> std::borrow::Cow<'a, str> {
     if !src.contains("[[") {
         return std::borrow::Cow::Borrowed(src);
@@ -553,9 +500,7 @@ fn retarget_embeds<'a>(src: &'a str, map: &std::collections::HashMap<String, Str
     std::borrow::Cow::Owned(out)
 }
 
-/// Give a written file the time it had in the source (best effort: a
-/// vault that isn't a folder on disk, or a locked folder, keeps now).
-fn set_times(vault: &Vault, path: &NotePath, t: Stamp, report: &mut ImportReport) {
+fn try_to_set_times(vault: &Vault, path: &NotePath, t: Stamp, report: &mut ImportReport) {
     let Some(secs) = t.modified.or(t.created).filter(|s| *s > 0) else { return };
     let Some(abs) = vault.storage().absolute(path) else { return };
     let Ok(file) = std::fs::File::options().write(true).open(abs) else { return };
@@ -565,7 +510,6 @@ fn set_times(vault: &Vault, path: &NotePath, t: Stamp, report: &mut ImportReport
     }
 }
 
-/// Shared helper: pick `name` or `name 1`, `name 2`… not already in `taken`.
 pub(crate) fn unique_name(taken: &mut std::collections::HashSet<String>, path: &str) -> String {
     let (stem, ext) = match path.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !s.ends_with('/') && !e.contains('/') => (s.to_string(), format!(".{e}")),
@@ -580,16 +524,12 @@ pub(crate) fn unique_name(taken: &mut std::collections::HashSet<String>, path: &
     candidate
 }
 
-/// A Markdown link or image found by [`rewrite_links`].
 pub(crate) struct Link<'a> {
     pub image: bool,
     pub text: &'a str,
-    /// Percent-decoded destination, without `<>` or a title.
     pub dest: String,
 }
 
-/// Replace `[text](dest)` and `![alt](dest)` wherever `map` returns a
-/// replacement. Destinations may contain balanced parentheses.
 pub(crate) fn rewrite_links(src: &str, mut map: impl FnMut(&Link<'_>) -> Option<String>) -> String {
     let b = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -602,7 +542,6 @@ pub(crate) fn rewrite_links(src: &str, mut map: impl FnMut(&Link<'_>) -> Option<
         }
         let image = i > 0 && b[i - 1] == b'!';
         let start = if image { i - 1 } else { i };
-        // Matching ']' on the same line, allowing nested brackets.
         let mut depth = 0;
         let mut j = i;
         let mut close = None;
@@ -665,13 +604,11 @@ pub(crate) fn rewrite_links(src: &str, mut map: impl FnMut(&Link<'_>) -> Option<
     out
 }
 
-/// Rewrite Markdown image links whose target satisfies `map` into embeds.
 #[cfg(test)]
 pub(crate) fn rewrite_images(src: &str, mut map: impl FnMut(&str) -> Option<String>) -> String {
     rewrite_links(src, |l| if l.image { map(&l.dest).map(|n| format!("![[{n}]]")) } else { None })
 }
 
-/// Reserve a unique `attachments/<name>` for an imported file.
 pub(crate) fn attachment(taken: &mut std::collections::HashSet<String>, name: &str) -> String {
     let name = name.rsplit('/').next().unwrap_or(name);
     let clean: String = name.chars().map(|c| if matches!(c, '[' | ']' | '#' | '^' | '|' | '\\' | ':') { '-' } else { c }).collect();
@@ -727,16 +664,14 @@ mod tests {
         assert_eq!(r.renamed_files.len(), 1);
         let note = vault.read(&NotePath::new("Imported/A.md")).unwrap();
         assert_eq!(note, "see ![[pic 1.png]] and [[pic 1.png|alt]] and ![[other.png]] and [[pic.png.md]]\n");
-        // The same file already there is not copied again, and links stay.
         let vault = Vault::in_memory(&[("Imported/attachments/pic.png", "theirs")]);
         let r = apply(&plan_with(&[("A.md", "![[pic.png]]")], &[("attachments/pic.png", b"theirs")]), &vault, "Imported").unwrap();
-        assert_eq!((r.skipped_files, r.files, r.renamed_files.len()), (1, 0, 0));
+        assert_eq!((r.skipped_files, r.files, r.renamed_files.len()), (1, 0, 0), "the same file is not copied again");
         assert_eq!(vault.read(&NotePath::new("Imported/A.md")).unwrap(), "![[pic.png]]");
     }
 
     #[test]
     fn notes_are_created_never_overwritten() {
-        // A note that appears between the check and the write is kept.
         let vault = Vault::in_memory(&[]);
         assert!(vault.write_if(&NotePath::new("N.md"), None, "first").unwrap());
         assert!(!vault.write_if(&NotePath::new("N.md"), None, "second").unwrap());
@@ -751,7 +686,6 @@ mod tests {
         let vault = Vault::in_memory(&[("Journal/Old.md", "old")]);
         lock_folder(&vault, "Journal", Some("a passphrase for the test"), Kdf::TEST, 1).unwrap();
         let plan = plan_with(&[("New.md", "MARKER-secret ![[p.png]]")], &[("attachments/p.png", b"MARKER-pic")]);
-        // Open (the vault that locked it holds the key): notes and attachments are sealed.
         let r = apply(&plan, &vault, "Journal").unwrap();
         assert_eq!((r.notes, r.files), (1, 1));
         assert_eq!(vault.read(&NotePath::new("Journal/New.md")).unwrap(), "MARKER-secret ![[p.png]]");
@@ -763,15 +697,13 @@ mod tests {
             let b = vault.storage().read_bytes(p).unwrap();
             assert!(!b.windows(6).any(|w| w == b"MARKER"), "{p} holds plain text");
         }
-        // Locked: nothing is written, and the error says why.
         assert!(vault.lock_folder_now("Journal"));
         let before = vault.storage().list().unwrap().len();
         let err = apply(&plan, &vault, "Journal").unwrap_err();
         assert!(err.contains("locked"), "{err}");
         assert_eq!(vault.storage().list().unwrap().len(), before);
-        // A plan whose own paths reach a locked folder from the vault root is refused too.
-        let p2 = plan_with(&[("Journal/Sneaky.md", "x"), ("Fine.md", "y")], &[]);
-        assert!(apply(&p2, &vault, "").is_err());
+        let reaches_a_locked_folder_from_the_root = plan_with(&[("Journal/Sneaky.md", "x"), ("Fine.md", "y")], &[]);
+        assert!(apply(&reaches_a_locked_folder_from_the_root, &vault, "").is_err());
         assert!(!vault.exists(&NotePath::new("Fine.md")), "refused before the first write");
     }
 

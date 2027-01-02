@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.10 integration: `quire-cli sync` and `quire-cli serve --sync` against
-//! a real Quire Sync server (started in this process), in both editions.
-//! A laptop and a headless server sync through it; `serve` shows the notes
-//! (with a voice note and a drawing) behind its Beta sign-in, answers MCP
-//! `ask` with the nearest passages on `/mcp`, and sends a change made on
-//! the server back to the laptop.
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -49,8 +43,7 @@ impl Env {
         self.dir.path().join(p)
     }
 
-    /// `quire-cli` as device `who` (each device has its own config).
-    fn cmd(&self, who: &str, args: &[&str]) -> Command {
+    fn cmd_with_the_config_of(&self, who: &str, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_quire-cli"));
         c.args(args)
             .env("HOME", self.path(&format!("{who}-home")))
@@ -65,7 +58,7 @@ impl Env {
     }
 
     fn run(&self, who: &str, args: &[&str]) -> String {
-        let out: Output = self.cmd(who, args).output().unwrap();
+        let out: Output = self.cmd_with_the_config_of(who, args).output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "{args:?}: {text}");
         text
@@ -94,21 +87,19 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// Starts `serve --sync` for `vault` and returns it with its port. A port found
-/// free a moment ago can be taken by another test or process before `serve`
-/// binds it (`serve` has no "pick one" mode), so a start that fails because the
-/// port is in use is retried on a new port instead of failing the test.
-fn start_serve(env: &Env, vault: &str) -> (Serve, u16) {
+const STARTS_BEFORE_GIVING_UP_ON_A_FREE_PORT: usize = 8;
+
+fn start_serve_retrying_when_the_port_was_taken(env: &Env, vault: &str) -> (ServeStoppedOnDrop, u16) {
     let mut last = String::new();
-    for _ in 0..8 {
+    for _ in 0..STARTS_BEFORE_GIVING_UP_ON_A_FREE_PORT {
         let port = free_port();
         let child = env
-            .cmd("srv", &["serve", vault, "--sync", "--poll", "5s", "--port", &port.to_string()])
+            .cmd_with_the_config_of("srv", &["serve", vault, "--sync", "--poll", "5s", "--port", &port.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut serve = Serve(child);
+        let mut serve = ServeStoppedOnDrop(child);
         let base = format!("http://127.0.0.1:{port}");
         let start = Instant::now();
         loop {
@@ -131,12 +122,10 @@ fn start_serve(env: &Env, vault: &str) -> (Serve, u16) {
     panic!("serve never got a port: {last}");
 }
 
-/// A `serve` process this test started; stopped with SIGTERM when dropped.
-struct Serve(Child);
+struct ServeStoppedOnDrop(Child);
 
-impl Serve {
-    /// Fails the test with what `serve` said if it has stopped.
-    fn check(&mut self) {
+impl ServeStoppedOnDrop {
+    fn fail_if_it_stopped(&mut self) {
         if let Some(status) = self.0.try_wait().unwrap() {
             let mut said = String::new();
             if let Some(e) = self.0.stderr.as_mut() {
@@ -147,7 +136,7 @@ impl Serve {
     }
 }
 
-impl Drop for Serve {
+impl Drop for ServeStoppedOnDrop {
     fn drop(&mut self) {
         let _ = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status();
         let start = Instant::now();
@@ -209,7 +198,6 @@ fn sync_and_serve_through_a_quire_sync_server() {
         &["sync", "join", l, "--server", &server, "--create", "--recovery-key-file", key.to_str().unwrap(), "--device", "laptop"],
     );
     env.run("laptop", &["sync", "once", l]);
-    // The server holds Work/ only.
     env.run("srv", &["sync", "join", h, "--server", &server, "--device", "home server", "--only", "Work", "--only", "attachments"]);
     env.run("srv", &["serve", "passwd"]);
     let created = env.run("srv", &["mcp", "token", "create", "--name", "agent", "--scope", "notes:read,notes:ask"]);
@@ -223,15 +211,14 @@ fn sync_and_serve_through_a_quire_sync_server() {
     let help = env.run("srv", &["serve", "--help"]);
     assert!(help.contains("Beta, for self-hosters") && help.contains("decrypted copy"), "{help}");
 
-    let (mut serve, port) = start_serve(&env, h);
+    let (mut serve, port) = start_serve_retrying_when_the_port_was_taken(&env, h);
     let base = format!("http://127.0.0.1:{port}");
     wait_for("serve --sync brings the notes", || {
-        serve.check();
+        serve.fail_if_it_stopped();
         home.join("Work/Launch.md").exists() && home.join("attachments/Voice note 2026-11-05 153012.wav").exists()
     });
     assert!(!home.join("Home/Garden.md").exists(), "outside the selection");
 
-    // The web app: Beta sign-in, then the note with its recording and drawing.
     let mut res = agent().get(&format!("{base}/login")).call().unwrap();
     let cookie = res
         .headers()
@@ -259,14 +246,13 @@ fn sync_and_serve_through_a_quire_sync_server() {
         .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
         .collect::<Vec<_>>()
         .join("; ");
-    // The note sync brought a moment ago is served (read from the file).
     let mut note = String::new();
     let start = Instant::now();
     while !note.contains("data:image/svg+xml") {
         assert!(start.elapsed() < Duration::from_mins(2), "timed out waiting for the note: {note}");
         let mut res = agent().get(&format!("{base}/n/Work/Launch.md")).header("Cookie", &session).call().unwrap();
-        // Not written yet is a 404 for a moment; only the final page must be a 200.
-        if res.status().as_u16() == 200 {
+        let written_already = res.status().as_u16() == 200;
+        if written_already {
             note = res.body_mut().read_to_string().unwrap();
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -279,9 +265,6 @@ fn sync_and_serve_through_a_quire_sync_server() {
     assert!(note.contains("<img src=\"data:image/svg+xml;base64,"), "the drawing is a picture: {note}");
     assert!(note.contains("<footer class=\"foot\"><span class=\"beta\">Beta</span>"), "{note}");
 
-    // MCP on the same port: `ask` answers, and abstains with the nearest passages.
-    // The page above reads the file, not the index: the index takes the synced note in when the
-    // file watcher passes it on, a moment later. Wait until a search finds the note.
     let start = Instant::now();
     loop {
         let r = mcp(&base, &token, "tools/call", Some("search"), &json!({"name": "search", "arguments": {"query": "launch"}}));
@@ -307,7 +290,6 @@ fn sync_and_serve_through_a_quire_sync_server() {
     assert!(out["citations"].as_array().unwrap().is_empty(), "{r}");
     assert!(out.get("nearest").is_some_and(Value::is_array), "{r}");
 
-    // A change made on the server goes back to the laptop (the watcher nudges the sync).
     std::fs::write(home.join("Work/Server note.md"), "# Server note\n\nWritten on the home server.\n").unwrap();
     wait_for("the laptop gets the server's note", || {
         env.run("laptop", &["sync", "once", l]);
@@ -318,13 +300,8 @@ fn sync_and_serve_through_a_quire_sync_server() {
     assert!(status.contains("Folders: only"), "{status}");
 }
 
-/// 0.10: an agent writes through `serve --sync` on a headless server; its
-/// suggestion reaches the laptop with "Also sync vault settings and review
-/// history" on, is decided there, and the server learns the outcome
-/// without applying it a second time. The server's run shows on the
-/// laptop and is undone from there.
 #[test]
-fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
+fn an_agent_on_the_server_is_reviewed_and_undone_on_the_laptop() {
     let env = Env { dir: tempfile::tempdir().unwrap() };
     let server = sync_server();
     let (laptop, home) = (env.path("laptop"), env.path("home-server"));
@@ -339,9 +316,8 @@ fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
         "laptop",
         &["sync", "join", l, "--server", &server, "--create", "--recovery-key-file", key.to_str().unwrap(), "--device", "laptop"],
     );
-    // Off by default: nothing about review history is written.
     env.run("laptop", &["sync", "once", l]);
-    assert!(!laptop.join(".quire/shared/agent").exists());
+    assert!(!laptop.join(".quire/shared/agent").exists(), "review history is off by default");
     let shared = env.run("laptop", &["sync", "share", l, "on"]);
     assert!(shared.contains("review history"), "{shared}");
     env.run("laptop", &["sync", "once", l]);
@@ -354,15 +330,13 @@ fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
         .unwrap()
         .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
         .to_string();
-    let (mut serve, port) = start_serve(&env, h);
+    let (mut serve, port) = start_serve_retrying_when_the_port_was_taken(&env, h);
     let base = format!("http://127.0.0.1:{port}");
     wait_for("serve --sync brings the note and turns sharing on", || {
-        serve.check();
+        serve.fail_if_it_stopped();
         home.join("Launch.md").exists() && env.run("srv", &["sync", "status", h]).contains("review history sync too")
     });
 
-    // The agent on the server: a suggestion for the person's note, and a
-    // new page in its own folder (written at once).
     let r = mcp(
         &base,
         &token,
@@ -381,13 +355,11 @@ fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
     assert_eq!(r["result"]["isError"], json!(false), "{r}");
     assert_eq!(std::fs::read_to_string(home.join("Launch.md")).unwrap(), note, "the note on the server is untouched");
 
-    // The laptop gets the suggestion, from the server.
     let mut waiting = String::new();
     wait_for("the suggestion reaches the laptop", || {
-        serve.check();
+        serve.fail_if_it_stopped();
         env.run("laptop", &["sync", "once", l]);
         waiting = env.run("laptop", &["agent", "proposals", l]);
-        // The name is the server's own claim, shown with its id.
         waiting.contains("on “home server” (self-reported name, device d_")
     });
     let id = waiting.split_whitespace().find(|w| w.starts_with("p_")).unwrap().to_string();
@@ -396,18 +368,20 @@ fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
     assert!(std::fs::read_to_string(laptop.join("Launch.md")).unwrap().contains("Bring snacks and water."));
     env.run("laptop", &["sync", "once", l]);
 
-    // The server learns it: resolved there, the text there once (by note sync).
     wait_for("the server sees it resolved", || {
-        serve.check();
+        serve.fail_if_it_stopped();
         env.run("laptop", &["sync", "once", l]);
         env.run("srv", &["agent", "proposals", h]).contains("No suggested changes waiting")
             && std::fs::read_to_string(home.join("Launch.md")).unwrap().contains("water")
     });
     let all = env.run("srv", &["agent", "proposals", h, "--all"]);
     assert!(all.contains(&id) && all.contains("applied"), "{all}");
-    assert_eq!(std::fs::read_to_string(home.join("Launch.md")).unwrap().matches("Bring snacks and water.").count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(home.join("Launch.md")).unwrap().matches("Bring snacks and water.").count(),
+        1,
+        "note sync brought it; it is not applied twice"
+    );
 
-    // The server's run on the laptop: listed with the device, and undone there.
     let log = env.run("laptop", &["agent", "log", l]);
     assert!(log.contains("[on “home server” (self-reported name, device d_") && log.contains("wiki/Venue.md"), "{log}");
     let actor =
@@ -421,7 +395,7 @@ fn an_agent_on_the_server_is_reviewed_on_the_laptop() {
     assert!(!laptop.join("wiki/Venue.md").exists(), "{undo}");
     env.run("laptop", &["sync", "once", l]);
     wait_for("the undo reaches the server", || {
-        serve.check();
+        serve.fail_if_it_stopped();
         !home.join("wiki/Venue.md").exists()
     });
 }

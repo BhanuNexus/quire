@@ -1,27 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Spaced repetition (`docs/design/0.9.md` §E.6): review logs, card state and the FSRS-6
-//! scheduler.
-//!
-//! Each device appends its reviews to `.quire/shared/srs/<device-id>.jsonl`,
-//! one [`ReviewEvent`] per line (docs/formats/srs.md). Card state is never
-//! stored: [`replay`] works it out from every device's events in
-//! `(at, device)` order, so every device gets the same answer.
-//!
-//! The scheduler is FSRS-6 with its default parameters and a target
-//! retention of 0.9, written to match the `fsrs` crate (checked against it
-//! on 10,000 seeded review histories in the tests). Elapsed time counts
-//! whole days between reviews (`floor(Δms / 1 day)`), which needs no time
-//! zone, so two devices in different zones replay the same way.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hash::fnv1a;
+
 pub const SRS_DIR: &str = ".quire/shared/srs";
 pub const REVIEW_LOG_VERSION: u32 = 1;
 
-/// Again, Hard, Good, Easy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub enum Rating {
@@ -77,24 +65,17 @@ impl From<Rating> for u8 {
     }
 }
 
-/// One line of a device's log: a review, or a card's id changing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewEvent {
     pub v: u32,
-    /// `k_` + hash of the question, or the card's `^id`.
     pub card: String,
-    /// The note, vault-relative.
     pub note: String,
-    /// Unix ms.
     pub at: i64,
-    /// The answer; absent on a rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<Rating>,
-    /// Whole days since the card's previous review, as the device saw it.
     #[serde(default)]
     pub elapsed_days: f64,
     pub device: String,
-    /// A rename: the card's previous id; its history continues as `card`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(flatten)]
@@ -130,13 +111,11 @@ impl ReviewEvent {
         }
     }
 
-    /// The event as one log line (no newline).
     pub fn to_line(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
 }
 
-/// Parse a log, skipping lines that are unreadable or from a newer version.
 pub fn parse_log(text: &str) -> Vec<ReviewEvent> {
     text.lines()
         .filter_map(|l| serde_json::from_str::<ReviewEvent>(l).ok())
@@ -144,47 +123,36 @@ pub fn parse_log(text: &str) -> Vec<ReviewEvent> {
         .collect()
 }
 
-/// Every device's events in replay order: by time, then device.
 pub fn merge_logs(logs: Vec<Vec<ReviewEvent>>) -> Vec<ReviewEvent> {
     let mut all: Vec<ReviewEvent> = logs.into_iter().flatten().collect();
     all.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.device.cmp(&b.device)));
     all
 }
 
-// ------------------------------------------------------------------ FSRS-6
-
-/// FSRS-6 default parameters (the `fsrs` crate's `DEFAULT_PARAMETERS`).
 pub const DEFAULT_W: [f64; 21] = [
     0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729,
     0.5425, 0.0912, 0.0658, 0.1542,
 ];
-/// The share of cards you should still remember when they come due.
 pub const RETENTION: f64 = 0.9;
 const S_MIN: f64 = 0.001;
 const S_MAX: f64 = 36500.0;
 const D_MIN: f64 = 1.0;
 const D_MAX: f64 = 10.0;
 const DAY_MS: i64 = 86_400_000;
-/// An "Again" card comes back in the same session after this long.
 pub const RELEARN_MS: i64 = 10 * 60 * 1000;
 
-/// What FSRS knows about a card's memory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Memory {
-    /// Days until recall probability falls to 90 %.
     pub stability: f64,
-    /// 1 (easy) … 10 (hard).
     pub difficulty: f64,
 }
 
-/// Probability of recall after `t` days at stability `s`.
 pub fn retrievability(w: &[f64; 21], t: f64, s: f64) -> f64 {
     let decay = -w[20];
     let factor = 0.9f64.powf(1.0 / decay) - 1.0;
     (t / s * factor + 1.0).powf(decay)
 }
 
-/// Days until recall probability falls to `retention`.
 pub fn interval(w: &[f64; 21], s: f64, retention: f64) -> f64 {
     let decay = -w[20];
     let factor = 0.9f64.powf(1.0 / decay) - 1.0;
@@ -199,8 +167,6 @@ fn init_difficulty(w: &[f64; 21], g: f64) -> f64 {
     w[4] - (w[5] * (g - 1.0)).exp() + 1.0
 }
 
-/// The memory after answering `rating` `delta_t` whole days after the
-/// previous review (`None`: the first review).
 pub fn step(w: &[f64; 21], prev: Option<Memory>, delta_t: f64, rating: Rating) -> Memory {
     let g = rating.grade();
     let Some(prev) = prev else {
@@ -225,42 +191,33 @@ pub fn step(w: &[f64; 21], prev: Option<Memory>, delta_t: f64, rating: Rating) -
     Memory { stability: new_s.clamp(S_MIN, S_MAX), difficulty: new_d }
 }
 
-/// A card's state, derived from its reviews.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CardState {
     pub memory: Memory,
-    /// Unix ms of the last review.
     pub last_review: i64,
-    /// Unix ms when it is next due.
     pub due: i64,
     pub reviews: u32,
     pub lapses: u32,
     pub last_rating: Rating,
 }
 
-/// Whole days from `a` to `b` (ms).
 pub const fn whole_days(a: i64, b: i64) -> i64 {
     (b - a).div_euclid(DAY_MS)
 }
 
-/// A deterministic number in `[0, 1)` from the card id and review count.
-fn seeded_unit(card: &str, n: u32) -> f64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in card.bytes().chain(n.to_le_bytes()) {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    // splitmix64 finish, then 53 bits.
+fn seeded_between_0_and_1(card: &str, n: u32) -> f64 {
+    let h = splitmix64_finish(fnv1a(card.bytes().chain(n.to_le_bytes())));
+    (h >> (u64::BITS - f64::MANTISSA_DIGITS)) as f64 / (1u64 << f64::MANTISSA_DIGITS) as f64
+}
+
+const fn splitmix64_finish(mut h: u64) -> u64 {
     h ^= h >> 30;
     h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= h >> 27;
     h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^= h >> 31;
-    (h >> 11) as f64 / (1u64 << 53) as f64
+    h ^ (h >> 31)
 }
 
-/// Whole days for an interval, with Anki's fuzz (±5–15 %) seeded by the
-/// card and its review count, so it's the same on every device.
 pub fn fuzzed_days(ivl: f64, card: &str, reviews: u32) -> i64 {
     let ivl = ivl.clamp(1.0, S_MAX);
     if ivl < 2.5 {
@@ -272,10 +229,9 @@ pub fn fuzzed_days(ivl: f64, card: &str, reviews: u32) -> i64 {
     }
     let lo = (ivl - delta).round().max(2.0);
     let hi = (ivl + delta).round().max(lo);
-    (seeded_unit(card, reviews) * (hi - lo + 1.0) + lo).floor().clamp(1.0, S_MAX) as i64
+    (seeded_between_0_and_1(card, reviews) * (hi - lo + 1.0) + lo).floor().clamp(1.0, S_MAX) as i64
 }
 
-/// The state after reviewing `card` at `at` (ms) with `rating`.
 pub fn review(card: &str, prev: Option<&CardState>, at: i64, rating: Rating) -> CardState {
     let w = &DEFAULT_W;
     let delta = prev.map_or(0, |p| whole_days(p.last_review, at).max(0)) as f64;
@@ -290,12 +246,10 @@ pub fn review(card: &str, prev: Option<&CardState>, at: i64, rating: Rating) -> 
     CardState { memory, last_review: at, due, reviews, lapses, last_rating: rating }
 }
 
-/// When the card would next be due for each answer, from `now` (ms).
 pub fn preview(card: &str, prev: Option<&CardState>, now: i64) -> [i64; 4] {
     Rating::ALL.map(|r| review(card, prev, now, r).due - now)
 }
 
-/// A short label for a time span: `10m`, `1d`, `3w`, `4mo`, `1.2y`.
 pub fn span_label(ms: i64) -> String {
     let mins = ms / 60_000;
     let days = ms as f64 / DAY_MS as f64;
@@ -314,7 +268,6 @@ pub fn span_label(ms: i64) -> String {
     }
 }
 
-/// Every card's state from merged events ([`merge_logs`] order).
 pub fn replay(events: &[ReviewEvent]) -> HashMap<String, CardState> {
     let mut out: HashMap<String, CardState> = HashMap::new();
     for e in events {
@@ -360,7 +313,6 @@ not json"#;
 
     #[test]
     fn first_reviews_match_fsrs_docs() {
-        // The `fsrs` crate documents these for a new card.
         let m = step(&DEFAULT_W, None, 0.0, Rating::Hard);
         assert!((m.stability - 1.2931).abs() < 1e-6 && (m.difficulty - 5.112_170_7).abs() < 1e-5, "{m:?}");
         assert!((step(&DEFAULT_W, None, 0.0, Rating::Easy).difficulty - 1.0).abs() < 1e-9);
@@ -397,7 +349,6 @@ not json"#;
         assert!(spread.len() > 1, "fuzz varies with the review count");
     }
 
-    /// Two devices' logs give the same state whichever order they are read in.
     #[test]
     fn two_devices_replay_identically() {
         let day = DAY_MS;
@@ -417,13 +368,9 @@ not json"#;
         assert_eq!(one, two);
         assert!(!one.contains_key("k_1"), "renamed");
         assert_eq!(one["k_9"].reviews, 4);
-        // Same time, two devices: device order decides (d_a first).
-        assert_eq!(one["k_2"].last_rating, Rating::Good);
+        assert_eq!(one["k_2"].last_rating, Rating::Good, "same time: d_b's review comes after d_a's");
     }
 
-    /// Review logs as 0.13 writes them replay to the same card state and the
-    /// same due dates: the scheduler is Quire's own (the `fsrs` crate is only
-    /// the oracle below), so a new `fsrs` release must not move these.
     #[test]
     fn a_0_13_review_log_schedules_the_same() {
         let phone = r#"{"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1767225600000,"rating":3,"elapsed_days":0.0,"device":"d_phone"}
@@ -439,25 +386,22 @@ not json"#;
         let mut got: Vec<_> =
             state.iter().map(|(k, s)| (k.clone(), s.memory.stability, s.memory.difficulty, s.due, s.reviews, s.lapses)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
-        // Computed by 0.13.3: (card, stability, difficulty, due, reviews, lapses).
-        let want = [
+        let computed_by_0_13_3 = [
             ("cell-wall", 10.811_505_094_558_683, 7.380_074_263_507_19, 1_770_163_200_000, 4, 1),
             ("k_77c1", 7.581_581_696_786_107, 6.772_365_417_380_021, 1_773_100_800_000, 4, 0),
         ];
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(want) {
+        assert_eq!(got.len(), computed_by_0_13_3.len());
+        for (g, w) in got.iter().zip(computed_by_0_13_3) {
             assert_eq!((g.0.as_str(), g.3, g.4, g.5), (w.0, w.3, w.4, w.5));
             assert!((g.1 - w.1).abs() <= 1e-9 * w.1 && (g.2 - w.2).abs() <= 1e-9 * w.2, "{g:?} vs {w:?}");
         }
     }
 
-    /// The oracle: the `fsrs` crate (dev-dependency) agrees on 10,000 histories.
     #[test]
-    fn matches_fsrs_crate() {
-        // FSRS-6 by its 21 parameters: since fsrs 7, `FSRS::new(&[])` means FSRS-7.
+    fn matches_the_fsrs_crate_on_10_000_histories() {
         let w: Vec<f32> = DEFAULT_W.iter().map(|&x| x as f32).collect();
         assert_eq!(w, fsrs::FSRS6_DEFAULT_PARAMETERS, "Quire's parameters are FSRS-6's defaults");
-        let fsrs = fsrs::FSRS::new(&w).expect("FSRS-6 parameters");
+        let fsrs_6 = fsrs::FSRS::new(&w).expect("FSRS-6 parameters");
         let mut seed = 0x853c_49e6_748f_ea9b_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -473,7 +417,7 @@ not json"#;
                 let rating = Rating::ALL[rnd(4) as usize];
                 let delta = if i == 0 { 0 } else { [0, 0, 1, 1, 2, 3, 5, 8, 13, 30, 90, 365][rnd(12) as usize] };
                 ours = Some(step(&DEFAULT_W, ours, f64::from(delta), rating));
-                let next = fsrs.next_states(theirs, RETENTION as f32, delta).expect("valid state");
+                let next = fsrs_6.next_states(theirs, RETENTION as f32, delta).expect("valid state");
                 let st = match rating {
                     Rating::Again => next.again,
                     Rating::Hard => next.hard,

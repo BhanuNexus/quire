@@ -1,25 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Edges derived from naming schemes (0.13), as the Breadcrumbs plugin
-//! makes them: tag notes, folder notes, list notes and Dendron-style names.
-//!
-//! They are built in the same pass as the written typed links
-//! (`LinkGraph::build`), from data the records already hold (tags, paths,
-//! front matter, and the source text of the few notes that are list notes).
-//! A vault with none of these notes does one cheap range lookup per note.
-//!
-//! The front-matter keys are Breadcrumbs v4's, case as written:
-//!
-//! | Key | Meaning |
-//! |---|---|
-//! | `BC-tag-note-tag` | the tag (`#` optional); the note gets an edge to every note tagged with it or a nested tag |
-//! | `BC-tag-note-field` | the edge field (default: the first `down` name) |
-//! | `BC-tag-note-exact` | `true`: only notes with exactly that tag |
-//! | `BC-folder-note-field` | makes the note a folder note: an edge to the other notes of its folder |
-//! | `BC-folder-note-recurse` | `true`: and every folder below |
-//! | `BC-list-note-field` | makes the note a list note: an edge to each link in its lists |
-//! | `BC-list-note-exclude-index` | `true`: no edges from the note to its top-level items |
-//! | `BC-list-note-neighbour-field` | an edge between consecutive items of one list |
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,9 +8,11 @@ use quire_vault::NotePath;
 
 use crate::graph::Resolver;
 use crate::record::NoteRecord;
-use crate::relations::LinkConfig;
+use crate::relations::{DerivedEdge, LinkConfig};
 
-type Edge = crate::relations::DerivedEdge;
+fn edge(from: &NotePath, field: &str, to: &NotePath, origin: &NotePath) -> DerivedEdge {
+    DerivedEdge { from: from.clone(), field: field.to_string(), to: to.clone(), origin: origin.clone() }
+}
 
 fn flag(rec: &NoteRecord, key: &str) -> bool {
     rec.properties.get(key).and_then(|v| v.as_str()).is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
@@ -40,7 +22,6 @@ fn text<'a>(rec: &'a NoteRecord, key: &str) -> Option<&'a str> {
     rec.properties.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Whether the note has any `BC-…` key. `BTreeMap` order makes this one range lookup.
 fn has_bc_keys(rec: &NoteRecord) -> bool {
     rec.properties
         .range::<str, _>((std::ops::Bound::Included("BC-"), std::ops::Bound::Unbounded))
@@ -48,26 +29,23 @@ fn has_bc_keys(rec: &NoteRecord) -> bool {
         .is_some_and(|(k, _)| k.starts_with("BC-"))
 }
 
-/// Every derived edge of the vault, in a fixed order.
 pub(crate) fn derive<'a>(
     records: impl Iterator<Item = &'a NoteRecord> + Clone,
     source: &dyn Fn(&NotePath) -> Option<&'a str>,
     resolver: &Resolver,
     cfg: &LinkConfig,
-) -> Vec<Edge> {
-    let mut out: Vec<Edge> = Vec::new();
+) -> Vec<DerivedEdge> {
+    let mut out: Vec<DerivedEdge> = Vec::new();
     let notes: Vec<&NoteRecord> = records.clone().filter(|r| has_bc_keys(r)).collect();
     let default_field = cfg.field_for(crate::Hier::Down);
     let mut tag_index: Option<BTreeMap<String, Vec<&NoteRecord>>> = None;
     let mut folder_index: Option<BTreeMap<&str, Vec<&NoteRecord>>> = None;
     for rec in &notes {
-        // Tag notes.
         if let Some(tag) = text(rec, "BC-tag-note-tag") {
             let tag = tag.trim_start_matches('#').to_lowercase();
             let field = text(rec, "BC-tag-note-field").map_or_else(|| default_field.clone(), normalize_key);
             let exact = flag(rec, "BC-tag-note-exact");
-            let by_tag = tag_index.get_or_insert_with(|| {
-                // Each tag and its parents (`a/b` is under `a`) to the notes that have it.
+            let by_tag_and_its_parents = tag_index.get_or_insert_with(|| {
                 let mut m: BTreeMap<String, Vec<&NoteRecord>> = BTreeMap::new();
                 for r in records.clone() {
                     for t in &r.tags {
@@ -84,15 +62,14 @@ pub(crate) fn derive<'a>(
                 }
                 m
             });
-            let hits = by_tag.get(&tag).into_iter().flatten();
+            let hits = by_tag_and_its_parents.get(&tag).into_iter().flatten();
             for r in hits {
                 if r.path == rec.path || (exact && !r.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))) {
                     continue;
                 }
-                out.push((rec.path.clone(), field.clone(), r.path.clone(), rec.path.clone()));
+                out.push(edge(&rec.path, &field, &r.path, &rec.path));
             }
         }
-        // Folder notes.
         if let Some(field) = text(rec, "BC-folder-note-field") {
             let field = normalize_key(field);
             let recurse = flag(rec, "BC-folder-note-recurse");
@@ -109,16 +86,10 @@ pub(crate) fn derive<'a>(
             };
             for (f, members) in &*by_folder {
                 if below(f) {
-                    out.extend(
-                        members
-                            .iter()
-                            .filter(|r| r.path != rec.path)
-                            .map(|r| (rec.path.clone(), field.clone(), r.path.clone(), rec.path.clone())),
-                    );
+                    out.extend(members.iter().filter(|r| r.path != rec.path).map(|r| edge(&rec.path, &field, &r.path, &rec.path)));
                 }
             }
         }
-        // List notes.
         if let Some(field) = text(rec, "BC-list-note-field")
             && let Some(src) = source(&rec.path)
         {
@@ -126,7 +97,6 @@ pub(crate) fn derive<'a>(
             list_edges(rec, src, &normalize_key(field), neighbour.as_deref(), flag(rec, "BC-list-note-exclude-index"), resolver, &mut out);
         }
     }
-    // Dendron names: `a.b.c` is under `a.b`.
     let d = &cfg.dendron;
     if d.enabled && !d.delimiter.is_empty() {
         let field = normalize_key(&d.field);
@@ -143,17 +113,16 @@ pub(crate) fn derive<'a>(
                 && !parent.is_empty()
                 && let Some(p) = by_stem.get(&parent.to_lowercase())
             {
-                out.push((r.path.clone(), field.clone(), (*p).clone(), r.path.clone()));
+                out.push(edge(&r.path, &field, p, &r.path));
             }
         }
     }
     out.sort();
-    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
+    out.dedup_by(|a, b| a.from == b.from && a.field == b.field && a.to == b.to);
     out
 }
 
-/// The wikilink target of the first `[[…]]` in `line`, and the text before it.
-fn first_wikilink(line: &str) -> Option<(&str, &str)> {
+fn text_before_and_target_of_first_wikilink(line: &str) -> Option<(&str, &str)> {
     let open = line.find("[[")?;
     let rest = &line[open + 2..];
     let close = rest.find("]]")?;
@@ -162,8 +131,7 @@ fn first_wikilink(line: &str) -> Option<(&str, &str)> {
     (!target.is_empty()).then_some((&line[..open], target))
 }
 
-/// `- `, `* `, `+ ` or `1. ` at the start of a (trimmed) line; the rest.
-fn list_item(trimmed: &str) -> Option<&str> {
+fn after_list_marker(trimmed: &str) -> Option<&str> {
     let t = trimmed.strip_prefix(['-', '*', '+']).or_else(|| {
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
         (digits > 0).then(|| trimmed[digits..].strip_prefix(['.', ')'])).flatten()
@@ -171,20 +139,17 @@ fn list_item(trimmed: &str) -> Option<&str> {
     t.strip_prefix(' ').or_else(|| t.strip_prefix('\t'))
 }
 
-/// The field named before a link (`child [[B]]`, `child:: [[B]]`), if it is one word.
 fn field_prefix(before: &str) -> Option<String> {
     let w = before.trim().trim_end_matches(':').trim();
     (!w.is_empty() && !w.contains(char::is_whitespace) && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))
         .then(|| normalize_key(w))
 }
 
-/// Where the body starts (after the front matter).
 fn body_start(src: &str) -> usize {
     quire_markdown::frontmatter::fences(src).map_or(0, |f| f.body_start())
 }
 
-/// Most list items read from one note (a runaway list stops here).
-const LIST_CAP: usize = 5000;
+const MAX_LIST_ITEMS: usize = 5000;
 
 fn list_edges(
     rec: &NoteRecord,
@@ -193,11 +158,10 @@ fn list_edges(
     neighbour: Option<&str>,
     exclude_index: bool,
     resolver: &Resolver,
-    out: &mut Vec<Edge>,
+    out: &mut Vec<DerivedEdge>,
 ) {
-    // Open items by indent: (indent, note, field of its own edge); and the last note seen per indent, for neighbours.
-    let mut stack: Vec<(usize, NotePath)> = Vec::new();
-    let mut last_at: HashMap<usize, NotePath> = HashMap::new();
+    let mut open_items_by_indent: Vec<(usize, NotePath)> = Vec::new();
+    let mut last_note_at_indent: HashMap<usize, NotePath> = HashMap::new();
     let mut fence: Option<char> = None;
     let mut items = 0;
     for line in src[body_start(src)..].lines() {
@@ -210,36 +174,35 @@ fn list_edges(
             continue;
         }
         let indent = line.chars().take_while(|c| matches!(c, ' ' | '\t')).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
-        let Some(rest) = list_item(trimmed) else {
+        let Some(rest) = after_list_marker(trimmed) else {
             if trimmed.is_empty() {
                 continue;
             }
-            // Text that isn't a list item ends the lists above it.
-            stack.clear();
-            last_at.clear();
+            open_items_by_indent.clear();
+            last_note_at_indent.clear();
             continue;
         };
-        let Some((before, target)) = first_wikilink(rest) else { continue };
+        let Some((before, target)) = text_before_and_target_of_first_wikilink(rest) else { continue };
         let Some(to) = resolver.resolve(target, Some(&rec.path)) else { continue };
         items += 1;
-        if items > LIST_CAP {
+        if items > MAX_LIST_ITEMS {
             break;
         }
         let own = field_prefix(before).unwrap_or_else(|| field.to_string());
-        while stack.last().is_some_and(|(i, _)| *i >= indent) {
-            stack.pop();
+        while open_items_by_indent.last().is_some_and(|(i, _)| *i >= indent) {
+            open_items_by_indent.pop();
         }
-        last_at.retain(|i, _| *i <= indent);
-        match stack.last() {
-            Some((_, parent)) => out.push((parent.clone(), own, to.clone(), rec.path.clone())),
-            None if !exclude_index => out.push((rec.path.clone(), own, to.clone(), rec.path.clone())),
+        last_note_at_indent.retain(|i, _| *i <= indent);
+        match open_items_by_indent.last() {
+            Some((_, parent)) => out.push(edge(parent, &own, &to, &rec.path)),
+            None if !exclude_index => out.push(edge(&rec.path, &own, &to, &rec.path)),
             None => {}
         }
-        if let (Some(n), Some(prev)) = (neighbour, last_at.get(&indent)) {
-            out.push((prev.clone(), n.to_string(), to.clone(), rec.path.clone()));
+        if let (Some(n), Some(prev)) = (neighbour, last_note_at_indent.get(&indent)) {
+            out.push(edge(prev, n, &to, &rec.path));
         }
-        last_at.insert(indent, to.clone());
-        stack.push((indent, to));
+        last_note_at_indent.insert(indent, to.clone());
+        open_items_by_indent.push((indent, to));
     }
 }
 
@@ -257,7 +220,7 @@ mod tests {
         let src: HashMap<NotePath, &str> = rs.iter().map(|(r, s)| (r.path.clone(), s.as_str())).collect();
         derive(rs.iter().map(|(r, _)| r), &|p| src.get(p).copied(), &resolver, cfg)
             .into_iter()
-            .map(|(a, f, b, _)| (a.as_str().to_string(), f, b.as_str().to_string()))
+            .map(|d| (d.from.as_str().to_string(), d.field, d.to.as_str().to_string()))
             .collect()
     }
 

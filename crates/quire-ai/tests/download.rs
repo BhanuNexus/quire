@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The downloader against a loopback server that speaks `Range`: a download
-//! resumes after a forced disconnect,
-//! a wrong hash is rejected (after one retry), Pause keeps the part and
-//! Cancel deletes it, a mirror keeps the path, and "Install from file…"
-//! matches files by hash.
 #![cfg(feature = "client")]
 #![allow(
     clippy::unwrap_used,
@@ -28,22 +23,14 @@ use quire_ai::download::{
 
 #[derive(Clone, Copy)]
 enum Behaviour {
-    /// Serve the file (honouring Range).
     Ok,
-    /// Send this many bytes of the body, then drop the connection.
-    DropAfter(usize),
-    /// Serve different bytes of the same length.
-    Corrupt,
-    /// Send slowly, 4 KB every 50 ms.
-    Slow,
-    /// Ignore Range: always 200 and the whole file.
-    NoRange,
-    /// Answer with this status and no body.
+    DropAfterBytes(usize),
+    WrongBytesOfTheSameLength,
+    FourKibEvery50Ms,
+    IgnoreRange,
     Status(u16),
 }
 
-/// Serves `body` at any path, one behaviour per request; sends each
-/// request's path and Range header back.
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
 fn server(body: Vec<u8>, plan: Vec<Behaviour>) -> (String, mpsc::Receiver<(String, Option<String>)>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -73,11 +60,11 @@ fn server(body: Vec<u8>, plan: Vec<Behaviour>) -> (String, mpsc::Receiver<(Strin
                 continue;
             }
             let data: Vec<u8> = match b {
-                Behaviour::Corrupt => body.iter().map(|x| x ^ 0xff).collect(),
+                Behaviour::WrongBytesOfTheSameLength => body.iter().map(|x| x ^ 0xff).collect(),
                 _ => body.clone(),
             };
             let start = match (b, &range) {
-                (Behaviour::NoRange, _) | (_, None) => None,
+                (Behaviour::IgnoreRange, _) | (_, None) => None,
                 (_, Some(r)) => r.trim_start_matches("bytes=").trim_end_matches('-').parse::<usize>().ok(),
             };
             let (status, slice) = match start {
@@ -94,12 +81,12 @@ fn server(body: Vec<u8>, plan: Vec<Behaviour>) -> (String, mpsc::Receiver<(Strin
                 slice.len()
             );
             match b {
-                Behaviour::DropAfter(n) => {
+                Behaviour::DropAfterBytes(n) => {
                     let _ = s.write_all(&slice[..n.min(slice.len())]);
                     let _ = s.flush();
                     drop(s);
                 }
-                Behaviour::Slow => {
+                Behaviour::FourKibEvery50Ms => {
                     for chunk in slice.chunks(4096) {
                         if s.write_all(chunk).is_err() {
                             break;
@@ -147,7 +134,7 @@ fn installed(models: &Path, e: &CatalogEntry) -> bool {
 #[test]
 fn resumes_with_range_after_a_dropped_connection() {
     let body = data(300_000);
-    let (addr, seen) = server(body.clone(), vec![Behaviour::DropAfter(120_000), Behaviour::Ok]);
+    let (addr, seen) = server(body.clone(), vec![Behaviour::DropAfterBytes(120_000), Behaviour::Ok]);
     let e = entry("m", &format!("{addr}/org/model/resolve/abc/model.bin"), &body);
     let models = tempfile::tempdir().unwrap();
     let d = Downloader::new("");
@@ -172,14 +159,13 @@ fn resumes_with_range_after_a_dropped_connection() {
     assert!(installed(models.path(), &e));
     assert_eq!(std::fs::read(models.path().join("m/model.bin")).unwrap(), body);
     assert!(!models.path().join("m/model.bin.part").exists());
-    // Already installed: nothing is fetched again (the server has no more answers).
-    d.fetch(&e, models.path(), &Control::new(), &mut |_| {}).unwrap();
+    d.fetch(&e, models.path(), &Control::new(), &mut |_| {}).expect("installed: nothing is fetched, the server has no more answers");
 }
 
 #[test]
 fn a_server_that_ignores_range_restarts_cleanly() {
     let body = data(100_000);
-    let (addr, _seen) = server(body.clone(), vec![Behaviour::DropAfter(30_000), Behaviour::NoRange]);
+    let (addr, _seen) = server(body.clone(), vec![Behaviour::DropAfterBytes(30_000), Behaviour::IgnoreRange]);
     let e = entry("m", &format!("{addr}/model.bin"), &body);
     let models = tempfile::tempdir().unwrap();
     let d = Downloader::new("");
@@ -191,7 +177,7 @@ fn a_server_that_ignores_range_restarts_cleanly() {
 #[test]
 fn a_wrong_hash_is_retried_once_then_rejected() {
     let body = data(50_000);
-    let (addr, seen) = server(body.clone(), vec![Behaviour::Corrupt, Behaviour::Corrupt]);
+    let (addr, seen) = server(body.clone(), vec![Behaviour::WrongBytesOfTheSameLength, Behaviour::WrongBytesOfTheSameLength]);
     let e = entry("m", &format!("{addr}/model.bin"), &body);
     let models = tempfile::tempdir().unwrap();
     let r = Downloader::new("").fetch(&e, models.path(), &Control::new(), &mut |_| {});
@@ -202,20 +188,16 @@ fn a_wrong_hash_is_retried_once_then_rejected() {
     assert!(!installed(models.path(), &e));
 }
 
-/// A pinned file that is gone at its source (404 or 410): one request, no
-/// retry, the part deleted, nothing recorded, and the one message.
 #[test]
 fn a_file_gone_at_its_source_stops_at_once_with_one_message() {
     for code in [404, 410] {
         let body = data(50_000);
-        let (addr, seen) = server(body.clone(), vec![Behaviour::DropAfter(20_000), Behaviour::Status(code), Behaviour::Ok]);
+        let (addr, seen) = server(body.clone(), vec![Behaviour::DropAfterBytes(20_000), Behaviour::Status(code), Behaviour::Ok]);
         let e = entry("m", &format!("{addr}/model.bin"), &body);
         let models = tempfile::tempdir().unwrap();
         let d = Downloader::new("");
-        // A first, dropped attempt leaves a part behind…
         assert!(d.fetch(&e, models.path(), &Control::new(), &mut |_| {}).is_err());
         assert!(models.path().join("m/model.bin.part").exists());
-        // …then the source answers 404/410.
         let r = d.fetch(&e, models.path(), &Control::new(), &mut |_| {});
         assert_eq!(r, Err(DownloadError::Gone { model: "Test".into(), file: "model.bin".into() }), "{code}");
         assert_eq!(
@@ -227,9 +209,6 @@ fn a_file_gone_at_its_source_stops_at_once_with_one_message() {
     }
 }
 
-/// A model's files are checked before each load: the size and time recorded
-/// at download suffice; a file touched but unchanged is hashed again and
-/// accepted; a file swapped for other bytes is refused.
 #[test]
 fn a_swapped_model_file_is_refused_before_it_loads() {
     let body = data(60_000);
@@ -242,18 +221,15 @@ fn a_swapped_model_file_is_refused_before_it_loads() {
     let recorded = stamp(models.path());
     assert_eq!(recorded.size, 60_000, "the download records its stamp");
     assert_eq!(verify_for_load(models.path(), &e), Ok(()));
-    // Touched, same bytes: hashed again, accepted, the new time recorded.
     let later = std::time::SystemTime::now() + Duration::from_hours(1);
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
     assert_eq!(verify_for_load(models.path(), &e), Ok(()));
-    assert_ne!(stamp(models.path()).mtime_ms, recorded.mtime_ms);
-    // Swapped for other bytes of the same size: refused, whatever the time says.
-    let mut other = body;
-    other[100] ^= 0xff;
-    std::fs::write(&file, &other).unwrap();
+    assert_ne!(stamp(models.path()).mtime_ms, recorded.mtime_ms, "touched, same bytes: accepted and the new time recorded");
+    let mut same_size_other_bytes = body;
+    same_size_other_bytes[100] ^= 0xff;
+    std::fs::write(&file, &same_size_other_bytes).unwrap();
     let err = verify_for_load(models.path(), &e).unwrap_err();
     assert!(err.contains("changed on this computer") && err.contains("download it again"), "{err}");
-    // Removed, or never installed: refused.
     std::fs::remove_file(&file).unwrap();
     assert!(verify_for_load(models.path(), &e).is_err());
     assert!(verify_for_load(tempfile::tempdir().unwrap().path(), &e).unwrap_err().contains("isn't installed"));
@@ -262,7 +238,7 @@ fn a_swapped_model_file_is_refused_before_it_loads() {
 #[test]
 fn pause_keeps_the_part_and_cancel_deletes_it() {
     let body = data(400_000);
-    let (addr, _seen) = server(body.clone(), vec![Behaviour::Slow, Behaviour::Slow]);
+    let (addr, _seen) = server(body.clone(), vec![Behaviour::FourKibEvery50Ms, Behaviour::FourKibEvery50Ms]);
     let e = entry("m", &format!("{addr}/model.bin"), &body);
     let models = tempfile::tempdir().unwrap();
     let d = Downloader::new("");
@@ -316,11 +292,10 @@ fn install_from_file_matches_by_hash() {
     assert!(installed(&models, &e));
     quire_ai::download::delete(&models, "bge").unwrap();
     assert!(!installed(&models, &e) && !models.join("bge").exists());
-    // Refused before copying: nothing is left behind and nothing recorded.
     let good = tmp.path().join("downloaded.bin");
     let r = install_from_files_if(&catalog, &[good], &models, &mut |e| Err(format!("{} refused", e.id)));
     assert!(matches!(&r[0], Installed1::Failed { error, .. } if error == "bge refused"), "{r:?}");
-    assert!(!models.join("bge").exists() && !installed(&models, &e));
+    assert!(!models.join("bge").exists() && !installed(&models, &e), "refused before copying: nothing is left behind");
 }
 
 #[test]
@@ -340,16 +315,14 @@ fn the_engine_is_unpacked_and_checked_against_its_binary_hash() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&bin).unwrap().permissions().mode() & 0o111, 0o111, "executable");
     }
-    // A .gz whose content isn't the pinned binary is refused.
     let models2 = tempfile::tempdir().unwrap();
-    let mut bad = e.clone();
-    bad.other.insert(quire_ai::catalog::BINARY_SHA256.into(), "0".repeat(64).into());
-    let r = Downloader::new("").fetch(&bad, models2.path(), &Control::new(), &mut |_| {});
+    let mut not_the_pinned_binary = e.clone();
+    not_the_pinned_binary.other.insert(quire_ai::catalog::BINARY_SHA256.into(), "0".repeat(64).into());
+    let r = Downloader::new("").fetch(&not_the_pinned_binary, models2.path(), &Control::new(), &mut |_| {});
     assert!(matches!(r, Err(DownloadError::Checksum { .. })), "{r:?}");
     assert!(!models2.path().join("engine").join(quire_ai::engine::ENGINE_BIN).exists());
 }
 
-/// The release asset is gzip (flate2 is already a dependency of quire-ai).
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
 fn gzip(data: &[u8]) -> Vec<u8> {
     use std::io::Write as _;

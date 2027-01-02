@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Live-highlighting: turn Markdown source into flat, non-overlapping
-//! [`StyleRun`]s that a UI can paint directly.
-//!
-//! Spans from the `CommonMark` parser nest (a link inside bold inside a
-//! heading); a sweep over span boundaries flattens them into runs whose
-//! [`Style`] is the union of every span covering that byte range.
 
 use std::ops::Range;
 
@@ -13,10 +7,8 @@ use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use crate::scan::{Inline, scan_with, verbatim_ranges};
 
-/// Combined style for a run of text. Plain data so frontends map it to fonts/colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Style {
-    /// 1–6 for headings, 0 otherwise.
     pub heading: u8,
     pub strong: bool,
     pub emphasis: bool,
@@ -31,9 +23,7 @@ pub struct Style {
     pub task_done: bool,
     pub math: bool,
     pub front_matter: bool,
-    /// Syntax punctuation (`#`, `**`, `](url)`, list bullets…) — usually dimmed.
     pub marker: bool,
-    /// A merge-conflict marker line (`<<<<<<<`, `=======`, `>>>>>>>`).
     pub conflict: bool,
 }
 
@@ -106,7 +96,6 @@ impl Collector<'_> {
         }
     }
 
-    /// Mark a literal prefix (e.g. `**`) at `at` and the matching suffix before `end`.
     fn mark_delims(&mut self, range: &Range<usize>, open: usize, close: usize) {
         self.push(range.start..range.start + open, Kind::Marker);
         if range.end >= close {
@@ -115,7 +104,6 @@ impl Collector<'_> {
     }
 }
 
-/// Compute style runs for `src`. Unstyled gaps are omitted.
 pub fn highlight(src: &str) -> Vec<StyleRun> {
     let mut c = Collector { src, spans: Vec::with_capacity(src.len() / 16) };
     let mut item_stack: Vec<Range<usize>> = Vec::new();
@@ -131,9 +119,8 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
                 if hashes > 0 {
                     let ws = text[hashes..].bytes().take_while(|&b| b == b' ' || b == b'\t').count();
                     c.push(range.start..range.start + hashes + ws, Kind::Marker);
-                } else if let Some(nl) = text.trim_end().rfind('\n') {
-                    // Setext underline.
-                    c.push(range.start + nl..range.end, Kind::Marker);
+                } else if let Some(setext_underline) = text.trim_end().rfind('\n') {
+                    c.push(range.start + setext_underline..range.end, Kind::Marker);
                 }
             }
             Event::Start(Tag::Strong) => {
@@ -177,7 +164,6 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 c.push(range.clone(), Kind::Quote);
-                // Mark each line's leading `>` run.
                 let mut line_start = range.start;
                 for line in src[range.clone()].split_inclusive('\n') {
                     let lead: usize = line.bytes().take_while(|&b| b == b'>' || b == b' ').count();
@@ -208,9 +194,8 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
             Event::TaskListMarker(done) => {
                 c.push(range.clone(), Kind::Marker);
                 if done && let Some(item) = item_stack.last() {
-                    // Strike the item's own first line, not nested children.
-                    let line_end = src[range.end..item.end].find('\n').map_or(item.end, |n| range.end + n);
-                    c.push(range.end..line_end, Kind::TaskDone);
+                    let own_first_line_end = src[range.end..item.end].find('\n').map_or(item.end, |n| range.end + n);
+                    c.push(range.end..own_first_line_end, Kind::TaskDone);
                 }
             }
             Event::Code(_) => {
@@ -240,7 +225,6 @@ pub fn highlight(src: &str) -> Vec<StyleRun> {
                 if link.alias.is_some()
                     && let Some(bar) = src[range.clone()].find('|')
                 {
-                    // Hide the target, show the alias.
                     c.push(range.start + open..range.start + bar + 1, Kind::Marker);
                 }
             }
@@ -259,13 +243,13 @@ fn flatten(spans: Vec<(Range<usize>, Kind)>) -> Vec<StyleRun> {
     if spans.is_empty() {
         return Vec::new();
     }
-    // (position, is_start, kind). Ends sort before starts at the same position.
     let mut events: Vec<(usize, bool, Kind)> = Vec::with_capacity(spans.len() * 2);
     for (r, k) in spans {
         events.push((r.start, true, k));
         events.push((r.end, false, k));
     }
-    events.sort_by_key(|&(pos, is_start, _)| (pos, is_start));
+    let ends_before_starts = |&(pos, is_start, _): &(usize, bool, Kind)| (pos, is_start);
+    events.sort_by_key(ends_before_starts);
 
     let mut counts = [0u32; SLOTS];
     let mut heading_levels: Vec<u8> = Vec::new();

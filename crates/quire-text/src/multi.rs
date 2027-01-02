@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Multi-cursor editing. Every operation turns a set of selections into one
-//! [`Transaction`] plus the resulting selections, so undo treats a
-//! multi-cursor edit as a single step.
 
 use crate::motion::{next_word_end, prev_word_start, word_at};
 use crate::{Buffer, Change, Selection, Transaction};
 
-/// Sort by position and merge selections that overlap or share a caret.
 pub fn normalize(mut sels: Vec<Selection>) -> Vec<Selection> {
     sels.sort_by_key(|s| (s.start(), s.end()));
     let mut out: Vec<Selection> = Vec::with_capacity(sels.len());
@@ -15,7 +11,6 @@ pub fn normalize(mut sels: Vec<Selection>) -> Vec<Selection> {
         match out.last_mut() {
             Some(last) if s.start() < last.end() || (s.start() == last.end() && (s.is_empty() || last.is_empty())) => {
                 let (start, end) = (last.start().min(s.start()), last.end().max(s.end()));
-                // Keep the direction of the selection that was there first.
                 *last = if last.head >= last.anchor { Selection::new(start, end) } else { Selection::new(end, start) };
             }
             _ => out.push(s),
@@ -24,7 +19,6 @@ pub fn normalize(mut sels: Vec<Selection>) -> Vec<Selection> {
     out
 }
 
-/// Replace each selection with `texts[i]` (or `texts[0]` for all). Carets land after the inserted text.
 pub fn replace_each(sels: &[Selection], texts: &[String]) -> (Transaction, Vec<Selection>) {
     let sels = normalize(sels.to_vec());
     let pick = |i: usize| if texts.len() == sels.len() { &texts[i] } else { &texts[0] };
@@ -65,17 +59,14 @@ fn delete_ranges(buf: &Buffer, sels: &[Selection], range_for: impl Fn(usize) -> 
     Some(replace_each(&ranges, &[String::new()]))
 }
 
-/// Backspace at every cursor (word-wise with `word`).
 pub fn delete_backward(buf: &Buffer, sels: &[Selection], word: bool) -> Option<(Transaction, Vec<Selection>)> {
     delete_ranges(buf, sels, |p| (if word { prev_word_start(buf, p) } else { p.saturating_sub(1) }, p))
 }
 
-/// Delete at every cursor (word-wise with `word`).
 pub fn delete_forward(buf: &Buffer, sels: &[Selection], word: bool) -> Option<(Transaction, Vec<Selection>)> {
     delete_ranges(buf, sels, |p| (p, if word { next_word_end(buf, p) } else { p + 1 }))
 }
 
-/// Ctrl+D: select the word under the newest caret, or add the next occurrence of the selected text.
 pub fn add_next_occurrence(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
     let Some(last) = sels.last().copied() else { return sels.to_vec() };
     if last.is_empty() {
@@ -97,7 +88,6 @@ pub fn add_next_occurrence(buf: &Buffer, sels: &[Selection]) -> Vec<Selection> {
     v
 }
 
-/// Select every occurrence of the current selection (or word under the caret).
 pub fn all_occurrences(buf: &Buffer, sel: Selection) -> Vec<Selection> {
     let range = if sel.is_empty() { word_at(buf, sel.head) } else { sel.range() };
     if range.is_empty() {
@@ -108,7 +98,6 @@ pub fn all_occurrences(buf: &Buffer, sel: Selection) -> Vec<Selection> {
     buf.to_string().match_indices(&needle).map(|(b, _)| buf.byte_to_char(b)).map(|s| Selection::new(s, s + n)).collect()
 }
 
-/// Add a caret on the line above (`dir < 0`) or below at the same column.
 pub fn add_cursor_vertical(buf: &Buffer, sel: Selection, dir: isize) -> Option<Selection> {
     let (line, col) = buf.line_col(sel.head);
     let target = line as isize + dir;

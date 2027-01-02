@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::collections::BTreeSet;
 
-use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+use ra_ap_rustc_lexer::TokenKind;
+
+use crate::rust_code::tokens;
 
 const LICENCE_MARK: &str = "SPDX-";
 
@@ -38,17 +40,14 @@ pub(crate) fn comment_lines(language: Language, source: &str) -> usize {
 
 fn rust_comment_lines(source: &str) -> usize {
     let mut commented = BTreeSet::new();
-    let mut offset = 0;
     let mut line = 0;
     let mut last_code = TokenKind::Eof;
     let mut doc_attribute_may_follow = false;
-    for token in tokenize(source, FrontmatterAllowed::No) {
-        let end = offset + token.len as usize;
-        let text = &source[offset..end];
-        let last_line = line + text.matches('\n').count();
+    for token in tokens(source) {
+        let last_line = line + token.text.matches('\n').count();
         match token.kind {
             TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => {
-                if !text.contains(LICENCE_MARK) {
+                if token.is_removable_comment() {
                     commented.extend(line..=last_line);
                 }
             }
@@ -57,11 +56,10 @@ fn rust_comment_lines(source: &str) -> usize {
                 if doc_attribute_may_follow && kind == TokenKind::Eq {
                     commented.insert(line);
                 }
-                doc_attribute_may_follow = text == "doc" && last_code == TokenKind::OpenBracket;
+                doc_attribute_may_follow = token.text == "doc" && last_code == TokenKind::OpenBracket;
                 last_code = kind;
             }
         }
-        offset = end;
         line = last_line;
     }
     commented.len()

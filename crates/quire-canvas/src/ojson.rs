@@ -1,44 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! JSON that keeps its key order and its numbers as written (0.13).
-//!
-//! Excalidraw writes its files with `JSON.stringify(scene, null, 2)` (the
-//! Obsidian plugin with a tab). To save a drawing so that only what was
-//! edited changes, a value is read with its keys in order, its numbers as
-//! their original text, and written back the way `JSON.stringify` writes
-//! it: the same indent, the same escapes, the same number forms. An
-//! unedited file written back is byte-identical (tested on the fixtures).
-//!
-//! A document also keeps the text of each root member and of each item of
-//! a root array as it was read ([`Doc::write_keeping`]): a part that wasn't
-//! changed is written back as it was, whatever tool wrote it (other
-//! escapes, `1E2`, compact arrays), so only changed parts take
-//! `JSON.stringify`'s form.
-//!
-//! Strings with a lone UTF-16 surrogate (`"\ud800"`) can't be held in a
-//! Rust `String`; such a string is read with U+FFFD in its place. Its text
-//! is kept by the rule above, so it changes only if its element is edited.
 
 use std::fmt::Write as _;
 
-/// A JSON value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     Null,
     Bool(bool),
-    /// A number as written (`120`, `0.5`, `1e-7`).
     Num(Num),
     Str(String),
     Arr(Vec<Self>),
     Obj(Obj),
 }
 
-/// A number, kept as its text so an unedited value is written back as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Num(String);
 
 impl Num {
-    /// A number written the way JavaScript's `String(n)` writes it.
     pub fn from_f64(v: f64) -> Self {
         Self(js_number(v))
     }
@@ -52,7 +30,6 @@ impl Num {
     }
 }
 
-/// An object: its entries in order.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Obj(pub Vec<(String, Json)>);
 
@@ -65,7 +42,6 @@ impl Obj {
         self.0.iter_mut().find(|(key, _)| key == k).map(|(_, v)| v)
     }
 
-    /// Set `k`: in its place when present, else at the end.
     pub fn set(&mut self, k: &str, v: Json) {
         match self.get_mut(k) {
             Some(old) => *old = v,
@@ -108,8 +84,8 @@ impl Obj {
     }
 
     pub fn set_num(&mut self, k: &str, v: f64) {
-        // Unchanged numbers keep their text.
-        if self.num(k).is_some_and(|old| old.to_bits() == v.to_bits()) {
+        let keeps_its_text = self.num(k).is_some_and(|old| old.to_bits() == v.to_bits());
+        if keeps_its_text {
             return;
         }
         self.set(k, Json::num(v));
@@ -168,7 +144,6 @@ impl Json {
         matches!(self, Self::Null)
     }
 
-    /// As a `serde_json` value (for code that reads with serde).
     pub fn to_value(&self) -> serde_json::Value {
         use serde_json::Value;
         match self {
@@ -182,7 +157,6 @@ impl Json {
     }
 }
 
-/// JavaScript's `Number.prototype.toString` for a finite number.
 pub fn js_number(v: f64) -> String {
     if !v.is_finite() {
         return "null".into();
@@ -192,11 +166,9 @@ pub fn js_number(v: f64) -> String {
     }
     let a = v.abs();
     if (1e-6..1e21).contains(&a) {
-        // Rust's Display gives the shortest text that reads back, without an exponent.
         let s = format!("{v}");
         return s.strip_suffix(".0").map_or_else(|| s.clone(), str::to_string);
     }
-    // 1.5e-7, 1e+21
     let s = format!("{v:e}");
     match s.split_once('e') {
         Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
@@ -204,31 +176,21 @@ pub fn js_number(v: f64) -> String {
     }
 }
 
-// ---------------------------------------------------------------- reading
-
-/// Nesting deeper than this is refused (a drawing never comes close).
 const MAX_DEPTH: usize = 200;
 
-/// A JSON document read: the value, the text before it and the text after
-/// it (a final newline), and the indent it was written with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Doc {
     pub value: Json,
     pub before: String,
     pub after: String,
     pub indent: Indent,
-    /// Each root member's text as read: (key, text).
     raw_members: Vec<(String, String)>,
-    /// Each item of a root member that is an array: (key, item texts).
     raw_items: Vec<(String, Vec<String>)>,
 }
 
-/// How a document is indented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Indent {
-    /// `JSON.stringify(v)`: one line.
     Compact,
-    /// `JSON.stringify(v, null, unit)`: `"  "`, `"\t"`…
     Unit(String),
 }
 
@@ -262,9 +224,6 @@ impl Doc {
         })
     }
 
-    /// `root` written in this document's place and indent, keeping the text
-    /// as read of every root member, and every item of a root array, that is
-    /// unchanged (array items are matched by their `id`, else by position).
     pub fn write_keeping(&self, root: &Json) -> String {
         let mut out = self.before.clone();
         let (Json::Obj(new), Json::Obj(old)) = (root, &self.value) else {
@@ -323,7 +282,6 @@ impl Doc {
         out.push(']');
     }
 
-    /// The document written back.
     pub fn write(&self) -> String {
         let mut out = self.before.clone();
         write_value(&mut out, &self.value, &self.indent, 0);
@@ -332,7 +290,6 @@ impl Doc {
     }
 }
 
-/// The indent of the first indented line, or compact.
 fn detect_indent(json: &str) -> Indent {
     let Some(nl) = json.find('\n') else { return Indent::Compact };
     let line = &json[nl + 1..];
@@ -340,7 +297,6 @@ fn detect_indent(json: &str) -> Indent {
     if unit.is_empty() { Indent::Compact } else { Indent::Unit(unit) }
 }
 
-/// Read one JSON value.
 pub fn parse(text: &str) -> Result<Json, String> {
     Doc::parse(text).map(|d| d.value)
 }
@@ -349,11 +305,8 @@ struct Parser<'a> {
     s: &'a [u8],
     text: &'a str,
     i: usize,
-    /// The root member being read.
     key: Option<String>,
-    /// Root members' value spans: (key, start, end).
     members: Vec<(String, usize, usize)>,
-    /// Spans of the items of root members that are arrays.
     items: Vec<(String, usize, usize)>,
 }
 
@@ -498,7 +451,7 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Result<String, String> {
-        self.i += 1; // the opening quote
+        self.i += 1;
         let mut out = String::new();
         loop {
             let start = self.i;
@@ -553,9 +506,6 @@ impl Parser<'_> {
     }
 }
 
-// ---------------------------------------------------------------- writing
-
-/// `JSON.stringify`'s string escapes.
 pub fn write_str(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -585,7 +535,6 @@ fn newline(out: &mut String, indent: &Indent, depth: usize) {
     }
 }
 
-/// Write `v` as `JSON.stringify(v, null, indent)` would, at `depth`.
 pub fn write_value(out: &mut String, v: &Json, indent: &Indent, depth: usize) {
     match v {
         Json::Null => out.push_str("null"),
@@ -626,7 +575,6 @@ pub fn write_value(out: &mut String, v: &Json, indent: &Indent, depth: usize) {
     }
 }
 
-/// `v` as one compact line.
 pub fn to_compact(v: &Json) -> String {
     let mut s = String::new();
     write_value(&mut s, v, &Indent::Compact, 0);
@@ -649,7 +597,6 @@ mod tests {
         }
     }
 
-    /// Parts not changed keep their text, whatever wrote them.
     #[test]
     fn unchanged_parts_keep_their_text() {
         let text = "{\n  \"a\": [\n    {\"id\": \"x\", \"t\": \"n\\u00e9e \\ud800 \\/\", \"n\": 1E2},\n    {\"id\": \"y\", \"n\": 1}\n  ],\n  \"b\": {\"k\":[1,2]}\n}\n";
@@ -701,7 +648,7 @@ mod tests {
         }
         let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         assert!(parse(&deep).is_err());
-        assert_eq!(parse("\"\\ud83d\\ude00 \\ud800x\"").unwrap(), Json::str("😀 \u{FFFD}x"));
+        assert_eq!(parse("\"\\ud83d\\ude00 \\ud800x\"").unwrap(), Json::str("😀 \u{FFFD}x"), "a lone surrogate can't be held");
     }
 
     #[test]

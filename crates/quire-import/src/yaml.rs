@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Writing front matter for imported notes.
 
 pub use quire_markdown::frontmatter::yaml_scalar as scalar;
 use std::fmt::Write as _;
@@ -10,7 +9,6 @@ pub enum Field {
     Many(Vec<String>),
 }
 
-/// A `---` block (with trailing newline), or "" when there are no fields.
 pub fn front_matter(fields: &[(String, Field)]) -> String {
     if fields.is_empty() {
         return String::new();

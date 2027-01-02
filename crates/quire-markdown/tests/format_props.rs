@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Property test for the formatting toggles (0.11 review H3): random notes
-//! built from Markdown pieces, random multi-cursor selections, every
-//! toggle. The only text a toggle may add or take away is markers and
-//! whole fence lines, and toggling twice gives the original back for the
-//! simple toggles.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -16,7 +11,6 @@
 use quire_markdown::format::{self, Edit, Inline, List};
 use quire_text::{Buffer, Selection};
 
-/// A small seeded generator (xorshift), so failures replay.
 struct Rng(u64);
 
 impl Rng {
@@ -78,9 +72,7 @@ const PIECES: &[&str] = &[
     "snake_case",
 ];
 
-/// Well-formed pieces only (no lone markers), for "toggling twice gives
-/// the original back".
-const WELL_FORMED: &[&str] = &[
+const PIECES_WITHOUT_LONE_MARKERS: &[&str] = &[
     "a",
     "bc",
     "word",
@@ -139,16 +131,11 @@ fn selections(rng: &mut Rng, len: usize) -> Vec<Selection> {
         .collect()
 }
 
-/// A fence line as Quire writes them (```` ``` ```` with an info string, or
-/// `$$`). (`~~~` lines are all markers anyway.)
 fn is_fence(line: &str) -> bool {
-    // At the start of the line, as Quire writes them and the pieces make them.
     let t = line.trim_end_matches('\r');
     t == "$$" || (t.starts_with("```") && !t[3..].contains('`'))
 }
 
-/// The text a toggle must keep: lines (with their `\r`) minus fence lines,
-/// minus marker characters.
 fn kept(text: &str) -> Vec<String> {
     text.split('\n')
         .map(|l| if is_fence(l) { String::new() } else { l.trim_end_matches('\r').chars().filter(|c| !"*_~=`$".contains(*c)).collect() })
@@ -156,7 +143,6 @@ fn kept(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A note whose line breaks are all `\r\n` keeps them so.
 fn crlf_kept(text: &str, out: &str) -> bool {
     let lone_lf = |t: &str| t.replace("\r\n", "").contains('\n');
     !text.contains('\n') || lone_lf(text) || !lone_lf(out)
@@ -213,10 +199,9 @@ fn toggles_only_add_or_remove_markup() {
             assert!(crlf_kept(&text, &out), "case {case}: {name} on {text:?} with {sels:?} broke CRLF: {out:?}");
         }
         for (name, f) in OTHERS {
-            // No panic, and every letter of the note is still there, in
-            // order (list numbers and an unlinked URL may go).
             let (out, _) = apply(&text, f(&buf, &sels));
-            if *name == "link" || *name == "numbers" || *name == "bullets" {
+            let may_drop_text = ["link", "numbers", "bullets"].contains(name);
+            if may_drop_text {
                 continue;
             }
             let mut got = out.chars().filter(|c| c.is_alphabetic());
@@ -233,10 +218,9 @@ fn toggling_twice_gives_the_original_back() {
     let mut rng = Rng(0x0011_7066);
     let mut checked = 0;
     for case in 0..20_000 {
-        let text = doc_of(&mut rng, WELL_FORMED);
+        let text = doc_of(&mut rng, PIECES_WITHOUT_LONE_MARKERS);
         let buf = Buffer::from(text.as_str());
         let chars: Vec<char> = text.chars().collect();
-        // The simple case: a caret in a word, or the whole word selected.
         let words: Vec<(usize, usize)> = {
             let mut v = Vec::new();
             let mut i = 0;
@@ -257,26 +241,25 @@ fn toggling_twice_gives_the_original_back() {
             continue;
         }
         let (ws, we) = words[rng.below(words.len())];
-        // Next to other markers (`~~word~~~~`) Markdown can read them either way.
         let marker = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| "*_~=`$\\[]()".contains(*c));
-        if marker(ws.checked_sub(1)) || marker(Some(we)) {
+        let ambiguous_to_markdown = marker(ws.checked_sub(1)) || marker(Some(we));
+        if ambiguous_to_markdown {
             continue;
         }
         let sels = if rng.below(2) == 0 { vec![Selection::cursor(ws + rng.below(we - ws + 1))] } else { vec![Selection::new(ws, we)] };
         for (name, f) in INLINE.iter().chain(&OTHERS[..1]).chain(&OTHERS[3..4]) {
             let (once, after) = apply(&text, f(&buf, &sels));
             let Some(after) = after else { continue };
-            // Only when the first press added markup (wrapped); an unwrap
-            // of `__x__` comes back as `**x**`.
-            if once.chars().count() <= text.chars().count() {
+            let unwrapped = once.chars().count() <= text.chars().count();
+            if unwrapped {
                 continue;
             }
-            // A heading's level is set, not toggled: `#` → `##` → none.
-            if *name == "heading" && buf.line(buf.char_to_line(ws)).starts_with('#') {
+            let level_was_set_not_toggled = *name == "heading" && buf.line(buf.char_to_line(ws)).starts_with('#');
+            if level_was_set_not_toggled {
                 continue;
             }
-            // A fence added to a note with fences of its own may pair with one of those.
-            if name.ends_with("block") && text.split('\n').any(is_fence) {
+            let may_pair_with_its_own_fence = name.ends_with("block") && text.split('\n').any(is_fence);
+            if may_pair_with_its_own_fence {
                 continue;
             }
             let (twice, _) = apply(&once, f(&Buffer::from(once.as_str()), &after));

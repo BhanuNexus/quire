@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task notes: a note that is one task (`docs/design/0.9.md` §E.2, 0.11-tasks §1).
-//!
-//! A note is a task when its front matter says `type: task`, or when its
-//! front-matter tags hold the task tag (`task` by default, as TaskNotes
-//! does). Its properties are read under Quire's names and TaskNotes'
-//! (`time_estimate` or `timeEstimate`, `completion` or `completedDate`, …),
-//! so a vault can move between the two. New values are written under the
-//! name the note already uses, else in the vault's style
-//! (`[tasks] field_names` in vault.toml). See docs/formats/tasks.md.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::recur;
 use crate::time::{self, Style, TimeEntry};
 
-/// A task note property, by meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prop {
     Status,
@@ -31,18 +21,15 @@ pub enum Prop {
     Projects,
     Estimate,
     Entries,
-    /// Minutes logged without sessions (an inline task's total, carried over).
     Spent,
     Completed,
     Created,
     Recurrence,
     Reminder,
-    /// Dates a recurring task was done on.
     CompleteInstances,
 }
 
 impl Prop {
-    /// The names read, Quire's first, then TaskNotes', then older aliases.
     pub const fn names(self) -> &'static [&'static str] {
         match self {
             Self::Status => &["status"],
@@ -63,7 +50,6 @@ impl Prop {
         }
     }
 
-    /// The name a new value is written under, in `style`.
     pub const fn write_name(self, style: Style) -> &'static str {
         match (self, style) {
             (Self::Estimate, Style::TaskNotes) => "timeEstimate",
@@ -76,22 +62,14 @@ impl Prop {
     }
 }
 
-/// `[tasks]` in `.quire/shared/vault.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskPrefs {
-    /// Where "New task…" and "Convert task to note" put notes.
     pub folder: String,
-    /// A note with this tag in its front matter is a task (TaskNotes' default is `task`).
     pub tag: String,
-    /// Status values in order: the kanban's columns. The first is a new task's.
     pub statuses: Vec<String>,
-    /// Statuses that count as done (and which one ticking a task sets: the first).
     pub done_statuses: Vec<String>,
-    /// Tags offered when making a task.
     pub tags: Vec<String>,
-    /// `quire` (`time_entries`, `start`/`end`) or `tasknotes` (`timeEntries`,
-    /// `startTime`/`endTime`, `timeEstimate`, `completedDate`).
     pub field_names: String,
     pub pomodoro: PomodoroPrefs,
     #[serde(flatten)]
@@ -113,17 +91,13 @@ impl Default for TaskPrefs {
     }
 }
 
-/// `[tasks.pomodoro]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PomodoroPrefs {
-    /// Minutes of work.
     pub work: u32,
     pub short_break: u32,
     pub long_break: u32,
-    /// A long break after this many work sessions.
     pub long_every: u32,
-    /// Start the next work session when a break ends.
     pub auto_continue: bool,
 }
 
@@ -133,8 +107,7 @@ impl Default for PomodoroPrefs {
     }
 }
 
-/// Statuses that mean done whatever the vault says (Quire's, TaskNotes', Obsidian's).
-const BUILTIN_DONE: [&str; 7] = ["done", "x", "completed", "complete", "cancelled", "canceled", "closed"];
+const ALWAYS_DONE: [&str; 7] = ["done", "x", "completed", "complete", "cancelled", "canceled", "closed"];
 
 impl TaskPrefs {
     pub fn style(&self) -> Style {
@@ -143,20 +116,17 @@ impl TaskPrefs {
 
     pub fn is_done(&self, status: &str) -> bool {
         let s = status.trim();
-        BUILTIN_DONE.iter().any(|d| d.eq_ignore_ascii_case(s)) || self.done_statuses.iter().any(|d| d.eq_ignore_ascii_case(s))
+        ALWAYS_DONE.iter().any(|d| d.eq_ignore_ascii_case(s)) || self.done_statuses.iter().any(|d| d.eq_ignore_ascii_case(s))
     }
 
-    /// The status ticking a task sets.
     pub fn done_status(&self) -> String {
         self.done_statuses.first().cloned().unwrap_or_else(|| "done".into())
     }
 
-    /// A new (or reopened) task's status.
     pub fn open_status(&self) -> String {
         self.statuses.iter().find(|s| !self.is_done(s)).cloned().unwrap_or_else(|| "todo".into())
     }
 
-    /// The kanban's columns: the configured statuses, then any others found.
     pub fn columns<'a>(&self, found: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut out: Vec<String> = self.statuses.clone();
         for f in found {
@@ -168,26 +138,19 @@ impl TaskPrefs {
     }
 }
 
-/// A task note, read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskNote {
-    /// As the agenda and views use it (the title is its text; offset 0).
     pub task: Task,
-    /// As written (`todo`, `in-progress`); empty when missing.
     pub status: String,
     pub contexts: Vec<String>,
-    /// Links as written (`[[Website]]`).
     pub projects: Vec<String>,
     pub tags: Vec<String>,
-    /// Minutes.
     pub estimate: Option<u32>,
     pub entries: Vec<TimeEntry>,
-    /// Minutes logged without sessions (`time_spent: 1h`).
     pub spent_extra: u32,
 }
 
 impl TaskNote {
-    /// Minutes spent: the sessions (open ones up to `now`) and any extra.
     pub fn spent(&self, now: &Zoned) -> u32 {
         time::total_minutes(&self.entries, now).saturating_add(self.spent_extra)
     }
@@ -201,12 +164,10 @@ fn get_str(props: &BTreeMap<String, Value>, p: Prop) -> Option<String> {
     get(props, p).and_then(|(_, v)| v.as_str()).map(str::to_string).filter(|s| !s.trim().is_empty())
 }
 
-/// The key a note already uses for `p`, else its name in `style`.
 pub fn key_for(props: &BTreeMap<String, Value>, p: Prop, style: Style) -> String {
     get(props, p).map_or_else(|| p.write_name(style).to_string(), |(k, _)| k.to_string())
 }
 
-/// Front-matter tags (without `#`).
 fn fm_tags(props: &BTreeMap<String, Value>) -> Vec<String> {
     ["tags", "tag"]
         .iter()
@@ -216,20 +177,16 @@ fn fm_tags(props: &BTreeMap<String, Value>) -> Vec<String> {
         .collect()
 }
 
-/// Whether the front matter makes a note a task.
 pub fn is_task_note(props: &BTreeMap<String, Value>, tag: &str) -> bool {
     let typed =
         props.iter().any(|(k, v)| k.eq_ignore_ascii_case("type") && v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("task")));
     typed || (!tag.is_empty() && fm_tags(props).iter().any(|t| t.eq_ignore_ascii_case(tag)))
 }
 
-/// A list property: `[a, b]`, a block list, or `a, b`.
 fn list(props: &BTreeMap<String, Value>, p: Prop) -> Vec<String> {
     get(props, p).map_or_default(|(_, v)| v.as_list())
 }
 
-/// Read a task note. `offset` is the local offset for instants written
-/// without one. `None` when the note isn't a task.
 pub fn read(props: &BTreeMap<String, Value>, title: &str, prefs: &TaskPrefs, offset_seconds: i32) -> Option<TaskNote> {
     if !is_task_note(props, &prefs.tag) {
         return None;
@@ -264,31 +221,21 @@ pub fn read(props: &BTreeMap<String, Value>, title: &str, prefs: &TaskPrefs, off
     })
 }
 
-/// A note as a [`Task`] for the agenda and views, with the default prefs.
 pub fn note_task(props: &BTreeMap<String, Value>, title: &str) -> Option<Task> {
     read(props, title, &TaskPrefs::default(), 0).map(|n| n.task)
 }
 
-/// Property changes, in order: `(key, Some(value))` sets, `None` removes.
 pub type Changes = Vec<(String, Option<Value>)>;
 
 fn date(s: Option<&str>) -> Option<Date> {
     dates::parse_ymd_prefix(s?)
 }
 
-/// Shift a date (keeping a time after it) by `days`.
 fn shift(s: &str, days: i64) -> Option<String> {
     let d = dates::plus_days(date(Some(s))?, days);
     Some(format!("{}{}", dates::ymd(d), s.get(10..).unwrap_or("")))
 }
 
-/// What ticking (or unticking) a task note changes.
-///
-/// * Open → done: `status` becomes the done status and the completion date
-///   is today. A recurring note instead stays open: its dates move to the
-///   next occurrence (by the same number of days) and today is added to
-///   `complete_instances`, as TaskNotes does.
-/// * Done → open: the open status, and the completion date goes.
 pub fn toggle_changes(props: &BTreeMap<String, Value>, prefs: &TaskPrefs, today: Date) -> Changes {
     let style = prefs.style();
     let key = |p: Prop| key_for(props, p, style);
@@ -304,18 +251,17 @@ pub fn toggle_changes(props: &BTreeMap<String, Value>, prefs: &TaskPrefs, today:
     let done = vec![(key(Prop::Status), Some(Value::Str(prefs.done_status()))), (key(Prop::Completed), Some(Value::Str(today_s.clone())))];
     let Some(rule) = get_str(props, Prop::Recurrence).and_then(|r| recur::parse(&r).ok()) else { return done };
     let (due, sched, start) = (get_str(props, Prop::Due), get_str(props, Prop::Scheduled), get_str(props, Prop::Start));
-    let anchor = [date(due.as_deref()), date(sched.as_deref()), date(start.as_deref())].into_iter().flatten().next();
-    let base = if rule.when_done { today } else { anchor.unwrap_or(today) };
+    let planned_for = [date(due.as_deref()), date(sched.as_deref()), date(start.as_deref())].into_iter().flatten().next();
+    let base = if rule.when_done { today } else { planned_for.unwrap_or(today) };
     let Some(next) = recur::next_occurrence(&rule, base) else { return done };
-    let delta = dates::days_between(anchor.unwrap_or(base), next);
+    let delta = dates::days_between(planned_for.unwrap_or(base), next);
     let mut c = Changes::new();
     for (p, v) in [(Prop::Due, &due), (Prop::Scheduled, &sched), (Prop::Start, &start)] {
         if let Some(s) = v.as_deref().and_then(|s| shift(s, delta)) {
             c.push((key(p), Some(Value::Str(s))));
         }
     }
-    if anchor.is_none() {
-        // Nothing to move: the next one is due on its date.
+    if planned_for.is_none() {
         c.push((key(Prop::Due), Some(Value::Str(dates::ymd(next)))));
     }
     let mut done_on = list(props, Prop::CompleteInstances);
@@ -324,7 +270,6 @@ pub fn toggle_changes(props: &BTreeMap<String, Value>, prefs: &TaskPrefs, today:
     c
 }
 
-/// The front matter of a new task note (status first, then what's given).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewTask {
     pub title: String,
@@ -340,12 +285,10 @@ pub struct NewTask {
     pub reminder: Option<String>,
     pub completed: Option<String>,
     pub start: Option<String>,
-    /// Minutes already spent (an inline task's `[time:: …]`).
     pub spent: Option<u32>,
     pub created: Option<String>,
 }
 
-/// The text of a new task note: front matter, the title as a heading, and `body`.
 pub fn new_note(t: &NewTask, prefs: &TaskPrefs, body: &str) -> String {
     use quire_markdown::frontmatter::format_field;
     let style = prefs.style();
@@ -394,11 +337,6 @@ pub fn new_note(t: &NewTask, prefs: &TaskPrefs, body: &str) -> String {
     format!("{fm}# {}\n{}", t.title, if body.is_empty() { String::new() } else { format!("\n{body}") })
 }
 
-/// "Convert task to note": what an inline task's note says.
-///
-/// The title is the text without its tags (tags go to the note's `tags`);
-/// dates, priority, recurrence, reminder, `[time:: …]` and `[estimate:: …]`
-/// carry over.
 pub fn from_inline(t: &Task) -> NewTask {
     let words: Vec<&str> = t.text.split_whitespace().collect();
     let title = words.iter().filter(|w| !is_tag(w)).copied().collect::<Vec<_>>().join(" ");
@@ -425,11 +363,6 @@ fn is_tag(w: &str) -> bool {
     w.len() > 1 && w.starts_with('#') && !w[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
-/// "Convert task note back to a task line": the line for `note`.
-///
-/// It follows `prefix` (the indentation and bullet, `- `). Fields are
-/// written in `format`; time spent and the estimate as `[time:: …]` and
-/// `[estimate:: …]`.
 pub fn to_inline(prefix: &str, n: &TaskNote, now: &Zoned, format: quire_markdown::tasks::Format) -> String {
     use quire_markdown::tasks::{self as t, Field};
     let mut text = n.task.text.clone();
@@ -452,7 +385,6 @@ pub fn to_inline(prefix: &str, n: &TaskNote, now: &Zoned, format: quire_markdown
         (Field::Done, &task.done_on.clone().filter(|_| task.done)),
     ] {
         if let Some(v) = v.as_deref().filter(|v| !v.trim().is_empty()) {
-            // Dates keep their day (a task line has no times, but a reminder does).
             let v = if f == Field::Reminder {
                 v.replacen('T', " ", 1)
             } else {
@@ -471,12 +403,6 @@ pub fn to_inline(prefix: &str, n: &TaskNote, now: &Zoned, format: quire_markdown
     line
 }
 
-/// What "Convert task to note" leaves on the line (0.11 review M4).
-///
-/// A task note has no place for these: the checkbox character (`[/]`
-/// stays `[/]`), a Day Planner time at the start, fields Quire doesn't use
-/// (`[client:: Acme]`, `🆔 abc`, `⛔ xyz`, `🏁 …`, `❌ …`, kept verbatim),
-/// and the `^block-id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineRest {
     pub checkbox: char,
@@ -486,7 +412,6 @@ pub struct LineRest {
 }
 
 impl LineRest {
-    /// What `line` (a task line, its `[` at `marker`) keeps.
     pub fn of(line: &str, marker: usize) -> Self {
         use quire_markdown::tasks::{Format, field_spans};
         let checkbox = line[marker..].chars().nth(1).unwrap_or(' ');
@@ -517,7 +442,6 @@ impl LineRest {
         rest
     }
 
-    /// The line linking to the note `stem`, with what stays on it.
     pub fn link_line(&self, prefix: &str, stem: &str) -> String {
         let mut line = format!("{prefix}[{}] ", self.checkbox);
         if let Some(t) = &self.time_block {
@@ -538,16 +462,11 @@ impl LineRest {
         line
     }
 
-    /// Put what stayed on the line back on a line [`to_inline`] wrote
-    /// (before its `^block-id`, which `to_inline` doesn't write). The
-    /// checkbox follows the note's `status` (`[/]` for the second status,
-    /// `[-]` for cancelled); an open note keeps a checkbox of its own
-    /// (`[?]`, `[>]`).
     pub fn restore(&self, new_line: &str, marker: usize, status: &str, prefs: &TaskPrefs) -> String {
         let mut out = new_line.to_string();
         let c = self.checkbox;
-        let own = (!matches!(c, ' ' | 'x' | 'X' | '/' | '-') && !prefs.is_done(status)).then_some(c);
-        let want = checkbox_for_status(status, prefs).filter(|c| *c != 'x').or(own);
+        let own_mark = (!matches!(c, ' ' | 'x' | 'X' | '/' | '-') && !prefs.is_done(status)).then_some(c);
+        let want = checkbox_for_status(status, prefs).filter(|c| *c != 'x').or(own_mark);
         if let Some(c) = want
             && out.is_char_boundary(marker + 1)
             && out[marker..].starts_with("[ ]")
@@ -572,9 +491,6 @@ impl LineRest {
     }
 }
 
-/// The note status a checkbox character means: done for `x`, the second
-/// status (`doing`) for `/` (in progress), a done status named
-/// `cancelled` for `-`, else the open status.
 pub fn status_for_checkbox(c: char, prefs: &TaskPrefs) -> Option<String> {
     match c {
         'x' | 'X' => Some(prefs.done_status()),
@@ -584,8 +500,6 @@ pub fn status_for_checkbox(c: char, prefs: &TaskPrefs) -> Option<String> {
     }
 }
 
-/// The checkbox character a note status means on a task line (the
-/// reverse of [`status_for_checkbox`]); `None` for the open status.
 pub fn checkbox_for_status(status: &str, prefs: &TaskPrefs) -> Option<char> {
     if status.eq_ignore_ascii_case("cancelled") || status.eq_ignore_ascii_case("canceled") {
         return Some('-');
@@ -596,13 +510,6 @@ pub fn checkbox_for_status(status: &str, prefs: &TaskPrefs) -> Option<char> {
     prefs.statuses.get(1).filter(|s| s.eq_ignore_ascii_case(status)).map(|_| '/')
 }
 
-/// The front-matter keys "Convert note to task" can't put on a line.
-///
-/// The note must stay when there are any (0.11 review M5). Empty when the
-/// line carries everything: `type`, a status that is the open one or a done one, the
-/// dates, priority, recurrence, reminder, tags, the estimate, time spent,
-/// and time entries without descriptions. A key in YAML comments or a
-/// shape the reader doesn't take counts as left over too.
 pub fn left_on_note(props: &BTreeMap<String, Value>, raw_front_matter: &str, prefs: &TaskPrefs) -> Vec<String> {
     let carried = |k: &str| {
         let low = k.to_ascii_lowercase();
@@ -678,7 +585,6 @@ mod tests {
         );
         assert_eq!(n.estimate, Some(90));
         assert_eq!(n.spent(&dates::zoned_rfc3339("2027-01-01T00:00:00Z").unwrap()), 40);
-        // TaskNotes' defaults: the `task` tag, camelCase names, minutes as numbers.
         let tn = props(
             "---\ntitle: Call Bo\nstatus: in-progress\npriority: normal\ntags:\n  - task\n  - calls\ntimeEstimate: 45\ncompletedDate: 2026-11-01\ndateCreated: 2026-10-30T09:00:00.000+01:00\ntimeEntries:\n  - startTime: \"2026-11-06T09:00:00.000Z\"\n    endTime: \"2026-11-06T09:30:00.000Z\"\n    description: dialled\nrecurrence: FREQ=WEEKLY;BYDAY=MO\n---\n",
         );
@@ -691,7 +597,6 @@ mod tests {
         assert!(read(&props("---\ntags: [tasks]\n---\n"), "x", &TaskPrefs::default(), utc()).is_none());
         let none = TaskPrefs { tag: String::new(), ..TaskPrefs::default() };
         assert!(read(&tn, "x", &none, utc()).is_none(), "the tag can be turned off");
-        // Done-ness: built-in words and the vault's own.
         let p = TaskPrefs { done_statuses: vec!["shipped".into()], ..TaskPrefs::default() };
         assert!(p.is_done("Shipped") && p.is_done("cancelled") && !p.is_done("doing"));
         assert_eq!(p.columns(["doing", "blocked"]), ["todo", "doing", "done", "blocked"]);
@@ -726,11 +631,8 @@ mod tests {
         assert_eq!(c[0], ("due".into(), Some(Value::Str("2026-11-09".into()))), "undated: due on the next Monday");
     }
 
-    /// Seeded property test: ticking a recurring task note moves every date
-    /// by the same number of days to the rule's next occurrence, which is
-    /// always after the old date, and never marks it done.
     #[test]
-    fn recurring_task_note_properties() {
+    fn ticking_a_recurring_note_moves_its_dates_together_to_the_next_occurrence() {
         let mut seed = 0x5851_f42d_4c95_7f2d_u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -796,7 +698,15 @@ mod tests {
         assert_eq!((n.estimate, n.spent_extra, n.projects.len()), (Some(90), 25, 1));
     }
 
-    /// Inline → note → inline keeps every field (property test over random lines).
+    #[test]
+    fn an_open_note_goes_back_to_the_checkbox_its_line_had() {
+        let p = TaskPrefs::default();
+        let restored = |line: &str, status: &str| LineRest::of(line, 2).restore("- [ ] Call Bo", 2, status, &p);
+        assert_eq!(restored("- [?] Call Bo", "todo"), "- [?] Call Bo");
+        assert_eq!(restored("- [?] Call Bo", "doing"), "- [/] Call Bo");
+        assert_eq!(restored("- [/] Call Bo", "todo"), "- [ ] Call Bo");
+    }
+
     #[test]
     fn converting_there_and_back_keeps_fields() {
         use quire_markdown::tasks::Field as F;

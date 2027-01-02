@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::ops::Range;
 
-/// A selection in char indices. `anchor` stays put while `head` moves.
-/// When `anchor == head` the selection is a caret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Selection {
     pub anchor: usize,
@@ -35,7 +33,6 @@ impl Selection {
         self.anchor == self.head
     }
 
-    /// Clamp both ends to `len` (useful after external reloads).
     #[must_use]
     pub fn clamp(self, len: usize) -> Self {
         Self::new(self.anchor.min(len), self.head.min(len))

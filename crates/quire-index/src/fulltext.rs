@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Inverted index with BM25 ranking, prefix search-as-you-type and snippets.
 
 use std::collections::HashMap;
 
@@ -12,16 +11,16 @@ use crate::scope::DocStats;
 use crate::terms::{TermId, Terms};
 use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place, stem_owned, tokens};
 
-const K1: f32 = 1.2;
-const B: f32 = 0.75;
+const BM25_K1: f32 = 1.2;
+const BM25_B: f32 = 0.75;
+pub(crate) const MAX_PREFIX_COMPLETIONS: usize = 64;
+const LONGER_COMPLETION_FACTOR: f32 = 0.8;
 const TITLE_WEIGHT: f32 = 3.0;
 const TAG_WEIGHT: f32 = 2.0;
 
-/// Parsed query: `rope "undo tree" #rust -draft`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     pub terms: Vec<String>,
-    /// The last term when the user is still typing it.
     pub prefix: Option<String>,
     pub phrases: Vec<String>,
     pub tags: Vec<String>,
@@ -51,7 +50,6 @@ impl Query {
         }
         out.push_words(rest);
         if !q.ends_with(char::is_whitespace) && !q.ends_with('"') {
-            // Search-as-you-type: treat the trailing bare word as a prefix.
             let last_word = rest.split_whitespace().last().unwrap_or("");
             if !last_word.starts_with(['#', '-']) && !last_word.is_empty() {
                 let last_tok = tokens(last_word).last();
@@ -82,7 +80,6 @@ impl Query {
         self.terms.is_empty() && self.prefix.is_none() && self.phrases.is_empty() && self.tags.is_empty()
     }
 
-    /// Every term to highlight in results.
     pub fn highlight_terms(&self) -> Vec<String> {
         let mut v = self.terms.clone();
         v.extend(self.prefix.clone());
@@ -96,12 +93,9 @@ pub struct SearchHit {
     pub title: String,
     pub score: f32,
     pub snippet: String,
-    /// Byte ranges in `snippet` to emphasise.
     pub highlights: Vec<std::ops::Range<usize>>,
 }
 
-/// Weighted term frequencies and length for BM25, computed when a note is
-/// parsed (outside the index lock) so inserting is cheap.
 pub(crate) fn search_terms(plain: &str, name: &str, title: &str, aliases: &[String], tags: &[String]) -> (Vec<(String, f32)>, f32) {
     note_terms(plain, name, title, aliases, tags, None)
 }
@@ -124,10 +118,6 @@ fn count(terms: &mut HashMap<String, u32, FastHash>, t: &str) {
     }
 }
 
-/// [`search_terms`], and with `content` also the note's content terms
-/// ([`crate::tokenize::content_tokens`] of `plain` and `name`, counted), in
-/// one pass over the words: indexing used to segment, fold and stem the
-/// text twice.
 pub(crate) fn note_terms(
     plain: &str,
     name: &str,
@@ -138,8 +128,6 @@ pub(crate) fn note_terms(
 ) -> (Vec<(String, f32)>, f32) {
     let mut tf: HashMap<String, f32, FastHash> = HashMap::with_capacity_and_hasher(plain.len() / 16, FastHash);
     let mut len = 0f32;
-    // One buffer for every word: most words are already in the maps, so
-    // most need no allocation at all.
     let mut buf = String::new();
     for w in plain.unicode_words() {
         fold_into(w, &mut buf);
@@ -178,44 +166,27 @@ pub(crate) fn note_terms(
     (tf.into_iter().collect(), len)
 }
 
-/// A document of a keyword index (a note, or an attachment page).
-///
-/// Stable: a note keeps its id across updates. A removed note's id is given
-/// again only after [`FullText::end_batch`], so everyone who saw the batch
-/// that removed it saw the removal first (`docs/design/0.14-index-startup.md` §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocId(pub u32);
 
 impl DocId {
-    /// The id as an index into a table by document.
     pub const fn index(self) -> usize {
         self.0 as usize
     }
 }
 
-/// One term's documents and their weighted term frequency.
 type Postings = HashMap<DocId, f32, FastHash>;
 
-/// Inverted index with BM25 ranking over interned terms and dense, stable
-/// document ids. IDF, N and the average length are computed when a query
-/// runs, so inserting and removing a document is exact.
 #[derive(Debug, Default)]
 pub struct FullText {
     terms: Terms,
-    /// By [`TermId`]; empty for a term no document uses any more.
     postings: Vec<Postings>,
-    /// By [`DocId`]: each document's terms (to remove it, and for the agent
-    /// views to add or subtract it); empty for a free id.
     doc_terms: Vec<Vec<TermId>>,
-    /// By [`DocId`]: each document's length; 0 for a free id.
     doc_len: Vec<f32>,
     ids: HashMap<NotePath, DocId>,
-    /// By [`DocId`]; `None` for a free id.
     paths: Vec<Option<NotePath>>,
-    /// Ids that may be given again.
-    free: Vec<DocId>,
-    /// Ids removed in the batch being applied: free after [`Self::end_batch`].
-    released: Vec<DocId>,
+    reusable_ids: Vec<DocId>,
+    reusable_after_this_batch: Vec<DocId>,
     total_len: f64,
 }
 
@@ -224,12 +195,10 @@ impl FullText {
         self.insert(&rec.path, &rec.search_terms.0, rec.search_terms.1);
     }
 
-    /// Index a document that isn't a note (an attachment page).
     pub(crate) fn upsert_terms(&mut self, path: &NotePath, tf: &[(String, f32)], len: f32) {
         self.insert(path, tf, len);
     }
 
-    /// Inverse document frequency of a term (0 when no document has it).
     pub(crate) fn term_idf(&self, term: &str) -> f32 {
         self.live(term).map_or(0.0, |p| self.idf(p.len()))
     }
@@ -238,23 +207,18 @@ impl FullText {
         self.live(term).is_some()
     }
 
-    /// The posting list of `term` when some document uses it.
     fn live(&self, term: &str) -> Option<&Postings> {
         self.terms.get(term).map(|id| &self.postings[id.index()]).filter(|p| !p.is_empty())
     }
 
-    /// The id of a term any document ever used in this index.
     pub fn term_id(&self, term: &str) -> Option<TermId> {
         self.terms.get(term)
     }
 
-    /// The text of a term id this index gave.
     pub fn term(&self, id: TermId) -> &str {
         self.terms.name(id)
     }
 
-    /// Intern `term` (for a record's content terms, which are always among
-    /// its own search terms).
     pub(crate) fn intern(&mut self, term: &str) -> TermId {
         let id = self.terms.intern(term);
         if self.postings.len() < self.terms.len() {
@@ -263,62 +227,47 @@ impl FullText {
         id
     }
 
-    /// The document id of `path`.
     pub fn doc_id(&self, path: &NotePath) -> Option<DocId> {
         self.ids.get(path).copied()
     }
 
-    /// The path of a document id in use.
     pub fn path_of(&self, id: DocId) -> Option<&NotePath> {
         self.paths.get(id.index()).and_then(Option::as_ref)
     }
 
-    /// A document's terms (empty for an id not in use), in the order its
-    /// terms were given.
     pub fn doc_terms(&self, id: DocId) -> &[TermId] {
         self.doc_terms.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// A document's length for BM25 (`None` for an id not in use).
     pub fn doc_len(&self, id: DocId) -> Option<f32> {
         self.path_of(id).and_then(|_| self.doc_len.get(id.index()).copied())
     }
 
-    /// The weighted frequency of a term in a document, if it has the term.
     pub fn weight(&self, term: TermId, doc: DocId) -> Option<f32> {
         self.postings.get(term.index()).and_then(|p| p.get(&doc).copied())
     }
 
-    /// How many documents use `term`.
     pub fn doc_freq(&self, term: TermId) -> usize {
         self.postings.get(term.index()).map_or(0, HashMap::len)
     }
 
-    /// How many documents are indexed.
     pub fn doc_count(&self) -> usize {
         self.ids.len()
     }
 
-    /// One past the largest document id given: tables by [`DocId`] have
-    /// this many slots.
     pub fn doc_slots(&self) -> usize {
         self.paths.len()
     }
 
-    /// The sum of every document's length.
     pub const fn total_len(&self) -> f64 {
         self.total_len
     }
 
-    /// The batch being applied is done: ids it removed may be given again.
     pub fn end_batch(&mut self) {
-        self.free.append(&mut self.released);
+        self.reusable_ids.append(&mut self.reusable_after_this_batch);
     }
 
-    /// Recompute the total length exactly (float drift from adding and
-    /// subtracting never outlives a load).
     pub(crate) fn recount_len(&mut self) {
-        // In id order, so the sum is the same on every run.
         self.total_len = self.paths.iter().zip(&self.doc_len).filter(|(p, _)| p.is_some()).map(|(_, l)| f64::from(*l)).sum();
     }
 
@@ -327,14 +276,12 @@ impl FullText {
         self.upsert_ids(path, &ids, len);
     }
 
-    /// Index a document whose terms are already interned here (a record
-    /// from the startup cache).
     pub(crate) fn upsert_ids(&mut self, path: &NotePath, tf: &[(TermId, f32)], len: f32) {
         let id = if let Some(&id) = self.ids.get(path) {
             self.unlink(id);
             id
         } else {
-            let id = self.free.pop().unwrap_or_else(|| {
+            let id = self.reusable_ids.pop().unwrap_or_else(|| {
                 let id = DocId(u32::try_from(self.paths.len()).expect("fewer than 2^32 documents"));
                 self.paths.push(None);
                 self.doc_terms.push(Vec::new());
@@ -355,8 +302,6 @@ impl FullText {
         self.total_len += f64::from(len.max(1.0));
     }
 
-    /// Take a document's terms out of the postings and its length out of the
-    /// total; its id stays its own.
     fn unlink(&mut self, id: DocId) {
         let i = id.index();
         self.total_len -= f64::from(std::mem::take(&mut self.doc_len[i]));
@@ -364,7 +309,6 @@ impl FullText {
             let p = &mut self.postings[t.index()];
             p.remove(&id);
             if p.is_empty() {
-                // Give the memory back; the id stays until the next load.
                 *p = Postings::default();
             }
         }
@@ -376,26 +320,21 @@ impl FullText {
         };
         self.unlink(id);
         self.paths[id.index()] = None;
-        self.released.push(id);
+        self.reusable_after_this_batch.push(id);
     }
 
     fn idf(&self, df: usize) -> f32 {
         idf_n(self.ids.len(), df)
     }
 
-    /// The statistics a ranking uses: a view's, unless it holds every
-    /// document (then the index's own, which are the same numbers).
     fn stats<'a>(&self, stats: Option<&'a DocStats>) -> Option<&'a DocStats> {
         stats.filter(|s| s.n() != self.ids.len())
     }
 
-    /// How many documents of `stats` (all without one) use the posting list's term.
     fn doc_freq_in(postings: &Postings, stats: Option<&DocStats>) -> usize {
         stats.map_or(postings.len(), |s| postings.keys().filter(|id| s.contains(**id)).count())
     }
 
-    /// The inverse document frequency of `term` among the documents of
-    /// `stats` (all without one); `None` when none of them uses it.
     pub(crate) fn term_idf_in(&self, term: &str, stats: Option<&DocStats>) -> Option<f32> {
         let stats = self.stats(stats);
         let n = stats.map_or(self.ids.len(), DocStats::n);
@@ -403,8 +342,6 @@ impl FullText {
         (df > 0).then(|| idf_n(n, df))
     }
 
-    /// One scan of a posting list: the members' (id, weighted tf) into
-    /// `buf`. Their count is the term's document frequency among them.
     fn members_of(postings: &Postings, stats: Option<&DocStats>, buf: &mut Vec<(DocId, f32)>) {
         buf.clear();
         #[expect(clippy::iter_over_hash_type, reason = "each id gets one addition per term, so the order between ids changes no sum")]
@@ -415,27 +352,14 @@ impl FullText {
         }
     }
 
-    /// BM25 of one term for the documents of `buf`, added to `acc` (times
-    /// `factor` for a prefix completion) in `group`.
-    fn add_term(&self, buf: &[(DocId, f32)], acc: &mut Acc, avg: f32, idf: f32, factor: Option<f32>, group: u32) {
+    fn add_term(&self, buf: &[(DocId, f32)], acc: &mut Scores, avg: f32, idf: f32, factor: Option<f32>, group: u32) {
         for &(id, tf) in buf {
             let dl = self.doc_len.get(id.index()).copied().unwrap_or(1.0);
-            let s = idf * (tf * (K1 + 1.0)) / (tf + K1 * (1.0 - B + B * dl / avg));
+            let s = idf * (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avg));
             acc.add(id, factor.map_or(s, |f| s * f), group);
         }
     }
 
-    /// Ranked (document, score) for every term matching (AND semantics), in
-    /// no particular order, over every document (`stats` `None`) or over the
-    /// documents of `stats` only, with their own statistics: document count,
-    /// average length and each term's document frequency counted among them
-    /// (`docs/design/0.14-agent-index.md` §3.3, plan A). A term none of them
-    /// uses counts as absent, and prefix completions are the terms some of
-    /// them use. The result is what an index holding only those documents
-    /// gives, bit for bit. Pick the best with [`best`] and [`Self::by_rank`].
-    ///
-    /// One scan of each posting list, scores in a table by [`DocId`]
-    /// (Fable's review, S5).
     pub(crate) fn rank_in(&self, q: &Query, stats: Option<&DocStats>) -> Vec<(DocId, f32)> {
         let stats = self.stats(stats);
         let (n, total) = stats.map_or((self.ids.len(), self.total_len), |s| (s.n(), s.total_len()));
@@ -444,7 +368,7 @@ impl FullText {
         }
         let member = |id: DocId| stats.is_none_or(|s| s.contains(id));
         let avg = (total / n as f64) as f32;
-        let mut acc = Acc::new(self.paths.len());
+        let mut acc = Scores::new(self.paths.len());
         let mut buf = Vec::new();
         let mut groups = 0u32;
         for term in &q.terms {
@@ -460,7 +384,7 @@ impl FullText {
             groups += 1;
             let mut taken = 0;
             for (term, id) in self.terms.with_prefix(prefix) {
-                if taken == 64 {
+                if taken == MAX_PREFIX_COMPLETIONS {
                     break;
                 }
                 Self::members_of(&self.postings[id.index()], stats, &mut buf);
@@ -468,15 +392,13 @@ impl FullText {
                     continue;
                 }
                 taken += 1;
-                // Exact matches score fully, longer completions a little less.
-                let factor = if term == prefix.as_str() { 1.0 } else { 0.8 };
+                let factor = if term == prefix.as_str() { 1.0 } else { LONGER_COMPLETION_FACTOR };
                 self.add_term(&buf, &mut acc, avg, idf_n(n, buf.len()), Some(factor), groups);
             }
         }
         let mut out: Vec<(DocId, f32)> = if groups > 0 {
-            acc.touched.iter().filter(|id| acc.count[id.index()] == groups).map(|id| (*id, acc.score[id.index()])).collect()
+            acc.touched.iter().filter(|id| acc.groups_found[id.index()] == groups).map(|id| (*id, acc.score[id.index()])).collect()
         } else {
-            // Tag-only queries: every doc is a candidate; filters narrow it down.
             (0..self.paths.len())
                 .filter_map(|i| u32::try_from(i).ok().map(DocId))
                 .filter(|id| self.paths[id.index()].is_some() && member(*id))
@@ -491,14 +413,6 @@ impl FullText {
         out
     }
 
-    /// Ranked (document, score) for documents that use SOME of the query's
-    /// words but not all of them: the fallback when [`Self::rank_in`]'s AND
-    /// finds too little. A document counts when the words it uses carry at
-    /// least half of the query's summed IDF (so the rare words matter, and
-    /// one common word is not enough); its score is the BM25 sum of those
-    /// words. Statistics as [`Self::rank_in`]: a view's documents only.
-    /// The prefix, phrases and tags are not used here (the caller keeps
-    /// what they ask for); exclusions are applied.
     pub(crate) fn rank_any_in(&self, q: &Query, stats: Option<&DocStats>) -> Vec<(DocId, f32)> {
         let stats = self.stats(stats);
         let (n, total) = stats.map_or((self.ids.len(), self.total_len), |s| (s.n(), s.total_len()));
@@ -506,7 +420,7 @@ impl FullText {
             return Vec::new();
         }
         let avg = (total / n as f64) as f32;
-        let mut acc = Acc::new(self.paths.len());
+        let mut acc = Scores::new(self.paths.len());
         let mut idf_of = vec![0.0f32; self.paths.len()];
         let mut buf = Vec::new();
         let (mut groups, mut idf_total) = (0u32, 0.0f32);
@@ -528,7 +442,7 @@ impl FullText {
         let mut out: Vec<(DocId, f32)> = acc
             .touched
             .iter()
-            .filter(|id| acc.count[id.index()] < groups && idf_of[id.index()] * 2.0 >= idf_total)
+            .filter(|id| acc.groups_found[id.index()] < groups && carries_half_the_idf(idf_of[id.index()], idf_total))
             .map(|id| (*id, acc.score[id.index()]))
             .collect();
         for term in &q.exclude {
@@ -539,43 +453,40 @@ impl FullText {
         out
     }
 
-    /// The order of ranked documents: score, best first, then path.
     pub(crate) fn by_rank(&self, a: (DocId, f32), b: (DocId, f32)) -> std::cmp::Ordering {
         b.1.total_cmp(&a.1).then_with(|| self.path_of(a.0).cmp(&self.path_of(b.0)))
     }
 }
 
-/// Scores of one ranking, by [`DocId`], and in how many of the query's
-/// groups (its words, and its prefix) each document was found.
-struct Acc {
+const fn carries_half_the_idf(matched: f32, all: f32) -> bool {
+    matched * 2.0 >= all
+}
+
+struct Scores {
     score: Vec<f32>,
-    count: Vec<u32>,
-    /// The last group a document was counted in.
-    mark: Vec<u32>,
+    groups_found: Vec<u32>,
+    last_group: Vec<u32>,
     touched: Vec<DocId>,
 }
 
-impl Acc {
+impl Scores {
     fn new(slots: usize) -> Self {
-        Self { score: vec![0.0; slots], count: vec![0; slots], mark: vec![0; slots], touched: Vec::new() }
+        Self { score: vec![0.0; slots], groups_found: vec![0; slots], last_group: vec![0; slots], touched: Vec::new() }
     }
 
     fn add(&mut self, id: DocId, s: f32, group: u32) {
         let i = id.index();
         self.score[i] += s;
-        if self.mark[i] != group {
-            if self.mark[i] == 0 {
+        if self.last_group[i] != group {
+            if self.last_group[i] == 0 {
                 self.touched.push(id);
             }
-            self.mark[i] = group;
-            self.count[i] += 1;
+            self.last_group[i] = group;
+            self.groups_found[i] += 1;
         }
     }
 }
 
-/// The first `k` items of `v` in `order` that `keep` accepts: what sorting
-/// all of them, filtering and taking `k` gives, without sorting all of them
-/// (a partial selection, then more only while `keep` turns some down).
 pub(crate) fn best<T: Copy>(
     mut v: Vec<T>,
     k: usize,
@@ -604,14 +515,11 @@ pub(crate) fn best<T: Copy>(
     out
 }
 
-/// BM25's inverse document frequency of a term `df` of `n` documents use.
 fn idf_n(n: usize, df: usize) -> f32 {
     let n = n as f32;
     ((n - df as f32 + 0.5) / (df as f32 + 0.5)).ln_1p()
 }
 
-/// Build a short snippet around the first matching term. Terms are folded
-/// (`tokens`), so "cafe" highlights "Café"; ranges are exact in the snippet.
 pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, Vec<std::ops::Range<usize>>) {
     let folded = Folded::new(plain);
     let mut found: Vec<std::ops::Range<usize>> = terms.iter().flat_map(|t| folded.find_all(t)).collect();
@@ -632,8 +540,8 @@ pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, V
     } else {
         0
     };
-    // Newlines become spaces: same length, so ranges stay put.
-    text.push_str(&plain[start..end].replace('\n', " "));
+    let same_length_on_one_line = plain[start..end].replace('\n', " ");
+    text.push_str(&same_length_on_one_line);
     if end < plain.len() {
         text.push('…');
     }
@@ -682,8 +590,6 @@ mod tests {
         }
     }
 
-    /// `best` (Fable's review, S5) gives what a full sort, a filter and
-    /// `take(k)` give, for every `k` and many ties.
     #[test]
     fn best_is_sort_filter_take() {
         let mut x = 0x9e37_79b9_u64;

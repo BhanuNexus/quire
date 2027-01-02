@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A database written by the 0.13 server opens, serves and takes writes, and
-//! opening it changes no schema: a new bundled `SQLite` (rusqlite) must keep
-//! old servers' data. `fixtures/sync-0.13.sqlite` was written by the store
-//! code of 0.13.3 (schema and migrations unchanged since, rusqlite 0.41.1,
-//! bundled `SQLite` 3.54.1): one space, three revisions of two files from two
-//! devices, an enrolled device, a device record, a removed device, a key
-//! change to epoch 1 and a raised minimum protocol.
 #![allow(
     clippy::unwrap_used,
     clippy::tests_outside_test_module,
@@ -26,8 +19,7 @@ fn space() -> SpaceId {
     SpaceId("5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e".into())
 }
 
-/// A copy of the fixture (opening it writes the WAL beside it).
-fn copy(dir: &Path) -> PathBuf {
+fn copy_of_the_0_13_3_database(dir: &Path) -> PathBuf {
     let to = dir.join("sync.sqlite");
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-0.13.sqlite"), &to).unwrap();
     to
@@ -39,7 +31,6 @@ fn schema(path: &Path) -> Vec<(String, Option<String>)> {
     s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
-/// Sealed bytes as the server sees them: a v2 header naming key epoch 1.
 fn sealed_epoch_1(body: &[u8]) -> Vec<u8> {
     let mut v = vec![quire_sync::crypto::SEALED_V2, 1, 0, 0, 0];
     v.extend_from_slice(body);
@@ -62,11 +53,10 @@ fn rev(file: &str, rev: &str, parents: &[&str], device: &str, sealed: Vec<u8>) -
 #[test]
 fn a_0_13_database_opens_unchanged_and_serves() {
     let dir = tempfile::tempdir().unwrap();
-    let path = copy(dir.path());
+    let path = copy_of_the_0_13_3_database(dir.path());
     let before = schema(&path);
     let st = Store::open(&path).unwrap();
-    // The migrations found nothing to do.
-    assert_eq!(schema(&path), before);
+    assert_eq!(schema(&path), before, "the migrations found nothing to do");
     let c = rusqlite::Connection::open(&path).unwrap();
     let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
     assert_eq!(ok, "ok");
@@ -102,8 +92,10 @@ fn a_0_13_database_opens_unchanged_and_serves() {
     );
     assert_eq!(st.key_records(&s).unwrap(), [serde_json::json!({"epoch": 1})]);
 
-    // It takes a push and a batch, under the new key only.
-    assert!(matches!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", b"old key".to_vec())), Err(quire_sync_server::StoreError::OldKey)));
+    assert!(
+        matches!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", b"old key".to_vec())), Err(quire_sync_server::StoreError::OldKey)),
+        "the key changed to epoch 1"
+    );
     assert_eq!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", sealed_epoch_1(b"four"))).unwrap(), PushOutcome::Accepted { seq: 4 });
     let (out, latest) = st
         .push_many(&s, &[rev("f2", "r5", &["r3"], "bbbb", sealed_epoch_1(b"five")), rev("f3", "r6", &[], "bbbb", sealed_epoch_1(b"six"))])
@@ -112,8 +104,7 @@ fn a_0_13_database_opens_unchanged_and_serves() {
     assert!(matches!(st.enroll(&s, "cccc"), Err(quire_sync_server::StoreError::Removed)));
     drop(st);
 
-    // And opens again.
     let st = Store::open(&path).unwrap();
-    assert_eq!(st.latest(&s).unwrap(), 6);
+    assert_eq!(st.latest(&s).unwrap(), 6, "opened again after the writes");
     assert_eq!(schema(&path), before);
 }

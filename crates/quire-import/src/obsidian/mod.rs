@@ -1,22 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian compatibility (`docs/design/0.9.md` §E.5): what Obsidian plugins keep in a
-//! vault, read by Quire without running anything.
-//!
-//! * [`base`] — Obsidian Bases (`.base` YAML) as `quire-view` specs;
-//! * [`kanban`] — Kanban plugin boards (`kanban-plugin: board`, or `basic` in older versions), read from
-//!   their `## Column` headings and `- [ ] card` lists, with card moves
-//!   written back as moved list items.
-//!
-//! Dataview and Tasks query blocks are translated by
-//! `quire_index::views::{dataview, tasks_query}`, next to the views they
-//! become. `DataviewJS` is never run.
 
 pub mod base;
 pub mod expr;
 pub mod kanban;
 
-/// What converts, for Settings → About → Compatibility.
 pub const COMPATIBILITY: &[(&str, &str, &str)] = &[
     (
         "Dataview queries",

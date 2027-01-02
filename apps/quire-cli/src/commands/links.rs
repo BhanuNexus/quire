@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links.
-//!
-//! `links` (a note's links and backlinks by type) and `tree` (the
-//! hierarchy under a note, and the trail above it).
 
 use std::collections::HashSet;
 
@@ -31,12 +27,10 @@ pub(crate) const COMMANDS: &[CliCommand] = &[
     },
 ];
 
-/// Every `--flag value` in `args`.
-fn flag_values(args: &[String], flag: &str) -> Vec<String> {
+fn every_value_of(args: &[String], flag: &str) -> Vec<String> {
     super::options(args).windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
 }
 
-/// The lines `links` prints for note `p` (only the types in `only`, if given).
 fn links_report(ix: &Index, p: &NotePath, only: &HashSet<String>) -> Vec<String> {
     let keep = |t: &str| only.is_empty() || only.contains(t);
     let mut out = Vec::new();
@@ -83,7 +77,7 @@ fn links(args: &[String]) -> Result<(), String> {
     let (_, svc, _) = load(arg(1)?)?;
     let ix = svc.read();
     let p = find_note(&ix, arg(2)?)?;
-    let only: HashSet<String> = flag_values(args, "--type").iter().map(|t| normalize_key(t)).collect();
+    let only: HashSet<String> = every_value_of(args, "--type").iter().map(|t| normalize_key(t)).collect();
     let lines = links_report(&ix, &p, &only);
     println!("Links of {p}:");
     if lines.is_empty() {
@@ -95,16 +89,7 @@ fn links(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The lines `tree` prints: trails down to `p`, then `p`'s subtree.
-fn tree_report(ix: &Index, p: &NotePath, depth: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for t in ix.relations().trails(p, 4, 32) {
-        out.push(t.iter().map(|q| q.stem().to_string()).collect::<Vec<_>>().join(" › "));
-    }
-    if !out.is_empty() {
-        out.push(String::new());
-    }
-    // Expand every note down to `depth` levels.
+fn notes_expanded_to_depth(ix: &Index, p: &NotePath, depth: usize) -> HashSet<NotePath> {
     let mut open: HashSet<NotePath> = HashSet::new();
     let mut frontier = vec![p.clone()];
     for _ in 0..depth {
@@ -116,6 +101,18 @@ fn tree_report(ix: &Index, p: &NotePath, depth: usize) -> Vec<String> {
         }
         frontier = next;
     }
+    open
+}
+
+fn tree_report(ix: &Index, p: &NotePath, depth: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in ix.relations().trails(p, 4, 32) {
+        out.push(t.iter().map(|q| q.stem().to_string()).collect::<Vec<_>>().join(" › "));
+    }
+    if !out.is_empty() {
+        out.push(String::new());
+    }
+    let open = notes_expanded_to_depth(ix, p, depth);
     for row in links_state::tree_rows(ix, std::slice::from_ref(p), &open) {
         let mark = if row.repeat {
             " ↻ (cycle)"
@@ -134,7 +131,7 @@ fn tree(args: &[String]) -> Result<(), String> {
     let (_, svc, _) = load(arg(1)?)?;
     let ix = svc.read();
     let p = find_note(&ix, arg(2)?)?;
-    let depth = flag_values(args, "--depth").first().and_then(|d| d.parse().ok()).unwrap_or(8usize).clamp(1, 64);
+    let depth = every_value_of(args, "--depth").first().and_then(|d| d.parse().ok()).unwrap_or(8usize).clamp(1, 64);
     for l in tree_report(&ix, &p, depth) {
         println!("{l}");
     }

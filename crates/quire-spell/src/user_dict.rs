@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The personal word list ("Add to dictionary").
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
@@ -9,29 +8,18 @@ use std::path::{Path, PathBuf};
 
 use crate::SpellError;
 
-/// Words the user has taught the spell checker, stored as a plain text file
-/// with one word per line, sorted.
-///
-/// Matching: an all-lowercase entry (`quire`) accepts any capitalization
-/// (`Quire`, `QUIRE`); an entry with capitals (`McAllister`) must match
-/// exactly. A trailing possessive `'s` is accepted too (`Quire's`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserDictionary {
     words: BTreeSet<String>,
-    /// The all-lowercase entries, for case-insensitive lookups.
     lowercase: HashSet<String>,
     path: Option<PathBuf>,
 }
 
 impl UserDictionary {
-    /// An empty dictionary that is not backed by a file.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Loads the word list at `path`. A missing file is an empty dictionary;
-    /// [`save`](Self::save) will create it. Blank lines and lines starting
-    /// with `#` are ignored.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, SpellError> {
         let path = path.into();
         let mut dict = Self { path: Some(path.clone()), ..Self::default() };
@@ -49,12 +37,10 @@ impl UserDictionary {
         Ok(dict)
     }
 
-    /// The file this dictionary loads from and saves to, if any.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Writes the word list to [`path`](Self::path) (no-op without one).
     pub fn save(&self) -> Result<(), SpellError> {
         match &self.path {
             Some(path) => self.save_to(path),
@@ -62,8 +48,6 @@ impl UserDictionary {
         }
     }
 
-    /// Writes the word list to `path` atomically: readers see the old file or
-    /// the new one, never a half-written one.
     pub fn save_to(&self, path: &Path) -> Result<(), SpellError> {
         let io = |source| SpellError::Io { path: path.to_owned(), source };
         let dir = match path.parent() {
@@ -83,8 +67,6 @@ impl UserDictionary {
         Ok(())
     }
 
-    /// Adds a word. Returns false if it was already present or is not a
-    /// single word (empty, or contains whitespace).
     pub fn add(&mut self, word: &str) -> bool {
         let Some(word) = normalize(word) else { return false };
         if word.chars().all(|c| !c.is_uppercase()) {
@@ -93,15 +75,12 @@ impl UserDictionary {
         self.words.insert(word)
     }
 
-    /// Removes a word (exact spelling). Returns whether it was present.
     pub fn remove(&mut self, word: &str) -> bool {
         let Some(word) = normalize(word) else { return false };
         self.lowercase.remove(&word);
         self.words.remove(&word)
     }
 
-    /// Whether `word` is accepted by this list (see the type docs for the
-    /// case rules).
     pub fn contains(&self, word: &str) -> bool {
         if self.words.is_empty() {
             return false;
@@ -114,7 +93,6 @@ impl UserDictionary {
         self.words.contains(word) || (!self.lowercase.is_empty() && self.lowercase.contains(&word.to_lowercase()))
     }
 
-    /// The words, sorted.
     pub fn words(&self) -> impl Iterator<Item = &str> {
         self.words.iter().map(String::as_str)
     }
@@ -128,8 +106,6 @@ impl UserDictionary {
     }
 }
 
-/// Trims the word and turns curly apostrophes straight; rejects anything that
-/// is not a single token.
 fn normalize(word: &str) -> Option<String> {
     let word = word.trim();
     if word.is_empty() || word.chars().any(char::is_whitespace) {
@@ -138,12 +114,10 @@ fn normalize(word: &str) -> Option<String> {
     Some(straight_apostrophes(word).into_owned())
 }
 
-/// `it’s` → `it's` (dictionaries and word lists use the ASCII apostrophe).
 pub(crate) fn straight_apostrophes(word: &str) -> Cow<'_, str> {
     if word.contains('\u{2019}') { Cow::Owned(word.replace('\u{2019}', "'")) } else { Cow::Borrowed(word) }
 }
 
-/// `Quire's` → `Quire`
 pub(crate) fn possessive_stem(word: &str) -> Option<&str> {
     word.strip_suffix("'s").or_else(|| word.strip_suffix("'S")).filter(|s| !s.is_empty())
 }

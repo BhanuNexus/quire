@@ -1,12 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A small HTML → Markdown converter for Evernote's ENML.
-//!
-//! ENML is restricted XHTML: divs per line, lists, simple tables, inline
-//! marks, plus `<en-media>` and `<en-todo>`. A streaming tag walk covers it
-//! without pulling a full HTML5 parser into the build.
 
-/// What to emit for an `<en-media hash=…>` element.
 use std::fmt::Write as _;
 
 pub(crate) type MediaFn<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
@@ -53,7 +47,6 @@ impl Writer<'_> {
                 self.out.push_str("> ");
             }
             if !self.lists.is_empty() && self.pre == 0 {
-                // Continuation lines inside a list item.
                 let depth = self.lists.len();
                 self.out.push_str(&"  ".repeat(depth));
             }
@@ -288,7 +281,6 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
     None
 }
 
-/// XML/HTML entities: named basics and numeric references.
 pub(crate) fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -331,7 +323,6 @@ pub(crate) fn unescape(s: &str) -> String {
     out
 }
 
-/// Convert ENML/HTML to Markdown.
 pub(crate) fn to_markdown(html: &str, media: MediaFn<'_>) -> String {
     let mut w = Writer {
         out: String::new(),
@@ -383,7 +374,6 @@ pub(crate) fn to_markdown(html: &str, media: MediaFn<'_>) -> String {
         }
     }
     w.text(rest);
-    // Tidy: trim trailing spaces per line, collapse 3+ newlines.
     let mut out = String::with_capacity(w.out.len());
     let mut blank = 0;
     for line in w.out.lines() {

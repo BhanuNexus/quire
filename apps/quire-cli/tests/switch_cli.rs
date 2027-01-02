@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli format` and `quire-cli import --undo` (0.12 switching tools).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -46,9 +45,8 @@ fn format_shows_a_diff_first_and_writes_only_with_write() {
     let after = std::fs::read_to_string(vault.join("Messy.md")).unwrap();
     assert!(after.starts_with("# Title\n\n- one\n- two\n"), "{after}");
     assert!(after.contains("```\n*   keep   \n```"), "code is untouched: {after}");
-    // Tidy already: a second run has nothing to do.
     let again = text(&cli(dir.path(), &["format", v]));
-    assert!(again.contains("0 would change"), "{again}");
+    assert!(again.contains("0 would change"), "tidy already: {again}");
 }
 
 #[test]

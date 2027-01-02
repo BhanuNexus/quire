@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Agent panel conversations (`docs/design/0.9.md` §D.5).
-//!
-//! They are kept in `.quire/agent/conversations/<id>.json` (format 1,
-//! docs/formats/agent-state.md) on this device, deleted 30 days after their
-//! last message, and savable as a note.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -13,10 +8,10 @@ use quire_app::intel::chat::ChatMessage;
 use serde::{Deserialize, Serialize};
 
 pub const FORMAT: u32 = 1;
-/// Conversations untouched this long are deleted.
-pub const KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub const KEEP_MS: i64 = 30 * DAY_MS;
+const TITLE_CHARS: usize = 60;
 
-/// What the panel draws, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Item {
@@ -26,7 +21,6 @@ pub enum Item {
     Assistant {
         text: String,
     },
-    /// A tool call: its summary, whether it failed, and what the model saw.
     Tool {
         id: String,
         summary: String,
@@ -37,16 +31,13 @@ pub enum Item {
         #[serde(default)]
         running: bool,
     },
-    /// A change that became a suggestion.
     Proposal {
         proposal: String,
         path: String,
     },
-    /// A change written directly (agent zone).
     Applied {
         path: String,
     },
-    /// "Stopped", errors, permission answers.
     Notice {
         text: String,
         #[serde(default)]
@@ -60,15 +51,11 @@ pub struct Conversation {
     pub id: String,
     pub created: i64,
     pub updated: i64,
-    /// The first message, shortened.
     pub title: String,
-    /// The model that answered ("claude-sonnet-5-5", "Qwen3 1.7B", "External: Codex").
     #[serde(default)]
     pub model: String,
-    /// The turns the model sees.
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
-    /// What the panel shows.
     #[serde(default)]
     pub items: Vec<Item>,
     #[serde(flatten)]
@@ -90,7 +77,6 @@ impl Conversation {
         }
     }
 
-    /// Append to the last assistant text, or start one.
     pub fn push_text(&mut self, t: &str) {
         if let Some(Item::Assistant { text }) = self.items.last_mut() {
             text.push_str(t);
@@ -102,15 +88,14 @@ impl Conversation {
     pub fn set_title_from(&mut self, first: &str) {
         if self.title.is_empty() {
             let one = first.lines().next().unwrap_or_default().trim();
-            let mut t: String = one.chars().take(60).collect();
-            if one.chars().count() > 60 {
+            let mut t: String = one.chars().take(TITLE_CHARS).collect();
+            if one.chars().count() > TITLE_CHARS {
                 t.push('…');
             }
             self.title = if t.is_empty() { "Conversation".into() } else { t };
         }
     }
 
-    /// The transcript as a note: front matter, an `ai` callout, and the turns.
     pub fn to_markdown(&self, date: &str) -> String {
         let mut s = format!(
             "---\ntype: conversation\ncreated: {date}\nmodel: {}\nai_written: true\n---\n# {}\n\n> [!ai] Conversation with {} in Quire's agent panel, {date}\n\n",
@@ -149,25 +134,28 @@ fn yaml_scalar(s: &str) -> String {
     if s.is_empty() || s.contains([':', '#', '"', '\'']) { format!("\"{}\"", s.replace('"', "'")) } else { s.to_string() }
 }
 
-/// The folder for a vault on disk.
 pub fn dir(root: &Path) -> PathBuf {
     root.join(".quire").join("agent").join("conversations")
 }
 
-/// Save atomically. A file from a newer Quire is left alone.
+fn written_by_a_newer_quire(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["format"].as_u64())
+        .is_some_and(|f| f > u64::from(FORMAT))
+}
+
 pub fn save(root: &Path, c: &Conversation) -> std::io::Result<()> {
     let d = dir(root);
     std::fs::create_dir_all(&d)?;
     let path = d.join(format!("{}.json", c.id));
-    if let Ok(t) = std::fs::read_to_string(&path)
-        && serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["format"].as_u64()).is_some_and(|f| f > u64::from(FORMAT))
-    {
+    if written_by_a_newer_quire(&path) {
         return Ok(());
     }
     quire_base::fs::write_atomic(&path, &serde_json::to_vec_pretty(c).map_err(std::io::Error::other)?, quire_base::fs::Options::STATE)
 }
 
-/// Every conversation kept, newest first; ones older than 30 days are deleted.
 pub fn list(root: &Path, now_ms: i64) -> Vec<Conversation> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir(root)) else { return out };
@@ -225,6 +213,12 @@ mod tests {
                 && md.contains("> [!ai]"),
             "{md}"
         );
+        let mut from_a_newer_quire = c.clone();
+        from_a_newer_quire.format = FORMAT + 1;
+        let path = dir(tmp.path()).join(format!("{}.json", c.id));
+        std::fs::write(&path, serde_json::to_vec(&from_a_newer_quire).unwrap()).unwrap();
+        save(tmp.path(), &c).unwrap();
+        assert_eq!(list(tmp.path(), 2_000), vec![from_a_newer_quire], "a file from a newer Quire is left alone");
         assert!(list(tmp.path(), 1_000 + KEEP_MS + 1).is_empty(), "30 days after the last message it is gone");
         assert!(!dir(tmp.path()).join(format!("{}.json", c.id)).exists());
     }

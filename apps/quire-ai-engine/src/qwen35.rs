@@ -1,23 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Qwen 3.5 (4B and 9B, text only) from GGUF.
-//!
-//! See `docs/design/0.14-local-ai.md` §3.1. candle 0.11 has no Qwen 3.5, so
-//! the model is written here: three
-//! of every four layers are Gated DeltaNet ([`crate::deltanet`]), the
-//! fourth is gated attention with a partial rotary step.
-//!
-//! The weights are held as [`crate::qwen3`] holds Qwen3's: quantized blocks
-//! multiplied by candle's block kernels, and the token table quantized with
-//! only the rows looked up dequantized (the 248,320-row table in f32 would
-//! cost 2.5 GB for 4B). Everything runs on the CPU, on every platform.
-//!
-//! Tensor and key names are the ones llama.cpp's converter writes
-//! (`gguf-py/gguf/constants.py`, `src/models/qwen35.cpp`). Both forms of
-//! the DeltaNet input projections load: separate `attn_qkv` + `attn_gate`
-//! and `ssm_beta` + `ssm_alpha`, or the merged `attn_qkv_gate` and
-//! `ssm_beta_alpha`, whose output is the separate outputs side by side.
-//! The multi-token-prediction block (`blk.<n_layer>.nextn.*`) is never read.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
@@ -32,33 +14,24 @@ use crate::deltanet::{
 };
 use crate::qwen3::{Embed, Gguf, MatMul, Options};
 
-/// `general.architecture` of a Qwen 3.5 GGUF.
 pub const ARCH: &str = "qwen35";
 
-/// The shape of a Qwen 3.5 model, read from the GGUF's metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hparams {
-    /// Layers run in the main pass (`block_count` less any
-    /// `nextn_predict_layers`).
     pub layers: usize,
     pub hidden: usize,
     pub ffn: usize,
-    /// Attention layers: query heads, key/value heads, values per head.
     pub heads: usize,
     pub kv_heads: usize,
     pub head_dim: usize,
     pub eps: f32,
     pub rope_theta: f64,
-    /// How many of each head's values the rotary step turns.
     pub rope_dim: usize,
-    /// DeltaNet layers: conv kernel, values per head, key heads, value heads,
-    /// all value heads together.
     pub conv_kernel: usize,
     pub state_size: usize,
     pub k_heads: usize,
     pub v_heads: usize,
     pub inner: usize,
-    /// Which of the `layers` are DeltaNet (the rest are attention).
     pub recurrent: Vec<bool>,
 }
 
@@ -73,8 +46,6 @@ fn get<'a>(md: &'a HashMap<String, Value>, k: &str) -> Result<&'a Value> {
     }
 }
 
-/// A count from the file, which must be at most `max` (sizes come from a
-/// downloaded file and are never trusted before they are bounded).
 fn count(md: &HashMap<String, Value>, k: &str, max: u64) -> Result<usize> {
     let v = get(md, k)?.to_u64()?;
     if v > max {
@@ -83,10 +54,6 @@ fn count(md: &HashMap<String, Value>, k: &str, max: u64) -> Result<usize> {
     usize::try_from(v).or_else(|_| bail!("{k} is too large"))
 }
 
-/// The largest sizes accepted from a file.
-///
-/// Well above the released models (32 layers, hidden 4,096, FFN 12,288, 16 heads of 256, 32 value heads of
-/// 128, conv kernel 4) and small enough that no product overflows.
 pub mod limits {
     pub const LAYERS: u64 = 256;
     pub const HIDDEN: u64 = 32_768;
@@ -99,12 +66,9 @@ pub mod limits {
     pub const INNER: u64 = 131_072;
     pub const NEXTN: u64 = 16;
     pub const INTERVAL: u64 = 256;
-    /// Rows of the token table.
-    pub const VOCAB: usize = 1 << 20;
-    /// Positions the rotary tables are made for (the native context).
-    pub const CONTEXT: usize = 262_144;
-    /// The DeltaNet state of all layers together, in bytes.
-    pub const STATE_BYTES: usize = 1 << 30;
+    pub const VOCAB_ROWS: usize = 1 << 20;
+    pub const NATIVE_CONTEXT: usize = 262_144;
+    pub const ALL_LAYERS_STATE_BYTES: usize = 1 << 30;
 }
 
 fn float(md: &HashMap<String, Value>, k: &str) -> Result<f64> {
@@ -116,8 +80,6 @@ fn float(md: &HashMap<String, Value>, k: &str) -> Result<f64> {
 }
 
 impl Hparams {
-    /// Reads and checks the shape; a missing key or an inconsistent shape
-    /// is an error naming the key.
     pub fn from_metadata(md: &HashMap<String, Value>) -> Result<Self> {
         let arch = get(md, "general.architecture")?.to_string()?;
         if arch != ARCH {
@@ -193,15 +155,14 @@ impl Hparams {
         if self.layers as u64 > limits::LAYERS || self.recurrent.len() != self.layers {
             bail!("{} layers ({} kinds) is more than this engine reads", self.layers, self.recurrent.len());
         }
-        // The fixed caches, before anything is allocated (48 MiB for the released sizes).
-        let state = self
+        let state_bytes = self
             .n_recurrent()
             .checked_mul(self.v_heads)
             .and_then(|x| x.checked_mul(self.state_size))
             .and_then(|x| x.checked_mul(self.state_size))
             .and_then(|x| x.checked_mul(4));
-        if state.is_none_or(|b| b > limits::STATE_BYTES) {
-            bail!("the DeltaNet state of this model would be {state:?} bytes, more than {}", limits::STATE_BYTES);
+        if state_bytes.is_none_or(|b| b > limits::ALL_LAYERS_STATE_BYTES) {
+            bail!("the DeltaNet state of this model would be {state_bytes:?} bytes, more than {}", limits::ALL_LAYERS_STATE_BYTES);
         }
         if self.v_heads.checked_mul(self.state_size) != Some(self.inner) {
             bail!("ssm.inner_size {} isn't {} value heads × {}", self.inner, self.v_heads, self.state_size);
@@ -212,13 +173,10 @@ impl Hparams {
         Ok(())
     }
 
-    /// Qwen 3.5 4B as its `config.json` describes it (the shapes for random
-    /// weights and the memory sums; a real file is always read instead).
     pub fn qwen35_4b() -> Self {
         Self::released(2560, 9216)
     }
 
-    /// Qwen 3.5 9B, likewise.
     pub fn qwen35_9b() -> Self {
         Self::released(4096, 12_288)
     }
@@ -251,7 +209,6 @@ impl Hparams {
         self.layers - self.n_recurrent()
     }
 
-    /// The channels of the DeltaNet convolution: queries, keys and values.
     pub const fn conv_dim(&self) -> usize {
         2 * self.k_heads * self.state_size + self.inner
     }
@@ -260,42 +217,34 @@ impl Hparams {
         DeltaShape { k_heads: self.k_heads, v_heads: self.v_heads, dim: self.state_size }
     }
 
-    /// Bytes of attention cache per token of context (f32 keys and values).
     pub fn kv_bytes_per_token(&self) -> usize {
         self.n_attention() * 2 * self.kv_heads * self.head_dim * 4
     }
 
-    /// Bytes of DeltaNet state, whatever the context length.
     pub fn recurrent_state_bytes(&self) -> usize {
         self.n_recurrent() * self.delta_shape().state_len() * 4
     }
 
-    /// Bytes of the convolutions' carried inputs.
     pub fn conv_tail_bytes(&self) -> usize {
         self.n_recurrent() * (self.conv_kernel - 1) * self.conv_dim() * 4
     }
 
-    /// Bytes of the caches at `tokens` of context: attention cache, DeltaNet
-    /// state and conv tails, plus one more state and tails for the
-    /// prompt-reuse snapshot when `snapshot` is set.
     pub fn cache_bytes(&self, tokens: usize, snapshot: bool) -> usize {
         let fixed = self.recurrent_state_bytes() + self.conv_tail_bytes();
         tokens * self.kv_bytes_per_token() + fixed * if snapshot { 2 } else { 1 }
     }
 }
 
-/// A projection whose output is one or more parts side by side: separate
-/// weights, or one merged weight whose output rows are the parts in order.
 enum Proj {
     Split(Vec<MatMul>),
-    Merged(MatMul, Vec<usize>),
+    SideBySide(MatMul, Vec<usize>),
 }
 
 impl Proj {
     fn forward(&self, x: &[f32], rows: usize, k: usize) -> Result<Vec<Vec<f32>>> {
         match self {
             Self::Split(ms) => ms.iter().map(|m| mm(m, x, rows, k)).collect(),
-            Self::Merged(m, widths) => {
+            Self::SideBySide(m, widths) => {
                 let all = mm(m, x, rows, k)?;
                 let n: usize = widths.iter().sum();
                 let mut parts: Vec<Vec<f32>> = widths.iter().map(|w| Vec::with_capacity(rows * w)).collect();
@@ -312,7 +261,6 @@ impl Proj {
     }
 }
 
-/// `x` (`rows × k`) times the weight, as rows of its output width.
 fn mm(m: &MatMul, x: &[f32], rows: usize, k: usize) -> Result<Vec<f32>> {
     let t = Tensor::from_slice(x, (1, rows, k), &Device::Cpu)?;
     m.forward(&t)?.flatten_all()?.to_vec1::<f32>()
@@ -325,29 +273,24 @@ struct Mlp {
 }
 
 struct DeltaLayer {
-    /// `[q k v]` (conv channels) and `z` (the output gate).
     qkvz: Proj,
-    /// `b` (for β) and `a` (for the decay), one per value head.
     beta_alpha: Proj,
     conv: Vec<f32>,
     dt_bias: Vec<f32>,
-    /// `-exp(A_log)`, as the converter stores it.
-    a: Vec<f32>,
+    neg_exp_a_log: Vec<f32>,
     norm: Vec<f32>,
     out: MatMul,
     state: Vec<f32>,
     tail: Vec<f32>,
 }
 
-/// The attention cache: per position, per key/value head, the key then the
-/// value (the layout candle's `causal_decode_f32_interleaved` reads).
-struct KvBuf {
+struct KeyThenValuePerHead {
     data: Vec<f32>,
     len: usize,
     stride: usize,
 }
 
-impl KvBuf {
+impl KeyThenValuePerHead {
     fn push(&mut self, k: &[f32], v: &[f32], heads: usize, d: usize) {
         let l = k.len() / (heads * d);
         self.data.truncate(self.len * self.stride);
@@ -366,13 +309,11 @@ impl KvBuf {
 }
 
 struct AttnLayer {
-    /// The query with its gate (per head: `head_dim` query values, then
-    /// `head_dim` gate values), the keys and the values.
-    qkv: Proj,
+    query_with_gate_k_v: Proj,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
     out: MatMul,
-    kv: KvBuf,
+    kv: KeyThenValuePerHead,
 }
 
 enum Mixer {
@@ -387,19 +328,14 @@ struct Layer {
     mlp: Mlp,
 }
 
-/// The DeltaNet states and the attention cache length after some tokens:
-/// what the prompt-reuse snapshot keeps (`docs/design/0.14-local-ai.md` §3.2).
 #[derive(Clone)]
 pub struct State {
-    /// Per DeltaNet layer: its state and its conv tail.
     recurrent: Vec<(Vec<f32>, Vec<f32>)>,
     pos: usize,
-    /// Which run of the caches this belongs to (a clear starts a new one).
-    epoch: u64,
+    cleared_times: u64,
 }
 
 impl State {
-    /// How many tokens the state has read.
     pub const fn len(&self) -> usize {
         self.pos
     }
@@ -409,7 +345,6 @@ impl State {
     }
 }
 
-/// Qwen 3.5 weights and caches.
 pub struct Qwen35 {
     hp: Hparams,
     embed: Embed,
@@ -418,12 +353,10 @@ pub struct Qwen35 {
     layers: Vec<Layer>,
     rope: PartialRotary,
     threads: usize,
-    /// Tokens read since the caches were cleared.
     pos: usize,
-    epoch: u64,
+    cleared_times: u64,
 }
 
-/// The rows of a 2-D weight, `(n, k)`, as the file declares it.
 fn dims(gg: &Gguf<'_, impl Read + Seek>, name: &str) -> Result<(usize, usize)> {
     match gg.ct.tensor_infos.get(name) {
         Some(info) => info.shape.dims2(),
@@ -431,7 +364,6 @@ fn dims(gg: &Gguf<'_, impl Read + Seek>, name: &str) -> Result<(usize, usize)> {
     }
 }
 
-/// A weight that must be `(n, k)`.
 fn weight(gg: &mut Gguf<'_, impl Read + Seek>, name: &str, n: usize, k: usize) -> Result<MatMul> {
     let got = dims(gg, name)?;
     if got != (n, k) {
@@ -440,9 +372,7 @@ fn weight(gg: &mut Gguf<'_, impl Read + Seek>, name: &str, n: usize, k: usize) -
     gg.matmul(name)
 }
 
-/// A small tensor (norms, conv, decay) as f32, which must hold `n` values.
 fn floats(gg: &mut Gguf<'_, impl Read + Seek>, name: &str, n: usize) -> Result<Vec<f32>> {
-    // The declared size first, so a hostile file can't make us read a huge tensor.
     match gg.ct.tensor_infos.get(name) {
         Some(info) if info.shape.elem_count() == n => {}
         Some(info) => bail!("{name} has {} values, expected {n}", info.shape.elem_count()),
@@ -455,40 +385,39 @@ fn floats(gg: &mut Gguf<'_, impl Read + Seek>, name: &str, n: usize) -> Result<V
     Ok(v)
 }
 
-/// Separate weights `names` of the given widths, or the merged one.
 fn proj(gg: &mut Gguf<'_, impl Read + Seek>, merged: &str, names: &[&str], widths: &[usize], k: usize) -> Result<Proj> {
     if gg.has(merged) {
         let n = widths.iter().sum();
-        return Ok(Proj::Merged(weight(gg, merged, n, k)?, widths.to_vec()));
+        return Ok(Proj::SideBySide(weight(gg, merged, n, k)?, widths.to_vec()));
     }
     names.iter().zip(widths).map(|(name, n)| weight(gg, name, *n, k)).collect::<Result<Vec<_>>>().map(Proj::Split)
 }
 
+fn refuse_tensors_past_the_end(ct: &gguf_file::Content, file_len: u64) -> Result<()> {
+    let mut names: Vec<&String> = ct.tensor_infos.keys().collect();
+    names.sort();
+    for name in names {
+        let info = &ct.tensor_infos[name];
+        let elems = info.shape.dims().iter().try_fold(1u64, |a, d| a.checked_mul(*d as u64));
+        let block = info.ggml_dtype.block_size() as u64;
+        let bytes = elems.filter(|e| e % block == 0).and_then(|e| (e / block).checked_mul(info.ggml_dtype.type_size() as u64));
+        let end = bytes.and_then(|b| b.checked_add(ct.tensor_data_offset)).and_then(|b| b.checked_add(info.offset));
+        if end.is_none_or(|e| e > file_len) {
+            bail!("the model file is damaged: tensor {name} reaches past its end");
+        }
+    }
+    Ok(())
+}
+
 impl Qwen35 {
-    /// Loads the weights. `opts.max_ctx` bounds the rotary tables;
-    /// `opts.repack` is honoured as for Qwen3.
     pub fn from_gguf<R: Read + Seek>(ct: gguf_file::Content, reader: &mut R, opts: Options) -> Result<Self> {
         let hp = Hparams::from_metadata(&ct.metadata)?;
-        let opts = Options { max_ctx: opts.max_ctx.clamp(1, limits::CONTEXT), ..opts };
-        // Every tensor must lie inside the file, so no size read from it
-        // makes us allocate more than the file holds.
-        let file_len = reader.seek(std::io::SeekFrom::End(0))?;
-        let mut names: Vec<&String> = ct.tensor_infos.keys().collect();
-        names.sort();
-        for name in names {
-            let info = &ct.tensor_infos[name];
-            let elems = info.shape.dims().iter().try_fold(1u64, |a, d| a.checked_mul(*d as u64));
-            let block = info.ggml_dtype.block_size() as u64;
-            let bytes = elems.filter(|e| e % block == 0).and_then(|e| (e / block).checked_mul(info.ggml_dtype.type_size() as u64));
-            let end = bytes.and_then(|b| b.checked_add(ct.tensor_data_offset)).and_then(|b| b.checked_add(info.offset));
-            if end.is_none_or(|e| e > file_len) {
-                bail!("the model file is damaged: tensor {name} reaches past its end");
-            }
-        }
+        let opts = Options { max_ctx: opts.max_ctx.clamp(1, limits::NATIVE_CONTEXT), ..opts };
+        refuse_tensors_past_the_end(&ct, reader.seek(std::io::SeekFrom::End(0))?)?;
         let mut gg = Gguf { ct, reader, device: Device::Cpu, opts };
         let (rows, cols) = dims(&gg, "token_embd.weight")?;
-        if rows == 0 || rows > limits::VOCAB || cols != hp.hidden {
-            bail!("token_embd.weight is ({rows}, {cols}): expected up to {} rows of {}", limits::VOCAB, hp.hidden);
+        if rows == 0 || rows > limits::VOCAB_ROWS || cols != hp.hidden {
+            bail!("token_embd.weight is ({rows}, {cols}): expected up to {} rows of {}", limits::VOCAB_ROWS, hp.hidden);
         }
         if gg.has("output.weight") && dims(&gg, "output.weight")? != (rows, cols) {
             bail!("output.weight doesn't match token_embd.weight");
@@ -511,7 +440,7 @@ impl Qwen35 {
                     )?,
                     conv: floats(&mut gg, &p("ssm_conv1d.weight"), cd * kk)?,
                     dt_bias: floats(&mut gg, &p("ssm_dt.bias"), hp.v_heads)?,
-                    a: floats(&mut gg, &p("ssm_a"), hp.v_heads)?,
+                    neg_exp_a_log: floats(&mut gg, &p("ssm_a"), hp.v_heads)?,
                     norm: floats(&mut gg, &p("ssm_norm.weight"), vd)?,
                     out: weight(&mut gg, &p("ssm_out.weight"), h, hp.inner)?,
                     state: vec![0.0; hp.delta_shape().state_len()],
@@ -519,15 +448,13 @@ impl Qwen35 {
                 }))
             } else {
                 let (q, kv) = (hp.heads * hp.head_dim, hp.kv_heads * hp.head_dim);
-                // llama.cpp would read a fused `attn_qkv` here (`create_tensor_qkv`),
-                // but no Qwen 3.5 conversion writes one, so its layout is unproven.
                 if gg.has(&p("attn_qkv.weight")) {
                     bail!(
                         "unsupported model file: {} (a fused attention projection) is not a layout this engine has been checked against",
                         p("attn_qkv.weight")
                     );
                 }
-                let qkv = proj(
+                let query_with_gate_k_v = proj(
                     &mut gg,
                     &p("attn_qkv.weight"),
                     &[&p("attn_q.weight"), &p("attn_k.weight"), &p("attn_v.weight")],
@@ -535,11 +462,11 @@ impl Qwen35 {
                     h,
                 )?;
                 Mixer::Attn(Box::new(AttnLayer {
-                    qkv,
+                    query_with_gate_k_v,
                     q_norm: floats(&mut gg, &p("attn_q_norm.weight"), hp.head_dim)?,
                     k_norm: floats(&mut gg, &p("attn_k_norm.weight"), hp.head_dim)?,
                     out: weight(&mut gg, &p("attn_output.weight"), h, q)?,
-                    kv: KvBuf { data: Vec::new(), len: 0, stride: 2 * kv },
+                    kv: KeyThenValuePerHead { data: Vec::new(), len: 0, stride: 2 * kv },
                 }))
             };
             layers.push(Layer {
@@ -556,20 +483,17 @@ impl Qwen35 {
         let out_norm = floats(&mut gg, "output_norm.weight", h)?;
         let rope = PartialRotary::new(hp.rope_dim, hp.rope_theta, opts.max_ctx.max(1));
         let threads = candle_core::utils::get_num_threads().max(1);
-        Ok(Self { hp, embed, head, out_norm, layers, rope, threads, pos: 0, epoch: 0 })
+        Ok(Self { hp, embed, head, out_norm, layers, rope, threads, pos: 0, cleared_times: 0 })
     }
 
     pub const fn hparams(&self) -> &Hparams {
         &self.hp
     }
 
-    /// Tokens read since the caches were cleared.
     pub const fn position(&self) -> usize {
         self.pos
     }
 
-    /// Room in the attention cache for `tokens` positions in all, so a long
-    /// prompt never holds two copies while the buffer grows.
     pub fn reserve(&mut self, tokens: usize) {
         for l in &mut self.layers {
             if let Mixer::Attn(a) = &mut l.mixer {
@@ -579,9 +503,6 @@ impl Qwen35 {
         }
     }
 
-    /// Logits for the last token of `input` (`(1, L)` ids) read at
-    /// `offset`, which must be the number of tokens read so far (the
-    /// DeltaNet state cannot skip or go back): `(1, vocab)`.
     pub fn forward(&mut self, input: &Tensor, offset: usize) -> Result<Tensor> {
         let ids = input.flatten_all()?.to_dtype(candle_core::DType::U32)?.to_vec1::<u32>()?;
         let logits = self.logits(&ids, offset, false)?;
@@ -589,8 +510,6 @@ impl Qwen35 {
         Tensor::from_vec(logits, (1, n), &Device::Cpu)
     }
 
-    /// Logits for `ids` read at `offset`: for the last token, or for every
-    /// token (`all`, `L × vocab`, for the reference check).
     pub fn logits(&mut self, ids: &[u32], offset: usize, all: bool) -> Result<Vec<f32>> {
         if offset != self.pos {
             bail!("Qwen 3.5 reads tokens in order: at {offset}, but {} were read", self.pos);
@@ -625,7 +544,6 @@ impl Qwen35 {
         mm(&self.head, &x, rows, hp.hidden)
     }
 
-    /// Forgets everything read.
     pub fn clear(&mut self) {
         for l in &mut self.layers {
             match &mut l.mixer {
@@ -640,12 +558,9 @@ impl Qwen35 {
             }
         }
         self.pos = 0;
-        self.epoch += 1;
+        self.cleared_times += 1;
     }
 
-    /// The state after the tokens read so far (about 50 MB for the
-    /// released sizes: the DeltaNet states and conv tails; the attention
-    /// cache is kept in place and only its length is recorded).
     pub fn snapshot(&self) -> State {
         let recurrent = self
             .layers
@@ -655,15 +570,11 @@ impl Qwen35 {
                 Mixer::Attn(_) => None,
             })
             .collect();
-        State { recurrent, pos: self.pos, epoch: self.epoch }
+        State { recurrent, pos: self.pos, cleared_times: self.cleared_times }
     }
 
-    /// Goes back to `s`: the DeltaNet states are copied back and the
-    /// attention cache is cut to `s`'s length. Refused (with the caches
-    /// unchanged) for a state from before a [`Qwen35::clear`] or one that is
-    /// ahead of what was read.
     pub fn restore(&mut self, s: &State) -> Result<()> {
-        if s.epoch != self.epoch || s.pos > self.pos || s.recurrent.len() != self.hp.n_recurrent() {
+        if s.cleared_times != self.cleared_times || s.pos > self.pos || s.recurrent.len() != self.hp.n_recurrent() {
             bail!("this saved state doesn't belong to the current caches");
         }
         let mut saved = s.recurrent.iter();
@@ -702,7 +613,8 @@ fn delta_forward(d: &mut DeltaLayer, hp: &Hparams, x: &[f32], l: usize, threads:
     l2_norm_rows(&mut q, hp.state_size, hp.eps);
     l2_norm_rows(&mut k, hp.state_size, hp.eps);
     let beta: Vec<f32> = b.iter().map(|x| sigmoid(*x)).collect();
-    let g: Vec<f32> = a.iter().enumerate().map(|(i, x)| d.a[i % hp.v_heads] * softplus(x + d.dt_bias[i % hp.v_heads])).collect();
+    let g: Vec<f32> =
+        a.iter().enumerate().map(|(i, x)| d.neg_exp_a_log[i % hp.v_heads] * softplus(x + d.dt_bias[i % hp.v_heads])).collect();
     let o = gated_delta_rule(shape, &mut d.state, &q, &k, &v, &g, &beta, threads);
     let normed = gated_rms_norm(&o, &z, &d.norm, hp.eps);
     mm(&d.out, &normed, l, hp.inner)
@@ -710,7 +622,7 @@ fn delta_forward(d: &mut DeltaLayer, hp: &Hparams, x: &[f32], l: usize, threads:
 
 fn attn_forward(at: &mut AttnLayer, hp: &Hparams, rope: &PartialRotary, x: &[f32], l: usize, offset: usize) -> Result<Vec<f32>> {
     let (hd, heads, kvh) = (hp.head_dim, hp.heads, hp.kv_heads);
-    let mut parts = at.qkv.forward(x, l, hp.hidden)?.into_iter();
+    let mut parts = at.query_with_gate_k_v.forward(x, l, hp.hidden)?.into_iter();
     let (Some(qg), Some(k), Some(v)) = (parts.next(), parts.next(), parts.next()) else { bail!("attention projection parts") };
     let mut q = Vec::with_capacity(l * heads * hd);
     let mut gate = Vec::with_capacity(l * heads * hd);

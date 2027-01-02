@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The spell checker: a Hunspell dictionary plus the user's own word lists.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -22,17 +21,10 @@ const EN_US_DIC_GZ: &[u8] = include_bytes!("../dictionaries/en_US.dic.gz");
 const EN_GB_AFF: &str = include_str!("../dictionaries/en_GB.aff");
 const EN_GB_DIC_GZ: &[u8] = include_bytes!("../dictionaries/en_GB.dic.gz");
 
-/// A loaded dictionary plus the personal word list and the session's
-/// ignored words.
-///
-/// `Speller` is `Send + Sync`: load it on a background thread, share it in an
-/// `Arc`, and query it from the UI thread. Word-list changes take `&self`.
 pub struct Speller {
     lang: String,
     dict: Dictionary,
     scripts: Scripts,
-    /// The word list has no accented words (SCOWL's English lists strip
-    /// them), so `café` is checked as `cafe`.
     fold_accents: bool,
     personal: RwLock<Personal>,
     cache: LineCache,
@@ -41,7 +33,6 @@ pub struct Speller {
 #[derive(Debug, Default)]
 struct Personal {
     user: UserDictionary,
-    /// Lowercased words ignored for this session.
     ignored: HashSet<String>,
 }
 
@@ -65,18 +56,11 @@ impl fmt::Debug for Speller {
 }
 
 impl Speller {
-    /// The bundled US English speller, loaded on first use and shared by the
-    /// whole process (including its personal word list).
     pub fn english() -> &'static Self {
         static ENGLISH: OnceLock<Speller> = OnceLock::new();
         ENGLISH.get_or_init(|| Self::load("en_US").expect("the bundled en_US dictionary is valid"))
     }
 
-    /// Loads a dictionary by language tag (`en_US`, `en-GB`, `de_DE`, `fr`...).
-    ///
-    /// English (`en`, `en_US`, `en_GB`) is bundled; other languages come from
-    /// [`system_dictionaries`](crate::system_dictionaries). A bare language
-    /// (`de`) picks the first installed regional variant.
     pub fn load(lang: &str) -> Result<Self, SpellError> {
         let wanted = system::normalize_lang(lang);
         match wanted.as_str() {
@@ -96,8 +80,6 @@ impl Speller {
         }
     }
 
-    /// Loads a Hunspell `.aff` + `.dic` pair from disk. UTF-8, ISO-8859-1 and
-    /// ISO-8859-15 files are supported.
     pub fn from_files(aff: impl AsRef<Path>, dic: impl AsRef<Path>) -> Result<Self, SpellError> {
         let (aff, dic) = (aff.as_ref(), dic.as_ref());
         let aff_bytes = std::fs::read(aff).map_err(|source| SpellError::Io { path: aff.to_owned(), source })?;
@@ -109,14 +91,13 @@ impl Speller {
         Self::from_strings(&lang, &system::force_utf8_set(&aff_text), &dic_text)
     }
 
-    /// Builds a speller from UTF-8 `.aff` and `.dic` contents.
     pub fn from_strings(lang: &str, aff: &str, dic: &str) -> Result<Self, SpellError> {
         let dict = Dictionary::new(aff, dic).map_err(|e| SpellError::Parse { lang: lang.to_owned(), message: e.to_string() })?;
         Ok(Self {
             lang: lang.to_owned(),
             dict,
             scripts: Scripts::of(aff, dic),
-            fold_accents: dic.is_ascii(),
+            fold_accents: has_no_accented_words(dic),
             personal: RwLock::default(),
             cache: LineCache::default(),
         })
@@ -130,7 +111,6 @@ impl Speller {
         Self::from_strings(lang, aff, &dic)
     }
 
-    /// The language tag this speller was loaded for, e.g. `en_US`.
     pub fn lang(&self) -> &str {
         &self.lang
     }
@@ -145,14 +125,6 @@ impl Speller {
         result
     }
 
-    // ------------------------------------------------------------ words
-
-    /// Whether `word` is spelled correctly: accepted by the dictionary, the
-    /// personal word list or the session's ignore list. Curly apostrophes are
-    /// treated as straight ones. Empty input counts as correct.
-    ///
-    /// This checks the word as given; the Markdown and word-shape rules
-    /// (acronyms, code, URLs...) only apply in [`misspellings`](Self::misspellings).
     pub fn check(&self, word: &str) -> bool {
         let word = word.trim();
         word.is_empty() || self.check_with(word, &self.personal())
@@ -172,8 +144,6 @@ impl Speller {
         false
     }
 
-    /// Up to `max` corrections for `word`, best first. Close matches from the
-    /// personal word list come before dictionary suggestions.
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
         let word = word.trim();
         if max == 0 || word.is_empty() {
@@ -189,13 +159,7 @@ impl Speller {
             near.sort_by_key(|&(d, _)| d);
             near.into_iter().map(|(_, w)| w.to_owned()).collect()
         };
-        // Edit-based suggestions are fast (a few ms). The n-gram pass scans the
-        // whole word list (20-30 ms), so only run it when edits found nothing.
-        let mut from_dict = Vec::new();
-        self.dict.suggester().with_ngram_suggestions(false).suggest(&straight, &mut from_dict);
-        if from_dict.is_empty() {
-            self.dict.suggest(&straight, &mut from_dict);
-        }
+        let mut from_dict = self.suggest_by_edits_else_by_ngrams(&straight);
         rank(&straight, &mut from_dict);
         for s in from_dict {
             if !out.contains(&s) {
@@ -211,20 +175,23 @@ impl Speller {
         out
     }
 
-    // ------------------------------------------------------- word lists
+    fn suggest_by_edits_else_by_ngrams(&self, word: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        self.dict.suggester().with_ngram_suggestions(false).suggest(word, &mut out);
+        if out.is_empty() {
+            self.dict.suggest(word, &mut out);
+        }
+        out
+    }
 
-    /// Replaces the personal word list (e.g. after loading it from disk).
     pub fn set_user_dictionary(&self, dict: UserDictionary) {
         self.edit_personal(|p| p.user = dict);
     }
 
-    /// A copy of the personal word list.
     pub fn user_dictionary(&self) -> UserDictionary {
         self.personal().user.clone()
     }
 
-    /// Adds a word to the personal word list and saves it if the list has a
-    /// file. Returns whether the word was new.
     pub fn add_user_word(&self, word: &str) -> Result<bool, SpellError> {
         self.edit_personal(|p| {
             let added = p.user.add(word);
@@ -235,8 +202,6 @@ impl Speller {
         })
     }
 
-    /// Removes a word from the personal word list and saves it if the list
-    /// has a file. Returns whether the word was present.
     pub fn remove_user_word(&self, word: &str) -> Result<bool, SpellError> {
         self.edit_personal(|p| {
             let removed = p.user.remove(word);
@@ -247,8 +212,6 @@ impl Speller {
         })
     }
 
-    /// Ignores `word` (any capitalization) until [`clear_ignored`](Self::clear_ignored)
-    /// or the speller is dropped. Nothing is saved.
     pub fn ignore(&self, word: &str) {
         let word = straight_apostrophes(word.trim()).to_lowercase();
         if !word.is_empty() {
@@ -256,28 +219,10 @@ impl Speller {
         }
     }
 
-    /// Forgets all ignored words.
     pub fn clear_ignored(&self) {
         self.edit_personal(|p| p.ignored.clear());
     }
 
-    // ------------------------------------------------------------ text
-
-    /// Byte ranges of the misspelled words in one line of Markdown (without
-    /// its line break), advancing `ctx` past the line.
-    ///
-    /// Call it for the lines of a document in order, starting from
-    /// [`LineContext::new`]. Results are cached by line text and context
-    /// (bounded, cleared when the word lists change), so calling it for every
-    /// visible line on every frame is cheap.
-    ///
-    /// Not checked: front matter, fenced and indented code, `$$` math blocks,
-    /// inline code and `$math$`, URLs, bare domains and file names, e-mail
-    /// addresses, `[[wikilink]]` targets (aliases are), link destinations
-    /// (link text is), HTML tags and comments, `#tags`, `@mentions`,
-    /// `^block-ids`, footnote refs, callout types, words with digits or
-    /// underscores, ALL-CAPS words, words with internal capitals, single
-    /// letters, and words in scripts the dictionary does not cover.
     pub fn misspellings(&self, line: &str, ctx: &mut LineContext) -> Vec<Range<usize>> {
         let before = *ctx;
         if let Some((ranges, after)) = self.cache.get(line, before) {
@@ -303,9 +248,6 @@ impl Speller {
         out
     }
 
-    /// Every misspelling in a whole document as `(line index, byte range
-    /// within that line)`. Lines are split on `\n`; a trailing `\r` is ignored.
-    /// Bypasses the line cache.
     pub fn check_document(&self, text: &str) -> Vec<(usize, Range<usize>)> {
         let personal = self.personal();
         let mut ctx = LineContext::for_document(text);
@@ -316,17 +258,15 @@ impl Speller {
         out
     }
 
-    /// Drops all cached line results.
     pub fn clear_cache(&self) {
         self.cache.clear();
     }
 }
 
-/// Re-orders dictionary suggestions so the most likely fixes come first:
-/// a missing apostrophe (`dont` → `don't`), then fewest edits, then same letters in a different order (`tset` → `test`,
-/// `ntoe` → `note`: transposed keys are the most common typo), then
-/// same first letter, then single words over splits. Ties keep the
-/// dictionary's order, which puts common-mistake replacements first.
+fn has_no_accented_words(dic: &str) -> bool {
+    dic.is_ascii()
+}
+
 fn rank(word: &str, suggestions: &mut [String]) {
     let lower = word.to_lowercase();
     let mut letters: Vec<char> = lower.chars().collect();
@@ -338,12 +278,13 @@ fn rank(word: &str, suggestions: &mut [String]) {
         let mut s_letters: Vec<char> = s_lower.chars().collect();
         s_letters.sort_unstable();
         let only_apostrophe_added = s_lower.contains('\'') && s_lower.replace('\'', "") == lower;
-        (!only_apostrophe_added, distance, s_letters != letters, s_lower.chars().next() != first, s.contains([' ', '-']))
+        let has_other_letters = s_letters != letters;
+        let has_other_first_letter = s_lower.chars().next() != first;
+        let is_split = s.contains([' ', '-']);
+        (!only_apostrophe_added, distance, has_other_letters, has_other_first_letter, is_split)
     });
 }
 
-/// Optimal-string-alignment distance (insert, delete, substitute, swap
-/// adjacent), or `None` if it exceeds `limit`.
 pub(crate) fn edit_distance(a: &str, b: &str, limit: usize) -> Option<usize> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -374,7 +315,6 @@ pub(crate) fn edit_distance(a: &str, b: &str, limit: usize) -> Option<usize> {
     Some(rows[a.len() * width + b.len()]).filter(|&d| d <= limit)
 }
 
-/// `café` → `cafe`, `naïve` → `naive`; `None` if nothing changed.
 fn fold_accents(word: &str) -> Option<String> {
     let mut out = String::with_capacity(word.len());
     let mut changed = false;
@@ -430,8 +370,6 @@ fn fold_char(c: char) -> Option<&'static str> {
     })
 }
 
-/// The writing systems a dictionary's words use, so text in other scripts
-/// (say, Devanagari in an English note) is left alone instead of flagged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Scripts(Vec<u32>);
 
@@ -447,8 +385,8 @@ impl Scripts {
         if dic.is_ascii() {
             set.insert(LATIN);
         } else {
-            // Skip the count line; take each entry's word, not its flags or morphology.
-            for line in dic.lines().skip(1) {
+            let entries = dic.lines().skip(1);
+            for line in entries {
                 let word = line.split(['/', '\t', ' ']).next().unwrap_or_default();
                 add(word);
             }
@@ -456,8 +394,6 @@ impl Scripts {
         Self(set.into_iter().collect())
     }
 
-    /// True if `word` has letters and all of them are in scripts the
-    /// dictionary uses.
     fn covers(&self, word: &str) -> bool {
         let mut any = false;
         for c in word.chars().filter(|c| c.is_alphabetic()) {
@@ -471,17 +407,21 @@ impl Scripts {
 }
 
 const LATIN: u32 = 0;
+const GREEK: u32 = 1;
+const CYRILLIC: u32 = 2;
+const FIRST_OTHER_SCRIPT: u32 = 0x100;
 
-/// A coarse script id: Latin, Greek and Cyrillic (spread over several Unicode
-/// blocks) get fixed ids; everything else is identified by its 128-code-point
-/// block, which is enough to tell scripts apart.
+const fn block_of_128_code_points(cp: u32) -> u32 {
+    cp >> 7
+}
+
 fn script_of(c: char) -> u32 {
     let cp = u32::from(c);
     match cp {
         0..=0x024F | 0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xAB30..=0xAB6F | 0xFF21..=0xFF5A => LATIN,
-        0x0370..=0x03FF | 0x1F00..=0x1FFF => 1,
-        0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => 2,
-        _ => 0x100 + (cp >> 7),
+        0x0370..=0x03FF | 0x1F00..=0x1FFF => GREEK,
+        0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => CYRILLIC,
+        _ => FIRST_OTHER_SCRIPT + block_of_128_code_points(cp),
     }
 }
 
