@@ -16,7 +16,6 @@ path = "src/main.rs"
 default = ["typeset"]
 typeset = ["quire-app/typeset", "quire-web/typeset"]
 eval = []
-bench-hooks = ["quire-app/bench-hooks"]
 
 [dependencies]
 quire-base.workspace = true

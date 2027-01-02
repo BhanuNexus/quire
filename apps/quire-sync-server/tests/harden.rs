@@ -8,13 +8,13 @@
     reason = "an integration test: its tests sit at the top level, and its helpers unwrap or panic to fail the test; it builds fixtures with std directly"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use quire_sync::admin::{self, Removal, SpaceAdmin};
 use quire_sync::keyring::{DeviceSecret, KeyError};
 use quire_sync::{
-    DeviceId, Engine, HttpTransport, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, VaultKey, WrappedKey,
+    DeviceId, Engine, HttpTransport, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, Transport, VaultKey, WrappedKey,
 };
 use quire_sync_server::{AppState, Store, app};
 
@@ -60,7 +60,7 @@ impl Dev {
             pins: Pins::default(),
             local: MemoryStore::default(),
         };
-        admin::publish_self(&d.t, space, &d.id, &d.secret, name, &d.keys, &BTreeMap::new()).unwrap();
+        admin::publish_self(&d.t, space, &d.id, &d.secret, name, &d.keys).unwrap();
         d
     }
 
@@ -72,8 +72,8 @@ impl Dev {
         let r = admin::refresh_keys(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins).unwrap();
         self.keys = r.keys.clone();
         self.engine.set_keys(r.keys.clone());
-        self.t.set_rules(r.rules(""));
-        self.t.set_removed(r.removed.iter().map(|(d, x)| (d.clone(), x.lanes.get("").copied().unwrap_or_default())).collect());
+        self.t.set_rules(r.rules());
+        self.t.set_removed(r.removed.clone());
         r.stuck.map(|(_, w)| w)
     }
 }
@@ -86,33 +86,28 @@ fn space(base: &str) -> (SpaceId, VaultKey) {
 }
 
 #[test]
-fn upgrading_binds_headers_takes_device_tokens_only_and_tells_old_clients_to_update() {
-    let (base, _st) = serve();
+fn a_vault_takes_device_tokens_only() {
+    let (base, st) = serve();
     let (space, key) = space(&base);
+    let with_the_servers_token = HttpTransport::new(&base, space.clone(), TOKEN);
+    for refused in [
+        with_the_servers_token.wrapped_key().map(drop),
+        with_the_servers_token.key_records().map(drop),
+        with_the_servers_token.device_rows().map(drop),
+        with_the_servers_token.pull(0).map(drop),
+    ] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("device tokens"), "{why}");
+    }
     let mut a = Dev::with_its_own_token(&base, &space, &key, "a");
-    let protocol_of_0_12 = 2;
-    let old_t = HttpTransport::new(&base, space.clone(), TOKEN).with_protocol(protocol_of_0_12);
-    let mut old = Engine::new(space.clone(), DeviceId::random().unwrap(), "0.12", key.keys(), SyncState::default());
-    let mut old_local = MemoryStore::default();
-    old_local.write("Old.md", "from 0.12\n").unwrap();
-    old.sync(&mut old_local, &old_t, TODAY).unwrap();
-    a.sync().unwrap();
-    assert_eq!(a.local.read("Old.md").unwrap(), "from 0.12\n", "0.12 syncs alongside until the upgrade");
-    let listed = admin::old_devices(&a.t, &space, &a.id, &a.keys).unwrap();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    admin::upgrade(&a.t).unwrap();
-    assert_eq!(a.t.level().unwrap(), admin::HARDENED);
-    let e = old.sync(&mut old_local, &old_t, TODAY).unwrap_err().to_string();
-    assert!(e.contains("Quire 0.13"), "a clear \"update Quire\", never a silent mix: {e}");
-    let e = HttpTransport::new(&base, space.clone(), TOKEN).wrapped_key().unwrap_err().to_string();
-    assert!(e.contains("device tokens"), "the server's own token no longer opens the space: {e}");
     a.local.write("New.md", "bound\n").unwrap();
+    a.engine.sync(&mut a.local, &with_the_servers_token, TODAY).unwrap_err();
+    assert_eq!(st.store().latest(&space).unwrap(), 0);
     a.sync().unwrap();
     let mut b = Dev::with_its_own_token(&base, &space, &key, "b");
     b.sync().unwrap();
-    assert_eq!(b.local.read("New.md").unwrap(), "bound\n", "sealed with its header bound, it opens as the server sent it");
-    let hist = b.engine.history(&b.t, "New.md").unwrap();
-    assert_eq!(hist.len(), 1);
+    assert_eq!(b.local.read("New.md").unwrap(), "bound\n");
+    assert_eq!(b.engine.history(&b.t, "New.md").unwrap().len(), 1);
 }
 
 #[test]
@@ -124,7 +119,6 @@ fn removing_a_device_refuses_its_token_and_its_old_key() {
         Dev::with_its_own_token(&base, &space, &key, "b"),
         Dev::with_its_own_token(&base, &space, &key, "r"),
     );
-    admin::upgrade(&a.t).unwrap();
     a.local.write("Old.md", "before\n").unwrap();
     a.sync().unwrap();
     b.sync().unwrap();
@@ -132,7 +126,6 @@ fn removing_a_device_refuses_its_token_and_its_old_key() {
     for d in [&mut a, &mut b, &mut r] {
         assert!(d.refresh(&space).is_none(), "pins the others' keys before any key change");
     }
-    let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &space,
         me: &a.id,
@@ -141,10 +134,7 @@ fn removing_a_device_refuses_its_token_and_its_old_key() {
         target: &r.id,
         passphrase: "new pass",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     b.local.write("FromB.md", "b\n").unwrap();
@@ -184,7 +174,6 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
         Dev::with_its_own_token(&base, &space, &key, "r"),
     );
     b.engine = Engine::new(space.clone(), b.id.clone(), "b", b.keys.clone(), SyncState::default()).with_chunk(10);
-    admin::upgrade(&a.t).unwrap();
     for d in [&mut a, &mut b] {
         assert!(d.refresh(&space).is_none());
     }
@@ -193,7 +182,6 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
     }
     assert!(b.sync().unwrap().more_to_send());
     assert_eq!(st.store().latest(&space).unwrap(), 10, "the first of three chunks, in one batch");
-    let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &space,
         me: &a.id,
@@ -202,10 +190,7 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
         target: &r.id,
         passphrase: "new pass",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     let e = b.sync().unwrap_err().to_string();
@@ -232,7 +217,6 @@ fn two_key_changes_at_once_one_wins() {
         Dev::with_its_own_token(&base, &space, &key, "b"),
         Dev::with_its_own_token(&base, &space, &key, "r"),
     );
-    admin::upgrade(&a.t).unwrap();
     for d in [&mut a, &mut b] {
         assert!(d.refresh(&space).is_none());
     }
@@ -245,10 +229,7 @@ fn two_key_changes_at_once_one_wins() {
         target: &r.id,
         passphrase: "p",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::new(),
         removed: &empty,
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &ra, &mut a.pins).unwrap();
     let (also_epoch_1, _) = quire_sync::EpochRecord::make(

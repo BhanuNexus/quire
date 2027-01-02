@@ -16,7 +16,7 @@ use quire_sync::admin::{self, Removal};
 use quire_sync::compact::Policy;
 use quire_sync::folder::{self, Compacted, FolderTransport};
 use quire_sync::keyring::{DeviceSecret, KeyError};
-use quire_sync::{DeviceId, Engine, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, Transport, VaultKey, WrappedKey};
+use quire_sync::{DeviceId, Engine, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, VaultKey, WrappedKey};
 
 const TODAY: &str = "2026-11-12";
 const ALL: Policy = Policy { keep_days: 0, min_versions: 1 };
@@ -41,13 +41,13 @@ struct Vault {
 }
 
 impl Vault {
-    fn new(level: u32) -> Self {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = folder::sync_root(&dir.path().join("cloud"));
         let space = SpaceId::random().unwrap();
         let key = VaultKey::generate().unwrap();
         let wrapped = WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap();
-        folder::create_space_at(&root, &space, &wrapped, level).unwrap();
+        folder::create_space(&root, &space, &wrapped).unwrap();
         Self { dir, root, space, key }
     }
 
@@ -88,15 +88,15 @@ impl Dev {
     }
 
     fn publish(&self, space: &SpaceId) {
-        admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys, &BTreeMap::new()).unwrap();
+        admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys).unwrap();
     }
 
     fn refresh(&mut self, space: &SpaceId) -> Option<KeyError> {
         let r = admin::refresh_keys(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins).unwrap();
         self.keys = r.keys.clone();
         self.engine.set_keys(r.keys.clone());
-        self.t.set_rules(r.rules(""));
-        self.t.set_removed(r.removed.iter().map(|(d, x)| (d.clone(), x.lanes.get("").copied().unwrap_or_default())).collect());
+        self.t.set_rules(r.rules());
+        self.t.set_removed(r.removed.clone());
         r.stuck.map(|(_, why)| why)
     }
 
@@ -134,44 +134,21 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn first_byte_of_sealed(line: &str) -> u8 {
-    let r: quire_sync::Revision = serde_json::from_str(line).unwrap();
-    r.sealed[0]
-}
-
 #[test]
-fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions() {
-    let v = Vault::new(1);
+fn a_line_whose_header_was_changed_is_not_read() {
+    let v = Vault::new();
     let (mut a, mut b) = (v.device("laptop"), v.device("desktop"));
     a.write("Plan.md", "one\n");
     a.sync();
     b.sync();
-    assert!(Dev::lines(&v.root, &v.space).iter().all(|l| first_byte_of_sealed(l) == 1), "an old vault keeps the old sealing");
-    b.publish(&v.space);
-    let mut old = v.device("old phone");
-    old.sync();
-    old.write("Phone.md", "from 0.12\n");
-    old.sync();
-    let listed = admin::old_devices(&a.t, &v.space, &a.id, &a.keys).unwrap();
-    assert_eq!(
-        listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
-        vec![old.id.clone()],
-        "only the device that never published a record is listed as old"
-    );
-    admin::upgrade(&a.t).unwrap();
-    let sj: serde_json::Value = serde_json::from_slice(&fs::read(v.root.join(&v.space.0).join("space.json")).unwrap()).unwrap();
-    assert!(sj["min_reader"].as_u64().unwrap() > 2 && sj["format"].as_u64().unwrap() > 1, "Quire 0.8 to 0.12 refuse the vault");
     a.write("Plan.md", "one\ntwo\n");
     a.sync();
     b.sync();
     assert_eq!(b.text("Plan.md").unwrap(), "one\ntwo\n");
-    assert_eq!(b.text("Phone.md").unwrap(), "from 0.12\n", "revisions sealed before the upgrade still read");
     let seg = walk(&v.root.join(&v.space.0).join("devices").join(&a.id.0)).into_iter().last().unwrap();
-    let last = fs::read_to_string(&seg).unwrap().lines().last().unwrap().to_string();
-    assert_eq!(first_byte_of_sealed(&last), 2, "new revisions are sealed with their whole header and epoch");
-    let r: quire_sync::Revision = serde_json::from_str(&last).unwrap();
-    let forged = quire_sync::Revision { parents: vec![], ..r };
     let mut text = fs::read_to_string(&seg).unwrap();
+    let r: quire_sync::Revision = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let forged = quire_sync::Revision { parents: vec![], ..r };
     text.push_str(&serde_json::to_string(&forged).unwrap());
     text.push('\n');
     fs::write(&seg, text).unwrap();
@@ -181,35 +158,8 @@ fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions
 }
 
 #[test]
-fn a_recorded_012_folder_is_read_by_013_before_and_after_upgrading() {
-    let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/folder-0.12");
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Quire Sync");
-    copy_tree(&fx, &root);
-    let spaces = folder::list_spaces(&root).unwrap();
-    assert_eq!(spaces.len(), 1);
-    let space = spaces[0].space.clone();
-    let wrapped = folder::wrapped_key(&root, &space).unwrap();
-    let keys = quire_sync::keyring::join_with_passphrase(&wrapped, &[], "fixture pass").unwrap();
-    let state = dir.path().join("state");
-    fs::create_dir_all(&state).unwrap();
-    let id = DeviceId::random().unwrap();
-    let t = FolderTransport::new(&root, &space, id.clone(), Some(&state)).with_keys(keys.clone());
-    let mut e = Engine::new(space, id, "0.13", keys, SyncState::default());
-    let mut store = MemoryStore::default();
-    e.sync(&mut store, &t, TODAY).unwrap();
-    assert_eq!(store.read("Fixture.md").unwrap(), "first\nsecond\nthird\n");
-    assert_eq!(store.read("Other.md").unwrap(), "other note\n");
-    admin::upgrade(&t).unwrap();
-    store.write("Fixture.md", "first\nsecond\nthird\nfourth\n").unwrap();
-    e.sync(&mut store, &t, TODAY).unwrap();
-    let hist = e.history(&t, "Fixture.md").unwrap();
-    assert_eq!(hist.len(), 4, "the 0.12 versions and the new one");
-}
-
-#[test]
 fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let (mut a, mut b) = (v.device("a"), v.device("b"));
     a.write("Shared.md", "intro\n\nmiddle\n\nend\n");
     a.write("Quiet.md", "untouched\n");
@@ -253,7 +203,7 @@ fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
 
 #[test]
 fn compaction_drops_old_logs_and_bounds_history() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     let big = "x".repeat(200_000);
     for i in 0..30 {
@@ -277,7 +227,7 @@ fn compaction_drops_old_logs_and_bounds_history() {
 
 #[test]
 fn two_devices_compacting_at_once_agree_on_one_snapshot() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let (mut a, mut b) = (v.device("a"), v.device("b"));
     for i in 0..10 {
         a.write("A.md", &format!("a {i}\n"));
@@ -317,7 +267,7 @@ fn two_devices_compacting_at_once_agree_on_one_snapshot() {
 
 #[test]
 fn a_compaction_cut_short_is_ignored_and_done_again() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     for i in 0..5 {
         a.write("N.md", &format!("{i}\n"));
@@ -348,7 +298,7 @@ fn a_compaction_cut_short_is_ignored_and_done_again() {
 
 #[test]
 fn an_edit_built_on_a_folded_revision_is_kept_beside_the_note() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     a.write("N.md", "v0\n");
     a.sync();
@@ -376,7 +326,7 @@ fn an_edit_built_on_a_folded_revision_is_kept_beside_the_note() {
 
 #[test]
 fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let (mut a, mut b, mut r) = (v.device("a"), v.device("b"), v.device("lost laptop"));
     for d in [&a, &b, &r] {
         d.publish(&v.space);
@@ -388,7 +338,6 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     a.sync();
     b.sync();
     r.sync();
-    let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &v.space,
         me: &a.id,
@@ -397,10 +346,7 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
         target: &r.id,
         passphrase: "a new pass phrase",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     let done = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     assert_eq!(done.members.len(), 2);
@@ -438,7 +384,7 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     n.keys = joined.clone();
     n.engine.set_keys(joined.clone());
     n.t.set_keys(joined);
-    n.t.set_removed(BTreeMap::from([(r.id.clone(), ends.get(&r.id).copied().unwrap_or_default())]));
+    n.t.set_removed(BTreeMap::from([(r.id.clone(), done.record.removed[0].end)]));
     n.sync();
     assert_eq!(n.text("New.md").unwrap(), "after the removal\n");
     assert_eq!(n.text("Old.md").unwrap(), "everyone saw this\n");
@@ -447,7 +393,7 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
 
 #[test]
 fn a_removal_cut_short_is_picked_up_on_the_next_pass() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let (mut a, mut b, r) = (v.device("a"), v.device("b"), v.device("r"));
     for d in [&a, &b, &r] {
         d.publish(&v.space);
@@ -463,10 +409,7 @@ fn a_removal_cut_short_is_picked_up_on_the_next_pass() {
         target: &r.id,
         passphrase: "p2",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::new(),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     let done = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     assert_eq!(a.keys.current(), 0, "not kept yet");
@@ -485,7 +428,7 @@ fn a_removal_cut_short_is_picked_up_on_the_next_pass() {
 
 #[test]
 fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     for i in 0..4 {
         a.write("N.md", &format!("version {i}\n"));
@@ -506,9 +449,14 @@ fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
 }
 
 #[test]
-fn removal_needs_an_upgraded_vault() {
-    let v = Vault::new(1);
+fn a_vault_of_another_format_gets_no_record_and_no_new_key() {
+    let v = Vault::new();
     let (mut a, r) = (v.device("a"), v.device("r"));
+    let space_json = v.root.join(&v.space.0).join("space.json");
+    let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(&space_json).unwrap()).unwrap();
+    newer["min_reader"] = 99.into();
+    fs::write(&space_json, serde_json::to_vec(&newer).unwrap()).unwrap();
+    let before = walk(&v.root);
     let removal = Removal {
         space: &v.space,
         me: &a.id,
@@ -517,15 +465,15 @@ fn removal_needs_an_upgraded_vault() {
         target: &r.id,
         passphrase: "p",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::new(),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
-    let e = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap_err();
-    assert!(e.to_string().contains("Upgrade"), "{e}");
-    assert!(a.t.level() < admin::HARDENED);
-    let _ = a.t.pull(0);
+    let publishing = admin::publish_self(&a.t, &v.space, &a.id, &a.secret, "a", &a.keys).unwrap_err();
+    let removing = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap_err();
+    let compacting = a.t.compact(ALL, None, true).unwrap_err();
+    for e in [publishing, removing, compacting] {
+        assert!(e.to_string().contains("update Quire"), "{e}");
+    }
+    assert_eq!(walk(&v.root), before);
 }
 
 fn seg_dir(v: &Vault, d: &DeviceId) -> PathBuf {
@@ -534,7 +482,7 @@ fn seg_dir(v: &Vault, d: &DeviceId) -> PathBuf {
 
 #[test]
 fn compaction_waits_for_a_lanes_earlier_log_files() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     a.write("Quiet.md", "precious, never touched again\n");
     a.sync();
@@ -578,7 +526,7 @@ fn compaction_waits_for_a_lanes_earlier_log_files() {
 
 #[test]
 fn a_note_whose_first_revision_is_lost_still_shows() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     for i in 0..4 {
         a.write("N.md", &format!("version {i}\n"));
@@ -603,7 +551,7 @@ fn a_note_whose_first_revision_is_lost_still_shows() {
 
 #[test]
 fn a_note_whose_revisions_are_all_lost_is_sent_again() {
-    let v = Vault::new(folder::LEVEL_HARDENED);
+    let v = Vault::new();
     let mut a = v.device("a");
     a.write("Solo.md", "only once\n");
     a.sync();

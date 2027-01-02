@@ -51,10 +51,6 @@ fn run(args: &[String]) -> Result<(), String> {
         };
         return write_vault(std::path::Path::new(dir), notes, profile);
     }
-    if args.get(1).map(String::as_str) == Some("sync-013") {
-        let vault = args.get(2).ok_or("bench sync-013 <vault>")?;
-        return sync_013(std::path::Path::new(vault));
-    }
     if let Some(list) = flag("--suite") {
         let runs: usize = flag("--runs").and_then(|n| n.parse().ok()).unwrap_or(5).max(1);
         let names: Vec<&str> = if list == "all" { ALL_SUITES.to_vec() } else { list.split(',').collect() };
@@ -364,18 +360,6 @@ fn percentile(mut v: Vec<f64>, percent: usize) -> f64 {
         return f64::NAN;
     }
     v[(v.len() * percent / 100).min(v.len() - 1)]
-}
-
-#[cfg(feature = "bench-hooks")]
-fn sync_013(vault: &std::path::Path) -> Result<(), String> {
-    let n = quire_app::vault_sync::bench_write_013_state(vault)?;
-    println!("Wrote the sync record as Quire 0.13 kept it ({n} bytes); the next pass migrates it.");
-    Ok(())
-}
-
-#[cfg(not(feature = "bench-hooks"))]
-fn sync_013(_vault: &std::path::Path) -> Result<(), String> {
-    Err("this quire-cli was built without the bench-hooks feature".into())
 }
 
 fn emit(suite: &str, metric: &str, value: f64) {

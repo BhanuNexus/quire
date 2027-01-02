@@ -4,29 +4,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use quire_sync::admin::{self, DeviceInfo, HARDENED, Removal};
+use quire_sync::admin::{self, DeviceInfo, Removal};
 use quire_sync::compact::Policy;
-use quire_sync::folder::{self, Compacted, FolderTransport, SHARED_LANE};
+use quire_sync::folder::Compacted;
 use quire_sync::keyring::{DeviceSecret, EpochRecord, KeySet, Pins};
-use quire_sync::{DeviceId, LanePos, SpaceId, VaultKey};
+use quire_sync::{DeviceId, SpaceId, VaultKey};
 use serde::{Deserialize, Serialize};
 
 use super::{KDF, Link, SyncConfig, key_name, secrets, sync_dir};
 
 const HARDENING_FILE: &str = "hardening.json";
 const PINS_FILE: &str = "peers.json";
-pub(super) const NOTES_LANE: &str = "";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardening {
-    #[serde(default)]
-    pub device_token: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_days: Option<u32>,
     #[serde(default)]
     pub last_compact: i64,
-    #[serde(default)]
-    pub level: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trust: BTreeMap<u32, DeviceId>,
 }
@@ -85,10 +80,6 @@ pub(super) fn store_keys(space: &SpaceId, keys: &KeySet) -> Result<(), String> {
     secrets::store().set(&key_name(space), &value)
 }
 
-pub(super) fn removed_lanes(r: &BTreeMap<DeviceId, quire_sync::keyring::Removed>, lane: &str) -> BTreeMap<DeviceId, LanePos> {
-    r.iter().map(|(d, x)| (d.clone(), x.lanes.get(lane).copied().unwrap_or_default())).collect()
-}
-
 struct Parts {
     cfg: SyncConfig,
     link: Link,
@@ -124,7 +115,6 @@ impl From<DeviceInfo> for SyncDevice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncDevices {
     pub devices: Vec<SyncDevice>,
-    pub upgraded: bool,
     pub key_epoch: u32,
 }
 
@@ -138,11 +128,7 @@ pub fn sync_devices_at(root: &Path) -> Result<SyncDevices, String> {
     let list = admin::devices(admin, &p.cfg.space, &p.cfg.device, &fresh.keys, &mut p.pins, &removed).map_err(|e| e.to_string())?;
     #[expect(clippy::let_underscore_must_use, reason = "the next pass reads and keeps them again, and says so if it can't")]
     let _ = save_pins(root, &p.pins);
-    Ok(SyncDevices {
-        devices: list.into_iter().map(SyncDevice::from).collect(),
-        upgraded: admin.level().map_err(|e| e.to_string())? >= HARDENED,
-        key_epoch: fresh.keys.current(),
-    })
+    Ok(SyncDevices { devices: list.into_iter().map(SyncDevice::from).collect(), key_epoch: fresh.keys.current() })
 }
 
 #[derive(Clone)]
@@ -163,21 +149,6 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
     let mut p = parts(root)?;
     let target = DeviceId(device.trim().to_string());
     let admin = p.link.admin();
-    let notes_end = admin.lane_ends().map_err(|e| e.to_string())?.get(&target).copied().unwrap_or_default();
-    let mut lanes = BTreeMap::from([(NOTES_LANE.to_string(), notes_end)]);
-    let mut seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>> = BTreeMap::new();
-    let mut snapshots = Vec::new();
-    if let Some(dir) = &p.cfg.folder
-        && folder::lane_exists(dir, &p.cfg.space, SHARED_LANE)
-    {
-        let lane = FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, SHARED_LANE).with_keys(p.keys.clone());
-        let ends = lane.lane_ends().map_err(|e| e.to_string())?;
-        lanes.insert(SHARED_LANE.to_string(), ends.get(&target).copied().unwrap_or_default());
-        for (device, end) in ends {
-            seen.entry(device).or_default().insert(SHARED_LANE.to_string(), end);
-        }
-        snapshots.extend(lane.snapshots_taken().into_iter().map(|(n, hash)| (SHARED_LANE.to_string(), n, hash)));
-    }
     let known = admin.writers().map_err(|e| e.to_string())?;
     let records = admin.device_records().map_err(|e| e.to_string())?;
     if !known.contains(&target) && !records.iter().any(|r| r.device == target) {
@@ -195,10 +166,7 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
         target: &target,
         passphrase,
         kdf: KDF,
-        lanes,
         removed: &removed,
-        seen,
-        snapshots,
     };
     let done = admin::remove_device(admin, &r, &mut p.pins).map_err(|e| e.to_string())?;
     let mut keys = fresh.keys;
@@ -240,30 +208,6 @@ pub fn sync_trust_key_at(root: &Path, epoch: u32, maker: &str) -> Result<String,
     Ok(format!("Key change {epoch} by {} is taken at the next sync.", chosen.0))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpgradeInfo {
-    pub upgraded: bool,
-    pub old_devices: Vec<String>,
-}
-
-pub fn sync_upgrade_info_at(root: &Path) -> Result<UpgradeInfo, String> {
-    let p = parts(root)?;
-    let admin = p.link.admin();
-    let upgraded = admin.level().map_err(|e| e.to_string())? >= HARDENED;
-    let old = admin::old_devices(admin, &p.cfg.space, &p.cfg.device, &p.keys).map_err(|e| e.to_string())?;
-    Ok(UpgradeInfo { upgraded, old_devices: old.into_iter().map(|d| d.label()).collect() })
-}
-
-pub fn sync_upgrade_at(root: &Path) -> Result<(), String> {
-    let p = parts(root)?;
-    if let Link::Server(_) = &p.link
-        && !Hardening::load(root).device_token
-    {
-        return Err("This device has no device token yet (the server needs Quire Sync Server 0.13): sync once, then upgrade.".into());
-    }
-    admin::upgrade(p.link.admin()).map_err(|e| e.to_string())
-}
-
 pub fn sync_compact_at(root: &Path, force: bool, keep_days: Option<u32>) -> Result<String, String> {
     let (vault, cfg, token, key) = super::open_parts(root)?;
     let lock = super::lock_sync(root).map_err(|e| match e {
@@ -283,21 +227,20 @@ pub fn sync_compact_at(root: &Path, force: bool, keep_days: Option<u32>) -> Resu
     session.compact(force)
 }
 
-pub(super) fn describe(c: &Compacted, what: &str) -> String {
+pub(super) fn describe(c: &Compacted) -> String {
     match c {
         Compacted::Done(m) => format!(
-            "{what}: folded {} old revision(s) ({} KB) into a snapshot; {} kept. Old files go in a week, once every device has seen it.",
+            "Folded {} old revision(s) ({} KB) into a snapshot; {} kept. Old files go in a week, once every device has seen it.",
             m.stats.dropped,
             m.stats.dropped_bytes / 1024,
             m.stats.kept
         ),
-        Compacted::NotWorthIt(s) => format!("{what}: nothing worth compacting yet ({} old revision(s)).", s.dropped),
+        Compacted::NotWorthIt(s) => format!("Nothing worth compacting yet ({} old revision(s)).", s.dropped),
         Compacted::Settling { until } => {
             let when = until.checked_mul(1000).and_then(|ms| quire_base::dates::fmt_utc_ms(ms, "%Y-%m-%d")).unwrap_or_default();
-            format!("{what}: the last compaction is still settling (until {when}).")
+            format!("The last compaction is still settling (until {when}).")
         }
-        Compacted::NotUpgraded => format!("{what}: upgrade the vault's sync format first."),
-        Compacted::Busy(why) => format!("{what}: {why}."),
+        Compacted::Busy(why) => format!("Compaction waits: {why}."),
     }
 }
 
@@ -328,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_vault_is_upgraded_lists_devices_compacts_and_removes_one() {
+    fn a_new_vault_lists_devices_compacts_and_removes_one() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b, c) = (vault(dir.path(), "A"), vault(dir.path(), "B"), vault(dir.path(), "C"));
         let target = SyncTarget::Folder(dir.path().join("Dropbox"));
@@ -340,8 +283,6 @@ mod tests {
         sync_join_at(&b, &target, &space, "first pass phrase", "phone", &Selection::default()).unwrap();
         sync_once_at(&b).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("Plan.md")).unwrap(), "one\n");
-        let info = sync_upgrade_info_at(&a).unwrap();
-        assert!(info.upgraded, "0.13 makes vaults in the 0.13 format");
         let list = sync_devices_at(&a).unwrap();
         assert_eq!(list.devices.len(), 2, "{list:?}");
         assert!(list.devices.iter().all(|d| d.quire.as_deref() == Some(env!("CARGO_PKG_VERSION"))));
@@ -351,7 +292,7 @@ mod tests {
             sync_once_at(&a).unwrap();
         }
         let said = sync_compact_at(&a, true, Some(0)).unwrap();
-        assert!(said.contains("folded"), "{said}");
+        assert!(said.starts_with("Folded"), "{said}");
         sync_once_at(&b).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("Plan.md")).unwrap(), "one\n14\n");
         let phone = list.devices.iter().find(|d| !d.this).unwrap().id.clone();

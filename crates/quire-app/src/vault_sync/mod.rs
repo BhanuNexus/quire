@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,8 +25,7 @@ use crate::workspace::{NoticeLevel, Workspace};
 
 mod harden;
 pub use harden::{
-    DeviceRemoved, Hardening, SyncDevice, SyncDevices, UpgradeInfo, sync_compact_at, sync_devices_at, sync_remove_device_at,
-    sync_trust_key_at, sync_upgrade_at, sync_upgrade_info_at,
+    DeviceRemoved, Hardening, SyncDevice, SyncDevices, sync_compact_at, sync_devices_at, sync_remove_device_at, sync_trust_key_at,
 };
 use quire_sync::admin::SpaceAdmin;
 use quire_sync::keyring::{DeviceSecret, KeySet, Pins};

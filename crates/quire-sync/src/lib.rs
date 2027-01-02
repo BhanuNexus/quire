@@ -25,9 +25,9 @@ pub use engine::{
     DELETE_WINDOW_MS, DeleteMark, Engine, LocalStore, MANY_DELETES, MANY_SETTINGS_DELETES, MAX_DELETE_MARKS, MemoryStore, Report, Skipped,
     SyncError, SyncState, Tracked, Version,
 };
-pub use folder::{FolderSpaceInfo, FolderTransport, min_reader, raise_min_reader};
+pub use folder::{FolderSpaceInfo, FolderTransport};
 #[cfg(feature = "http")]
-pub use http::{HttpTransport, Negotiated, SpaceInfo};
+pub use http::{HttpTransport, SpaceInfo};
 pub use keyring::{DeviceRecord, DeviceSecret, EpochRecord, KeySet, Pins};
-pub use protocol::{ActorRef, Content, DeviceId, FileId, LanePos, PROTOCOL, PushOutcome, RevId, Revision, Sealing, ServerInfo, SpaceId};
+pub use protocol::{ActorRef, Content, DeviceId, FileId, LanePos, PROTOCOL, PushOutcome, RevId, Revision, ServerInfo, SpaceId};
 pub use transport::{BatchOutcome, BatchReply, MemoryServer, Transport, TransportError};

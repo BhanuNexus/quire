@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use quire_sync::engine::is_attachment;
-use quire_sync::{Bases, DeleteMark, FileId, Print, Skipped, SyncState, Tracked};
+use quire_sync::{DeleteMark, FileId, Print, Skipped, SyncState, Tracked};
 use serde::{Deserialize, Serialize};
 
 use super::sync_dir;
@@ -39,10 +39,6 @@ fn went_back(aside: &Path) -> String {
         aside.display()
     )
 }
-
-const OLDER_RAN_ONCE: &str = "Sync found a newer record left by an older Quire (0.13 or earlier) on this device and went on from it.";
-
-const OLDER_RUNS: &str = "An older Quire (0.13 or earlier) also syncs this vault on this device, so each of them starts sync afresh and keeps changed notes as copies. Update every Quire on this device (the app and `quire-cli`) together.";
 
 fn aside_name(path: &Path) -> PathBuf {
     let base = format!("{}.unreadable", path.display());
@@ -96,21 +92,9 @@ fn parse_checkpoint(bytes: &[u8]) -> Checkpoint {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Body {
     state: SyncState,
-    #[serde(default)]
     verified_at: i64,
-    #[serde(default)]
     packs: BTreeMap<u32, u64>,
-    #[serde(default)]
     places: BTreeMap<Print, Place>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    migrated_from: Option<String>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    older_runs: u32,
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
-const fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -227,8 +211,8 @@ pub(super) struct Opened {
     pub(super) notices: Vec<String>,
 }
 
-pub(super) fn state_dir(root: &Path, name: &str) -> PathBuf {
-    sync_dir(root).join(format!("{}.d", name.trim_end_matches(".json")))
+pub(super) fn state_dir(root: &Path) -> PathBuf {
+    sync_dir(root).join(RECORD)
 }
 
 fn checkpoint_name(n: u32) -> String {
@@ -269,7 +253,7 @@ fn read_dir(dir: &Path) -> Result<Option<Found>, String> {
     read_dir_once(dir)
 }
 
-const RECORDS: [&str; 3] = ["state", "state-partial", "state-shared"];
+const RECORD: &str = "state.d";
 const ENCRYPTED_NOTE_EXTENSION: &str = "qenc";
 
 const VANISHED: &str = "a file of the record went away while it was read";
@@ -381,26 +365,9 @@ fn replay_journal(dir: &Path, found: &mut Found) -> Result<(), String> {
     Ok(())
 }
 
-fn read_state_013(path: &Path, bytes: &[u8], bases: &mut dyn Bases) -> Result<(SyncState, Option<String>), String> {
-    if let Ok(old) = serde_json::from_slice::<quire_sync::bases::State13>(bytes) {
-        return Ok((old.into_state(bases)?, None));
-    }
-    let aside = crate::atomic::keep_unreadable(path).ok_or_else(|| format!("Couldn't keep a copy of the damaged {}", path.display()))?;
-    Ok((SyncState::default(), Some(started_afresh(&aside))))
-}
-
 impl Journal {
-    pub(super) fn open(root: &Path, name: &str) -> Result<Opened, String> {
-        let legacy = sync_dir(root).join(name);
-        let dir = state_dir(root, name);
-        match std::fs::read(&legacy) {
-            Ok(bytes) => Self::migrate(&dir, &legacy, &bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::open_dir(dir),
-            Err(e) => Err(cant_read(&legacy, &e)),
-        }
-    }
-
-    fn open_dir(dir: PathBuf) -> Result<Opened, String> {
+    pub(super) fn open(root: &Path) -> Result<Opened, String> {
+        let dir = state_dir(root);
         let Some(mut found) = read_dir(&dir)? else { return Ok(Self::fresh(&dir, Vec::new())) };
         if found.all_damaged {
             let aside = aside_name(&dir);
@@ -460,43 +427,6 @@ impl Journal {
         Opened { journal, state: SyncState::default(), bases, notices }
     }
 
-    fn migrate(dir: &Path, legacy: &Path, bytes: &[u8]) -> Result<Opened, String> {
-        let hash = quire_base::enc::sha256_hex(bytes);
-        let mut older_runs = 0;
-        if let Some(found) = read_dir(dir)? {
-            if found.body.migrated_from.as_deref() == Some(hash.as_str()) && !found.all_damaged && found.any_checkpoint {
-                remove_file(legacy).map_err(|e| e.to_string())?;
-                sync_folder(&sync_dir_of(legacy)).map_err(|e| e.to_string())?;
-                return Self::open_dir(dir.to_path_buf());
-            }
-            if found.any_checkpoint {
-                older_runs = found.body.older_runs + 1;
-            }
-            remove_dir_all(dir).map_err(|e| format!("Couldn't clear {}: {e}", dir.display()))?;
-        }
-        let mut opened = Self::fresh(dir, Vec::new());
-        let (state, notice) = read_state_013(legacy, bytes, &mut opened.bases)?;
-        opened.notices.extend(notice);
-        match older_runs {
-            0 => {}
-            1 => opened.notices.push(OLDER_RAN_ONCE.into()),
-            _ => opened.notices.push(OLDER_RUNS.into()),
-        }
-        let mut body = Body { state: state.clone(), migrated_from: Some(hash), older_runs, ..Body::default() };
-        {
-            let mut packs = opened.bases.lock();
-            packs.flush()?;
-            body.packs.clone_from(&packs.lens);
-            body.places.clone_from(&packs.places);
-        }
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        opened.journal.checkpoint(body)?;
-        remove_file(legacy).map_err(|e| format!("Couldn't remove {}: {e}", legacy.display()))?;
-        sync_folder(&sync_dir_of(legacy)).map_err(|e| e.to_string())?;
-        opened.state = state;
-        Ok(opened)
-    }
-
     pub(super) const fn verified_at(&self) -> i64 {
         self.committed.verified_at
     }
@@ -538,8 +468,6 @@ impl Journal {
             verified_at,
             packs: packs.lens.iter().filter(|(_, l)| **l > 0).map(|(n, l)| (*n, *l)).collect(),
             places: packs.places.clone(),
-            migrated_from: self.committed.migrated_from.clone(),
-            older_runs: self.committed.older_runs,
         };
         drop(packs);
         let delta = Delta::between(&self.committed, &body);
@@ -593,13 +521,8 @@ impl Journal {
         let Some(parent) = self.dir.parent() else { return };
         for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let kept_aside = |ending: &str| RECORDS.iter().any(|record| name.starts_with(&format!("{record}{ending}.unreadable")));
-            if kept_aside(".json") && e.path().is_file() {
-                #[expect(clippy::let_underscore_must_use, reason = "tried again at the next purge")]
-                let _ = remove_file(&e.path());
-                continue;
-            }
-            if !kept_aside(".d") || !e.path().is_dir() {
+            let kept_aside = name.starts_with(&format!("{RECORD}.unreadable"));
+            if !kept_aside || !e.path().is_dir() {
                 continue;
             }
             for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
@@ -662,37 +585,12 @@ impl Journal {
     }
 }
 
-fn sync_dir_of(legacy: &Path) -> PathBuf {
-    legacy.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+pub(super) fn peek(root: &Path) -> SyncState {
+    read_dir(&state_dir(root)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
 }
 
-pub(super) fn peek(root: &Path, name: &str) -> SyncState {
-    if let Ok(bytes) = std::fs::read(sync_dir(root).join(name)) {
-        return serde_json::from_slice::<quire_sync::bases::State13>(&bytes)
-            .ok()
-            .and_then(|s| s.into_state(&mut quire_sync::MemoryBases::default()).ok())
-            .unwrap_or_default();
-    }
-    read_dir(&state_dir(root, name)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
-}
-
-#[cfg(feature = "bench-hooks")]
-pub(super) fn write_013(root: &Path, name: &str) -> Result<usize, String> {
-    let o = Journal::open(root, name)?;
-    let old = quire_sync::bases::State13::from_state(&o.state, &o.bases).ok_or("a synced text is missing from the base packs")?;
-    let bytes = serde_json::to_vec(&old).map_err(|e| e.to_string())?;
-    let path = sync_dir(root).join(name);
-    write_atomic(&path, &bytes).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
-    Ok(bytes.len())
-}
-
-pub(super) fn exists(root: &Path, name: &str) -> bool {
-    sync_dir(root).join(name).exists() || state_dir(root, name).exists()
-}
-
-pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
-    let (file, dir) = (sync_dir(root).join(name), state_dir(root, name));
-    gone(&file, std::fs::remove_file(&file))?;
+pub(super) fn remove(root: &Path) -> Result<(), String> {
+    let dir = state_dir(root);
     gone(&dir, std::fs::remove_dir_all(&dir))
 }
 
@@ -703,26 +601,10 @@ pub(super) fn gone(path: &Path, removed: std::io::Result<()>) -> Result<(), Stri
     }
 }
 
-pub(super) fn rename_record(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    let dir = sync_dir(root);
-    if !exists(root, from) {
-        return Ok(());
-    }
-    remove_file(&dir.join(to)).map_err(|e| e.to_string())?;
-    remove_dir_all(&state_dir(root, to)).map_err(|e| e.to_string())?;
-    if dir.join(from).exists() {
-        rename(&dir.join(from), &dir.join(to)).map_err(|e| e.to_string())?;
-    }
-    if state_dir(root, from).exists() {
-        rename(&state_dir(root, from), &state_dir(root, to)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-pub(super) fn pack_texts(root: &Path, name: &str) -> Vec<String> {
+pub(super) fn pack_texts(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(state_dir(root, name)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(state_dir(root)).into_iter().flatten().flatten() {
         if !e.file_name().to_string_lossy().ends_with(".pack") {
             continue;
         }

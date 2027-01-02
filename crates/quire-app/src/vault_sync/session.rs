@@ -2,13 +2,12 @@ use quire_sync::SyncError;
 
 use super::journal::{Journal, PackBases};
 use super::{
-    Arc, BTreeMap, Deserialize, DeviceSecret, Duration, Engine, FolderTransport, HELD_DELETES, Hardening, HeldDeletes, HttpTransport,
-    Instant, KeySet, ObjectStore, Path, PathBuf, Pins, RemoteProfile, RemoteSecret, RemoteTransport, Report, SHARED_STATE_FILE, Serialize,
-    SpaceAdmin, SyncConfig, SyncLock, SyncStatus, Transport, Vault, VaultKey, VaultStore, begin_pass, folder, harden, locked_by_folder,
-    runs_shared_lane, scrub_locked_text, secrets, state_file, sync_dir, today, token_name,
+    Arc, Deserialize, DeviceSecret, Duration, Engine, FolderTransport, HELD_DELETES, Hardening, HeldDeletes, HttpTransport, Instant,
+    KeySet, ObjectStore, Path, PathBuf, Pins, RemoteProfile, RemoteSecret, RemoteTransport, Report, Serialize, SettingsSync, SpaceAdmin,
+    SyncConfig, SyncLock, SyncStatus, Transport, Vault, VaultKey, VaultStore, begin_pass, harden, locked_by_folder, scrub_locked_text,
+    sync_dir, today,
 };
 
-const DEVICE_TOKEN_PREFIX: &str = "qd_";
 const COMPACT_EVERY_S: i64 = 24 * 3600;
 const LAST_PASS_FILE: &str = "last.json";
 const LAST_PASS_FORMAT: u32 = 1;
@@ -82,7 +81,6 @@ impl Link {
 
 pub(super) struct Session {
     root: PathBuf,
-    vault: Vault,
     cfg: SyncConfig,
     key: VaultKey,
     pub(super) link: Link,
@@ -90,7 +88,6 @@ pub(super) struct Session {
     store: VaultStore,
     journal: Journal,
     bases: PackBases,
-    shared_lane: Option<SharedLane>,
     agent: quire_agent::AgentStore,
     keys: KeySet,
     secret: Option<DeviceSecret>,
@@ -108,14 +105,6 @@ pub(super) struct Session {
     last_pass_was_quiet: bool,
     manifest_saved: Instant,
     _lock: SyncLock,
-}
-
-struct SharedLane {
-    transport: FolderTransport,
-    engine: Engine,
-    store: VaultStore,
-    journal: Journal,
-    bases: PackBases,
 }
 
 pub(super) struct Pass {
@@ -140,28 +129,26 @@ impl Session {
     ) -> Result<Self, String> {
         let keys = harden::keyset(&cfg.space, &key);
         let link = Link::new(&cfg, token, Some(&sync_dir(&root)), Some(&root))?.with_keys(&keys);
-        let opened = Journal::open(&root, state_file(&cfg))?;
+        let opened = Journal::open(&root)?;
         let verified_at = opened.journal.verified_at();
         let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys.clone(), opened.state)
             .with_bases(Box::new(opened.bases.clone()));
         let (selection, selection_warnings) = cfg.selection_with_warnings();
         let shares_manifest = manifest.is_some();
-        let store = match manifest {
-            Some(m) => VaultStore::with_manifest(vault.clone(), m),
-            None => VaultStore::new(vault.clone()),
-        };
-        let store =
-            if cfg.folder.is_some() { store.notes_only() } else { store.with_shared_state(cfg.shared_state) }.with_selection(selection);
         let mut device = crate::device::this_device();
         if !cfg.device_name.trim().is_empty() {
             device.name = cfg.device_name.trim().to_string();
         }
         let agent = quire_agent::AgentStore::open(&vault, device, Arc::new(quire_agent::SystemClock));
+        let store = match manifest {
+            Some(m) => VaultStore::with_manifest(vault, m),
+            None => VaultStore::new(vault),
+        };
+        let store = store.with_settings(cfg.shared_state).with_selection(selection);
         let secret = harden::device_secret(&cfg.device).ok();
         let pins = harden::load_pins(&root);
         Ok(Self {
             root,
-            vault,
             cfg,
             key,
             link,
@@ -169,7 +156,6 @@ impl Session {
             store,
             journal: opened.journal,
             bases: opened.bases,
-            shared_lane: None,
             agent,
             keys,
             secret,
@@ -192,16 +178,6 @@ impl Session {
 
     pub(super) fn refresh_keys(&mut self) {
         self.keys_not_saved = None;
-        if let Link::Server(_) = &self.link
-            && !Hardening::load(&self.root).device_token
-        {
-            self.enroll();
-        }
-        let mut hardening = Hardening::load(&self.root);
-        if let Err(why) = self.raise_level_floor(&mut hardening) {
-            self.key_stuck = Some(why);
-            return;
-        }
         self.key_news |= match &self.link {
             Link::Remote(t) => t.take_key_news(),
             _ => true,
@@ -221,7 +197,7 @@ impl Session {
             Some(&secret),
             &self.keys,
             &mut self.pins,
-            &hardening.trust,
+            &Hardening::load(&self.root).trust,
         ) else {
             return;
         };
@@ -240,42 +216,9 @@ impl Session {
         self.key_stuck = fresh.stuck.map(|(_, why)| quire_sync::admin::stuck_notice(&why));
     }
 
-    fn raise_level_floor(&mut self, hardening: &mut Hardening) -> Result<(), String> {
-        match self.link.admin().level() {
-            Ok(level) if level < hardening.level => return Err(folder::LOWERED.to_string()),
-            Ok(level) if level > hardening.level => {
-                hardening.level = level;
-                self.keys_not_saved = hardening.save(&self.root).err();
-            }
-            Err(quire_sync::TransportError::Refused(why)) if why == folder::LOWERED => return Err(why),
-            Ok(_) | Err(_) => {}
-        }
-        match &self.link {
-            Link::Folder(t) => t.set_floor(hardening.level),
-            Link::Remote(t) => t.set_floor(hardening.level),
-            Link::Server(_) => {}
-        }
-        if let Some(lane) = &self.shared_lane {
-            lane.transport.set_floor(hardening.level);
-        }
-        Ok(())
-    }
-
     fn publish_self(&mut self, secret: &DeviceSecret, keys: &KeySet) {
-        let lane_ends = self
-            .shared_lane
-            .as_ref()
-            .and_then(|lane| lane.transport.own_end().ok())
-            .map_or_default(|end| BTreeMap::from([(folder::SHARED_LANE.to_string(), end)]));
-        let published = quire_sync::admin::publish_self(
-            self.link.admin(),
-            &self.cfg.space,
-            &self.cfg.device,
-            secret,
-            &self.cfg.device_name,
-            keys,
-            &lane_ends,
-        );
+        let published =
+            quire_sync::admin::publish_self(self.link.admin(), &self.cfg.space, &self.cfg.device, secret, &self.cfg.device_name, keys);
         self.published_own_key = !matches!(published, Err(quire_sync::TransportError::Offline(_)));
     }
 
@@ -296,35 +239,8 @@ impl Session {
         self.keys = fresh.keys.clone();
         self.engine.set_keys(fresh.keys.clone());
         let admin = self.link.admin();
-        admin.set_removed(harden::removed_lanes(&fresh.removed, harden::NOTES_LANE));
-        admin.set_rules(fresh.rules(harden::NOTES_LANE));
-        if let Some(lane) = self.shared_lane.as_mut() {
-            lane.transport.set_keys(fresh.keys.clone());
-            lane.transport.set_removed(harden::removed_lanes(&fresh.removed, folder::SHARED_LANE));
-            lane.transport.set_rules(fresh.rules(folder::SHARED_LANE));
-            lane.engine.set_keys(fresh.keys.clone());
-        }
-    }
-
-    fn enroll(&mut self) {
-        let store = secrets::store();
-        let Some(token) = store.get(&token_name(&self.cfg.space)) else { return };
-        if token.starts_with(DEVICE_TOKEN_PREFIX) {
-            let mut h = Hardening::load(&self.root);
-            h.device_token = true;
-            #[expect(clippy::let_underscore_must_use, reason = "noted again the next time sync starts")]
-            let _ = h.save(&self.root);
-            return;
-        }
-        let Ok(own) = HttpTransport::enroll(&self.cfg.server, &self.cfg.space, &token, &self.cfg.device) else { return };
-        if store.set(&token_name(&self.cfg.space), &own).is_err() {
-            return;
-        }
-        let mut h = Hardening::load(&self.root);
-        h.device_token = true;
-        if h.save(&self.root).is_ok() {
-            self.link = Link::Server(HttpTransport::new(&self.cfg.server, self.cfg.space.clone(), &own));
-        }
+        admin.set_removed(fresh.removed.clone());
+        admin.set_rules(fresh.rules());
     }
 
     pub(super) fn compact(&self, force: bool) -> Result<String, String> {
@@ -338,16 +254,9 @@ impl Session {
             Link::Folder(t) => {
                 let c = t.compact(policy, None, force).map_err(|e| e.to_string())?;
                 let _ = t.tidy();
-                let mut out = harden::describe(&c, "Notes");
-                if let Some(lane) = &self.shared_lane {
-                    let c = lane.transport.compact(policy, None, force).map_err(|e| e.to_string())?;
-                    let _ = lane.transport.tidy();
-                    out.push(' ');
-                    out.push_str(&harden::describe(&c, "Vault settings"));
-                }
-                out
+                harden::describe(&c)
             }
-            Link::Remote(t) => harden::describe(&t.compact(policy, force).map_err(|e| e.to_string())?, "Notes"),
+            Link::Remote(t) => harden::describe(&t.compact(policy, force).map_err(|e| e.to_string())?),
         };
         Ok(out)
     }
@@ -365,19 +274,6 @@ impl Session {
         let _ = self.compact(false);
     }
 
-    fn shares_state(&self) -> bool {
-        self.cfg.shared_state || self.store.shared || self.shared_lane.is_some() || runs_shared_lane(&self.root, &self.cfg)
-    }
-
-    pub(super) fn too_old(&self) -> Option<String> {
-        if let Link::Server(_) = &self.link
-            && let Ok(n @ quire_sync::Negotiated::TooOld { .. }) = HttpTransport::negotiate(&self.cfg.server)
-        {
-            return Some(n.notice().unwrap_or_default());
-        }
-        None
-    }
-
     fn failed_before_syncing(&self, why: String, again: Duration) -> Pass {
         let status = SyncStatus::Error(why);
         note_pass(&self.root, &status, None);
@@ -389,7 +285,7 @@ impl Session {
         if let Some(why) = self.key_stuck.clone() {
             return self.failed_before_syncing(why, poll.max(Duration::from_mins(5)));
         }
-        if self.shares_state() {
+        if self.cfg.shared_state.is_on() {
             export_review(&self.agent);
         }
         let now = crate::history_ops::now_ms();
@@ -410,24 +306,17 @@ impl Session {
             self.verify = false;
         }
         let held = HeldDeletes::load(&self.root);
-        let mut synced = self.sync_notes(held.as_ref());
+        let synced = self.sync_notes(held.as_ref());
         let mut saved = self.save_notes_state();
         if synced.is_ok() {
             self.store.remember_unselected();
         }
-        let lane_opened = self.open_shared_lane();
-        saved = saved.and(lane_opened);
-        if let Ok(report) = synced {
-            let (with_lane, lane_saved) = self.sync_shared_lane(report, held.as_ref(), verifying);
-            synced = with_lane;
-            saved = saved.and(lane_saved);
-        }
         let held_list_unsaved = self.keep_held_deletes(&synced, held.as_ref()).err();
-        if self.store.shared && !self.cfg.shared_state {
+        if self.store.settings != self.cfg.shared_state {
             let noted = self.note_that_settings_are_shared();
             saved = saved.and(noted);
         }
-        if synced.is_ok() && self.shares_state() {
+        if synced.is_ok() && self.store.settings.is_on() {
             import_review(&self.agent);
         }
         let Pass { status, report, again } = match synced {
@@ -473,46 +362,6 @@ impl Session {
         self.keys_not_saved.take().map_or(Ok(()), Err).and(committed)
     }
 
-    fn open_shared_lane(&mut self) -> Result<(), String> {
-        let (root, cfg) = (&self.root, &self.cfg);
-        let Some(dir) = &cfg.folder else { return Ok(()) };
-        if self.shared_lane.is_some() || !runs_shared_lane(root, cfg) {
-            return Ok(());
-        }
-        let transport = FolderTransport::lane(dir, &cfg.space, cfg.device.clone(), Some(&sync_dir(root)), folder::SHARED_LANE)
-            .with_keys(self.keys.clone());
-        let opened = Journal::open(root, SHARED_STATE_FILE)?;
-        self.notices.extend(opened.notices);
-        let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), self.keys.clone(), opened.state)
-            .with_bases(Box::new(opened.bases.clone()));
-        let store = VaultStore::with_manifest(self.vault.clone(), self.store.manifest().clone()).shared_only();
-        self.shared_lane = Some(SharedLane { transport, engine, store, journal: opened.journal, bases: opened.bases });
-        Ok(())
-    }
-
-    fn sync_shared_lane(
-        &mut self,
-        mut notes: Report,
-        held: Option<&HeldDeletes>,
-        verifying: bool,
-    ) -> (Result<Report, SyncError>, Result<(), String>) {
-        let Some(SharedLane { transport, engine, store, journal, bases }) = self.shared_lane.as_mut() else { return (Ok(notes), Ok(())) };
-        engine.allowed_deletes = held.map_or_default(HeldDeletes::allowed_now);
-        store.verify_next = verifying;
-        let synced = begin_pass(store).map_err(SyncError::List).and_then(|()| engine.sync(store, &*transport, &today()));
-        engine.allowed_deletes.clear();
-        let saved = journal.commit(&engine.state, journal.verified_at(), &|_: &str| false).map(|_| ());
-        self.notices.extend(bases.take_notice());
-        if !self.cfg.shared_state {
-            self.store.shared = true;
-        }
-        let with_lane = synced.map(|settings| {
-            notes.add(settings);
-            notes
-        });
-        (with_lane, saved)
-    }
-
     fn keep_held_deletes(&self, synced: &Result<Report, SyncError>, held: Option<&HeldDeletes>) -> Result<(), String> {
         match synced {
             Ok(_) if held.is_some() => {
@@ -526,12 +375,12 @@ impl Session {
     }
 
     fn note_that_settings_are_shared(&mut self) -> Result<(), String> {
-        let noted = SyncConfig::load(&self.root).map_or(Ok(()), |mut now| {
-            now.shared_state = true;
-            now.save(&self.root)
-        });
-        self.cfg.shared_state = noted.is_ok();
-        noted
+        if let Some(mut now) = SyncConfig::load(&self.root)?.filter(|now| now.shared_state == SettingsSync::OnceReceived) {
+            now.shared_state = SettingsSync::On;
+            now.save(&self.root)?;
+        }
+        self.cfg.shared_state = SettingsSync::On;
+        Ok(())
     }
 
     fn pass_that_synced(&mut self, mut report: Report, poll: Duration) -> Pass {

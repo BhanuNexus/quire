@@ -111,7 +111,10 @@ fn serve(vault: &Path, args: &[String]) -> Result<(), String> {
     }
     let poll = flag(args, "--poll").map_or(Ok(Duration::from_mins(1)), super::sync::parse_duration)?;
     let sync = has(args, "--sync");
-    let sync_cfg = quire_app::vault_sync::SyncConfig::load(vault);
+    let sync_cfg = match quire_app::vault_sync::SyncConfig::load(vault) {
+        Err(why) if sync => return Err(format!("--sync: {why}")),
+        loaded => loaded.unwrap_or_default(),
+    };
     if sync && sync_cfg.is_none() {
         return Err(format!("--sync: this vault doesn't sync yet. Run `quire-cli sync join {}` first.", vault.display()));
     }

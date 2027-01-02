@@ -2,7 +2,7 @@
 
 Headless Quire over the core the desktop uses: one-shot commands, the MCP server (`mcp`), the web app for self-hosters (`serve`)
 and sync without the app (`sync`). Results go to stdout, errors and progress to stderr. Edition: both (P5); Lite leaves out
-the `typeset` feature (`pdf`). `eval` and `bench-hooks` are development features, never in releases.
+the `typeset` feature (`pdf`). `eval` is a development feature, never in releases.
 
 The commands are a library: `src/main.rs` is the program of its own that Windows gets and that tests and CI run. On Linux and
 macOS the packages ship only `quire`, with `quire-cli` a link to it, and the desktop's `main` hands over when it is started by
@@ -72,5 +72,4 @@ that name. `current_exe` then gives `quire` on Linux, so a path that is written 
   `packaging/perf-check.py`. Builds are cold: the startup cache would make them warm. `QUIRE_BENCH_MCP_NOTES` sets the size of the
   `mcp` vault (the budgets are for 10,000); `QUIRE_BENCH_PDFS` names a folder of PDFs to add to `pdf`.
 - `bench vault --profile words` is the vault the sync budgets were set on. Generators are seeded: same vault every run.
-- `bench sync-013` writes the sync record as 0.13 kept it, so the next pass migrates it (`docs/design/0.14-sync-speed.md` §2).
 - `eval --embedder mock` hashes words, it is no trained model. Measure a real one before trusting a threshold.

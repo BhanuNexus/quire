@@ -53,7 +53,9 @@ rename travels with the note. Transports number and store revisions; only the en
 - A line counts once it ends in a newline, so half a download waits. [test] `torn_lines_wait_and_ties_resolve_the_same_everywhere`
 - The log's length is noted before writing; a longer log means another computer writes as this one. [test]
   `a_line_whose_length_cant_be_noted_is_not_written`, `a_second_computer_writing_as_this_device_is_noticed`
-- The lane `shared/` (settings) is invisible to Quire 0.8, which therefore never deletes it. [test] `a_lane_is_invisible_to_the_main_logs_and_back`
+- A vault of another format (`VAULT_FORMAT` in `space.json`) is refused before anything is written, in every call, as another
+  device may change it at any time. [test] `a_vault_of_another_format_is_refused_and_left_as_it_is`,
+  `a_stored_vault_of_another_format_is_refused_and_left_as_it_is`, `a_vault_of_another_format_gets_no_record_and_no_new_key`
 - Old logs go only once a snapshot has settled, as another one may still win. [test]
   `a_snapshot_settles_after_a_week_and_enough_passes_not_a_clock_jump`
 - Storage objects are written once by their own device, so nothing needs locks or conditional writes. [test] `storage_without_conditional_writes_loses_nothing`
@@ -62,12 +64,12 @@ rename travels with the note. Transports number and store revisions; only the en
 
 ## Invariants: keys (the full reasons: `docs/design/0.13-sync.md` section 2)
 - A sealed record names its key epoch in the clear, so the epoch is also in the bound data, like the whole header. [test]
-  `a_bound_header_cant_be_changed_and_old_revisions_still_open`
+  `no_part_of_a_revisions_header_can_be_changed`
 - Key derivation (HKDF with a public label as salt) and X25519 results never change, or vaults are stranded. [test]
-  `derived_keys_never_change`, `tests/device_keys_0_13.rs` (vectors from x25519-dalek 2.0.1)
+  `derived_keys_never_change`, `tests/device_keys.rs` (vectors from x25519-dalek 2.0.1)
 - Device keys are pinned at first sight, and two devices removing each other wait for the person. [test]
   `a_made_up_device_cant_win_a_key_change`, `two_devices_removing_each_other_wait_for_the_person`
-- Nobody seals with the old key after a removal, even if the storage says so. [test] `a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key`
+- Nobody seals with the old key after a removal, even if the storage says so. [test] `a_changed_vault_file_never_makes_anyone_seal_with_the_old_key`
 - A device that took a new key vouches for its lane; later lines under the old key are refused. [test]
   `lines_written_into_another_devices_lane_with_the_old_key_are_refused`
 - Random bytes come from `quire_base::rand`, and a failure is an error, never zeros. [lint] `clippy.toml`
@@ -83,10 +85,11 @@ rename travels with the note. Transports number and store revisions; only the en
   (`remote/net.rs`); the server transport follows 10, as `ureq` drops the login on the way (`http.rs`). [lint] `clippy.toml`
 - Add a `quire-vault` or `quire-app` dependency: the edge was removed on purpose (`docs/design/0.14-health-base.md`) so a sync
   change rebuilds fewer crates. [test] `packaging/check-layering.py`
-- Change the sealed or wire format without a reader fallback: older devices and a vault's minimum reader level (`SEALED_V1`, `SEALED_V2`).
+- Read two forms of anything. To change the sealed, stored or wire format, raise its number (`REVISION_VERSION`, `VAULT_FORMAT`,
+  `PROTOCOL`), so that other versions refuse it and say what to update; a second accepted form is a way to downgrade.
 
 ## Where things go
-- A transport: implement `Transport` (`transport.rs`); the folder transport's rules (own log only, lanes) are the model.
+- A transport: implement `Transport` (`transport.rs`); the folder transport's rules (own log only) are the model.
 - Wire format: `docs/formats/sync-protocol.md`; what is kept on disk: `docs/formats/sync-state.md`; same change.
 - The vault side (what to sync, held deletes, key trust): `crates/quire-app/src/vault_sync/` (`store.rs`, `deletes.rs`, `harden.rs`).
 
@@ -102,8 +105,8 @@ rename travels with the note. Transports number and store revisions; only the en
 - `docs/design/sync.md` is superseded; do not follow it.
 
 ## Sealed records (`protocol.rs`)
-- Sealed forms: v1 binds space, file and revision (read since 0.5); v2 also device and parents (S3 and WebDAV, 0.12); v3 also the chain and key epoch (0.13). All stay readable. [test] `a_bound_header_cant_be_changed_and_old_revisions_still_open` (v1 and v2)
-- After a key change only v3 seals: the older forms use the first key, which a removed device has. [test] `a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key`
+- One sealed form: it names its key epoch in the clear and binds the whole header. The first key, which a removed device has,
+  opens nothing sealed after a key change. [test] `only_the_sealed_form_that_names_its_key_opens`, `no_part_of_a_revisions_header_can_be_changed`
 - `chain` names the next `CHAIN` ancestors, so every device picks the same current revision even when one of them is lost for good. [review only]
 - Content is padded to 256 bytes, then powers of two up to 64 KB, then steps of 64 KB, so its length says little. [test] `padding_grows_by_powers_of_two_and_then_by_64_kib`
-- A line mirrored without a number (before 0.13) is older than any numbered `LanePos`. [test] `a_line_mirrored_without_a_number_is_older_than_any_numbered_position`
+- A `LanePos` covers only lines counted its own way: by number, or by place in a log. [test] `a_position_covers_only_lines_counted_its_own_way`

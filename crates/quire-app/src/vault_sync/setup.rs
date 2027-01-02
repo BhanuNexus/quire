@@ -1,8 +1,9 @@
 use super::{
-    ALREADY_SYNCING, APP_POLL, Arc, DeviceId, DeviceRemoved, FolderTransport, Hardening, HeldDeletes, HttpTransport, KDF, LastPass, Link,
-    LockError, Path, PathBuf, Receiver, RecoveryKey, RemoteSecret, RemoteTransport, Selection, Session, SpaceId, SyncConfig, SyncLock,
-    SyncStatus, SyncTarget, SyncVaultInfo, SyncWorker, VaultKey, Workspace, WrappedKey, folder, harden, journal, key_name, load_state,
-    lock_sync, open_parts, remote, remote_dir, secrets, state_file, sync_dir, sync_folder_root, sync_share_at, sync_test, token_name,
+    ALREADY_SYNCING, APP_POLL, Arc, DeviceId, DeviceRemoved, FolderTransport, Hardening, HeldDeletes, HttpTransport, KDF, KeySet, LastPass,
+    Link, LockError, Path, PathBuf, Receiver, RecoveryKey, RemoteSecret, RemoteTransport, Selection, Session, SettingsSync, SpaceId,
+    SyncConfig, SyncLock, SyncStatus, SyncTarget, SyncVaultInfo, SyncWorker, UnreadableConfig, VaultKey, Workspace, WrappedKey, folder,
+    harden, journal, key_name, lock_sync, open_parts, remote, remote_dir, secrets, sync_dir, sync_folder_root, sync_test, token_name,
+    vault_and_device_named_in_config,
 };
 
 pub(super) fn in_background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
@@ -101,23 +102,7 @@ pub fn default_device_name() -> String {
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
 }
 
-const PROTOCOL_THAT_KEEPS_SETTINGS: u32 = 2;
 const FILES_BESIDE_THE_RECORDS: [&str; 5] = ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"];
-
-pub(super) fn raise_min_reader(cfg: &SyncConfig) -> Result<(), String> {
-    if cfg.remote.is_some() {
-        return Ok(());
-    }
-    if let Some(dir) = &cfg.folder {
-        return folder::open_lane(dir, &cfg.space, folder::SHARED_LANE).map_err(|e| e.to_string());
-    }
-    let negotiated = HttpTransport::negotiate(&cfg.server).map_err(|e| e.to_string())?;
-    if !matches!(negotiated, quire_sync::Negotiated::Version(v) if v >= PROTOCOL_THAT_KEEPS_SETTINGS) {
-        return Err("Update your sync server first: it needs Quire Sync Server 0.9 or later.".into());
-    }
-    let token = secrets::store().get(&token_name(&cfg.space)).ok_or("This device is missing the sync token")?;
-    HttpTransport::new(&cfg.server, cfg.space.clone(), &token).set_min_protocol(PROTOCOL_THAT_KEEPS_SETTINGS).map_err(|e| e.to_string())
-}
 
 fn sync_config_for(root: &Path, target: &SyncTarget, space: SpaceId, device_name: &str, sel: &Selection) -> Result<SyncConfig, String> {
     let (server, folder, remote) = match target {
@@ -131,21 +116,22 @@ fn sync_config_for(root: &Path, target: &SyncTarget, space: SpaceId, device_name
         space,
         device: DeviceId::random().map_err(|e| e.to_string())?,
         device_name: device_name.trim().to_string(),
-        shared_state: false,
+        shared_state: SettingsSync::default(),
         only: sel.only.clone(),
         exclude: sel.exclude.clone(),
         remote,
     })
 }
 
-fn store_sync_secrets(cfg: &SyncConfig, target: &SyncTarget, key: &VaultKey) -> Result<(), String> {
-    let store = secrets::store();
-    match target {
-        SyncTarget::Server { token, .. } => store.set(&token_name(&cfg.space), token.trim())?,
-        SyncTarget::Remote { secret, .. } => store.set(&token_name(&cfg.space), &secret.to_json())?,
-        SyncTarget::Folder(_) => {}
+fn enroll_this_device(url: &str, server_token: &str, cfg: &SyncConfig) -> Result<String, String> {
+    HttpTransport::enroll(url.trim(), &cfg.space, server_token.trim(), &cfg.device).map_err(|e| e.to_string())
+}
+
+fn refuse_to_replace_a_newer_config(root: &Path) -> Result<(), String> {
+    match SyncConfig::load(root) {
+        Err(newer @ UnreadableConfig::Newer) => Err(newer.into()),
+        _ => Ok(()),
     }
-    store.set(&key_name(&cfg.space), &key.recovery_key().to_string())
 }
 
 pub fn sync_create_at(
@@ -166,33 +152,34 @@ fn create_at(
     selection: &Selection,
 ) -> Result<(RecoveryKey, SyncConfig), String> {
     super::check_passphrase(passphrase)?;
+    refuse_to_replace_a_newer_config(root)?;
     let key = VaultKey::generate().map_err(|e| e.to_string())?;
     let cfg = sync_config_for(root, target, SpaceId::random().map_err(|e| e.to_string())?, device_name, selection)?;
     let wrapped = WrappedKey::wrap(&key, passphrase, KDF).map_err(|e| e.to_string())?;
-    let mut own_token = None;
-    match (target, &cfg.folder) {
-        (SyncTarget::Remote { .. }, _) => {
+    let access = match (target, &cfg.folder) {
+        (SyncTarget::Remote { secret, .. }, _) => {
             let store = target.store()?.ok_or("No storage")?;
-            remote::create_space_at(&*store, &cfg.space, &wrapped, remote::LEVEL_HARDENED).map_err(|e| e.to_string())?;
+            remote::create_space(&*store, &cfg.space, &wrapped).map_err(|e| e.to_string())?;
+            Some(secret.to_json())
         }
-        (_, Some(dir)) => folder::create_space_at(dir, &cfg.space, &wrapped, folder::LEVEL_HARDENED).map_err(|e| e.to_string())?,
+        (_, Some(dir)) => {
+            folder::create_space(dir, &cfg.space, &wrapped).map_err(|e| e.to_string())?;
+            None
+        }
         (SyncTarget::Server { url, token }, None) => {
+            HttpTransport::check_protocol(url.trim()).map_err(|e| e.to_string())?;
             HttpTransport::new(url.trim(), cfg.space.clone(), token.trim()).create_space(&wrapped).map_err(|e| e.to_string())?;
-            if let Ok(own) = HttpTransport::enroll(url.trim(), &cfg.space, token.trim(), &cfg.device) {
-                #[expect(clippy::let_underscore_must_use, reason = "the vault works at the old level, and Settings offers the newer one")]
-                let _ = HttpTransport::new(url.trim(), cfg.space.clone(), &own).set_min_protocol(quire_sync::protocol::HARDENED_PROTOCOL);
-                own_token = Some(own);
-            }
+            Some(enroll_this_device(url, token, &cfg)?)
         }
         (SyncTarget::Folder(_), None) => return Err("No sync folder".into()),
+    };
+    if let Some(access) = &access {
+        secrets::store().set(&token_name(&cfg.space), access)?;
     }
-    store_sync_secrets(&cfg, target, &key)?;
+    harden::store_keys(&cfg.space, &KeySet::new(&key))?;
     remove_sync_files(root)?;
     cfg.save(root)?;
-    if let Some(own) = &own_token {
-        secrets::store().set(&token_name(&cfg.space), own)?;
-    }
-    Hardening { device_token: own_token.is_some(), ..Hardening::default() }.save(root)?;
+    Hardening::default().save(root)?;
     Ok((key.recovery_key(), cfg))
 }
 
@@ -204,22 +191,23 @@ pub fn sync_join_at(
     device_name: &str,
     selection: &Selection,
 ) -> Result<(), String> {
+    refuse_to_replace_a_newer_config(root)?;
     let cfg = sync_config_for(root, target, space.clone(), device_name, selection)?;
-    let own_token = match target {
-        SyncTarget::Server { url, token } => HttpTransport::enroll(url.trim(), space, token.trim(), &cfg.device).ok(),
-        _ => None,
-    };
-    let (wrapped, records) = match (target, &cfg.folder) {
-        (SyncTarget::Remote { .. }, _) => {
+    let (wrapped, records, access) = match (target, &cfg.folder) {
+        (SyncTarget::Remote { secret, .. }, _) => {
             let store = target.store()?.ok_or("No storage")?;
-            let records =
-                RemoteTransport::new(Arc::clone(&store), space, cfg.device.clone(), None).and_then(|t| t.key_records()).unwrap_or_default();
-            (remote::wrapped_key(&*store, space), records)
+            let records = RemoteTransport::new(Arc::clone(&store), space, cfg.device.clone(), None).and_then(|t| t.key_records());
+            (remote::wrapped_key(&*store, space), records, Some(secret.to_json()))
         }
-        (_, Some(dir)) => (folder::wrapped_key(dir, space), FolderTransport::new(dir, space, cfg.device.clone(), None).key_records()),
+        (_, Some(dir)) => {
+            let records = FolderTransport::new(dir, space, cfg.device.clone(), None).key_records();
+            (folder::wrapped_key(dir, space), Ok(records), None)
+        }
         (SyncTarget::Server { url, token }, None) => {
-            let t = HttpTransport::new(url.trim(), space.clone(), own_token.as_deref().unwrap_or_else(|| token.trim()));
-            (t.wrapped_key(), t.key_records().unwrap_or_default())
+            HttpTransport::check_protocol(url.trim()).map_err(|e| e.to_string())?;
+            let own_token = enroll_this_device(url, token, &cfg)?;
+            let server = HttpTransport::new(url.trim(), space.clone(), &own_token);
+            (server.wrapped_key(), server.key_records(), Some(own_token))
         }
         (SyncTarget::Folder(_), None) => return Err("No sync folder".into()),
     };
@@ -228,24 +216,23 @@ pub fn sync_join_at(
         Err(_) if VaultKey::from_recovery_key(secret).is_ok() => None,
         Err(e) => return Err(e.to_string()),
     };
+    let records = records.map_err(|e| e.to_string())?;
     let keys = harden::join_keys(wrapped.as_ref(), &records, secret)?;
-    let key = keys.current_raw().ok_or("no key")?.clone();
     turn_sync_off(root)?;
-    remove_records(root)?;
-    store_sync_secrets(&cfg, target, &key)?;
-    harden::store_keys(&cfg.space, &keys)?;
-    if let Some(own) = &own_token {
-        secrets::store().set(&token_name(&cfg.space), own)?;
+    remove_record(root)?;
+    if let Some(access) = &access {
+        secrets::store().set(&token_name(&cfg.space), access)?;
     }
+    harden::store_keys(&cfg.space, &keys)?;
     cfg.save(root)?;
-    Hardening { device_token: own_token.is_some(), ..Hardening::default() }.save(root)?;
+    Hardening::default().save(root)?;
     crate::dropped::leftover(std::fs::remove_file(sync_dir(root).join("folder-seq")));
     crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
     Ok(())
 }
 
 pub fn sync_set_remote_secret_at(root: &Path, secret: &RemoteSecret) -> Result<String, String> {
-    let cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault")?;
+    let cfg = SyncConfig::required(root)?;
     let profile = cfg.remote.as_ref().ok_or("This vault doesn't sync through S3 or WebDAV")?;
     let summary = remote::probe(&*profile.open(secret)?).map_err(|e| e.to_string())?.summary();
     secrets::store().set(&token_name(&cfg.space), &secret.to_json())?;
@@ -253,18 +240,18 @@ pub fn sync_set_remote_secret_at(root: &Path, secret: &RemoteSecret) -> Result<S
 }
 
 pub fn sync_stop_at(root: &Path) -> Result<(), String> {
-    let cfg = SyncConfig::load(root);
+    let named = vault_and_device_named_in_config(root);
     turn_sync_off(root).map_err(|e| format!("{e}. This vault still syncs on this device."))?;
     let records_removed = remove_sync_files(root);
-    let secrets_forgotten = cfg.map_or(Ok(()), |cfg| forget_sync_secrets(&cfg));
+    let secrets_forgotten = named.map_or(Ok(()), |(space, device)| forget_sync_secrets(&space, device.as_ref()));
     let problems: Vec<String> = [records_removed, secrets_forgotten].into_iter().filter_map(Result::err).collect();
     if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
-fn forget_sync_secrets(cfg: &SyncConfig) -> Result<(), String> {
+fn forget_sync_secrets(space: &SpaceId, device: Option<&DeviceId>) -> Result<(), String> {
     let store = secrets::store();
-    remove_sync_secrets(&cfg.space)
-        .and_then(|()| store.delete(&harden::device_secret_name(&cfg.device)))
+    remove_sync_secrets(space)
+        .and_then(|()| device.map_or(Ok(()), |device| store.delete(&harden::device_secret_name(device))))
         .map_err(|e| format!("Sync is off on this device, but the vault's sync key is still in the {}: {e}", store.kind()))
 }
 
@@ -279,17 +266,14 @@ fn turn_sync_off(root: &Path) -> Result<(), String> {
     journal::gone(&config, std::fs::remove_file(&config))
 }
 
-fn remove_records(root: &Path) -> Result<(), String> {
-    [super::WHOLE_VAULT_STATE_FILE, super::PARTIAL_STATE_FILE, super::SHARED_STATE_FILE]
-        .iter()
-        .try_for_each(|name| journal::remove(root, name))
-        .map_err(|e| format!("Sync is off on this device, but its old record is still there: {e}"))
+fn remove_record(root: &Path) -> Result<(), String> {
+    journal::remove(root).map_err(|e| format!("Sync is off on this device, but its old record is still there: {e}"))
 }
 
 fn remove_sync_files(root: &Path) -> Result<(), String> {
     let dir = sync_dir(root);
     turn_sync_off(root)?;
-    remove_records(root)?;
+    remove_record(root)?;
     for f in FILES_BESIDE_THE_RECORDS {
         crate::dropped::leftover(std::fs::remove_file(dir.join(f)));
     }
@@ -298,7 +282,7 @@ fn remove_sync_files(root: &Path) -> Result<(), String> {
 }
 
 pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: bool) -> Result<(RecoveryKey, Option<String>), String> {
-    let cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault")?;
+    let cfg = SyncConfig::required(root)?;
     super::check_passphrase(passphrase)?;
     sync_test(target)?;
     let lock = lock_sync(root).map_err(|e| match e {
@@ -321,7 +305,7 @@ pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: b
     }
     let _lock_if_the_session_gave_it_up = if session.is_none() { Some(lock_sync(root).map_err(|e| e.to_string())?) } else { None };
     let _session_holding_the_lock = session;
-    let (rk, new) = create_at(root, target, passphrase, &cfg.device_name, &cfg.selection())?;
+    let (rk, mut new) = create_at(root, target, passphrase, &cfg.device_name, &cfg.selection())?;
     if new.space != cfg.space {
         #[expect(
             clippy::let_underscore_must_use,
@@ -329,8 +313,8 @@ pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: b
         )]
         let _ = remove_sync_secrets(&cfg.space);
     }
-    let unshared = cfg.shared_state.then(|| sync_share_at(root, true).err()).flatten();
-    let unshared = unshared.map(|e| format!("the new vault doesn't sync vault settings yet; turn that on again: {e}"));
+    new.shared_state = cfg.shared_state;
+    let unshared = new.save(root).err().map(|e| format!("the new vault doesn't sync vault settings yet; turn that on again: {e}"));
     let problems: Vec<String> = problem.into_iter().chain(unshared).collect();
     Ok((rk, (!problems.is_empty()).then(|| problems.join("; "))))
 }
@@ -362,7 +346,7 @@ fn last_pass(root: &Path, lock: SyncLock) -> LastPassBeforeMove {
 }
 
 pub fn sync_set_selection_at(root: &Path, selection: &Selection) -> Result<(), String> {
-    let mut cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault")?;
+    let mut cfg = SyncConfig::required(root)?;
     let _lock = lock_sync(root).map_err(|e| match e {
         LockError::Busy { .. } => {
             format!(
@@ -371,13 +355,8 @@ pub fn sync_set_selection_at(root: &Path, selection: &Selection) -> Result<(), S
         }
         LockError::Io(_) => e.to_string(),
     })?;
-    let from = state_file(&cfg);
     cfg.only.clone_from(&selection.only);
     cfg.exclude.clone_from(&selection.exclude);
-    let to = state_file(&cfg);
-    if from != to {
-        journal::rename_record(root, from, to)?;
-    }
     cfg.save(root)
 }
 
@@ -390,20 +369,20 @@ pub struct SyncSummary {
     pub last: Option<LastPass>,
 }
 
-pub fn sync_summary_at(root: &Path) -> Option<SyncSummary> {
-    let config = SyncConfig::load(root)?;
-    let state = load_state(root, &config);
+pub fn sync_summary_at(root: &Path) -> Result<Option<SyncSummary>, String> {
+    let Some(config) = SyncConfig::load(root)? else { return Ok(None) };
+    let state = journal::peek(root);
     let store = secrets::store();
     let has_secrets =
         store.get(&key_name(&config.space)).is_some() && (config.folder.is_some() || store.get(&token_name(&config.space)).is_some());
     let live: Vec<&quire_sync::Tracked> = state.files.values().filter(|t| !t.deleted).collect();
-    Some(SyncSummary {
+    Ok(Some(SyncSummary {
         tracked: live.len(),
         outside: live.iter().filter(|t| t.outside).count(),
         has_secrets,
         last: LastPass::load(root),
         config,
-    })
+    }))
 }
 
 pub fn sync_list(target: &SyncTarget) -> Result<Vec<SyncVaultInfo>, String> {

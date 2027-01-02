@@ -1,6 +1,6 @@
 # Sync through S3-compatible storage or WebDAV
 
-Quire 0.12 can sync a vault straight to a bucket you own (AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, or anything else that speaks the S3 API) or to a WebDAV folder (Nextcloud, ownCloud, Fastmail Files, Synology, `rclone serve webdav`). Nothing else to run.
+Quire can sync a vault straight to a bucket you own (AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, or anything else that speaks the S3 API) or to a WebDAV folder (Nextcloud, ownCloud, Fastmail Files, Synology, `rclone serve webdav`). Nothing else to run.
 
 It is **end-to-end encrypted** like every Quire Sync: notes are encrypted on your device with a key wrapped by your sync passphrase, and the storage only ever holds ciphertext under random ids and numbers. It can't read note text, note or folder names, tags or links. It can see how many devices and revisions there are, roughly how big each one is, and when each device syncs. The full list is in [the design note](design/0.12-sync.md#2-what-the-storage-can-see).
 
@@ -35,7 +35,7 @@ Credentials are kept in the system keychain (or Quire's private secrets file), n
 
 ## Providers
 
-The access key should be able to reach **only Quire's folder in one bucket**. Quire needs to list, read and write objects there, and to delete the one-off probe of *Test connection* (`quire-sync/.probe-…`). Since 0.13 it also deletes old revisions once they are compacted (below): a device deletes only objects it wrote itself and old snapshots. It never needs to create or delete buckets. A key that may not delete still syncs; old revisions then stay, and the status says so.
+The access key should be able to reach **only Quire's folder in one bucket**. Quire needs to list, read and write objects there, and to delete the one-off probe of *Test connection* (`quire-sync/.probe-…`). It also deletes old revisions once they are compacted (below): a device deletes only objects it wrote itself and old snapshots. It never needs to create or delete buckets. A key that may not delete still syncs; old revisions then stay, and the status says so.
 
 ### AWS S3
 
@@ -54,7 +54,7 @@ The access key should be able to reach **only Quire's folder in one bucket**. Qu
    }
    ```
 
-   Turn on versioning (step 1) so an overwritten or deleted object can be brought back; a lifecycle rule that expires *noncurrent* versions after 30 days or so keeps compaction's savings. To keep revisions forever instead, leave `s3:DeleteObject` out except for `quire/quire-sync/.probe-*` (as in 0.12): sync works the same, nothing is compacted away. See [Credentials and devices](#credentials-and-devices) for a key per device.
+   Turn on versioning (step 1) so an overwritten or deleted object can be brought back; a lifecycle rule that expires *noncurrent* versions after 30 days or so keeps compaction's savings. To keep revisions forever instead, leave `s3:DeleteObject` out except for `quire/quire-sync/.probe-*`: sync works the same, nothing is compacted away. See [Credentials and devices](#credentials-and-devices) for a key per device.
 3. Create an access key for that user. Endpoint: `https://s3.<region>.amazonaws.com`, region as created. Quire uses `bucket.s3.<region>.amazonaws.com` URLs for AWS automatically, except for bucket names with dots.
 
 Conditional writes: supported.
@@ -110,7 +110,7 @@ Install **WebDAV Server** in Package Center and turn on HTTPS (port 5006 by defa
 
 Every device uses the storage credential you give it. With one shared key, any device's copy of it (on a lost or retired laptop, say) can overwrite or, if the policy allows, delete every device's objects. Quire copes with a lost or damaged object (devices skip it, say so, and its writer uploads it again), but a key that can delete everything can stop sync for everyone. So:
 
-* **Removing a device** (0.13) has two halves. **Remove it from the vault** (Settings → Sync → Devices and sync format → *Remove this device*, or `quire-cli sync remove-device`): the other devices get a new vault key, so it can't read anything written from then on, and no device takes what it writes from then on. **And take away its storage access**, because until you do, the key it holds can still delete or overwrite any object in the vault (which can stop sync and destroy the sync copy of history, though not the notes on each device): make a new key, give it to every other device (`quire-cli sync credentials`, or *Update credentials…*), and delete the old key. With a key per device (below), deleting the removed device's key is enough. What removal does and doesn't protect: [design 0.13 §2](design/0.13-sync.md#2-removing-a-device).
+* **Removing a device** has two halves. **Remove it from the vault** (Settings → Sync → Devices → *Remove this device*, or `quire-cli sync remove-device`): the other devices get a new vault key, so it can't read anything written from then on, and no device takes what it writes from then on. **And take away its storage access**, because until you do, the key it holds can still delete or overwrite any object in the vault (which can stop sync and destroy the sync copy of history, though not the notes on each device): make a new key, give it to every other device (`quire-cli sync credentials`, or *Update credentials…*), and delete the old key. With a key per device (below), deleting the removed device's key is enough. What removal does and doesn't protect: [design 0.13 §2](design/0.13-sync.md#2-removing-a-device).
 * **A key per device** (AWS, Wasabi, MinIO: anything with IAM-style policies) limits what a lost device can do. Each device only ever writes its own objects, so its key needs write access only to those. After a device joins, `quire-cli sync status` shows the vault id and this device's id; give that device's key this policy (fill in the bucket, the prefix, the vault id `SPACE` and the device id `DEVICE`):
 
   ```json
@@ -141,7 +141,7 @@ Every device uses the storage credential you give it. With one shared key, any d
 
 ## What it costs
 
-Storage holds every note's current version, the last 90 days of changes and the newest 10 versions of each note, once the vault uses the 0.13 sync format and has been compacted (a snapshot replaces older revisions; each device deletes its own a week later). Before that, every revision stays: roughly the size of your edits over time, each padded to at least 256 bytes, plus each version of each attachment. A typical text vault holds a few MB.
+Storage holds every note's current version, the last 90 days of changes and the newest 10 versions of each note, once the vault has been compacted (a snapshot replaces older revisions; each device deletes its own a week later). Before that, every revision stays: roughly the size of your edits over time, each padded to at least 256 bytes, plus each version of each attachment. A typical text vault holds a few MB.
 
 Requests: each saved change is one upload, plus one small upload (the device's "tip") per sync pass. Each other device then downloads it once. While the app is open, it lists the devices' tips **once a minute** to notice changes, and runs a full pass every 2 minutes (one more listing; on WebDAV also one tiny download per device). That listing is what dominates costs where listings are billed.
 
@@ -159,11 +159,11 @@ Several devices multiply the listing count. A device with the app closed costs n
 
 ## Which notes a pass reads
 
-This holds for every kind of sync (a folder, S3, WebDAV or a server). Since 0.14 a pass reads only the notes whose file changed (a new size or modification time) since the last pass, so a pass with nothing to send is quick even on a large vault. Once a day, sync reads every note again, to catch a change that kept its file's size and time: in a pass after one with nothing to do, or in any pass once two days have gone by. `quire-cli sync once <vault> --verify` reads every note again in that pass, without waiting.
+This holds for every kind of sync (a folder, S3, WebDAV or a server). A pass reads only the notes whose file changed (a new size or modification time) since the last pass, so a pass with nothing to send is quick even on a large vault. Once a day, sync reads every note again, to catch a change that kept its file's size and time: in a pass after one with nothing to do, or in any pass once two days have gone by. `quire-cli sync once <vault> --verify` reads every note again in that pass, without waiting.
 
-## Going back to Quire 0.13
+## Vaults set up by an older Quire
 
-Quire 0.14 keeps each device's record of what sync did in a new format, and moves the 0.13 record over at its first sync. Going back to 0.13 on a device restarts sync there: 0.13 finds no record, starts afresh and adopts the notes already on the device, and a note changed there since the last 0.14 sync is kept beside the synced version as a copy. Update every Quire that syncs a vault on one device together (the app, `quire-cli`, `quire-cli serve`): when an older one syncs the same vault there too, sync says so.
+Quire reads one sync format. A vault, a server database or a device's sync settings from an older Quire are refused with a message, and left as they are. Set sync up again: make a new sync vault on the device whose notes are newest, then join it from the others. Notes already on a device are adopted, and where two copies differ, both are kept.
 
 ## Moving a vault from one place to another
 
@@ -187,7 +187,8 @@ Quire 0.14 keeps each device's record of what sync did in a new format, and move
 | "Revision N of device 1a2b3c4d is missing from the storage" | The newest revision a device announced isn't there after 10 minutes. It's uploaded again when that device next syncs |
 | "This device's tip in the storage says it uploaded N revisions, but…" | This device's mirror was lost and the storage holds far fewer of its revisions than its tip says: turn sync off and on again on this device |
 | "Another computer is syncing as this one" | A copied vault folder: turn sync off and on again on one of them |
-| "This vault was made by a newer Quire; update Quire on this device" | The vault uses the 0.13 sync format: update Quire on this device |
+| "This vault was made by a newer Quire; update Quire on this device" | Another device set it up with a newer Quire: update Quire on this device |
+| "This vault was set up by an older Quire, whose sync format this one doesn't read…" | Turn sync off on every device and set it up again as a new vault ([above](#vaults-set-up-by-an-older-quire)). Your notes stay as they are |
 | "This device was removed from the sync vault on another device" | Join again with the passphrase (Settings → Sync), if it should sync |
 | "Old revisions stay in the storage: this device's key can't delete them" | Give the key `s3:DeleteObject` on Quire's folder (policy above), or leave it: sync works either way |
 | "Some changes use the vault's new key, which this device doesn't have yet" | Another device removed a device; this one takes the key at its next pass. If it stays, this device wasn't given the key: join again |

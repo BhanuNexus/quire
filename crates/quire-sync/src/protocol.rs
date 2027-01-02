@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{CryptoError, Keys, hex_bytes, random_bytes};
+use crate::crypto::{CryptoError, hex_bytes, random_bytes, sealed_epoch};
 use crate::keyring::KeySet;
 
 macro_rules! id_type {
@@ -31,21 +31,14 @@ id_type!(FileId);
 id_type!(RevId);
 id_type!(DeviceId);
 
-pub const PROTOCOL: u32 = 3;
-pub const HARDENED_PROTOCOL: u32 = 3;
-pub const MIN_PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 4;
 pub const PROTOCOL_HEADER: &str = "Quire-Sync-Protocol";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub protocol: ProtocolRange,
-    #[serde(default)]
     pub server: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub features: Vec<String>,
 }
-
-pub const BATCH_FEATURE: &str = "batch-push";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchRequest {
@@ -96,13 +89,6 @@ pub struct Revision {
 
 pub const CHAIN: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sealing {
-    Plain,
-    Bound,
-    Epoch,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LanePos {
     #[serde(default, skip_serializing_if = "is_zero32")]
@@ -131,12 +117,9 @@ impl LanePos {
         let is_numbered = self.seg == 0;
         let line_has_a_number = n > 0;
         if is_numbered {
-            return !line_has_a_number || n <= self.n;
+            return line_has_a_number && n <= self.n;
         }
-        if line_has_a_number {
-            return false;
-        }
-        seg < self.seg || (seg == self.seg && line <= self.line)
+        !line_has_a_number && (seg < self.seg || (seg == self.seg && line <= self.line))
     }
 
     pub const fn is_empty(&self) -> bool {
@@ -149,9 +132,7 @@ pub struct Content {
     pub path: String,
     pub deleted: bool,
     pub text: String,
-    #[serde(default)]
     pub from: String,
-    #[serde(default)]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<ActorRef>,
@@ -171,61 +152,21 @@ fn padded_len(n: usize) -> usize {
     }
 }
 
-fn bound_v1(space: &SpaceId, file: &FileId, rev: &RevId) -> Vec<u8> {
-    format!("quire-sync/rev/v1/{space}/{file}/{rev}").into_bytes()
-}
-
-fn bound_v3(space: &SpaceId, r: &Revision, epoch: u32) -> Vec<u8> {
+fn bound_header(space: &SpaceId, r: &Revision, epoch: u32) -> Vec<u8> {
     let join = |v: &[RevId]| v.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(",");
     format!("quire-sync/rev/v3/{space}/{}/{}/{}/{}/{}/{epoch}", r.file, r.rev, r.device, join(&r.parents), join(&r.chain)).into_bytes()
 }
 
-fn bound_v2(space: &SpaceId, r: &Revision) -> Vec<u8> {
-    let parents: Vec<&str> = r.parents.iter().map(|p| p.0.as_str()).collect();
-    format!("quire-sync/rev/v2/{space}/{}/{}/{}/{}", r.file, r.rev, r.device, parents.join(",")).into_bytes()
-}
-
 impl Content {
-    pub fn seal(&self, keys: &Keys, space: &SpaceId, file: &FileId, rev: &RevId) -> Result<Vec<u8>, CryptoError> {
-        let plain = self.padded()?;
-        keys.seal(&plain, &bound_v1(space, file, rev))
-    }
-
-    pub fn seal_bound(&self, keys: &Keys, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
-        let plain = self.padded()?;
-        keys.seal(&plain, &bound_v2(space, r))
-    }
-
-    pub fn seal_epoch(&self, keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
-        let plain = self.padded()?;
+    pub fn seal(&self, keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
         let epoch = keys.current();
-        keys.current_keys().seal_epoch(epoch, &plain, &bound_v3(space, r, epoch))
+        keys.current_keys().seal_revision(epoch, &self.padded()?, &bound_header(space, r, epoch))
     }
 
-    pub fn seal_as(&self, how: Sealing, keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
-        if how != Sealing::Epoch && keys.current() > 0 {
-            return Err(CryptoError::Downgraded);
-        }
-        let base = keys.get(0).unwrap_or_else(|| keys.current_keys());
-        match how {
-            Sealing::Plain => self.seal(base, space, &r.file, &r.rev),
-            Sealing::Bound => self.seal_bound(base, space, r),
-            Sealing::Epoch => self.seal_epoch(keys, space, r),
-        }
-    }
-
-    pub fn open_set(keys: &KeySet, space: &SpaceId, r: &Revision, bound_first: bool) -> Result<Self, CryptoError> {
-        match crate::crypto::sealed_epoch(&r.sealed) {
-            Some(e) if r.sealed.first() == Some(&crate::crypto::SEALED_V2) => {
-                let k = keys.get(e).ok_or(CryptoError::UnknownEpoch(e))?;
-                let plain = k.open_epoch(&r.sealed, &bound_v3(space, r, e))?;
-                Self::unpad(&plain)
-            }
-            _ => {
-                let k = keys.get(0).ok_or(CryptoError::UnknownEpoch(0))?;
-                Self::open_hinted(k, space, r, bound_first)
-            }
-        }
+    pub fn open(keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Self, CryptoError> {
+        let epoch = sealed_epoch(&r.sealed)?;
+        let keys = keys.get(epoch).ok_or(CryptoError::UnknownEpoch(epoch))?;
+        Self::unpad(&keys.open_revision(&r.sealed, &bound_header(space, r, epoch))?)
     }
 
     fn unpad(plain: &[u8]) -> Result<Self, CryptoError> {
@@ -245,17 +186,6 @@ impl Content {
         plain.resize(padded, 0);
         Ok(plain)
     }
-
-    pub fn open(keys: &Keys, space: &SpaceId, r: &Revision) -> Result<Self, CryptoError> {
-        Self::open_hinted(keys, space, r, false)
-    }
-
-    pub fn open_hinted(keys: &Keys, space: &SpaceId, r: &Revision, bound_first: bool) -> Result<Self, CryptoError> {
-        let (short, bound) = (bound_v1(space, &r.file, &r.rev), bound_v2(space, r));
-        let (first, second) = if bound_first { (&bound, &short) } else { (&short, &bound) };
-        let plain = keys.open(&r.sealed, first).or_else(|_| keys.open(&r.sealed, second))?;
-        Self::unpad(&plain)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,93 +199,93 @@ mod tests {
     use super::*;
     use crate::crypto::VaultKey;
 
-    #[test]
-    fn content_round_trips_padded_and_bound_to_its_place() {
-        let keys = VaultKey::generate().unwrap().keys();
-        let space = SpaceId::random().unwrap();
-        let (file, rev) = (FileId::random().unwrap(), RevId::random().unwrap());
-        let c = Content {
-            path: "Projects/Plan.md".into(),
-            deleted: false,
-            text: "# Plan\nShip it.\n".into(),
-            from: "laptop".into(),
-            at: 1,
-            actor: None,
+    fn revision_of(c: &Content, keys: &KeySet, space: &SpaceId) -> Revision {
+        let id = || RevId::random().unwrap();
+        let mut r = Revision {
+            file: FileId::random().unwrap(),
+            rev: id(),
+            parents: vec![id()],
+            seq: 0,
+            device: DeviceId::random().unwrap(),
+            sealed: Vec::new(),
+            chain: vec![id()],
         };
-        let sealed = c.seal(&keys, &space, &file, &rev).unwrap();
-        let other = Content { text: "x".into(), ..c.clone() }.seal(&keys, &space, &file, &rev).unwrap();
-        assert_eq!(sealed.len(), other.len(), "short notes all look the same size");
-        let r = Revision { file, rev, parents: vec![], seq: 0, device: DeviceId::random().unwrap(), sealed, chain: vec![] };
+        r.sealed = c.seal(keys, space, &r).unwrap();
+        r
+    }
+
+    fn note(text: &str) -> Content {
+        Content { path: "Projects/Plan.md".into(), deleted: false, text: text.into(), from: "laptop".into(), at: 1, actor: None }
+    }
+
+    #[test]
+    fn content_round_trips_padded() {
+        let keys = KeySet::new(&VaultKey::generate().unwrap());
+        let space = SpaceId::random().unwrap();
+        let c = note("# Plan\nShip it.\n");
+        let r = revision_of(&c, &keys, &space);
+        assert_eq!(r.sealed.len(), revision_of(&note("x"), &keys, &space).sealed.len(), "short notes all look the same size");
         assert_eq!(Content::open(&keys, &space, &r).unwrap(), c);
         assert!(!String::from_utf8_lossy(&r.sealed).contains("Plan"), "the path isn't readable");
-        let moved = Revision { rev: RevId::random().unwrap(), ..r.clone() };
-        assert!(Content::open(&keys, &space, &moved).is_err(), "sealed bytes don't open as another revision");
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Revision>(&json).unwrap(), r);
     }
 
     #[test]
-    fn a_bound_header_cant_be_changed_and_old_revisions_still_open() {
-        let keys = VaultKey::generate().unwrap().keys();
+    fn no_part_of_a_revisions_header_can_be_changed() {
+        let first = VaultKey::generate().unwrap();
+        let mut keys = KeySet::new(&first);
+        keys.insert(1, VaultKey::generate().unwrap());
         let space = SpaceId::random().unwrap();
-        let c = Content { path: "A.md".into(), deleted: false, text: "old text".into(), from: "laptop".into(), at: 1, actor: None };
-        let parent = RevId::random().unwrap();
-        let mut r = Revision {
-            file: FileId::random().unwrap(),
-            rev: RevId::random().unwrap(),
-            parents: vec![parent],
-            seq: 0,
-            device: DeviceId::random().unwrap(),
-            sealed: Vec::new(),
-            chain: vec![],
-        };
-        r.sealed = c.seal_bound(&keys, &space, &r).unwrap();
-        for hint in [true, false] {
-            assert_eq!(Content::open_hinted(&keys, &space, &r, hint).unwrap(), c);
+        let r = revision_of(&note("text"), &keys, &space);
+        assert!(Content::open(&keys, &space, &r).is_ok());
+        let id = || RevId::random().unwrap();
+        let mut another_epoch = r.clone();
+        another_epoch.sealed[1] = 0;
+        for changed in [
+            Revision { file: FileId::random().unwrap(), ..r.clone() },
+            Revision { rev: id(), ..r.clone() },
+            Revision { device: DeviceId::random().unwrap(), ..r.clone() },
+            Revision { parents: vec![id()], ..r.clone() },
+            Revision { parents: vec![], ..r.clone() },
+            Revision { chain: vec![id()], ..r.clone() },
+            Revision { chain: vec![], ..r.clone() },
+            another_epoch,
+        ] {
+            assert_eq!(Content::open(&keys, &space, &changed), Err(CryptoError::Tampered));
         }
-        let other_parent = Revision { parents: vec![RevId::random().unwrap()], ..r.clone() };
-        let no_parent = Revision { parents: vec![], ..r.clone() };
-        let other_device = Revision { device: DeviceId::random().unwrap(), ..r.clone() };
-        for bad in [other_parent, no_parent, other_device] {
-            assert!(Content::open(&keys, &space, &bad).is_err());
-            assert!(Content::open_hinted(&keys, &space, &bad, true).is_err());
-        }
-        let sealed_v1 = Revision { sealed: c.seal(&keys, &space, &r.file, &r.rev).unwrap(), ..r };
-        assert_eq!(Content::open_hinted(&keys, &space, &sealed_v1, true).unwrap(), c);
-        assert_eq!(Content::open(&keys, &space, &sealed_v1).unwrap(), c);
-    }
-
-    #[derive(Debug, Deserialize)]
-    struct Content08 {
-        path: String,
-        deleted: bool,
-        text: String,
-        #[serde(default)]
-        from: String,
-        #[serde(default)]
-        at: i64,
+        assert_eq!(Content::open(&keys, &SpaceId::random().unwrap(), &r), Err(CryptoError::Tampered));
+        assert_eq!(Content::open(&KeySet::new(&first), &space, &r), Err(CryptoError::UnknownEpoch(1)));
     }
 
     #[test]
-    fn actors_travel_and_older_devices_ignore_them() {
+    fn only_the_sealed_form_that_names_its_key_opens() {
+        let keys = KeySet::new(&VaultKey::generate().unwrap());
+        let space = SpaceId::random().unwrap();
+        let mut r = revision_of(&note("text"), &keys, &space);
+        let plain = note("text").padded().unwrap();
+        r.sealed = keys.current_keys().seal(&plain, &bound_header(&space, &r, 0)).unwrap();
+        assert_eq!(Content::open(&keys, &space, &r), Err(CryptoError::UnknownVersion(1)));
+        r.sealed.clear();
+        assert_eq!(Content::open(&keys, &space, &r), Err(CryptoError::Truncated));
+    }
+
+    #[test]
+    fn an_actor_travels_and_the_persons_own_edits_name_none() {
         let actor = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into(), trust: None };
-        let c = Content { path: "wiki/A.md".into(), deleted: false, text: "a".into(), from: "laptop".into(), at: 5, actor: Some(actor) };
-        let json = serde_json::to_string(&c).unwrap();
-        let read_by_08: Content08 = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            (read_by_08.path.as_str(), read_by_08.deleted, read_by_08.text.as_str(), read_by_08.from.as_str(), read_by_08.at),
-            ("wiki/A.md", false, "a", "laptop", 5)
-        );
-        let from_08: Content = serde_json::from_str(r#"{"path":"A.md","deleted":false,"text":"x","from":"old","at":1}"#).unwrap();
-        assert_eq!(from_08.actor, None);
-        assert!(!serde_json::to_string(&from_08).unwrap().contains("actor"), "nothing extra for the person's own edits");
+        let c = Content { actor: Some(actor), ..note("a") };
+        assert_eq!(serde_json::from_str::<Content>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        assert!(!serde_json::to_string(&note("a")).unwrap().contains("actor"));
     }
 
     #[test]
-    fn a_line_mirrored_without_a_number_is_older_than_any_numbered_position() {
-        let position = LanePos { n: 7, ..LanePos::default() };
-        assert!(position.covers(2, 900, 0));
-        assert!(position.covers(0, 0, 7) && !position.covers(0, 0, 8));
+    fn a_position_covers_only_lines_counted_its_own_way() {
+        let numbered = LanePos { n: 7, ..LanePos::default() };
+        assert!(numbered.covers(0, 0, 7) && !numbered.covers(0, 0, 8));
+        assert!(!numbered.covers(2, 900, 0));
+        let by_place = LanePos { seg: 2, line: 5, n: 0 };
+        assert!(by_place.covers(1, 900, 0) && by_place.covers(2, 5, 0) && !by_place.covers(2, 6, 0));
+        assert!(!by_place.covers(1, 1, 3));
         assert!(!LanePos::default().covers(0, 0, 0), "an empty position covers nothing");
     }
 
