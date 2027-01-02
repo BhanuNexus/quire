@@ -14,11 +14,8 @@ path = "src/main.rs"
 
 [features]
 default = ["typeset"]
-# `quire-cli pdf`. Quire Lite is built without it.
 typeset = ["quire-app/typeset", "quire-web/typeset"]
-# `quire-cli eval` (design §B.6): development only, never in releases.
 eval = []
-# `quire-cli bench sync-013` for the perf job's migration row: never in releases.
 bench-hooks = ["quire-app/bench-hooks"]
 
 [dependencies]
@@ -27,29 +24,21 @@ quire-app.workspace = true
 quire-import = { path = "../../crates/quire-import" }
 quire-agent.workspace = true
 quire-mcp.workspace = true
-# 0.9 workstreams add their crates on their own line below its marker.
-# WS-D: quire-ai, quire-assistant
 quire-ai = { workspace = true, features = ["client"] }
 quire-assistant.workspace = true
-# WS-E: quire-plan
 serde.workspace = true
 serde_json.workspace = true
-# 0.10 serve: the web app, and a clean stop on SIGINT/SIGTERM.
 quire-web.workspace = true
 tokio = { workspace = true, features = ["rt", "signal", "macros"] }
-# 0.10 perf: `bench --suite pdf` times text extraction (already linked through quire-app).
 quire-pdf.workspace = true
 
 [dev-dependencies]
 quire-app = { workspace = true, features = ["weak-kdf"] }
 tempfile.workspace = true
-# 0.10 integration: `sync` and `serve --sync` against a real Quire Sync
-# server, in the test process.
 quire-sync-server = { path = "../quire-sync-server" }
 axum = "0.8"
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 ureq.workspace = true
-# 0.12: in-process S3 and WebDAV servers for `sync --s3/--webdav` tests.
 quire-sync = { workspace = true, features = ["mock-server"] }
 
 [build-dependencies]

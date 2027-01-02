@@ -1,7 +1,9 @@
 #!/usr/bin/env sh
-# Install Quire for the current user (no root): ~/.local/bin, menu entry, icon.
-# Run from the extracted archive:  ./install.sh      Uninstall:  ./install.sh --uninstall
 set -eu
+if [ "${1:-}" = "--help" ]; then
+  echo "usage: ./install.sh [--uninstall]   installs Quire for the current user (no root): ~/.local/bin, menu entry, icon"
+  exit 0
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -13,9 +15,8 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/256x256/apps"
 install -m 755 "$here/quire" "$here/quire-cli" "$bin/"
-# The full edition's on-device AI engine goes next to quire, where it looks
-# for it; Quire Lite downloads it instead (and an old one is removed).
-if [ -f "$here/quire-ai-engine" ]; then
+is_full_edition() { [ -f "$here/quire-ai-engine" ]; }
+if is_full_edition; then
   install -m 755 "$here/quire-ai-engine" "$bin/"
 else
   rm -f "$bin/quire-ai-engine"

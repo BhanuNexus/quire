@@ -1,31 +1,9 @@
 #!/usr/bin/env python3
 """Checks the workspace's crate layering. Builds nothing.
 
-The ONE layer table is the crate table in ARCHITECTURE.md (section 3): its
-"Layer" column gives every workspace crate a number, and the "Same-layer edges"
-list under it names the only dependencies allowed between crates of one layer.
-This script reads that table and compares it with the real dependency graph from
-`cargo metadata --no-deps --format-version 1 --offline`. It fails when:
-
-  1. a workspace crate is missing from the table, or the table lists a crate that
-     does not exist (a PLANNED crate may be absent), or a path is wrong;
-  2. a normal or build dependency points at the same or a higher layer, except
-     a named same-layer edge or a TEMPORARY_EDGES entry;
-  3. a crate other than the apps (`apps/*`) and `quire-app` turns on another
-     workspace crate's optional features (except FEATURE_ALLOW);
-  4. the table's "Depends on" column differs from the real graph;
-  5. a workspace crate depends on a crate in BANNED_DEPS (dates are
-     quire_base::dates since 0.14: docs/design/0.14-jiff.md);
-  6. a shipped package (every crate under apps/) reaches a crate in BANNED_DEPS
-     through any crate, a third-party one too, in either edition (default
-     features and --no-default-features) on any target: `cargo tree -e
-     normal,build -i <crate>` must find nothing. Skipped with --metadata (the
-     self-tests fake cargo instead).
-
-Dev-dependencies are exempt from 2 to 6 (chrono stays as a test oracle).
-
-Usage: check-layering.py [--architecture ARCHITECTURE.md] [--metadata FILE]
-Without --metadata it runs cargo metadata in the current directory.
+Compares the crate table of ARCHITECTURE.md (section 3) with cargo metadata: every
+crate has a row, dependencies point at lower layers, only the apps choose features,
+and nothing that ships reaches a banned crate. Dev-dependencies are exempt.
 Exit status: 0 ok, 1 violations, 2 unusable input.
 """
 
@@ -35,35 +13,20 @@ import os
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
-# Crates that the table may list before they exist (a branch is adding them).
-# Edges to them are left out of the "Depends on" comparison, so the check
-# passes before and after the crate lands. Remove the entry when it has landed
-# and the table lists its edges.
 PLANNED: set[str] = set()
 
-# Outside crates no workspace crate may use in its code (normal and build
-# dependencies), with what to use instead.
 BANNED_DEPS: dict[str, str] = {"chrono": "quire_base::dates (jiff)", "chrono-tz": "quire_base::dates (jiff)"}
 
-# Edges that break the layer rule today and are on their way out. The edge is
-# optional in the "Depends on" comparison, so the check passes with or without it.
 TEMPORARY_EDGES: set[tuple[str, str]] = set()
 
-# (crate, dependency, feature): a library crate that turns on an optional
-# feature of another workspace crate, kept until it is removed.
 FEATURE_ALLOW = {
-    # quire-assistant picks quire-ai's HTTP client; remove if the assistant gets
-    # the client another way (its own feature, or quire-ai's default).
     ("quire-assistant", "quire-ai", "client"),
-    # quire-base's `net` feature is its HTTP client builder: a crate turns it on
-    # for its own network code. Which crates may have network code is cargo-deny's
-    # ureq list (deny.toml), not this check.
     ("quire-import", "quire-base", "net"),
 }
 
-# Crates (besides apps/*) that may choose another crate's features.
-FEATURE_CHOOSERS = {"quire-app"}
+LIBRARIES_THAT_CHOOSE_FEATURES = {"quire-app"}
 
 
 def fail_input(message):
@@ -71,10 +34,13 @@ def fail_input(message):
     sys.exit(2)
 
 
-def parse_architecture(text):
-    """Returns (rows, same_layer) from ARCHITECTURE.md's text.
+class Row(NamedTuple):
+    layer: int
+    path: str
+    depends_on: list
 
-    rows: {crate: (layer, path, [deps])}; same_layer: {(a, b)}."""
+
+def parse_architecture(text):
     rows = {}
     for line in text.splitlines():
         if not line.startswith("|"):
@@ -89,23 +55,19 @@ def parse_architecture(text):
         dep_list = [] if deps in ("none", "") else [d.strip().strip("`") for d in deps.split(",")]
         if crate in rows:
             fail_input(f"ARCHITECTURE.md lists {crate} twice")
-        rows[crate] = (int(layer), path, dep_list)
-    same = set()
+        rows[crate] = Row(int(layer), path, dep_list)
+    same_layer_edges = set()
     for m in re.finditer(r"^- `([a-z0-9-]+)` → `([a-z0-9-]+)`", text, re.M):
-        same.add((m.group(1), m.group(2)))
-    return rows, same
+        same_layer_edges.add((m.group(1), m.group(2)))
+    return rows, same_layer_edges
 
 
 def load_graph(meta):
-    """Returns (members, edges, features, paths).
-
-    members: {name}; edges: {(a, b)} of normal and build deps between members;
-    features: {(a, b, feature)} of explicitly requested non-default features."""
     root = meta["workspace_root"]
     pkgs = {p["name"]: p for p in meta["packages"]}
     members = set(pkgs)
     edges = set()
-    feats = set()
+    non_default_features = set()
     paths = {}
     for name, p in pkgs.items():
         folder = os.path.dirname(p["manifest_path"])
@@ -115,15 +77,14 @@ def load_graph(meta):
                 continue
             edges.add((name, d["name"]))
             target = pkgs[d["name"]]
-            default = default_closure(target)
+            default = features_on_by_default(target)
             for f in d.get("features") or []:
                 if f not in default:
-                    feats.add((name, d["name"], f))
-    return members, edges, feats, paths
+                    non_default_features.add((name, d["name"], f))
+    return members, edges, non_default_features, paths
 
 
-def default_closure(pkg):
-    """The features that are on by default in `pkg` (transitively, own features)."""
+def features_on_by_default(pkg):
     table = pkg.get("features", {})
     seen = set()
     todo = list(table.get("default", []))
@@ -148,13 +109,14 @@ def check(meta, architecture_text):
     for crate in sorted(set(rows) - members - PLANNED):
         errors.append(f"ARCHITECTURE.md lists {crate}, which is not a workspace member")
     for crate in sorted(members & set(rows)):
-        if rows[crate][1] != paths[crate]:
-            errors.append(f"{crate}: ARCHITECTURE.md says path {rows[crate][1]}, the manifest is in {paths[crate]}")
+        if rows[crate].path != paths[crate]:
+            errors.append(f"{crate}: ARCHITECTURE.md says path {rows[crate].path}, the manifest is in {paths[crate]}")
 
-    layer = {c: r[0] for c, r in rows.items()}
+    layer = {c: r.layer for c, r in rows.items()}
     for a, b in sorted(edges):
-        if a not in layer or b not in layer:
-            continue  # already reported
+        both_in_the_table = a in layer and b in layer
+        if not both_in_the_table:
+            continue
         if layer[b] < layer[a]:
             continue
         if layer[b] == layer[a] and (a, b) in same:
@@ -173,7 +135,7 @@ def check(meta, architecture_text):
 
     for a, b, f in sorted(feats):
         is_app = paths.get(a, "").startswith("apps/")
-        if is_app or a in FEATURE_CHOOSERS or (a, b, f) in FEATURE_ALLOW:
+        if is_app or a in LIBRARIES_THAT_CHOOSE_FEATURES or (a, b, f) in FEATURE_ALLOW:
             continue
         errors.append(
             f"{a} turns on feature `{f}` of {b}: only apps/* and quire-app choose another "
@@ -191,7 +153,7 @@ def check(meta, architecture_text):
     real = {c: [] for c in members}
     for a, b in edges:
         real[a].append(b)
-    table = {c: rows[c][2] for c in members & set(rows)}
+    table = {c: rows[c].depends_on for c in members & set(rows)}
     real_c = comparable({c: real[c] for c in table})
     table_c = comparable(table)
     for crate in sorted(table):
@@ -215,7 +177,6 @@ def check(meta, architecture_text):
 
 
 def shipped(meta):
-    """The workspace packages under apps/: what Quire ships."""
     root = meta.get("workspace_root", "").rstrip("/") + "/apps/"
     return sorted(p["name"] for p in meta.get("packages", []) if p.get("manifest_path", "").startswith(root))
 
@@ -226,7 +187,6 @@ def run_cargo(args):
 
 
 def tree_violations(packages, run=run_cargo):
-    """Rule 6: `cargo tree -i` of every banned crate, per shipped package and edition."""
     errors = []
     for pkg in packages:
         for edition in ([], ["--no-default-features"]):
@@ -242,7 +202,7 @@ def tree_violations(packages, run=run_cargo):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--architecture", default="ARCHITECTURE.md")
     ap.add_argument("--metadata", help="a saved `cargo metadata --no-deps` JSON file (default: run cargo)")
     args = ap.parse_args(argv)

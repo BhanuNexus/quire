@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for check-layering.py, with made-up metadata and tables (no cargo).
-
-Run: python3 -I packaging/test-check-layering.py
-"""
 
 import importlib.util
 import os
@@ -34,7 +30,6 @@ def meta(*pkgs):
 
 
 def table(rows, same=()):
-    """rows: (layer, crate, path, deps)."""
     out = ["| Layer | Crate | Path | What | Depends on |", "|---|---|---|---|---|"]
     for layer, crate, path, deps in rows:
         out.append(f"| {layer} | `{crate}` | `{path}` | something | {', '.join(deps) or 'none'} |")
@@ -44,8 +39,7 @@ def table(rows, same=()):
     return "\n".join(out)
 
 
-# A small good world: text(0) <- markdown(1) <- vault(2), sync(2); mcp(3) -> app(3 is a sibling)...
-def base_world():
+def valid_workspace():
     packages = [
         pkg("quire-text", "crates/quire-text"),
         pkg("quire-markdown", "crates/quire-markdown", [dep("quire-text")]),
@@ -79,89 +73,88 @@ class Layering(unittest.TestCase):
             self.assertIn(n, errors[0])
 
     def test_good_world_passes(self):
-        self.assertEqual(self.run_check(*base_world()), [])
+        self.assertEqual(self.run_check(*valid_workspace()), [])
 
     def test_upward_edge_fails(self):
-        packages, rows, same = base_world()
-        packages[1]["dependencies"].append(dep("quire-vault"))  # markdown -> vault
+        packages, rows, same = valid_workspace()
+        packages[1]["dependencies"].append(dep("quire-vault"))
         rows[1] = (1, "quire-markdown", "crates/quire-markdown", ["quire-text", "quire-vault"])
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-markdown", "quire-vault", "higher layer")
 
     def test_same_layer_edge_must_be_named(self):
-        packages, rows, same = base_world()
-        packages[3]["dependencies"].append(dep("quire-sync"))  # vault -> sync, both layer 2
+        packages, rows, same = valid_workspace()
+        packages[3]["dependencies"].append(dep("quire-sync"))
         rows[3] = (2, "quire-vault", "crates/quire-vault", ["quire-markdown", "quire-sync"])
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-vault", "quire-sync", "same layer")
 
-    def test_named_same_layer_edge_passes(self):
-        # quire-web -> quire-mcp is named in base_world and passes there.
-        self.assertEqual(self.run_check(*base_world()), [])
-        packages, rows, _ = base_world()
-        errors = self.run_check(packages, rows, [])  # unname it
+    def test_only_the_name_lets_a_same_layer_edge_pass(self):
+        packages, rows, web_to_mcp = valid_workspace()
+        self.assertEqual(self.run_check(packages, rows, web_to_mcp), [])
+        no_named_edges = []
+        errors = self.run_check(packages, rows, no_named_edges)
         self.assertOneError(errors, "quire-web", "quire-mcp")
 
     def test_missing_row_fails(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         packages.append(pkg("quire-new", "crates/quire-new"))
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-new", "no row")
 
     def test_row_without_crate_fails(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         rows.append((1, "quire-ghost", "crates/quire-ghost", []))
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-ghost", "not a workspace member")
 
     def test_wrong_path_fails(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         rows[0] = (0, "quire-text", "crates/elsewhere", [])
         self.assertOneError(self.run_check(packages, rows, same), "quire-text", "crates/elsewhere")
 
-    def test_table_drift_fails_both_ways(self):
-        packages, rows, same = base_world()
-        rows[1] = (1, "quire-markdown", "crates/quire-markdown", [])  # table forgot an edge
+    def test_an_edge_the_table_forgot_or_invented_fails(self):
+        packages, rows, same = valid_workspace()
+        rows[1] = (1, "quire-markdown", "crates/quire-markdown", [])
         self.assertOneError(self.run_check(packages, rows, same), "missing from the table: quire-text")
-        packages, rows, same = base_world()
-        rows[0] = (0, "quire-text", "crates/quire-text", ["quire-markdown"])  # table invents one
+        packages, rows, same = valid_workspace()
+        rows[0] = (0, "quire-text", "crates/quire-text", ["quire-markdown"])
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "in the table but not in Cargo.toml: quire-markdown")
 
     def test_dev_dependencies_are_exempt(self):
-        packages, rows, same = base_world()
-        packages[0]["dependencies"].append(dep("quire-cli", kind="dev"))  # text dev-depends on the app
+        packages, rows, same = valid_workspace()
+        packages[0]["dependencies"].append(dep("quire-cli", kind="dev"))
         packages[1]["dependencies"].append(dep("quire-sync", kind="dev", features=["http"]))
         self.assertEqual(self.run_check(packages, rows, same), [])
 
     def test_chrono_only_as_a_dev_dependency(self):
-        packages, rows, same = base_world()
-        packages[1]["dependencies"].append(dep("chrono", kind="dev"))  # an oracle test
+        packages, rows, same = valid_workspace()
+        packages[1]["dependencies"].append(dep("chrono", kind="dev"))
         self.assertEqual(self.run_check(packages, rows, same), [])
         packages[2]["dependencies"].append(dep("chrono"))
         self.assertOneError(self.run_check(packages, rows, same), "quire-sync depends on chrono", "quire_base::dates")
 
     def test_chrono_tz_is_banned_too(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         packages[2]["dependencies"].append(dep("chrono-tz"))
         self.assertOneError(self.run_check(packages, rows, same), "quire-sync depends on chrono-tz")
 
     def test_build_dependencies_count(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         packages[0]["dependencies"].append(dep("quire-cli", kind="build"))
         rows[0] = (0, "quire-text", "crates/quire-text", ["quire-cli"])
         self.assertOneError(self.run_check(packages, rows, same), "quire-text", "higher layer")
 
-    def test_feature_rules(self):
-        packages, rows, same = base_world()
-        # a library crate (not quire-app) turns on a feature
-        packages[5]["dependencies"].append(dep("quire-sync", features=["http"]))  # mcp -> sync
+    def test_a_library_crate_may_not_turn_on_a_feature(self):
+        packages, rows, same = valid_workspace()
+        packages[5]["dependencies"].append(dep("quire-sync", features=["http"]))
         rows[5] = (4, "quire-mcp", "crates/quire-mcp", ["quire-app", "quire-sync"])
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-mcp", "feature `http`", "only apps/* and quire-app")
 
     def test_default_feature_is_not_a_choice(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         packages[2]["features"] = {"default": ["http"], "http": []}
         packages[4]["dependencies"][1] = dep("quire-sync", features=["http"])
         packages[5]["dependencies"].append(dep("quire-sync", features=["http"]))
@@ -169,26 +162,26 @@ class Layering(unittest.TestCase):
         self.assertEqual(self.run_check(packages, rows, same), [])
 
     def test_feature_allow_list(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         packages.append(pkg("quire-ai", "crates/quire-ai", [dep("quire-text")], {"client": []}))
         packages.append(pkg("quire-assistant", "crates/quire-assistant", [dep("quire-ai", features=["client"])]))
         rows += [(4, "quire-ai", "crates/quire-ai", ["quire-text"]), (5, "quire-assistant", "crates/quire-assistant", ["quire-ai"])]
         self.assertEqual(self.run_check(packages, rows, same), [])
 
-    def test_base_is_the_bottom_layer(self):
-        packages, rows, same = base_world()
+    def test_the_bottom_layer_may_be_used_but_uses_nothing(self):
+        packages, rows, same = valid_workspace()
         packages.insert(0, pkg("quire-base", "crates/quire-base", features={"default": [], "net": []}))
         rows = [(0, "quire-base", "crates/quire-base", [])] + [(r[0] + 1, r[1], r[2], r[3]) for r in rows]
-        packages[2]["dependencies"].append(dep("quire-base"))  # markdown -> base
+        packages[2]["dependencies"].append(dep("quire-base"))
         rows[2] = (2, "quire-markdown", "crates/quire-markdown", ["quire-base", "quire-text"])
         self.assertEqual(self.run_check(packages, rows, same), [])
-        packages[0]["dependencies"].append(dep("quire-markdown"))  # base -> markdown: upward
+        packages[0]["dependencies"].append(dep("quire-markdown"))
         rows[0] = (0, "quire-base", "crates/quire-base", ["quire-markdown"])
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "quire-base", "higher layer")
 
     def test_same_layer_name_across_layers_is_flagged(self):
-        packages, rows, same = base_world()
+        packages, rows, same = valid_workspace()
         same = same + [("quire-web", "quire-text")]
         errors = self.run_check(packages, rows, same)
         self.assertOneError(errors, "joins layers")
@@ -206,10 +199,8 @@ class Layering(unittest.TestCase):
 
 
 class Trees(unittest.TestCase):
-    """The shipped apps' full graphs (`cargo tree -i`), both editions, faked."""
 
     def fake(self, found):
-        """A `cargo tree` that finds `found` = {(package, edition, crate): text}."""
         calls = []
 
         def run(args):
@@ -243,7 +234,7 @@ class Trees(unittest.TestCase):
         self.assertTrue(errors and all("cargo tree" in e for e in errors), errors)
 
     def test_the_apps_are_the_shipped_packages(self):
-        packages, _, _ = base_world()
+        packages, _, _ = valid_workspace()
         packages.append(pkg("quire-desktop", "apps/quire-desktop"))
         self.assertEqual(cl.shipped(meta(*packages)), ["quire-cli", "quire-desktop"])
 

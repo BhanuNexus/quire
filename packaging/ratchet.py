@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
 """The ratchet: counts of rules that cannot be at zero yet, and may only go down.
 
-Reads the JSON that clippy prints (`--message-format=json`) when run with the
-ratchet's own configuration (packaging/ratchet/clippy.toml, through
-CLIPPY_CONF_DIR) over the non-test code of the workspace, counts each
-`disallowed_methods` hit by rule, prints a table (and appends it to the file
-named by --summary, for the job summary), and compares it with the committed
-baseline, packaging/ratchet.toml.
-
-  * a count above its baseline: exit 1 (a new use crept in);
-  * a count below its baseline: exit 0, and says to lower the baseline (a
-    one-line edit of packaging/ratchet.toml);
-  * unusable input (no clippy output, a path that no rule owns): exit 2.
-
-Usage: ratchet.py CLIPPY_JSON [--baseline FILE] [--summary FILE]
-Run the clippy step yourself, as .github/workflows/ratchet.yml does:
+Counts the clippy hits of each rule and compares them with packaging/ratchet.toml.
+Exit status: 0 at or below the baseline, 1 above it, 2 unusable input.
+Make the input as .github/workflows/ratchet.yml does:
 
   CLIPPY_CONF_DIR=packaging/ratchet cargo clippy --workspace --lib --bins --locked \\
     --message-format=json -- -A clippy::all -A clippy::pedantic -A clippy::nursery \\
@@ -30,8 +19,6 @@ import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Rule -> (what it counts, the method paths that count towards it). The paths
-# are the ones in ratchet/clippy.toml, as clippy prints them in its message.
 RULES = {
     "unwrap_or_default": ("Result::unwrap_or_default and map_or_default (a failed read becomes empty data)", ["core::result::Result::unwrap_or_default", "core::result::Result::map_or_default"]),
     "wall_clock": (
@@ -58,7 +45,6 @@ def die(message, code=2):
 
 
 def count(lines):
-    """({rule: {(file, line, column)}}, {rule: {crate: n}}, artifacts seen) from clippy's JSON lines."""
     hits = {rule: set() for rule in RULES}
     crate_of = {}
     artifacts = 0
@@ -85,11 +71,10 @@ def count(lines):
         span = next((s for s in msg.get("spans", []) if s.get("is_primary")), None)
         if span is None:
             continue
-        # The same source line is seen again from each target that compiles it.
-        key = (span["file_name"], span["line_start"], span["column_start"])
+        place = (span["file_name"], span["line_start"], span["column_start"])
         rule = RULE_OF[path]
-        if key not in hits[rule]:
-            hits[rule].add(key)
+        if place not in hits[rule]:
+            hits[rule].add(place)
             crate = re.match(r"((?:crates|apps)/[^/]+)/", span["file_name"])
             per = crate_of.setdefault(rule, {})
             per[crate.group(1) if crate else "(other)"] = per.get(crate.group(1) if crate else "(other)", 0) + 1
@@ -108,7 +93,6 @@ def load_baseline(path):
 
 
 def report(counts, baseline, crate_of):
-    """(markdown table, exit status, messages)."""
     rows = ["| Rule | Count | Baseline | |", "|---|---:|---:|---|"]
     status, notes = 0, []
     for rule, (what, _) in RULES.items():
@@ -136,8 +120,8 @@ def report(counts, baseline, crate_of):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("clippy_json")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("clippy_json", help="the output of the clippy command above")
     ap.add_argument("--baseline", default=os.path.join(HERE, "ratchet.toml"))
     ap.add_argument("--summary", help="append the table to this file (GITHUB_STEP_SUMMARY)")
     args = ap.parse_args(argv)

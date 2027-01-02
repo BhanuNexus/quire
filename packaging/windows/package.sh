@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
-# Build the Windows x64 installer and portable zip.
-#
-#   packaging/windows/package.sh [gnu|msvc]
-#   EDITION=lite packaging/windows/package.sh …   Quire Lite (Quire-Lite-<v>-windows-x64-…)
-#
-# Both editions install to the same place under the same name, so running
-# either installer replaces the other and keeps all settings.
-#
-# gnu  (default): cross-compile from Linux/macOS with mingw-w64 + makensis.
-# msvc: on Windows (CI, Git Bash), with the MSVC toolchain and NSIS installed.
-#
-# Optional Authenticode signing: set WINDOWS_CERT_PFX (path) and
-# WINDOWS_CERT_PASSWORD; signs with signtool (Windows) or osslsigncode (Linux).
-#
-# ENGINE_BIN=<path to quire-ai-engine.exe> puts the on-device AI engine in
-# the full edition's install folder and portable zip, next to quire.exe. It
-# is signed first and the app is then built with the SHA-256 of the signed
-# file (crates/quire-ai/engine.bundled.sha256), which the app checks before
-# every start (design §D.3). Quire Lite never includes it.
 set -euo pipefail
+
+if [[ "${1:-}" == --help ]]; then
+  cat <<'EOF'
+usage: packaging/windows/package.sh [gnu|msvc]                 the full edition
+       EDITION=lite packaging/windows/package.sh [gnu|msvc]    Quire Lite
+
+Builds dist/Quire-<version>-windows-x64-setup.exe and -portable.zip.
+gnu (the default) cross-compiles from Linux or macOS with mingw-w64 and makensis;
+msvc runs on Windows (Git Bash) with the MSVC toolchain and NSIS.
+
+ENGINE_BIN=<quire-ai-engine.exe>            bundle this AI engine (the full edition only)
+WINDOWS_CERT_PFX, WINDOWS_CERT_PASSWORD     sign with signtool, or osslsigncode on Linux
+EOF
+  exit 0
+fi
 cd "$(dirname "$0")/../.."
 
 flavor="${1:-gnu}"
@@ -50,7 +46,6 @@ sign() {
 
 rm -rf "$stage" && mkdir -p "$stage"
 
-# ---------------------------------------------------------------- engine
 engine="${ENGINE_BIN:-}"
 engine_pin="crates/quire-ai/engine.bundled.sha256"
 rm -f "$engine_pin"
@@ -62,10 +57,8 @@ files=(quire.exe quire-cli.exe README.md LICENSE.txt)
 if [[ -n "$engine" ]]; then
   [[ -f "$engine" ]] || { echo "ENGINE_BIN: no file at $engine" >&2; exit 1; }
   cp "$engine" "$stage/quire-ai-engine.exe"
-  # Signed before it is hashed: the app pins the file exactly as shipped.
   sign "$stage/quire-ai-engine.exe"
   sha256sum < "$stage/quire-ai-engine.exe" | cut -c1-64 > "$engine_pin"
-  # Only these builds embed it; a later development build must not.
   trap 'rm -f "$engine_pin"' EXIT
   echo "Bundling the engine $engine ($(cat "$engine_pin"))"
   files+=(quire-ai-engine.exe)
@@ -75,14 +68,12 @@ cargo build --release --locked --target "$target" -p quire-desktop -p quire-cli 
 
 cp "target/$target/release/quire.exe" "target/$target/release/quire-cli.exe" "$stage/"
 cp README.md "$stage/README.md"
-# CRLF so Notepad and the installer's licence page show line breaks.
-sed 's/$/\r/' LICENSE > "$stage/LICENSE.txt"
+with_crlf_line_ends() { sed 's/$/\r/' "$1"; }
+with_crlf_line_ends LICENSE > "$stage/LICENSE.txt"
 
 sign "$stage/quire.exe"
 sign "$stage/quire-cli.exe"
 
-# makensis wants native paths on Windows.
-# Absolute paths: makensis changes into the script's folder.
 nsi="packaging/windows/quire.nsi"
 src="$stage"
 setup="$out/$name-setup.exe"

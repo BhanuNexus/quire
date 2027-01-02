@@ -3,14 +3,10 @@ Type=Application
 Name=Quire
 GenericName=Markdown Notes
 Comment=Fast, local-first Markdown notes
-# %u: one file, or a quire:// link. A file manager starts one Quire per file chosen; a file
-# outside any vault opens on its own (docs/design/0.13-pack.md §3).
 Exec=quire %u
 Icon=quire
 Terminal=false
 Categories=Office;TextEditor;Utility;
 Keywords=markdown;notes;wiki;journal;
-# Listed for Markdown files so "Open With" offers Quire. Quire never sets
-# itself as the default: the install doesn't write mimeapps.list.
 MimeType=text/markdown;text/x-markdown;x-scheme-handler/quire;
 StartupWMClass=io.github.bhanunexus.Quire

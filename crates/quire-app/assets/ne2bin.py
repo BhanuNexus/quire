@@ -14,7 +14,6 @@ for f in d["features"]:
                     out.append(q)
             if len(out) >= 3:
                 rings.append(out)
-# Format: b"QNE1", u32 ring count, then per ring u32 point count, points as i16 lon*100, i16 lat*100 (LE).
 b = bytearray(b"QNE1") + struct.pack("<I", len(rings))
 n = 0
 for r in rings:

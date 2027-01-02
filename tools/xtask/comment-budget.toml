@@ -1,6 +1,2 @@
 [comment_lines_allowed]
-"apps/quire-cli" = 66
-"apps/quire-desktop" = 27
-"crates/quire-app" = 22
-packaging = 433
-"top level" = 68
+packaging = 2

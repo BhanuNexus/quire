@@ -73,8 +73,6 @@ def sha256(path):
 
 
 def engine_compute_version():
-    """`ENGINE_COMPUTE_VERSION` of apps/quire-ai-engine/src/lib.rs: what the engine computes
-    from a model file, bumped only when those numbers change (not with the release)."""
     src = (ROOT / "apps" / "quire-ai-engine" / "src" / "lib.rs").read_text(encoding="utf-8")
     m = re.search(r"^pub const ENGINE_COMPUTE_VERSION: u32 = (\d+);$", src, re.M)
     if not m:
@@ -93,7 +91,6 @@ def versions():
 
 
 def template_form(conv):
-    """The engine's conversation as transformers takes it (same mapping as the template fixtures)."""
     path = ROOT / "packaging" / "qwen35-template-fixtures.py"
     spec = importlib.util.spec_from_file_location("qwen35_template_fixtures", path)
     mod = importlib.util.module_from_spec(spec)
@@ -101,17 +98,15 @@ def template_form(conv):
     return mod.to_template_form(conv)
 
 
-def reference_top(model, ids):
-    """transformers' 40 most likely ids and their log-probabilities, per position."""
+def reference_top_tokens(model, ids):
     import torch
 
     out = []
     with torch.no_grad():
-        # The text decoder alone (a full forward would hold 4,096 x 248,320 logits).
-        hidden = model.get_decoder()(input_ids=torch.tensor([ids])).last_hidden_state[0]
+        hidden_states = model.get_decoder()(input_ids=torch.tensor([ids])).last_hidden_state[0]
         head = model.get_output_embeddings().weight.float()
         for start in range(0, len(ids), 256):
-            logits = hidden[start : start + 256].float() @ head.T
+            logits = hidden_states[start : start + 256].float() @ head.T
             lp = torch.log_softmax(logits, dim=-1)
             vals, idx = torch.topk(lp, TOP, dim=-1)
             out.extend(zip(idx.tolist(), vals.tolist()))
@@ -152,7 +147,7 @@ def check_text(args, model, name, ref_ids, engine_ids, tmp):
         print(f"{name}: the engine's ids differ from the reference tokenizer's at position {first}", file=sys.stderr)
         result["first_difference"] = first
         return result
-    ref = reference_top(model, ref_ids)
+    ref = reference_top_tokens(model, ref_ids)
     (tmp / f"{name}-ids.json").write_text(json.dumps(ref_ids))
     (tmp / f"{name}-want.jsonl").write_text("".join(json.dumps(i) + "\n" for i, _ in ref))
     spike(args, "qwen35-logits", tmp / f"{name}-ids.json", tmp / f"{name}-out.jsonl", tmp / f"{name}-want.jsonl")
@@ -203,9 +198,7 @@ def main():
     if len(doc_ids) < TOKENS:
         sys.exit(f"the text has only {len(doc_ids)} tokens")
     doc_text = tok.decode(doc_ids)
-    # The cut text as both sides read it (decoding and encoding again may
-    # differ from the cut ids at the very end).
-    doc_ids = tok(doc_text, add_special_tokens=False)["input_ids"]
+    ids_of_the_cut_text = tok(doc_text, add_special_tokens=False)["input_ids"]
     conv_path = ROOT / "packaging" / "model-checks" / "reference-chat.json"
     conv = json.loads(conv_path.read_text())
     messages, tools = template_form(conv)
@@ -217,7 +210,7 @@ def main():
         (tmp / "docs.txt").write_text(doc_text)
         spike(args, "qwen35-tokenize", "text", tmp / "docs.txt", tmp / "docs-engine.json")
         spike(args, "qwen35-tokenize", "chat", conv_path, tmp / "chat-engine.json")
-        docs_r = check_text(args, model, "docs", doc_ids, json.loads((tmp / "docs-engine.json").read_text()), tmp)
+        docs_r = check_text(args, model, "docs", ids_of_the_cut_text, json.loads((tmp / "docs-engine.json").read_text()), tmp)
         chat_r = check_text(args, model, "chat", chat_ids, json.loads((tmp / "chat-engine.json").read_text()), tmp)
 
     ok = passed(docs_r) and passed(chat_r)

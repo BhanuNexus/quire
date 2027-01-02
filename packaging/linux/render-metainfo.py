@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The Quire contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Print the AppStream file for one version, to stdout.
+"""usage: render-metainfo.py <version> [--date YYYY-MM-DD]
 
-    python3 -I packaging/linux/render-metainfo.py <version> [--date YYYY-MM-DD]
-
-Fills in the template next to this script (io.github.bhanunexus.Quire.metainfo.xml):
-
-* @VERSION@ is the version;
-* @DATE@ is --date, else the date in CHANGELOG.md's "## [<version>] - <date>"
-  heading, else SOURCE_DATE_EPOCH, else today (UTC);
-* @RELEASE_NOTES@ is the release's <description>: the opening paragraph of
-  that CHANGELOG.md section (the one-sentence summary), and a link to the
-  full notes. A version without a section (a development build) has the
-  link only.
-
-Used by packaging/linux/package.sh (.deb, AppImage) and the Flatpak manifest.
+Prints the AppStream file for one version. The notes are the opening paragraph of the
+version's CHANGELOG.md section. The date is --date, else that section's, else
+SOURCE_DATE_EPOCH, else today (UTC).
 """
 
 import datetime
@@ -31,7 +21,6 @@ CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
 
 
 def changelog_section(version):
-    """(date or None, opening paragraph or None) of CHANGELOG.md's section for `version`."""
     try:
         with open(CHANGELOG, encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -54,8 +43,15 @@ def changelog_section(version):
     return None, None
 
 
+def without_markdown_ticks_and_links(text):
+    return re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text.replace("`", ""))
+
+
 def main(argv):
     args = argv[1:]
+    if "--help" in args:
+        print(__doc__)
+        return
     date = None
     if "--date" in args:
         i = args.index("--date")
@@ -71,10 +67,8 @@ def main(argv):
         epoch = os.environ.get("SOURCE_DATE_EPOCH")
         when = datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc) if epoch else datetime.datetime.now(datetime.timezone.utc)
         date = when.strftime("%Y-%m-%d")
-    # AppStream's <p> takes text, not Markdown: drop the code ticks and link syntax.
     if summary:
-        summary = summary.replace("`", "")
-        summary = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", summary)
+        summary = without_markdown_ticks_and_links(summary)
     notes = "<description>\n"
     if summary:
         notes += "          <p>" + escape(summary) + "</p>\n"

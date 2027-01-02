@@ -3,15 +3,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The design §9 speed budgets on an optimised build (the CI `perf` job).
 
-    packaging/perf-check.py --cli target/perf/quire-cli --app target/perf/quire \
-        --server target/perf/quire-sync-server
+    packaging/perf-check.py --cli target/perf/quire-cli --app target/perf/quire --server target/perf/quire-sync-server
 
 `--app` is the desktop built with `--features bench`; it needs a display
 (CI runs Xvfb). Each measure is a median: the CLI suites take the median of
 `--runs` runs inside one process, the desktop runs are separate processes and
 this takes the median of their results. A measure fails when it is over its
-budget times MARGIN (CI runners are noisy and shared; see
-docs/design/0.10-perf.md). Writes a Markdown table to $GITHUB_STEP_SUMMARY
+budget times MARGIN. Writes a Markdown table to $GITHUB_STEP_SUMMARY
 when that is set, and exits 1 when anything is over.
 
 `--server` adds the sync rows of docs/design/0.14-sync-speed.md §2 (Linux
@@ -38,11 +36,10 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
-# Headroom for noise on shared CI runners: a measure fails above budget x 1.25.
 MARGIN = 1.25
 
-# (suite, metric) -> (budget in ms or None to only report, what it is)
 BUDGETS = {
     ("index", "build_2000_ms"): (420, "Index build, 2,000 notes"),
     ("search", "bm25_p50_ms"): (10, "Search, 2,000 notes (p50)"),
@@ -56,13 +53,11 @@ BUDGETS = {
     ("mcp", "search_prefix_p95_ms"): (None, "MCP `search` for a one-character prefix, 10k notes (p95)"),
     ("mcp", "search_keyword_p95_ms"): (None, "MCP `search`, 10k notes, keywords only (p95)"),
     ("mcp", "ask_keyword_p95_ms"): (None, "MCP `ask`, 10k notes, keywords only (p95)"),
-    # 0.14: an agent ranks through its view, here with 10% of notes denied (docs/design/0.14-agent-index.md G5-G7).
     ("mcp", "search_restricted_p95_ms"): (60, "MCP `search`, 10k notes, 10% denied (p95)"),
     ("mcp", "ask_restricted_p95_ms"): (60, "MCP `ask`, 10k notes, 10% denied (p95)"),
     ("mcp", "search_prefix_restricted_p95_ms"): (None, "MCP `search` for a one-character prefix, 10% denied (p95)"),
     ("mcp", "view_build_p50_ms"): (50, "An agent view's build, 10k notes (p50)"),
     ("mcp", "view_heap_bytes"): (None, "An agent view's memory, 10k notes (bytes)"),
-    # 0.14: the listing tools filter with the call's Visibility (docs/design/0.14-agent-tools.md G5).
     ("mcp", "list_p50_ms"): (30, "MCP `list`, 10k notes (p50)"),
     ("mcp", "tags_p50_ms"): (30, "MCP `tags`, 10k notes (p50)"),
     ("mcp", "properties_p50_ms"): (30, "MCP `properties`, 10k notes (p50)"),
@@ -79,96 +74,81 @@ BUDGETS = {
     ("startup", "vault_cost_ms"): (20, "Startup: what 10k notes add before the first frame"),
     ("typing", "indexing_p50_ms"): (None, "Keystroke to frame while 10k notes are first indexed (p50)"),
     ("typing", "p50_ms"): (None, "Keystroke to frame, 100 KB note, jobs on (p50)"),
-    # 0.11: 12 -> 10 ms (measured 6.8-7.2 ms on the 2-core VM; docs/design/0.11-editor.md §6).
     ("typing", "p95_ms"): (10, "Keystroke to frame, 100 KB note, jobs on (p95)"),
     ("typing", "p99_ms"): (16, "Keystroke to frame, 100 KB note, jobs on (p99)"),
     ("canvas", "frame_p50_ms"): (8, "Canvas, 1,000 cards: pan/zoom frame (p50)"),
     ("canvas", "frame_max_ms"): (None, "Canvas, 1,000 cards: worst frame"),
 }
 
-# Storage calls of one listing call on the `mcp` suite's 10k notes in 50 folders
-# (docs/design/0.14-agent-tools.md G4): exact, so any call over fails, with no
-# margin (counts do not depend on the runner). Each is 3 per folder (a key file,
-# an unlocking file, whether the folder is a symlink) plus the call's own: the
-# policy file read twice, and for `links` the note it names, for `vault_info`
-# the zones' folders.
-COUNTS = {
-    ("mcp", "list_storage_calls"): (152, "MCP `list`: storage calls"),
-    ("mcp", "tags_storage_calls"): (152, "MCP `tags`: storage calls"),
-    ("mcp", "properties_storage_calls"): (152, "MCP `properties`: storage calls"),
-    ("mcp", "tasks_storage_calls"): (152, "MCP `tasks`: storage calls"),
-    ("mcp", "links_storage_calls"): (157, "MCP `links`: storage calls"),
-    ("mcp", "vault_info_storage_calls"): (159, "MCP `vault_info`: storage calls"),
-    ("mcp", "query_view_storage_calls"): (152, "MCP `query_view`: storage calls"),
+STORAGE_CALLS_PER_FOLDER = 3
+READS_OF_THE_POLICY_FILE = 2
+FOLDERS_IN_THE_MCP_SUITE = 50
+LISTING_CALLS = FOLDERS_IN_THE_MCP_SUITE * STORAGE_CALLS_PER_FOLDER + READS_OF_THE_POLICY_FILE
+CALLS_FOR_THE_LINKED_NOTE = 5
+CALLS_FOR_THE_ZONES_FOLDERS = 7
+EXACT_COUNTS = {
+    ("mcp", "list_storage_calls"): (LISTING_CALLS, "MCP `list`: storage calls"),
+    ("mcp", "tags_storage_calls"): (LISTING_CALLS, "MCP `tags`: storage calls"),
+    ("mcp", "properties_storage_calls"): (LISTING_CALLS, "MCP `properties`: storage calls"),
+    ("mcp", "tasks_storage_calls"): (LISTING_CALLS, "MCP `tasks`: storage calls"),
+    ("mcp", "links_storage_calls"): (LISTING_CALLS + CALLS_FOR_THE_LINKED_NOTE, "MCP `links`: storage calls"),
+    ("mcp", "vault_info_storage_calls"): (LISTING_CALLS + CALLS_FOR_THE_ZONES_FOLDERS, "MCP `vault_info`: storage calls"),
+    ("mcp", "query_view_storage_calls"): (LISTING_CALLS, "MCP `query_view`: storage calls"),
 }
 
-# docs/design/0.14-sync-speed.md §2, against a local server (and a folder):
-# metric -> (budget at 10k notes, at 50k notes, unit, what it is). None: no
-# budget yet. The 10k column of the timed rows is the median of CI's perf job
-# on main (ubuntu-latest, 12 runs, 2026-11-24 to 2026-11-29) where that was
-# over the design budget; the 50k column is the design budget and only
-# reports (CI does not run it).
+
+class VaultBudget(NamedTuple):
+    at_10k_notes: float | None
+    at_50k_notes: float | None
+    unit: str
+    label: str
+
+
 SYNC_BUDGETS = {
-    # Design 6000 ms; runner median 6,090 ms (4,170-7,294). Reports: one
-    # sample a run, and the slowest came within 5% of failing.
-    "first_sync_ms": (6100, 30000, "ms", "First sync to a local server"),
-    "first_sync_requests": (None, None, "", "same: push requests (exact; fails above its bound)"),
-    "first_sync_push_mb": (None, None, "MB", "same: request bytes pushed"),
-    # Design 150 ms; runner median 380 ms (349-416): a `sync once` process
-    # starting, opening its state and asking the server, not the pass alone.
-    "pass_after_first_ms": (385, 600, "ms", "Pass right after the first sync"),
-    # Design 150 ms; runner median 383 ms (346-406), as above.
-    "idle_wall_ms": (385, 600, "ms", "Idle `sync once` against a local server: wall (median)"),
-    # The design budgets. The same in every run (rchar and wchar: files,
-    # sockets and output): 4.81 MB and 0.12 KB on a 2-core Linux VM.
-    "idle_read_mb": (8, 40, "MB", "same: bytes read"),
-    "idle_written_kb": (4, 4, "KB", "same: bytes written"),
-    "idle_peak_mb": (60, 200, "MB", "same: peak memory"),
-    "join_ms": (None, None, "ms", "Another device joining: its first pass"),
-    "join_peak_mb": (None, None, "MB", "same: peak memory"),
-    "join_fsyncs": (None, None, "", "same: fsync and fdatasync calls (with strace)"),
-    "migration_ms": (None, 10000, "ms", "The pass that migrates a 0.13 state file"),
-    "folder_first_sync_ms": (None, None, "ms", "First sync to a sync folder"),
-    "folder_first_sync_fsyncs": (None, None, "", "same: fsync and fdatasync calls (with strace)"),
+    "first_sync_ms": VaultBudget(6100, 30000, "ms", "First sync to a local server"),
+    "first_sync_requests": VaultBudget(None, None, "", "same: push requests (exact; fails above its bound)"),
+    "first_sync_push_mb": VaultBudget(None, None, "MB", "same: request bytes pushed"),
+    "pass_after_first_ms": VaultBudget(385, 600, "ms", "Pass right after the first sync"),
+    "idle_wall_ms": VaultBudget(385, 600, "ms", "Idle `sync once` against a local server: wall (median)"),
+    "idle_read_mb": VaultBudget(8, 40, "MB", "same: bytes read"),
+    "idle_written_kb": VaultBudget(4, 4, "KB", "same: bytes written"),
+    "idle_peak_mb": VaultBudget(60, 200, "MB", "same: peak memory"),
+    "join_ms": VaultBudget(None, None, "ms", "Another device joining: its first pass"),
+    "join_peak_mb": VaultBudget(None, None, "MB", "same: peak memory"),
+    "join_fsyncs": VaultBudget(None, None, "", "same: fsync and fdatasync calls (with strace)"),
+    "migration_ms": VaultBudget(None, 10000, "ms", "The pass that migrates a 0.13 state file"),
+    "folder_first_sync_ms": VaultBudget(None, None, "ms", "First sync to a sync folder"),
+    "folder_first_sync_fsyncs": VaultBudget(None, None, "", "same: fsync and fdatasync calls (with strace)"),
 }
 
-# The sync rows that fail above budget x MARGIN at 10k notes (the request
-# count fails above its own exact bound).
+PROFILE_THE_SYNC_BUDGETS_WERE_SET_ON = "words"
+NOTES_PER_PUSH = 1000
+BYTES_PER_PUSH = 4 * 1024 * 1024
+SPARE_REQUESTS = 10
+
 SYNC_ENFORCED = {"pass_after_first_ms", "idle_wall_ms", "idle_read_mb", "idle_written_kb", "idle_peak_mb"}
 
-# docs/design/0.14-index-startup.md §2 (step I3), on a `quire-cli bench vault` of
-# `--index-notes` notes: metric -> (budget at 10k notes, at 50k notes, unit, what
-# it is). None: no budget. CI measures the `real` vault (prose, links, front
-# matter: about 41 MB at 10k notes), on which most rows outside INDEX_ENFORCED
-# miss their design budgets (CI medians: warm keyword 594 ms, cold peak 320 MB,
-# cache write 2,279 ms, cache 81 MB); they report, so the table tracks them.
 INDEX_BUDGETS = {
-    "warm_keyword_ms": (500, 2000, "ms", "Warm start to keyword search complete (nothing changed)"),
-    "warm_complete_ms": (1000, 4000, "ms", "Warm start to texts and backlinks complete"),
-    "warm_files_opened": (0, 0, "", "Warm start: vault files opened (exact)"),
-    "warm_peak_mb": (None, None, "MB", "Warm start: peak memory (`quire-cli index`)"),
-    "cold_keyword_ms": (2300, 10500, "ms", "Cold start (no cache) to keyword search complete"),
-    "cold_complete_ms": (None, None, "ms", "Cold start to backlinks complete"),
-    "cold_files_opened": (None, None, "", "Cold start: vault files opened (exact)"),
-    "cold_peak_mb": (200, 800, "MB", "Index peak memory, keyword (cold start)"),
-    "cache_write_ms": (1000, 5000, "ms", "Writing the cache after a cold start"),
-    "cache_flushes": (None, None, "", "same: flushes (exact)"),
-    "cache_mb": (None, None, "MB", "Index cache on disk (budget: 1.2 x the vault)"),
-    "mcp_warm_start_ms": (1000, 3000, "ms", "MCP stdio start to full note count (warm)"),
-    "mcp_cold_start_ms": (None, None, "ms", "MCP stdio start to full note count (no cache)"),
+    "warm_keyword_ms": VaultBudget(500, 2000, "ms", "Warm start to keyword search complete (nothing changed)"),
+    "warm_complete_ms": VaultBudget(1000, 4000, "ms", "Warm start to texts and backlinks complete"),
+    "warm_files_opened": VaultBudget(0, 0, "", "Warm start: vault files opened (exact)"),
+    "warm_peak_mb": VaultBudget(None, None, "MB", "Warm start: peak memory (`quire-cli index`)"),
+    "cold_keyword_ms": VaultBudget(2300, 10500, "ms", "Cold start (no cache) to keyword search complete"),
+    "cold_complete_ms": VaultBudget(None, None, "ms", "Cold start to backlinks complete"),
+    "cold_files_opened": VaultBudget(None, None, "", "Cold start: vault files opened (exact)"),
+    "cold_peak_mb": VaultBudget(200, 800, "MB", "Index peak memory, keyword (cold start)"),
+    "cache_write_ms": VaultBudget(1000, 5000, "ms", "Writing the cache after a cold start"),
+    "cache_flushes": VaultBudget(None, None, "", "same: flushes (exact)"),
+    "cache_mb": VaultBudget(None, None, "MB", "Index cache on disk (budget: 1.2 x the vault)"),
+    "mcp_warm_start_ms": VaultBudget(1000, 3000, "ms", "MCP stdio start to full note count (warm)"),
+    "mcp_cold_start_ms": VaultBudget(None, None, "ms", "MCP stdio start to full note count (no cache)"),
 }
 
-# The index rows that fail at 10k notes: above budget x MARGIN, or for an
-# exact count above the budget itself. CI on the `real` vault (11 runs,
-# median and slowest): warm complete 765 and 962 ms, MCP warm start 823 and
-# 1,041 ms. Cold keyword (median 2,108 ms, slowest 2,605 ms) is within its
-# budget but reports: its slowest run comes within 10% of failing.
 INDEX_ENFORCED = {"warm_complete_ms", "warm_files_opened", "mcp_warm_start_ms"}
 INDEX_EXACT = {"warm_files_opened"}
 
 
-def du(path):
-    """Bytes of the files under `path`."""
+def bytes_under(path):
     total = 0
     for d, _, files in os.walk(path):
         for f in files:
@@ -179,9 +159,14 @@ def du(path):
     return total
 
 
-def mcp_start(cli, vault, env):
-    """`quire-cli mcp <vault>`: ms from the start of the process to the
-    handshake's full note count ("(N notes)"), and that count."""
+def make_files_an_hour_old(folder):
+    an_hour_ago = time.time() - 3600
+    for d, _, files in os.walk(folder):
+        for f in files:
+            os.utime(os.path.join(d, f), (an_hour_ago, an_hour_ago))
+
+
+def mcp_start_ms_and_note_count(cli, vault, env):
     init = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -196,7 +181,6 @@ def mcp_start(cli, vault, env):
         line = p.stdout.readline()
         ms = (time.monotonic() - start) * 1000
     finally:
-        # End of input: the server exits cleanly (and writes the cache when it is the writer).
         p.stdin.close()
         p.wait(timeout=120)
     text = json.loads(line)["result"]["instructions"]
@@ -205,7 +189,6 @@ def mcp_start(cli, vault, env):
 
 
 def index_suite(a):
-    """docs/design/0.14-index-startup.md §2 rows: metric -> values."""
     res = {}
     n = a.index_notes
     with tempfile.TemporaryDirectory() as tmp:
@@ -215,13 +198,10 @@ def index_suite(a):
         env["HOME"] = tmp
         vault = os.path.join(tmp, "vault")
         subprocess.run([a.cli, "bench", "vault", vault, str(n), "--profile", a.index_profile], check=True, capture_output=True)
-        # An hour old: files written within 2 s of a scan are hashed again by the next one.
-        old = time.time() - 3600
-        for d, _, files in os.walk(vault):
-            for f in files:
-                os.utime(os.path.join(d, f), (old, old))
-        vault_bytes = du(vault)
-        expected = n + 1  # and Big.md
+        make_files_an_hour_old(vault)
+        vault_bytes = bytes_under(vault)
+        big_md = 1
+        expected = n + big_md
 
         def timings():
             m = Measured([a.cli, "index", vault, "--timings", "--json"], env)
@@ -233,9 +213,11 @@ def index_suite(a):
         def clear():
             Measured([a.cli, "cache", "clear", vault], env)
 
-        # Warm the page cache once.
-        clear()
-        timings()
+        def warm_the_page_cache():
+            clear()
+            timings()
+
+        warm_the_page_cache()
         for _ in range(a.runs):
             clear()
             t = timings()
@@ -245,7 +227,7 @@ def index_suite(a):
             res.setdefault("cold_peak_mb", []).append(t["peak_mb"])
             res.setdefault("cache_write_ms", []).append(t["write_ms"])
             res.setdefault("cache_flushes", []).append(t["flushes"])
-        res["cache_mb"] = [du(os.path.join(vault, ".quire", "cache", "index")) / 1e6]
+        res["cache_mb"] = [bytes_under(os.path.join(vault, ".quire", "cache", "index")) / 1e6]
         for _ in range(a.runs):
             t = timings()
             if t["notes"] != expected:
@@ -255,13 +237,13 @@ def index_suite(a):
             res.setdefault("warm_files_opened", []).append(t["files_opened"])
             res.setdefault("warm_peak_mb", []).append(t["peak_mb"])
         for _ in range(a.runs):
-            ms, count = mcp_start(a.cli, vault, env)
+            ms, count = mcp_start_ms_and_note_count(a.cli, vault, env)
             if count != expected:
                 raise RuntimeError(f"MCP started with {count} notes, not {expected}")
             res.setdefault("mcp_warm_start_ms", []).append(ms)
         for _ in range(max(1, a.runs // 2)):
             clear()
-            ms, count = mcp_start(a.cli, vault, env)
+            ms, count = mcp_start_ms_and_note_count(a.cli, vault, env)
             if count != expected:
                 raise RuntimeError(f"MCP started with {count} notes, not {expected}")
             res.setdefault("mcp_cold_start_ms", []).append(ms)
@@ -270,7 +252,6 @@ def index_suite(a):
 
 
 def index_report(a, res):
-    """The index table, and what fails (the INDEX_ENFORCED rows at 10k notes)."""
     col = 0 if a.index_notes <= 10000 else 1
     med = {k: statistics.median(v) for k, v in res.items() if v}
     failed = []
@@ -304,10 +285,7 @@ def index_report(a, res):
     return "\n".join(table), failed, med
 
 
-# Absolute regression guards for measures whose design budget is relative
-# (startup is "0.8 + 20 ms": the 10k-note cost is checked above, this caps
-# the whole).
-ABSOLUTE = {("startup", "first_frame_ms"): 1500}
+CAPS_WHERE_THE_BUDGET_IS_RELATIVE = {("startup", "first_frame_ms"): 1500}
 
 
 def lines(cmd, env=None, timeout=900):
@@ -323,13 +301,6 @@ def lines(cmd, env=None, timeout=900):
     return rows
 
 
-# Runs the command given after the result file, and writes to that file its
-# exit status, wall time, peak memory and what it read and wrote. The counts
-# come from this reaper's own /proc/self/io, before and after: the kernel
-# adds a child's counts to its parent's when the parent reaps it. (Reading
-# /proc/<pid>/io of the exited child instead gave nothing on CI's runners.)
-# The reaper is a process of its own, as the counting proxy's threads read
-# and write in this one.
 REAPER = """
 import json, os, signal, subprocess, sys, time
 def io():
@@ -355,9 +326,6 @@ with open(result, "w", encoding="utf-8") as f:
 
 
 class Measured:
-    """One process run to its end: wall time, bytes read and written
-    (`io`: the counts of /proc/<pid>/io, rchar and wchar among them; None
-    where there are none) and peak memory."""
 
     def __init__(self, cmd, env, timeout=1800):
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryDirectory() as tmp:
@@ -385,8 +353,7 @@ class Measured:
             raise RuntimeError(f"{' '.join(cmd)} failed ({self.returncode}):\n{self.stderr[-3000:]}")
 
 
-class Counter:
-    """A proxy in front of the server that counts the requests pushing revisions."""
+class PushCountingProxy:
 
     def __init__(self, upstream_port):
         self.pushes = 0
@@ -440,8 +407,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-def fsyncs(cmd, env, tmp):
-    """fsync and fdatasync calls of a run, when strace is there (else None)."""
+def fsync_calls_if_strace_is_installed(cmd, env, tmp):
     if not shutil.which("strace"):
         return None
     out = os.path.join(tmp, "strace.txt")
@@ -450,14 +416,13 @@ def fsyncs(cmd, env, tmp):
     with open(out, encoding="utf-8") as f:
         for line in f:
             parts = line.split()
-            # % time, seconds, usecs/call, calls, [errors], syscall
             if len(parts) >= 5 and parts[-1] in ("fsync", "fdatasync"):
-                total += int(parts[3])
+                _percent, _seconds, _usecs_per_call, calls = parts[:4]
+                total += int(calls)
     return total
 
 
 def sync_suite(a):
-    """docs/design/0.14-sync-speed.md §2 against a local server: metric -> values."""
     res = {}
     n = a.sync_notes
     token = "perf-token-0123456789abcdefghij"
@@ -472,14 +437,8 @@ def sync_suite(a):
 
         def vault(name):
             path = os.path.join(tmp, name)
-            # The 18-word vault these rows' budgets were set on.
-            subprocess.run([a.cli, "bench", "vault", path, str(n), "--profile", "words"], check=True, capture_output=True)
-            # An hour old, as a vault being set up is: files written within
-            # 2 s of a scan are hashed again by the next one.
-            old = time.time() - 3600
-            for d, _, files in os.walk(path):
-                for f in files:
-                    os.utime(os.path.join(d, f), (old, old))
+            subprocess.run([a.cli, "bench", "vault", path, str(n), "--profile", PROFILE_THE_SYNC_BUDGETS_WERE_SET_ON], check=True, capture_output=True)
+            make_files_an_hour_old(path)
             return path
 
         def once(path):
@@ -509,7 +468,7 @@ def sync_suite(a):
                         break
                 except OSError:
                     time.sleep(0.05)
-            counter = None if a.sync_direct else Counter(port)
+            counter = None if a.sync_direct else PushCountingProxy(port)
             url = f"http://127.0.0.1:{counter.port if counter else port}"
             first = vault("a")
             join(first, ["--server", url], create=True)
@@ -536,14 +495,14 @@ def sync_suite(a):
                 shutil.rmtree(other, ignore_errors=True)
                 third = os.path.join(tmp, "joined-traced")
                 join(third, ["--server", url], create=False)
-                f = fsyncs([a.cli, "sync", "once", third], env, tmp)
+                f = fsync_calls_if_strace_is_installed([a.cli, "sync", "once", third], env, tmp)
                 if f is not None:
                     res["join_fsyncs"] = [f]
                 shutil.rmtree(third, ignore_errors=True)
-            # Needs a quire-cli built with `--features bench-hooks`.
             if "migration" not in a.sync_without:
                 made = subprocess.run([a.cli, "bench", "sync-013", first], env=env, check=False, capture_output=True)
-                if made.returncode == 0:
+                cli_has_bench_hooks = made.returncode == 0
+                if cli_has_bench_hooks:
                     res["migration_ms"] = [once(first).wall_ms]
         finally:
             if counter:
@@ -552,7 +511,6 @@ def sync_suite(a):
             server.wait(timeout=30)
         if "folder" in a.sync_without:
             return res
-        # A sync folder: the same notes, a first sync.
         shutil.rmtree(first, ignore_errors=True)
         folder = vault("f")
         join(folder, ["--folder", os.path.join(tmp, "sync-folder")], create=True)
@@ -561,15 +519,13 @@ def sync_suite(a):
         shutil.rmtree(folder)
         traced = vault("ft")
         join(traced, ["--folder", os.path.join(tmp, "sync-folder-2")], create=True)
-        f = fsyncs([a.cli, "sync", "once", traced], env, tmp)
+        f = fsync_calls_if_strace_is_installed([a.cli, "sync", "once", traced], env, tmp)
         if f is not None:
             res["folder_first_sync_fsyncs"] = [f]
     return res
 
 
 def sync_report(a, res):
-    """The sync table, and what fails: the request bound, and the
-    SYNC_ENFORCED rows at 10k notes."""
     col = 0 if a.sync_notes <= 10000 else 1
     med = {k: statistics.median(v) for k, v in res.items() if v}
     failed = []
@@ -590,9 +546,8 @@ def sync_report(a, res):
         shown = "" if budget is None else f"{budget} {unit}"
         cap = ""
         if key == "first_sync_requests":
-            # docs/design/0.14-sync-speed.md §2: ceil(N / 1000) + ceil(bytes / 4 MiB) + 10.
             push_bytes = med.get("first_sync_push_mb", 0) * 1e6
-            bound = math.ceil(a.sync_notes / 1000) + math.ceil(push_bytes / (4 * 1024 * 1024)) + 10
+            bound = math.ceil(a.sync_notes / NOTES_PER_PUSH) + math.ceil(push_bytes / BYTES_PER_PUSH) + SPARE_REQUESTS
             shown = f"≤ {bound}"
             cap = str(bound)
             verdict = "ok" if v <= bound else "**over**"
@@ -611,7 +566,7 @@ def sync_report(a, res):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli", required=True)
     ap.add_argument("--app")
     ap.add_argument("--runs", type=int, default=5)
@@ -647,13 +602,15 @@ def main():
             env["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
             env["HOME"] = tmp
             env.pop("WAYLAND_DISPLAY", None)
-            # Warm the page cache once (CI measures warm starts, like a person
-            # opening the app a second time).
-            lines([a.app, vault], env={**env, "QUIRE_BENCH": "startup"}, timeout=120)
+
+            def startup_rows(folder):
+                return lines([a.app, folder], env={**env, "QUIRE_BENCH": "startup"}, timeout=120)
+
+            _warms_the_page_cache = startup_rows(vault)
             empty_runs = []
             for _ in range(a.app_runs):
-                add(lines([a.app, vault], env={**env, "QUIRE_BENCH": "startup"}, timeout=120))
-                rows = lines([a.app, empty], env={**env, "QUIRE_BENCH": "startup"}, timeout=120)
+                add(startup_rows(vault))
+                rows = startup_rows(empty)
                 empty_runs += [r["value"] for r in rows]
             if empty_runs:
                 results[("startup", "empty_first_frame_ms")] = empty_runs
@@ -673,7 +630,7 @@ def main():
         if key not in med:
             continue
         v = med[key]
-        cap = ABSOLUTE.get(key)
+        cap = CAPS_WHERE_THE_BUDGET_IS_RELATIVE.get(key)
         limit = budget * MARGIN if budget is not None else cap
         ok = limit is None or v <= limit
         if not ok:
@@ -683,7 +640,7 @@ def main():
             f"| {label} | {'' if budget is None else f'{budget} ms'} | {'' if limit is None else f'{limit:.1f} ms'} "
             f"| {v:.2f}{unit} | {'ok' if ok else '**over**'} |"
         )
-    for key, (budget, label) in COUNTS.items():
+    for key, (budget, label) in EXACT_COUNTS.items():
         if key not in med:
             continue
         v = med[key]
@@ -697,7 +654,7 @@ def main():
         if a.suites != "none" and BUDGETS[k][0] is not None and k not in med and (a.app or k[0] not in ("startup", "typing", "canvas"))
     ]
     if a.suites != "none":
-        missing += [COUNTS[k][1] for k in COUNTS if k not in med]
+        missing += [EXACT_COUNTS[k][1] for k in EXACT_COUNTS if k not in med]
     for m in missing:
         failed.append(f"{m}: not measured")
     report = "\n".join(table)

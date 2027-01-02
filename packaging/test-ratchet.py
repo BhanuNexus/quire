@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for ratchet.py, with made-up clippy output (no cargo).
-
-Run: python3 -I packaging/test-ratchet.py
-"""
 
 import contextlib
 import importlib.util
@@ -36,7 +32,6 @@ def hit(path, file, line=1, col=1, code="clippy::disallowed_methods", text=None)
 
 
 def run(lines, baseline):
-    """(exit status, stdout, summary text) of ratchet.main on these JSON lines and baseline."""
     with tempfile.TemporaryDirectory() as d:
         j, b, s = (os.path.join(d, n) for n in ("c.json", "r.toml", "s.md"))
         with open(j, "w") as f:
@@ -77,11 +72,9 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(status, 0, out)
 
     def test_the_rules_and_the_clippy_configuration_name_the_same_paths(self):
-        # A path only clippy.toml names fails the run (exit 2); one only ratchet.py names is never
-        # counted, and the rule goes blind (as chrono's now did once chrono left the build).
         with open(os.path.join(HERE, "ratchet", "clippy.toml"), "rb") as f:
             conf = {m["path"] for m in tomllib.load(f)["disallowed-methods"]}
-        self.assertEqual(conf, set(rt.RULE_OF))
+        self.assertEqual(conf, set(rt.RULE_OF), "a path only clippy.toml names fails the run; one only ratchet.py names is never counted")
 
     def test_below_the_baseline_passes_and_says_to_lower_it(self):
         status, out, _ = run([artifact()], {"unwrap_or_default": 0, "wall_clock": 0, "env_var": 1})
@@ -117,7 +110,6 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(e.exception.code, 2)
 
     def test_the_committed_files_agree(self):
-        """ratchet/clippy.toml lists exactly the paths ratchet.py owns, and ratchet.toml names every rule."""
         import tomllib
         with open(os.path.join(HERE, "ratchet", "clippy.toml"), "rb") as f:
             paths = {m["path"] for m in tomllib.load(f)["disallowed-methods"]}

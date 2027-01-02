@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Print the CHANGELOG.md section for a version (used as GitHub release notes).
-#   packaging/release-notes.sh 0.4.0
 set -euo pipefail
+if [[ "${1:-}" == --help ]]; then
+  echo "usage: release-notes.sh <version>   prints the GitHub release notes: the version's CHANGELOG.md section and the downloads"
+  exit 0
+fi
 version="${1:?usage: release-notes.sh <version>}"
 cd "$(dirname "$0")/.."
 notes="$(awk -v v="$version" '
@@ -14,8 +16,8 @@ if [[ -z "${notes//[[:space:]]/}" ]]; then
   echo "error: no '## [$version]' section in CHANGELOG.md" >&2
   exit 1
 fi
-# Trim leading blank lines.
-printf '%s\n' "$notes" | sed '/./,$!d'
+without_leading_blank_lines() { sed '/./,$!d'; }
+printf '%s\n' "$notes" | without_leading_blank_lines
 cat <<FOOT
 
 ---

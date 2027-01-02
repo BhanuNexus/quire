@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
 """Fails when a pull request changes source under crates/ or apps/ and not CHANGELOG.md.
 
-Run by CI's `changelog` job (pull requests only):
-  python3 -I packaging/check-changelog.py --base SHA --head SHA [--labels JSON] [--actor NAME]
-
-Not counted as source: anything under a `tests/`, `fixtures/` or `testdata/` folder,
-`*.md` files (so also every `AGENTS.md`). Passes without a changelog line when the
-pull request carries the label `no-changelog` or the actor is `dependabot[bot]`.
-Needs the base and head commits in the clone (fetch-depth 0). Tests:
-packaging/test-check-changelog.py.
+Tests, fixtures and Markdown are not source. Dependabot and the label `no-changelog`
+are exempt. The clone needs both commits (fetch-depth 0).
 """
 
 import argparse
@@ -31,7 +25,6 @@ def is_source(path):
 
 
 def verdict(changed, labels, actor):
-    """Returns (ok, message) for the changed paths, label names and actor."""
     if actor in EXEMPT_ACTORS:
         return True, f"{actor}: no changelog line needed."
     sources = [p for p in changed if is_source(p)]
@@ -53,11 +46,11 @@ def verdict(changed, labels, actor):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", required=True)
     ap.add_argument("--labels", default="[]", help="JSON array of label names")
-    ap.add_argument("--actor", default="")
+    ap.add_argument("--actor", default="", help="who opened the pull request")
     a = ap.parse_args()
     try:
         labels = json.loads(a.labels or "[]")

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016  # backticks in the fixtures are literal
-# Tests for check-comment-labels.sh on made-up trees (no repository files needed).
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/check-comment-labels.sh"
@@ -8,19 +7,20 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
-tree() { # one line of Rust, put in crates/x/src/lib.rs
+tree() {
+  local line_of_rust="$1"
   rm -rf "${tmp:?}/t"
   mkdir -p "$tmp/t/crates/x/src" "$tmp/t/apps/y/src"
-  printf '%s\n' "$1" > "$tmp/t/crates/x/src/lib.rs"
+  printf '%s\n' "$line_of_rust" > "$tmp/t/crates/x/src/lib.rs"
 }
 
-expect() { # name, expected exit, grep pattern for the output (optional)
-  local name="$1" want="$2" pat="${3:-}" out rc
+expect() {
+  local name="$1" want_exit="$2" want_output="${3:-}" out rc
   out="$("$script" "$tmp/t" 2>&1)"
   rc=$?
-  if [ "$want" = 0 ] && [ "$rc" != 0 ]; then echo "FAIL $name: expected ok, got: $out"; failures=$((failures + 1)); return; fi
-  if [ "$want" = 1 ] && [ "$rc" = 0 ]; then echo "FAIL $name: expected failure, passed"; failures=$((failures + 1)); return; fi
-  if [ -n "$pat" ] && ! printf '%s\n' "$out" | grep -qE "$pat"; then echo "FAIL $name: output lacks /$pat/: $out"; failures=$((failures + 1)); return; fi
+  if [ "$want_exit" = 0 ] && [ "$rc" != 0 ]; then echo "FAIL $name: expected ok, got: $out"; failures=$((failures + 1)); return; fi
+  if [ "$want_exit" = 1 ] && [ "$rc" = 0 ]; then echo "FAIL $name: expected failure, passed"; failures=$((failures + 1)); return; fi
+  if [ -n "$want_output" ] && ! printf '%s\n' "$out" | grep -qE "$want_output"; then echo "FAIL $name: output lacks /$want_output/: $out"; failures=$((failures + 1)); return; fi
   echo "ok   $name"
 }
 

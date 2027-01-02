@@ -16,6 +16,8 @@ For an agent or a person starting cold. (Not the `AGENTS.md` a user keeps in a *
 | Add a command, setting, dialog or MCP tool; change a file format or sync | `docs/howto.md` |
 | Which design note to trust | `docs/design/README.md`; each note starts with `Status:` (`current` is a rule, `record` and `superseded` are history) |
 | Persisted formats | `docs/formats/` |
+| Change a dependency, a feature or a build profile | `docs/cargo.md` |
+| Change a workflow, or a packaging script | `.github/AGENTS.md`, `packaging/AGENTS.md` |
 | Release | `RELEASING.md` (skill: `.claude/skills/release`); a tag is used once |
 | Review a change | `.claude/skills/review-change` |
 | Remove comments, or make a crate explain itself | `.claude/skills/remove-comments` |

@@ -17,16 +17,15 @@ owner's decision): it is recorded, never judged.
 import os
 import sys
 
-# spike prints MiB (VmHWM / 1024); the budgets are 3.5 GB and 7.5 GB.
-BUDGET_MB = {"qwen3.5-4b": 3_500_000_000 // 2**20, "qwen3.5-9b": 7_500_000_000 // 2**20}
+BYTES_PER_MIB = 2**20
+BUDGET_MIB = {"qwen3.5-4b": 3_500_000_000 // BYTES_PER_MIB, "qwen3.5-9b": 7_500_000_000 // BYTES_PER_MIB}
 
 
-def rows(text):
-    """(model, prompt tokens, reading tok/s, writing tok/s, RSS MB, peak MB) per measured line."""
+def measured_rows(text):
     out = []
     for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) == 6 and cells[0] in BUDGET_MB:
+        if len(cells) == 6 and cells[0] in BUDGET_MIB:
             try:
                 out.append((cells[0], int(cells[1]), float(cells[2]), float(cells[3]), int(cells[4]), int(cells[5])))
             except ValueError:
@@ -38,8 +37,8 @@ def report(text):
     machine = next((line for line in text.splitlines() if line.startswith("machine:")), "machine: not recorded")
     table = [machine, "", "| Model | Prompt | Reading tok/s | Writing tok/s | Peak RSS | Budget | |", "|---|---:|---:|---:|---:|---:|---|"]
     over = []
-    for model, prompt, read, write, _rss, peak in rows(text):
-        budget = BUDGET_MB[model] if prompt == 2000 else None
+    for model, prompt, read, write, _rss, peak in measured_rows(text):
+        budget = BUDGET_MIB[model] if prompt == 2000 else None
         ok = budget is None or peak <= budget
         if not ok:
             over.append(f"{model}: peak {peak} MiB after {prompt} tokens (budget {budget} MiB)")
@@ -52,9 +51,12 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
+    if "--help" in args:
+        print(__doc__)
+        return
     text = open(args[0], encoding="utf-8").read()
     table, over = report(text)
-    if not rows(text):
+    if not measured_rows(text):
         sys.exit("no Qwen 3.5 rows in the spike output")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
