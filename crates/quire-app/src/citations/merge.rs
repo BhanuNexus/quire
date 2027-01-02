@@ -59,9 +59,8 @@ impl ImportPlan {
     }
 }
 
-pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
-    let existing: HashMap<String, Reference> =
-        parse_bibtex(library_text).unwrap_or_default().into_iter().map(|r| (r.key.clone(), r)).collect();
+pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> Result<ImportPlan, String> {
+    let existing: HashMap<String, Reference> = parse_bibtex(library_text)?.into_iter().map(|r| (r.key.clone(), r)).collect();
     let mut plan = ImportPlan::default();
     let mut seen = std::collections::HashSet::new();
     for r in incoming {
@@ -72,7 +71,7 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
             None => plan.added.push(r),
             Some(old) => {
                 let merged = keep_what_import_leaves_out(r, old);
-                if is_same_work(old, &merged) {
+                if is_unchanged_except_source(old, &merged) {
                     plan.unchanged += 1;
                 } else {
                     plan.updated.push(merged);
@@ -80,10 +79,10 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
             }
         }
     }
-    plan
+    Ok(plan)
 }
 
-fn is_same_work(a: &Reference, b: &Reference) -> bool {
+fn is_unchanged_except_source(a: &Reference, b: &Reference) -> bool {
     let mut b2 = b.clone();
     b2.source.clone_from(&a.source);
     *a == b2

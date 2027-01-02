@@ -24,7 +24,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Policy and approval (`policy.rs`, `policy_edit.rs`, `approval.rs`, `instructions.rs`)
 - Approving names the hash the person was shown and is refused if the file changed since. Writing the policy in Settings approves it at once: the person made it here. [test] `approvals_cover_exactly_what_was_shown`, `a_policy_widened_on_one_device_waits_for_approval_on_another`
-- Losing the role `raw` or `private` is a widening, because roles decide trust. So are AI back on, a revoke taken back and a longer or missing allow list. [test] `relabelling_raw_or_private_is_a_widening`, `widening_is_found_and_narrowing_is_not` (AI, revokes and allow lists [review only])
+- Losing the role `raw` or `private` is a widening, because roles decide trust. So are AI back on, a revoke taken back and a longer or missing allow list. [test] `relabelling_raw_or_private_is_a_widening`, `turning_ai_back_on_is_a_widening_and_turning_it_off_is_not`, `taking_back_a_revoke_is_a_widening_however_it_is_done`, `a_longer_or_missing_allow_list_is_a_widening`
 - Changed instructions are not served until approved here: agents get `PENDING_MESSAGE`. [test] `found_case_insensitively_gated_and_started`
 - Settings edits the policy with `toml_edit`, so the person's comments, order and unknown keys survive. [test] `edits_keep_comments_and_unknown_keys`
 - A policy or state file from a newer Quire is read for what this version knows and never rewritten. [test] `state_round_trips_and_keeps_unknown_keys` (the policy file [review only])

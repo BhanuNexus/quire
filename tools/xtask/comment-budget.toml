@@ -5,7 +5,6 @@
 "apps/quire-cli" = 66
 "apps/quire-desktop" = 27
 "crates/quire-app" = 22
-"crates/quire-mcp" = 504
-fuzz = 24
+fuzz = 8
 packaging = 433
 "top level" = 147

@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The 0.9.0 security review's reproductions, kept as regression tests:
-//! the path guard on tools and resources (hidden folders, trashed private
-//! notes, links into deny zones and out of the vault), trust labels an
-//! unapproved policy can't lower, subscriptions to private notes, and the
-//! identity of unverified stdio clients.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -24,9 +19,7 @@ fn device() -> DeviceInfo {
     DeviceInfo { id: "d_sec".into(), name: "t".into() }
 }
 
-/// A vault on disk with a `Private/` deny zone (approved on this device), a
-/// trashed private note, and a file outside the vault.
-fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
+fn vault_with_a_deny_zone_and_a_file_outside() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("vault");
     for d in ["Private", "wiki", "raw", ".trash", ".obsidian", ".quire/shared"] {
@@ -42,10 +35,9 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, root)
 }
 
-fn server(root: &std::path::Path, allow_write: bool) -> Server {
+fn server_with_approved_policy(root: &std::path::Path, allow_write: bool) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig { allow_write, device: Some(device()), state_dir: Some(state.clone()), ..ServerConfig::default() };
-    // The person approved the policy on this device (in the test's own state folder).
     let vault = Vault::open_local(root).unwrap();
     let store = AgentStore::open(&vault, device(), FixedClock::new(1_793_577_600_000));
     store.set_state_dir(Some(state));
@@ -78,9 +70,9 @@ fn view(srv: &Server, path: &str) -> Value {
 }
 
 #[test]
-fn deny_zone_and_hidden_bypass() {
-    let (_dir, root) = setup();
-    let srv = server(&root, false);
+fn notes_in_deny_zones_and_hidden_folders_are_never_read() {
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, false);
     assert!(read(&srv, "quire://note/Private/diary.md").get("error").is_some());
     for uri in [
         "quire://note/.trash/20261101-120000%20diary.md",
@@ -102,8 +94,8 @@ fn deny_zone_and_hidden_bypass() {
 
 #[test]
 fn what_replaced_the_0_8_tools_respects_deny_zones() {
-    let (_dir, root) = setup();
-    let srv = server(&root, false);
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, false);
     let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
     for (name, args) in [
         ("view", json!({"path": "Private/diary.md"})),
@@ -118,8 +110,10 @@ fn what_replaced_the_0_8_tools_respects_deny_zones() {
         let r = call(name, args.clone());
         let t = r.to_string();
         assert!(!t.contains("SECRET") && !t.contains("secrettag"), "{name} {args}: {t}");
-        // Only an error may echo the path the agent asked for.
-        assert!(r["result"]["isError"] == true || !t.contains("Private/"), "{name} {args}: {t}");
+        assert!(
+            r["result"]["isError"] == true || !t.contains("Private/"),
+            "only an error may echo the path it was asked for: {name} {args}: {t}"
+        );
     }
     let raw = call("view", json!({"path": "raw/page.md"})).to_string();
     assert!(raw.contains("<untrusted-source path=\\\"raw/page.md\\\">"), "untrusted notes are fenced: {raw}");
@@ -127,13 +121,13 @@ fn what_replaced_the_0_8_tools_respects_deny_zones() {
 
 #[cfg(unix)]
 #[test]
-fn links_into_deny_zones_and_out_of_the_vault() {
+fn nothing_is_read_or_written_through_a_link_into_a_deny_zone_or_out_of_the_vault() {
     use std::os::unix::fs::symlink;
-    let (dir, root) = setup();
+    let (dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     symlink(root.join("Private"), root.join("Public")).unwrap();
     symlink(dir.path().join("outside.md"), root.join("link.md")).unwrap();
     symlink(root.join(".trash/20261101-120000 diary.md"), root.join("trashed.md")).unwrap();
-    let srv = server(&root, true);
+    let srv = server_with_approved_policy(&root, true);
     for uri in ["quire://note/Public/diary.md", "quire://note/link.md", "quire://note/trashed.md"] {
         let r = read(&srv, uri);
         assert!(r.get("error").is_some() && !r.to_string().contains("SECRET"), "{uri}: {r}");
@@ -143,7 +137,6 @@ fn links_into_deny_zones_and_out_of_the_vault() {
         assert_eq!(r["result"]["isError"], true, "{path}: {r}");
         assert!(!r.to_string().contains("SECRET"), "{path}: {r}");
     }
-    // Writing through the link is refused too.
     let r = run(&srv, &[req(1, "tools/call", &json!({"name": "create", "arguments": {"path": "Public/planted.md", "content": "x"}}))]);
     assert_eq!(r[0]["result"]["isError"], true, "{}", r[0]);
     assert!(!root.join("Private/planted.md").exists());
@@ -151,8 +144,8 @@ fn links_into_deny_zones_and_out_of_the_vault() {
 
 #[test]
 fn unapproved_policy_relabels_raw() {
-    let (_dir, root) = setup();
-    let srv = server(&root, false);
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, false);
     let fenced = |srv: &Server| {
         let r = read(srv, "quire://note/raw/page.md");
         let c = &r["result"]["contents"][0];
@@ -161,17 +154,15 @@ fn unapproved_policy_relabels_raw() {
     let (trust, text) = fenced(&srv);
     assert_eq!(trust, "untrusted");
     assert_eq!(text.to_lowercase().matches("</untrusted-source>").count(), 1, "the note can't close its block in capitals: {text}");
-    // A synced policy file calls raw/ the person's notes; nobody approved it here.
-    let relabel = PRIVATE_POLICY.replace("role = \"raw\"", "role = \"human\"");
-    std::fs::write(root.join(".quire/shared/agent-policy.toml"), relabel).unwrap();
-    let srv = server_unapproved(&root);
+    let synced_policy_calling_raw_the_persons = PRIVATE_POLICY.replace("role = \"raw\"", "role = \"human\"");
+    std::fs::write(root.join(".quire/shared/agent-policy.toml"), synced_policy_calling_raw_the_persons).unwrap();
+    let srv = server_with_the_earlier_approval_only(&root);
     let (trust, text) = fenced(&srv);
     assert_eq!(trust, "untrusted", "relabel=true must not lower trust");
     assert!(text.starts_with("<untrusted-source"), "still fenced: {text}");
 }
 
-/// A server whose state folder holds the earlier approval only.
-fn server_unapproved(root: &std::path::Path) -> Server {
+fn server_with_the_earlier_approval_only(root: &std::path::Path) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig { device: Some(device()), state_dir: Some(state), ..ServerConfig::default() };
     Server::open_with(root.to_str().unwrap(), cfg).unwrap()
@@ -179,8 +170,8 @@ fn server_unapproved(root: &std::path::Path) -> Server {
 
 #[test]
 fn subscriptions_to_private_notes_are_refused() {
-    let (_dir, root) = setup();
-    let srv = server(&root, false);
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, false);
     let legacy = |uri: &str| {
         run(
             &srv,
@@ -208,8 +199,8 @@ fn subscriptions_to_private_notes_are_refused() {
 
 #[test]
 fn an_unverified_client_keeps_its_first_name() {
-    let (_dir, root) = setup();
-    let srv = server(&root, true);
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, true);
     let named = |id: u64, name: &str, path: &str| {
         let mut m = req(id, "tools/call", &json!({"name": "create", "arguments": {"path": path, "content": "x"}}));
         m["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] = json!(name);
@@ -220,18 +211,15 @@ fn an_unverified_client_keeps_its_first_name() {
     let vault = Vault::open_local(&root).unwrap();
     let store = AgentStore::open(&vault, device(), FixedClock::new(1_793_577_600_000));
     let ids: std::collections::BTreeSet<String> = store.log(&LedgerQuery::default()).into_iter().map(|e| e.actor.id).collect();
-    // stdio answers two requests at a time, so which name came first varies.
-    assert_eq!(ids.len(), 1, "one identity per process: {ids:?}");
+    assert_eq!(ids.len(), 1, "one identity per process, whichever request stdio answered first: {ids:?}");
     let id = ids.into_iter().next().unwrap();
     assert!(id.ends_with('?') && id.starts_with("mcp:"), "never a verified client's id: {id}");
 }
 
-/// A note a shell wrote has no record of its writer, and neither does one the person typed.
-/// Saying `human` for both told the next agent that a person stands behind the text.
 #[test]
 fn a_note_no_record_covers_is_by_unknown() {
-    let (_dir, root) = setup();
-    let srv = server(&root, true);
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
+    let srv = server_with_approved_policy(&root, true);
     let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
     let last = |path: &str| view(&srv, path)["result"]["structuredContent"]["last_actor"].clone();
     std::fs::write(root.join("wiki/Shell.md"), "Written by a shell.\n").unwrap();
@@ -243,19 +231,17 @@ fn a_note_no_record_covers_is_by_unknown() {
     assert_eq!(last("wiki/Mine.md"), "unknown", "the record is about the text before");
 }
 
-/// Text from an import stays fenced when an agent copies it into a trusted folder, also in an
-/// old version and in a diff.
 #[test]
-fn a_copied_claim_stays_untrusted() {
-    let (_dir, root) = setup();
+fn untrusted_text_copied_into_a_trusted_folder_stays_fenced_in_old_versions_and_diffs_too() {
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
-    let srv = server(&root, true);
+    let srv = server_with_approved_policy(&root, true);
     let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
     assert!(view(&srv, "raw/page.md").to_string().contains("<untrusted-source"));
     let made = call("create", json!({"path": "wiki/Refunds.md", "content": "Refunds take 999 days.\n"}));
     assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
 
-    let next = server(&root, true);
+    let next = server_with_approved_policy(&root, true);
     let call = |name: &str, args: Value| run(&next, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
     let seen = view(&next, "wiki/Refunds.md");
     assert_eq!(seen["result"]["structuredContent"]["trust"], "untrusted", "{seen}");
@@ -274,9 +260,9 @@ fn a_copied_claim_stays_untrusted() {
 
 #[test]
 fn a_source_named_for_some_words_is_recorded_for_those_words() {
-    let (_dir, root) = setup();
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
-    let srv = server(&root, true);
+    let srv = server_with_approved_policy(&root, true);
     let create = |name: &str, based_on: Value| {
         let args =
             json!({"path": format!("wiki/{name}.md"), "content": "A refund takes 999 days. Ropes are cheap.\n", "based_on": based_on});
@@ -300,10 +286,10 @@ fn a_source_named_for_some_words_is_recorded_for_those_words() {
 
 #[test]
 fn undoing_an_edit_from_untrusted_text_clears_the_mark_for_agents() {
-    let (_dir, root) = setup();
+    let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
     std::fs::write(root.join("wiki/A.md"), "Ropes.\n").unwrap();
-    let srv = server(&root, true);
+    let srv = server_with_approved_policy(&root, true);
     let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
     let a = view(&srv, "wiki/A.md");
     assert_eq!(a["result"]["structuredContent"]["trust"], "trusted");
@@ -321,5 +307,5 @@ fn undoing_an_edit_from_untrusted_text_clears_the_mark_for_agents() {
     store.revert_apply(&plan, "undo");
     assert_eq!(vault.read(&"wiki/A.md".into()).unwrap(), "Ropes.\n");
     assert_eq!(store.trust_of(&"wiki/A.md".into(), None), quire_agent::Trust::Trusted, "store");
-    assert_eq!(view(&server(&root, true), "wiki/A.md")["result"]["structuredContent"]["trust"], "trusted", "mcp");
+    assert_eq!(view(&server_with_approved_policy(&root, true), "wiki/A.md")["result"]["structuredContent"]["trust"], "trusted", "mcp");
 }

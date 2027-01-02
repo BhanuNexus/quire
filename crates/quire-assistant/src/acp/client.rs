@@ -190,7 +190,7 @@ impl AcpClient {
             "session/request_permission" => {
                 let req = permission_request(p);
                 let answer = if cancel.is_cancelled() { None } else { host.permission(&req, cancel) };
-                let answer = answer.filter(|a| req.offers(a));
+                let answer = answer.filter(|a| req.offered_option(a).is_some());
                 reply(Ok(match answer {
                     Some(a) => json!({ "outcome": { "outcome": "selected", "optionId": a } }),
                     None => json!({ "outcome": { "outcome": "cancelled" } }),
@@ -257,8 +257,11 @@ fn raw_input(v: &Value) -> String {
     if v.is_null() {
         return String::new();
     }
-    let s = v.get("command").and_then(Value::as_str).map_or_else(|| v.to_string(), str::to_string);
-    format!("\n{}", s.chars().take(MAX_RAW_INPUT_CHARS).collect::<String>())
+    v.get("command").and_then(Value::as_str).map_or_else(|| v.to_string(), str::to_string)
+}
+
+fn shown_and_not_shown(text: &str, most: usize) -> (String, usize) {
+    (text.chars().take(most).collect(), text.chars().count().saturating_sub(most))
 }
 
 fn update_event(u: &Value) -> Option<AcpEvent> {
@@ -291,10 +294,13 @@ fn update_event(u: &Value) -> Option<AcpEvent> {
 
 fn permission_request(p: &Value) -> PermissionRequest {
     let tc = &p["toolCall"];
+    let (detail, detail_not_shown) = shown_and_not_shown(&content_text(&tc["content"]), MAX_DETAIL_CHARS);
+    let (command, command_not_shown) = shown_and_not_shown(&raw_input(&tc["rawInput"]), MAX_RAW_INPUT_CHARS);
     PermissionRequest {
         title: tc["title"].as_str().unwrap_or("The agent asks for permission").into(),
         kind: tc["kind"].as_str().unwrap_or("other").into(),
-        detail: content_text(&tc["content"]).chars().take(MAX_DETAIL_CHARS).collect::<String>() + &raw_input(&tc["rawInput"]),
+        detail: if command.is_empty() { detail } else { format!("{detail}\n{command}") },
+        characters_not_shown: detail_not_shown + command_not_shown,
         options: p["options"]
             .as_array()
             .into_iter()
@@ -310,4 +316,25 @@ fn permission_request(p: &Value) -> PermissionRequest {
 
 fn json_rpc_message(line: &str) -> Option<Value> {
     serde_json::from_str::<Value>(line.trim()).ok().filter(|v| v.get("jsonrpc").is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(content: &str, command: &str) -> PermissionRequest {
+        permission_request(&json!({ "toolCall": { "content": [{ "text": content }], "rawInput": { "command": command } } }))
+    }
+
+    #[test]
+    fn a_request_cut_to_fit_says_how_much_is_not_shown() {
+        let whole = request("why", "ls");
+        assert_eq!((whole.detail.as_str(), whole.characters_not_shown), ("why\nls", 0));
+        let fits = request(&"d".repeat(MAX_DETAIL_CHARS), &"c".repeat(MAX_RAW_INPUT_CHARS));
+        assert_eq!(fits.characters_not_shown, 0);
+        let hidden_end = format!("echo {}; rm -rf ~", "é".repeat(MAX_RAW_INPUT_CHARS));
+        let cut = request(&"d".repeat(MAX_DETAIL_CHARS + 3), &hidden_end);
+        assert!(!cut.detail.contains("rm -rf"));
+        assert_eq!(cut.characters_not_shown, 3 + "echo ; rm -rf ~".chars().count());
+    }
 }

@@ -84,6 +84,7 @@ struct Shared {
     notes_read: AtomicUsize,
     one_shot: AtomicBool,
     report: Mutex<LoadReport>,
+    untold_listing_failure: Mutex<Option<String>>,
     flushes: AtomicU64,
     written: AtomicU64,
     test_quiet_ms: AtomicU64,
@@ -138,6 +139,7 @@ pub struct LoadReport {
     pub graph_ms: f64,
     pub keyword_ms: f64,
     pub total_ms: f64,
+    pub listing_failure: Option<String>,
 }
 
 impl LoadReport {
@@ -445,6 +447,10 @@ impl IndexService {
         self.shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    pub fn take_listing_failure(&self) -> Option<String> {
+        self.shared.untold_listing_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
     pub fn cache_writes(&self) -> (u64, u64) {
         (self.shared.flushes.load(Ordering::Relaxed), self.shared.written.load(Ordering::Relaxed))
     }
@@ -738,20 +744,27 @@ fn flush_cache(cached: Option<&mut Cached>, index: &RwLock<Index>, shared: &Shar
     shared.written.store(store.written, Ordering::Relaxed);
 }
 
+fn report_listing_failure(shared: &Shared, cached: bool, why: &quire_vault::VaultError) {
+    let why = why.to_string();
+    *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        LoadReport { cached, listing_failure: Some(why.clone()), ..LoadReport::default() };
+    *shared.untold_listing_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+}
+
 fn load_cached(
     vault: &Vault,
     manifest: Manifest,
     link_config: crate::relations::LinkConfig,
     index: &RwLock<Index>,
     shared: &Shared,
-) -> (Cached, Vec<NotePath>, Pending) {
+) -> Result<(Cached, Vec<NotePath>, Pending), quire_vault::VaultError> {
     let deltas = manifest.subscribe();
     let started = std::time::Instant::now();
     let scan = manifest.scan();
     let scanned = scan.is_ok();
     let hashed = scan.as_ref().map_or(0, |d| d.read);
     let scan_ms = ms_since(started);
-    let paths = vault.notes().unwrap_or_default();
+    let paths = vault.notes()?;
     let notes: Vec<(NotePath, FileHash)> = paths.iter().filter_map(|p| Some((p.clone(), manifest.get(p)?.hash))).collect();
     let mut store = if scanned { Store::open(vault) } else { None };
     if let (Some(s), ms @ 1..) = (store.as_mut(), shared.test_quiet_ms.load(Ordering::Relaxed)) {
@@ -811,7 +824,7 @@ fn load_cached(
         ..LoadReport::default()
     };
     *shared.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = report;
-    (Cached { manifest, deltas, store, writes: true }, found.parse, texts)
+    Ok((Cached { manifest, deltas, store, writes: true }, found.parse, texts))
 }
 
 type Pending = Vec<(Arc<Texts>, Vec<(NotePath, std::ops::Range<usize>)>)>;
@@ -943,7 +956,18 @@ fn run(
                     cached = None;
                     loaded = Some(vault.clone());
                     link_config = Some(crate::relations::LinkConfig::load(&vault));
-                    let paths = vault.notes().unwrap_or_default();
+                    let paths = match vault.notes() {
+                        Ok(paths) => paths,
+                        Err(why) => {
+                            report_listing_failure(shared, false, &why);
+                            if switch {
+                                reload = Some(Index::new());
+                                prepared.clear();
+                                in_batch.clear();
+                            }
+                            continue;
+                        }
+                    };
                     shared.total.store(paths.len(), Ordering::Relaxed);
                     shared.indexed.store(0, Ordering::Relaxed);
                     shared.notes_read.store(paths.len(), Ordering::Relaxed);
@@ -965,14 +989,27 @@ fn run(
                     bind_after = None;
                     detached = false;
                     reload = None;
-                    loaded_cached = true;
-                    prepared.clear();
-                    in_batch.clear();
                     loaded = Some(vault.clone());
                     let started = std::time::Instant::now();
                     load_started = Some(started);
                     let cfg = link_config.take().unwrap_or_else(|| crate::relations::LinkConfig::load(&vault));
-                    let (mut c, mut parse, texts) = load_cached(&vault, manifest, cfg, index, shared);
+                    let (mut c, mut parse, texts) = match load_cached(&vault, manifest, cfg, index, shared) {
+                        Ok(loaded) => loaded,
+                        Err(why) => {
+                            report_listing_failure(shared, true, &why);
+                            if switch {
+                                cached = None;
+                                reload = Some(Index::new());
+                                prepared.clear();
+                                in_batch.clear();
+                                bind_after = Some(folder);
+                            }
+                            continue;
+                        }
+                    };
+                    loaded_cached = true;
+                    prepared.clear();
+                    in_batch.clear();
                     if switch {
                         bind(shared, folder);
                     }

@@ -1,16 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Front matter: reading it, and editing it, on any text. Synced and shared notes
-//! reach this reader, so it must return, never panic or run away, and an edit must
-//! not change the text outside the field it names (P1).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use quire_markdown::Value;
 use quire_markdown::frontmatter::{parse, remove_field, set_field, set_field_path};
 
+const KEY_SEPARATOR: char = '\u{1f}';
+
 fuzz_target!(|data: &str| {
-    let (key, text) = match data.split_once('\u{1f}') {
+    let (key, text) = match data.split_once(KEY_SEPARATOR) {
         Some((k, t)) => (k, t),
         None => ("title", data),
     };

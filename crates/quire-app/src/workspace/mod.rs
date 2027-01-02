@@ -89,6 +89,7 @@ pub enum UiRequest {
     OpenFile(NotePath),
 }
 
+pub(crate) const WRITES_TRIED_AGAINST_OTHER_PROGRAMS: usize = 3;
 const MOST_NOTICES_KEPT: usize = 20;
 const FILE_LIST_POLL: Duration = Duration::from_millis(50);
 const SYNC_SETUP_POLL: Duration = Duration::from_millis(100);

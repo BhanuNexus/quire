@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The write tool `edit_section`, which rewrites one section of a note.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
     Access, Annotations, CallExt, EXPECTED, EditOp, SectionMode, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, req_any,
@@ -33,7 +30,6 @@ fn edit_section(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         "prepend" => SectionMode::Prepend,
         other => return ToolOutput::error("invalid_args", format!("mode must be replace, append or prepend, got {other}")),
     };
-    // `heading` is the 0.9 spelling of `section`.
     match (req_any(a, &["section", "heading"]), req(a, "content")) {
         (Ok(target), Ok(content)) => edit(cx, ext, a, "edit_section", &EditOp::Section { target, content, mode }),
         (Err(e), _) | (_, Err(e)) => e,

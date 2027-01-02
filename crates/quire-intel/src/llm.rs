@@ -576,8 +576,11 @@ mod remote {
         fn post(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value, LlmError> {
             let mut resp = self.request(path, &agent(timeout)).send_json(body).map_err(|e| LlmError::Request(e.to_string()))?;
             let status = resp.status().as_u16();
-            let v: Value = resp.body_mut().read_json().map_err(|e| LlmError::Request(e.to_string()))?;
-            if status >= 300 { Err(err_from(status, &v)) } else { Ok(v) }
+            let reply = resp.body_mut().read_json::<Value>();
+            if status >= 300 {
+                return Err(err_from(status, &reply.unwrap_or(Value::Null)));
+            }
+            reply.map_err(|e| LlmError::Request(e.to_string()))
         }
 
         pub fn embed(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {

@@ -91,7 +91,10 @@ impl Job for LintJob {
                 let notes = std::mem::take(notes);
                 let started = *started;
                 self.phase = Phase::Waiting;
-                let findings = run_checks(cx, &notes);
+                let Ok(findings) = run_checks(cx, &notes) else {
+                    self.changed_at = Some(Instant::now());
+                    return Step::Idle(DEBOUNCE);
+                };
                 sync_inbox(cx, &findings);
                 if let Ok(mut l) = self.shared.last.lock() {
                     *l = Some(LintRun { at: Instant::now(), findings: findings.len(), notes: notes.len(), took: started.elapsed() });
@@ -106,12 +109,13 @@ pub fn prefs(vault: &quire_vault::Vault) -> LintPrefs {
     quire_vault::VaultPrefs::load(vault).section::<LintPrefs>("lint")
 }
 
-pub fn run_checks(cx: &JobCx, notes: &[LintNote]) -> Vec<Finding> {
+pub fn run_checks(cx: &JobCx, notes: &[LintNote]) -> Result<Vec<Finding>, String> {
     check_vault(&cx.vault, &cx.agent, notes)
 }
 
-pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, notes: &[LintNote]) -> Vec<Finding> {
-    let mut files: Vec<NotePath> = vault.storage().list().unwrap_or_default().into_iter().filter(|p| !p.is_markdown()).collect();
+pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, notes: &[LintNote]) -> Result<Vec<Finding>, String> {
+    let listing = vault.storage().list().map_err(|e| format!("couldn't list the vault's files: {e}"))?;
+    let mut files: Vec<NotePath> = listing.into_iter().filter(|p| !p.is_markdown()).collect();
     let notes_in_locked_folders: Vec<NotePath> = files
         .iter()
         .filter_map(quire_vault::lock::plain_name)
@@ -122,7 +126,7 @@ pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, 
     let policy = agent.policy();
     let contracts = agent.contracts();
     let prefs = prefs(vault);
-    lint(&LintInput {
+    Ok(lint(&LintInput {
         notes,
         files: &files,
         policy: &policy,
@@ -130,7 +134,7 @@ pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, 
         prefs: &prefs,
         daily_folder: &vault.config.daily_folder,
         templates_folder: &vault.config.templates_folder,
-    })
+    }))
 }
 
 fn sync_inbox(cx: &JobCx, findings: &[Finding]) {
@@ -188,5 +192,34 @@ mod tests {
         shared.now.store(true, Ordering::Release);
         while matches!(job.step(&cx), Step::Continue) {}
         assert_eq!(agent.inbox().stored(), []);
+    }
+
+    #[test]
+    fn a_vault_that_cant_be_listed_resolves_no_finding() {
+        let (storage, v) = crate::test_storage::Interfering::vault(&[("A.md", "# A\n[[Missing]]\n")]);
+        let mut ix = quire_index::Index::new();
+        ix.upsert("A.md".into(), "# A\n[[Missing]]\n");
+        let agent = AgentStore::open(&v, DeviceInfo { id: "d".into(), name: "D".into() }, Arc::new(SystemClock));
+        let cx = JobCx {
+            vault: v,
+            index: Arc::new(RwLock::new(ix)),
+            agent: agent.clone(),
+            chat: None,
+            user_active: Arc::new(AtomicBool::new(false)),
+            cancel: quire_intel::chat::CancelFlag::new(),
+        };
+        let shared = Arc::new(LintShared::default());
+        let mut job = LintJob::new(Arc::clone(&shared));
+        let mut check_now = || {
+            shared.now.store(true, Ordering::Release);
+            while matches!(job.step(&cx), Step::Continue) {}
+        };
+        check_now();
+        let before = agent.inbox().stored();
+        assert_ne!(before.len(), 0);
+        storage.fail_listings(true);
+        assert!(check_vault(&cx.vault, &agent, &[]).is_err());
+        check_now();
+        assert_eq!(agent.inbox().stored(), before, "the check is put off, not run on an empty vault");
     }
 }

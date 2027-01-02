@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::Receiver;
 use quire_markdown::cite::{self, Formatter as _};
-use quire_vault::{NotePath, Vault, VaultPrefs};
+use quire_vault::{NotePath, Vault, VaultError, VaultPrefs};
 
 pub use library::{Library, Name, Reference};
 pub use merge::{ImportPlan, apply_import, bib_spans, plan_import};
@@ -27,7 +27,7 @@ pub use render::for_pdf;
 pub use render::{render_source, render_with, render_with_vault};
 pub use write::to_bibtex;
 
-use crate::workspace::{NoticeLevel, Workspace};
+use crate::workspace::{NoticeLevel, WRITES_TRIED_AGAINST_OTHER_PROGRAMS, Workspace};
 
 pub fn save_prefs(ws: &mut Workspace, f: impl FnOnce(&mut CitationPrefs)) -> Result<(), String> {
     let vault = ws.vault.clone().ok_or("No vault is open")?;
@@ -159,7 +159,7 @@ fn check_watched(ws: &mut Workspace) -> bool {
         }
     };
     let target = ws.features.citations.prefs.import_target();
-    match import_now(ws, &target, incoming, other_fields(&text)) {
+    match import_now(ws, &target, &incoming, &other_fields(&text)) {
         Ok(plan) if !plan.is_empty() => {
             ws.notify(NoticeLevel::Info, format!("Bibliography updated from {}: {}", path.display(), plan.summary()));
         }
@@ -172,20 +172,37 @@ fn check_watched(ws: &mut Workspace) -> bool {
 pub(crate) fn import_now(
     ws: &mut Workspace,
     target: &NotePath,
-    incoming: Vec<Reference>,
-    extras: HashMap<String, Vec<(String, String)>>,
+    incoming: &[Reference],
+    extras: &HashMap<String, Vec<(String, String)>>,
 ) -> Result<ImportPlan, String> {
     let vault = ws.vault.clone().ok_or("No vault is open")?;
-    let current = if vault.exists(target) { vault.read(target).map_err(|e| e.to_string())? } else { String::new() };
-    let mut plan = plan_import(&current, incoming);
-    plan.extras = extras;
-    if plan.is_empty() {
-        return Ok(plan);
+    for _ in 0..WRITES_TRIED_AGAINST_OTHER_PROGRAMS {
+        let on_disk = stored_library(&vault, target)?;
+        let current = on_disk.as_deref().unwrap_or_default();
+        let mut plan = plan_import(current, incoming.to_vec()).map_err(|e| unreadable_library(target, &e))?;
+        plan.extras.clone_from(extras);
+        if plan.is_empty() {
+            return Ok(plan);
+        }
+        let text = apply_import(current, &plan);
+        if vault.write_if(target, on_disk.as_deref(), &text).map_err(|e| format!("Couldn't write {target}: {e}"))? {
+            reload(ws);
+            return Ok(plan);
+        }
     }
-    let text = apply_import(&current, &plan);
-    vault.storage().write_atomic(target, &text).map_err(|e| format!("Couldn't write {target}: {e}"))?;
-    reload(ws);
-    Ok(plan)
+    Err(format!("Nothing was imported: another program keeps changing {target}. Try again in a moment."))
+}
+
+fn stored_library(vault: &Vault, target: &NotePath) -> Result<Option<String>, String> {
+    match vault.read(target) {
+        Ok(text) => Ok(Some(text)),
+        Err(VaultError::NotFound(_)) => Ok(None),
+        Err(e) => Err(format!("Nothing was imported: couldn't read {target}: {e}")),
+    }
+}
+
+fn unreadable_library(target: &NotePath, why: &str) -> String {
+    format!("Nothing was imported: Quire can't read the references already in {target} ({why}). Correct that file, then import again.")
 }
 
 pub fn prepare_import(ws: &mut Workspace, path: &std::path::Path) -> Result<(), String> {
@@ -196,8 +213,8 @@ pub fn prepare_import(ws: &mut Workspace, path: &std::path::Path) -> Result<(), 
     }
     let vault = ws.vault.clone().ok_or("No vault is open")?;
     let target = ws.features.citations.prefs.import_target();
-    let current = if vault.exists(&target) { vault.read(&target).unwrap_or_default() } else { String::new() };
-    let mut plan = plan_import(&current, incoming);
+    let current = stored_library(&vault, &target)?.unwrap_or_default();
+    let mut plan = plan_import(&current, incoming).map_err(|e| unreadable_library(&target, &e))?;
     plan.extras = other_fields(&text);
     let from = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     ws.features.citations.import = Some(PendingImport { from, target, plan });
@@ -208,7 +225,7 @@ pub fn confirm_import(ws: &mut Workspace) -> Result<String, String> {
     let p = ws.features.citations.import.take().ok_or("Nothing to import")?;
     let mut incoming = p.plan.added.clone();
     incoming.extend(p.plan.updated.iter().cloned());
-    let mut done = import_now(ws, &p.target, incoming, p.plan.extras)?;
+    let mut done = import_now(ws, &p.target, &incoming, &p.plan.extras)?;
     done.unchanged += p.plan.unchanged;
     if ws.features.citations.prefs.library.list().is_empty() && p.target.as_str() != DEFAULT_LIBRARY {
         let t = p.target.as_str().to_string();

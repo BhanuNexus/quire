@@ -11,6 +11,11 @@ use crate::repository;
 
 const BRANCH_A_PULL_REQUEST_MERGES_INTO: &str = "origin/main";
 const LITE_CRATES: [&str; 2] = ["quire-desktop", "quire-cli"];
+const TESTS_BEHIND_FEATURES: [(&str, &str, &str); 3] = [
+    ("tests pdf rendering", "quire-pdf", "render"),
+    ("tests ai providers", "quire-intel", "remote-llm"),
+    ("tests ai downloads", "quire-ai", "client"),
+];
 const LINES_OF_A_FAILURE_SHOWN: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,8 +150,10 @@ fn test_checks(crates: &[String]) -> Vec<Check> {
     if !lite.is_empty() {
         checks.push(Check::for_crates("tests lite", "cargo test --locked --no-fail-fast --no-default-features", &lite, ""));
     }
-    if crates.iter().any(|name| name == "quire-pdf") {
-        checks.push(Check::new("tests pdf rendering", "cargo test -p quire-pdf --features render --locked"));
+    for (name, crate_name, features) in TESTS_BEHIND_FEATURES {
+        if crates.iter().any(|changed| changed == crate_name) {
+            checks.push(Check::new(name, &format!("cargo test -p {crate_name} --features {features} --locked --no-fail-fast")));
+        }
     }
     checks
 }
@@ -276,6 +283,11 @@ mod tests {
         assert_eq!(names(&lint_checks(&["quire-base".into()])), ["clippy", "rustdoc"]);
         assert_eq!(names(&lint_checks(&["quire-cli".into()])), ["clippy", "clippy lite", "rustdoc"]);
         assert_eq!(names(&test_checks(&["quire-pdf".into(), "quire-cli".into()])), ["tests", "tests lite", "tests pdf rendering"]);
+    }
+
+    #[test]
+    fn a_crate_with_tests_behind_a_feature_runs_them() {
+        assert_eq!(names(&test_checks(&["quire-intel".into()])), ["tests", "tests ai providers"]);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use quire_markdown::frontmatter::{self, Edit, Kind, Value};
 use quire_text::{EditKind, Selection, Transaction};
 use quire_vault::NotePath;
 
-use crate::workspace::{NoticeLevel, Workspace};
+use crate::workspace::{NoticeLevel, WRITES_TRIED_AGAINST_OTHER_PROGRAMS, Workspace};
 
 pub const VIEW_TEMPLATE: &str =
     "```quire-view\nfrom: all\nwhere: status exists\nsort: title\nlayout: table\nfields: [title, status, tags]\n```\n";
@@ -134,21 +134,26 @@ impl Workspace {
             return ok && self.save(id);
         }
         let Some(vault) = self.vault.clone() else { return false };
-        let Ok(src) = vault.read(path) else { return false };
-        let out = frontmatter::set_field(&src, key, value).apply(&src);
-        let now = crate::history_ops::now_ms();
-        self.history.keep(&vault, path, &src, now - 1, true);
-        match vault.write(path, &out) {
-            Ok(()) => {
-                self.history.keep(&vault, path, &out, now, true);
-                self.index.upsert(path.clone(), out);
-                true
-            }
-            Err(e) => {
-                self.notify(NoticeLevel::Error, format!("Couldn't update {}: {e}", path.stem()));
-                false
+        for _ in 0..WRITES_TRIED_AGAINST_OTHER_PROGRAMS {
+            let Ok(src) = vault.read(path) else { return false };
+            let out = frontmatter::set_field(&src, key, value).apply(&src);
+            let now = crate::history_ops::now_ms();
+            self.history.keep(&vault, path, &src, now - 1, true);
+            match vault.write_if(path, Some(&src), &out) {
+                Ok(true) => {
+                    self.history.keep(&vault, path, &out, now, true);
+                    self.index.upsert(path.clone(), out);
+                    return true;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.notify(NoticeLevel::Error, format!("Couldn't update {}: {e}", path.stem()));
+                    return false;
+                }
             }
         }
+        self.notify(NoticeLevel::Warn, format!("Couldn't update {}: another program keeps changing it.", path.stem()));
+        false
     }
 
     pub fn run_view(&self, spec: &str, from: Option<&NotePath>) -> Rc<Result<ViewResult, String>> {
@@ -186,6 +191,17 @@ mod tests {
         w.attach_vault(vault);
         w.index().flush();
         w
+    }
+
+    #[test]
+    fn a_change_saved_while_a_property_is_set_stays() {
+        let (storage, vault) = crate::test_storage::Interfering::vault(&[("A.md", "---\nstatus: todo\n---\n# A\n")]);
+        let mut w = Workspace::new(Settings::default());
+        w.attach_vault(vault);
+        storage.another_program_saves_before_the_next_write("A.md", "---\nstatus: todo\n---\n# A\nTyped elsewhere.\n");
+        let a = NotePath::new("A.md");
+        assert!(w.set_note_property(&a, "status", &Value::Str("done".into())));
+        assert_eq!(w.vault().unwrap().read(&a).unwrap(), "---\nstatus: done\n---\n# A\nTyped elsewhere.\n");
     }
 
     #[test]
