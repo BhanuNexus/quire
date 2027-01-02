@@ -147,8 +147,8 @@ The catalog's `min_ram_gb`: Small 6, Balanced 8, Better 16.
 ## Qwen 3.5 (0.14)
 
 The catalog has rows for Qwen 3.5 4B and 9B, but they are not pinned: this
-build doesn't offer them, and nothing downloads for them. No other row is
-pinned in this version either, so the on-device pack offers nothing. Writing, the agent panel and Ask use the AI provider set up in
+build doesn't offer them, and nothing downloads for them. The on-device pack
+offers OCR only. Writing, the agent panel and Ask use the AI provider set up in
 Settings → AI (an OpenAI-compatible server such as Ollama or LM Studio, or a
 hosted provider). The engine can still read these files, as below.
 
