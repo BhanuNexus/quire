@@ -23,7 +23,7 @@ use crate::index::SourceLoader;
 use crate::record::NoteRecord;
 use crate::scope::{FitSet, Scope, ScopeKey, ScopeRead, Scopes, Visible};
 use crate::semantic::SemanticIndex;
-use crate::store::{Found, Store, Texts};
+use crate::store::{Found, Segment, Store, Texts};
 
 /// Wait this long after the last change before updating the semantic index.
 const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(700);
@@ -1025,38 +1025,39 @@ fn load_cached(
     shared.total.store(if scanned { notes.len() } else { paths.len() }, Ordering::Relaxed);
     shared.indexed.store(0, Ordering::Relaxed);
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
-    let found = match store.as_mut() {
-        Some(s) => s.load(&notes, threads),
-        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
-        None => Found { segments: Vec::new(), parse: paths, usable: false },
-    };
-    let hashes: HashMap<&NotePath, FileHash> = notes.iter().map(|(p, h)| (p, *h)).collect();
     let mut ix = Index::new();
     ix.set_link_config_quiet(link_config);
     let mut texts: Pending = Vec::new();
-    for seg in found.segments {
-        let table: Vec<&str> = seg.table.iter().map(String::as_str).collect();
-        let map = ix.intern_all(&table);
+    let install = |seg: Segment| {
+        let map = ix.intern_all(&seg.table.names());
         let mut ranges = Vec::with_capacity(seg.notes.len());
         for (stored, range) in seg.notes {
-            let p = stored.rec.path.clone();
-            let Some(&hash) = hashes.get(&p) else { continue };
-            let modified = manifest
-                .get(&p)
-                .map(|r| i64::try_from(r.mtime_ns / 1_000_000).unwrap_or(i64::MAX))
-                .filter(|m| *m > 0)
-                .or_else(|| store.as_ref().and_then(|s| s.row_modified(&p)))
-                .unwrap_or(0);
+            ranges.push((stored.rec.path.clone(), range));
             // The text comes in the background (`fill_texts`), or on demand.
             ix.insert_stored(stored, &map, None);
-            ix.set_modified(&p, modified);
-            if let Some(s) = store.as_mut() {
-                s.note(&p, hash, modified);
-            }
             shared.indexed.fetch_add(1, Ordering::Relaxed);
-            ranges.push((p, range));
         }
         texts.push((seg.texts, ranges));
+    };
+    let found = match store.as_mut() {
+        Some(s) => s.load(&notes, threads, install),
+        None if scanned => Found { parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
+        None => Found { parse: paths, usable: false },
+    };
+    for (p, hash) in &notes {
+        if !ix.contains(p) {
+            continue;
+        }
+        let modified = manifest
+            .get(p)
+            .map(|r| i64::try_from(r.mtime_ns / 1_000_000).unwrap_or(i64::MAX))
+            .filter(|m| *m > 0)
+            .or_else(|| store.as_ref().and_then(|s| s.row_modified(p)))
+            .unwrap_or(0);
+        ix.set_modified(p, modified);
+        if let Some(s) = store.as_mut() {
+            s.note(p, *hash, modified);
+        }
     }
     ix.set_source_loader(Some(loader(&texts)));
     ix.recount();

@@ -145,7 +145,7 @@ fn cache_bytes(v: &Vault) -> Vec<u8> {
                     out.extend(format!("{:?}", s.rec).bytes());
                 }
                 out.extend(seg.texts.inflate().unwrap_or_default());
-                out.extend(seg.table.join(" ").bytes());
+                out.extend(seg.table.names().join(" ").bytes());
             }
         }
     }
@@ -534,8 +534,9 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     drop(service(&v));
     assert!(holds(&cache_bytes(&v), MARKER));
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty());
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0);
     assert!(!holds(&cache_bytes(&v), MARKER), "purged before any segment is read");
 }
 
@@ -721,8 +722,9 @@ fn an_unusable_index_file_purges_the_segments_at_load() {
     b[n] ^= 1;
     std::fs::write(&idx, b).expect("write");
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty());
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0);
     assert!(!holds(&cache_bytes(&v), MARKER), "no segment left from before");
 }
 
@@ -815,12 +817,13 @@ fn a_reader_never_purges_the_writers_files_at_load() {
     std::fs::write(&idx, b).expect("write");
     let (before, _) = segments(&v);
     assert!(!before.is_empty(), "{before:?}");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty(), "nothing read from an unusable index");
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0, "nothing read from an unusable index");
     assert_eq!(segments(&v).0, before, "the reader deleted none of the writer's segments");
     drop(a);
     // With no writer left, the next load takes the lock and purges.
-    let _ = Store::open(&v).expect("on disk").load(&[], 1);
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| ());
     assert_eq!(segments(&v).0, Vec::<u64>::new());
 }
 

@@ -214,10 +214,37 @@ impl Texts {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Table {
+    text: String,
+    ends: Vec<u32>,
+}
+
+impl Table {
+    fn read(r: &mut Reader<'_>) -> Option<Self> {
+        let n = r.count()?;
+        let mut t = Self { text: String::new(), ends: Vec::with_capacity(n) };
+        for _ in 0..n {
+            t.text.push_str(r.str()?);
+            t.ends.push(u32::try_from(t.text.len()).ok()?);
+        }
+        Some(t)
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub(crate) fn names(&self) -> Vec<&str> {
+        let mut from = 0;
+        self.ends.iter().map(|end| &self.text[std::mem::replace(&mut from, *end as usize)..*end as usize]).collect()
+    }
+}
+
 /// A decoded segment: its term table, each note's record and the range of
 /// its text in section B, and section B itself, still deflated.
 pub(crate) struct Segment {
-    pub(crate) table: Vec<String>,
+    pub(crate) table: Table,
     pub(crate) notes: Vec<(Stored, std::ops::Range<usize>)>,
     pub(crate) texts: std::sync::Arc<Texts>,
 }
@@ -225,8 +252,7 @@ pub(crate) struct Segment {
 /// Section A of a segment decoded; section B checked for its length only.
 pub(crate) fn decode_segment(body: &[u8]) -> Option<Segment> {
     let mut r = Reader::new(body);
-    let n_terms = r.count()?;
-    let table = (0..n_terms).map(|_| r.str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+    let table = Table::read(&mut r)?;
     let n = r.usize().filter(|n| (1..=SEGMENT_NOTES).contains(n))?;
     let a_len = r.usize()?;
     let a = inflate(r.bytes()?, a_len)?;
@@ -368,8 +394,6 @@ fn put(path: &Path, kind: Kind, body: &[u8]) -> std::io::Result<cache::Written> 
 /// What a load found in the cache.
 #[derive(Default)]
 pub(crate) struct Found {
-    /// Segments with the notes to use from them.
-    pub(crate) segments: Vec<Segment>,
     /// Notes to read and parse.
     pub(crate) parse: Vec<NotePath>,
     /// A usable `records.idx` was there.
@@ -450,8 +474,9 @@ impl Store {
     }
 
     /// Read the cache for `notes` (with the manifest's hash of each now).
-    /// Uses `threads` threads for the segments.
-    pub(crate) fn load(&mut self, notes: &[(NotePath, FileHash)], threads: usize) -> Found {
+    /// Uses `threads` threads for the segments; `install` gets each, with the
+    /// notes to use from it, in segment order as soon as it is decoded.
+    pub(crate) fn load(&mut self, notes: &[(NotePath, FileHash)], threads: usize, mut install: impl FnMut(Segment)) -> Found {
         let index_file = self.dir.join(INDEX_FILE);
         let Some(rows) = cache::read(&index_file, Kind::RECORDS_INDEX, FORMAT, DERIVE_VERSION).and_then(|b| decode_index(&b)) else {
             // Without a usable `records.idx` no segment can be checked
@@ -464,13 +489,13 @@ impl Store {
             if !newer_format(&index_file) && self.writer() {
                 self.purge();
             }
-            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
+            return Found { parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
         };
         if any_locked(&self.vault, rows.keys()) {
             // A folder was locked while no process here could purge (by
             // 0.13, or with Quire closed): nothing of it is read.
             self.purge();
-            return Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
+            return Found { parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false };
         }
         let mut wanted: BTreeMap<u64, Vec<(u32, NotePath)>> = BTreeMap::new();
         let mut parse = Vec::new();
@@ -484,27 +509,35 @@ impl Store {
         // Section A of each segment on a small pool, back in segment order:
         // the same install order, and so the same term ids, on every run.
         let dir = &self.dir;
-        let slots = pool(&jobs, threads, |(id, want)| read_segment(dir, *id, want));
-        let mut segments = Vec::new();
-        let mut rows = rows;
-        for (slot, (_, want)) in slots.into_iter().zip(&jobs) {
-            let (seg, missed) = slot.unwrap_or_else(|| (None, want.iter().map(|(_, p)| p.clone()).collect()));
-            // A row whose segment failed is no row: the note is written
-            // again, and its segment without the old copy.
-            for p in &missed {
-                if let Some(r) = rows.remove(p) {
-                    self.rewrite.insert(r.segment);
+        let mut lost: Vec<NotePath> = Vec::new();
+        pool_in_order(
+            &jobs,
+            threads,
+            |(id, want)| read_segment(dir, *id, want),
+            |(_, want), read| {
+                let (seg, missed) = read.unwrap_or_else(|| (None, want.iter().map(|(_, p)| p.clone()).collect()));
+                lost.extend(missed);
+                if let Some(seg) = seg {
+                    install(seg);
                 }
+                true
+            },
+        );
+        // A row whose segment failed is no row: the note is written
+        // again, and its segment without the old copy.
+        let mut rows = rows;
+        for p in &lost {
+            if let Some(r) = rows.remove(p) {
+                self.rewrite.insert(r.segment);
             }
-            parse.extend(missed);
-            segments.extend(seg);
         }
+        parse.extend(lost);
         self.rows = rows;
         if !self.rewrite.is_empty() {
             self.removal.get_or_insert_with(Instant::now);
             self.touch();
         }
-        Found { segments, parse, usable: true }
+        Found { parse, usable: true }
     }
 
     /// The note `p` is indexed with text of `hash`.
