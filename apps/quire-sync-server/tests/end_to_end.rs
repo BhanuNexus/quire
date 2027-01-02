@@ -48,7 +48,7 @@ fn two_devices_sync_through_the_server() {
 
     let listed = HttpTransport::list_spaces(&base, TOKEN).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].space, space);
+    assert_eq!(listed[0].space, space, "how a second device finds the space");
     let joined = HttpTransport::new(&base, space.clone(), TOKEN).wrapped_key().unwrap().unwrap("pass phrase").unwrap();
 
     let (mut a, mut sa) = device(&space, &key, "laptop");
@@ -62,7 +62,7 @@ fn two_devices_sync_through_the_server() {
     sb.write("Plan.md", "# Plan\none\nTWO\n").unwrap();
     a.sync(&mut sa, &http, "2026-11-01").unwrap();
     let r = b.sync(&mut sb, &http, "2026-11-01").unwrap();
-    assert_eq!(r.merged, vec!["Plan.md".to_string()]);
+    assert_eq!(r.merged, vec!["Plan.md".to_string()], "edits to different lines merge across the wire");
     a.sync(&mut sa, &http, "2026-11-01").unwrap();
     assert_eq!(sa, sb);
     assert_eq!(sa.read("Plan.md").unwrap(), "# Plan\nONE\nTWO\n");
@@ -98,7 +98,7 @@ fn wait_wakes_when_another_device_pushes() {
     a.sync(&mut sa, &http, "2026-11-01").unwrap();
     assert_eq!(handle.join().unwrap(), 1);
     assert!(started.elapsed() < Duration::from_secs(10), "woke on push, not on timeout");
-    assert_eq!(http.wait(0, 20).unwrap(), 1);
+    assert_eq!(http.wait(0, 20).unwrap(), 1, "already past, so it returns at once");
 }
 
 #[test]
@@ -121,7 +121,10 @@ fn data_survives_a_server_restart() {
     b.sync(&mut sb, &http, "2026-11-01").unwrap();
     assert_eq!(sb.read("A.md").unwrap(), "kept\n");
     let raw = std::fs::read(&path).unwrap();
-    assert!(!String::from_utf8_lossy(&raw).contains("kept") && !String::from_utf8_lossy(&raw).contains("A.md"));
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("kept") && !String::from_utf8_lossy(&raw).contains("A.md"),
+        "the database holds no readable names or text"
+    );
 }
 
 #[test]
@@ -170,7 +173,7 @@ fn concurrent_pushes_keep_one_linear_history_per_note() {
 }
 
 #[test]
-fn a_ten_megabyte_attachment_fits_through_the_server() {
+fn the_largest_file_the_app_syncs_fits_through_the_server() {
     use base64::Engine as _;
     let base = serve(Store::in_memory().unwrap());
     let space = SpaceId::random().unwrap();
@@ -179,8 +182,8 @@ fn a_ten_megabyte_attachment_fits_through_the_server() {
     http.create_space(&WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap()).unwrap();
     let (mut a, mut sa) = device(&space, &key, "laptop");
     let (mut b, mut sb) = device(&space, &key, "phone");
-    let bytes: Vec<u8> = (0..10 * 1024 * 1024).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
-    let text = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let ten_mib: Vec<u8> = (0..10 * 1024 * 1024).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let text = base64::engine::general_purpose::STANDARD.encode(&ten_mib);
     sa.write("video/clip.bin", &text).unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
     b.sync(&mut sb, &http, "2026-11-02").unwrap();
@@ -208,7 +211,7 @@ fn a_big_attachment_that_loses_a_race_still_syncs() {
     sb.write("scan.pdf", &big(97)).unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
     let r = b.sync(&mut sb, &http, "2026-11-02").unwrap();
-    assert_eq!(r.conflict_copies.len(), 1, "{r:?}");
+    assert_eq!(r.conflict_copies.len(), 1, "the conflict reply carried the 6 MB head: {r:?}");
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
     assert_eq!(sa, sb);
 }

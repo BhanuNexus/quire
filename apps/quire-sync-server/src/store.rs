@@ -30,8 +30,10 @@ pub enum StoreError {
     Enrolled,
 }
 
-const PAGE_BYTES: usize = 8 * 1024 * 1024;
-const HISTORY_BYTES: usize = 64 * 1024 * 1024;
+const PAGE_SEALED_BYTES: usize = 8 * 1024 * 1024;
+const HISTORY_SEALED_BYTES: usize = 64 * 1024 * 1024;
+const HISTORY_REVISIONS: u32 = 500;
+const TOMBSTONE_AND_LAST_TEXT: u32 = 2;
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -70,12 +72,10 @@ CREATE TABLE IF NOT EXISTS heads (
     PRIMARY KEY (space, file)
 );
 CREATE INDEX IF NOT EXISTS revisions_by_file ON revisions (space, file, seq);
--- 0.9: the oldest sync protocol a space accepts (design §B.5).
 CREATE TABLE IF NOT EXISTS space_settings (
     space        TEXT PRIMARY KEY REFERENCES spaces(id),
     min_protocol INTEGER NOT NULL DEFAULT 1
 );
--- 0.13: a token per device, its record, and when it was removed.
 CREATE TABLE IF NOT EXISTS devices (
     space      TEXT NOT NULL REFERENCES spaces(id),
     device     TEXT NOT NULL,
@@ -86,7 +86,6 @@ CREATE TABLE IF NOT EXISTS devices (
     enrolled   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space, device)
 );
--- 0.13: the vault's key changes, one per epoch (compare-and-swap).
 CREATE TABLE IF NOT EXISTS key_records (
     space  TEXT NOT NULL REFERENCES spaces(id),
     epoch  INTEGER NOT NULL,
@@ -112,15 +111,22 @@ pub struct TokenOwner {
     pub removed: bool,
 }
 
-fn new_token() -> Result<String, StoreError> {
-    let a = quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    let b = quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    Ok(format!("qd_{}{}", a.0, b.0))
+fn new_device_token() -> Result<String, StoreError> {
+    let random_128_bits = || quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()));
+    Ok(format!("qd_{}{}", random_128_bits()?.0, random_128_bits()?.0))
+}
+
+fn hash_no_token_has() -> Result<Vec<u8>, StoreError> {
+    Ok(token_hash(&new_device_token()?))
 }
 
 pub fn token_hash(token: &str) -> Vec<u8> {
     use sha2::Digest;
     sha2::Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn sealed_before(rev: &Revision, key_epoch: i64) -> bool {
+    i64::from(quire_sync::crypto::sealed_epoch(&rev.sealed).unwrap_or(0)) < key_epoch
 }
 
 type Row = (u64, String, String, String, String, Vec<u8>, String);
@@ -151,11 +157,20 @@ impl Store {
 
     fn migrate(db: &Connection) -> Result<(), StoreError> {
         db.execute_batch(SCHEMA)?;
+        Self::add_chain_to_revisions_from_before_0_13(db)?;
+        Self::add_enrolled_to_devices_of_early_0_13(db)
+    }
+
+    fn add_chain_to_revisions_from_before_0_13(db: &Connection) -> Result<(), StoreError> {
         let has_chain: bool =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info('revisions') WHERE name = 'chain'", [], |r| r.get::<_, i64>(0))? > 0;
         if !has_chain {
             db.execute_batch("ALTER TABLE revisions ADD COLUMN chain TEXT NOT NULL DEFAULT '[]'")?;
         }
+        Ok(())
+    }
+
+    fn add_enrolled_to_devices_of_early_0_13(db: &Connection) -> Result<(), StoreError> {
         let has_enrolled: bool =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'enrolled'", [], |r| r.get::<_, i64>(0))? > 0;
         if !has_enrolled {
@@ -223,7 +238,7 @@ impl Store {
             let rev = to_revision(r?)?;
             bytes += rev.sealed.len();
             out.push(rev);
-            if bytes > PAGE_BYTES {
+            if bytes > PAGE_SEALED_BYTES {
                 break;
             }
         }
@@ -234,15 +249,15 @@ impl Store {
         let db = self.db();
         Self::require_space(&db, space)?;
         let mut stmt = db.prepare_cached(
-            "SELECT seq, file, rev, parents, device, sealed, chain FROM revisions WHERE space = ?1 AND file = ?2 ORDER BY seq DESC LIMIT 500",
+            "SELECT seq, file, rev, parents, device, sealed, chain FROM revisions WHERE space = ?1 AND file = ?2 ORDER BY seq DESC LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![space.0, file.0], row_to_rev)?;
+        let rows = stmt.query_map(params![space.0, file.0, HISTORY_REVISIONS], row_to_rev)?;
         let mut out = Vec::new();
         let mut bytes = 0;
         for r in rows {
             let rev = to_revision(r?)?;
             bytes += rev.sealed.len();
-            if bytes > HISTORY_BYTES && !out.is_empty() {
+            if bytes > HISTORY_SEALED_BYTES && !out.is_empty() {
                 break;
             }
             out.push(rev);
@@ -277,13 +292,15 @@ impl Store {
         Ok(n.cast_unsigned())
     }
 
+    fn newest_key_epoch(db: &Connection, space: &SpaceId) -> Result<i64, StoreError> {
+        Ok(db.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?)
+    }
+
     pub fn push(&self, space: &SpaceId, rev: &Revision) -> Result<PushOutcome, StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        let epoch: i64 =
-            tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if i64::from(quire_sync::crypto::sealed_epoch(&rev.sealed).unwrap_or(0)) < epoch {
+        if sealed_before(rev, Self::newest_key_epoch(&tx, space)?) {
             return Err(StoreError::OldKey);
         }
         let head: Option<Row> = tx
@@ -321,9 +338,8 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        let epoch: i64 =
-            tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if revs.iter().any(|r| i64::from(quire_sync::crypto::sealed_epoch(&r.sealed).unwrap_or(0)) < epoch) {
+        let newest = Self::newest_key_epoch(&tx, space)?;
+        if revs.iter().any(|r| sealed_before(r, newest)) {
             return Err(StoreError::OldKey);
         }
         let mut seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM revisions WHERE space = ?1", params![space.0], |r| r.get(0))?;
@@ -346,8 +362,8 @@ impl Store {
                     })
                     .optional()?;
                 if let Some((at, device, sealed)) = found {
-                    let same = device == rev.device.0 && sealed == rev.sealed;
-                    outcomes.push(if same { WireOutcome::Accepted { seq: at.cast_unsigned() } } else { WireOutcome::Conflict {} });
+                    let sent_again = device == rev.device.0 && sealed == rev.sealed;
+                    outcomes.push(if sent_again { WireOutcome::Accepted { seq: at.cast_unsigned() } } else { WireOutcome::Conflict {} });
                     continue;
                 }
                 let now: Option<String> = head.query_row(params![space.0, rev.file.0], |r| r.get(0)).optional()?;
@@ -381,7 +397,7 @@ impl Store {
             Some((None, e)) if e != 0 => return Err(StoreError::Enrolled),
             _ => {}
         }
-        let token = new_token()?;
+        let token = new_device_token()?;
         tx.execute(
             "INSERT INTO devices (space, device, token_hash, enrolled) VALUES (?1, ?2, ?3, 1)
              ON CONFLICT (space, device) DO UPDATE SET token_hash = excluded.token_hash, enrolled = 1",
@@ -403,11 +419,10 @@ impl Store {
     pub fn remove_device(&self, space: &SpaceId, device: &str) -> Result<(), StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
-        let placeholder = token_hash(&new_token()?);
         db.execute(
             "INSERT INTO devices (space, device, token_hash, removed) VALUES (?1, ?2, ?3, unixepoch())
              ON CONFLICT (space, device) DO UPDATE SET removed = COALESCE(removed, unixepoch())",
-            params![space.0, device, placeholder],
+            params![space.0, device, hash_no_token_has()?],
         )?;
         Ok(())
     }
@@ -415,11 +430,10 @@ impl Store {
     pub fn set_device_record(&self, space: &SpaceId, device: &str, record: &str) -> Result<(), StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
-        let placeholder = token_hash(&new_token()?);
         db.execute(
             "INSERT INTO devices (space, device, token_hash, record) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (space, device) DO UPDATE SET record = excluded.record",
-            params![space.0, device, placeholder, record],
+            params![space.0, device, hash_no_token_has()?, record],
         )?;
         Ok(())
     }
@@ -462,8 +476,7 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        let max: i64 = tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if i64::from(epoch) != max + 1 {
+        if i64::from(epoch) != Self::newest_key_epoch(&tx, space)? + 1 {
             return Err(StoreError::KeyConflict);
         }
         tx.execute("INSERT INTO key_records (space, epoch, record) VALUES (?1, ?2, ?3)", params![space.0, i64::from(epoch), record])?;
@@ -482,7 +495,7 @@ impl Store {
                         LEAD(created) OVER (PARTITION BY space, file ORDER BY seq) AS replaced
                  FROM revisions)
                WHERE rk > ?1 AND replaced IS NOT NULL AND replaced < unixepoch() - ?2)",
-            params![i64::from(keep_versions.max(2)), cutoff],
+            params![i64::from(keep_versions.max(TOMBSTONE_AND_LAST_TEXT)), cutoff],
         )?;
         Ok(n)
     }

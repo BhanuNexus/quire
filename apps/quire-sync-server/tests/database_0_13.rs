@@ -19,7 +19,7 @@ fn space() -> SpaceId {
     SpaceId("5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e".into())
 }
 
-fn copy(dir: &Path) -> PathBuf {
+fn copy_of_the_0_13_3_database(dir: &Path) -> PathBuf {
     let to = dir.join("sync.sqlite");
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-0.13.sqlite"), &to).unwrap();
     to
@@ -53,10 +53,10 @@ fn rev(file: &str, rev: &str, parents: &[&str], device: &str, sealed: Vec<u8>) -
 #[test]
 fn a_0_13_database_opens_unchanged_and_serves() {
     let dir = tempfile::tempdir().unwrap();
-    let path = copy(dir.path());
+    let path = copy_of_the_0_13_3_database(dir.path());
     let before = schema(&path);
     let st = Store::open(&path).unwrap();
-    assert_eq!(schema(&path), before);
+    assert_eq!(schema(&path), before, "the migrations found nothing to do");
     let c = rusqlite::Connection::open(&path).unwrap();
     let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
     assert_eq!(ok, "ok");
@@ -92,7 +92,10 @@ fn a_0_13_database_opens_unchanged_and_serves() {
     );
     assert_eq!(st.key_records(&s).unwrap(), [serde_json::json!({"epoch": 1})]);
 
-    assert!(matches!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", b"old key".to_vec())), Err(quire_sync_server::StoreError::OldKey)));
+    assert!(
+        matches!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", b"old key".to_vec())), Err(quire_sync_server::StoreError::OldKey)),
+        "the key changed to epoch 1"
+    );
     assert_eq!(st.push(&s, &rev("f1", "r4", &["r2"], "aaaa", sealed_epoch_1(b"four"))).unwrap(), PushOutcome::Accepted { seq: 4 });
     let (out, latest) = st
         .push_many(&s, &[rev("f2", "r5", &["r3"], "bbbb", sealed_epoch_1(b"five")), rev("f3", "r6", &[], "bbbb", sealed_epoch_1(b"six"))])
@@ -102,6 +105,6 @@ fn a_0_13_database_opens_unchanged_and_serves() {
     drop(st);
 
     let st = Store::open(&path).unwrap();
-    assert_eq!(st.latest(&s).unwrap(), 6);
+    assert_eq!(st.latest(&s).unwrap(), 6, "opened again after the writes");
     assert_eq!(schema(&path), before);
 }

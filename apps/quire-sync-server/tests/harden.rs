@@ -47,7 +47,7 @@ struct Dev {
 }
 
 impl Dev {
-    fn new(base: &str, space: &SpaceId, key: &VaultKey, name: &str) -> Self {
+    fn with_its_own_token(base: &str, space: &SpaceId, key: &VaultKey, name: &str) -> Self {
         let id = DeviceId::random().unwrap();
         let token = HttpTransport::enroll(base, space, TOKEN, &id).unwrap();
         let keys = KeySet::new(key);
@@ -89,27 +89,28 @@ fn space(base: &str) -> (SpaceId, VaultKey) {
 fn upgrading_binds_headers_takes_device_tokens_only_and_tells_old_clients_to_update() {
     let (base, _st) = serve();
     let (space, key) = space(&base);
-    let mut a = Dev::new(&base, &space, &key, "a");
-    let old_t = HttpTransport::new(&base, space.clone(), TOKEN).with_protocol(2);
+    let mut a = Dev::with_its_own_token(&base, &space, &key, "a");
+    let protocol_of_0_12 = 2;
+    let old_t = HttpTransport::new(&base, space.clone(), TOKEN).with_protocol(protocol_of_0_12);
     let mut old = Engine::new(space.clone(), DeviceId::random().unwrap(), "0.12", key.keys(), SyncState::default());
     let mut old_local = MemoryStore::default();
     old_local.write("Old.md", "from 0.12\n").unwrap();
     old.sync(&mut old_local, &old_t, TODAY).unwrap();
     a.sync().unwrap();
-    assert_eq!(a.local.read("Old.md").unwrap(), "from 0.12\n");
+    assert_eq!(a.local.read("Old.md").unwrap(), "from 0.12\n", "0.12 syncs alongside until the upgrade");
     let listed = admin::old_devices(&a.t, &space, &a.id, &a.keys).unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     admin::upgrade(&a.t).unwrap();
     assert_eq!(a.t.level().unwrap(), admin::HARDENED);
     let e = old.sync(&mut old_local, &old_t, TODAY).unwrap_err().to_string();
-    assert!(e.contains("Quire 0.13"), "{e}");
+    assert!(e.contains("Quire 0.13"), "a clear \"update Quire\", never a silent mix: {e}");
     let e = HttpTransport::new(&base, space.clone(), TOKEN).wrapped_key().unwrap_err().to_string();
-    assert!(e.contains("device tokens"), "{e}");
+    assert!(e.contains("device tokens"), "the server's own token no longer opens the space: {e}");
     a.local.write("New.md", "bound\n").unwrap();
     a.sync().unwrap();
-    let mut b = Dev::new(&base, &space, &key, "b");
+    let mut b = Dev::with_its_own_token(&base, &space, &key, "b");
     b.sync().unwrap();
-    assert_eq!(b.local.read("New.md").unwrap(), "bound\n");
+    assert_eq!(b.local.read("New.md").unwrap(), "bound\n", "sealed with its header bound, it opens as the server sent it");
     let hist = b.engine.history(&b.t, "New.md").unwrap();
     assert_eq!(hist.len(), 1);
 }
@@ -118,15 +119,18 @@ fn upgrading_binds_headers_takes_device_tokens_only_and_tells_old_clients_to_upd
 fn removing_a_device_refuses_its_token_and_its_old_key() {
     let (base, _st) = serve();
     let (space, key) = space(&base);
-    let (mut a, mut b, mut r) =
-        (Dev::new(&base, &space, &key, "a"), Dev::new(&base, &space, &key, "b"), Dev::new(&base, &space, &key, "r"));
+    let (mut a, mut b, mut r) = (
+        Dev::with_its_own_token(&base, &space, &key, "a"),
+        Dev::with_its_own_token(&base, &space, &key, "b"),
+        Dev::with_its_own_token(&base, &space, &key, "r"),
+    );
     admin::upgrade(&a.t).unwrap();
     a.local.write("Old.md", "before\n").unwrap();
     a.sync().unwrap();
     b.sync().unwrap();
     r.sync().unwrap();
     for d in [&mut a, &mut b, &mut r] {
-        assert!(d.refresh(&space).is_none());
+        assert!(d.refresh(&space).is_none(), "pins the others' keys before any key change");
     }
     let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
@@ -145,7 +149,7 @@ fn removing_a_device_refuses_its_token_and_its_old_key() {
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     b.local.write("FromB.md", "b\n").unwrap();
     let e = b.sync().unwrap_err().to_string();
-    assert!(e.contains("old key"), "{e}");
+    assert!(e.contains("old key"), "b has not heard of the new key yet: {e}");
     assert!(b.refresh(&space).is_none());
     b.sync().unwrap();
     assert!(a.refresh(&space).is_none());
@@ -156,23 +160,29 @@ fn removing_a_device_refuses_its_token_and_its_old_key() {
     assert_eq!(a.local.read("FromB.md").unwrap(), "b\n");
     r.local.write("Planted.md", "x\n").unwrap();
     let e = r.sync().unwrap_err().to_string();
-    assert!(e.contains("removed"), "{e}");
+    assert!(e.contains("removed"), "its token is refused outright: {e}");
     assert!(r.local.read("New.md").is_none());
     assert_eq!(r.local.read("Old.md").unwrap(), "before\n");
-    assert!(HttpTransport::enroll(&base, &space, TOKEN, &r.id).is_err());
-    let wrapped =
+    assert!(HttpTransport::enroll(&base, &space, TOKEN, &r.id).is_err(), "not even the server's token makes it a new one");
+    let wrapped_for_a_device_joining_later =
         HttpTransport::new(&base, space.clone(), &HttpTransport::enroll(&base, &space, TOKEN, &DeviceId::random().unwrap()).unwrap())
             .wrapped_key()
             .unwrap();
     let recs = a.t.key_records().unwrap();
-    assert!(quire_sync::keyring::join_with_passphrase(&wrapped, &recs, "new pass").is_ok_and(|k| k.current() == 1));
+    assert!(
+        quire_sync::keyring::join_with_passphrase(&wrapped_for_a_device_joining_later, &recs, "new pass").is_ok_and(|k| k.current() == 1)
+    );
 }
 
 #[test]
 fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
     let (base, st) = serve();
     let (space, key) = space(&base);
-    let (mut a, mut b, r) = (Dev::new(&base, &space, &key, "a"), Dev::new(&base, &space, &key, "b"), Dev::new(&base, &space, &key, "r"));
+    let (mut a, mut b, r) = (
+        Dev::with_its_own_token(&base, &space, &key, "a"),
+        Dev::with_its_own_token(&base, &space, &key, "b"),
+        Dev::with_its_own_token(&base, &space, &key, "r"),
+    );
     b.engine = Engine::new(space.clone(), b.id.clone(), "b", b.keys.clone(), SyncState::default()).with_chunk(10);
     admin::upgrade(&a.t).unwrap();
     for d in [&mut a, &mut b] {
@@ -182,7 +192,7 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
         b.local.write(&format!("N{i:02}.md"), &format!("{i}\n")).unwrap();
     }
     assert!(b.sync().unwrap().more_to_send());
-    assert_eq!(st.store().latest(&space).unwrap(), 10);
+    assert_eq!(st.store().latest(&space).unwrap(), 10, "the first of three chunks, in one batch");
     let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &space,
@@ -200,13 +210,13 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     let e = b.sync().unwrap_err().to_string();
     assert!(e.contains("old key"), "{e}");
-    assert_eq!(st.store().latest(&space).unwrap(), 10, "nothing of it stored");
+    assert_eq!(st.store().latest(&space).unwrap(), 10, "the batch under the old key is refused whole");
     assert!(b.refresh(&space).is_none());
     while b.sync().unwrap().more_to_send() {}
     assert_eq!(st.store().latest(&space).unwrap(), 30, "each note once");
     let epochs: Vec<u32> =
         st.store().changes(&space, 0, 100).unwrap().iter().map(|r| quire_sync::crypto::sealed_epoch(&r.sealed).unwrap()).collect();
-    assert_eq!(epochs, [[0; 10].as_slice(), [1; 20].as_slice()].concat());
+    assert_eq!(epochs, [[0; 10].as_slice(), [1; 20].as_slice()].concat(), "the first chunk under the old key, the rest under the new");
     assert!(a.refresh(&space).is_none());
     a.sync().unwrap();
     assert_eq!(a.local, b.local);
@@ -217,7 +227,11 @@ fn a_key_change_during_a_chunked_first_sync_seals_the_rest_anew() {
 fn two_key_changes_at_once_one_wins() {
     let (base, _st) = serve();
     let (space, key) = space(&base);
-    let (mut a, mut b, r) = (Dev::new(&base, &space, &key, "a"), Dev::new(&base, &space, &key, "b"), Dev::new(&base, &space, &key, "r"));
+    let (mut a, mut b, r) = (
+        Dev::with_its_own_token(&base, &space, &key, "a"),
+        Dev::with_its_own_token(&base, &space, &key, "b"),
+        Dev::with_its_own_token(&base, &space, &key, "r"),
+    );
     admin::upgrade(&a.t).unwrap();
     for d in [&mut a, &mut b] {
         assert!(d.refresh(&space).is_none());
@@ -237,7 +251,7 @@ fn two_key_changes_at_once_one_wins() {
         snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &ra, &mut a.pins).unwrap();
-    let (rec, _) = quire_sync::EpochRecord::make(
+    let (also_epoch_1, _) = quire_sync::EpochRecord::make(
         &space,
         &b.keys,
         &b.id,
@@ -248,7 +262,7 @@ fn two_key_changes_at_once_one_wins() {
         KdfParams::TEST,
     )
     .unwrap();
-    let e = b.t.put_key_record(&rec).unwrap_err().to_string();
+    let e = b.t.put_key_record(&also_epoch_1).unwrap_err().to_string();
     assert!(e.contains("same moment"), "{e}");
     assert!(b.refresh(&space).is_none());
     assert_eq!(b.keys.current(), 1);
@@ -258,7 +272,7 @@ fn two_key_changes_at_once_one_wins() {
 fn compaction_on_the_server_and_a_device_that_was_offline() {
     let (base, st) = serve();
     let (space, key) = space(&base);
-    let (mut a, mut c) = (Dev::new(&base, &space, &key, "a"), Dev::new(&base, &space, &key, "c"));
+    let (mut a, mut c) = (Dev::with_its_own_token(&base, &space, &key, "a"), Dev::with_its_own_token(&base, &space, &key, "c"));
     a.local.write("N.md", "head\n\nbody\n\nfoot\n").unwrap();
     a.sync().unwrap();
     c.sync().unwrap();
@@ -275,9 +289,16 @@ fn compaction_on_the_server_and_a_device_that_was_offline() {
     assert_eq!(c.local.read("N.md").unwrap(), "head 14\n\nbody\n\nfoot\nfrom c\n");
     a.sync().unwrap();
     assert_eq!(a.local.read("N.md"), c.local.read("N.md"));
-    let mut d = Dev::new(&base, &space, &key, "d");
-    d.sync().unwrap();
-    assert_eq!(d.local.read("N.md"), c.local.read("N.md"));
+    let mut newcomer = Dev::with_its_own_token(&base, &space, &key, "d");
+    newcomer.sync().unwrap();
+    assert_eq!(newcomer.local.read("N.md"), c.local.read("N.md"));
+}
+
+#[test]
+fn a_deleted_note_keeps_its_last_text_even_when_one_version_is_kept() {
+    let (base, st) = serve();
+    let (space, key) = space(&base);
+    let mut a = Dev::with_its_own_token(&base, &space, &key, "a");
     a.local.write("Gone.md", "last words\n").unwrap();
     a.sync().unwrap();
     a.local.remove("Gone.md").unwrap();
@@ -289,10 +310,10 @@ fn compaction_on_the_server_and_a_device_that_was_offline() {
 }
 
 #[test]
-fn a_device_token_is_given_once() {
+fn the_servers_token_cannot_take_over_a_device_that_has_its_own() {
     let (base, _st) = serve();
     let (space, key) = space(&base);
-    let mut b = Dev::new(&base, &space, &key, "b");
+    let mut b = Dev::with_its_own_token(&base, &space, &key, "b");
     b.local.write("B.md", "b\n").unwrap();
     b.sync().unwrap();
     let e = HttpTransport::enroll(&base, &space, TOKEN, &b.id).unwrap_err().to_string();
