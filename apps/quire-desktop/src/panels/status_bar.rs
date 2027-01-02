@@ -142,6 +142,8 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                     RichText::new("Changed on disk").color(pal.warn)
                 } else if doc.path.is_none() {
                     small("Scratchpad".into())
+                } else if doc.last_save_failed() {
+                    RichText::new("Not saved").color(pal.danger)
                 } else if doc.is_dirty() {
                     small("Editing…".into())
                 } else {

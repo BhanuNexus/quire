@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use quire_vault::NotePath;
 
-use super::{NoticeLevel, Workspace};
+use super::{NotSaved, Workspace};
 use crate::document::DocId;
 
 const LONGEST_TITLE: usize = 60;
@@ -86,7 +86,9 @@ impl Workspace {
                     self.history.then_log(&path, move || agent.typed(&note, &before, &after));
                 }
                 self.docs[i].next_save_provenance = None;
-                self.docs[i].save_retry = None;
+                if self.docs[i].save_retry.take().is_some() {
+                    self.saved_after_all(&NotSaved::File(path.clone()));
+                }
                 self.docs[i].mark_saved(&text);
                 self.index_saved_note(path, &text);
                 self.sync_nudge();
@@ -100,7 +102,8 @@ impl Workspace {
                 let failed_before = self.docs[i].save_retry.map_or(0, |(_, failed_saves)| failed_saves);
                 self.docs[i].save_retry = Some((Instant::now() + wait_before_next_save(failed_before), failed_before + 1));
                 if failed_before == 0 {
-                    self.notify(NoticeLevel::Error, format!("Couldn't save: {e}. Quire keeps trying; your edits stay open meanwhile."));
+                    let told = format!("Couldn't save “{}”: {e}. Quire keeps trying; your edits stay open meanwhile.", path.stem());
+                    self.notify_not_saved(NotSaved::File(path), told);
                 }
                 false
             }

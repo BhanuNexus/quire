@@ -19,6 +19,7 @@ mod html_export;
 mod insights;
 mod links;
 mod moves;
+mod notices;
 mod outside_changes;
 mod run;
 mod saving;
@@ -29,6 +30,7 @@ mod vaults;
 
 pub use assist::AssistResult;
 pub use insights::Insights;
+pub use notices::{NotSaved, Notice, NoticeLevel};
 pub use saving::title_from_text;
 
 use assist::PendingAssist;
@@ -37,20 +39,6 @@ use saving::AutoName;
 
 #[cfg(test)]
 mod tests;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeLevel {
-    Info,
-    Warn,
-    Error,
-}
-
-#[derive(Debug, Clone)]
-pub struct Notice {
-    pub level: NoticeLevel,
-    pub text: String,
-    pub at: Instant,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiRequest {
@@ -90,7 +78,6 @@ pub enum UiRequest {
 }
 
 pub(crate) const WRITES_TRIED_AGAINST_OTHER_PROGRAMS: usize = 3;
-const MOST_NOTICES_KEPT: usize = 20;
 const FILE_LIST_POLL: Duration = Duration::from_millis(50);
 const SYNC_SETUP_POLL: Duration = Duration::from_millis(100);
 
@@ -201,25 +188,14 @@ impl Workspace {
         self.agent.as_ref()
     }
 
-    pub fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
-        self.notices.push(Notice { level, text: text.into(), at: Instant::now() });
-        if self.notices.len() > MOST_NOTICES_KEPT {
-            self.notices.remove(0);
-        }
-    }
-
     pub fn save_settings(&mut self) {
-        if let Err(e) = self.settings.save() {
-            self.notify(
-                NoticeLevel::Error,
+        match self.settings.save() {
+            Ok(()) => self.saved_after_all(&NotSaved::Settings),
+            Err(e) => self.notify_not_saved(
+                NotSaved::Settings,
                 format!("Couldn't save your settings: {e}. This change may be gone the next time Quire starts."),
-            );
+            ),
         }
-    }
-
-    pub fn notices(&self, max_age: Duration) -> impl Iterator<Item = &Notice> {
-        let now = Instant::now();
-        self.notices.iter().filter(move |n| now.duration_since(n.at) < max_age)
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {

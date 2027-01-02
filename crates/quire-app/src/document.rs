@@ -113,6 +113,10 @@ impl Document {
         self.revision != self.saved_revision
     }
 
+    pub fn last_save_failed(&self) -> bool {
+        self.save_retry.is_some()
+    }
+
     pub fn last_edit(&self) -> Option<Instant> {
         self.last_edit
     }
