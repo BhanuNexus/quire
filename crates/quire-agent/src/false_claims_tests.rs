@@ -70,6 +70,7 @@ fn what_was_built_on_a_claim_is_found_step_by_step() {
     ]);
     d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("Facts.md", Some(CLAIM))]);
     d.writes("wiki/Budget.md", "Cash must cover the whole month.\n", vec![named("wiki/Plan.md", None)]);
+    d.writes("wiki/Support.md", "Say that refunds take a month.\n", vec![named("wiki/Plan.md", None)]);
     d.writes("wiki/Ropes.md", "Store every rope in a dry place.\n", vec![named("Facts.md", Some("Ropes need care in winter."))]);
     let claim = d.mark("Facts.md", None);
     assert_eq!(
@@ -78,9 +79,12 @@ fn what_was_built_on_a_claim_is_found_step_by_step() {
             found("Facts.md", RestsBy::SameWords, CLAIM),
             found("Mine.md", RestsBy::SameWords, CLAIM),
             found("wiki/Plan.md", RestsBy::NamingIt, "We promise customers a month."),
+            found("wiki/Support.md", RestsBy::NamingItsNote, "Say that refunds take a month."),
             found("wiki/Budget.md", RestsBy::NamingItsNote, "Cash must cover the whole month."),
         ]
     );
+    let marked = |path: &str| d.store.doubts_in(&path.into(), &d.read(path)).len();
+    assert_eq!((marked("wiki/Plan.md"), marked("wiki/Support.md"), marked("wiki/Budget.md")), (1, 1, 0), "a maybe is no mark");
 }
 
 #[test]
@@ -230,4 +234,43 @@ fn the_second_of_two_sentences_without_a_space_between_can_be_marked() {
     let d = Desk::new(&[("A.md", text)]);
     let claim = d.store.mark_false(&"A.md".into(), text, text.find('退').unwrap(), None).unwrap();
     assert_eq!(claim.words, "退款需要三十天。");
+}
+
+#[test]
+fn the_true_sentence_never_rests_on_the_false_one() {
+    let d = Desk::new(&[("raw/Facts.md", &format!("{CLAIM}\n"))]);
+    d.writes("wiki/Corrected.md", &format!("{CLAIM}\n"), vec![]);
+    d.writes("wiki/Corrected.md", &format!("{TRUE}\n"), vec![]);
+    d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("raw/Facts.md", Some(CLAIM))]);
+    let claim = d.mark("raw/Facts.md", Some(TRUE));
+    d.writes("wiki/Plan.md", &format!("{TRUE}\n"), vec![named("raw/Facts.md", Some(CLAIM))]);
+    assert_eq!(d.resting(&claim), [found("raw/Facts.md", RestsBy::SameWords, CLAIM)]);
+    for note in ["wiki/Corrected.md", "wiki/Plan.md"] {
+        assert_eq!(d.store.doubts_in(&note.into(), &d.read(note)), [], "{note}");
+    }
+}
+
+#[test]
+fn short_words_named_in_another_note_are_another_sentence() {
+    let d = Desk::new(&[("A.md", "Takes thirty days.\n"), ("B.md", "Takes thirty days.\n")]);
+    d.writes("wiki/Ropes.md", "Drying a rope needs a month.\n", vec![named("B.md", Some("Takes thirty days."))]);
+    d.writes("wiki/Refunds.md", "Money comes back in a month.\n", vec![named("A.md", Some("Takes thirty days."))]);
+    let claim = d.mark("A.md", None);
+    let notes: Vec<String> = d.resting(&claim).into_iter().map(|(note, ..)| note).collect();
+    assert_eq!(notes, ["A.md", "wiki/Refunds.md"]);
+}
+
+#[test]
+fn what_rests_on_a_sentence_that_still_holds_is_left_alone() {
+    let d = Desk::new(&[("Facts.md", &format!("{CLAIM}\n"))]);
+    let promise = "We promise all our customers a month.";
+    d.writes("wiki/Plan.md", &format!("{promise}\n"), vec![named("Facts.md", Some(CLAIM))]);
+    d.writes("wiki/Budget.md", "Cash must cover the whole month.\n", vec![named("wiki/Plan.md", Some(promise))]);
+    let claim = d.mark("Facts.md", None);
+    let resting = d.store.what_rests_on(&claim);
+    assert_eq!(resting.len(), 3);
+    let plan = resting.iter().find(|r| r.note.as_str() == "wiki/Plan.md").unwrap();
+    d.store.is_still_true(&claim, plan).unwrap();
+    assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM)]);
+    assert_eq!(d.store.doubts_in(&"wiki/Budget.md".into(), &d.read("wiki/Budget.md")), []);
 }

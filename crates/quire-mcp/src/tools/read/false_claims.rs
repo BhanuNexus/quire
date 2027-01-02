@@ -14,7 +14,7 @@ pub(super) fn register() -> Box<dyn Tool> {
     tool(
         "false_claims",
         "False claims",
-        "Sentences marked false, what is true instead (when known) and the sentences that rest on each. To repair one, view it in its note and rewrite what no longer holds; leave what holds without the claim. `by: reading_it` is only a maybe; the other kinds are on record. Example: {\"limit\": 5}.",
+        "Sentences marked false, what is true instead (when known) and the sentences that rest on each. To repair one, view it in its note and rewrite what no longer holds; leave what holds without the claim. `maybe: true`: only the note is known to have been read or named, not the sentence. Example: {\"limit\": 5}.",
         schema!({"type": "object", "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
                 "max_tokens": {"type": "integer"}, "cursor": {"type": "string"}}}),
@@ -23,7 +23,7 @@ pub(super) fn register() -> Box<dyn Tool> {
                     "path": {"type": "string"}, "sentence": {"type": "string"}, "instead": {"type": ["string", "null"]}, "marked": {"type": "string"},
                     "by_the_person": {"type": "boolean", "description": "false: a command said so, which may have been an agent"},
                     "rests_on_it": {"type": "array", "items": {"type": "object", "properties": {
-                        "path": {"type": "string"}, "line": {"type": "integer"}, "sentence": {"type": "string"},
+                        "path": {"type": "string"}, "line": {"type": "integer"}, "sentence": {"type": "string"}, "maybe": {"type": "boolean"},
                         "by": {"type": "string", "enum": ["same_words", "reworded", "naming_it", "naming_its_note", "reading_it"]}}}},
                     "more": {"type": "integer"}}}},
                 "total": {"type": "integer"}, "truncated": {"type": "boolean"}, "next_cursor": {"type": ["string", "null"]}}, "required": ["claims"]}),
@@ -64,7 +64,16 @@ fn false_claims(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         }
         for r in claim["rests_on_it"].as_array().into_iter().flatten() {
             let of = |key: &str| r[key].as_str().unwrap_or_default();
-            writeln!(text, "- {} line {} ({}): {}", of("path"), r["line"], of("by"), of("sentence")).expect("a String takes any text");
+            writeln!(
+                text,
+                "- {} line {} ({}{}): {}",
+                of("path"),
+                r["line"],
+                if r["maybe"] == true { "maybe, " } else { "" },
+                of("by"),
+                of("sentence")
+            )
+            .expect("a String takes any text");
         }
         text.push('\n');
     }
@@ -77,7 +86,7 @@ fn one_claim(cx: &ToolCx<'_>, claim: &FalseClaim, resting: &[Resting]) -> Value 
     let listed = resting
         .iter()
         .take(SENTENCES_PER_CLAIM)
-        .map(|r| json!({"path": r.note, "line": r.line, "by": by(r.by), "sentence": quoted(cx, &r.note, &r.words)}));
+        .map(|r| json!({"path": r.note, "line": r.line, "by": by(r.by), "maybe": r.is_a_maybe, "sentence": quoted(cx, &r.note, &r.words)}));
     json!({
         "path": claim.note, "sentence": quoted(cx, &claim.note, &claim.words), "instead": claim.instead_for_agents(), "marked": iso(claim.at),
         "by_the_person": !claim.said_by.unverified, "rests_on_it": listed.collect::<Vec<_>>(),

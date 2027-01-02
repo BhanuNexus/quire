@@ -80,6 +80,9 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Sentences found false (`false_claims.rs`, `origin_index/resting.rs`)
 - Only recorded links are followed. What an agent wrote after reading the claim is a maybe, listed apart and never marked in the note. [test] `what_was_only_read_counts_when_it_speaks_of_the_same_things`
+- A source named without the sentence counts only when the words match, and so does what follows from it. [test] `what_was_built_on_a_claim_is_found_step_by_step`
+- The sentence that is true instead, and one the person said still holds, end the trail. [test] `the_true_sentence_never_rests_on_the_false_one`, `what_rests_on_a_sentence_that_still_holds_is_left_alone`
+- A short sentence named in another note is another sentence. [test] `short_words_named_in_another_note_are_another_sentence`
 - A rewording after the mark is the repair, so it doesn't rest on the claim. [test] `a_rewording_from_before_still_counts_and_a_correction_does_not`
 - A command can't replace or end the person's mark, [test] `a_command_can_raise_doubt_and_cannot_end_the_persons`. Its correction reaches agents fenced. [review only]
 - A refusal leaves out what is true instead when it comes from a note the agent may not read. [review only]

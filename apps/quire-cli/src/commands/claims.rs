@@ -118,12 +118,13 @@ fn list(store: &AgentStore) -> String {
 fn show(store: &AgentStore, claim: &FalseClaim) -> String {
     let resting = store.what_rests_on(claim);
     let mut out = String::new();
-    for (title, kinds) in [
-        ("The same sentence stands in", &[RestsBy::SameWords][..]),
-        ("Rests on it", &[RestsBy::Reworded, RestsBy::NamingIt, RestsBy::NamingItsNote]),
-        ("May rest on it (written by an agent that had read it, about the same things)", &[RestsBy::ReadingIt]),
+    let (same, others): (Vec<&Resting>, Vec<&Resting>) = resting.iter().partition(|r| r.by == RestsBy::SameWords);
+    let (maybe, known) = others.into_iter().partition(|r| r.is_a_maybe);
+    for (title, of_kind) in [
+        ("The same sentence stands in", same),
+        ("Rests on it", known),
+        ("May rest on it (its writer had read or named the note, not the sentence)", maybe),
     ] {
-        let of_kind: Vec<&Resting> = resting.iter().filter(|r| kinds.contains(&r.by)).collect();
         if of_kind.is_empty() {
             continue;
         }

@@ -499,8 +499,8 @@ They work in a folder with a `.quire` folder in it: one Quire has opened, or one
 with Guard on. When a line has several sentences, `--sentence 2` names the second.
 
 * The list says how each sentence is known to rest on it: the same words, a
-  rewording, or a source the agent named. What an agent wrote after only reading
-  it is listed apart, as a maybe.
+  rewording, or a source the agent named. Where only the note was read or named,
+  not the sentence, it is listed apart, as a maybe.
 * Agents connected through Quire see the mark in what `view`, `search` and `ask`
   give them, and a write that adds the false sentence is refused. `false_claims`
   lists the marks and what rests on them, so you can ask an agent: "Repair what

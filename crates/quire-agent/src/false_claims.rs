@@ -53,6 +53,7 @@ pub struct Resting {
     pub line: usize,
     pub words: String,
     pub by: RestsBy,
+    pub is_a_maybe: bool,
     pub(crate) statement: StatementId,
 }
 
@@ -121,7 +122,7 @@ impl FalseClaims {
         self.claims.iter().find(|c| is_same_claim(c, note, statement))
     }
 
-    fn is_still_true(&self, claim: &FalseClaim, note: &NotePath, statement: &StatementId) -> bool {
+    pub(crate) fn is_still_true(&self, claim: &FalseClaim, note: &NotePath, statement: &StatementId) -> bool {
         self.still_true.contains(&(claim.id.clone(), note.clone(), statement.clone()))
     }
 }
@@ -213,23 +214,16 @@ impl AgentStore {
         for f in &followed {
             by_note.entry(&f.note).or_default().push(f);
         }
-        let told = words(&claim.words);
         for (note, followed) in by_note {
             let Some(text) = self.readable_text(note) else { continue };
             for s in statements(&text) {
                 let Some(f) = followed.iter().find(|f| f.statement == s.id) else { continue };
-                let really_rests = match f.by {
-                    RestsBy::Reworded if f.through == claim.statement => are_alike(&told, &words(&s.text)),
-                    RestsBy::ReadingIt => share_telling_words(&told, &words(&s.text)),
-                    _ => true,
-                };
-                if really_rests {
-                    found.push(Resting::at(note, &text, s, f.by));
+                if let Some(link) = strength(claim, f, &s) {
+                    found.push(Resting { is_a_maybe: link == Strength::Maybe, ..Resting::at(note, &text, s, f.by) });
                 }
             }
         }
-        found.retain(|r| !self.with_origins(|index| index.false_claims.is_still_true(claim, &r.note, &r.statement)));
-        found.sort_by(|a, b| (a.by, &a.note, a.range.start).cmp(&(b.by, &b.note, b.range.start)));
+        found.sort_by(|a, b| (a.is_a_maybe, a.by, &a.note, a.range.start).cmp(&(b.is_a_maybe, b.by, &b.note, b.range.start)));
         found
     }
 
@@ -281,22 +275,18 @@ impl AgentStore {
         }
         let claims = self.followed_from_each();
         let found = statements(text);
-        let mut resting: HashMap<StatementId, FalseClaim> = HashMap::new();
+        let mut resting: HashMap<&StatementId, &FalseClaim> = HashMap::new();
         for (claim, followed) in claims.iter() {
-            let here = followed.iter().filter(|f| f.note == *path && f.by.is_on_record());
-            for f in here {
-                let kept = self.with_origins(|index| index.false_claims.is_still_true(claim, path, &f.statement));
-                let reworded = f.by == RestsBy::Reworded && f.through == claim.statement;
-                let unlike = |s: &Statement| s.id == f.statement && !are_alike(&words(&claim.words), &words(&s.text));
-                let became_another = reworded && found.iter().any(unlike);
-                if !kept && !became_another {
-                    resting.entry(f.statement.clone()).or_insert_with(|| claim.clone());
+            for f in followed.iter().filter(|f| f.note == *path) {
+                let is_here = |s: &Statement| s.id == f.statement && strength(claim, f, s) == Some(Strength::Known);
+                if found.iter().any(is_here) {
+                    resting.entry(&f.statement).or_insert(claim);
                 }
             }
         }
         let doubt_about = |s: &Statement| {
             let about = claims.iter().map(|(claim, _)| claim).find(|c| is_same_claim(c, path, &s.id)).cloned().map(Doubt::False);
-            about.or_else(|| resting.get(&s.id).cloned().map(Doubt::RestsOn))
+            about.or_else(|| resting.get(&s.id).map(|claim| Doubt::RestsOn((*claim).clone())))
         };
         found.into_iter().filter_map(|s| Some((s.range.clone(), doubt_about(&s)?))).collect()
     }
@@ -369,7 +359,7 @@ impl AgentStore {
 impl Resting {
     fn at(note: &NotePath, text: &str, statement: Statement, by: RestsBy) -> Self {
         let line = text[..statement.range.start].matches('\n').count() + 1;
-        Self { note: note.clone(), range: statement.range, line, words: statement.text, by, statement: statement.id }
+        Self { note: note.clone(), range: statement.range, line, words: statement.text, by, is_a_maybe: false, statement: statement.id }
     }
 }
 
@@ -385,6 +375,26 @@ fn shortened(text: &str) -> String {
     match text.char_indices().nth(LONGEST_TEXT) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strength {
+    Known,
+    Maybe,
+}
+
+fn strength(claim: &FalseClaim, followed: &Followed, sentence: &Statement) -> Option<Strength> {
+    let (told, says) = (words(&claim.words), words(&sentence.text));
+    let became_another = followed.by == RestsBy::Reworded && followed.through == claim.statement && !are_alike(&told, &says);
+    if became_another {
+        return None;
+    }
+    let same_subject = share_telling_words(&told, &says);
+    match followed.by {
+        RestsBy::ReadingIt => same_subject.then_some(Strength::Maybe),
+        _ if followed.each_step_names_a_sentence || same_subject => Some(Strength::Known),
+        _ => Some(Strength::Maybe),
     }
 }
 
