@@ -6,20 +6,16 @@ JSON object per line (design §D.3). Owner: WS-D. Types: `quire_ai::protocol`.
 * Request: `{"id": 1, "method": "hello", "params": {…}}`.
 * Reply: `{"id": 1, "result": {…}}` or `{"id": 1, "error": {"code": 1, "message": "…"}}`.
   `generate` sends `{"id": 1, "event": {…}}` lines before its reply.
-* `hello` comes first; anything else before it is refused. The app and
-  engine versions must be equal, otherwise the error code is 1.
-* **Protocol 2** (0.10) added `transcribe` and the `transcribe` model kind,
-  and changed nothing else. An engine accepts `protocol` 1 or 2 in `hello`
-  and answers with its own (2); the app asks to transcribe only an engine
-  that said 2, and an engine without the method answers `-32601`, which the
-  app shows as "this engine can't transcribe".
+* `hello` comes first; anything else before it is refused. The app's and the
+  engine's version and `protocol` (2) must be equal, otherwise the error code
+  is 1 and the app asks the person to download the engine again.
 * Error codes: `-32601` unknown method, `-32602` bad params, `1` version
   mismatch, `2` model not loaded (the app loads it again and retries once),
   `3` cancelled, `4` the model couldn't be loaded, `5` inference failed.
 
 | method | params | result / events |
 |---|---|---|
-| `hello` | `{app_version, protocol: 2}` (1 is accepted) | `{engine_version, protocol, devices: ["cpu", "metal"], threads}` |
+| `hello` | `{app_version, protocol: 2}` | `{engine_version, protocol, devices: ["cpu", "metal"], threads}` |
 | `load` | `{model, path (the model's folder), sha256, kind: "embed"\|"llm"\|"ocr"\|"transcribe", ctx, idle_unload_s, threads, gpu, options: {pooling, files, repack}}` | `{loaded, mem_bytes}` |
 | `embed` | `{model, texts (≤ 64), normalize, prefix}` | `{dims, vectors_f16_b64}` (row-major little-endian f16) |
 | `generate` | `{model, system, messages, tools?, max_tokens, temperature, stop?, json}` | events `{"delta": "…"}` and `{"tool_call": {id, name, input}}`, then the reply `{done: true, usage: {input_tokens, output_tokens, stop: "end_turn"\|"tool_use"\|"max_tokens"\|"stop_sequence"}}` |
