@@ -144,7 +144,7 @@ INDEX_BUDGETS = {
     "mcp_cold_start_ms": VaultBudget(None, None, "ms", "MCP stdio start to full note count (no cache)"),
 }
 
-INDEX_ENFORCED = {"warm_complete_ms", "warm_files_opened", "mcp_warm_start_ms"}
+INDEX_ENFORCED = {"warm_keyword_ms", "warm_complete_ms", "warm_files_opened", "cache_write_ms", "cache_mb", "mcp_warm_start_ms"}
 INDEX_EXACT = {"warm_files_opened"}
 
 

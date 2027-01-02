@@ -32,7 +32,8 @@ pub(super) fn register() -> Box<dyn Tool> {
                 "next_cursor": {"type": ["string", "null"]}, "truncated": {"type": "boolean"},
                 "indexing": {"type": "object", "description": "Present while PDFs are still being read: PDF pages may be missing.",
                     "properties": {"done": {"type": "integer"}, "total": {"type": "integer"}}},
-                "meaning": {"type": "string", "enum": ["loading"], "description": "Present while meaning search is still loading: the hits are by keyword only."}}, "required": ["hits"]}),
+                "meaning": {"type": "string", "enum": ["loading"], "description": "Present while meaning search is still loading: the hits are by keyword only."},
+                "corrected": {"type": "array", "description": "Words no note has, with stand-ins"}}, "required": ["hits"]}),
         r,
         Access::Read,
         search,
@@ -130,6 +131,14 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     }
     let links = shown.iter().map(|r| note_link(&r.2)).collect();
     let mut st = json!({"hits": shown.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), "next_cursor": next, "truncated": truncated});
+    let corrected = if shown.is_empty() || filters.kind == SearchKind::Attachments { Vec::new() } else { ix.corrections(&query) };
+    for c in &corrected {
+        write!(text, "\n(No note you can read has \"{}\": searched for \"{}\" instead.)", c.written, c.read_as.join("\" or \""))
+            .expect("a String takes any text");
+    }
+    if !corrected.is_empty() {
+        st["corrected"] = corrected.iter().map(|c| json!({"written": c.written, "read_as": c.read_as})).collect();
+    }
     if let Some((done, total)) = ext.pdf_indexing.filter(|_| filters.kind != SearchKind::Notes) {
         st["indexing"] = json!({"done": done, "total": total});
         let of = if total == 0 { String::new() } else { format!(" ({done} of {total} read)") };

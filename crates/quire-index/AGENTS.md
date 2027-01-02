@@ -73,6 +73,8 @@ reads the vault through `quire-vault`. Designs: `docs/design/0.14-index-startup.
   them. The built-in meaning model counts a tenth of a trained one in a mixed ranking, for the same reason. [review only]
 - Corrections of a word are tried only when no note the reader may see has it, so a view's ranking tells nothing of hidden
   words. [test] `keyword_scope_ranks_like_an_index_of_its_notes`
+- A search that read a word as another says so (`corrections`), or an answer about the wrong thing looks like one about the right
+  thing. An agent is told only of words in notes it may read, by the same test. [test] `a_word_no_note_has_is_told_with_what_was_searched_instead`
 - Partial section hits never pass full ones, and a quoted phrase gets no meaning hits. [test] `a_partial_hit_found_by_meaning_too_stays_below_full_ones`
 - Passages and section hits share `chunk::parts`, so their boundaries match. [review only]
 - `quire-plan` is here for TaskNotes names and time entries in `from: tasks` views, `flate2` for the cache segments, and

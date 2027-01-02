@@ -52,6 +52,7 @@ if [[ -n "$engine" ]]; then
   echo "Bundling the engine $engine ($(cat "$engine_pin"))"
 fi
 
+export CARGO_PROFILE_RELEASE_LTO=fat
 identical_code_folding="-C link-arg=-Wl,--icf=all"
 if [[ "$arch" == x86_64 ]]; then
   export RUSTFLAGS="${RUSTFLAGS:-} $identical_code_folding"

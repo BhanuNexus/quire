@@ -70,6 +70,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Canvas:** the pointer turns into a hand over a link in a card.
 - **Search:** words written with a hyphen, apostrophe, underscore or full stop inside are found by their parts and as one word (`wifi` finds Wi-Fi, `hébergement` finds l'hébergement), and Japanese, Chinese and Thai words are found as written instead of by single characters.
 - **Search:** a misspelled word (`kubrenetes`), another form of a word (`rotating` for "rotate") or a word split in two (`note book`) finds its note, in every search box and for agents. A question in plain words finds the notes with most of its rarer words instead of nothing.
+- **Search:** when no note has a word you typed, search says which near spelling it used instead, and quick open and link suggestions mark such names as "similar name". Agents are told too, so they don't take a near match for the real thing.
 - **Search:** a note whose name, alias or heading is what you typed comes first, before notes that only repeat the word, and words found side by side count for more than the same words apart.
 - **Quick open:** when no note name has the letters you typed, the names with the nearest spelling are listed (`bugdet` finds Budget).
 - **Ask your notes:** the offline answer quotes the sentence that says what you asked, also when only its heading names the subject, before sentences that share a common word with the question. Notes in Chinese, Japanese and Thai can be quoted too.

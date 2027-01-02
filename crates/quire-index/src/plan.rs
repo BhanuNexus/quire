@@ -37,6 +37,7 @@ pub(crate) struct Group {
     pub(crate) variants: Vec<Variant>,
     pub(crate) idf: f32,
     pub(crate) required: bool,
+    corrected: bool,
     docs: Vec<(DocId, f32)>,
 }
 
@@ -77,6 +78,13 @@ pub(crate) struct Plan {
 impl Plan {
     pub(crate) fn required(&self) -> impl Iterator<Item = &Group> {
         self.groups.iter().filter(|g| g.required)
+    }
+
+    pub(crate) fn corrected(&self) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
+        self.groups.iter().filter(|g| g.corrected).filter_map(|g| {
+            let (written, read_as) = g.variants.split_first()?;
+            Some((written.term.as_str(), read_as.iter().map(|v| v.term.as_str())))
+        })
     }
 
     pub(crate) fn highlights(&self) -> Vec<String> {
@@ -144,6 +152,7 @@ impl Planner<'_> {
     fn group(&mut self, term: &str, is_prefix: bool, joined: &[String], widen: bool) -> Group {
         let index = self.index;
         let mut variants = Vec::new();
+        let mut corrected = false;
         let exact = self.include_known(&mut variants, term, 1.0);
         if exact == 0 {
             variants.push(Variant { term: term.to_string(), weight: 1.0 });
@@ -171,13 +180,14 @@ impl Planner<'_> {
             if self.merge.touched.is_empty() {
                 for (correction, id) in self.corrections(term) {
                     self.include(&mut variants, &correction, id, MISSPELLING_WEIGHT);
+                    corrected = true;
                 }
             }
         }
         let docs = self.merge.take();
         let df = if exact > 0 { exact } else { docs.len() };
         let n = self.stats.map_or_else(|| index.doc_count(), DocStats::n);
-        Group { variants, idf: idf_n(n, df), required: true, docs }
+        Group { variants, idf: idf_n(n, df), required: true, corrected, docs }
     }
 
     fn corrections(&mut self, term: &str) -> Vec<(String, TermId)> {

@@ -152,6 +152,10 @@ pub fn move_note_in_order(
     })
 }
 
+pub fn near_spelling_detail(detail: &str) -> String {
+    if detail.is_empty() { "similar name".into() } else { format!("similar name · {detail}") }
+}
+
 pub fn display_name(ws: &Workspace, path: &NotePath) -> String {
     if let Some(plain) = quire_vault::lock::plain_name(path).filter(NotePath::is_markdown) {
         let unlocked = ws.locked_folder_cached(&plain).is_some_and(|f| ws.is_unlocked(&f));

@@ -43,6 +43,9 @@ Measurements: `docs/design/0.10-perf.md`. [test] The CI `perf` job checks the sp
 `packaging/check-size.sh` the sizes.
 - `panic = "unwind"`: math, diagram and PDF rendering run other people's layout code on whatever was typed. quire-typeset catches its
   panics, so a bad formula shows an error and the app stays open.
+- Link-time optimization is `"thin"`, except for the Linux packages: `packaging/linux/package.sh` asks for `"fat"`, which makes the
+  installed program 12% smaller. The download stays the same size. It is not for macOS, as linking takes over 6 GB of memory and GitHub's
+  Mac has 7, nor for everyday release builds, as it is much slower.
 - Dependencies are built for size (`"z"`), except those that draw, edit, search, decode, compare, hash, encrypt or run the AI
   engine's inference. Quire's own crates stay at 3, except those that run once for each action.
 - quire-app and the desktop are `"s"`: what a frame runs is mostly egui and the editor crates.

@@ -226,7 +226,7 @@ impl Workspace {
                 insert: format!("[[{q}]]"),
             });
         }
-        items.extend(near_spellings);
+        items.extend(near_spellings.into_iter().map(|i| SuggestItem { detail: crate::nav::near_spelling_detail(&i.detail), ..i }));
         items
     }
 

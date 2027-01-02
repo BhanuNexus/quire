@@ -8,6 +8,7 @@ pub mod attach;
 pub mod background;
 pub mod chunk;
 mod codec;
+mod corrections;
 mod derived;
 mod emphasis;
 mod fulltext;
@@ -33,6 +34,7 @@ mod words;
 
 pub use actor::{CacheWrites, EmbedderSetup, IndexMsg, IndexService, IndexStatus, LoadReport, Scoped, vault_folder};
 pub use attach::{AttachmentKind, AttachmentText, TextSource};
+pub use corrections::Correction;
 pub use fulltext::{DocId, FullText, Query, SearchHit};
 pub use fuzzy::{NameMatch, QuickOpenHit};
 pub use graph::{Backlink, Direction, LinkGraph};
