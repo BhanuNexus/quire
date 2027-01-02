@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::fmt;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NotePath(String);
+pub struct NotePath(Arc<str>);
 
 impl NotePath {
     pub fn new(p: impl Into<String>) -> Self {
         let s: String = p.into().replace('\\', "/");
-        Self(s.trim_start_matches("./").trim_start_matches('/').to_string())
+        Self(s.trim_start_matches("./").trim_start_matches('/').into())
     }
 
     pub fn as_str(&self) -> &str {
