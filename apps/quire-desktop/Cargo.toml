@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["typeset", "voice"]
-typeset = ["quire-app/typeset", "dep:quire-typeset", "dep:resvg", "quire-pdf/render"]
+typeset = ["quire-app/typeset", "quire-cli/typeset", "dep:quire-typeset", "dep:resvg", "quire-pdf/render"]
 voice = ["dep:cpal"]
 bench = []
 
@@ -47,6 +47,9 @@ arboard.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+quire-cli.workspace = true
 
 [build-dependencies]
 winresource = "0.1"

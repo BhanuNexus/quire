@@ -5995,6 +5995,7 @@ dependencies = [
  "quire-assistant",
  "quire-base",
  "quire-canvas",
+ "quire-cli",
  "quire-import",
  "quire-mcp",
  "quire-pdf",

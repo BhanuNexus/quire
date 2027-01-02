@@ -12,7 +12,7 @@ Every release is built by GitHub Actions from a tag. It's published as an immuta
 
 Every edition also has a Quire Lite file (`Quire-Lite-<v>-…`) for Windows, macOS and Linux (not the Flatpak). The exact list of files in a release is one file, [`packaging/release-files.txt`](packaging/release-files.txt): the workflow fails when the files it collected are not exactly those. Change it in the same commit as any change to what is built.
 
-`quire-cli` (search, import, history and the MCP server) ships in every package.
+`quire-cli` (search, import, history and the MCP server) ships in every package. On Linux and macOS it is a link to `quire`, which answers as the command line when it is started by that name, so the code is packed once. On Windows it is a program of its own: one executable there is either a window or a console program.
 
 ## Cutting a release
 
@@ -80,7 +80,7 @@ Also, once: **Settings → General → Releases → Enable release immutability*
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing                       # integrity
-gh attestation verify Quire-0.4.0-linux-x86_64.tar.gz --repo BhanuNexus/quire   # built by this repo's release workflow
+gh attestation verify Quire-<v>-linux-x86_64.tar.gz --repo BhanuNexus/quire   # built by this repo's release workflow
 ```
 
 `gh attestation verify` checks a signed statement from GitHub that names the exact workflow, commit and tag that produced the file.

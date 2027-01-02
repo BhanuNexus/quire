@@ -28,8 +28,9 @@ modules:
       - cargo --offline fetch --locked --manifest-path Cargo.toml --verbose
       - cargo --offline build --release --locked -p quire-ai-engine --bin quire-ai-engine
       - sha256sum < target/release/quire-ai-engine | cut -c1-64 > crates/quire-ai/engine.bundled.sha256
-      - cargo --offline build --release --locked -p quire-desktop -p quire-cli
-      - install -Dm755 target/release/quire target/release/quire-cli target/release/quire-ai-engine -t /app/bin
+      - cargo --offline build --release --locked -p quire-desktop
+      - install -Dm755 target/release/quire target/release/quire-ai-engine -t /app/bin
+      - ln -s quire /app/bin/quire-cli
       - sed 's/^Icon=quire$/Icon=io.github.bhanunexus.Quire/' packaging/linux/quire.desktop | install -Dm644 /dev/stdin /app/share/applications/io.github.bhanunexus.Quire.desktop
       - |
         for size in 128 256 512; do

@@ -56,12 +56,13 @@ identical_code_folding="-C link-arg=-Wl,--icf=all"
 if [[ "$arch" == x86_64 ]]; then
   export RUSTFLAGS="${RUSTFLAGS:-} $identical_code_folding"
 fi
-cargo build --release --locked --target "$target" -p quire-desktop -p quire-cli ${features[@]+"${features[@]}"}
+cargo build --release --locked --target "$target" -p quire-desktop ${features[@]+"${features[@]}"}
 [[ "$edition" == full && "$arch" == x86_64 ]] && cargo build --release --locked --target "$target" -p quire-sync-server
 mkdir -p "$out"
 
 rm -rf "$stage" && mkdir -p "$stage"
-install -m 755 "$bin/quire" "$bin/quire-cli" "$stage/"
+install -m 755 "$bin/quire" "$stage/"
+ln -s quire "$stage/quire-cli"
 [[ -n "$engine" ]] && install -m 755 "$engine" "$stage/quire-ai-engine"
 install -m 644 packaging/linux/quire.desktop "$stage/"
 install -m 644 packaging/icons/quire-256.png "$stage/quire.png"
@@ -92,7 +93,7 @@ trap 'rm -f "$metainfo" "$engine_pin"' EXIT
 install_system_wide_layout() {
   local root="$1"
   install -Dm 755 "$bin/quire" "$root/usr/bin/quire"
-  install -Dm 755 "$bin/quire-cli" "$root/usr/bin/quire-cli"
+  ln -s quire "$root/usr/bin/quire-cli"
   if [[ -n "$engine" ]]; then install -Dm 755 "$engine" "$root/usr/bin/quire-ai-engine"; fi
   sed 's/^Icon=quire$/Icon='"$app_id"'/' packaging/linux/quire.desktop \
     | install -Dm 644 /dev/stdin "$root/usr/share/applications/$app_id.desktop"
