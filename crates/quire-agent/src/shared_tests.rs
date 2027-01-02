@@ -356,14 +356,13 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     s.clock.advance(31 * 86_400_000);
     s.store.export_shared();
     assert!(!s.vault.storage().exists(&file));
-    // The ledger keeps three months.
     s.clock.advance(80 * 86_400_000);
     s.store.record(&LedgerEntry::new(agent(), Op::Read, s.store.now_ms()).path(&"Big.md".into()));
     s.store.record(&LedgerEntry::new(agent(), Op::Propose, s.store.now_ms()).path(&"Big.md".into()));
     s.store.export_shared();
     let months = s.vault.storage().list_under(&format!("{SHARED_LEDGER_DIR}/d_server")).unwrap();
-    assert_eq!(months.len(), 1, "{months:?}");
-    let text = s.vault.storage().read(&months[0]).unwrap();
+    assert_eq!(months.len(), 2, "{months:?}");
+    let text = s.vault.storage().read(&months[1]).unwrap();
     assert!(!text.contains("\"op\":\"read\""), "reads stay on their device: {text}");
 }
 

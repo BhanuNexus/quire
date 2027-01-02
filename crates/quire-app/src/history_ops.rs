@@ -32,6 +32,10 @@ enum Job {
         text: String,
         at: i64,
     },
+    LogChange {
+        path: NotePath,
+        log: Box<dyn FnOnce() + Send>,
+    },
     Flush(Sender<()>),
 }
 
@@ -106,6 +110,11 @@ impl HistoryWriter {
                                 run(&|| if vault.history(&path).is_empty() { vault.snapshot(&path, &text, at, true) } else { Ok(false) });
                             failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, r);
                         }
+                        Job::LogChange { path, log } => {
+                            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(log)) {
+                                failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, Err(panic));
+                            }
+                        }
                         Job::Flush(done) => {
                             crate::dropped::unheard(done.send(()));
                         }
@@ -139,6 +148,10 @@ impl HistoryWriter {
             let ended = Ok(Err("its thread ended; start Quire again".to_string()));
             self.failure.lock().unwrap_or_else(PoisonError::into_inner).note(path, ended);
         }
+    }
+
+    pub(crate) fn then_log(&self, path: &NotePath, log: impl FnOnce() + Send + 'static) {
+        self.send(path, Job::LogChange { path: path.clone(), log: Box::new(log) });
     }
 
     /// Wait until every version asked for so far is written.

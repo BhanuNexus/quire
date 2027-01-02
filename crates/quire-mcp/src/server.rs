@@ -839,9 +839,6 @@ impl Core {
                 let store = self.store(&actor, self.cap(conn));
                 let cx = self.read_cx(&store, &actor);
                 let out = resources::read(&cx, uri).map_err(|e| self.read_error(era, uri, e))?;
-                if let Some(p) = out["contents"][0]["_meta"]["path"].as_str().filter(|_| uri.starts_with("quire://note/")) {
-                    store.record_read(&actor, &NotePath::new(p));
-                }
                 Ok(lists(out, resources::RESOURCES_TTL_MS))
             }
             ("prompts/list", _) => Ok(lists(resources::prompts_list(&self.config.prompts), TOOLS_TTL_MS)),
@@ -969,16 +966,7 @@ impl Core {
             pdf_indexing: self.pdf_indexing.in_progress(),
         };
         let out = match self.registry.get(name) {
-            Some(t) if grant.allows(t.spec().access) => {
-                let out = t.call_with(&cx, &ext, &args);
-                if matches!(name, "view" | "read_version")
-                    && let ToolOutput::Ok { structured, .. } = &out
-                    && let Some(p) = structured.get("path").and_then(Value::as_str).or_else(|| args.get("path").and_then(Value::as_str))
-                {
-                    store.record_read(&actor, &NotePath::new(p));
-                }
-                out
-            }
+            Some(t) if grant.allows(t.spec().access) => t.call_with(&cx, &ext, &args),
             Some(t) => ToolOutput::error("denied_by_policy", self.denied_message(conn, name, t.spec().access, grant)),
             None => unknown_tool(name),
         };

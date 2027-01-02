@@ -1561,6 +1561,7 @@ fn provenance_words(p: &quire_app::agent::Provenance) -> String {
         (ActorKind::Import, _) => format!("Imported ({})", p.actor.label),
         (ActorKind::Job, _) => format!("Quire ({})", p.actor.label),
         (ActorKind::Human, _) => "You".into(),
+        (ActorKind::Unknown, _) => "Changed outside Quire".into(),
     }
 }
 

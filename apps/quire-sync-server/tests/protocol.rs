@@ -157,7 +157,7 @@ fn agent_attribution_converges_across_devices() {
     let (mut a, mut b) = (engine(&space, &key, "laptop"), engine(&space, &key, "desktop"));
     let mut sa = Attributed::default();
     let mut sb = Attributed::default();
-    let claude = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into() };
+    let claude = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into(), trust: None };
     sa.files.write("wiki/Ropes.md", "# Ropes\n").unwrap();
     sa.by.insert("wiki/Ropes.md".into(), claude.clone());
     sa.files.write("Mine.md", "# Mine\n").unwrap();

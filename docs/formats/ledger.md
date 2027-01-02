@@ -17,7 +17,7 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `v` | 1 |
 | `at` | Unix ms |
 | `actor` | as in [provenance.md](provenance.md) |
-| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch` |
+| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch`; since 0.15 also `observe`, `carry`, `check`, `session` (below) |
 | `path`, `to` | the note; `to` is a rename's new path |
 | `before`, `after` | content hashes |
 | `snap_before`, `snap_after` | history snapshot times (`<ms>` of `.md.gz`) holding those texts |
@@ -25,12 +25,15 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `bytes` | size written |
 | `batch` | shared by every entry of one batch; undone together |
 | `from` | on `accept`, `reject` (and a rename or delete accepted from a proposal): the agent whose suggestion it was |
+| `sources`, `made`, `bulk`, `gone`, `trust` | where the text came from (below); since 0.15 |
+| `during` | on `observe` and `session`: the ids of the sessions under way |
 
 Optional fields are left out. Readers skip unparsable lines and lines with
 `v` above 1.
 
-* `read` events record the path only, and only when the device logs reads
-  (Settings → Agents; `log_reads` in [agent-state.md](agent-state.md)).
+* `read` events record the path and, in `before`, the version read. They are
+  kept for 30 days and never leave the device. Settings → Agents turns them
+  off (`read_log` in [agent-state.md](agent-state.md)) and erases them.
 * A rename with `update_links` logs a `write` for every note whose links it
   rewrote, in the rename's batch.
 * A revert (`job:revert`) logs `revert` for restored notes, `delete` for
@@ -55,3 +58,54 @@ Optional fields are left out. Readers skip unparsable lines and lines with
   device's, so revert finds each text by hash in this device's history,
   then among the texts the other device carried
   (`.quire/shared/agent/texts/`).
+
+## Where the text came from
+
+An entry that changes a note's text names the statements it made and removed.
+A statement's name is made from its words: [statements.md](statements.md).
+
+```json
+"sources": [{"uri":"quire://note/raw/page.md","version":"sha256:…","trust":"untrusted","read":true}],
+"made": ["s1_9f8e…", {"s":"s1_1a2b…","was":["s1_0011…"],"from":[{"i":0,"how":"copied","s":"s1_1a2b…"}]}],
+"gone": ["s1_0011…"]
+```
+
+| Field | Meaning |
+|---|---|
+| `sources` | what the change may rest on. `version` is the text the writer was given. `trust` is left out when trusted. `read: true`: Quire saw the writer read it, and it may stand behind everything in `made` |
+| `made` | the statements in the text after that weren't in the text before: a name, or an object when there is more to say |
+| `made[].was` | the statements before it that it continues (at least 60% of its words in common), or the untrusted ones in whose place it came (at most 8 of those) |
+| `made[].from` | the sources it rests on: `i` is a position in `sources`, `s` the source's own statement when known. `how` is `copied` (the same statement was in that source) or `declared` (the agent named the source). A reader keeps a link whose `how` it doesn't know |
+| `bulk` | more statements made, with neither `was` nor `from`: base64 (no padding) of the first 9 bytes of each name. Used above 16 of them |
+| `gone` | the statements before that aren't in the text after |
+| `trust` | `untrusted`: everything the entry made is, whatever its sources (an import) |
+
+| `op` | Meaning |
+|---|---|
+| `observe` | a change Quire saw but didn't make. `actor.kind` is `unknown`. Logged during a session, and outside one only for what it did to untrusted statements |
+| `carry` | nothing to undo: untrusted statements kept their mark through something else that isn't logged, such as the person's typing, or text whose folder or front matter marked it |
+| `check` | the person checked statements: `checked` is `[{"s": name, "cleared": [entry, …]}]`, an entry being `<device>:<at>`. `undoes` names a check that is taken back |
+| `session` | an agent's session began or ended (`phase`: `start`, `end`) |
+
+A session under way is `.quire/agent/sessions/<id>.json` (`id`, `agent`,
+`started`) and `<id>.notes` (each note's path and content hash at the start).
+Both are removed when it ends, or after 24 hours.
+
+**Trust of a statement.** It is untrusted when an entry that made it, or that
+made one it continues (`was`, followed back), has `trust: untrusted`, an
+untrusted source with `read` (unless the statement was `copied` from a trusted
+one), or an untrusted source linked to it. A `check`
+lifts that only when the person in the app on this device made it and its
+`cleared` names every such entry, so a new reason brings the mark back. A
+statement no entry made is `unknown` and trusted, unless an untrusted one left
+the note without an entry that says so. A statement under five words, or a
+front-matter field, is looked up in its own note only. A copy made from this
+note says nothing about this note. An entry by `job:revert` makes nothing: it brings
+statements back, and whoever made them first still did.
+
+Other devices' entries can make a statement untrusted, and say that one left
+the note, as on this device; they can't check one.
+Statement names are hashes of sentences, so nothing is logged for a locked
+note.
+
+Quire before 0.15 skips the new `op` values and ignores the new fields.

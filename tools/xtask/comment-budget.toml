@@ -6,7 +6,7 @@
 "apps/quire-cli" = 543
 "apps/quire-desktop" = 2826
 "apps/quire-sync-server" = 289
-"crates/quire-agent" = 1650
+"crates/quire-agent" = 1630
 "crates/quire-ai" = 578
 "crates/quire-app" = 5942
 "crates/quire-assistant" = 385
@@ -16,7 +16,7 @@
 "crates/quire-index" = 2105
 "crates/quire-intel" = 591
 "crates/quire-markdown" = 1386
-"crates/quire-mcp" = 1685
+"crates/quire-mcp" = 1680
 "crates/quire-pdf" = 146
 "crates/quire-plan" = 470
 "crates/quire-spell" = 281

@@ -121,8 +121,9 @@ in its shared copy from elsewhere are not passed on as its own.
 ## `ledger/<device>/<yyyy-mm>.jsonl`
 
 The lines of `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl`
-([ledger.md](ledger.md)) except `read` events, as written there, for this
-month and the two before. Above 4 MB the oldest lines are left out. Other
+([ledger.md](ledger.md)), every month, except `read` events and the trusted
+sources that only say what an agent read. A month above 4 MB goes on in
+`<yyyy-mm>.2.jsonl`, `<yyyy-mm>.3.jsonl` and so on. Other
 devices read it read-only (Activity, revert, who last changed a note).
 
 ## `texts/<device>/<yyyy-mm>.jsonl`

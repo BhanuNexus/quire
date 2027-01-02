@@ -129,6 +129,8 @@ pub struct ActorRef {
     pub label: String,
     /// `agent`, `job`, `import`, `human`.
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<String>,
 }
 
 /// One version of one file, as the server stores it.
@@ -452,7 +454,7 @@ mod tests {
 
     #[test]
     fn actors_travel_and_older_devices_ignore_them() {
-        let actor = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into() };
+        let actor = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into(), trust: None };
         let c = Content { path: "wiki/A.md".into(), deleted: false, text: "a".into(), from: "laptop".into(), at: 5, actor: Some(actor) };
         // What a 0.8 device decodes from a 0.9 revision's JSON.
         let json = serde_json::to_string(&c).unwrap();

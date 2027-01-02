@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use quire_intel::anchor::Anchor;
-use quire_vault::ContentHash;
+use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
@@ -27,6 +27,7 @@ pub enum ActorKind {
     Job,
     /// Content brought in from outside (URL capture, importers).
     Import,
+    Unknown,
 }
 
 /// What a client says about itself (MCP `clientInfo`). Never trusted for permissions.
@@ -130,6 +131,10 @@ impl Actor {
         Self::new(ActorKind::Import, format!("import:{source}"), source, Via::App, device)
     }
 
+    pub fn unknown(device: &str) -> Self {
+        Self::new(ActorKind::Unknown, "unknown", "Outside Quire", Via::App, device)
+    }
+
     pub fn is_human(&self) -> bool {
         self.kind == ActorKind::Human
     }
@@ -213,6 +218,13 @@ pub enum Trust {
     Untrusted,
 }
 
+impl Trust {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "the signature serde's skip_serializing_if calls")]
+    pub const fn is_trusted(&self) -> bool {
+        matches!(self, Self::Trusted)
+    }
+}
+
 /// What happened, in provenance and the ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -227,6 +239,10 @@ pub enum Op {
     Revert,
     Read,
     Batch,
+    Observe,
+    Carry,
+    Check,
+    Session,
 }
 
 /// A note or URL a change was derived from.
@@ -236,13 +252,39 @@ pub struct SourceRef {
     pub uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<ContentHash>,
+    #[serde(default, skip_serializing_if = "Trust::is_trusted")]
+    pub trust: Trust,
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub supports: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
     #[serde(flatten)]
     pub other: Other,
 }
 
 impl SourceRef {
     pub fn uri(uri: impl Into<String>) -> Self {
-        Self { uri: uri.into(), anchor: None, other: Other::new() }
+        Self { uri: uri.into(), anchor: None, version: None, trust: Trust::Trusted, supports: None, quote: None, other: Other::new() }
+    }
+
+    pub fn note(path: &NotePath) -> Self {
+        Self::uri(format!("quire://note/{}", quire_base::enc::percent_encode(path.as_str(), b"/")))
+    }
+
+    pub fn note_path(&self) -> Option<NotePath> {
+        self.uri.trim().strip_prefix("quire://note/").map(|p| NotePath::new(crate::store::percent_decode(p)))
+    }
+
+    #[must_use]
+    pub fn seen_reading(mut self) -> Self {
+        self.other.insert("read".into(), true.into());
+        self
+    }
+
+    pub fn was_read(&self) -> bool {
+        self.other.get("read").and_then(serde_json::Value::as_bool) == Some(true)
     }
 }
 

@@ -5829,6 +5829,7 @@ dependencies = [
  "quire-vault",
  "serde",
  "serde_json",
+ "similar",
  "strsim",
  "tempfile",
  "thiserror 2.0.31",

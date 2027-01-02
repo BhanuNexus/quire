@@ -81,7 +81,7 @@ invalidates approvals in flight. The `<vault-key>` is defined in
 ## `<config>/vaults/<vault-key>/state.toml` (read)
 
 The MCP server reads `approved_instructions = "sha256:…"` (whether
-`AGENTS.md` may be served) and `[agent] log_reads` (whether reads are
+`AGENTS.md` may be served) and `[agent] read_log` (whether reads are
 logged; on unless `false`). The file and its writer belong to WS-A.
 
 ## `.quire/cache/served/<hex>.md.gz` (vault, cache)

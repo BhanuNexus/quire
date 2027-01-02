@@ -98,6 +98,8 @@ pub(super) fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
+const UNTRUSTED: &str = "untrusted";
+
 impl VaultStore {
     pub fn new(vault: Vault) -> Self {
         let manifest = Manifest::open(&vault);
@@ -245,12 +247,21 @@ impl VaultStore {
             "agent" => quire_agent::ActorKind::Agent,
             "job" => quire_agent::ActorKind::Job,
             "import" => quire_agent::ActorKind::Import,
+            "unknown" => quire_agent::ActorKind::Unknown,
             _ => return,
         };
         let mut a = quire_agent::Actor::agent(actor.id.clone(), actor.label.clone(), quire_agent::Via::Sync, from);
         a.kind = kind;
         let now = crate::history_ops::now_ms();
-        let prov = quire_agent::Provenance::new(a, quire_agent::Op::Write, text, now);
+        let mut prov = quire_agent::Provenance::new(a, quire_agent::Op::Write, text, now);
+        if actor.trust.as_deref() == Some(UNTRUSTED) {
+            prov.trust = quire_agent::Trust::Untrusted;
+            let note = NotePath::new(path);
+            let before = self.vault.history(&note).first().and_then(|s| self.vault.read_snapshot(s).ok());
+            let agent =
+                quire_agent::AgentStore::open(&self.vault, crate::device::this_device(), std::sync::Arc::new(quire_agent::SystemClock));
+            agent.received_untrusted(&prov.actor, &note, before.as_deref(), text);
+        }
         crate::history_ops::keep_or_tell(&self.vault, &NotePath::new(path), text, now, Some(&prov.to_json()));
     }
 
@@ -579,7 +590,8 @@ impl LocalStore for VaultStore {
             return None;
         }
         let kind = serde_json::to_value(prov.actor.kind).ok()?.as_str()?.to_string();
-        Some(quire_sync::ActorRef { id: prov.actor.id, label: prov.actor.label, kind })
+        let trust = (!prov.trust.is_trusted()).then(|| UNTRUSTED.to_string());
+        Some(quire_sync::ActorRef { id: prov.actor.id, label: prov.actor.label, kind, trust })
     }
 
     fn incoming(&mut self, content: &quire_sync::Content) {

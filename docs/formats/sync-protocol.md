@@ -79,7 +79,9 @@ next to `path`, `text`, `from` and `at`:
 Present only when the version being sent is exactly what an agent, job or
 importer wrote (its history snapshot's provenance); absent for the person's
 own edits. A receiving 0.9 device records it as the provenance of the
-incoming version (`via: "sync"`); 0.8 devices ignore the field.
+incoming version (`via: "sync"`); 0.8 devices ignore the field. Since 0.15
+`actor` may hold `"trust": "untrusted"`, when that version is untrusted; the
+receiving device then marks it so. Absent says nothing about trust.
 
 ## `space.json` in a sync folder
 
