@@ -127,11 +127,19 @@ impl HistoryWriter {
 
     /// [`HistoryWriter::keep`] with provenance written next to the snapshot.
     pub(crate) fn keep_with(&self, vault: &Vault, path: &NotePath, text: &str, at: i64, force: bool, prov: Option<serde_json::Value>) {
-        let _ = self.tx.send(Job::Keep { vault: vault.clone(), path: path.clone(), text: text.to_string(), at, force, prov });
+        self.send(path, Job::Keep { vault: vault.clone(), path: path.clone(), text: text.to_string(), at, force, prov });
     }
 
     pub(crate) fn keep_first(&self, vault: &Vault, path: &NotePath, text: &str, at: i64) {
-        let _ = self.tx.send(Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
+        self.send(path, Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
+    }
+
+    /// Hand `job` to the writer's thread; one that ended is a version not kept.
+    fn send(&self, path: &NotePath, job: Job) {
+        if self.tx.send(job).is_err() {
+            let ended = Ok(Err("its thread ended; start Quire again".to_string()));
+            self.failure.lock().unwrap_or_else(PoisonError::into_inner).note(path, ended);
+        }
     }
 
     /// Wait until every version asked for so far is written.
@@ -325,6 +333,14 @@ mod tests {
         assert_eq!(with_prov[0].accepted_from.as_ref().map(|a| a.id.as_str()), Some("mcp:claude-code"));
         assert_eq!(with_prov[0].hash, quire_vault::ContentHash::of("from the agent\none\n"));
         assert_eq!(vault.read_snapshot(&h[0]).unwrap(), "from the agent\ntyped more one\n");
+    }
+
+    #[test]
+    fn a_version_asked_of_a_writer_that_ended_is_told() {
+        let writer = HistoryWriter { tx: unbounded().0, failure: Arc::default() };
+        let vault = Vault::in_memory(&[("N.md", "one")]);
+        writer.keep(&vault, &NotePath::new("N.md"), "one", 1, true);
+        assert!(writer.take_failure().is_some_and(|t| t.contains("“N”")));
     }
 
     /// Reliability scan item 10: a version that can't be written is told

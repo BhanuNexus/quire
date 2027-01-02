@@ -120,10 +120,13 @@ fn start(ws: &mut Workspace) {
     if cfg!(test) {
         listed();
     } else {
-        let _ = std::thread::Builder::new().name("quire-pdf-list".into()).spawn(move || {
+        let started = std::thread::Builder::new().name("quire-pdf-list".into()).spawn(move || {
             quire_index::background::lower_priority();
             listed();
         });
+        if let Err(e) = started {
+            ws.notify(NoticeLevel::Warn, format!("PDFs can't be searched until Quire starts again: {e}"));
+        }
     }
     ws.jobs.add(Box::new(PdfTextJob { queue: qrx, pending: VecDeque::new(), done: dtx, current: None }));
     ws.features.pdf.queue_tx = Some(qtx);
@@ -464,7 +467,7 @@ pub fn write_note(ws: &mut Workspace, path: &NotePath, text: &str) -> Result<(),
         let from = doc.byte_to_char(prefix);
         let to = doc.byte_to_char(old.len() - suffix);
         let tx = quire_text::Transaction::replace(from, to, text[prefix..text.len() - suffix].to_string());
-        doc.apply(tx, quire_text::EditKind::Other).map_err(|_| "The note couldn't be changed".to_string())?;
+        doc.apply(tx, quire_text::EditKind::Other).map_err(|e| format!("The note couldn't be changed: {e}"))?;
         let id = doc.id;
         ws.save(id);
     } else {

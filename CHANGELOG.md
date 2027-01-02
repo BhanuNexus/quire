@@ -18,6 +18,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** when the keys and settings sync checks against, or the list of deletes it holds back, can't be saved, the sync status now says so and the next pass tries again. Removing a device shows the new recovery key even when this computer can't keep the vault's new key.
 - **Sync:** stopping or setting up sync now fails with the reason when the old sync record can't be removed, instead of keeping sync set up after you stopped it, or never sending notes the old record counted as synced.
 - **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
+- **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
 
 ### Security
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
