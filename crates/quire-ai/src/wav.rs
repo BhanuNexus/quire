@@ -3,19 +3,27 @@
 
 pub const VOICE_RATE: u32 = 16_000;
 
+const FORMAT_PCM: u16 = 1;
+const FORMAT_FLOAT: u16 = 3;
+const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+const MONO: u16 = 1;
+const BYTES_PER_SAMPLE: u16 = 2;
+const HEADER_LEN: usize = 44;
+const FMT_CHUNK_LEN: u32 = 16;
+
 pub fn encode_pcm16(samples: &[f32], rate: u32) -> Vec<u8> {
     let data_len = u32::try_from(samples.len() * 2).unwrap_or(u32::MAX - 36);
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    let mut out = Vec::with_capacity(HEADER_LEN + samples.len() * 2);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&FMT_CHUNK_LEN.to_le_bytes());
+    out.extend_from_slice(&FORMAT_PCM.to_le_bytes());
+    out.extend_from_slice(&MONO.to_le_bytes());
     out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(BYTES_PER_SAMPLE)).to_le_bytes());
+    out.extend_from_slice(&BYTES_PER_SAMPLE.to_le_bytes());
+    out.extend_from_slice(&(BYTES_PER_SAMPLE * 8).to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for s in samples {
@@ -71,13 +79,15 @@ pub fn decode(bytes: &[u8]) -> Result<Audio, String> {
                 let channels = u16_at(bytes, body + 2).ok_or("truncated fmt")?;
                 let rate = u32_at(bytes, body + 4).ok_or("truncated fmt")?;
                 let bits = u16_at(bytes, body + 14).ok_or("truncated fmt")?;
-                let format = if format == 0xFFFE { u16_at(bytes, body + 24).ok_or("truncated fmt")? } else { format };
+                let sub_format = || u16_at(bytes, body + 24).ok_or("truncated fmt");
+                let format = if format == FORMAT_EXTENSIBLE { sub_format()? } else { format };
                 fmt = Some((format, channels, rate, bits));
             }
             b"data" => data = Some(&bytes[body..end]),
             _ => {}
         }
-        i = body + len + (len & 1);
+        let padding = len & 1;
+        i = body + len + padding;
     }
     let (format, channels, rate, bits) = fmt.ok_or("the WAV file has no format chunk")?;
     let data = data.ok_or("the WAV file has no audio")?;
@@ -97,17 +107,19 @@ pub fn decode(bytes: &[u8]) -> Result<Audio, String> {
         b => return Err(format!("unsupported WAV encoding (format {format}, {b} bits)")),
     };
     let frames = (data.len() / width / usize::from(channels)).min(MAX_SAMPLES);
-    let data = &data[..frames * width * usize::from(channels)];
+    let whole_frames = &data[..frames * width * usize::from(channels)];
     let frame: Vec<f32> = match (format, bits) {
-        (1, 16) => data.as_chunks::<2>().0.iter().map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0).collect(),
-        (1, 24) => data.as_chunks::<3>().0.iter().map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0).collect(),
-        (1, 32) => data
+        (FORMAT_PCM, 16) => whole_frames.as_chunks::<2>().0.iter().map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0).collect(),
+        (FORMAT_PCM, 24) => {
+            whole_frames.as_chunks::<3>().0.iter().map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0).collect()
+        }
+        (FORMAT_PCM, 32) => whole_frames
             .as_chunks::<4>()
             .0
             .iter()
             .map(|c| (f64::from(i32::from_le_bytes([c[0], c[1], c[2], c[3]])) / 2_147_483_648.0) as f32)
             .collect(),
-        (3, 32) => data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        (FORMAT_FLOAT, 32) => whole_frames.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         (f, b) => return Err(format!("unsupported WAV encoding (format {f}, {b} bits)")),
     };
     let ch = usize::from(channels);
@@ -174,7 +186,7 @@ mod tests {
         let mut b = Vec::new();
         b.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
         b.extend_from_slice(&40u32.to_le_bytes());
-        b.extend_from_slice(&0xFFFEu16.to_le_bytes());
+        b.extend_from_slice(&FORMAT_EXTENSIBLE.to_le_bytes());
         b.extend_from_slice(&2u16.to_le_bytes());
         b.extend_from_slice(&48_000u32.to_le_bytes());
         b.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
@@ -183,11 +195,12 @@ mod tests {
         b.extend_from_slice(&22u16.to_le_bytes());
         b.extend_from_slice(&32u16.to_le_bytes());
         b.extend_from_slice(&3u32.to_le_bytes());
-        b.extend_from_slice(&3u16.to_le_bytes());
+        b.extend_from_slice(&FORMAT_FLOAT.to_le_bytes());
         b.extend_from_slice(&[0; 14]);
         b.extend_from_slice(b"LIST");
-        b.extend_from_slice(&3u32.to_le_bytes());
-        b.extend_from_slice(&[1, 2, 3, 0]);
+        let (odd_chunk_len, padded_chunk) = (3u32, [1, 2, 3, 0]);
+        b.extend_from_slice(&odd_chunk_len.to_le_bytes());
+        b.extend_from_slice(&padded_chunk);
         b.extend_from_slice(b"data");
         b.extend_from_slice(&16u32.to_le_bytes());
         for f in frames {
@@ -218,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_headers_are_checked_and_resampling_is_capped() {
+    fn an_untrusted_header_cannot_ask_for_a_huge_buffer() {
         let data = [0u8; 400];
         for rate in [1, 100, 3_999, 384_001, u32::MAX] {
             assert!(decode(&wav(1, 1, rate, 16, &data)).unwrap_err().contains("sample rate"), "{rate}");
@@ -228,15 +241,15 @@ mod tests {
         assert!(decode(&wav(1, 33, 16_000, 16, &data)).unwrap_err().contains("channels"));
         assert!(decode(&wav(1, 1, 16_000, 8, &data)).is_err());
         assert!(decode(&wav(1, 1, 16_000, 0, &data)).is_err());
-        let mut short = wav(1, 1, 16_000, 16, &data);
-        short[16..20].copy_from_slice(&8u32.to_le_bytes());
-        assert!(decode(&short).is_err());
-        let mut long = wav(1, 2, 16_000, 16, &[0u8; 7]);
-        let at = long.len() - 7 - 4;
-        long[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(decode(&long).unwrap().samples.len(), 1);
+        let mut short_format_chunk = wav(1, 1, 16_000, 16, &data);
+        short_format_chunk[16..20].copy_from_slice(&8u32.to_le_bytes());
+        assert!(decode(&short_format_chunk).is_err());
+        let mut claims_too_much = wav(1, 2, 16_000, 16, &[0u8; 7]);
+        let at = claims_too_much.len() - 7 - 4;
+        claims_too_much[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode(&claims_too_much).unwrap().samples.len(), 1, "only whole frames that are there");
         assert_eq!(resample_at_most(&[0.0; 10], 1, 48_000, 1_000_000).len(), 480_000, "within the cap it is exact");
-        assert_eq!(resample_at_most(&vec![0.0; 10_000], 1, 48_000, 1_000_000).len(), 1_000_000);
+        assert_eq!(resample_at_most(&vec![0.0; 10_000], 1, 48_000, 1_000_000).len(), 1_000_000, "capped however far apart the rates are");
     }
 
     #[test]

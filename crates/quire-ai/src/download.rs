@@ -212,10 +212,14 @@ pub struct Downloader {
     grace: Duration,
 }
 
-const MIN_RATE: u64 = 32 * 1024;
+const MIN_BYTES_PER_SECOND: u64 = 32 * 1024;
 const GRACE: Duration = Duration::from_mins(10);
 
+const ALREADY_HAS_EVERY_BYTE: u16 = 416;
 const LOCAL_REDIRECTS: usize = 10;
+const TRIES_WHEN_THE_HASH_IS_WRONG: usize = 2;
+const RATE_MEASURED_EVERY_S: f64 = 0.5;
+const RATE_SETTLES_AFTER_S: f64 = 1.5;
 
 fn redirect_target(from: &str, location: &str) -> Option<String> {
     let lower = location.get(..8).unwrap_or(location).to_ascii_lowercase();
@@ -262,7 +266,7 @@ impl Downloader {
             total: None,
         };
         let agent = quire_base::net::agent("models", timeouts, Redirects::Follow(10));
-        Self { agent, mirror: mirror.to_string(), min_rate: MIN_RATE, grace: GRACE }
+        Self { agent, mirror: mirror.to_string(), min_rate: MIN_BYTES_PER_SECOND, grace: GRACE }
     }
 
     fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
@@ -340,7 +344,7 @@ impl Downloader {
         let dir = models.join(&entry.id);
         std::fs::create_dir_all(&dir)?;
         let part = dir.join(format!("{}.part", f.name));
-        for attempt in 0..2 {
+        for _ in 0..TRIES_WHEN_THE_HASH_IS_WRONG {
             match self.stream_to(&part, f, ctl, progress) {
                 Ok(()) => {}
                 Err(DownloadError::Gone { .. }) => {
@@ -357,9 +361,6 @@ impl Downloader {
                 return place(entry, f, &part, models);
             }
             let _ = std::fs::remove_file(&part);
-            if attempt == 1 {
-                return Err(DownloadError::Checksum { model: entry.display_name().to_string(), file: f.name.clone() });
-            }
         }
         Err(DownloadError::Checksum { model: entry.display_name().to_string(), file: f.name.clone() })
     }
@@ -387,9 +388,7 @@ impl Downloader {
                 have = 0;
                 File::create(part)?
             }
-            416 => {
-                return Ok(());
-            }
+            ALREADY_HAS_EVERY_BYTE => return Ok(()),
             404 | 410 => return Err(DownloadError::Gone { model: String::new(), file: f.name.clone() }),
             _ => return Err(DownloadError::Http(format!("HTTP {status} from {}", host_of(&url)))),
         };
@@ -496,10 +495,10 @@ impl Meter {
     fn add(&mut self, done: u64) -> f64 {
         let now = Instant::now();
         let dt = now.duration_since(self.last.0).as_secs_f64();
-        if dt >= 0.5 {
+        if dt >= RATE_MEASURED_EVERY_S {
             let r = done.saturating_sub(self.last.1) as f64 / dt;
-            self.rate =
-                if now.duration_since(self.start).as_secs_f64() < 1.5 || self.rate == 0.0 { r } else { 0.6f64.mul_add(self.rate, 0.4 * r) };
+            let just_started = now.duration_since(self.start).as_secs_f64() < RATE_SETTLES_AFTER_S || self.rate == 0.0;
+            self.rate = if just_started { r } else { 0.6f64.mul_add(self.rate, 0.4 * r) };
             self.last = (now, done);
         }
         self.rate
@@ -529,11 +528,10 @@ pub fn install_from_files_if(
         let r = (|| -> Result<Option<(String, String)>, DownloadError> {
             let hash = sha256_file(p)?;
             let found = catalog.models.iter().find_map(|e| {
-                e.files.iter().find(|f| f.is_pinned() && f.sha256 == hash).map(|f| (e, f)).or_else(|| {
-                    (e.purpose == Purpose::Engine && e.other.get(BINARY_SHA256).and_then(toml::Value::as_str) == Some(hash.as_str()))
-                        .then(|| e.files.first().map(|f| (e, f)))
-                        .flatten()
-                })
+                let unpacked_engine =
+                    e.purpose == Purpose::Engine && e.other.get(BINARY_SHA256).and_then(toml::Value::as_str) == Some(hash.as_str());
+                let listed = e.files.iter().find(|f| f.is_pinned() && f.sha256 == hash);
+                listed.or_else(|| unpacked_engine.then(|| e.files.first()).flatten()).map(|f| (e, f))
             });
             let Some((entry, f)) = found else { return Ok(None) };
             accept(entry).map_err(DownloadError::Refused)?;
@@ -627,13 +625,14 @@ mod tests {
         ] {
             assert!(!local_http(url), "{url}");
         }
-        let d = Downloader::new("http://models.invalid");
+        let http_mirror_that_never_resolves = "http://models.invalid";
+        let d = Downloader::new(http_mirror_that_never_resolves);
         let dir = tempfile::tempdir().unwrap();
         let f = CatalogFile { name: "m".into(), url: "https://huggingface.co/a/b/resolve/c/m".into(), sha256: "a".repeat(64), size: 10 };
         let err = d.stream_to(&dir.path().join("m.part"), &f, &Control::new(), &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("https only"), "{err}");
         let err = d.get("http://example.invalid/x").call().unwrap_err();
-        assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "{err}");
+        assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "ureq applies this to every hop: {err}");
     }
 
     #[test]
@@ -692,8 +691,8 @@ mod tests {
             })
             .unwrap();
         let mut d = Downloader::new("");
-        d.min_rate = 1 << 20;
-        d.grace = Duration::ZERO;
+        (d.min_rate, d.grace) = (1 << 20, Duration::ZERO);
+        assert_eq!(time_allowed(1000, d.min_rate, d.grace), Duration::ZERO);
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("m.part");
         let f = CatalogFile { name: "m".into(), url: format!("http://127.0.0.1:{port}/m"), sha256: "a".repeat(64), size: 1000 };
@@ -702,7 +701,7 @@ mod tests {
         let kept = std::fs::metadata(&part).unwrap().len();
         assert!((1..1000).contains(&kept), "kept {kept} bytes");
         server.join().unwrap();
-        assert_eq!(time_allowed(1 << 30, MIN_RATE, GRACE), GRACE + Duration::from_secs(32 * 1024));
+        assert_eq!(time_allowed(1 << 30, MIN_BYTES_PER_SECOND, GRACE), GRACE + Duration::from_secs(32 * 1024));
     }
 
     #[test]

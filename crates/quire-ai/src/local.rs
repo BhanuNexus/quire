@@ -42,7 +42,7 @@ impl FileCheck {
     }
 }
 
-fn check_files(check: Option<&FileCheck>, engine: &Engine, spec: &LoadParams) -> Result<(), EngineError> {
+fn check_files_unless_loaded(check: Option<&FileCheck>, engine: &Engine, spec: &LoadParams) -> Result<(), EngineError> {
     let Some(c) = check else { return Ok(()) };
     if engine.snapshot().loaded.iter().any(|m| m.model == spec.model) {
         return Ok(());
@@ -56,7 +56,7 @@ pub fn load_params(entry: &CatalogEntry, kind: ModelKind, setup: &LocalSetup) ->
         path: setup.models_dir.join(&entry.id).to_string_lossy().into_owned(),
         sha256: entry.files.first().map_or_default(|f| f.sha256.clone()),
         kind,
-        ctx: 8192,
+        ctx: CONTEXT_TOKENS,
         idle_unload_s: setup.idle_unload_s,
         threads: setup.threads,
         gpu: setup.gpu.clone(),
@@ -79,6 +79,12 @@ struct F16Cache {
 }
 
 const MAGIC: &[u8; 4] = b"QVF1";
+const KEY_LEN: usize = 8;
+const TEXTS_PER_REQUEST: usize = 64;
+const SAVE_AFTER_NEW_VECTORS: usize = 2000;
+const CONTEXT_TOKENS: u32 = 8192;
+const PDF_DPI: u32 = 200;
+const OCR_CACHE_FORMAT: u64 = 1;
 
 impl F16Cache {
     fn open(path: Option<PathBuf>, model: &str) -> Self {
@@ -93,10 +99,10 @@ impl F16Cache {
         }
         c.dims = dims;
         let mut i = 8 + mlen;
-        let rec = 8 + dims * 2;
+        let rec = KEY_LEN + dims * 2;
         while i + rec <= rest.len() {
-            let key = u64::from_le_bytes(rest[i..i + 8].try_into().unwrap_or([0; 8]));
-            let v = rest[i + 8..i + rec].as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes([b[0], b[1]])).collect();
+            let key = u64::from_le_bytes(rest[i..i + KEY_LEN].try_into().unwrap_or([0; 8]));
+            let v = rest[i + KEY_LEN..i + rec].as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes([b[0], b[1]])).collect();
             c.map.insert(key, v);
             i += rec;
         }
@@ -135,12 +141,13 @@ impl F16Cache {
         if self.unsaved == 0 || self.dims == 0 {
             return;
         }
-        if self.used.len() * 2 >= self.map.len() {
+        let most_were_used = self.used.len() * 2 >= self.map.len();
+        if most_were_used {
             let used = std::mem::take(&mut self.used);
             self.map.retain(|k, _| used.contains(k));
             self.used = used;
         }
-        let mut out = Vec::with_capacity(16 + self.model.len() + self.map.len() * (8 + self.dims * 2));
+        let mut out = Vec::with_capacity(16 + self.model.len() + self.map.len() * (KEY_LEN + self.dims * 2));
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&u32::try_from(self.dims).unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&u32::try_from(self.model.len()).unwrap_or(0).to_le_bytes());
@@ -194,9 +201,9 @@ impl LocalEmbedder {
             keys.iter().map(|k| c.get(*k)).collect()
         };
         let missing: Vec<usize> = (0..texts.len()).filter(|&i| out[i].is_none()).collect();
-        for batch in missing.chunks(64) {
+        for batch in missing.chunks(TEXTS_PER_REQUEST) {
             let batch_texts: Vec<&str> = batch.iter().map(|&i| texts[i]).collect();
-            check_files(self.files.as_ref(), &self.engine, &self.spec)?;
+            check_files_unless_loaded(self.files.as_ref(), &self.engine, &self.spec)?;
             let vecs = self.engine.with_model(&self.spec, |e| {
                 let params = json!({ "model": self.spec.model, "texts": batch_texts, "normalize": true, "prefix": prefix });
                 let r = e.call(method::EMBED, params, None, &mut |_| {}, Duration::from_mins(2))?;
@@ -210,7 +217,7 @@ impl LocalEmbedder {
                 c.put(keys[i], &v);
                 out[i] = Some(v);
             }
-            if c.unsaved >= 2000 {
+            if c.unsaved >= SAVE_AFTER_NEW_VECTORS {
                 c.save();
             }
         }
@@ -342,10 +349,10 @@ impl ChatModel for LocalChat {
             "json": req.json,
         });
         self.room_to_load()?;
-        check_files(self.files.as_ref(), &self.engine, &self.spec).map_err(llm_error)?;
-        let mut emitted = false;
+        check_files_unless_loaded(self.files.as_ref(), &self.engine, &self.spec).map_err(llm_error)?;
+        let mut reply_started = false;
         let r = self.engine.with_model(&self.spec, |e| {
-            if emitted {
+            if reply_started {
                 return Err(EngineError::Failed("the engine stopped in the middle of the reply".into()));
             }
             e.call(
@@ -354,13 +361,13 @@ impl ChatModel for LocalChat {
                 Some(cancel),
                 &mut |ev| {
                     if let Some(t) = ev["delta"].as_str() {
-                        emitted = true;
+                        reply_started = true;
                         sink(ChatEvent::Text { text: t.to_string() });
                     } else if let Some(r) = ev.get("reading") {
                         let n = |k: &str| u32::try_from(r[k].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
                         sink(ChatEvent::Reading { done: n("done"), total: n("of") });
                     } else if let Some(c) = ev.get("tool_call") {
-                        emitted = true;
+                        reply_started = true;
                         sink(ChatEvent::ToolUse {
                             id: c["id"].as_str().unwrap_or_default().to_string(),
                             name: c["name"].as_str().unwrap_or_default().to_string(),
@@ -400,12 +407,12 @@ impl LocalOcr {
     }
 
     pub fn pdf_page(&self, path: &Path, page: u32, cancel: &CancelFlag) -> Result<Vec<OcrLine>, EngineError> {
-        let pdf = PdfPage { path: path.to_string_lossy().into_owned(), page, dpi: 200 };
+        let pdf = PdfPage { path: path.to_string_lossy().into_owned(), page, dpi: PDF_DPI };
         self.run(&json!({ "model_set": self.spec.model, "pdf": pdf }), cancel)
     }
 
     fn run(&self, params: &Value, cancel: &CancelFlag) -> Result<Vec<OcrLine>, EngineError> {
-        check_files(self.files.as_ref(), &self.engine, &self.spec)?;
+        check_files_unless_loaded(self.files.as_ref(), &self.engine, &self.spec)?;
         self.engine.with_model(&self.spec, |e| {
             let r = e.call(method::OCR, params.clone(), Some(cancel), &mut |_| {}, Duration::from_mins(2))?;
             serde_json::from_value::<OcrResult>(r).map(|r| r.lines).map_err(|e| EngineError::Failed(format!("bad OCR reply: {e}")))
@@ -430,7 +437,7 @@ impl LocalTranscriber {
 
     pub fn transcribe(&self, wav: &Path, language: &str, cancel: &CancelFlag) -> Result<TranscribeResult, EngineError> {
         let params = json!({ "model": self.spec.model, "audio_path": wav.to_string_lossy(), "language": language });
-        check_files(self.files.as_ref(), &self.engine, &self.spec)?;
+        check_files_unless_loaded(self.files.as_ref(), &self.engine, &self.spec)?;
         self.engine.with_model(&self.spec, |e| {
             if e.protocol().is_some_and(|p| p < TRANSCRIBE_SINCE) {
                 return Err(EngineError::Failed("this engine can't transcribe; download the engine again in Settings → AI".into()));
@@ -465,14 +472,14 @@ pub fn read_ocr_cache(path: &Path, model: &str) -> Option<Vec<String>> {
     let mut s = String::new();
     std::fs::File::open(path).ok()?.read_to_string(&mut s).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
-    if v["format"].as_u64()? > 1 || v["model"].as_str()? != model {
+    if v["format"].as_u64()? > OCR_CACHE_FORMAT || v["model"].as_str()? != model {
         return None;
     }
     Some(v["pages"].as_array()?.iter().map(|p| p.as_str().unwrap_or_default().to_string()).collect())
 }
 
 pub fn write_ocr_cache(path: &Path, model: &str, pages: &[String]) -> std::io::Result<()> {
-    let text = json!({ "format": 1, "model": model, "pages": pages }).to_string();
+    let text = json!({ "format": OCR_CACHE_FORMAT, "model": model, "pages": pages }).to_string();
     quire_base::fs::write_atomic(path, text.as_bytes(), quire_base::fs::Options::STATE)
 }
 

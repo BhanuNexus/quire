@@ -19,6 +19,13 @@ pub const ENGINE_BIN: &str = if cfg!(windows) { "quire-ai-engine.exe" } else { "
 
 pub const MAX_RESTARTS: u32 = 2;
 
+const START_WITHIN: Duration = Duration::from_secs(20);
+const LOAD_WITHIN: Duration = Duration::from_mins(10);
+const STOP_WITHIN: Duration = Duration::from_millis(500);
+const END_A_CANCELLED_REQUEST_WITHIN: Duration = Duration::from_secs(5);
+const HELLO_ID: u64 = 0;
+const STDERR_LINES_KEPT: usize = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
     NotInstalled,
@@ -87,7 +94,7 @@ struct Proc {
     pending: Arc<Mutex<HashMap<u64, Sender<Reply>>>>,
     alive: Arc<AtomicBool>,
     stderr: Arc<Mutex<VecDeque<String>>>,
-    loaded: HashMap<String, String>,
+    loaded_sha256_by_model: HashMap<String, String>,
     hello: Option<HelloResult>,
 }
 
@@ -229,7 +236,7 @@ impl Engine {
             let req = Request { id: 0, method: method::SHUTDOWN.into(), params: json!({}) };
             let _ = writeln!(p.stdin, "{}", serde_json::to_string(&req).unwrap_or_default());
             let _ = p.stdin.flush();
-            let deadline = Instant::now() + Duration::from_millis(500);
+            let deadline = Instant::now() + STOP_WITHIN;
             while Instant::now() < deadline {
                 if matches!(p.child.try_wait(), Ok(Some(_))) {
                     break;
@@ -250,7 +257,7 @@ impl Engine {
             match f(self) {
                 Err(EngineError::Refused { code: code::MODEL_NOT_LOADED, .. }) if attempt == 0 => {
                     if let Some(p) = lock(&self.shared.proc).as_mut() {
-                        p.loaded.remove(&spec.model);
+                        p.loaded_sha256_by_model.remove(&spec.model);
                     }
                 }
                 other => return other,
@@ -262,16 +269,16 @@ impl Engine {
     fn ensure_loaded(&self, spec: &LoadParams) -> Result<(), EngineError> {
         {
             let mut guard = lock(&self.shared.proc);
-            self.ensure_running(&mut guard, Duration::from_secs(20))?;
-            if guard.as_ref().is_some_and(|p| p.loaded.get(&spec.model) == Some(&spec.sha256)) {
+            self.ensure_running(&mut guard, START_WITHIN)?;
+            if guard.as_ref().is_some_and(|p| p.loaded_sha256_by_model.get(&spec.model) == Some(&spec.sha256)) {
                 return Ok(());
             }
         }
         let params = serde_json::to_value(spec).unwrap_or_default();
-        let r = self.call(method::LOAD, params, None, &mut |_| {}, Duration::from_mins(10))?;
+        let r = self.call(method::LOAD, params, None, &mut |_| {}, LOAD_WITHIN)?;
         let mem = r["mem_bytes"].as_u64().unwrap_or(0);
         if let Some(p) = lock(&self.shared.proc).as_mut() {
-            p.loaded.insert(spec.model.clone(), spec.sha256.clone());
+            p.loaded_sha256_by_model.insert(spec.model.clone(), spec.sha256.clone());
         }
         let mut s = lock(&self.shared.snapshot);
         s.loaded.retain(|m| m.model != spec.model);
@@ -285,7 +292,7 @@ impl Engine {
         }
         let _ = self.call(method::UNLOAD, json!({ "model": model }), None, &mut |_| {}, Duration::from_secs(10));
         if let Some(p) = lock(&self.shared.proc).as_mut() {
-            p.loaded.remove(model);
+            p.loaded_sha256_by_model.remove(model);
         }
         lock(&self.shared.snapshot).loaded.retain(|m| m.model != model);
     }
@@ -302,7 +309,7 @@ impl Engine {
         let (tx, rx) = channel();
         {
             let mut guard = lock(&self.shared.proc);
-            self.ensure_running(&mut guard, Duration::from_secs(20))?;
+            self.ensure_running(&mut guard, START_WITHIN)?;
             let p = guard.as_mut().ok_or(EngineError::NotInstalled)?;
             lock(&p.pending).insert(id, tx);
             let line = serde_json::to_string(&Request { id, method: method_name.into(), params }).unwrap_or_default();
@@ -328,22 +335,7 @@ impl Engine {
         loop {
             if cancel.is_some_and(CancelFlag::is_cancelled) {
                 self.send_cancel(id);
-                let shared = Arc::clone(&self.shared);
-                std::thread::Builder::new()
-                    .name("quire-ai-cancel".into())
-                    .spawn(move || {
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        loop {
-                            match rx.recv_timeout(Duration::from_millis(100)) {
-                                Ok(r) if r.event.is_none() => return,
-                                Ok(_) | Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
-                                Err(RecvTimeoutError::Disconnected) => return,
-                                _ => break,
-                            }
-                        }
-                        kill_proc(&shared);
-                    })
-                    .expect("the system starts a thread");
+                self.restart_unless_the_request_ends(rx);
                 return Err(EngineError::Cancelled);
             }
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -375,6 +367,25 @@ impl Engine {
                 }
             }
         }
+    }
+
+    fn restart_unless_the_request_ends(&self, rx: Receiver<Reply>) {
+        let shared = Arc::clone(&self.shared);
+        std::thread::Builder::new()
+            .name("quire-ai-cancel".into())
+            .spawn(move || {
+                let deadline = Instant::now() + END_A_CANCELLED_REQUEST_WITHIN;
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(r) if r.event.is_none() => return,
+                        Ok(_) | Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        _ => break,
+                    }
+                }
+                kill_proc(&shared);
+            })
+            .expect("the system starts a thread");
     }
 
     fn send_cancel(&self, id: u64) {
@@ -416,10 +427,10 @@ impl Engine {
             {
                 return Ok(h.clone());
             }
-            let clean = matches!(p.child.try_wait(), Ok(Some(s)) if s.success()) || matches!(p.child.wait(), Ok(s) if s.success());
+            let idle_exit = matches!(p.child.try_wait(), Ok(Some(s)) if s.success()) || matches!(p.child.wait(), Ok(s) if s.success());
             let tail = lock(&p.stderr).iter().cloned().collect::<Vec<_>>().join(" ");
             **guard = None;
-            if !clean {
+            if !idle_exit {
                 self.count_crash(if tail.is_empty() { "it stopped unexpectedly" } else { &tail });
             }
         }
@@ -432,18 +443,18 @@ impl Engine {
         Self::verify(&path, cfg.sha256.as_deref(), cfg.source)?;
         let mut p = spawn(&path, cfg.threads, &cfg.env)?;
         let hello = Request {
-            id: 0,
+            id: HELLO_ID,
             method: method::HELLO.into(),
             params: serde_json::to_value(HelloParams { app_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION })
                 .unwrap_or_default(),
         };
         let (tx, rx) = channel();
-        lock(&p.pending).insert(0, tx);
+        lock(&p.pending).insert(HELLO_ID, tx);
         writeln!(p.stdin, "{}", serde_json::to_string(&hello).unwrap_or_default())
             .and_then(|()| p.stdin.flush())
             .map_err(|e| EngineError::Failed(e.to_string()))?;
         let reply = rx.recv_timeout(timeout);
-        lock(&p.pending).remove(&0);
+        lock(&p.pending).remove(&HELLO_ID);
         let Ok(reply) = reply else {
             let tail = lock(&p.stderr).iter().cloned().collect::<Vec<_>>().join(" ");
             let _ = p.child.kill();
@@ -521,12 +532,12 @@ fn kill_proc(shared: &Shared) {
     clippy::disallowed_methods,
     reason = "starts the on-device AI engine, a Quire binary the person installed (P6: only when AI is turned on)"
 )]
-fn command(path: &Path) -> Command {
+fn command_at_low_priority(path: &Path) -> Command {
     #[cfg(unix)]
     {
         if let Some(nice) = ["/usr/bin/nice", "/bin/nice"].iter().map(Path::new).find(|p| p.is_file()) {
             let mut c = Command::new(nice);
-            c.arg("-n").arg("10").arg(path);
+            c.arg("-n").arg(NICENESS).arg(path);
             return c;
         }
         Command::new(path)
@@ -545,6 +556,9 @@ fn command(path: &Path) -> Command {
         Command::new(path)
     }
 }
+
+#[cfg(unix)]
+const NICENESS: &str = "10";
 
 type SpawnRequest = (Command, Sender<std::io::Result<Child>>);
 
@@ -577,11 +591,16 @@ pub fn spawn_command(mut cmd: Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
+fn hang_up_on_everyone_still_waiting(pending: &Mutex<HashMap<u64, Sender<Reply>>>) {
+    lock(pending).clear();
+}
+
 fn spawn(path: &Path, threads: u32, env: &[(String, String)]) -> Result<Proc, EngineError> {
-    let mut cmd = command(path);
+    let mut cmd = command_at_low_priority(path);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     if threads > 0 {
-        cmd.env("RAYON_NUM_THREADS", threads.to_string()).env("CANDLE_NUM_THREADS", threads.to_string());
+        const CANDLE_THREAD_VARS: [&str; 2] = ["RAYON_NUM_THREADS", "CANDLE_NUM_THREADS"];
+        cmd.envs(CANDLE_THREAD_VARS.map(|name| (name, threads.to_string())));
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn_command(cmd).map_err(|e| EngineError::Failed(e.to_string()))?;
@@ -610,7 +629,7 @@ fn spawn(path: &Path, threads: u32, env: &[(String, String)]) -> Result<Proc, En
                     }
                 }
                 alive.store(false, Ordering::Release);
-                lock(&pending).clear();
+                hang_up_on_everyone_still_waiting(&pending);
             })
             .map_err(|e| EngineError::Failed(e.to_string()))?;
     }
@@ -621,13 +640,13 @@ fn spawn(path: &Path, threads: u32, env: &[(String, String)]) -> Result<Proc, En
                 let Ok(line) = line else { break };
                 let mut t = lock(&tail);
                 t.push_back(line.chars().take(300).collect());
-                while t.len() > 4 {
+                while t.len() > STDERR_LINES_KEPT {
                     t.pop_front();
                 }
             }
         });
     }
-    Ok(Proc { child, stdin, pending, alive, stderr: tail, loaded: HashMap::new(), hello: None })
+    Ok(Proc { child, stdin, pending, alive, stderr: tail, loaded_sha256_by_model: HashMap::new(), hello: None })
 }
 
 #[cfg(test)]
@@ -639,12 +658,12 @@ mod tests {
     fn the_engine_starts_at_its_own_priority_from_a_lowered_thread() {
         let Some(nice) = ["/usr/bin/nice", "/bin/nice"].into_iter().map(Path::new).find(|p| p.is_file()) else { return };
         let niceness = |via_spawner: bool| {
-            let mut cmd = command(nice);
+            let mut cmd = command_at_low_priority(nice);
             cmd.stdout(Stdio::piped());
             let child = if via_spawner { spawn_command(cmd) } else { cmd.spawn() }.unwrap();
             String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
         };
-        let normal = niceness(false);
+        let from_a_normal_thread = niceness(false);
         prepare_spawner();
         let (lowered, ours) = std::thread::spawn(move || {
             quire_index::background::lower_priority();
@@ -653,7 +672,7 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(lowered, "19", "started in place, the engine inherits the job's priority");
-        assert_eq!(ours, normal);
+        assert_eq!(ours, from_a_normal_thread);
     }
 
     #[test]
@@ -666,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn the_binary_is_hashed_at_every_start() {
+    fn a_swapped_binary_is_refused_even_with_its_old_modification_time() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("quire-ai-engine");
         std::fs::write(&bin, b"the engine that was downloaded").unwrap();
@@ -694,7 +713,7 @@ mod tests {
         std::fs::write(app.join(ENGINE_BIN), b"bundled").unwrap();
         assert_eq!(find(), Some(EngineSource::Bundled), "an engine next to the app wins over a downloaded one");
         std::fs::write(&from_env, b"mine").unwrap();
-        assert_eq!(find(), Some(EngineSource::Override));
+        assert_eq!(find(), Some(EngineSource::Override), "QUIRE_AI_ENGINE wins over both");
     }
 
     #[test]
@@ -728,9 +747,9 @@ mod tests {
         let e = Engine::new(cfg(&"0".repeat(64)));
         let Err(EngineError::GaveUp(why)) = e.hello(Duration::from_secs(5)) else { panic!("a wrong engine must be refused") };
         assert!(why.contains("Reinstall Quire"), "{why}");
-        assert!(!ran.exists(), "it was started");
+        assert!(!ran.exists(), "the refused engine was started");
         let e = Engine::new(cfg(&good));
         assert!(matches!(e.hello(Duration::from_secs(5)), Err(EngineError::Failed(_))));
-        assert!(ran.exists(), "it wasn't started");
+        assert!(ran.exists(), "the packaged engine wasn't started");
     }
 }

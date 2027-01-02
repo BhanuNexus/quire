@@ -14,8 +14,8 @@ pub fn available_bytes() -> Option<u64> {
 }
 
 pub fn parse_mem_available(info: &str) -> Option<u64> {
-    let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
-    kb.checked_mul(1024)
+    let kib: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    kib.checked_mul(1024)
 }
 
 pub fn parse_free_physical_kb(out: &str) -> Option<u64> {
@@ -23,9 +23,10 @@ pub fn parse_free_physical_kb(out: &str) -> Option<u64> {
 }
 
 fn windows_free() -> Option<u64> {
+    const FREE_MEMORY_IN_KIB: &str = "(Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory";
     #[expect(clippy::disallowed_methods, reason = "reads free memory on Windows (PowerShell), with fixed arguments")]
     let mut cmd = std::process::Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory"])
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", FREE_MEMORY_IN_KIB])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
@@ -65,7 +66,7 @@ mod tests {
         assert_eq!(parse_mem_available("MemTotal: 1 kB\n"), None);
         assert_eq!(parse_free_physical_kb("\r\n 2097152\r\n"), Some(2_097_152 * 1024));
         assert_eq!(parse_free_physical_kb("nope"), None);
-        assert!(check_room("Qwen 3.5 4B", 3300, Some(3_900_000_000)).is_ok());
+        assert!(check_room("Qwen 3.5 4B", 3300, Some(3_900_000_000)).is_ok(), "3.3 GB and 0.5 GB of room");
         assert_eq!(
             check_room("Qwen 3.5 4B", 3300, Some(2_100_000_000)).unwrap_err(),
             "Not enough free memory for Qwen 3.5 4B (needs about 3.3 GB, 2.1 GB free). Close some programs and try again."

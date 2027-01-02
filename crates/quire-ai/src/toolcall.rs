@@ -26,12 +26,12 @@ pub fn is_unparsed(input: &Value) -> bool {
     input.get(UNPARSED).is_some()
 }
 
-pub fn read_calls(body: &str, closed: bool) -> Result<Vec<ToolCall>, BadCall> {
+pub fn read_calls(body: &str, closed_by_the_model: bool) -> Result<Vec<ToolCall>, BadCall> {
     let body = strip_fence(body.trim());
     if body.is_empty() {
         return Err(BadCall::new("the tool call was empty"));
     }
-    let values = values(body, closed)?;
+    let values = values(body, closed_by_the_model)?;
     let mut calls = Vec::new();
     for v in values {
         match v {
@@ -78,7 +78,7 @@ fn call(v: Value) -> Result<ToolCall, BadCall> {
     Ok(ToolCall { name, arguments })
 }
 
-pub fn read_xml_calls(body: &str, closed: bool, tools: &[Value]) -> Result<Vec<ToolCall>, BadCall> {
+pub fn read_xml_calls(body: &str, closed_by_the_model: bool, tools: &[Value]) -> Result<Vec<ToolCall>, BadCall> {
     let mut rest = body.trim();
     let mut calls = Vec::new();
     while !rest.is_empty() {
@@ -99,7 +99,7 @@ pub fn read_xml_calls(body: &str, closed: bool, tools: &[Value]) -> Result<Vec<T
                 break;
             }
             if rest.is_empty() {
-                if closed {
+                if closed_by_the_model {
                     break;
                 }
                 return Err(BadCall::new(format!("the call of {name} has no </function>")));
@@ -113,8 +113,7 @@ pub fn read_xml_calls(body: &str, closed: bool, tools: &[Value]) -> Result<Vec<T
             let Some(close) = body.find("</parameter>") else {
                 return Err(BadCall::new(format!("the parameter {key} of {name} has no </parameter>")));
             };
-            let raw = body[..close].strip_prefix('\n').unwrap_or(&body[..close]);
-            let raw = raw.strip_suffix('\n').unwrap_or(raw);
+            let raw = without_the_templates_newlines(&body[..close]);
             let kind = schema.and_then(|s| s[key.as_str()]["type"].as_str()).unwrap_or("string");
             let value = match kind {
                 "integer" | "number" | "boolean" | "object" | "array" | "null" => serde_json::from_str(raw.trim())
@@ -134,6 +133,11 @@ pub fn read_xml_calls(body: &str, closed: bool, tools: &[Value]) -> Result<Vec<T
     Ok(calls)
 }
 
+fn without_the_templates_newlines(value: &str) -> &str {
+    let value = value.strip_prefix('\n').unwrap_or(value);
+    value.strip_suffix('\n').unwrap_or(value)
+}
+
 fn strip_fence(s: &str) -> &str {
     let Some(rest) = s.strip_prefix("```") else { return s };
     let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
@@ -141,25 +145,26 @@ fn strip_fence(s: &str) -> &str {
     rest.trim()
 }
 
-fn values(s: &str, closed: bool) -> Result<Vec<Value>, BadCall> {
+fn values(s: &str, closed_by_the_model: bool) -> Result<Vec<Value>, BadCall> {
     if let Ok(v) = serde_json::from_str::<Value>(s) {
         return Ok(vec![v]);
     }
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(start) = rest.find(['{', '[']) {
-        let (seg, complete) = balanced(&rest[start..]);
-        if !out.is_empty() && !seg.contains("name") {
+        let (seg, complete) = first_bracketed_value(&rest[start..]);
+        let only_words_after_a_call = !out.is_empty() && !seg.contains("name");
+        if only_words_after_a_call {
             break;
         }
         let text = if complete {
             seg.to_string()
-        } else if closed {
-            close(seg).ok_or_else(|| BadCall::new("the tool call's JSON has an unclosed string"))?
+        } else if closed_by_the_model {
+            close_open_brackets(seg).ok_or_else(|| BadCall::new("the tool call's JSON has an unclosed string"))?
         } else {
             return Err(BadCall::new("the tool call was cut off"));
         };
-        let v = serde_json::from_str::<Value>(&text).or_else(|_| serde_json::from_str::<Value>(&repair(&text)));
+        let v = serde_json::from_str::<Value>(&text).or_else(|_| serde_json::from_str::<Value>(&python_style_to_json(&text)));
         match v {
             Ok(v) => out.push(v),
             Err(e) => return Err(BadCall::new(format!("the tool call isn't valid JSON ({e})"))),
@@ -172,7 +177,7 @@ fn values(s: &str, closed: bool) -> Result<Vec<Value>, BadCall> {
     Ok(out)
 }
 
-fn balanced(s: &str) -> (&str, bool) {
+fn first_bracketed_value(s: &str) -> (&str, bool) {
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -202,7 +207,7 @@ fn balanced(s: &str) -> (&str, bool) {
     (s, false)
 }
 
-fn close(s: &str) -> Option<String> {
+fn close_open_brackets(s: &str) -> Option<String> {
     let mut stack = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -237,7 +242,7 @@ fn close(s: &str) -> Option<String> {
     Some(out)
 }
 
-fn repair(s: &str) -> String {
+fn python_style_to_json(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 8);
     let mut i = 0;
@@ -271,7 +276,8 @@ fn repair(s: &str) -> String {
             }
             ',' => {
                 let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
-                if !matches!(next, Some('}' | ']')) {
+                let trailing = matches!(next, Some('}' | ']'));
+                if !trailing {
                     out.push(',');
                 }
                 i += 1;
@@ -282,12 +288,12 @@ fn repair(s: &str) -> String {
                     i += 1;
                 }
                 let word: String = chars[start..i].iter().collect();
-                let next = chars[i..].iter().find(|c| !c.is_whitespace());
+                let bare_key = chars[i..].iter().find(|c| !c.is_whitespace()) == Some(&':');
                 match word.as_str() {
                     "True" | "true" => out.push_str("true"),
                     "False" | "false" => out.push_str("false"),
                     "None" | "null" => out.push_str("null"),
-                    _ if next == Some(&':') => {
+                    _ if bare_key => {
                         out.push('"');
                         out.push_str(&word);
                         out.push('"');
@@ -325,9 +331,9 @@ mod tests {
             }]
         );
         let c = read_xml_calls("<function=edit_note>\n<parameter=path>\n42\n</parameter>\n</function>", true, &xml_tools()).unwrap();
-        assert_eq!(c[0].arguments, json!({"path": "42"}));
+        assert_eq!(c[0].arguments, json!({"path": "42"}), "a string that looks like a number stays a string");
         let c = read_xml_calls("<function=other>\n<parameter=n>\n42\n</parameter>\n</function>", true, &xml_tools()).unwrap();
-        assert_eq!(c[0].arguments, json!({"n": "42"}));
+        assert_eq!(c[0].arguments, json!({"n": "42"}), "an unknown tool's values are strings");
         let e = read_xml_calls("<function=edit_note>\n<parameter=count>\ntwo\n</parameter>\n</function>", true, &xml_tools()).unwrap_err();
         assert!(e.message.contains("count") && e.message.contains("integer"), "{}", e.message);
         assert!(read_xml_calls("<function=edit_note>\n<parameter=lines>\n[3, 4\n</parameter>\n</function>", true, &xml_tools()).is_err());
@@ -350,7 +356,10 @@ mod tests {
         ] {
             assert!(read_xml_calls(body, closed, &t).is_err(), "{body:?} closed {closed}");
         }
-        assert!(read_xml_calls("<function=edit_note>\n<parameter=path>\nA\n</parameter>\n", true, &t).is_ok());
+        assert!(
+            read_xml_calls("<function=edit_note>\n<parameter=path>\nA\n</parameter>\n", true, &t).is_ok(),
+            "the model closed the block: only </function> is missing"
+        );
     }
 
     use super::*;
