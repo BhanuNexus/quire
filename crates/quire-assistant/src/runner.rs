@@ -50,6 +50,8 @@ impl Capability {
 const CORE_TOOLS: &[&str] =
     &["search", "view", "outline", "list", "neighbors", "create", "str_replace", "append", "edit_section", "set_properties"];
 
+pub const NO_TOKEN_LIMIT: u32 = 0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLimits {
     pub max_steps: u32,
@@ -58,7 +60,7 @@ pub struct RunLimits {
 
 impl Default for RunLimits {
     fn default() -> Self {
-        Self { max_steps: 20, max_tokens: 0 }
+        Self { max_steps: 20, max_tokens: NO_TOKEN_LIMIT }
     }
 }
 
@@ -88,7 +90,7 @@ pub struct ToolHost {
     served: ServedCache,
     registry: ToolRegistry,
     watcher: Option<VaultWatcher>,
-    bound: Option<std::path::PathBuf>,
+    vault_the_shared_index_must_hold: Option<std::path::PathBuf>,
 }
 
 impl ToolHost {
@@ -97,14 +99,22 @@ impl ToolHost {
         index.load(vault.clone());
         index.flush();
         let mut host = Self::with_index(vault, root, agent, Arc::new(index));
-        host.bound = None;
+        host.vault_the_shared_index_must_hold = None;
         host
     }
 
     pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
-        let bound = Some(quire_app::index::vault_folder(&vault).unwrap_or_default());
-        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher, bound }
+        let folder = quire_app::index::vault_folder(&vault).unwrap_or_default();
+        Self {
+            served: ServedCache::new(vault.clone()),
+            vault,
+            index,
+            agent,
+            registry: ToolRegistry::standard(),
+            watcher,
+            vault_the_shared_index_must_hold: Some(folder),
+        }
     }
 
     pub const fn vault(&self) -> &Vault {
@@ -121,7 +131,7 @@ impl ToolHost {
 
     pub fn refresh(&self) {
         let Some(w) = &self.watcher else { return };
-        let epoch = match &self.bound {
+        let epoch = match &self.vault_the_shared_index_must_hold {
             Some(r) => match self.index.bound_to(r) {
                 Some(e) => Some(e),
                 None => return,
@@ -133,7 +143,8 @@ impl ToolHost {
             return;
         }
         for ev in events {
-            match ev.regular(&self.vault) {
+            let links_count_as_removed = ev.regular(&self.vault);
+            match links_count_as_removed {
                 VaultEvent::Changed(p) => match self.vault.read_regular(&p) {
                     Ok(Some(src)) => self.index.upsert_bound(p, src, epoch),
                     Ok(None) => self.index.remove_bound(p, epoch),
@@ -174,7 +185,7 @@ impl ToolHost {
         if matches!(tool.spec().access, Access::Network | Access::Ask) {
             return ToolOutput::error("denied_by_policy", "this tool isn't available in the agent panel");
         }
-        let epoch = match &self.bound {
+        let epoch = match &self.vault_the_shared_index_must_hold {
             Some(root) => match self.index.bound_to(root) {
                 Some(e) => Some(e),
                 None if !self.index.has_held_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
@@ -248,6 +259,9 @@ pub fn describe_result(name: &str, args: &Value, out: &ToolOutput) -> String {
 }
 
 pub const MAX_RESULT_BYTES: usize = 12_000;
+const MAX_DETAIL_BYTES: usize = 2_000;
+const MAX_OPEN_NOTE_BYTES: usize = 9_000;
+const MAX_MENTIONED_NOTE_BYTES: usize = 6_000;
 
 fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -318,10 +332,11 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 return;
             }
         }
-        let why = if stop == StopReason::MaxTokens && !calls.is_empty() {
+        let last_call_may_miss_arguments = stop == StopReason::MaxTokens && !calls.is_empty();
+        let why = if last_call_may_miss_arguments {
             Some("the reply was cut off at its length limit".to_string())
         } else {
-            unreadable(&calls)
+            why_a_call_is_unreadable(&calls)
         };
         if let Some(why) = why {
             let raw = calls.iter().find_map(|(_, _, i)| i[quire_ai::toolcall::UNPARSED].as_str()).unwrap_or_default();
@@ -331,7 +346,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 sink(RunEvent::ToolFinished {
                     id,
                     summary: "The model's tool call couldn't be read · nothing was run".into(),
-                    detail: cut(raw, 2_000),
+                    detail: cut(raw, MAX_DETAIL_BYTES),
                     is_error: true,
                 });
                 sink(RunEvent::Failed(
@@ -343,13 +358,13 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
             sink(RunEvent::ToolFinished {
                 id,
                 summary: "The model's tool call couldn't be read · asked it to write it again".into(),
-                detail: cut(raw, 2_000),
+                detail: cut(raw, MAX_DETAIL_BYTES),
                 is_error: true,
             });
             if !text.is_empty() {
                 conversation.push(ChatMessage::assistant(text));
             }
-            conversation.push(ChatMessage::user(repair_message(&why)));
+            conversation.push(ChatMessage::user(one_correction(&why)));
             continue;
         }
         let mut parts = Vec::new();
@@ -408,7 +423,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 ToolOutput::Err { code, message, .. } => (format!("Error ({code}): {message}"), true),
                 ToolOutput::InputRequired { .. } => ("This change needs the person's approval; it was not made.".to_string(), true),
             };
-            sink(RunEvent::ToolFinished { id: id.clone(), summary, detail: cut(&content, 2_000), is_error });
+            sink(RunEvent::ToolFinished { id: id.clone(), summary, detail: cut(&content, MAX_DETAIL_BYTES), is_error });
             results.push(Part::ToolResult { id, content, is_error });
         }
         conversation.push(ChatMessage { role: Role::Tool, parts: results });
@@ -416,7 +431,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
             sink(RunEvent::Stopped);
             return;
         }
-        if spec.limits.max_tokens > 0 && total.input_tokens + total.output_tokens > spec.limits.max_tokens {
+        if spec.limits.max_tokens != NO_TOKEN_LIMIT && total.input_tokens + total.output_tokens > spec.limits.max_tokens {
             sink(RunEvent::Failed(format!("Stopped: this message used its budget of {} tokens.", spec.limits.max_tokens)));
             return;
         }
@@ -425,7 +440,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
     sink(RunEvent::Done { usage: total, steps: spec.limits.max_steps });
 }
 
-fn unreadable(calls: &[(String, String, Value)]) -> Option<String> {
+fn why_a_call_is_unreadable(calls: &[(String, String, Value)]) -> Option<String> {
     calls.iter().find_map(|(_, name, input)| {
         if quire_ai::toolcall::is_unparsed(input) {
             Some(input["_error"].as_str().unwrap_or("it isn't valid JSON").to_string())
@@ -439,7 +454,7 @@ fn unreadable(calls: &[(String, String, Value)]) -> Option<String> {
     })
 }
 
-fn repair_message(why: &str) -> String {
+fn one_correction(why: &str) -> String {
     format!(
         "Your last tool call couldn't be read ({why}), so nothing was run. Write it again as \
          <tool_call>{{\"name\": \"<tool>\", \"arguments\": {{…}}}}</tool_call> with double-quoted JSON \
@@ -558,7 +573,7 @@ pub fn context_message(note: Option<&str>, selection: Option<&str>, note_text: O
     }
     if let Some(t) = note_text {
         s.push_str("The note's text:\n<note>\n");
-        s.push_str(&cut(t, 9_000));
+        s.push_str(&cut(t, MAX_OPEN_NOTE_BYTES));
         s.push_str("\n</note>\n");
     }
     s
@@ -570,7 +585,7 @@ pub fn mentions_message(notes: &[&str], tags: &[&str], texts: &[String]) -> Stri
         let _ = writeln!(s, "They mention [[{}]] ({}).", stem(n), quire_mcp::resources::uri_for_path(&(*n).into()));
         if let Some(t) = texts.get(i) {
             s.push_str("Its text:\n<note>\n");
-            s.push_str(&cut(t, 6_000));
+            s.push_str(&cut(t, MAX_MENTIONED_NOTE_BYTES));
             s.push_str("\n</note>\n");
         }
     }
@@ -677,7 +692,10 @@ mod tests {
             "{events:?}"
         );
         assert!(matches!(events.last(), Some(RunEvent::Done { steps: 2, .. })), "{events:?}");
-        assert!(!events.iter().any(|e| matches!(e, RunEvent::ToolStarted { name, .. } if name == "delete")));
+        assert!(
+            !events.iter().any(|e| matches!(e, RunEvent::ToolStarted { name, .. } if name == "delete")),
+            "the readable call in the same turn is not run either"
+        );
         let second = &model.requests()[1].messages;
         assert!(
             second.last().is_some_and(|m| m.role == Role::User && m.text().contains("couldn't be read (the tool call isn't valid JSON)")),

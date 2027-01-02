@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const ROPES: &str = "# Rope Notes\n\nRopes make undo cheap.\nThey are trees.\n";
 const BETTER: &str = "Ropes make undo cheap because subtrees are shared.";
 
-fn call(id: &str, name: &str, args: &Value) -> String {
+fn completion_calling(id: &str, name: &str, args: &Value) -> String {
     json!({
         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": null,
             "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}],
@@ -32,7 +32,7 @@ fn call(id: &str, name: &str, args: &Value) -> String {
     .to_string()
 }
 
-fn text(t: &str) -> String {
+fn completion_saying(t: &str) -> String {
     json!({
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": t}}],
         "usage": {"prompt_tokens": 200, "completion_tokens": 9}
@@ -40,7 +40,7 @@ fn text(t: &str) -> String {
     .to_string()
 }
 
-fn server(replies: Vec<String>) -> (String, mpsc::Receiver<Value>) {
+fn loopback_model(replies: Vec<String>) -> (String, mpsc::Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
@@ -82,11 +82,11 @@ fn the_panel_searches_reads_proposes_and_the_person_reviews_and_reverts() {
     let vault = ws.vault().unwrap().clone();
     let store = ws.agent_store().unwrap().clone();
 
-    let (base, requests) = server(vec![
-        call("c1", "search", &json!({"query": "ropes undo"})),
-        call("c2", "view", &json!({"path": path.as_str()})),
-        call("c3", "str_replace", &json!({"path": path.as_str(), "old_str": "Ropes make undo cheap.", "new_str": BETTER})),
-        text("I suggested a clearer sentence; review it in the Inbox."),
+    let (base, requests) = loopback_model(vec![
+        completion_calling("c1", "search", &json!({"query": "ropes undo"})),
+        completion_calling("c2", "view", &json!({"path": path.as_str()})),
+        completion_calling("c3", "str_replace", &json!({"path": path.as_str(), "old_str": "Ropes make undo cheap.", "new_str": BETTER})),
+        completion_saying("I suggested a clearer sentence; review it in the Inbox."),
     ]);
     let model = OpenAiCompatible::new(base, "mock-model", None);
     let actor = runner::panel_actor("openai", "Agent panel (mock-model)", Some("mock-model"), &ws.device().id);
@@ -118,7 +118,7 @@ fn the_panel_searches_reads_proposes_and_the_person_reviews_and_reverts() {
     assert_eq!(vault.read(&path).unwrap(), ROPES, "nothing is written to the person's note");
 
     let inbox = quire_app::agent_state::inbox::load(&store, false, false);
-    assert!(inbox.pending.iter().any(|p| p.id == proposal), "{:?}", inbox.pending);
+    assert!(inbox.pending.iter().any(|p| p.id == proposal), "the Inbox shows it: {:?}", inbox.pending);
     let runs = quire_app::agent_state::activity::load(&store, 1);
     let run = runs.iter().find(|r| r.actor_id == "panel:openai").expect("the panel's run");
     assert_eq!(run.proposals(), vec![proposal.clone()]);
@@ -134,26 +134,26 @@ fn the_panel_searches_reads_proposes_and_the_person_reviews_and_reverts() {
     assert!(accepted.contains(BETTER));
     let h = vault.history(&path);
     let prov = quire_agent::Provenance::from_json(&vault.read_provenance(&h[0]).unwrap()).unwrap();
-    assert!(prov.actor.is_human(), "{prov:?}");
+    assert!(prov.actor.is_human(), "the version is the person's, accepted from the panel: {prov:?}");
     assert_eq!(prov.accepted_from.as_ref().map(|a| a.id.as_str()), Some("panel:openai"));
     let log = store.log(&quire_agent::LedgerQuery::default());
-    assert!(log.iter().any(|e| e.from.as_deref() == Some("panel:openai")), "{log:#?}");
+    assert!(log.iter().any(|e| e.from.as_deref() == Some("panel:openai")), "activity has the acceptance too: {log:#?}");
 
-    let sel = RevertSelector {
+    let as_revert_run_asks = RevertSelector {
         actor: Some(run.actor_id.clone()),
         since: Some(run.start),
         until: Some(run.end),
         proposals: Some(run.proposals()),
         ..RevertSelector::default()
     };
-    let plan = store.revert_plan(&sel);
+    let plan = store.revert_plan(&as_revert_run_asks);
     assert!(plan.note.is_none() && !plan.steps.is_empty(), "{plan:#?}");
     let report = store.revert_apply(&plan, "Revert the agent panel's run");
     assert!(report.failed.is_empty(), "{report:?}");
-    if let Some(p) = report.proposal {
-        assert!(ws.start_review(&p, Some(&path)));
+    if let Some(undos_that_need_review) = report.proposal {
+        assert!(ws.start_review(&undos_that_need_review, Some(&path)));
         ws.review_all_in_file(true);
         ws.save_all();
     }
-    assert_eq!(vault.read(&path).unwrap(), ROPES, "byte for byte");
+    assert_eq!(vault.read(&path).unwrap(), ROPES, "the note from before the run, byte for byte");
 }

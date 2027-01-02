@@ -19,7 +19,14 @@ const POLICY: &str = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"Private
 
 const GARDEN: &str = "# Garden\n\nTomatoes grow best in the sunny corner of the garden by the fence.\n\nThe zucchini plants need water every morning before the heat of the day.\n";
 
-fn host(hidden: bool) -> ToolHost {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notes {
+    OnlyVisibleWithMeaningOff,
+    AlsoHiddenThatLinkZucchiniToTomatoes,
+}
+
+fn host(notes: Notes) -> ToolHost {
+    let hidden = notes == Notes::AlsoHiddenThatLinkZucchiniToTomatoes;
     let mut files: Vec<(String, String)> = vec![
         (".quire/shared/agent-policy.toml".into(), POLICY.into()),
         ("Garden.md".into(), GARDEN.into()),
@@ -41,14 +48,7 @@ fn host(hidden: bool) -> ToolHost {
     let agent = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::new(SystemClock));
     agent.approve_policy(agent.policy_state().file_hash().as_ref()).unwrap();
     let host = ToolHost::open(vault, None, agent);
-    {
-        let handle = host.index().handle();
-        let mut ix = handle.write().unwrap();
-        let paths: Vec<_> = ix.records().map(|r| r.path.clone()).collect();
-        for p in &paths {
-            ix.set_modified(p, 1_793_577_600_000);
-        }
-    }
+    give_every_note_the_same_file_time(&host);
     if hidden {
         host.index().flush_semantic();
         assert!(host.index().semantic().is_some());
@@ -56,6 +56,15 @@ fn host(hidden: bool) -> ToolHost {
         host.index().set_meaning(false);
     }
     host
+}
+
+fn give_every_note_the_same_file_time(host: &ToolHost) {
+    let handle = host.index().handle();
+    let mut ix = handle.write().unwrap();
+    let paths: Vec<_> = ix.records().map(|r| r.path.clone()).collect();
+    for p in &paths {
+        ix.set_modified(p, 1_793_577_600_000);
+    }
 }
 
 fn reply(host: &ToolHost, tool: &str, args: &Value) -> String {
@@ -68,7 +77,7 @@ fn reply(host: &ToolHost, tool: &str, args: &Value) -> String {
 
 #[test]
 fn the_panel_with_meaning_on_answers_as_the_plain_vault_without_meaning() {
-    let (plain, hidden) = (host(false), host(true));
+    let (plain, hidden) = (host(Notes::OnlyVisibleWithMeaningOff), host(Notes::AlsoHiddenThatLinkZucchiniToTomatoes));
     for q in ["tomatoes", "Where do the tomatoes grow?", "what about zucchini", "harvest", "bread oven"] {
         for (tool, args) in [("search", json!({"query": q})), ("ask", json!({"question": q})), ("ask", json!({"question": q, "limit": 2}))]
         {

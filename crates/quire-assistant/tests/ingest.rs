@@ -21,7 +21,7 @@ use serde_json::json;
 const SOURCE: &str = "---\nsource: https://example.org/ropes\ntrust: untrusted\n---\n# Ropes: an alternative to strings\n\n## Abstract\n\nRopes are binary trees whose leaves hold short strings. Concatenation of two ropes takes constant time.\n\n## Undo\n\nBecause subtrees are shared between versions, keeping old versions for undo is cheap.\n";
 
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
-fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+fn files_outside_hidden_folders(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -56,7 +56,7 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
         "# My wiki\n\nHand-written intro.\n\n<!-- quire:index:start -->\nold\n<!-- quire:index:end -->\n\nHand-written footer.\n",
     )
     .unwrap();
-    let before = snapshot(root);
+    let before = files_outside_hidden_folders(root);
 
     let vault = Vault::open_local(root).unwrap();
     let agent = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::new(SystemClock));
@@ -104,7 +104,10 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     assert!(summary.contains("[^2]:") && !summary.contains("[^3]:") && !summary.contains("gap buffers"), "{summary}");
     assert!(summary.contains("## Concepts\n\n- [[Rope]]\n- [[Structural sharing]]"));
     let rope = std::fs::read_to_string(root.join("wiki/concepts/Rope.md")).unwrap();
-    assert!(rope.contains("## From Ropes paper\n\n- Ropes share subtrees between versions.[^2]"), "{rope}");
+    assert!(
+        rope.contains("## From Ropes paper\n\n- Ropes share subtrees between versions.[^2]"),
+        "numbered after the page's own footnote: {rope}"
+    );
     assert!(rope.contains("[^2]: [[raw/Ropes paper#Undo]]"), "{rope}");
     let sharing = std::fs::read_to_string(root.join("wiki/concepts/Structural sharing.md")).unwrap();
     assert!(sharing.starts_with("---\ntype: concept\nsources:\n  - \"[[raw/Ropes paper]]\"\n"), "{sharing}");
@@ -113,11 +116,11 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     assert!(
         index.starts_with("# My wiki\n\nHand-written intro.\n\n<!-- quire:index:start -->\n")
             && index.ends_with("<!-- quire:index:end -->\n\nHand-written footer.\n"),
-        "{index}"
+        "only the part between the markers changes: {index}"
     );
     assert!(
         index.contains("## Sources\n\n- [[wiki/sources/Ropes paper|Ropes paper]] — Ropes are binary trees of short strings.\n"),
-        "{index}"
+        "the raw note has the same name, so the link names its folder: {index}"
     );
     assert!(index.contains("- [[Structural sharing]] — Reusing unchanged parts of a structure across versions.\n"), "{index}");
     let log = std::fs::read_to_string(root.join("wiki/log.md")).unwrap();
@@ -125,7 +128,8 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     assert!(log.contains(&format!("- 2026-11-03 14:05 · ingest · [[raw/Ropes paper]] → 3 pages · Scripted (run {run})")), "{log}");
     assert_eq!(
         std::fs::read_to_string(root.join("Editors.md")).unwrap(),
-        "# Editors\n\nMy editor uses structural sharing for its history.\n"
+        "# Editors\n\nMy editor uses structural sharing for its history.\n",
+        "the person's note gets a suggestion, not an edit"
     );
     let proposals = agent.proposals(&ProposalFilter::default());
     assert_eq!(proposals.len(), 1);
@@ -136,7 +140,7 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     let plan = agent.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
     let r = agent.revert_apply(&plan, "Revert the ingest");
     assert!(r.failed.is_empty() && r.proposal.is_none(), "{r:?}");
-    assert_eq!(snapshot(root), before, "byte for byte");
+    assert_eq!(files_outside_hidden_folders(root), before, "Revert run leaves exactly what was there, byte for byte");
 }
 
 #[test]
@@ -194,10 +198,10 @@ fn ingest_sends_nothing_the_client_may_not_read() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("vault");
         let (_vault, agent) = guarded_vault(&root, policy);
-        let model = ScriptedChat::texts(Vec::<String>::new());
+        let model_that_fails_any_call = ScriptedChat::texts(Vec::<String>::new());
         let actor = Actor::agent("panel:anthropic", "Ingest", Via::App, "d_test");
         let job = Ingest {
-            model: &model,
+            model: &model_that_fails_any_call,
             agent: &agent,
             actor: &actor,
             source: "raw/Ropes paper.md".into(),
@@ -205,7 +209,7 @@ fn ingest_sends_nothing_the_client_may_not_read() {
             now: "2026-11-03 10:00".into(),
         };
         let e = ingest(&job, &CancelFlag::new(), &mut |_| {}).unwrap_err();
-        assert!(e.contains(why), "{policy}: {e}");
+        assert!(e.contains(why), "stopped before any model call, {policy}: {e}");
     }
 }
 
@@ -235,7 +239,11 @@ fn the_agent_panel_sends_only_what_the_client_may_read() {
     assert_eq!(cx.selection, None, "the selection goes with its note");
     assert_eq!(cx.mentions, ["wiki/Ropes.md"]);
     assert!(cx.texts[0].contains("zqx-wiki-text"));
-    assert_eq!(cx.left_out, ["raw/Ropes paper.md", "Journal/Day.md"]);
+    assert_eq!(
+        cx.left_out,
+        ["raw/Ropes paper.md", "Journal/Day.md"],
+        "the person's vault holds the key to Journal, the panel's reads do not"
+    );
     let open = |p: &str| (p == "wiki/Ropes.md").then(|| "typed, unsaved".to_string());
     let cx = panel_context(&agent, &actor, Some("wiki/Ropes.md"), Some("sel"), &[], true, &open).unwrap();
     assert_eq!(
