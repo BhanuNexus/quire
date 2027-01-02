@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Version history operations for the active note: list, diff, restore.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,48 +14,21 @@ use crate::workspace::{NoticeLevel, Workspace};
 pub use quire_base::time::now_ms;
 
 enum Job {
-    /// Keep `text` as a version.
-    Keep {
-        vault: Vault,
-        path: NotePath,
-        text: String,
-        at: i64,
-        force: bool,
-        /// Provenance JSON for a version that isn't plain typing.
-        prov: Option<serde_json::Value>,
-    },
-    /// Keep `text` only if the note has no versions yet (its original).
-    KeepFirst {
-        vault: Vault,
-        path: NotePath,
-        text: String,
-        at: i64,
-    },
-    LogChange {
-        path: NotePath,
-        log: Box<dyn FnOnce() + Send>,
-    },
+    Keep { vault: Vault, path: NotePath, text: String, at: i64, force: bool, prov: Option<serde_json::Value> },
+    KeepFirst { vault: Vault, path: NotePath, text: String, at: i64 },
+    LogChange { path: NotePath, log: Box<dyn FnOnce() + Send> },
     Flush(Sender<()>),
 }
 
-/// Writes version history on its own thread, in order, so saving a big note
-/// never waits on compressing it. Readers call [`HistoryWriter::flush`] first.
-///
-/// A version that can't be written (a full disk, a folder that can't be
-/// written, even a panic) is told once ([`tick`]), not on every save; once
-/// a version is written again, the next failure is told again.
 #[derive(Debug)]
 pub(crate) struct HistoryWriter {
     tx: Sender<Job>,
     failure: Arc<Mutex<Failure>>,
 }
 
-/// What went wrong writing history, for the person.
 #[derive(Debug, Default)]
 struct Failure {
-    /// Failing since the last version written: later failures stay quiet.
     failing: bool,
-    /// The first failure, not yet told.
     untold: Option<String>,
 }
 
@@ -96,7 +68,6 @@ impl HistoryWriter {
             .name("quire-history".into())
             .spawn(move || {
                 for job in rx {
-                    // A panic in one job is a failure to tell, not the end of history for the session.
                     let run = |f: &dyn Fn() -> quire_vault::Result<bool>| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f().map(|_| ()).map_err(|e| e.to_string())))
                     };
@@ -125,7 +96,6 @@ impl HistoryWriter {
         Self { tx, failure }
     }
 
-    /// The first history failure since the last one told, once.
     pub(crate) fn take_failure(&self) -> Option<String> {
         self.failure.lock().unwrap_or_else(PoisonError::into_inner).untold.take()
     }
@@ -134,7 +104,6 @@ impl HistoryWriter {
         self.keep_with(vault, path, text, at, force, None);
     }
 
-    /// [`HistoryWriter::keep`] with provenance written next to the snapshot.
     pub(crate) fn keep_with(&self, vault: &Vault, path: &NotePath, text: &str, at: i64, force: bool, prov: Option<serde_json::Value>) {
         self.send(path, Job::Keep { vault: vault.clone(), path: path.clone(), text: text.to_string(), at, force, prov });
     }
@@ -154,7 +123,6 @@ impl HistoryWriter {
         self.send(path, Job::LogChange { path: path.clone(), log: Box::new(log) });
     }
 
-    /// Wait until every version asked for so far is written.
     pub(crate) fn flush(&self) {
         let (done, wait) = bounded(1);
         if self.tx.send(Job::Flush(done)).is_ok() {
@@ -169,7 +137,6 @@ pub enum DiffKind {
     Same,
     Added,
     Removed,
-    /// Collapsed run of unchanged lines.
     Gap,
 }
 
@@ -187,10 +154,7 @@ pub(crate) fn keep_or_tell(vault: &Vault, path: &NotePath, text: &str, at: i64, 
     }
 }
 
-/// Tell the person, once, that version history couldn't be written, and
-/// about folders of the vault that can't be opened (storage notices).
 pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
-    // Versions that couldn't be written, and old ones that couldn't be thinned out.
     let pruning = ws.vault.as_ref().and_then(Vault::take_history_trouble);
     let listing = ws.vault.as_ref().and_then(|v| v.storage().take_listing_notice());
     let session = crate::session::take_unreadable();
@@ -201,7 +165,6 @@ pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
     !told.is_empty()
 }
 
-/// Line diff from `old` to `new` with `context` unchanged lines around changes.
 pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
     let d = TextDiff::from_lines(old, new);
     let mut out = Vec::new();
@@ -223,7 +186,6 @@ pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
     out
 }
 
-/// (lines added, lines removed)
 pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
     let d = TextDiff::from_lines(old, new);
     d.iter_all_changes().fold((0, 0), |(a, r), c| match c.tag() {
@@ -234,7 +196,6 @@ pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
 }
 
 impl Workspace {
-    /// Saved versions of the active note, newest first.
     pub fn note_history(&self) -> Vec<Snapshot> {
         self.history.flush();
         match (self.vault(), self.active_doc().and_then(|d| d.path.clone())) {
@@ -243,9 +204,6 @@ impl Workspace {
         }
     }
 
-    /// Who made a version (its `.prov.json`), when known.
-    /// Wait until every version saved so far is written to history (tests,
-    /// and before reading history right after a save).
     pub fn flush_history(&self) {
         self.history.flush();
     }
@@ -259,15 +217,12 @@ impl Workspace {
         self.vault()?.read_snapshot(s).ok()
     }
 
-    /// Replace the active note with an old version (undoable, and saved as a new version).
     pub fn restore_snapshot(&mut self, s: &Snapshot) -> bool {
         let Some(text) = self.snapshot_text(s) else { return false };
         let when = quire_base::dates::fmt_local_ms(s.at_ms, "%b %-d, %H:%M").unwrap_or_default();
         self.restore_text(&text, &format!("the version from {when}"))
     }
 
-    /// Replace the active note with `text` as one undoable edit and save it.
-    /// `what` names it in the notice ("the version from Nov 2, 14:03").
     pub fn restore_text(&mut self, text: &str, what: &str) -> bool {
         let Some(doc) = self.active_doc_mut() else { return false };
         let id = doc.id;
@@ -324,14 +279,12 @@ mod tests {
         w.attach_vault(Vault::in_memory(&[("N.md", "one\n")]));
         let id = w.open_note(&NotePath::new("N.md")).unwrap();
         let device = w.device().id.clone();
-        // A person accepts an agent's hunk into the open note.
         w.insert_text("from the agent\n");
         let mut prov = Provenance::new(Actor::human(&device), Op::Accept, "", 0);
         prov.accepted_from = Some(Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, &device));
         w.active_doc_mut().unwrap().next_save_provenance = Some(prov);
         assert!(w.save(id));
         assert!(w.active_doc().unwrap().next_save_provenance.is_none(), "used once");
-        // …and keeps typing; the saves land inside the two-minute window.
         w.insert_text("typed ");
         assert!(w.save(id));
         w.insert_text("more ");
@@ -354,8 +307,6 @@ mod tests {
         assert!(writer.take_failure().is_some_and(|t| t.contains("“N”")));
     }
 
-    /// Reliability scan item 10: a version that can't be written is told
-    /// once, not on every save, and told again after history worked.
     #[test]
     fn a_history_failure_is_told_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -365,7 +316,6 @@ mod tests {
         w.open_note(&NotePath::new("N.md")).unwrap();
         let id = w.active_doc().unwrap().id;
         w.history.flush();
-        // History's folder can't be made: a file stands where it goes.
         let history = dir.path().join(".quire/history");
         crate::dropped::leftover(std::fs::remove_dir_all(&history));
         std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
@@ -379,7 +329,6 @@ mod tests {
         }
         assert_eq!(told(&w), 1);
         assert!(std::fs::read_to_string(dir.path().join("N.md")).unwrap().contains("edit 2"));
-        // History works again, then fails again: told again.
         std::fs::remove_file(&history).unwrap();
         w.insert_text("ok ");
         assert!(w.save(id));
@@ -395,9 +344,6 @@ mod tests {
         assert_eq!(told(&w), 2);
     }
 
-    /// Review D-L5: a save that keeps failing backs off (it doesn't try on
-    /// every tick, each try blocking the window) and is told once; it is
-    /// saved once it can be.
     #[test]
     fn autosave_backs_off_after_a_failed_save() {
         use std::time::{Duration, Instant};
@@ -407,7 +353,6 @@ mod tests {
         w.open_vault(dir.path()).unwrap();
         let id = w.open_note(&NotePath::new("N.md")).unwrap();
         w.insert_text("edited ");
-        // The file can't be read or replaced: a folder stands where it was.
         std::fs::remove_file(dir.path().join("N.md")).unwrap();
         std::fs::create_dir_all(dir.path().join("N.md")).unwrap();
         let told = |w: &Workspace| w.notices.iter().filter(|n| n.text.starts_with("Couldn't save")).count();
@@ -415,13 +360,11 @@ mod tests {
         w.settings.autosave_ms = 0;
         w.tick(Instant::now());
         assert_eq!((tries(&w), told(&w)), (1, 1));
-        // Ticks right after: no new try.
         for _ in 0..5 {
             w.tick(Instant::now());
         }
         assert_eq!(tries(&w), 1);
         assert!(w.next_deadline().is_some_and(|d| d > Instant::now()), "no busy loop waiting for it");
-        // Once the wait is over it tries again, quietly, and waits longer.
         w.tick(Instant::now() + Duration::from_secs(10));
         assert_eq!((tries(&w), told(&w)), (2, 1));
         std::fs::remove_dir(dir.path().join("N.md")).unwrap();

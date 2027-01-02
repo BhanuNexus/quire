@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The application state machine. Frontends call methods / [`Workspace::run`]
-//! and render what they read back; [`Workspace::tick`] drives time-based work
-//! (autosave, watcher events, background results).
 
 use quire_base::dates;
 use std::cell::RefCell;
@@ -38,8 +35,6 @@ pub struct Notice {
     pub at: Instant,
 }
 
-/// The title a note's first line implies: `# Groceries` → `Groceries`, and
-/// the line it's on. Front matter is skipped; long lines are cut at a word.
 pub fn title_from_text(text: &str) -> Option<(String, usize)> {
     let body_start = quire_markdown::frontmatter::parse(text).map_or(0, |f| f.range.end);
     let skipped_lines = text[..body_start].matches('\n').count();
@@ -63,7 +58,6 @@ pub fn title_from_text(text: &str) -> Option<(String, usize)> {
     (!title.is_empty()).then_some((title, skipped_lines + n))
 }
 
-/// Commands that need the frontend to show something (a picker or dialog).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiRequest {
     QuickOpen,
@@ -75,11 +69,9 @@ pub enum UiRequest {
     OpenVault,
     ConfirmDelete,
     ShowTasks,
-    /// Show and focus the in-note find bar.
     Find,
     VaultReplace,
     Ask,
-    /// A command the editor view owns (multi-cursor).
     Editor(Command),
     Settings,
     History,
@@ -90,35 +82,19 @@ pub enum UiRequest {
     Tour,
     SyncConflicts,
     SyncSettings,
-    /// Pick a folder for a new note.
     NewInFolder,
-    /// Pick a folder to move the active note to.
     MoveNote,
-    /// Show two notes side by side (or go back to one).
     Split,
-    /// Show these two notes side by side, the first on the left (opening
-    /// them as needed); unlike `Split`, never closes a split.
     SideBySide(NotePath, NotePath),
     Graph,
-    /// Put this text on the clipboard.
     Copy(String),
-    /// Put this HTML on the clipboard, with its Markdown as the plain text
-    /// ("Copy as HTML"). The frontend says whether it went as HTML.
     CopyHtml(crate::copy_html::CopiedHtml),
-    /// The quick-capture box.
     Capture,
-    /// A 0.9 feature's UI (a panel tab, a sidebar tab, a dialog); the
-    /// frontend's feature registry shows it.
     Feature(Command),
-    /// Scroll the editor to the caret (a feature moved it, e.g. to the
-    /// next suggested change), without taking focus from where it is.
     RevealCaret,
-    /// Open a file that isn't a Markdown note (`.base`, `.canvas`, `.pdf`)
-    /// in the frontend's editor for it (a surface).
     OpenFile(NotePath),
 }
 
-/// Everything the insights panel shows for the active note.
 #[derive(Debug, Clone, Default)]
 pub struct Insights {
     pub backlinks: Vec<Backlink>,
@@ -132,7 +108,6 @@ pub struct Insights {
 pub struct AssistResult {
     pub doc: DocId,
     pub task: Assist,
-    /// Selection the request was made for; `Replace` applies here.
     pub selection: Selection,
     pub output: Result<String, String>,
 }
@@ -140,10 +115,8 @@ pub struct AssistResult {
 type PendingAssist = (DocId, Selection, Assist, Receiver<Result<String, LlmError>>);
 type InsightsKey = (DocId, u64, u64, u64);
 type InsightsCache = RefCell<Option<(InsightsKey, Rc<Insights>)>>;
-/// Insights for a big note, being worked out on another thread.
 type InsightsJob = RefCell<Option<(InsightsKey, Arc<std::sync::Mutex<Option<Insights>>>)>>;
 
-/// Notes bigger than this get their insights worked out off the UI thread.
 const INSIGHTS_SYNC_BYTES: usize = 64 * 1024;
 
 pub struct Workspace {
@@ -151,18 +124,11 @@ pub struct Workspace {
     pub focus_mode: bool,
     pub(crate) vault: Option<Vault>,
     vault_root: Option<PathBuf>,
-    /// 0.12: a file opened on its own, outside any vault (`open_single_file`).
     single_file: Option<PathBuf>,
-    /// Shared with the agent panel and the in-app MCP server, which search
-    /// through it instead of indexing the vault again.
     pub(crate) index: Arc<IndexService>,
-    /// The vault's manifest, which the index loads through (with its
-    /// startup cache) once the deferred start runs.
     manifest: Option<quire_vault::changes::Manifest>,
-    /// The manifest's daily verify when idle (`crate::manifest_verify`).
     pub(crate) verify: crate::manifest_verify::VerifyState,
     pub(crate) watcher: Option<VaultWatcher>,
-    /// The watcher and the index load wait for `start_deferred`.
     pub(crate) deferred_start: bool,
     pub(crate) docs: Vec<Document>,
     pub(crate) active: Option<usize>,
@@ -175,30 +141,21 @@ pub struct Workspace {
     insights_job: InsightsJob,
     #[cfg(feature = "typeset")]
     pub(crate) pdf_job: crate::export_pdf::PdfJob,
-    /// Version history, written off the UI thread.
     pub(crate) history: crate::history_ops::HistoryWriter,
     pub(crate) origins: crate::origins::OriginsShown,
     pub find: crate::find_state::FindState,
     pub ask: crate::ask_state::AskState,
     pub(crate) file_cache: crate::attach::FileCache,
     pub(crate) view_cache: crate::properties::ViewCache,
-    /// Recently active notes, most recent first.
     recent: Vec<NotePath>,
     pub(crate) conflict_count_cache: std::cell::Cell<Option<(u64, usize)>>,
     pub updates: crate::updates::UpdateState,
     pub sync: crate::vault_sync::SyncHandle,
-    /// 0.9 features' state; see `features.rs`.
     pub features: crate::features::Features,
-    /// Background jobs.
     pub jobs: crate::jobs::JobRunner,
-    /// The agent store of the open vault.
     pub(crate) agent: Option<quire_agent::AgentStore>,
     device: quire_agent::DeviceInfo,
-    /// UI asked for outside a command's return value ([`Workspace::request_ui`]).
     ui_requests: Vec<UiRequest>,
-    /// The chat model features use ([`crate::ai::chat_model`]), built when
-    /// AI settings change rather than on every call (reading a key may ask
-    /// the OS keychain); `chat_generation` counts the changes.
     pub(crate) chat: Option<Arc<dyn quire_intel::chat::ChatModel>>,
     pub(crate) chat_generation: u64,
 }
@@ -249,44 +206,31 @@ impl Workspace {
         }
     }
 
-    /// Ask the frontend for some UI from anywhere a command's return value
-    /// can't carry it: a click in a note widget that opens a feature's
-    /// dialog (`UiRequest::Feature`), a feature that moved the caret
-    /// (`UiRequest::RevealCaret`), a link to a canvas (`UiRequest::OpenFile`).
-    /// The frontend takes them once a frame, in order.
     pub fn request_ui(&mut self, req: UiRequest) {
         self.ui_requests.push(req);
     }
 
-    /// The UI requests made since the last call (the frontend, once a frame).
     pub fn take_ui_requests(&mut self) -> Vec<UiRequest> {
         std::mem::take(&mut self.ui_requests)
     }
 
-    /// Whether UI requests wait (the frontend repaints for them).
     pub const fn ui_requested(&self) -> bool {
         !self.ui_requests.is_empty()
     }
 
-    /// This device (id and name, from `<config>/device.toml`).
     pub const fn device(&self) -> &quire_agent::DeviceInfo {
         &self.device
     }
 
-    /// The open vault's agent store: proposals, ledger, inbox, policy.
     pub const fn agent_store(&self) -> Option<&quire_agent::AgentStore> {
         self.agent.as_ref()
     }
 
-    /// Set up what 0.9 features need for a newly opened vault.
     fn vault_attached(&mut self, vault: Vault) {
-        // Another vault: its manifest comes with its deferred start, never
-        // the last vault's (the index and sync both take it from here).
         self.manifest = None;
         self.verify = crate::manifest_verify::VerifyState::default();
         let agent = quire_agent::AgentStore::open(&vault, self.device.clone(), Arc::new(quire_agent::SystemClock));
         self.jobs.set_context(Some(crate::jobs::JobCx {
-            // No keys: background jobs never read a locked folder (0.11).
             vault: vault.without_keys(),
             index: self.index.handle(),
             agent: agent.clone(),
@@ -296,12 +240,9 @@ impl Workspace {
         }));
         self.agent = Some(agent);
         self.features.decor_generation += 1;
-        // The features see the vault that was just opened.
         self.vault = Some(vault);
         crate::features::vault_opened(self);
     }
-
-    // ------------------------------------------------------------------ notices
 
     pub fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
         self.notices.push(Notice { level, text: text.into(), at: Instant::now() });
@@ -319,13 +260,10 @@ impl Workspace {
         }
     }
 
-    /// Notices younger than `max_age`, newest last.
     pub fn notices(&self, max_age: Duration) -> impl Iterator<Item = &Notice> {
         let now = Instant::now();
         self.notices.iter().filter(move |n| now.duration_since(n.at) < max_age)
     }
-
-    // ------------------------------------------------------------------ vault
 
     pub fn vault(&self) -> Option<&Vault> {
         self.vault.as_ref()
@@ -346,9 +284,6 @@ impl Workspace {
         &self.index
     }
 
-    /// The index service itself, for the agent panel and the in-app MCP
-    /// server: one index per process. It follows this workspace's vault
-    /// (a vault switch empties it and loads the new one).
     pub fn shared_index(&self) -> Arc<IndexService> {
         Arc::clone(&self.index)
     }
@@ -359,11 +294,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// 0.12 single-file mode: open one Markdown file without making its
-    /// folder a vault. The folder isn't scanned or watched, nothing is
-    /// written next to the file but the file itself, the last vault and
-    /// its session stay as they were, and Quire's own data (history, the
-    /// index) is kept in memory (`quire_vault::SingleFile`).
     pub fn open_single_file(&mut self, file: &Path) -> Result<DocId, String> {
         let (vault, note) = Vault::open_single_file(file).map_err(|e| e.to_string())?;
         crate::secure_state::refuse_while_converting(self)?;
@@ -378,26 +308,14 @@ impl Workspace {
         self.open_note(&note).ok_or_else(|| format!("Couldn't open {}", file.display()))
     }
 
-    /// The file open in single-file mode, if that is what this is.
     pub fn single_file(&self) -> Option<&Path> {
         self.single_file.as_deref()
     }
 
-    /// [`Self::open_vault`], except that reading every note into the index,
-    /// watching the folder and syncing wait for [`Self::start_deferred`].
-    /// The app opens its startup vault this way and starts them after its
-    /// first frame, so a large vault doesn't delay the window (`docs/design/0.9.md` §9:
-    /// nothing but settings is read before the first frame).
-    ///
-    /// Sync starts only once the watcher runs, so every note it writes is
-    /// seen and merged into the notes open here, never overwritten by them.
     pub fn open_vault_deferred(&mut self, root: &Path) -> Result<(), String> {
-        // 0.11: the vault's locked folders are remembered on this device, apart from their key files.
         let vault = crate::secure_state::open_vault_now(root)?;
         crate::secure_state::refuse_while_converting(self)?;
         self.save_all();
-        // The index worker lets go of the last vault now: until this one's
-        // deferred start, a save must not reach its index or its cache.
         self.index.detach();
         self.docs.retain(|d| d.path.is_none());
         self.active = if self.docs.is_empty() { None } else { Some(0) };
@@ -407,24 +325,17 @@ impl Workspace {
         self.deferred_start = true;
         self.vault_attached(vault);
         self.settings.last_vault = self.vault_root.clone();
-        // The neural embedding cache lives inside the vault. 0.11: a vault
-        // with AI off gets no embedder or chat model, from the start.
         self.apply_embedder();
         self.apply_ai_switch();
         Ok(())
     }
 
-    /// Start what [`Self::open_vault_deferred`] left: the folder watcher and
-    /// reading every note into the index. Does nothing when nothing waits.
     pub fn start_deferred(&mut self) {
         if !std::mem::take(&mut self.deferred_start) {
             return;
         }
         let (Some(vault), Some(root)) = (self.vault.clone(), self.vault_root.clone()) else { return };
-        // 0.12: the on-device AI engine is started from a thread made here, at
-        // normal priority (a job thread's nice 19 would carry over to it).
         quire_ai::engine::prepare_spawner();
-        // 0.11: the locked folders are checked against the disk, in the background.
         crate::secure_state::start_pass(self);
         self.watcher = match VaultWatcher::start(&root) {
             Ok(w) => Some(w),
@@ -433,22 +344,14 @@ impl Workspace {
                 None
             }
         };
-        // Notes opened before the watcher ran (the restored session) may have
-        // changed on disk since they were read: take those changes in now.
         self.recheck_open_notes();
-        // 0.14: notes unchanged since the last start come from the index's
-        // startup cache; only changed ones are read
-        // (`docs/design/0.14-index-startup.md` §3.6).
         let manifest = quire_vault::changes::Manifest::open(&vault);
         self.manifest = Some(manifest.clone());
         self.index.load_cached(vault, manifest);
         crate::manifest_verify::opened(self, &root);
-        // Only now: what sync writes from here on reaches the open notes.
         self.start_sync();
     }
 
-    /// Bring every open note up to date with its file on disk, as if the
-    /// watcher had seen it change (merged into unsaved edits, or reloaded).
     fn recheck_open_notes(&mut self) {
         let Some(vault) = self.vault.clone() else { return };
         let open: Vec<NotePath> = self.docs.iter().filter_map(|d| d.path.clone()).collect();
@@ -462,20 +365,15 @@ impl Workspace {
         }
     }
 
-    /// Use an existing vault (tests, demos, in-memory scratch vaults).
     pub fn attach_vault(&mut self, vault: Vault) {
         self.index.load(vault.clone());
         self.vault_attached(vault);
     }
 
-    /// The vault's manifest (`quire_vault::changes`), once the deferred
-    /// start opened it: the one table of what is on disk for everything in
-    /// this workspace that asks what changed (the index, and sync).
     pub fn manifest(&self) -> Option<&quire_vault::changes::Manifest> {
         self.manifest.as_ref()
     }
 
-    /// Re-read every note (after a bulk change such as an import).
     pub fn reload_index(&self) {
         if let Some(v) = self.vault.clone() {
             match self.manifest.clone() {
@@ -485,8 +383,6 @@ impl Workspace {
         }
     }
 
-    // ------------------------------------------------------------------ documents
-
     pub fn docs(&self) -> &[Document] {
         &self.docs
     }
@@ -495,7 +391,6 @@ impl Workspace {
         self.active
     }
 
-    /// Make the open note `id` the active one. False if it isn't open.
     pub fn activate(&mut self, id: DocId) -> bool {
         match self.doc_pos(id) {
             Some(i) => {
@@ -551,7 +446,6 @@ impl Workspace {
         }
         let text = match self.vault.as_ref()?.read(path) {
             Ok(t) => t,
-            // 0.11: a locked note shows the folder's lock screen instead.
             Err(quire_vault::VaultError::Locked(_)) => {
                 self.request_ui(UiRequest::OpenFile(quire_vault::lock::stored(path)));
                 return None;
@@ -564,7 +458,6 @@ impl Workspace {
         Some(self.push_doc(Some(path.clone()), &text))
     }
 
-    /// Open (or create) the scratchpad: an always-there note that is never indexed.
     pub fn open_scratchpad(&mut self, initial: &str) -> DocId {
         if let Some(i) = self.docs.iter().position(|d| d.path.is_none()) {
             self.active = Some(i);
@@ -631,21 +524,17 @@ impl Workspace {
         Some(id)
     }
 
-    /// Follow a wikilink target. Unresolved targets create the note (Obsidian behaviour).
     pub fn open_link(&mut self, target: &str, heading: Option<&str>) -> Option<DocId> {
-        // `[[Projects/]]`: the folder's note, or the folder in the sidebar.
         if let Some(r) = crate::nav::folder_link(self, target) {
             return match r {
                 crate::nav::FolderLink::Note(_) => self.active_doc().map(|d| d.id),
                 crate::nav::FolderLink::Folder(_) => None,
             };
         }
-        // A PDF, canvas or other file opens in its editor (`[[paper.pdf#page=3]]`).
         if crate::canvas_state::open_file_link(self, target, heading) {
             return None;
         }
         let from = self.active_doc().and_then(|d| d.path.clone());
-        // 0.11: a note in a locked folder isn't in the index; never make a new one in its place.
         let resolved = self.index.read().resolve(target, from.as_ref()).or_else(|| crate::secure_state::resolve_locked(self, target));
         let id = match resolved {
             Some(p) => self.open_note(&p)?,
@@ -653,7 +542,6 @@ impl Workspace {
             None => {
                 let title = quire_vault::sanitize_title(target);
                 let id = self.new_note(Some(&title))?;
-                // 0.12: the vault's default template (or its folder's) makes the body.
                 self.features.tasks.checked_new.insert(id);
                 if !crate::templates_ui_state::apply_default_template(self, id) {
                     let body = format!("# {title}\n\n");
@@ -678,7 +566,6 @@ impl Workspace {
         let Some(doc) = self.active_doc_mut() else {
             return;
         };
-        // `[[Note#^id]]`: a paragraph, not a heading.
         if let Some(id) = heading.strip_prefix('^') {
             let text = doc.text();
             if let Some(r) = quire_markdown::callout::find_block(&text, id) {
@@ -696,8 +583,6 @@ impl Workspace {
         }
     }
 
-    /// A `[[link]]` to the paragraph (or heading) under the caret. A
-    /// paragraph without an id gets one (` ^abc123` at its end, undoable).
     pub fn paragraph_link(&mut self) -> Option<String> {
         let doc = self.active_doc()?;
         let Some(stem) = doc.path.as_ref().map(|p| p.stem().to_string()) else {
@@ -713,12 +598,10 @@ impl Workspace {
             self.notify(NoticeLevel::Warn, "Put the caret in a paragraph or list item to link to it");
             return None;
         }
-        // A heading links by its text.
         let trimmed = line_text.trim_start();
         if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
             return Some(format!("[[{stem}#{}]]", trimmed.trim_start_matches('#').trim()));
         }
-        // The block's last line: a list item is one line; a paragraph runs to the next blank line.
         let is_item = |t: &str| {
             let t = t.trim_start();
             t.starts_with("- ")
@@ -726,8 +609,6 @@ impl Workspace {
                 || t.starts_with("+ ")
                 || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         };
-        // Where another kind of block starts, the paragraph has ended (an id
-        // on a fence or `$$` line would break that block).
         let quote = line_text.trim_start().starts_with('>');
         let starts_block = |t: &str| {
             let t = t.trim_start();
@@ -747,7 +628,6 @@ impl Workspace {
             if next.trim().is_empty() || is_item(&next) || starts_block(&next) {
                 break;
             }
-            // A list item goes on through its indented continuation lines only.
             if item && !next.starts_with([' ', '\t']) {
                 break;
             }
@@ -790,8 +670,6 @@ impl Workspace {
         };
     }
 
-    // ------------------------------------------------------------------ saving
-
     pub fn save(&mut self, id: DocId) -> bool {
         let Some(i) = self.doc_pos(id) else {
             return false;
@@ -800,7 +678,6 @@ impl Workspace {
             return false;
         };
         let text = self.docs[i].text();
-        // First save of a note Quire hasn't seen change before: keep the original too.
         let now = crate::history_ops::now_ms();
         if let Some(orig) = self.docs[i].disk_text()
             && *orig != *text
@@ -808,18 +685,13 @@ impl Workspace {
             self.history.keep_first(vault, &path, &orig, now - 1);
         }
         let prov = self.docs[i].next_save_provenance.as_ref().map(|p| {
-            // The provenance describes exactly the text being saved.
             let mut p = p.clone();
             p.hash = quire_vault::ContentHash::of(&text);
             p.at_ms = now;
             p.to_json()
         });
-        // Written only over what this note last read or wrote: a change that
-        // landed meanwhile (sync, another program) and wasn't taken in yet is
-        // merged first, never overwritten. A file gone meanwhile is put back.
         let base = self.docs[i].disk_text();
         let written = match &base {
-            // 0.11: a locked folder's note is written encrypted, through its key.
             Some(b) if vault.locked_folder(&path).is_some() => crate::secure_state::save_locked(vault, &path, b, &text),
             Some(b) => vault.storage().write_bytes_if(
                 &path,
@@ -851,14 +723,8 @@ impl Workspace {
                 self.docs[i].next_save_provenance = None;
                 self.docs[i].save_retry = None;
                 self.docs[i].mark_saved(&text);
-                // Templates stay out of the index (and the Files tab), as at
-                // start; so do files shown as text (a canvas under review).
                 if path.is_markdown() && !vault.is_template(&path) {
                     match &self.manifest {
-                        // The manifest first, then the index with that hash
-                        // (`docs/design/0.14-index-startup.md` §3.6): the new
-                        // file is listed before the index sees it. A plain
-                        // note's bytes as stored are its text.
                         Some(m) if vault.locked_folder(&path).is_none() => {
                             let hash = m.note_written(&path, text.as_bytes());
                             self.index.upsert_hashed(path, text.to_string(), hash);
@@ -870,8 +736,6 @@ impl Workspace {
                 true
             }
             Err(e) => {
-                // Autosave backs off (1 s, 2 s, 4 s… up to 30 s) instead of
-                // trying again on every tick; the person is told once.
                 let failed = self.docs[i].save_retry.map_or(0, |(_, n)| n);
                 let wait = Duration::from_secs(1u64 << failed.min(5)).min(Duration::from_secs(30));
                 self.docs[i].save_retry = Some((Instant::now() + wait, failed + 1));
@@ -883,8 +747,6 @@ impl Workspace {
         }
     }
 
-    /// Save every note with unsaved edits: tabs, and notes edited through
-    /// an embed. Untitled notes keep their names (unlike [`Self::save_all`]).
     pub fn save_open_notes(&mut self) {
         let dirty: Vec<DocId> = self.docs.iter().filter(|d| d.is_dirty() && d.path.is_some()).map(|d| d.id).collect();
         for id in dirty {
@@ -895,21 +757,15 @@ impl Workspace {
 
     pub fn save_all(&mut self) {
         self.save_open_notes();
-        // Leaving (quit, switching vaults): name new notes even mid-title.
         let unnamed: Vec<DocId> = self.docs.iter().filter(|d| d.auto_name).map(|d| d.id).collect();
         for id in unnamed {
             self.auto_name(id, true);
         }
     }
 
-    /// Give an "Untitled" note the name of its first line. Unless `force`,
-    /// waits until the caret has left that line, so the file isn't renamed
-    /// on every pause while the title is still being typed.
     pub(crate) fn auto_name(&mut self, id: DocId, force: bool) {
         let Some(doc) = self.doc(id) else { return };
         let Some(path) = doc.path.clone().filter(|_| doc.auto_name && !doc.conflict) else { return };
-        // 0.11: a note in a locked folder keeps its neutral name: its first
-        // line is its text, and file names aren't encrypted.
         if self.vault.as_ref().is_some_and(|v| v.locked_folder(&path).is_some()) {
             return;
         }
@@ -919,7 +775,6 @@ impl Workspace {
         if (!force && caret_line == title_line) || title == path.stem() {
             return;
         }
-        // Another note already has that name: "Title 1", "Title 2"…
         let title = match &self.vault {
             Some(v) if v.exists(&path.with_stem(&title)) && !path.with_stem(&title).as_str().eq_ignore_ascii_case(path.as_str()) => {
                 v.unique_path(path.folder(), &title).map(|p| p.stem().to_string()).unwrap_or(title)
@@ -942,7 +797,6 @@ impl Workspace {
         }
     }
 
-    /// Time-driven work. Returns true if the UI should repaint.
     pub fn tick(&mut self, now: Instant) -> bool {
         #[cfg(feature = "typeset")]
         let mut changed = self.poll_pdf_job();
@@ -954,14 +808,12 @@ impl Workspace {
             .docs
             .iter()
             .filter(|d| d.path.is_some() && d.is_dirty() && !d.conflict && d.last_edit().is_some_and(|t| now.duration_since(t) >= delay))
-            // A save that failed waits before it is tried again.
             .filter(|d| d.save_retry.is_none_or(|(at, _)| now >= at))
             .map(|d| d.id)
             .collect();
         for id in due {
             changed |= self.save(id);
         }
-        // New notes take their name from the first line once you move past it.
         let unnamed: Vec<DocId> = self.docs.iter().filter(|d| d.auto_name && !d.is_dirty()).map(|d| d.id).collect();
         for id in unnamed {
             let before = self.doc(id).and_then(|d| d.path.clone());
@@ -969,7 +821,6 @@ impl Workspace {
             changed |= self.doc(id).and_then(|d| d.path.clone()) != before;
         }
         changed |= self.process_vault_events();
-        // 0.12: the vault's file list arrives from its own thread.
         if self.file_list_pending() {
             self.refresh_file_cache();
             changed |= !self.file_list_pending();
@@ -979,7 +830,6 @@ impl Workspace {
         self.maybe_check_updates();
         changed |= self.poll_updates();
         changed |= self.poll_sync();
-        // Background jobs wait while the person types.
         let pause = Duration::from_millis(self.settings.jobs.pause_on_typing_ms);
         self.jobs.set_user_active(self.docs.iter().filter_map(Document::last_edit).any(|t| now.saturating_duration_since(t) < pause));
         changed |= crate::features::tick(self, now);
@@ -987,7 +837,6 @@ impl Workspace {
         changed
     }
 
-    /// Earliest instant at which `tick` has work to do: autosave, or a feature's deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
         let delay = Duration::from_millis(self.settings.autosave_ms);
         let autosave = self
@@ -1004,7 +853,6 @@ impl Workspace {
 
     fn process_vault_events(&mut self) -> bool {
         let Some(w) = &self.watcher else { return false };
-        // A change to a link (or below a linked folder) is a removal: never read through it.
         let events: Vec<VaultEvent> = w
             .events
             .try_iter()
@@ -1025,7 +873,6 @@ impl Workspace {
                     }
                     let content = match self.vault.as_ref().map(|v| v.read_regular(&p)) {
                         Some(Ok(Some(c))) => c,
-                        // Swapped for a link between the event and the read: gone.
                         Some(Ok(None)) => {
                             self.index.remove(p);
                             continue;
@@ -1039,14 +886,13 @@ impl Workspace {
                             let (note, after) = (p.clone(), content.clone());
                             self.history.then_log(&p, move || agent.noticed_since_last_version(&note, Some(&after)));
                         }
-                        // Outside edits are versions too.
                         self.history.keep(v, &p, &content, crate::history_ops::now_ms(), true);
                     }
                     if self.absorb_external_change(&p, &content) {
-                        continue; // our own save echoing back
+                        continue;
                     }
                     if self.vault.as_ref().is_some_and(|v| v.is_template(&p)) {
-                        continue; // templates aren't indexed (as at start)
+                        continue;
                     }
                     self.index.upsert(p, content);
                 }
@@ -1059,8 +905,6 @@ impl Workspace {
                         self.index.remove(p);
                     }
                 }
-                // PDFs, images and canvases: the features that use them
-                // listen below. The list of files is read again.
                 VaultEvent::AttachmentChanged(_) | VaultEvent::AttachmentRemoved(_) => {
                     self.file_cache.clear();
                 }
@@ -1072,11 +916,6 @@ impl Workspace {
         true
     }
 
-    /// Bring an open note up to date with a change made outside Quire.
-    /// Clean notes reload; notes with unsaved edits are merged three-way
-    /// (the text we last read or wrote is the common ancestor), or keep a
-    /// pending merge for the user when both sides changed the same lines.
-    /// Returns true when `content` is just our own save echoing back.
     pub(crate) fn absorb_external_change(&mut self, p: &NotePath, content: &str) -> bool {
         if let Some(doc) = self.docs.iter_mut().find(|d| d.path.as_ref() == Some(p)) {
             if doc.matches_disk(content) {
@@ -1084,7 +923,6 @@ impl Workspace {
             }
             let title = doc.title();
             if doc.is_dirty() {
-                // Three-way merge: what we last read/wrote is the common ancestor.
                 let mine = doc.text().to_string();
                 let base = doc.disk_text();
                 let r = merge::merge(base.as_deref(), &mine, content);
@@ -1114,12 +952,9 @@ impl Workspace {
         false
     }
 
-    // ------------------------------------------------------------------ refactors
-
     pub fn rename_active(&mut self, new_title: &str) -> Result<(), String> {
         let id = self.active_doc().ok_or("no note open")?.id;
         self.rename_doc(id, new_title, true)?;
-        // A name the user chose sticks.
         if let Some(i) = self.doc_pos(id) {
             self.docs[i].auto_name = false;
         }
@@ -1143,8 +978,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// A front-matter `title:` that repeated the old name follows a rename,
-    /// so search, boards and views show the new name (an undoable edit).
     fn retitle_front_matter(&mut self, id: DocId, old_stem: &str, new_stem: &str) {
         let Some(i) = self.doc_pos(id) else { return };
         let text = self.docs[i].text().to_string();
@@ -1164,7 +997,6 @@ impl Workspace {
         }
     }
 
-    /// Move the active note to `folder` ("" = vault root).
     pub fn move_active(&mut self, folder: &str) -> Result<(), String> {
         let id = self.active_doc().ok_or("no note open")?.id;
         self.save(id);
@@ -1181,7 +1013,6 @@ impl Workspace {
 
     const RECENT_CAP: usize = 30;
 
-    /// Put the active note at the front of the recent list.
     pub(crate) fn track_recent(&mut self) {
         let Some(p) = self.active_doc().and_then(|d| d.path.clone()) else { return };
         if self.recent.first() != Some(&p) {
@@ -1191,28 +1022,18 @@ impl Workspace {
         }
     }
 
-    /// Recently opened notes that still exist, most recent first, without
-    /// the one you're looking at.
     pub fn recent_notes(&self, limit: usize) -> Vec<NotePath> {
         let active = self.active_doc().and_then(|d| d.path.as_ref());
         let ix = self.index.read();
         self.recent.iter().filter(|p| Some(*p) != active && ix.get(p).is_some()).take(limit).cloned().collect()
     }
 
-    /// Recently opened notes including the open one (Home is a tab of its own, so the note you
-    /// just left is one of the notes to come back to).
-    ///
-    /// Never waits for the index worker (this runs every frame while Home is
-    /// open): `None` while it holds the write lock.
     pub(crate) fn recent_with_active(&self, limit: usize) -> Option<Vec<NotePath>> {
         let ix = self.index.try_read()?;
         Some(self.recent.iter().filter(|p| ix.get(p).is_some()).take(limit).cloned().collect())
     }
 
-    /// Re-index and re-point open documents after a rename or move.
-    /// Returns how many other notes had links rewritten.
     fn apply_path_change(&mut self, vault: &Vault, report: &quire_vault::RenameReport) -> usize {
-        // 0.11: a running timer follows its note.
         self.timer_path_moved(&report.old_path, &report.new_path);
         self.keep_bookmarks_of_moved_note(&report.old_path, &report.new_path);
         for r in &mut self.recent {
@@ -1224,7 +1045,6 @@ impl Workspace {
         for p in std::iter::once(&report.new_path).chain(report.updated.iter()) {
             if let Ok(content) = vault.read(p) {
                 self.index.upsert(p.clone(), content.clone());
-                // Keep open documents in sync with rewritten links.
                 let was = if p == &report.new_path { &report.old_path } else { p };
                 if let Some(doc) = self.docs.iter_mut().find(|d| d.path.as_ref() == Some(was) || d.path.as_ref() == Some(p)) {
                     doc.path = Some(p.clone());
@@ -1238,8 +1058,6 @@ impl Workspace {
             doc.path = Some(report.new_path.clone());
         }
         crate::agent_state::path_changed(self, &report.old_path, &report.new_path);
-        // 0.11: a plain note moved into a locked folder: what this device
-        // derived from its plain text (agent suggestions, caches) goes.
         if vault.locked_folder(&report.old_path).is_none()
             && let Some(f) = vault.locked_folder(&report.new_path)
         {
@@ -1248,11 +1066,8 @@ impl Workspace {
         report.updated.iter().filter(|p| **p != report.new_path).count()
     }
 
-    /// Forget the per-note caches the window keeps (insights), e.g. after a
-    /// locked folder was locked.
     pub(crate) fn clear_note_caches(&self) {
         *self.insights_cache.borrow_mut() = None;
-        // 0.12: views and the agenda may hold text of notes of unlocked folders.
         self.view_cache.clear();
         self.features.tasks.agenda.borrow_mut().take();
     }
@@ -1276,14 +1091,12 @@ impl Workspace {
         }
     }
 
-    /// Render the active note to standalone HTML in `Exports/` and return where it went.
     pub fn export_active_html(&mut self) -> Option<String> {
         if crate::secure_state::refuse_export(self) {
             return None;
         }
         let doc = self.active_doc()?;
         let title = doc.title();
-        // `[@key]` citations as author-date text and a reference list.
         let text = crate::citations::render_source(self, &doc.text());
         let html = {
             let ix = self.index.read();
@@ -1291,7 +1104,6 @@ impl Workspace {
             let vault = self.vault.as_ref();
             let body = quire_markdown::render::to_html(&text, &|l| {
                 ix.resolve(&l.target, from.as_ref()).map(|p| {
-                    // 0.10: an Excalidraw drawing goes in as an SVG picture.
                     if l.embed
                         && quire_canvas::excalidraw::is_drawing(p.as_str())
                         && let Some(svg) = vault.and_then(|v| crate::drawings::svg(v, &p, &|_| true))
@@ -1301,8 +1113,6 @@ impl Workspace {
                     if l.embed { p.as_str().to_string() } else { format!("{}.html", quire_markdown::render::encode_url(p.stem())) }
                 })
             });
-            // The page is opened in a browser: the note's own HTML is
-            // cleaned as for the web app and published sites.
             quire_markdown::render::html_document(&title, &crate::sanitize::note_html(&body))
         };
         let vault = self.vault.as_ref()?;
@@ -1320,10 +1130,6 @@ impl Workspace {
         }
     }
 
-    /// "Copy as HTML" (issue #17): the selection in the active note, or the
-    /// whole note; or the note at `path` (from a note's menu), as it is in
-    /// its tab if open. Rendered as published sites and the web app render
-    /// notes: see [`crate::copy_html`].
     pub fn copy_as_html(&self, path: Option<&NotePath>) -> Option<crate::copy_html::CopiedHtml> {
         let doc = match path {
             Some(p) => self.docs.iter().find(|d| d.path.as_ref() == Some(p)),
@@ -1345,8 +1151,6 @@ impl Workspace {
         Some(crate::copy_html::CopiedHtml { html, text: crate::copy_html::plain_text(&src), selection })
     }
 
-    // ------------------------------------------------------------------ editing
-
     fn edit_active(&mut self, f: impl FnOnce(&Document) -> Option<Transaction>) -> bool {
         let Some(doc) = self.active_doc_mut() else {
             return false;
@@ -1357,8 +1161,6 @@ impl Workspace {
         }
     }
 
-    /// Smart Enter: calculator, natural dates, list continuation.
-    /// Returns false when the frontend should insert a plain newline.
     pub fn smart_enter(&mut self) -> bool {
         let calc_on = self.settings.inline_calculator;
         let as_link = self.settings.dates_as_links;
@@ -1407,7 +1209,6 @@ impl Workspace {
         handled
     }
 
-    /// Space after `@phrase` turns it into a date. Returns true if consumed.
     pub fn smart_space(&mut self) -> bool {
         let as_link = self.settings.dates_as_links;
         let Some(doc) = self.active_doc_mut() else {
@@ -1443,7 +1244,6 @@ impl Workspace {
         });
     }
 
-    /// Turn a suggested mention into a `[[link]]`.
     pub fn apply_link_suggestion(&mut self, s: &LinkSuggestion) {
         self.apply_link_suggestions(std::slice::from_ref(s));
     }
@@ -1466,7 +1266,6 @@ impl Workspace {
         });
     }
 
-    /// Wikilink under (or touching) the caret.
     pub fn link_at_caret(&self) -> Option<(String, Option<String>)> {
         let doc = self.active_doc()?;
         let byte = doc.buffer().char_to_byte(doc.selection().head);
@@ -1478,7 +1277,6 @@ impl Workspace {
     pub fn follow_link_at_caret(&mut self) -> bool {
         match self.link_at_caret() {
             Some((t, h)) => self.open_link(&t, h.as_deref()).is_some(),
-            // A `[@key]` citation opens its PDF or library entry.
             None => crate::citations::follow_at_caret(self),
         }
     }
@@ -1492,12 +1290,8 @@ impl Workspace {
         });
     }
 
-    // ------------------------------------------------------------------ commands
-
-    /// Run a command. Returns a request when the frontend must show UI.
     pub fn run(&mut self, cmd: Command) -> Option<UiRequest> {
         use Command as C;
-        // 0.11: Markdown-aware formatting toggles (`format_cmds`).
         if crate::format_cmds::handles(cmd) {
             return crate::format_cmds::run(self, cmd);
         }
@@ -1506,7 +1300,6 @@ impl Workspace {
         }
         match cmd {
             C::NewNote => {
-                // In the open note's folder (where its template applies), unless set to the top.
                 let folder = (self.settings.editing.new_note_folder != "root")
                     .then(|| self.active_doc().and_then(|d| d.path.as_ref()).map(|p| p.folder().to_string()))
                     .flatten()
@@ -1571,7 +1364,6 @@ impl Workspace {
             }
             C::Save => {
                 if let Some(id) = self.active_doc().map(|d| d.id) {
-                    // 0.12: `[lint.format] on-save` tidies the note first (explicit saves only).
                     self.lint_before_save(id);
                     self.save(id);
                 }
@@ -1627,7 +1419,6 @@ impl Workspace {
                 }
             }
             C::InsertView => {
-                // On its own line, so the fence is a real fence.
                 let at_line_start = self.active_doc().is_some_and(|d| {
                     let b = d.buffer();
                     let s = d.selection().start();
@@ -1719,7 +1510,6 @@ impl Workspace {
                 self.apply_link_suggestions(&s);
                 self.notify(NoticeLevel::Info, format!("Linked {n} mention{}", if n == 1 { "" } else { "s" }));
             }
-            // 0.9 commands are handled above (`features::run`).
             C::OpenInbox
             | C::NextHunk
             | C::PrevHunk
@@ -1790,7 +1580,6 @@ impl Workspace {
             | C::StopLockingFolder
             | C::AgentConnections
             | C::ShowRecoveryKey => return crate::features::run(self, cmd),
-            // 0.11 editor: formatting runs in `format_cmds` above; the rest in `nav`.
             C::Heading4
             | C::Heading5
             | C::Heading6
@@ -1808,11 +1597,9 @@ impl Workspace {
             | C::ToggleToolbar
             | C::FocusToolbar
             | C::CustomizeCommands => return crate::features::run(self, cmd),
-            // 0.12 typed links (`links_state`).
             C::AddTypedLink | C::GoToParent | C::GoToNextSibling | C::GoToPrevSibling | C::ShowHierarchy => {
                 return crate::features::run(self, cmd);
             }
-            // 0.12 switching tools (`switch_state`).
             C::LintNote | C::LintFolder | C::OpenHome | C::PinToHome | C::UndoImport => return crate::features::run(self, cmd),
         }
         None
@@ -1843,8 +1630,6 @@ impl Workspace {
         }
     }
 
-    // ------------------------------------------------------------------ assistant
-
     pub fn assistant_name(&self) -> &str {
         self.assistant.name()
     }
@@ -1854,7 +1639,6 @@ impl Workspace {
     }
 
     pub fn start_assist(&mut self, task: Assist) {
-        // 0.11: a locked note's text never goes to an AI provider.
         if crate::secure_state::refuse_ai_for_active(self) {
             return;
         }
@@ -1884,7 +1668,6 @@ impl Workspace {
         true
     }
 
-    /// Insert the assistant's output below the selection, or replace it.
     pub fn accept_assist(&mut self, replace: bool) {
         let Some(res) = self.assist_result.take() else {
             return;
@@ -1905,9 +1688,6 @@ impl Workspace {
         doc.apply_own(tx, EditKind::Other);
     }
 
-    // ------------------------------------------------------------------ insights
-
-    /// Panel data for the active note, recomputed only when the index changes.
     pub fn insights(&self) -> Rc<Insights> {
         let Some(doc) = self.active_doc() else {
             return Rc::default();
@@ -1931,8 +1711,6 @@ impl Workspace {
             *self.insights_cache.borrow_mut() = Some((key, Rc::clone(&rc)));
             return rc;
         }
-        // A big note: keep showing the last insights for it while new ones
-        // are worked out, so typing never waits on them.
         let mut job = self.insights_job.borrow_mut();
         let done = job.as_ref().filter(|(k, _)| *k == key).and_then(|(_, slot)| slot.lock().ok()?.take());
         if let Some(mut ins) = done {
@@ -1964,26 +1742,21 @@ impl Workspace {
         }
     }
 
-    /// 0.12: backlinks the vault index can't give (from or to notes of
-    /// unlocked folders), from the in-memory overlay.
     fn add_overlay_insights(&self, ins: &mut Insights, path: Option<&NotePath>) {
         if let Some(p) = path {
             ins.backlinks.extend(self.overlay_backlinks(p));
         }
     }
 
-    /// True while insights for a big note are being worked out.
     pub fn insights_pending(&self) -> bool {
         self.insights_job.borrow().is_some()
     }
 
-    /// Outgoing internal links of the active note, resolved.
     pub fn outgoing(&self) -> Vec<(String, Option<NotePath>)> {
         let Some(doc) = self.active_doc() else {
             return vec![];
         };
         let mut seen = std::collections::HashSet::new();
-        // 0.12: links to and from notes of unlocked folders resolve too.
         self.with_notes(|ix| {
             doc.extracted()
                 .links
@@ -1994,8 +1767,6 @@ impl Workspace {
                 .collect()
         })
     }
-
-    // ------------------------------------------------------------------ session
 
     pub fn session(&self) -> Session {
         Session {
@@ -2033,7 +1804,6 @@ impl Workspace {
     pub fn shutdown(&mut self) {
         self.jobs.set_context(None);
         self.save_all();
-        // 0.11: edits in a locked folder that couldn't be saved are kept encrypted.
         self.keep_unsaved_locked();
         self.history.flush();
         #[expect(
@@ -2048,7 +1818,6 @@ impl Workspace {
         let _ = self.settings.save();
     }
 
-    /// A single file isn't a vault: the last vault's session stays as it was.
     fn save_session(&self) -> std::io::Result<()> {
         match Session::path().filter(|_| self.single_file.is_none()) {
             Some(p) => self.session().save_to(&p),
@@ -2064,7 +1833,6 @@ impl Workspace {
     }
 }
 
-/// Backlinks, related notes and suggestions for one note.
 fn compute_insights(
     ix: &quire_index::Index,
     semantic: Option<&quire_index::semantic::SemanticIndex>,
@@ -2114,9 +1882,7 @@ mod tests {
         assert!(text.contains(&format!("Some text ^{}\n~~~", id(&l1))), "{text}");
         assert!(text.contains(&format!("The energy is ^{}\n$$", id(&l2))), "{text}");
         assert!(text.contains(&format!("  more of it ^{}\n- next", id(&l3))), "{text}");
-        // The fence and the math still close.
         assert_eq!(quire_markdown::blocks::figures(&text).len(), 1);
-        // Asking again reuses the id.
         assert_eq!(link_at(&mut w, "The energy"), l2);
     }
 
@@ -2163,18 +1929,15 @@ mod tests {
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Untitled.md");
         w.insert_text("# Ideas");
         w.save(id);
-        // Still on the title line: not renamed yet (no churn while typing).
         w.auto_name(id, false);
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Untitled.md");
         w.insert_text("\nbody");
         w.save(id);
         w.auto_name(id, false);
-        // "Ideas" exists already, so it becomes "Ideas 1".
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Ideas 1.md");
         let v = w.vault().unwrap();
         assert!(!v.exists(&NotePath::new("Untitled.md")));
         assert_eq!(v.read(&NotePath::new("Ideas 1.md")).unwrap(), "# Ideas\nbody");
-        // The name follows later title edits until the user renames by hand.
         w.active_doc_mut().unwrap().set_selection(Selection::cursor(2));
         w.insert_text("Big ");
         w.active_doc_mut().unwrap().set_selection(Selection::cursor(13));
@@ -2194,7 +1957,6 @@ mod tests {
         w.close(id);
         assert!(w.vault().unwrap().exists(&NotePath::new("Shopping list.md")));
         assert!(!w.vault().unwrap().exists(&NotePath::new("Untitled.md")));
-        // Empty new notes keep their placeholder name.
         let id = w.new_note(None).unwrap();
         w.close(id);
         assert!(w.vault().unwrap().exists(&NotePath::new("Untitled.md")));
@@ -2263,9 +2025,6 @@ mod tests {
         assert!(w.active_doc().unwrap().text().starts_with("# Brand New"));
     }
 
-    /// A save tells the vault manifest first, then the index with that hash
-    /// (`docs/design/0.14-index-startup.md` §3.6): the row is the saved bytes
-    /// at once, with no scan.
     #[test]
     fn a_save_tells_the_manifest_then_the_index() {
         let dir = tempfile::tempdir().unwrap();
@@ -2284,7 +2043,6 @@ mod tests {
         assert_eq!(w.index().read().search("savedword", 5).len(), 1);
     }
 
-    /// Every file under a vault's index cache, with its bytes.
     fn index_cache(root: &Path) -> Vec<(String, Vec<u8>)> {
         let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(root.join(".quire/cache/index"))
             .into_iter()
@@ -2296,11 +2054,6 @@ mod tests {
         v
     }
 
-    /// A vault switch cuts the index worker loose from the last vault at
-    /// once: with a record of it still waiting to be written and a save in
-    /// the new vault before its deferred start, nothing is written under
-    /// the last vault's index cache, and its index doesn't take the new
-    /// vault's note.
     #[test]
     fn a_vault_switch_writes_nothing_more_of_the_last_vault() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -2310,7 +2063,6 @@ mod tests {
         w.open_vault(a.path()).unwrap();
         w.index().flush();
         w.index().flush_cache();
-        // An edit in the first vault: its record waits for the next flush.
         w.open_note(&NotePath::new("Shared.md")).unwrap();
         type_at_end(&mut w, "pendingword");
         let id = w.active_doc().unwrap().id;
@@ -2318,7 +2070,6 @@ mod tests {
         w.index().flush();
         let before = index_cache(a.path());
         assert!(!before.is_empty(), "{before:?}");
-        // The switch, then a save in the new vault before its deferred start.
         w.open_vault_deferred(b.path()).unwrap();
         w.open_note(&NotePath::new("Shared.md")).unwrap();
         type_at_end(&mut w, "bnewword");
@@ -2328,7 +2079,6 @@ mod tests {
         assert!(w.index().read().search("bnewword", 5).is_empty(), "not into the last vault's index");
         w.index().flush_cache();
         assert_eq!(index_cache(a.path()), before, "nothing more written under the last vault");
-        // The new vault's start indexes it.
         w.start_deferred();
         w.index().flush();
         assert_eq!(w.index().read().search("bnewword", 5).len(), 1);
@@ -2348,7 +2098,6 @@ mod tests {
         w.set_active(0);
         assert!(w.active_doc().unwrap().text().contains("[[Text Ropes]]"));
 
-        // A front-matter title that repeated the old name follows the rename.
         w.open_note(&NotePath::new("Ideas.md")).unwrap();
         let d = w.active_doc_mut().unwrap();
         d.apply(Transaction::insert(0, "---\ntitle: Ideas\nstatus: draft\n---\n"), EditKind::Other).unwrap();
@@ -2374,7 +2123,6 @@ mod tests {
         assert_eq!(w.run(Command::QuickOpen), Some(UiRequest::QuickOpen));
     }
 
-    /// The joins the integration added (`docs/design/F0-notes.md`).
     #[test]
     fn integration_wave_1_joins() {
         let mut w = Workspace::new(Settings::default());
@@ -2386,19 +2134,16 @@ mod tests {
             ("People/Ada.md", "---\ntitle: Ada Lovelace\nauthor:\n  name: Ada\n  born: 1815\n---\nBody\n"),
         ]));
         w.index().flush();
-        // Ctrl+N: in the open note's folder, where its template applies.
         w.open_note(&NotePath::new("Calls/Kickoff.md")).unwrap();
         assert_eq!(w.run(Command::NewNote), None);
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().folder(), "Calls");
         w.settings.editing.new_note_folder = "root".into();
         w.run(Command::NewNote);
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().folder(), "");
-        // Follow link on a folder: its note, or the folder in the sidebar.
         assert!(w.open_link("Projects/", None).is_some());
         assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Projects/Projects.md");
         assert!(w.open_link("Areas/", None).is_none());
         assert!(!w.vault().unwrap().exists(&NotePath::new("Areas.md")), "no note made for a folder link");
-        // A template's name: with a typed title, the title wins.
         let id = w
             .new_note_from_template_titled(
                 &NotePath::new("Templates/Call.md"),
@@ -2409,18 +2154,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(w.doc(id).unwrap().path.as_ref().unwrap().stem(), "Board sync");
-        // Nested properties edit one line.
         w.open_note(&NotePath::new("People/Ada.md")).unwrap();
         assert!(w.set_property_path(&["author", "born"], &quire_markdown::Value::Str("1816".into())));
         assert!(w.active_doc().unwrap().text().contains("  born: 1816\n"));
         assert!(w.remove_property_path(&["author", "name"]));
         assert!(!w.active_doc().unwrap().text().contains("name: Ada"));
-        // UI requests queue up for the frontend.
         w.request_ui(UiRequest::RevealCaret);
         assert!(w.ui_requested());
         assert_eq!(w.take_ui_requests(), vec![UiRequest::RevealCaret]);
         assert!(!w.ui_requested());
-        // The graph shows file names unless titles are turned on.
         let g = w.link_graph(&crate::graph::Scope::All { orphans: true });
         assert!(g.nodes.iter().any(|n| n.title == "Ada"));
         w.settings.editing.display_titles = true;
@@ -2428,8 +2170,6 @@ mod tests {
         assert!(g.nodes.iter().any(|n| n.title == "Ada Lovelace"));
     }
 
-    /// An agent's suggestion accepted in the editor is saved with provenance
-    /// that Version history shows (the agent review, the history).
     #[test]
     fn accepted_suggestions_carry_provenance_into_history() {
         let mut w = Workspace::new(Settings::default());

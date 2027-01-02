@@ -1,27 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! An external agent over the Agent Client Protocol (`docs/design/0.9.md` §D.6), with
-//! Quire as the client: JSON-RPC 2.0 over the agent's stdio, one line per
-//! message, protocol version 1.
-//!
-//! Strictly opt-in, behind a warning: the agent is a program with the
-//! person's permissions. Quire controls only what the agent asks of Quire:
-//!
-//! * `fs/read_text_file` is answered for notes the vault's policy lets
-//!   agents read (the store's path guard: deny zones, hidden folders and
-//!   links out of the vault or into a deny zone are refused), with the
-//!   agent's own pending suggestion applied, so it sees what it wrote.
-//!   Untrusted notes (raw/, imported, `trust: untrusted`) come in an
-//!   `<untrusted-source>` data block, as over MCP; writing such a block back
-//!   unchanged around new text writes the text;
-//! * `fs/write_text_file` becomes `AgentStore::submit` as `acp:<name>`, so in
-//!   the person's notes it is a suggestion for review;
-//! * Quire's MCP server is offered to the agent as `quire-cli mcp <vault>
-//!   --allow-write --client acp:<name>`, so its tool calls are the same actor;
-//! * `session/request_permission` asks the person; `execute`, `fetch` and
-//!   `delete` default to Deny, and "Allow always" is offered only for
-//!   `read`, `search` and `think`;
-//! * Stop sends `session/cancel`.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -38,40 +16,28 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: u64 = 1;
 
-/// ACP permission kinds that default to Deny and never offer "Allow always".
 pub const RISKY_KINDS: &[&str] = &["execute", "fetch", "delete"];
-/// The only kinds "Allow always" is offered for.
 pub const ALWAYS_OK_KINDS: &[&str] = &["read", "search", "think"];
 
-/// The warning the person accepts before an external agent is connected.
 pub const WARNING: &str = "This agent is a program on your computer and runs with your permissions. Quire reviews the edits it makes through Quire, but cannot stop it from using its own tools (shell commands, other files, the network).";
 
-/// Whether "Allow always" may be offered for a permission kind.
 pub fn may_allow_always(kind: &str) -> bool {
     ALWAYS_OK_KINDS.contains(&kind)
 }
 
-/// Whether a kind starts on Deny in the permission dialog.
 pub fn denied_by_default(kind: &str) -> bool {
     RISKY_KINDS.contains(&kind) || !ALWAYS_OK_KINDS.contains(&kind) && kind != "edit"
 }
 
-/// A configured external agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AcpAgent {
-    /// `claude-code-acp`, `codex-acp`, or a custom command.
     pub command: String,
     pub args: Vec<String>,
-    /// Shown in the panel's amber chip: "External: Claude Code".
     pub label: String,
-    /// Extra environment for the agent's process.
     pub env: Vec<(String, String)>,
 }
 
 impl AcpAgent {
-    /// `acp:<name>`: the actor its writes are recorded as, and the
-    /// `--client` key of the MCP server Quire offers it (letters, digits,
-    /// `-`, `_` and `.` only).
     pub fn actor_id(&self) -> String {
         let base = Path::new(&self.command).file_stem().map_or_else(|| "agent".into(), |s| s.to_string_lossy().to_lowercase());
         let base: String = base
@@ -88,32 +54,24 @@ impl AcpAgent {
     }
 }
 
-/// The presets offered in Settings (label, command).
 pub const PRESETS: &[(&str, &str)] = &[("Claude Code", "claude-code-acp"), ("Codex", "codex-acp")];
 
-/// One option of a permission request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionOption {
     pub id: String,
     pub name: String,
-    /// `allow_once`, `allow_always`, `reject_once`, `reject_always`.
     pub kind: String,
 }
 
-/// What the agent asks permission for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRequest {
     pub title: String,
-    /// `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`.
     pub kind: String,
-    /// The tool call's content as text (a command, a diff, a URL).
     pub detail: String,
     pub options: Vec<PermissionOption>,
 }
 
 impl PermissionRequest {
-    /// The options Quire shows: never "always" for kinds outside
-    /// [`ALWAYS_OK_KINDS`].
     pub fn offered(&self) -> Vec<&PermissionOption> {
         self.options
             .iter()
@@ -121,7 +79,6 @@ impl PermissionRequest {
             .collect()
     }
 
-    /// The option chosen when the person just presses Enter (or doesn't answer).
     pub fn default_option(&self) -> Option<&PermissionOption> {
         let deny =
             self.options.iter().find(|o| o.kind == "reject_once").or_else(|| self.options.iter().find(|o| o.kind.starts_with("reject")));
@@ -129,54 +86,27 @@ impl PermissionRequest {
     }
 }
 
-/// What the person answered (or `None`: cancelled / no answer).
 pub type PermissionAnswer = Option<String>;
 
-/// What the panel shows of an external agent's turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpEvent {
     Text(String),
     Thought(String),
-    ToolCall {
-        id: String,
-        title: String,
-        kind: String,
-        status: String,
-    },
-    ToolUpdate {
-        id: String,
-        status: String,
-        detail: String,
-    },
+    ToolCall { id: String, title: String, kind: String, status: String },
+    ToolUpdate { id: String, status: String, detail: String },
     Plan(Vec<(String, String)>),
-    /// A file write became a suggestion (or was written, in an agent zone).
-    Write {
-        path: String,
-        proposal: Option<String>,
-    },
-    /// A read or write was refused by the vault's policy.
-    Refused {
-        path: String,
-        why: String,
-    },
-    Permission {
-        title: String,
-        kind: String,
-        allowed: bool,
-    },
+    Write { path: String, proposal: Option<String> },
+    Refused { path: String, why: String },
+    Permission { title: String, kind: String, allowed: bool },
 }
 
-/// What Quire does for the agent: files and permission questions.
 pub trait AcpHost {
     fn read_text_file(&mut self, path: &str, line: Option<u64>, limit: Option<u64>) -> Result<String, String>;
     fn write_text_file(&mut self, path: &str, content: &str) -> Result<(), String>;
-    /// Ask the person; returns the chosen option id.
     fn permission(&mut self, req: &PermissionRequest, cancel: &CancelFlag) -> PermissionAnswer;
     fn event(&mut self, ev: AcpEvent);
 }
 
-/// The host that applies the vault's policy (files in the vault only,
-/// writes through `submit`). Permission questions go to `ask`.
 pub struct VaultHost<'a> {
     pub agent: &'a AgentStore,
     pub actor: Actor,
@@ -186,10 +116,8 @@ pub struct VaultHost<'a> {
 }
 
 impl VaultHost<'_> {
-    /// The vault path for an absolute (or vault-relative) path, if inside.
     fn note_path(&self, path: &str) -> Result<NotePath, String> {
         let p = Path::new(path);
-        // `/etc/x` has a root but no drive on Windows: still not vault-relative.
         let rel = if p.is_absolute() || p.has_root() {
             let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
             let full = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -240,7 +168,6 @@ impl AcpHost for VaultHost<'_> {
             (None, None) => text.clone(),
             _ => text.split_inclusive('\n').skip(start).take(limit.map_or(usize::MAX, |l| l as usize)).collect(),
         };
-        // Untrusted text reaches the agent as data (P8), as over MCP.
         if trust == Trust::Untrusted {
             let origin =
                 quire_app::markdown::frontmatter::parse(&text).and_then(|fm| fm.get("source").and_then(|v| v.as_str().map(str::to_string)));
@@ -262,7 +189,6 @@ impl AcpHost for VaultHost<'_> {
             (self.events)(AcpEvent::Refused { path: np.to_string(), why: why.clone() });
             return Err(why);
         }
-        // The data block `read_text_file` wrapped it in, written back: the text inside.
         let unfenced = quire_agent::fence::unfence(np.as_str(), content);
         let content = unfenced.as_deref().unwrap_or(content);
         let vault = self.agent.vault();
@@ -304,11 +230,8 @@ impl AcpHost for VaultHost<'_> {
     }
 }
 
-// ------------------------------------------------------------------ the connection
-
 type Writer = Box<dyn Write + Send>;
 
-/// A connection to an external agent.
 pub struct AcpClient {
     writer: Arc<Mutex<Writer>>,
     incoming: Receiver<Value>,
@@ -328,11 +251,9 @@ impl Drop for AcpClient {
     }
 }
 
-/// How long to wait for `initialize` and `session/new`.
 const SETUP_TIMEOUT: Duration = Duration::from_mins(1);
 
 impl AcpClient {
-    /// Start the agent in `cwd` (the vault folder).
     pub fn spawn(agent: &AcpAgent, cwd: &Path) -> Result<Self, String> {
         #[expect(clippy::disallowed_methods, reason = "starts the ACP agent the person set up in settings, in the vault folder")]
         let mut child = Command::new(&agent.command)
@@ -369,7 +290,6 @@ impl AcpClient {
         Ok(c)
     }
 
-    /// Over any pair of streams (tests use pipes).
     pub fn with_io(reader: impl Read + Send + 'static, writer: impl Write + Send + 'static) -> Self {
         let (tx, rx) = channel();
         std::thread::Builder::new()
@@ -377,7 +297,6 @@ impl AcpClient {
             .spawn(move || {
                 for line in BufReader::new(reader).lines() {
                     let Ok(line) = line else { break };
-                    // Agents sometimes log to stdout; only JSON-RPC lines count.
                     if let Ok(v) = serde_json::from_str::<Value>(line.trim())
                         && v.get("jsonrpc").is_some()
                         && tx.send(v).is_err()
@@ -408,8 +327,6 @@ impl AcpClient {
         if tail.is_empty() { "the agent stopped".into() } else { format!("the agent stopped: {tail}") }
     }
 
-    /// Send a request and wait for its response, serving the agent's own
-    /// requests and notifications meanwhile.
     fn request(
         &mut self,
         method: &str,
@@ -452,7 +369,6 @@ impl AcpClient {
         }
     }
 
-    /// Answer one request from the agent, or take in a notification.
     fn serve(&self, msg: &Value, host: &mut dyn AcpHost, cancel: &CancelFlag) -> Result<(), String> {
         let method = msg["method"].as_str().unwrap_or_default();
         let p = &msg["params"];
@@ -526,21 +442,17 @@ impl AcpClient {
                         .collect(),
                 };
                 let answer = if cancel.is_cancelled() { None } else { host.permission(&req, cancel) };
-                // An "always" option Quire didn't offer can't be chosen.
                 let answer = answer.filter(|a| req.offered().iter().any(|o| &o.id == a));
                 reply(Ok(match answer {
                     Some(a) => json!({ "outcome": { "outcome": "selected", "optionId": a } }),
                     None => json!({ "outcome": { "outcome": "cancelled" } }),
                 }))
             }
-            // Terminals aren't offered (clientCapabilities.terminal = false).
             m if m.starts_with("terminal/") => reply(Err("Quire doesn't run commands for agents".into())),
             _ => reply(Err(format!("{method} isn't supported by Quire"))),
         }
     }
 
-    /// `initialize`, then `session/new` in `cwd` with Quire's MCP server
-    /// (when `quire_cli` is known) so the agent gets the note tools too.
     pub fn start_session(&mut self, cwd: &Path, mcp: Option<(&Path, &str)>, host: &mut dyn AcpHost) -> Result<(), String> {
         let cancel = CancelFlag::new();
         let init = json!({
@@ -563,7 +475,6 @@ impl AcpClient {
         Ok(())
     }
 
-    /// Send one message; returns the agent's stop reason (`end_turn`, `cancelled`…).
     pub fn prompt(&mut self, text: &str, host: &mut dyn AcpHost, cancel: &CancelFlag) -> Result<String, String> {
         let session = self.session.clone().ok_or("no session")?;
         let r = self.request(
@@ -577,14 +488,10 @@ impl AcpClient {
     }
 }
 
-/// The arguments of the `quire-cli` MCP server offered to an external agent
-/// in `cwd` (the vault): `key` is its actor id (`acp:<name>`), which
-/// `quire-cli mcp --client` takes as is.
 pub fn mcp_args(cwd: &Path, key: &str) -> Vec<String> {
     vec!["mcp".into(), cwd.to_string_lossy().into_owned(), "--allow-write".into(), "--client".into(), key.into()]
 }
 
-/// Tool call content (`[{type: "content", content: {type: "text", text}} | {type: "diff", path, newText}]`) as text.
 fn content_text(v: &Value) -> String {
     v.as_array()
         .into_iter()
