@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
 pub const CACHE_DIR: &str = ".quire/cache/pdf-text";
 const CACHE_FORMAT: u32 = 1;
+const KEEP_TEXT_OF_GONE_PDFS: Duration = Duration::from_hours(30 * 24);
+const SHA256_HEX_DIGITS: usize = 64;
 const JOB_STEP: Duration = Duration::from_millis(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,8 +54,9 @@ pub struct Jump {
 
 #[derive(Default)]
 pub struct PdfState {
-    queue_tx: Option<Sender<NotePath>>,
+    queue_tx: Option<Sender<Queued>>,
     done_rx: Option<Receiver<Done>>,
+    listing_failed_rx: Option<Receiver<String>>,
     starts_on_next_tick: bool,
     pub texts: std::collections::HashMap<NotePath, CachedText>,
     pub ocr_queue: VecDeque<OcrRequest>,
@@ -65,6 +68,11 @@ impl std::fmt::Debug for PdfState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PdfState").field("texts", &self.texts.len()).field("ocr_queue", &self.ocr_queue.len()).finish_non_exhaustive()
     }
+}
+
+enum Queued {
+    Pdf(NotePath),
+    EveryListedPdfIsQueued,
 }
 
 struct Done {
@@ -84,11 +92,12 @@ fn start(ws: &mut Workspace) {
     let Some(vault) = ws.vault.clone() else { return };
     let (qtx, qrx) = crossbeam_channel::unbounded();
     let (dtx, drx) = crossbeam_channel::unbounded();
+    let (ftx, frx) = crossbeam_channel::bounded(1);
     let lister = qtx.clone();
-    let listed = move || {
-        for p in vault.storage().list().unwrap_or_default().into_iter().filter(is_pdf) {
-            crate::dropped::unheard(lister.send(p));
-        }
+    let listing_of = vault.clone();
+    let listed = move || match queue_every_pdf(&listing_of, &lister) {
+        Ok(()) => {}
+        Err(e) => crate::dropped::unheard(ftx.send(e.to_string())),
     };
     if cfg!(test) {
         listed();
@@ -101,9 +110,20 @@ fn start(ws: &mut Workspace) {
             ws.notify(NoticeLevel::Warn, format!("PDFs can't be searched until Quire starts again: {e}"));
         }
     }
-    ws.jobs.add(Box::new(PdfTextJob { queue: qrx, pending: VecDeque::new(), done: dtx, current: None }));
+    ws.jobs.add(Box::new(PdfTextJob::new(vault, qrx, dtx)));
     ws.features.pdf.queue_tx = Some(qtx);
     ws.features.pdf.done_rx = Some(drx);
+    ws.features.pdf.listing_failed_rx = Some(frx);
+}
+
+fn queue_every_pdf(vault: &Vault, queue: &Sender<Queued>) -> quire_vault::Result<()> {
+    for p in vault.storage().list()?.into_iter().filter(is_pdf) {
+        crate::dropped::unheard(queue.send(Queued::Pdf(p)));
+    }
+    if !vault.storage().has_folders_no_listing_can_open() {
+        crate::dropped::unheard(queue.send(Queued::EveryListedPdfIsQueued));
+    }
+    Ok(())
 }
 
 pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
@@ -111,6 +131,13 @@ pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
         start(ws);
     }
     let mut changed = false;
+    if let Some(e) = ws.features.pdf.listing_failed_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        changed = true;
+        ws.notify(
+            NoticeLevel::Warn,
+            format!("PDFs can't be searched until you open this vault again, because its files can't be listed: {e}"),
+        );
+    }
     let done: Vec<Done> = ws.features.pdf.done_rx.as_ref().map_or_default(|rx| rx.try_iter().collect());
     for d in done {
         changed = true;
@@ -150,7 +177,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     match ev {
         VaultEvent::AttachmentChanged(p) if is_pdf(p) => {
             if let Some(tx) = &ws.features.pdf.queue_tx {
-                crate::dropped::unheard(tx.send(p.clone()));
+                crate::dropped::unheard(tx.send(Queued::Pdf(p.clone())));
             }
         }
         VaultEvent::AttachmentRemoved(p) if is_pdf(p) => {
@@ -225,17 +252,51 @@ struct Current {
     image_only: Vec<u32>,
 }
 
+#[derive(Default)]
+struct PdfsInTheVault {
+    hashes: HashSet<String>,
+    all_queued: bool,
+    one_was_unreadable: bool,
+}
+
 struct PdfTextJob {
-    queue: Receiver<NotePath>,
+    vault: Vault,
+    queue: Receiver<Queued>,
     pending: VecDeque<NotePath>,
     done: Sender<Done>,
     current: Option<Current>,
+    in_the_vault: PdfsInTheVault,
 }
 
 impl PdfTextJob {
+    fn new(vault: Vault, queue: Receiver<Queued>, done: Sender<Done>) -> Self {
+        Self { vault, queue, pending: VecDeque::new(), done, current: None, in_the_vault: PdfsInTheVault::default() }
+    }
+
+    fn take_queued(&mut self) {
+        for q in self.queue.try_iter() {
+            match q {
+                Queued::Pdf(p) if self.pending.contains(&p) => {}
+                Queued::Pdf(p) => self.pending.push_back(p),
+                Queued::EveryListedPdfIsQueued => self.in_the_vault.all_queued = true,
+            }
+        }
+    }
+
+    fn delete_text_of_gone_pdfs_once(&mut self, cx: &JobCx) {
+        let every_pdf_was_hashed = std::mem::take(&mut self.in_the_vault.all_queued) && !self.in_the_vault.one_was_unreadable;
+        if every_pdf_was_hashed {
+            delete_old_text_except(&cx.vault, &self.in_the_vault.hashes, cx.agent.now_ms());
+        }
+    }
+
     fn begin(&mut self, vault: &Vault, path: NotePath) -> Option<Done> {
-        let Ok(bytes) = vault.storage().read_bytes(&path) else { return None };
+        let Ok(bytes) = vault.storage().read_bytes(&path) else {
+            self.in_the_vault.one_was_unreadable = true;
+            return None;
+        };
         let sha = quire_pdf::sha256_hex(&bytes);
+        self.in_the_vault.hashes.insert(sha.clone());
         if let Some(t) = read_cache(vault, &sha) {
             return Some(Done { path, text: Ok(t) });
         }
@@ -259,16 +320,15 @@ impl Job for PdfTextJob {
     }
 
     fn step(&mut self, cx: &JobCx) -> Step {
-        if cx.cancel.is_cancelled() {
+        if cx.cancel.is_cancelled() || !cx.is_for(&self.vault) {
             return Step::Done;
         }
-        for p in self.queue.try_iter() {
-            if !self.pending.contains(&p) {
-                self.pending.push_back(p);
-            }
-        }
+        self.take_queued();
         if self.current.is_none() {
-            let Some(path) = self.pending.pop_front() else { return Step::Idle(Duration::from_secs(2)) };
+            let Some(path) = self.pending.pop_front() else {
+                self.delete_text_of_gone_pdfs_once(cx);
+                return Step::Idle(Duration::from_secs(2));
+            };
             if let Some(d) = self.begin(&cx.vault, path) {
                 crate::dropped::unheard(self.done.send(d));
             }
@@ -301,6 +361,23 @@ impl Job for PdfTextJob {
         }
         Step::Continue
     }
+}
+
+fn delete_old_text_except(vault: &Vault, in_the_vault: &HashSet<String>, now_ms: i64) {
+    let storage = vault.storage();
+    let Ok(now_ms) = u64::try_from(now_ms) else { return };
+    let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(now_ms);
+    for file in storage.list_under(CACHE_DIR).unwrap_or_default() {
+        let Some(sha) = file.file_name().strip_suffix(".json").filter(|s| is_sha256_hex(s)) else { continue };
+        let is_old = storage.modified(&file).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > KEEP_TEXT_OF_GONE_PDFS));
+        if is_old && !in_the_vault.contains(sha) {
+            crate::dropped::leftover(storage.remove(&file));
+        }
+    }
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == SHA256_HEX_DIGITS && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn read_text(vault: &Vault, path: &NotePath) -> Option<CachedText> {
@@ -583,27 +660,11 @@ mod tests {
         let vault = Vault::open_local(tmp.path()).unwrap();
         let (qtx, qrx) = crossbeam_channel::unbounded();
         let (dtx, drx) = crossbeam_channel::unbounded();
-        let mut job = PdfTextJob { queue: qrx, pending: VecDeque::new(), done: dtx, current: None };
-        let index = quire_index::IndexService::spawn();
-        let cx = JobCx {
-            vault: vault.clone(),
-            index: index.handle(),
-            agent: quire_agent::AgentStore::open(
-                &vault,
-                quire_agent::DeviceInfo { id: "d".into(), name: "test".into() },
-                Arc::new(quire_agent::SystemClock),
-            ),
-            chat: None,
-            user_active: Arc::default(),
-            cancel: quire_intel::chat::CancelFlag::new(),
-        };
-        qtx.send(NotePath::new("paper.pdf")).unwrap();
-        qtx.send(NotePath::new("paper.pdf")).unwrap();
-        for _ in 0..50 {
-            if matches!(job.step(&cx), Step::Idle(_)) {
-                break;
-            }
-        }
+        let mut job = PdfTextJob::new(vault.clone(), qrx, dtx);
+        let cx = context(&vault, Arc::new(quire_agent::SystemClock));
+        qtx.send(Queued::Pdf(NotePath::new("paper.pdf"))).unwrap();
+        qtx.send(Queued::Pdf(NotePath::new("paper.pdf"))).unwrap();
+        run_until_idle(&mut job, &cx);
         let done: Vec<Done> = drx.try_iter().collect();
         assert_eq!(done.len(), 1, "the same file twice in a row is read once");
         let t = done[0].text.as_ref().unwrap();
@@ -611,8 +672,120 @@ mod tests {
         assert!(t.pages[0].contains("Ropes are balanced trees of strings."));
         assert!(vault.storage().exists(&cache_path(&t.sha256)), "cached");
         assert_eq!(read_cache(&vault, &t.sha256).as_ref(), Some(t));
-        qtx.send(NotePath::new("paper.pdf")).unwrap();
+        qtx.send(Queued::Pdf(NotePath::new("paper.pdf"))).unwrap();
         job.step(&cx);
         assert!(drx.try_recv().unwrap().text.is_ok(), "the second time comes from the cache");
+    }
+
+    fn context(vault: &Vault, clock: Arc<dyn quire_agent::Clock>) -> JobCx {
+        let device = quire_agent::DeviceInfo { id: "d".into(), name: "test".into() };
+        JobCx {
+            vault: vault.without_keys(),
+            index: quire_index::IndexService::spawn().handle(),
+            agent: quire_agent::AgentStore::open(vault, device, clock),
+            chat: None,
+            user_active: Arc::default(),
+            cancel: quire_intel::chat::CancelFlag::new(),
+        }
+    }
+
+    fn run_until_idle(job: &mut PdfTextJob, cx: &JobCx) {
+        for _ in 0..50 {
+            if matches!(job.step(cx), Step::Idle(_)) {
+                return;
+            }
+        }
+        panic!("the job never ran out of PDFs");
+    }
+
+    const KEPT_PDF: &str = "%PDF-1.7 kept, though damaged";
+
+    struct TextOfAGonePdf {
+        vault: Vault,
+        gone: NotePath,
+        kept: NotePath,
+    }
+
+    impl TextOfAGonePdf {
+        fn in_vault(vault: Vault) -> Self {
+            let text_of = |pdf: &str| {
+                let sha256 = quire_pdf::sha256_hex(pdf.as_bytes());
+                let t = CachedText {
+                    format: CACHE_FORMAT,
+                    sha256,
+                    pages: vec!["words".into()],
+                    image_only: Vec::new(),
+                    ocr: Vec::new(),
+                    other: serde_json::Map::new(),
+                };
+                write_cache(&vault, &t);
+                cache_path(&t.sha256)
+            };
+            let (gone, kept) = (text_of("an older version"), text_of(KEPT_PDF));
+            Self { vault, gone, kept }
+        }
+
+        fn remains_after(&self, age: Duration, queue: impl FnOnce(&Vault, &Sender<Queued>)) -> bool {
+            let (qtx, qrx) = crossbeam_channel::unbounded();
+            let (dtx, _drx) = crossbeam_channel::unbounded();
+            queue(&self.vault, &qtx);
+            let written = self.vault.storage().modified(&self.gone).unwrap() + age;
+            let now_ms = written.duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_millis();
+            let cx = context(&self.vault, quire_agent::FixedClock::new(i64::try_from(now_ms).unwrap()));
+            run_until_idle(&mut PdfTextJob::new(self.vault.clone(), qrx, dtx), &cx);
+            assert!(self.vault.storage().exists(&self.kept), "the text of a PDF in the vault always stays");
+            self.vault.storage().exists(&self.gone)
+        }
+    }
+
+    const PAST_KEEPING: Duration = Duration::from_hours(31 * 24);
+
+    fn queue_all(vault: &Vault, queue: &Sender<Queued>) {
+        queue_every_pdf(vault, queue).unwrap();
+    }
+
+    #[test]
+    fn the_text_of_a_pdf_no_longer_in_the_vault_is_deleted_after_30_days() {
+        let t = TextOfAGonePdf::in_vault(Vault::in_memory(&[("kept.pdf", KEPT_PDF)]));
+        let not_ours = NotePath::new(format!("{CACHE_DIR}/notes.json"));
+        t.vault.storage().write_atomic(&not_ours, "{}").unwrap();
+        assert!(t.remains_after(Duration::from_hours(29 * 24), queue_all));
+        assert!(!t.remains_after(PAST_KEEPING, queue_all));
+        assert!(t.vault.storage().exists(&not_ours));
+    }
+
+    #[test]
+    fn a_failed_listing_deletes_no_pdf_text_and_is_told() {
+        let (storage, vault) = crate::test_storage::Interfering::vault(&[("kept.pdf", KEPT_PDF)]);
+        let t = TextOfAGonePdf::in_vault(vault.clone());
+        storage.fail_listings(true);
+        assert!(t.remains_after(PAST_KEEPING, |v, q| {
+            queue_every_pdf(v, q).unwrap_err();
+        }));
+        let mut ws = Workspace::new(Settings::default());
+        ws.attach_vault(vault);
+        tick(&mut ws, Instant::now());
+        assert!(ws.notices(Duration::from_mins(1)).any(|n| n.text.starts_with("PDFs can't be searched")));
+    }
+
+    #[test]
+    fn a_pdf_that_cant_be_read_keeps_all_pdf_text() {
+        let t = TextOfAGonePdf::in_vault(Vault::in_memory(&[("kept.pdf", KEPT_PDF)]));
+        assert!(t.remains_after(PAST_KEEPING, |v, q| {
+            q.send(Queued::Pdf("moved-since-the-listing.pdf".into())).unwrap();
+            queue_all(v, q);
+        }));
+    }
+
+    #[test]
+    fn a_pdf_job_left_from_another_vault_deletes_nothing_in_this_one() {
+        let t = TextOfAGonePdf::in_vault(Vault::in_memory(&[("kept.pdf", KEPT_PDF)]));
+        let (qtx, qrx) = crossbeam_channel::unbounded();
+        let (dtx, _drx) = crossbeam_channel::unbounded();
+        qtx.send(Queued::EveryListedPdfIsQueued).unwrap();
+        let mut job = PdfTextJob::new(Vault::in_memory(&[]), qrx, dtx);
+        let far_future = quire_agent::FixedClock::new(i64::MAX / 2);
+        assert_eq!(job.step(&context(&t.vault, far_future)), Step::Done);
+        assert!(t.vault.storage().exists(&t.kept) && t.vault.storage().exists(&t.gone));
     }
 }

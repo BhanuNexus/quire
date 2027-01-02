@@ -97,6 +97,9 @@ pub trait Storage: Send + Sync {
     fn take_listing_notice(&self) -> Option<String> {
         None
     }
+    fn has_folders_no_listing_can_open(&self) -> bool {
+        false
+    }
     fn set_locked_folders(&self, _folders: &[String]) {}
     fn trash_if(&self, path: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool) -> Result<bool> {
         if !still(read_if_exists(self, path)?.as_deref()) {
@@ -451,6 +454,10 @@ impl Storage for LocalFs {
 
     fn take_listing_notice(&self) -> Option<String> {
         self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).notice.take()
+    }
+
+    fn has_folders_no_listing_can_open(&self) -> bool {
+        !self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).told.is_empty()
     }
 
     fn read_bytes(&self, path: &NotePath) -> Result<Vec<u8>> {
@@ -1240,6 +1247,9 @@ mod tests {
         assert_eq!((got.unwrap(), told), (vec![NotePath::new("Keep/a.md")], vec!["Bad. ".to_string()]), "left out, and told");
         assert_eq!(fs.list().unwrap(), [NotePath::new("Keep/a.md")]);
         assert!(fs.take_listing_notice().is_none());
+        assert!(!fs.has_folders_no_listing_can_open());
+        fs.tell_unopenable(&["Bad. ".into()]);
+        assert!(fs.take_listing_notice().is_some() && fs.has_folders_no_listing_can_open(), "known after the notice was taken too");
         std::fs::remove_dir_all(fs.root()).unwrap();
         assert!(fs.list().is_err(), "the root itself must be readable");
     }

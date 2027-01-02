@@ -15,6 +15,8 @@ quire-pdf, quire-spell. Edition: both (P5).
 - A listing that fails is an error, never an empty vault: sync turns notes it cannot see into deletes. A folder that vanished
   is listed again. One that can never be opened (on Windows a name ending in a dot or a space) is left out, with a notice.
   [test] `a_listing_that_lost_a_folder_is_retried_then_refused`
+- Code that deletes by what a listing lacks also asks `Storage::has_folders_no_listing_can_open`: those folders are left
+  out of a listing that succeeds. [test] `a_listing_that_lost_a_folder_is_retried_then_refused`
 - Links are never followed: a symlinked note or folder could point outside the vault. Read a note named by an event or an
   agent with `Vault::read_regular`, which checks before and after the read. [test] `changes_to_links_become_removals`
 - A rename or move reads every note before it changes anything, so a failed read leaves the vault as it was. [review only]
@@ -49,7 +51,8 @@ The rules, the format and the order of each conversion: `docs/formats/locked-fol
 - Rules: `docs/formats/manifest.md`. Call `note_written` after the write landed and before telling the index; use `observed`
   for bytes Quire read but did not write. [test] `changes/tests.rs`
 - `FileHash` covers the bytes as stored. `ContentHash` drops a BOM and is 128 bits. They are never interchangeable.
-- A storage that wraps another forwards `hash_file` and `list_stat`, or loses streaming and sizes. [review only]
+- A storage that wraps another forwards `hash_file`, `list_stat` and `has_folders_no_listing_can_open`, or loses
+  streaming, sizes and left-out folders. [review only]
 - Whether a file is there now decides an event, not its kind: systems merge and delay events. Lost events cause a rescan.
   [test] `notes_and_attachments_are_told_apart`, `a_rescan_reports_what_the_lost_events_would_have`
 
