@@ -1,23 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Branching undo history.
-//!
-//! Each node stores the forward transactions that lead to it from its parent
-//! and their inverses. Undo walks to the parent; redo walks to the most
-//! recently visited child, so undoing and then typing never destroys the
-//! abandoned branch (it is still reachable with [`History::switch_branch`]).
 
 use std::time::{Duration, Instant};
 
 use crate::{Selection, Transaction};
 
-/// What kind of edit produced a step. Consecutive steps of the same
-/// coalescable kind typed in quick succession merge into one undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKind {
     Insert,
     Delete,
-    /// Paste, smart edits, refactors… never coalesced.
     Other,
 }
 
@@ -25,7 +16,6 @@ pub enum EditKind {
 struct Node {
     parent: usize,
     children: Vec<usize>,
-    /// Child to follow on redo.
     last_child: Option<usize>,
     forward: Vec<Transaction>,
     inverse: Vec<Transaction>,
@@ -35,7 +25,6 @@ struct Node {
     at: Instant,
 }
 
-/// Transactions to apply (in order) plus the selection to restore.
 #[derive(Debug, Clone)]
 pub struct UndoStep {
     pub transactions: Vec<Transaction>,
@@ -71,7 +60,6 @@ impl History {
         Self { nodes: vec![root], current: 0, coalesce_window }
     }
 
-    /// Record an applied transaction and its inverse.
     pub fn commit(
         &mut self,
         forward: Transaction,
@@ -113,7 +101,6 @@ impl History {
         self.current = id;
     }
 
-    /// Break coalescing so the next edit starts a fresh undo step.
     pub fn seal(&mut self) {
         if self.current != 0 {
             self.nodes[self.current].kind = EditKind::Other;
@@ -148,12 +135,10 @@ impl History {
         Some(step)
     }
 
-    /// Number of alternative futures from the current state.
     pub fn branches(&self) -> usize {
         self.nodes[self.current].children.len()
     }
 
-    /// Choose which child `redo` follows (wraps around).
     pub fn switch_branch(&mut self) {
         let node = &mut self.nodes[self.current];
         if node.children.len() < 2 {

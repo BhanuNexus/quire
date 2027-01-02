@@ -1,25 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Marks of one note: `m{a-z}`, the position before the latest jump (`''`)
-//! and the last change (`` `. ``).
-//!
-//! Like Vim's, a mark is a line and a column. When lines are added or
-//! removed above it, it moves with its line; when its line is deleted, the
-//! mark goes. Edits inside its line leave the column alone.
 
 use std::collections::BTreeMap;
 
 use crate::Buffer;
 
-/// A mark: (line, column in chars), both zero based.
 pub(super) type Pos = (usize, usize);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
     named: BTreeMap<char, Pos>,
-    /// Where the cursor was before the latest jump (`''`).
     prev: Option<Pos>,
-    /// Where the last change was made (`'.`).
     change: Option<Pos>,
 }
 
@@ -48,8 +39,6 @@ impl Marks {
         self.named.is_empty() && self.prev.is_none() && self.change.is_none()
     }
 
-    /// The marks to keep between sessions: `a`–`z` and `.`, as
-    /// (name, line, column).
     pub fn list(&self) -> Vec<(char, usize, usize)> {
         self.named.iter().map(|(c, (l, k))| (*c, *l, *k)).chain(self.change.map(|(l, k)| ('.', l, k))).collect()
     }
@@ -62,7 +51,6 @@ impl Marks {
         m
     }
 
-    /// Follow an edit that turned `before` into `after`.
     pub fn edited(&mut self, before: &Buffer, after: &Buffer) {
         if self.is_empty() || before.rope() == after.rope() {
             return;
@@ -71,7 +59,6 @@ impl Marks {
         self.edited_at(before, after, span);
     }
 
-    /// Follow an edit that replaced `s..oe` of `before` with `s..ne` of `after`.
     pub fn edited_at(&mut self, before: &Buffer, after: &Buffer, (s, oe, ne): (usize, usize, usize)) {
         if self.is_empty() {
             return;
@@ -80,14 +67,10 @@ impl Marks {
         let map = |at: Pos| map_pos(before, after, (s, oe, ne), at);
         self.named = std::mem::take(&mut self.named).into_iter().filter_map(|(c, at)| Some((c, map(at)?))).collect();
         self.prev = self.prev.and_then(map);
-        // The last change stays near the edit even when its line went.
         self.change = self.change.map(|at| map(at).unwrap_or((l0, 0)));
     }
 }
 
-/// Where `before` and `after` differ, like [`super::diff_span`]; a pure
-/// insertion or deletion is moved back to start a line when it can be
-/// (deleting `two\n` from `one\ntwo\nthree` is not `wo\nt`).
 fn aligned_span(before: &Buffer, after: &Buffer) -> (usize, usize, usize) {
     let (s, oe, ne) = super::diff_span(before, after);
     let (long, n) = match (oe > s, ne > s) {
@@ -103,8 +86,6 @@ fn aligned_span(before: &Buffer, after: &Buffer) -> (usize, usize, usize) {
     if at_line_start(s - k) { (s - k, oe - k, ne - k) } else { (s, oe, ne) }
 }
 
-/// Where a mark goes after the region `s..oe` of `before` became `s..ne`
-/// of `after`; `None` when its line was deleted.
 fn map_pos(before: &Buffer, after: &Buffer, (s, oe, ne): (usize, usize, usize), (l, c): Pos) -> Option<Pos> {
     let l0 = before.char_to_line(s);
     let l1 = before.char_to_line(oe);
@@ -121,7 +102,6 @@ fn map_pos(before: &Buffer, after: &Buffer, (s, oe, ne): (usize, usize, usize), 
     }
     let r = before.line_range(l);
     let has_break = r.end < before.len_chars();
-    // The whole line went: with its line break, or (the last line) with the one before it.
     let gone = (s <= r.start && has_break && r.end < oe) || (!has_break && s < r.start && oe >= r.end);
     if gone {
         return None;

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Cursor motions and text-object ranges. Pure functions over a [`Buffer`];
-//! all positions are char indices.
 
 use std::ops::Range;
 
@@ -27,10 +25,8 @@ fn class(c: char) -> Class {
     }
 }
 
-/// Start of the word before `pos` (Ctrl+Left).
 pub fn prev_word_start(buf: &Buffer, pos: usize) -> usize {
     let mut i = pos.min(buf.len_chars());
-    // Skip spaces (but stop at a line break so Ctrl+Left doesn't fly across lines).
     while i > 0 && buf.char_at(i - 1).map(class) == Some(Class::Space) {
         i -= 1;
     }
@@ -44,7 +40,6 @@ pub fn prev_word_start(buf: &Buffer, pos: usize) -> usize {
     i
 }
 
-/// End of the word after `pos` (Ctrl+Right).
 pub fn next_word_end(buf: &Buffer, pos: usize) -> usize {
     let len = buf.len_chars();
     let mut i = pos.min(len);
@@ -61,7 +56,6 @@ pub fn next_word_end(buf: &Buffer, pos: usize) -> usize {
     i
 }
 
-/// The word (or run of punctuation/space) under `pos`, for double-click.
 pub fn word_at(buf: &Buffer, pos: usize) -> Range<usize> {
     let len = buf.len_chars();
     let pick = |i: usize| buf.char_at(i).map(class).filter(|c| *c != Class::Newline);
@@ -90,12 +84,10 @@ pub fn line_start(buf: &Buffer, pos: usize) -> usize {
     buf.line_to_char(buf.char_to_line(pos))
 }
 
-/// End of the logical line, before its line break.
 pub fn line_end(buf: &Buffer, pos: usize) -> usize {
     buf.line_range(buf.char_to_line(pos)).end
 }
 
-/// Home key: first non-blank character, or the line start if already there.
 pub fn smart_home(buf: &Buffer, pos: usize) -> usize {
     let start = line_start(buf, pos);
     let end = line_end(buf, pos);
@@ -106,7 +98,6 @@ pub fn smart_home(buf: &Buffer, pos: usize) -> usize {
     if pos == first { start } else { first }
 }
 
-/// Whole line including its line break, for triple-click.
 pub fn line_with_break(buf: &Buffer, pos: usize) -> Range<usize> {
     let line = buf.char_to_line(pos);
     let start = buf.line_to_char(line);
@@ -114,7 +105,6 @@ pub fn line_with_break(buf: &Buffer, pos: usize) -> Range<usize> {
     start..end
 }
 
-/// Next exact occurrence of `needle` at or after `from`, wrapping around.
 pub fn find_next(buf: &Buffer, needle: &str, from: usize) -> Option<Range<usize>> {
     if needle.is_empty() {
         return None;
@@ -138,7 +128,6 @@ mod tests {
         assert_eq!(next_word_end(&b, 6), 16);
         assert_eq!(prev_word_start(&b, 16), 7);
         assert_eq!(prev_word_start(&b, 7), 5);
-        // Line breaks stop motion.
         assert_eq!(next_word_end(&b, 22), 23);
         assert_eq!(prev_word_start(&b, 23), 22);
     }

@@ -1,15 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Turning the keys typed so far into a command (`"a2d3w` → delete six
-//! words into register a). The parser is re-run on the pending keys after
-//! every key, so there is no hidden state between keys.
 
 use super::Key;
 use super::motions::FindKind;
 
-/// Commands longer than this are nonsense; the keys are dropped.
 const MAX_PENDING: usize = 24;
-/// Counts are capped so `99999999x` can't stall the editor.
 pub(super) const MAX_COUNT: usize = 9_999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,11 +22,8 @@ pub(super) enum Motion {
     LineStart,
     FirstNonBlank,
     LineEnd,
-    /// `+` / Enter: first non-blank of a following line.
     NextLineFirst,
-    /// `-`: first non-blank of a preceding line.
     PrevLineFirst,
-    /// `_`: first non-blank, `count - 1` lines down (linewise).
     LineFirst,
     GotoFirst,
     GotoLast,
@@ -43,10 +35,8 @@ pub(super) enum Motion {
     SearchNext(bool),
     PageDown,
     PageUp,
-    /// Ctrl+D and Ctrl+U: half a page down or up (a count: that many lines).
     HalfPageDown,
     HalfPageUp,
-    /// `` `a `` (to the mark itself) and `'a` (to its line's first non-blank).
     Mark(char, bool),
 }
 
@@ -81,7 +71,6 @@ pub(super) enum Op {
 pub(super) enum Target {
     Motion(Motion),
     Object(TextObj),
-    /// `dd`, `cc`, `>>`…: `count` whole lines.
     Lines,
 }
 
@@ -99,12 +88,8 @@ pub(super) enum Simple {
     AppendEnd,
     Insert,
     InsertStart,
-    Put {
-        before: bool,
-    },
-    Join {
-        spaces: bool,
-    },
+    Put { before: bool },
+    Join { spaces: bool },
     Undo,
     Redo,
     Repeat,
@@ -117,28 +102,16 @@ pub(super) enum Simple {
     YankLine,
     Cmdline(char),
     Escape,
-    /// `ZZ` and `ZQ`.
     WriteQuit,
     QuitNow,
-    /// Visual mode: `o` swaps the selection's ends.
     Swap,
-    /// Visual mode: an operator acts on the selection.
     VisualOp(Op, bool),
-    /// `Ctrl-v`
     VisualBlock,
-    /// `q{reg}`: start recording a macro.
     Record(char),
-    /// `@{reg}`, `@@` (`'@'`): run a macro.
     Execute(char),
-    /// `m{a-z}`
     SetMark(char),
-    /// Visual block: `I` and `A`.
-    BlockInsert {
-        append: bool,
-    },
-    /// Visual block: `D` and `C` (to the end of each line).
+    BlockInsert { append: bool },
     BlockEol(Op),
-    /// Visual block: `O` goes to the other end of the row.
     SwapSide,
 }
 
@@ -147,14 +120,12 @@ pub(super) enum Act {
     Move(Motion),
     Op(Op, Target),
     Do(Simple),
-    /// Visual mode: extend the selection to a text object.
     Select(TextObj),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Cmd {
     pub reg: Option<char>,
-    /// The count before the command times the count after an operator.
     pub count: Option<usize>,
     pub act: Act,
 }
@@ -191,7 +162,6 @@ impl Cursor<'_> {
         self.keys.get(self.i).copied()
     }
 
-    /// Digits as a count; `0` alone is not a count (it's a motion).
     fn count(&mut self) -> Option<usize> {
         let mut n: Option<usize> = None;
         while let Some(Key::Char(c)) = self.peek() {
@@ -207,7 +177,6 @@ impl Cursor<'_> {
     }
 }
 
-/// `None`: more keys are needed.
 type Step<T> = Result<Option<T>, ()>;
 
 fn motion_key(c: &mut Cursor<'_>, k: Key) -> Step<Motion> {
@@ -296,7 +265,6 @@ fn object(c: &mut Cursor<'_>, around: bool) -> Step<TextObj> {
     Ok(Some(TextObj { around, kind }))
 }
 
-/// The operator a key starts, if any (`g` operators need the next key).
 fn operator(c: &mut Cursor<'_>, k: Key) -> Step<(Op, Vec<Key>)> {
     Ok(Some(match k {
         Key::Char('d') => (Op::Delete, vec![k]),
@@ -406,7 +374,6 @@ fn simple(c: &mut Cursor<'_>, k: Key) -> Step<Simple> {
     }))
 }
 
-/// The mark `m` sets: `None` while the name is still to come.
 fn mark_name(c: &mut Cursor<'_>) -> Result<Option<char>, ()> {
     match c.next() {
         None => Ok(None),
@@ -415,7 +382,6 @@ fn mark_name(c: &mut Cursor<'_>) -> Result<Option<char>, ()> {
     }
 }
 
-/// Parse the pending keys of a Normal-mode command.
 pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
     if keys.len() > MAX_PENDING {
         return Parsed::Invalid;
@@ -428,7 +394,6 @@ pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
     };
     let Some(k) = c.next() else { return Parsed::Incomplete };
     let done = |act: Act| Parsed::Done(Cmd { reg, count, act });
-    // Simple commands first (`g` ones only if no operator or motion takes it).
     let start = c.i;
     if !matches!(k, Key::Char('g')) || matches!(c.peek(), Some(Key::Char('v' | 'J'))) {
         match simple(&mut c, k) {
@@ -446,7 +411,6 @@ pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
             };
             let Some(t) = c.next() else { return Parsed::Incomplete };
             let target = match t {
-                // `dd`, `>>`, `gUU`, `gUgU`.
                 _ if t == op_keys[op_keys.len() - 1] => Target::Lines,
                 Key::Char('g') if op_keys.len() == 2 && c.peek() == Some(op_keys[1]) => Target::Lines,
                 Key::Char(ch @ ('i' | 'a')) => match object(&mut c, ch == 'a') {
@@ -472,7 +436,6 @@ pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
     }
 }
 
-/// Parse the pending keys of a Visual-mode command.
 pub(super) fn parse_visual(keys: &[Key], block: bool) -> Parsed {
     if keys.len() > MAX_PENDING {
         return Parsed::Invalid;

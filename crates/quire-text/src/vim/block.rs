@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Columns for Visual-block mode (`Ctrl-v`).
-//!
-//! A block is a range of lines and a range of display columns: a tab
-//! reaches the next tab stop and wide characters (CJK) take two columns,
-//! as in Vim. A character the block's edge cuts through (a tab, a wide
-//! character) is split into spaces when the block is edited.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -14,7 +8,6 @@ use super::parse::{Act, Cmd, Motion, Op, Simple};
 use super::{Group, Host, InsertKind, InsertSession, Mode, Outcome, Recorded, Register, Scratch, Shape, VimState, toggle_case};
 use crate::{Buffer, Selection};
 
-/// How many columns `c` takes when it starts at column `col`.
 pub(super) fn width(c: char, col: usize, tabstop: usize) -> usize {
     if c == '\t' {
         let ts = tabstop.max(1);
@@ -24,7 +17,6 @@ pub(super) fn width(c: char, col: usize, tabstop: usize) -> usize {
     }
 }
 
-/// Each char of `line` (without its line break): (char index, column, width).
 pub(super) fn cells(buf: &Buffer, line: usize, tabstop: usize) -> Vec<(usize, usize, usize)> {
     let (s, e) = (m::line_start(buf, line), m::line_end(buf, line));
     let mut col = 0;
@@ -37,8 +29,6 @@ pub(super) fn cells(buf: &Buffer, line: usize, tabstop: usize) -> Vec<(usize, us
     out
 }
 
-/// The columns `pos` covers: (first, last). The line's end is one column
-/// past its last char.
 pub(super) fn vcols(buf: &Buffer, pos: usize, tabstop: usize) -> (usize, usize) {
     let line = m::line_of(buf, pos);
     let cs = cells(buf, line, tabstop);
@@ -49,32 +39,22 @@ pub(super) fn vcols(buf: &Buffer, pos: usize, tabstop: usize) -> (usize, usize) 
     (end, end)
 }
 
-/// The char on `line` covering column `col`, or the line's last char (its
-/// start when empty) when the line is shorter.
 pub(super) fn at_vcol(buf: &Buffer, line: usize, col: usize, tabstop: usize) -> usize {
     let cs = cells(buf, line, tabstop);
     cs.iter().find(|(_, c, w)| col < c + w.max(&1)).or_else(|| cs.last()).map_or_else(|| m::line_start(buf, line), |(i, _, _)| *i)
 }
 
-/// The part of one line inside a block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Cut {
-    /// Chars `start..end` are (at least partly) inside the block.
     pub start: usize,
     pub end: usize,
-    /// Columns of the first char left of the block (it is cut through).
     pub pre: usize,
-    /// Columns of the last char right of the block.
     pub post: usize,
-    /// The line ends before the block's first column.
     pub short: bool,
-    /// What the block holds on this line (cut chars become spaces).
     pub text: String,
-    /// Display width of the whole line.
     pub width: usize,
 }
 
-/// The block's part of `line`: columns `left..=right` (`right` `None`: to the end).
 pub(super) fn cut(buf: &Buffer, line: usize, left: usize, right: Option<usize>, tabstop: usize) -> Cut {
     let cs = cells(buf, line, tabstop);
     let width = cs.last().map_or(0, |(_, c, w)| c + w);
@@ -104,7 +84,6 @@ pub(super) fn cut(buf: &Buffer, line: usize, left: usize, right: Option<usize>, 
     Cut { start, end, pre, post, short: false, text, width }
 }
 
-/// A block: lines `l0..=l1`, columns `left..=right` (`None`: to each line's end).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Geom {
     pub l0: usize,
@@ -113,14 +92,10 @@ pub(super) struct Geom {
     pub right: Option<usize>,
 }
 
-/// Where a block insert puts its cursors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Insert {
-    /// `I`: before the block.
     Before,
-    /// `A`: after it (padding short lines).
     After,
-    /// `c`: where the block was.
     Change,
 }
 
@@ -128,7 +103,6 @@ fn spaces(n: usize) -> String {
     " ".repeat(n)
 }
 
-/// Display width of text that starts at column 0.
 fn text_width(s: &str, tabstop: usize) -> usize {
     s.chars().fold(0, |col, c| col + width(c, col, tabstop))
 }
@@ -142,7 +116,6 @@ impl VimState {
         Geom { l0: la.min(lc), l1: la.max(lc), left: a0.min(c0), right: (!self.dollar).then(|| a1.max(c1)) }
     }
 
-    /// The block as selections: the cursor's row, then the others.
     pub(super) fn block_rows(&self, buf: &Buffer) -> (Selection, Vec<Selection>) {
         let g = self.block_geom(buf);
         let cur_line = m::line_of(buf, self.cursor.min(buf.len_chars()));
@@ -163,8 +136,6 @@ impl VimState {
         (main, rest)
     }
 
-    /// Delete (unless `keep`) the block, storing its rows in a register.
-    /// Returns where each row was cut (`None` for short lines).
     fn block_cut(&mut self, sx: &mut Scratch, g: Geom, reg: Option<char>, keep: bool, out: &mut Outcome) -> Vec<Option<usize>> {
         let rows: Vec<String> = (g.l0..=g.l1).map(|l| cut(&sx.work, l, g.left, g.right, self.tabstop).text).collect();
         self.store_reg(reg, Register { text: rows.join("\n"), linewise: false, block: true }, keep, out);
@@ -183,13 +154,10 @@ impl VimState {
         at
     }
 
-    /// The top-left corner of a block.
     fn block_corner(&self, buf: &Buffer, g: Geom) -> usize {
         at_vcol(buf, g.l0, g.left, self.tabstop)
     }
 
-    /// Split a char cut by a block's edge into spaces; returns the position
-    /// `cols` columns into it.
     fn split_at(&self, sx: &mut Scratch, pos: usize, cols: usize) -> usize {
         if cols == 0 {
             return pos;
@@ -199,7 +167,6 @@ impl VimState {
         pos + cols
     }
 
-    /// Start typing at one cursor a row (`I`, `A`, `c`).
     fn block_insert(&mut self, sx: &mut Scratch, g: Geom, how: Insert, cmd: &Cmd, shape: Shape, out: &mut Outcome) -> usize {
         let mut cursors = Vec::new();
         let corner = self.block_corner(&sx.work, g);
@@ -221,7 +188,6 @@ impl VimState {
                         }
                     }
                     _ => {
-                        // A line that ends right where the block starts gets the text too.
                         let c = cut(&sx.work, l, g.left, None, self.tabstop);
                         if c.short {
                             (c.width == g.left).then(|| m::line_end(&sx.work, l))
@@ -244,7 +210,6 @@ impl VimState {
         let rec = Recorded { cmd: cmd.clone(), insert: None, visual: Some(shape) };
         if let Some(text) = self.replay.clone() {
             let n = text.chars().count();
-            // Bottom row first, so the positions above stay where they are.
             for at in cursors.iter().rev() {
                 sx.replace(*at..*at, &text);
             }
@@ -261,8 +226,6 @@ impl VimState {
         top
     }
 
-    /// `p` / `P` of a block register in Normal mode: row `i` goes on the
-    /// `i`-th line from the cursor's, in the cursor's column.
     pub(super) fn put_block(&self, sx: &mut Scratch, pos: usize, text: &str, before: bool, n: usize) -> usize {
         let line = m::line_of(&sx.work, pos);
         let col = if before || m::line_is_empty(&sx.work, line) {
@@ -297,7 +260,6 @@ impl VimState {
         first.unwrap_or(pos)
     }
 
-    /// A key in Visual-block mode.
     pub(super) fn visual_block(&mut self, cmd: &Cmd, sx: &mut Scratch, c: usize, host: &mut dyn Host, out: &mut Outcome) -> usize {
         let buf = sx.work.clone();
         let ts = self.tabstop;
@@ -347,7 +309,6 @@ impl VimState {
             }
             Act::Select(_) | Act::Op(..) => c,
             Act::Do(s) => match *s {
-                // `Ctrl-v` again leaves block mode, as Escape does.
                 Simple::Escape | Simple::VisualBlock => {
                     leave(self);
                     c
@@ -403,7 +364,6 @@ impl VimState {
                     self.block_corner(&sx.work, g)
                 }
                 Simple::VisualOp(_, true) => {
-                    // `X`, `Y`, `S`, `R`, `<`: whole lines, as in Visual-line mode.
                     self.mode = Mode::VisualLine;
                     self.dollar = false;
                     self.visual(cmd, sx, c, host, out)
@@ -458,7 +418,6 @@ impl VimState {
                         return self.put_block(sx, corner, &r.text, true, 1);
                     }
                     if !r.linewise && !r.text.contains('\n') {
-                        // One line of text goes on every row.
                         let mut shift = 0;
                         for p in at.into_iter().flatten() {
                             sx.replace(p + shift..p + shift, &r.text);
@@ -473,7 +432,6 @@ impl VimState {
         }
     }
 
-    /// `d`, `y`, `c`, `~`, `u`, `U` on a block.
     fn block_op(&mut self, op: Op, g: Geom, cmd: &Cmd, shape: Shape, sx: &mut Scratch, out: &mut Outcome) -> usize {
         let ts = self.tabstop;
         if op != Op::Yank && self.replay.is_none() && op != Op::Change {

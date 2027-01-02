@@ -1,28 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Line-based three-way merge (diff3) for reconciling two edited copies of a
-//! note with their common ancestor.
-//!
-//! Rules, chosen for notes rather than source code:
-//! * changes to different lines from both sides are combined;
-//! * the same change on both sides is applied once;
-//! * both sides **adding** lines at the same place keeps both additions
-//!   (mine first), which is the common "appended on two devices" case;
-//! * anything else touching the same lines is a conflict, written with
-//!   `<<<<<<<` / `=======` / `>>>>>>>` markers so nothing is lost.
 
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 use crate::Change;
 
-/// Labels used in conflict markers.
 pub const MINE: &str = "<<<<<<< This device";
 pub const SEPARATOR: &str = "=======";
 pub const THEIRS: &str = ">>>>>>> Changed elsewhere";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeResult {
-    /// Merged text; contains conflict markers when `conflicts > 0`.
     pub text: String,
     pub conflicts: usize,
 }
@@ -39,7 +27,6 @@ enum Side {
     Theirs,
 }
 
-/// A replaced range of base lines and its new lines on one side.
 #[derive(Debug)]
 struct Hunk<'a> {
     side: Side,
@@ -61,7 +48,6 @@ fn hunks<'a>(base: &[&str], other: &[&'a str], side: Side) -> Vec<Hunk<'a>> {
             DiffOp::Insert { old_index, new_index, new_len } => (old_index, old_index, new_index..new_index + new_len),
             DiffOp::Replace { old_index, old_len, new_index, new_len } => (old_index, old_index + old_len, new_index..new_index + new_len),
         };
-        // Coalesce adjacent ops (e.g. delete followed by insert) into one hunk.
         if let Some(last) = out.last_mut()
             && last.end == start
         {
@@ -74,18 +60,16 @@ fn hunks<'a>(base: &[&str], other: &[&'a str], side: Side) -> Vec<Hunk<'a>> {
     out
 }
 
-/// Does `h` overlap the group spanning base lines `[gs, ge)`?
 const fn overlaps(gs: usize, ge: usize, h: &Hunk<'_>) -> bool {
     let (s, e) = (h.start, h.end);
     match (gs == ge, s == e) {
-        (true, true) => gs == s,            // two insertions at the same point
-        (true, false) => s < gs && gs < e,  // group insertion strictly inside h
-        (false, true) => gs < s && s < ge,  // h inserts strictly inside the group
-        (false, false) => s < ge && gs < e, // ranges share a line
+        (true, true) => gs == s,
+        (true, false) => s < gs && gs < e,
+        (false, true) => gs < s && s < ge,
+        (false, false) => s < ge && gs < e,
     }
 }
 
-/// One side's version of base lines `[gs, ge)`, applying its hunks there.
 fn side_version<'a>(base: &[&'a str], gs: usize, ge: usize, group: &[Hunk<'a>], side: Side) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut pos = gs;
@@ -104,7 +88,6 @@ fn push_all(out: &mut String, lines: &[&str]) {
     }
 }
 
-/// Ensure a block written between markers ends with a newline.
 fn push_block(out: &mut String, lines: &[&str]) {
     push_all(out, lines);
     if !out.is_empty() && !out.ends_with('\n') {
@@ -112,27 +95,16 @@ fn push_block(out: &mut String, lines: &[&str]) {
     }
 }
 
-/// One stretch of a three-way merge, in document order.
-///
-/// Lines keep their trailing `\n` (the last line of a text may lack one), so
-/// concatenating a side's lines rebuilds that side exactly. `base` is the
-/// ancestor's lines for that stretch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Region {
-    /// Unchanged on both sides.
     Same(Vec<String>),
-    /// Only `mine` changed these lines (or added lines here).
     Mine { base: Vec<String>, mine: Vec<String> },
-    /// Only `theirs` changed these lines (or added lines here).
     Theirs { base: Vec<String>, theirs: Vec<String> },
-    /// Both sides made the same change; these are the resulting lines.
     Both(Vec<String>),
-    /// Both sides changed the same lines differently.
     Conflict { base: Vec<String>, mine: Vec<String>, theirs: Vec<String> },
 }
 
 impl Region {
-    /// This region's lines as `mine` has them.
     pub fn mine_lines(&self) -> &[String] {
         match self {
             Self::Same(l) | Self::Both(l) => l,
@@ -141,7 +113,6 @@ impl Region {
         }
     }
 
-    /// This region's lines as `theirs` has them.
     pub fn theirs_lines(&self) -> &[String] {
         match self {
             Self::Same(l) | Self::Both(l) => l,
@@ -155,7 +126,6 @@ fn owned(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|l| (*l).to_string()).collect()
 }
 
-/// Push a `Same` region, joining it to a `Same` region before it.
 fn push_same(out: &mut Vec<Region>, lines: &[&str]) {
     if lines.is_empty() {
         return;
@@ -167,17 +137,10 @@ fn push_same(out: &mut Vec<Region>, lines: &[&str]) {
     }
 }
 
-/// The regions of a three-way merge of `mine` and `theirs`, both derived
-/// from `base`, by the same rules as [`merge3`] (which is built on this).
-///
-/// Both sides adding different lines at the same place gives a `Mine`
-/// region followed by a `Theirs` region, both with an empty `base`: they
-/// don't conflict, and `merge3` keeps both, mine first.
 pub fn merge3_regions(base: &str, mine: &str, theirs: &str) -> Vec<Region> {
     let (b, m, t) = (lines(base), lines(mine), lines(theirs));
     let mut all: Vec<Hunk<'_>> = hunks(&b, &m, Side::Mine);
     all.extend(hunks(&b, &t, Side::Theirs));
-    // Insertions sort before replacements starting at the same line.
     all.sort_by_key(|h| (h.start, h.end));
 
     let mut out = Vec::new();
@@ -223,7 +186,6 @@ fn push_owned(out: &mut String, lines: &[String]) {
     }
 }
 
-/// Ensure a block written between markers ends with a newline.
 fn push_owned_block(out: &mut String, lines: &[String]) {
     push_owned(out, lines);
     if !out.is_empty() && !out.ends_with('\n') {
@@ -231,7 +193,6 @@ fn push_owned_block(out: &mut String, lines: &[String]) {
     }
 }
 
-/// Merge `mine` and `theirs`, both derived from `base`.
 pub fn merge3(base: &str, mine: &str, theirs: &str) -> MergeResult {
     if mine == theirs {
         return MergeResult { text: mine.to_string(), conflicts: 0 };
@@ -249,7 +210,6 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> MergeResult {
         match r {
             Region::Same(l) | Region::Both(l) => push_owned(&mut out, l),
             Region::Mine { base, mine } => {
-                // Both sides added here: keep mine on its own lines before theirs.
                 let both_added = base.is_empty() && matches!(regions.get(k + 1), Some(Region::Theirs { base, .. }) if base.is_empty());
                 if both_added { push_owned_block(&mut out, mine) } else { push_owned(&mut out, mine) }
             }
@@ -270,14 +230,8 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> MergeResult {
     MergeResult { text: out, conflicts }
 }
 
-/// The line edits that turn `old` into `new`.
-///
-/// They are char-index [`Change`]s against `old`, each cut down to the
-/// chars that differ within its lines. Applying them (instead of
-/// replacing the whole text) keeps the caret, folds and undo history meaningful.
 pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
     let (lo, ln) = (lines(old), lines(new));
-    // Char offset of the start of each old line, plus the end.
     let mut starts = Vec::with_capacity(lo.len() + 1);
     let mut at = 0;
     for l in &lo {
@@ -293,9 +247,6 @@ pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
             DiffOp::Insert { old_index, new_index, new_len } => (old_index, old_index, new_index..new_index + new_len),
             DiffOp::Replace { old_index, old_len, new_index, new_len } => (old_index, old_index + old_len, new_index..new_index + new_len),
         };
-        // Only the chars that differ: a caret or selection in a changed
-        // line keeps its place (0.11 review M3: a selection end inside a
-        // task line jumped past it when a timer rewrote `[time:: …]`).
         let was: Vec<char> = lo[s..e].concat().chars().collect();
         let now: Vec<char> = ln[new_range].concat().chars().collect();
         let pre = was.iter().zip(&now).take_while(|(a, b)| a == b).count();
@@ -307,12 +258,6 @@ pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
     out
 }
 
-/// Merge two versions when no common ancestor is known.
-///
-/// Lines only one side has are kept (they may be an addition or a deletion;
-/// keeping them never loses text). Where both sides have different lines in
-/// the same place, nothing says which is newer, so they are marked as a
-/// conflict.
 pub fn merge2(mine: &str, theirs: &str) -> MergeResult {
     if mine == theirs {
         return MergeResult { text: mine.to_string(), conflicts: 0 };
@@ -341,12 +286,10 @@ pub fn merge2(mine: &str, theirs: &str) -> MergeResult {
     MergeResult { text: out, conflicts }
 }
 
-/// Three-way merge when an ancestor is known, two-way otherwise.
 pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> MergeResult {
     base.map_or_else(|| merge2(mine, theirs), |b| merge3(b, mine, theirs))
 }
 
-/// Number of lines that differ between two texts (for picking an ancestor).
 pub fn distance(a: &str, b: &str) -> usize {
     let (la, lb) = (lines(a), lines(b));
     capture_diff_slices(Algorithm::Myers, &la, &lb)
@@ -448,7 +391,6 @@ mod tests {
         assert_eq!(r.text, "1t\n2m\n3\n4\n5t\n6\n7m\n8\n9t\n");
     }
 
-    /// Tiny deterministic PRNG so the randomised test needs no dependency.
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self, n: usize) -> usize {
@@ -457,7 +399,6 @@ mod tests {
         }
     }
 
-    /// Edit lines in `lo..hi` of `base` at random (replace, delete, insert).
     fn mutate(base: &[String], lo: usize, hi: usize, tag: &str, rng: &mut Lcg) -> Vec<String> {
         let mut out = Vec::new();
         for (i, l) in base.iter().enumerate() {
@@ -484,11 +425,9 @@ mod tests {
         for round in 0..500 {
             let n = 6 + rng.next(30);
             let base: Vec<String> = (0..n).map(|i| format!("line {i}\n")).collect();
-            // Mine edits the first part, theirs the second, with a one-line gap.
             let cut = 1 + rng.next(n - 2);
             let mine = mutate(&base, 0, cut, "m", &mut rng);
             let theirs = mutate(&base, cut + 1, n, "t", &mut rng);
-            // Expected: mine's first part + the untouched gap line + theirs' second part.
             let gap = format!("line {cut}\n");
             let mine_head = mine.iter().take_while(|l| !l.starts_with(&gap));
             let expected: String = mine_head
@@ -579,8 +518,6 @@ mod tests {
         }
     }
 
-    /// 0.11 review M3: a background write into a task line (a timer's
-    /// `[time:: …]`) leaves the person's selection and caret where they were.
     #[test]
     fn line_changes_keep_selections_in_changed_lines() {
         use crate::Selection;
@@ -591,7 +528,6 @@ mod tests {
         assert_eq!(tx.map_selection(Selection::cursor(in_call)), Selection::cursor(in_call), "the caret stays in the line");
         let end = old.find("next").unwrap();
         assert_eq!(tx.map_selection(Selection::cursor(end)), Selection::cursor(end));
-        // A longer total: positions after it move by the difference.
         let longer = "a\n- [ ] Call Bo [time:: 1h10m]\nnext\n";
         let tx = Transaction::new(line_changes(old, longer)).unwrap();
         assert_eq!(tx.map_selection(Selection::cursor(in_call)), Selection::cursor(in_call));
@@ -606,11 +542,9 @@ mod tests {
     #[test]
     fn ancestor_helpers() {
         assert_eq!(distance("a\nb\n", "a\nc\nd\n"), 2);
-        // Without history, one-sided lines are kept…
         let r = merge(None, "# T\nshared\nlaptop line\n", "# T\nphone line\nshared\n");
         assert!(r.is_clean());
         assert_eq!(r.text, "# T\nphone line\nshared\nlaptop line\n");
-        // …but a line both sides changed is a conflict, not two lines.
         let r = merge(None, "# T\nShip it.\n", "# T\nShip it on Friday.\n");
         assert_eq!(r.conflicts, 1);
         assert_eq!(r.text, format!("# T\n{MINE}\nShip it.\n{SEPARATOR}\nShip it on Friday.\n{THEIRS}\n"));

@@ -1,19 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Vim motions and text objects: pure functions over a [`Buffer`].
-//!
-//! Positions are char indices. A line's "end" is the index of its line
-//! break (or the buffer's length on the last line), which plays the part of
-//! Vim's NUL: the word motions treat it as a blank, and an operator can
-//! reach it while the cursor in Normal mode never rests on it.
 
 use std::ops::Range;
 
 use crate::Buffer;
 
-/// Character class for word motions: 0 blank (including line breaks), 1
-/// punctuation, 2 keyword characters. WORD motions (`big`) see every
-/// non-blank as one class.
 fn class_of(c: Option<char>, big: bool) -> u8 {
     match c {
         None => 0,
@@ -40,12 +31,10 @@ pub(super) fn line_start(buf: &Buffer, line: usize) -> usize {
     buf.line_to_char(line.min(last_line(buf)))
 }
 
-/// The line's end: its line break, or the end of the buffer.
 pub(super) fn line_end(buf: &Buffer, line: usize) -> usize {
     buf.line_range(line.min(last_line(buf))).end
 }
 
-/// Where the Normal-mode cursor may go at most on `line`: its last char.
 pub(super) fn line_last(buf: &Buffer, line: usize) -> usize {
     let (s, e) = (line_start(buf, line), line_end(buf, line));
     if e > s { e - 1 } else { s }
@@ -63,17 +52,14 @@ pub(super) fn first_non_blank(buf: &Buffer, line: usize) -> usize {
     p
 }
 
-/// Start of the line after `line`, or the end of the buffer.
 pub(super) fn next_line_start(buf: &Buffer, line: usize) -> usize {
     if line < last_line(buf) { buf.line_to_char(line + 1) } else { buf.len_chars() }
 }
 
-/// Column (in chars) of `pos` within its line.
 pub(super) fn col_of(buf: &Buffer, pos: usize) -> usize {
     pos - line_start(buf, line_of(buf, pos))
 }
 
-/// `col` on `line`, clamped to the line's last char (or its end with `past_end`).
 pub(super) fn at_col(buf: &Buffer, line: usize, col: usize, past_end: bool) -> usize {
     let s = line_start(buf, line);
     let max = if past_end { line_end(buf, line) } else { line_last(buf, line) };
@@ -85,8 +71,6 @@ fn at_empty_line(buf: &Buffer, pos: usize) -> bool {
     pos == line_start(buf, l) && line_is_empty(buf, l)
 }
 
-/// One step forward. The second value is 1 when a line break was crossed
-/// and 2 when the step landed on a line's end (Vim's NUL).
 fn inc(buf: &Buffer, pos: usize) -> Option<(usize, u8)> {
     let len = buf.len_chars();
     if pos >= len {
@@ -103,14 +87,11 @@ fn inc(buf: &Buffer, pos: usize) -> Option<(usize, u8)> {
     Some((np, r))
 }
 
-/// One step back. The second value is 1 when a line break was crossed.
 fn dec(buf: &Buffer, pos: usize) -> Option<(usize, u8)> {
     let p = pos.checked_sub(1)?;
     Some((p, u8::from(buf.char_at(p) == Some('\n'))))
 }
 
-/// `w` / `W`. With `eol` (an operator is waiting), the last word of a line
-/// ends at the line's end instead of the next line's first word.
 pub(super) fn word_fwd(buf: &Buffer, mut pos: usize, count: usize, big: bool, eol: bool) -> usize {
     for n in (0..count).rev() {
         let sclass = cls(buf, pos, big);
@@ -142,7 +123,6 @@ pub(super) fn word_fwd(buf: &Buffer, mut pos: usize, count: usize, big: bool, eo
     pos
 }
 
-/// `b` / `B`.
 pub(super) fn word_back(buf: &Buffer, mut pos: usize, count: usize, big: bool) -> usize {
     for _ in 0..count {
         let Some((np, _)) = dec(buf, pos) else { return pos };
@@ -170,8 +150,6 @@ pub(super) fn word_back(buf: &Buffer, mut pos: usize, count: usize, big: bool) -
     pos
 }
 
-/// `e` / `E`. With `stop`, a cursor already at the end of a word stays
-/// there (`cw` on the last letter of a word changes just that letter).
 pub(super) fn word_end(buf: &Buffer, mut pos: usize, count: usize, big: bool, mut stop: bool) -> usize {
     let len = buf.len_chars();
     for _ in 0..count {
@@ -200,7 +178,6 @@ pub(super) fn word_end(buf: &Buffer, mut pos: usize, count: usize, big: bool, mu
     pos
 }
 
-/// `ge` / `gE`.
 pub(super) fn word_end_back(buf: &Buffer, mut pos: usize, count: usize, big: bool) -> usize {
     for _ in 0..count {
         let sclass = cls(buf, pos, big);
@@ -223,8 +200,6 @@ pub(super) fn word_end_back(buf: &Buffer, mut pos: usize, count: usize, big: boo
     pos
 }
 
-/// `}` / `{`: the next (or previous) empty line. The flag says the motion
-/// ran into the end of the buffer (then it is inclusive for operators).
 pub(super) fn paragraph(buf: &Buffer, pos: usize, count: usize, forward: bool) -> Option<(usize, bool)> {
     let last = last_line(buf);
     let mut curr = line_of(buf, pos);
@@ -267,7 +242,6 @@ fn pair_of(c: char) -> Option<(char, char, bool)> {
     })
 }
 
-/// `%`: the bracket matching the first bracket at or after `pos` on its line.
 pub(super) fn match_pair(buf: &Buffer, pos: usize) -> Option<usize> {
     let end = line_end(buf, line_of(buf, pos));
     let mut p = pos;
@@ -310,16 +284,11 @@ pub(super) fn match_pair(buf: &Buffer, pos: usize) -> Option<usize> {
     None
 }
 
-/// How `f`, `F`, `t` and `T` search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindKind {
-    /// `f`: onto the next `c`.
     Forward,
-    /// `F`: onto the previous `c`.
     Backward,
-    /// `t`: just before the next `c`.
     Till,
-    /// `T`: just after the previous `c`.
     TillBack,
 }
 
@@ -338,8 +307,6 @@ impl FindKind {
     }
 }
 
-/// `f` and friends on the cursor's line. `repeat` (from `;` or `,`) makes
-/// `t`/`T` skip a match right next to the cursor, as Vim does.
 pub(super) fn find_char(buf: &Buffer, pos: usize, count: usize, kind: FindKind, ch: char, repeat: bool) -> Option<usize> {
     let line = line_of(buf, pos);
     let (s, e) = (line_start(buf, line), line_end(buf, line));
@@ -364,16 +331,11 @@ pub(super) fn find_char(buf: &Buffer, pos: usize, count: usize, kind: FindKind, 
     }
 }
 
-// ------------------------------------------------------------ text objects
-
-/// A text object (`iw`, `a(`, `ip`…): its range, and its lines (first and
-/// last) when it is linewise.
 pub(super) struct Object {
     pub range: Range<usize>,
     pub lines: Option<(usize, usize)>,
 }
 
-/// `iw`/`aw` (`iW`/`aW` with `big`) at `pos`, `count` words.
 pub(super) fn word_object(buf: &Buffer, pos: usize, count: usize, big: bool, around: bool) -> Option<Object> {
     let len = buf.len_chars();
     let line = line_of(buf, pos);
@@ -382,7 +344,6 @@ pub(super) fn word_object(buf: &Buffer, pos: usize, count: usize, big: bool, aro
         return None;
     }
     let pos = pos.min(le.saturating_sub(1)).max(ls);
-    // A run of one class on the line, from `p`.
     let run = |p: usize| -> Range<usize> {
         let c = cls(buf, p, big);
         let mut a = p;
@@ -400,10 +361,8 @@ pub(super) fn word_object(buf: &Buffer, pos: usize, count: usize, big: bool, aro
     let mut start = first.start;
     let mut end = first.end;
     let mut took_trailing_space = false;
-    // `count` objects: words and blank runs alternate (blanks count in `iw`).
     let mut left = count;
     if around && !on_blank {
-        // The word plus the blanks after it (or before it when there are none).
         if end < le && cls(buf, end, big) == 0 {
             end = run(end).end;
             took_trailing_space = true;
@@ -420,13 +379,11 @@ pub(super) fn word_object(buf: &Buffer, pos: usize, count: usize, big: bool, aro
             while start > ls && cls(buf, start - 1, big) == 0 && first.start > ls {
                 start -= 1;
             }
-            // Keep leading indentation.
             if (ls..start).all(|i| cls(buf, i, big) == 0) {
                 start = first.start;
             }
         }
     } else if around && on_blank {
-        // Blanks plus the following word.
         left -= 1;
         if end < le {
             end = run(end).end;
@@ -448,12 +405,10 @@ pub(super) fn word_object(buf: &Buffer, pos: usize, count: usize, big: bool, aro
     Some(Object { range: start..end.min(len), lines: None })
 }
 
-/// `i"`/`a"` (and `'`, `` ` ``) on the cursor's line.
 pub(super) fn quote_object(buf: &Buffer, pos: usize, q: char, around: bool) -> Option<Object> {
     let line = line_of(buf, pos);
     let (ls, le) = (line_start(buf, line), line_end(buf, line));
     let quotes: Vec<usize> = (ls..le).filter(|&i| buf.char_at(i) == Some(q) && (i == ls || buf.char_at(i - 1) != Some('\\'))).collect();
-    // The pair around the cursor, or the first pair after it.
     let mut pair = None;
     for w in quotes.chunks(2) {
         if let [a, b] = *w {
@@ -484,15 +439,12 @@ pub(super) fn quote_object(buf: &Buffer, pos: usize, q: char, around: bool) -> O
     Some(Object { range: start..end, lines: None })
 }
 
-/// `i(`/`a(` and the other bracket pairs, `count` levels out.
 pub(super) fn bracket_object(buf: &Buffer, pos: usize, open: char, close: char, count: usize, around: bool) -> Option<Object> {
     let len = buf.len_chars();
     let pos = pos.min(len.saturating_sub(1));
-    // Find the enclosing opener: walk back counting nesting.
     let mut a = None;
     let mut depth = 0usize;
     let mut need = count;
-    // On an opener, that bracket is the first level; on a closer, its opener is.
     let mut i = pos + 1;
     while i > 0 {
         i -= 1;
@@ -511,7 +463,6 @@ pub(super) fn bracket_object(buf: &Buffer, pos: usize, open: char, close: char, 
             }
         }
     }
-    // Not inside a pair: like Vim, use the next one on the line.
     let a = match a {
         Some(a) => a,
         None if count == 1 => {
@@ -538,7 +489,6 @@ pub(super) fn bracket_object(buf: &Buffer, pos: usize, open: char, close: char, 
         return Some(Object { range: a..b + 1, lines: None });
     }
     let start = a + 1;
-    // `foo(\n  x\n)`: the inner block is the lines between the brackets.
     let (al, bl) = (line_of(buf, a), line_of(buf, b));
     if buf.char_at(start) == Some('\n') && first_non_blank(buf, bl) == b && bl > al + 1 {
         return Some(Object { range: line_start(buf, al + 1)..line_start(buf, bl), lines: Some((al + 1, bl - 1)) });
@@ -546,7 +496,6 @@ pub(super) fn bracket_object(buf: &Buffer, pos: usize, open: char, close: char, 
     Some(Object { range: start..b, lines: None })
 }
 
-/// `ip`/`ap`: a run of non-empty lines (or of empty lines), linewise.
 pub(super) fn paragraph_object(buf: &Buffer, pos: usize, count: usize, around: bool) -> Object {
     let last = last_line(buf);
     let mut l0 = line_of(buf, pos);
@@ -568,7 +517,6 @@ pub(super) fn paragraph_object(buf: &Buffer, pos: usize, count: usize, around: b
         l1 += 1;
         kind = !kind;
     }
-    // `ap` at the end of the buffer takes the blank lines before it instead.
     if around && runs > 0 && !empty {
         while l0 > 0 && line_is_empty(buf, l0 - 1) {
             l0 -= 1;
@@ -577,11 +525,9 @@ pub(super) fn paragraph_object(buf: &Buffer, pos: usize, count: usize, around: b
     Object { range: line_start(buf, l0)..next_line_start(buf, l1), lines: Some((l0, l1)) }
 }
 
-/// `it`/`at`: the innermost `<tag>…</tag>` around `pos`.
 pub(super) fn tag_object(buf: &Buffer, pos: usize, count: usize, around: bool) -> Option<Object> {
     let text = buf.to_string();
     let chars: Vec<char> = text.chars().collect();
-    // (name, start, end, closing) for each tag, in order.
     let mut tags: Vec<(String, usize, usize, bool)> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -605,7 +551,6 @@ pub(super) fn tag_object(buf: &Buffer, pos: usize, count: usize, around: bool) -
         }
         i += 1;
     }
-    // Pair them with a stack; the pairs around `pos`, innermost first.
     let mut stack: Vec<usize> = Vec::new();
     let mut around_pos: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (k, t) in tags.iter().enumerate() {

@@ -1,16 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Macros: keys recorded into a register (`qa…q`) are kept as text, as in
-//! Vim, so `"ap` shows them and `"ayy` then `@a` runs an edited macro.
-//! Escape is `^[`, Enter `^M`, Ctrl keys their control characters; keys
-//! with no character (arrows, Delete) use private-use characters.
 
 use super::{Ex, Host, Key, Mode, Outcome, Register, Scratch, VimState, diff_span, undo_cursor};
 use crate::{Buffer, Selection, multi};
 
-/// Macros run inside each other at most this deep.
 const MAX_DEPTH: usize = 20;
-/// A macro run (with its count and the macros it runs) stops after this many keys.
 const MAX_KEYS: usize = 200_000;
 
 const SPECIAL: [Key; 8] = [Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp];
@@ -19,7 +13,6 @@ const PRIVATE: u32 = 0xE000;
 fn key_char(k: Key) -> char {
     match k {
         Key::Char(c) => c,
-        // Ctrl-[ is Escape.
         Key::Esc | Key::Ctrl(_) if !matches!(k, Key::Ctrl(c) if c.is_ascii_lowercase()) => '\u{1b}',
         Key::Enter => '\r',
         Key::Backspace => '\u{8}',
@@ -46,17 +39,14 @@ fn char_key(c: char) -> Key {
     }
 }
 
-/// Keys as register text.
 pub(super) fn to_text(keys: &[Key]) -> String {
     keys.iter().map(|k| key_char(*k)).collect()
 }
 
-/// Register text as keys.
 pub(super) fn to_keys(text: &str) -> Vec<Key> {
     text.chars().map(char_key).collect()
 }
 
-/// The editor's typing, inside a macro: Insert-mode keys at every cursor.
 pub(super) fn type_key(k: Key, buf: &mut Buffer, sel: &mut Selection, extra: &mut Vec<Selection>) {
     let mut all = extra.clone();
     all.push(*sel);
@@ -85,7 +75,6 @@ pub(super) fn type_key(k: Key, buf: &mut Buffer, sel: &mut Selection, extra: &mu
 }
 
 impl VimState {
-    /// `q{reg}` … `q` is over: keep the keys in the register.
     pub(super) fn store_macro(&mut self, reg: char, keys: &[Key]) {
         let text = to_text(keys);
         if reg.is_ascii_uppercase() {
@@ -98,9 +87,6 @@ impl VimState {
         }
     }
 
-    /// `@{reg}`, `count` times: every key as if typed, on a copy of the
-    /// note; the note then gets the result as one edit (one undo step).
-    /// Stops at the first command that fails, as in Vim.
     pub(super) fn run_macro(
         &mut self,
         reg: char,
@@ -216,7 +202,6 @@ impl VimState {
             }
         }
         self.depth -= 1;
-        // The marks already followed each step.
         self.seen = Some(buf.clone());
         let (s, oe, ne) = diff_span(&start, &buf);
         if (s, oe, ne) != (s, s, s) {
@@ -247,7 +232,6 @@ mod tests {
         let text = to_text(&keys);
         assert_eq!(&text[..4], "ihi\r");
         assert_eq!(to_keys(&text), keys);
-        // A yanked line ends with a line break, which runs as Ctrl-J (down).
         assert_eq!(to_keys("dd\n"), vec![Key::Char('d'), Key::Char('d'), Key::Ctrl('j')]);
     }
 }
