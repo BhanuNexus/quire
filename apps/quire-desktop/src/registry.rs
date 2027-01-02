@@ -283,6 +283,7 @@ pub(crate) const fn ui_target(cmd: Command) -> Option<UiTarget> {
         Command::ShowSentenceOrigin => UiTarget::Overlay(crate::sentence_origin_ui::OriginDialog::make),
         Command::MarkSentenceFalse | Command::ShowFalseClaims => UiTarget::Overlay(crate::false_claims_ui::FalseClaimsDialog::make),
         Command::ShowReadLog => UiTarget::Overlay(crate::read_log_ui::ReadLogDialog::make),
+        Command::EmptyTrash => UiTarget::Overlay(crate::trash_ui::EmptyTrashDialog::make),
         Command::ConnectAgent => UiTarget::Settings("mcp"),
         Command::CaptureWebPage => UiTarget::Overlay(crate::mcp_ui::CaptureDialog::make),
         Command::ThinkingTimeline => UiTarget::Right("timeline"),
@@ -357,6 +358,8 @@ pub(crate) fn open_surface(path: &NotePath) -> Option<Box<dyn crate::surfaces::S
 #[cfg(test)]
 pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::overlays::Overlay)> {
     use crate::overlays::Overlay;
+    use crate::trash_ui::EmptyTrashDialog;
+    let empty_trash = |dialog: EmptyTrashDialog| Overlay::Feature(Box::new(dialog));
     let mut samples = vec![
         ("shortcuts (feature overlay)", Overlay::Feature(Box::new(crate::overlays::ShortcutsOverlay::default()))),
         ("undo agent changes", Overlay::Feature(crate::activity_ui::RevertOverlay::make(ws))),
@@ -364,6 +367,13 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         ("where a sentence comes from", Overlay::Feature(Box::new(crate::sentence_origin_ui::OriginDialog::sample()))),
         ("what agents have read", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(false)))),
         ("what agents have read: erase?", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(true)))),
+        ("empty trash", empty_trash(EmptyTrashDialog::sample_of(&[("Scan.pdf", 2_310_000_000), ("Old plan.md", 4_000)], false))),
+        ("empty trash: nothing there", empty_trash(EmptyTrashDialog::sample_of(&[], false))),
+        ("empty trash: empty folders", empty_trash(EmptyTrashDialog::sample_of(&[], true))),
+        (
+            "empty trash: error",
+            empty_trash(EmptyTrashDialog::sample(Err("io error on /home/sam/Notes/.trash: Permission denied (os error 13)".into()))),
+        ),
         ("mcp: consent", crate::mcp_ui::layout_sample(0)),
         ("mcp: consent, error", crate::mcp_ui::layout_sample(1)),
         ("capture web page", crate::mcp_ui::layout_sample(2)),

@@ -15,6 +15,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Empty trash:** the command "Empty trash…" shows how much room your deleted notes and files take and, once you confirm, deletes them for good. Quire never empties the trash on its own.
 - **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 
 ### Changed
