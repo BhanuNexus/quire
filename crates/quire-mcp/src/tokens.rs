@@ -112,20 +112,14 @@ pub struct Record {
     pub hash: String,
     pub kind: Kind,
     pub name: String,
-    #[serde(default)]
     pub client: String,
     pub actor: String,
     pub scopes: Vec<String>,
-    #[serde(default)]
     pub resource: String,
     pub created: i64,
-    #[serde(default)]
     pub last_used: Option<i64>,
-    #[serde(default)]
     pub expires: Option<i64>,
-    #[serde(default)]
     pub family: String,
-    #[serde(default)]
     pub used: bool,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,

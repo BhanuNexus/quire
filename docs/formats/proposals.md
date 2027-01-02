@@ -37,17 +37,16 @@ Types: `quire_agent::proposal`.
   Lines keep their line endings. A reader uses them while the note is
   exactly `current` (so ids don't move when a line diff aligns repeated
   lines differently), and otherwise rebases from `base_text`.
-* `decisions[].device` (0.10): the device the decision was made on;
-  absent in older files (the device holding the proposal).
-* `changes[].decided` (0.10): what each decided hunk held, so the same
+* `decisions[].device`: the device the decision was made on.
+* `changes[].decided`: what each decided hunk held, so the same
   suggestion isn't asked about again when its id changes (the agent
   reworded it a little, or rewrote the lines around it):
-  `[{"action", "old": [lines], "new": [lines], "before"?, "after"?, "at", "device"?}]`.
+  `[{"action", "old": [lines], "new": [lines], "before"?, "after"?, "at", "device"}]`.
   Lines are normalised (NFC, whitespace collapsed, trimmed, lower case;
   blank lines left out); `before`/`after` are the nearest non-empty lines
   around the hunk. See "Decided content" below.
-* `changes[].state_device`, `state_at` (0.10): where and when `state` was set.
-* `origin`, `origin_body` (0.10): a **mirror** of a proposal made on
+* `changes[].state_device`, `state_at`: where and when `state` was set.
+* `origin`, `origin_body`: a **mirror** of a proposal made on
   another device, copied in by shared review history
   ([shared-review.md](shared-review.md)). `origin` is `{"id", "name"}` of
   that device. A mirror is reviewed like any proposal but never amended

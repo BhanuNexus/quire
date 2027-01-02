@@ -33,14 +33,12 @@ fn proposals(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             Err(_) => return ToolOutput::error("invalid_args", format!("Unknown status {other}.")),
         },
     };
-    let actor = match (opt(a, "actor"), a.get("mine").and_then(Value::as_bool)) {
-        (Some(x), _) if x == "me" => Some(cx.actor.id.clone()),
-        (Some(x), _) if x == "all" => None,
-        (Some(x), _) => Some(x),
-        (None, Some(false)) => None,
-        (None, _) => Some(cx.actor.id.clone()),
+    let actor = match opt(a, "actor").as_deref() {
+        None | Some("me") => Some(cx.actor.id.clone()),
+        Some("all") => None,
+        Some(id) => Some(id.to_string()),
     };
-    let fingerprint = bounds::fingerprint_canonical("s", a, &["mine"], &[("actor", json!(actor))]);
+    let fingerprint = bounds::fingerprint("s", a);
     let filter = ProposalFilter { status, actor, path: None };
     let mut list = cx.agent.proposals(&filter);
     list.retain(|p| p.files.iter().all(|f| visible(cx, f)));

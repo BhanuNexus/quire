@@ -80,12 +80,12 @@ fn every_read_call() -> Vec<(&'static str, Value)> {
         let mut args = json!({});
         for key in spec.input_schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             args[key] = match key {
-                "path" | "note" => json!("Notes/a.md"),
+                "path" => json!("Notes/a.md"),
                 "query" => json!("budget words"),
                 "question" | "name" => json!("What are the budget words?"),
                 "spec" => json!("fields: status"),
                 "since" => json!("36500d"),
-                "from" | "from_version" => json!("sha256:00000000000000000000000000000000"),
+                "from_version" => json!("sha256:00000000000000000000000000000000"),
                 "section" => json!("a"),
                 other => panic!("{} needs `{other}`: add a value here", spec.name),
             };

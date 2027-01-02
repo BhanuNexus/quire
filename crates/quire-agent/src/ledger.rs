@@ -121,35 +121,18 @@ impl Ledger {
     }
 
     pub fn prune_reads(&self, before: i64, now_ms: i64) -> usize {
-        self.drop_reads(&self.folder(), before, &month_of(now_ms)) + self.drop_reads(&self.reads_folder(), before, &month_of(now_ms))
-    }
-
-    pub(crate) fn erase_reads(&self, now_ms: i64) -> usize {
-        let storage = self.vault.storage();
-        let mut erased = self.drop_reads(&self.folder(), i64::MAX, &month_of(now_ms));
-        for file in storage.list_under(&self.reads_folder()).unwrap_or_default() {
-            let lines = storage.read(&file).map_or(0, |text| text.lines().count());
-            if storage.remove(&file).is_ok() {
-                erased += lines;
-            }
-        }
-        erased
-    }
-
-    fn drop_reads(&self, folder: &str, before: i64, first_month_kept: &str) -> usize {
+        let this_month = month_of(now_ms);
         let mut dropped = 0;
-        for f in self.vault.storage().list_under(folder).unwrap_or_default() {
-            if f.file_name().strip_suffix(".jsonl").is_none_or(|m| m >= first_month_kept) {
+        for f in self.vault.storage().list_under(&self.reads_folder()).unwrap_or_default() {
+            if f.file_name().strip_suffix(".jsonl").is_none_or(|month| *month >= *this_month) {
                 continue;
             }
             let Ok(text) = self.vault.storage().read(&f) else { continue };
-            let old_read = |l: &str| {
-                serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| {
-                    v.get("op").and_then(|o| o.as_str()) == Some("read")
-                        && v.get("at").and_then(serde_json::Value::as_i64).is_some_and(|t| t < before)
-                })
+            let too_old = |l: &str| {
+                serde_json::from_str::<serde_json::Value>(l)
+                    .is_ok_and(|v| v.get("at").and_then(serde_json::Value::as_i64).is_some_and(|t| t < before))
             };
-            let kept: Vec<&str> = text.lines().filter(|l| !old_read(l)).collect();
+            let kept: Vec<&str> = text.lines().filter(|l| !too_old(l)).collect();
             let n = text.lines().count() - kept.len();
             if n == 0 {
                 continue;
@@ -163,6 +146,18 @@ impl Ledger {
             }
         }
         dropped
+    }
+
+    pub(crate) fn erase_reads(&self) -> usize {
+        let storage = self.vault.storage();
+        let mut erased = 0;
+        for file in storage.list_under(&self.reads_folder()).unwrap_or_default() {
+            let lines = storage.read(&file).map_or(0, |text| text.lines().count());
+            if storage.remove(&file).is_ok() {
+                erased += lines;
+            }
+        }
+        erased
     }
 
     pub(crate) fn read_from(&self, file: &NotePath, from: usize) -> Option<(Vec<LedgerEntry>, usize)> {

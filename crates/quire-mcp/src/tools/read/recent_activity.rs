@@ -43,7 +43,7 @@ fn op_kind(op: Op) -> &'static str {
 
 fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let now = cx.agent.now_ms();
-    let (since, until) = match (time_any(a, &["since"], now), until_any(a, &["until"], now)) {
+    let (since, until) = match (time_arg(a, "since", now), until_arg(a, "until", now)) {
         (Ok(Some(s)), Ok(u)) => (s, u.unwrap_or(i64::MAX)),
         (Ok(None), _) => return ToolOutput::error("invalid_args", format!("`since` is required: {TIME_FORMATS}.")),
         (Err(e), _) | (_, Err(e)) => return e,

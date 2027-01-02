@@ -17,10 +17,7 @@ Each file but the lock is one [cache container](cache-container.md) with
 version of what derives a record from a note (`extract`, the tokenizer and
 stemmer, the BM25 weights). A golden test (`crates/quire-index/tests/derive_version.rs`)
 fails when the derivation changes until the version is bumped; any other
-`builder` or `format` discards the file (`format` 1 held records as JSON
-during development and was never released; `format` 2, in 0.14.0, held
-`content` and `bm25` as two lists with an `f32` for every weight, and `plain`
-as text; `format` 3 was never released). Varints are unsigned LEB128;
+`builder` or `format` discards the file. Varints are unsigned LEB128;
 a string is a varint byte length and UTF-8 bytes; an option is a byte 0
 (none) or 1 followed by the value; a list is a varint count and its items;
 an `f32` is its bits, 4 bytes little-endian.

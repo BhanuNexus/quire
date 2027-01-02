@@ -139,8 +139,6 @@ allow_folders = ["Projects/"]           # … or under Projects/
 * All of these narrow, so they take effect on every device at once. Turning
   AI back on, removing `revoked`, and dropping or widening an allow list
   are widenings: other devices wait for approval.
-* Older Quire versions don't know these keys and ignore them (they keep them
-  in the file): a vault shared with Quire 0.10 devices isn't limited there.
 
 ## Limits
 

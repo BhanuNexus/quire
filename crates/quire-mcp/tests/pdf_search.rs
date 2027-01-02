@@ -35,7 +35,7 @@ fn pdf_pages_are_found_with_their_page_number() {
         serde_json::from_slice::<Value>(&out).unwrap()
     };
 
-    let r = call(1, json!({"query": "piece table", "filters": {"kind": "all"}}));
+    let r = call(1, json!({"query": "piece table", "kind": "all"}));
     let hits = r["result"]["structuredContent"]["hits"].as_array().unwrap().clone();
     let page = hits.iter().find(|h| h["path"] == "papers/paper.pdf").unwrap_or_else(|| panic!("{r}"));
     assert_eq!(page["page"], 1);
@@ -46,7 +46,7 @@ fn pdf_pages_are_found_with_their_page_number() {
     let hits = r["result"]["structuredContent"]["hits"].as_array().unwrap().clone();
     assert!(!hits.is_empty() && hits.iter().all(|h| h.get("page").is_none()), "only notes by default, and a note has no page: {r}");
 
-    let r = call(3, json!({"query": "ropes", "filters": {"where": "status is done"}}));
+    let r = call(3, json!({"query": "ropes", "where": "status is done"}));
     assert_eq!(r["result"]["structuredContent"]["error"], "invalid_args", "{r}");
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("`where`"), "{r}");
 }
@@ -95,7 +95,7 @@ fn the_server_answers_while_it_reads_200_pdfs() {
     let srv = Server::with_config(v.clone(), None, cfg.clone());
     let opened = t.elapsed();
     let search = |srv: &Server, q: &str| {
-        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"query": q, "filters": {"kind": "all"}, "limit": 50},
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"query": q, "kind": "all", "limit": 50},
             "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "agent", "version": "1"}}}});
         let mut out = Vec::new();
         srv.serve(std::io::Cursor::new(msg.to_string()), &mut out).unwrap();

@@ -5,24 +5,6 @@ use serde_json::{Map, Value, json};
 
 use super::{ToolOutput, ToolSpec};
 
-struct OldNames {
-    tool: &'static str,
-    names: &'static [&'static str],
-}
-
-const OLD_NAMES: &[OldNames] = &[
-    OldNames { tool: "search", names: &["filters"] },
-    OldNames { tool: "view", names: &["heading"] },
-    OldNames { tool: "list", names: &["tag"] },
-    OldNames { tool: "tasks", names: &["tag"] },
-    OldNames { tool: "ask", names: &["k"] },
-    OldNames { tool: "query_view", names: &["max_rows"] },
-    OldNames { tool: "diff", names: &["from", "to"] },
-    OldNames { tool: "proposals", names: &["mine"] },
-    OldNames { tool: "append", names: &["under_heading"] },
-    OldNames { tool: "edit_section", names: &["heading"] },
-];
-
 const LARGEST_EXACT_IN_A_FLOAT: f64 = 9_007_199_254_740_991.0;
 const LEAST_LIKENESS_TO_SUGGEST: f64 = 0.6;
 
@@ -32,7 +14,6 @@ pub fn check(spec: &ToolSpec, args: &Value) -> Result<(), ToolOutput> {
     for (name, value) in args.as_object().unwrap_or(&none) {
         match accepted.get(name) {
             Some(schema) => check_value(name, schema, value)?,
-            None if is_old_name(spec.name, name) => {}
             None => return Err(unknown(spec.name, name, accepted)),
         }
     }
@@ -61,10 +42,6 @@ fn write_as_whole_number(schema: &Value, value: &mut Value) {
 
 fn whole_number(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_f64().filter(|n| n.fract() == 0.0 && n.abs() <= LARGEST_EXACT_IN_A_FLOAT).map(|n| n as i64))
-}
-
-fn is_old_name(tool: &str, name: &str) -> bool {
-    OLD_NAMES.iter().any(|old| old.tool == tool && old.names.contains(&name))
 }
 
 fn unknown(tool: &str, name: &str, accepted: &Map<String, Value>) -> ToolOutput {
@@ -183,17 +160,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_text_for_a_list_null_and_old_names_are_taken() {
-        assert_eq!(message("search", &json!({"query": "rope", "tags": "cs", "limit": null, "filters": {"folder": "a/"}})), None);
-    }
-
-    #[test]
-    fn old_names_are_of_tools_that_exist_and_are_not_current_names() {
-        let registry = ToolRegistry::standard();
-        for old in OLD_NAMES {
-            let spec = registry.get(old.tool).unwrap().spec();
-            assert!(old.names.iter().all(|name| spec.input_schema["properties"].get(name).is_none()), "{}", old.tool);
-        }
+    fn a_lone_text_for_a_list_and_null_are_taken() {
+        assert_eq!(message("search", &json!({"query": "rope", "tags": "cs", "limit": null})), None);
     }
 
     #[test]

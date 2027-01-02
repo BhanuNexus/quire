@@ -24,7 +24,8 @@ their SHA-256.
       "expires": 1801353600000, "family": "x8Kq…", "used": false },
     { "hash": "…", "kind": "access", "name": "Claude", "client": "https://claude.ai/oauth/mcp.json",
       "actor": "oauth:claude.ai/oauth/mcp.json", "scopes": ["notes:read", "notes:propose"],
-      "resource": "http://127.0.0.1:7311/mcp", "created": …, "expires": …, "family": "…" },
+      "resource": "http://127.0.0.1:7311/mcp", "created": …, "last_used": null,
+      "expires": …, "family": "…", "used": false },
     { "hash": "…", "kind": "refresh", … , "used": false }
   ]
 }

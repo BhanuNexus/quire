@@ -32,9 +32,7 @@ pub struct Request {
     pub redirect_uri: String,
     pub scopes: Vec<String>,
     pub state: State,
-    #[serde(default)]
     pub decided_at: Option<i64>,
-    #[serde(default)]
     pub resource: String,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,

@@ -44,8 +44,8 @@ F0 is the foundation step, after which its files are frozen).
 | `.quire/history/<fnv>/<ms>.md.gz` | gzip of the note text | (0.8, unchanged) | — | in use |
 | `.quire/history/<fnv>/<ms>.prov.json` | JSON, format 1 | [provenance.md](provenance.md) | WS-A | written by agent writes and accepted suggestions |
 | `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
-| `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written since 0.15 |
-| `s1_…`, `s1n_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written since 0.15 |
+| `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
+| `s1_…`, `s1n_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written |
 | `.quire/agent/sessions/<id>.json`, `<id>.notes` | JSON | [ledger.md](ledger.md) | WS-A | while a session is under way |
 | `.quire/agent/proposals/<id>.json`, `archive/<yyyy-mm>/<id>.json` | JSON, format 1 | [proposals.md](proposals.md) | WS-A | written |
 | `.quire/shared/agent/{devices,proposals,decisions,ledger,texts}/…` | JSON format 1, JSONL v 1 | [shared-review.md](shared-review.md) | WS-A | written and read with shared review history on (0.10) |
@@ -69,7 +69,7 @@ F0 is the foundation step, after which its files are frozen).
 | flashcards in notes (`::`, `?`, `==cloze==`) | Markdown | [srs.md](srs.md#cards-in-notes) | WS-E | read; `^k-` ids written on request |
 | `*.canvas` | JSON Canvas 1.0, one object per line | [canvas.md](canvas.md) | WS-G | read and written |
 | `attachments/<canvas>-ink-<n>.svg` | SVG with `data-quire-*` attributes | [canvas.md](canvas.md) | WS-G | read and written |
-| `*.excalidraw`, `*.excalidraw.md` | Excalidraw JSON; the Obsidian Excalidraw plugin's note (plain or LZ-string compressed) | [excalidraw.md](excalidraw.md) | 0.13 Excalidraw | read and written (0.13; read-only before) |
+| `*.excalidraw`, `*.excalidraw.md` | Excalidraw JSON; the Obsidian Excalidraw plugin's note (plain or LZ-string compressed) | [excalidraw.md](excalidraw.md) | 0.13 Excalidraw | read and written |
 | `<pdf> (annotations).md` | Markdown + `quire:pdf-anchor` | [pdf-annotations.md](pdf-annotations.md) | WS-G | read and written |
 | `.quire/cache/pdf-text/<sha256>.json` | JSON, format 1 (cache) | [pdf-annotations.md](pdf-annotations.md#pdf-text-cache-quirecachepdf-textsha256json) | WS-G | written |
 | `[@key]` in notes, library `.bib` files | Pandoc citations, BibTeX | [citations.md](citations.md) | WS-G | read; `.bib` written by Import |
