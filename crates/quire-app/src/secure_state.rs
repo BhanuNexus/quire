@@ -81,7 +81,7 @@ pub fn local_record(root: &std::path::Path) -> Option<std::path::PathBuf> {
 pub fn open_vault(root: &std::path::Path) -> Result<Vault, String> {
     #[expect(clippy::disallowed_methods, reason = "this is the gate: it opens the vault, then remembers its locked folders")]
     let v = Vault::open_local(root).map_err(|e| e.to_string())?;
-    v.remember_locked_folders(local_record(root).as_deref());
+    v.remember_locked_folders(local_record(root).as_deref()).map_err(|e| e.to_string())?;
     Ok(v)
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn open_vault_now(root: &std::path::Path) -> Result<Vault, String> {
         reason = "the gate for the app's first frame: it opens the vault, then applies the locked-folder records"
     )]
     let v = Vault::open_local(root).map_err(|e| e.to_string())?;
-    v.remember_locked_records(local_record(root).as_deref());
+    v.remember_locked_records(local_record(root).as_deref()).map_err(|e| e.to_string())?;
     Ok(v)
 }
 
@@ -1248,7 +1248,7 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
 
 fn look_for_locked_folders(vault: &Vault, local_record: Option<&std::path::Path>) -> Result<FirstPass, String> {
     let listing = vault.storage().list().map_err(|e| e.to_string())?;
-    vault.remember_locked_folders_in(local_record, &listing);
+    vault.remember_locked_folders_in(local_record, &listing).map_err(|e| e.to_string())?;
     let folders = vault.locked_folders_in(&listing);
     let plain_left = if folders.is_empty() { Vec::new() } else { lock::plain_left_in(vault, &listing) };
     Ok(FirstPass { folders, plain_left })

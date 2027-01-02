@@ -32,6 +32,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 - **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
 - **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
+- **Locked folders:** when Quire's list of locked folders is damaged or comes from a newer Quire, the vault no longer opens as if nothing were locked, which could save a new note there unencrypted. Quire now names the file, says what to do and leaves it as it is.
 - **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault.
 
 ## [0.15.0] - 2027-01-02

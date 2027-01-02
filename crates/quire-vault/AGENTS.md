@@ -35,6 +35,8 @@ quire-pdf, quire-spell. Edition: both (P5).
 The rules, the format and the order of each conversion: `docs/formats/locked-folders.md`. In short:
 - Notes in a locked folder are never in `Vault::notes`, never written as plain text, and their keys live in memory only.
   [test] `deleting_the_key_file_never_turns_a_locked_folder_plain`, `a_key_changed_elsewhere_is_not_used_to_write`
+- A list of locked folders that can't be read is an error, never an empty list, and is never written over.
+  [test] `a_list_of_locked_folders_that_cannot_be_read_is_an_error_and_is_left_as_it_was`
 - `X.qenc` is the note; a plain `X` beside it is a conflict, never read or written over.
   [test] `a_plain_file_planted_next_to_an_encrypted_note_never_replaces_it`
 - A key change always leaves a way in, and a new one first finishes files left under the previous key. [test]
