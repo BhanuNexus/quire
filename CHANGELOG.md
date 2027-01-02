@@ -31,8 +31,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
 - **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
 - A shortcut you set yourself is used exactly as you set it on every platform.
-- **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on.
-- **macOS:** the download is less than half the size, as it holds Quire for your Mac's chip alone.
+- **Smaller downloads:** Quire for Windows and Linux is 12 to 19% smaller to download, as the on-device AI engine now comes only when you turn on-device AI on.
+- **macOS:** the download is about half the size or less (25 MB instead of 64 on Apple chips), as it holds Quire for your Mac's chip alone.
 
 ### Fixed
 
