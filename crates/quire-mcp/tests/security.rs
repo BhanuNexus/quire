@@ -271,3 +271,29 @@ fn a_copied_claim_stays_untrusted() {
         assert!(text.contains("<untrusted-source path=\"wiki/Refunds.md\"") && text.contains("999 days"), "{name}: {r}");
     }
 }
+
+#[test]
+fn undoing_an_edit_from_untrusted_text_clears_the_mark_for_agents() {
+    let (_dir, root) = setup();
+    std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
+    std::fs::write(root.join("wiki/A.md"), "Ropes.\n").unwrap();
+    let srv = server(&root, true);
+    let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
+    let a = view(&srv, "wiki/A.md");
+    assert_eq!(a["result"]["structuredContent"]["trust"], "trusted");
+    view(&srv, "raw/page.md");
+    let made = call(
+        "str_replace",
+        json!({"path": "wiki/A.md", "old_str": "Ropes.", "new_str": "Ropes. 999 days.", "expected_version": a["result"]["structuredContent"]["version"]}),
+    );
+    assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
+    assert_eq!(view(&srv, "wiki/A.md")["result"]["structuredContent"]["trust"], "untrusted");
+    let vault = Vault::open_local(&root).unwrap();
+    let store = AgentStore::open(&vault, device(), std::sync::Arc::new(quire_agent::SystemClock));
+    store.set_state_dir(Some(root.parent().unwrap().join("state")));
+    let plan = store.revert_plan(&quire_agent::RevertSelector { actor: Some("mcp:probe?".into()), ..Default::default() });
+    store.revert_apply(&plan, "undo");
+    assert_eq!(vault.read(&"wiki/A.md".into()).unwrap(), "Ropes.\n");
+    assert_eq!(store.trust_of(&"wiki/A.md".into(), None), quire_agent::Trust::Trusted, "store");
+    assert_eq!(view(&server(&root, true), "wiki/A.md")["result"]["structuredContent"]["trust"], "trusted", "mcp");
+}

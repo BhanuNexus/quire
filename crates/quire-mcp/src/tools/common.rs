@@ -234,10 +234,8 @@ pub fn trust(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> (bool, Option<Stri
     let labelled = cx.agent.trust_of(path, Some(text)) == Trust::Untrusted;
     let imported = || {
         // The oldest version with provenance says who created the note.
-        cx.vault.history(path).iter().rev().find_map(|s| cx.vault.read_provenance(s)).is_some_and(|p| {
-            p.get("trust").and_then(Value::as_str) == Some("untrusted")
-                || p.get("actor").and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("import")
-        })
+        let created = cx.vault.history(path).iter().rev().find_map(|s| cx.vault.read_provenance(s));
+        created.is_some_and(|p| p.get("actor").and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("import"))
     };
     (labelled || imported(), origin)
 }
