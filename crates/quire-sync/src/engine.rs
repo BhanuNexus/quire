@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use quire_base::time::now_ms;
 use quire_text::merge;
 
-use crate::bases::{ATTACHMENT_FINGERPRINT_0_13, Bases, MemoryBases, Print, Stamp};
+use crate::bases::{Bases, MemoryBases, Print, Stamp};
 use crate::crypto::CryptoError;
 use crate::keyring::KeySet;
 use crate::protocol::{CHAIN, Content, DeviceId, FileId, PushOutcome, RevId, Revision, Sealing, SpaceId};
@@ -71,10 +71,6 @@ pub trait LocalStore {
 pub fn is_attachment(path: &str) -> bool {
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default();
     !["md", "markdown", "txt"].iter().any(|t| ext.eq_ignore_ascii_case(t))
-}
-
-pub fn fingerprint(path: &str, text: &str) -> String {
-    if is_attachment(path) { format!("{ATTACHMENT_FINGERPRINT_0_13}{}", Print::of(text).to_hex()) } else { text.to_string() }
 }
 
 #[derive(Debug, thiserror::Error)]

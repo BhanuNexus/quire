@@ -578,7 +578,6 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     let s = sync_summary_at(&vb).unwrap();
     assert_eq!((s.tracked, s.outside), (3, 2));
     assert!(sync_dir(&vb).join("state-partial.d").exists() && !sync_dir(&vb).join("state.d").exists());
-    assert!(!sync_dir(&vb).join("state-partial.json").exists() && !sync_dir(&vb).join("state.json").exists());
     sync_set_selection_at(&vb, &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
     assert!(vb.join("Journal/Today.md").exists() && vb.join("Inbox.md").exists());
@@ -641,19 +640,19 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     notes.extend((0..15).map(|i| (format!("Notes/{i:02}.md"), format!("note {i}\n"))));
     let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let mut p = Pair::new(&refs);
-    let mut opened = journal::Journal::open(&p.va, "state.json").unwrap();
+    let mut opened = journal::Journal::open(&p.va, "state").unwrap();
     for pr in journal::live_prints(&p.ea.state) {
         let text = p.ea.bases().get(&pr).unwrap().unwrap();
         quire_sync::Bases::put(&mut opened.bases, pr, &text).unwrap();
     }
     opened.journal.commit(&p.ea.state, 0, &|_: &str| false).unwrap();
-    let in_packs = |p: &Pair| journal::pack_texts(&p.va, "state.json").iter().any(|t| t.contains("secret day"));
+    let in_packs = |p: &Pair| journal::pack_texts(&p.va, "state").iter().any(|t| t.contains("secret day"));
     assert!(in_packs(&p));
     let va = Vault::open_local(&p.va).unwrap();
     quire_vault::lock::lock_folder(&va, "Journal", Some("a passphrase for the test"), quire_vault::lock::Kdf::TEST, 1).unwrap();
     let mut waiting = p.ea.state.clone();
     let as_saved =
-        |s: &SyncState, e: &Engine| serde_json::to_string(&quire_sync::bases::State13::from_state(s, e.bases()).unwrap()).unwrap();
+        |s: &SyncState, e: &Engine| -> String { journal::live_prints(s).iter().filter_map(|p| e.bases().get(p).unwrap()).collect() };
     assert!(as_saved(&waiting, &p.ea).contains("secret day"));
     scrub_locked_text(&va, &mut waiting);
     assert!(!as_saved(&waiting, &p.ea).contains("secret day"));
@@ -812,6 +811,13 @@ fn block(root: &Path, name: &str) -> PathBuf {
     p
 }
 
+fn block_record(root: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(sync_dir(root)).unwrap();
+    let path = sync_dir(root).join(format!("{name}.d"));
+    std::fs::write(&path, "a file where the record's folder goes").unwrap();
+    path
+}
+
 #[test]
 fn held_deletes_that_cant_be_listed_say_so() {
     let (_dir, va, _, target) = setup_dirs();
@@ -852,26 +858,26 @@ fn sync_keys_and_levels_that_cant_be_saved_are_told() {
 fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
     let (_dir, va, vb, target) = setup_dirs();
     std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
-    let blocked = block(&va, "state-partial.json");
+    let blocked = block_record(&va, "state-partial");
     assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
     assert!(SyncConfig::load(&va).is_none());
-    std::fs::remove_dir_all(&blocked).unwrap();
+    std::fs::remove_file(&blocked).unwrap();
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
     let cfg = SyncConfig::load(&va).unwrap();
-    block(&vb, "state.json");
+    block_record(&vb, "state");
     assert!(sync_join_at(&vb, &target, &cfg.space, "correct horse battery", "phone", &Selection::default()).is_err());
     assert!(SyncConfig::load(&vb).is_none());
 
     let mut a = Workspace::new(crate::Settings::default());
     a.open_vault(&va).unwrap();
     a.start_sync();
-    block(&va, "state-partial.json");
+    block_record(&va, "state-partial");
     assert!(a.stop_sync().unwrap_err().starts_with("Sync is off on this device"));
     assert!(a.sync.config.is_none() && SyncConfig::load(&va).is_none());
     assert!(secrets::store().get(&key_name(&cfg.space)).is_none());
     assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
-    std::fs::remove_dir_all(&blocked).unwrap();
+    std::fs::remove_file(&blocked).unwrap();
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
 }
 
@@ -900,37 +906,10 @@ fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
     fails_and_keeps_deleted(&stop, "Old.md");
     fails_and_keeps_deleted(&join, "Older.md");
 
-    let blocked = block(&va, "state-partial.json");
+    let blocked = block_record(&va, "state-partial");
     assert!(join().unwrap_err().starts_with("Sync is off on this device"));
     assert!(SyncConfig::load(&va).is_none());
-    std::fs::remove_dir_all(&blocked).unwrap();
-}
-
-#[test]
-fn a_vault_synced_by_013_migrates_and_still_merges() {
-    let (_dir, va, vb, target) = setup_dirs();
-    std::fs::write(va.join("Plan.md"), "one\ntwo\nthree\n").unwrap();
-    std::fs::write(va.join("Ideas.md"), "ideas\n").unwrap();
-    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
-    sync_once_at(&va).unwrap();
-    let space = SyncConfig::load(&va).unwrap().space;
-    sync_join_at(&vb, &target, &space, "correct horse battery", "phone", &Selection::default()).unwrap();
-    sync_once_at(&vb).unwrap();
-    let o = journal::Journal::open(&va, "state.json").unwrap();
-    let old = quire_sync::bases::State13::from_state(&o.state, &o.bases).unwrap();
-    drop(o);
-    std::fs::remove_dir_all(sync_dir(&va).join("state.d")).unwrap();
-    std::fs::write(sync_dir(&va).join("state.json"), serde_json::to_vec(&old).unwrap()).unwrap();
-    std::fs::write(vb.join("Plan.md"), "ONE\ntwo\nthree\n").unwrap();
-    sync_once_at(&vb).unwrap();
-    std::fs::write(va.join("Plan.md"), "one\ntwo\nTHREE\n").unwrap();
-    let r = sync_once_at(&va).unwrap();
-    assert!(r.conflict_copies.is_empty() && r.merged == ["Plan.md"], "{r:?}");
-    assert_eq!(std::fs::read_to_string(va.join("Plan.md")).unwrap(), "ONE\ntwo\nTHREE\n");
-    assert!(!sync_dir(&va).join("state.json").exists() && sync_dir(&va).join("state.d").is_dir());
-    assert_eq!(files(&va), ["Ideas.md", "Plan.md"]);
-    sync_once_at(&vb).unwrap();
-    assert_eq!(std::fs::read_to_string(vb.join("Plan.md")).unwrap(), "ONE\ntwo\nTHREE\n");
+    std::fs::remove_file(&blocked).unwrap();
 }
 
 #[test]
@@ -976,27 +955,20 @@ fn deleting_the_shared_settings_asks_first() {
 }
 
 #[test]
-fn a_damaged_sync_state_is_kept_and_reported() {
+fn a_record_that_is_no_folder_is_an_error_and_a_saved_one_leaves_no_temporary_file() {
     use super::journal::Journal;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(sync_dir(dir.path())).unwrap();
-    let o = Journal::open(dir.path(), "state.json").unwrap();
-    assert_eq!((o.state, o.notices.len()), (SyncState::default(), 0));
-    let path = sync_dir(dir.path()).join("state.json");
-    std::fs::write(&path, b"{\"cursor\": 12, \"fil").unwrap();
-    let mut o = Journal::open(dir.path(), "state.json").unwrap();
-    assert_eq!(o.state, SyncState::default());
-    assert!(o.notices.iter().any(|n| n.contains("started afresh")), "{:?}", o.notices);
-    assert_eq!(std::fs::read(sync_dir(dir.path()).join("state.json.unreadable")).unwrap(), b"{\"cursor\": 12, \"fil");
-    assert!(!path.exists(), "moved to the new record");
+    let mut o = Journal::open(dir.path(), "state").unwrap();
+    assert_eq!((&o.state, o.notices.len()), (&SyncState::default(), 0));
     let s = SyncState { cursor: 7, ..SyncState::default() };
     assert!(o.journal.commit(&s, 0, &|_: &str| false).unwrap());
-    assert_eq!(Journal::open(dir.path(), "state.json").unwrap().state.cursor, 7);
+    assert_eq!(Journal::open(dir.path(), "state").unwrap().state.cursor, 7);
     let d = sync_dir(dir.path()).join("state.d");
     assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::write(&d, b"x").unwrap();
-    assert!(Journal::open(dir.path(), "state.json").is_err());
+    assert!(Journal::open(dir.path(), "state").is_err());
 }
 
 #[test]

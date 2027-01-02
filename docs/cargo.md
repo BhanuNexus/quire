@@ -15,7 +15,7 @@ beside them in the root `Cargo.toml`.
 ## Features
 - `typeset` is math, Mermaid diagrams and PDF export (Typst), about 40 MB of the full app. Quire Lite is built without it.
 - `voice` records from the microphone (full edition; it links the system's ALSA library on Linux).
-- `bench` and `bench-hooks` are for the CI `perf` job and `eval` is for development: never in releases. `weak-kdf` (fast Argon2id) is
+- `bench` is for the CI `perf` job and `eval` is for development: never in releases. `weak-kdf` (fast Argon2id) is
   for tests only.
 - `quire-ai`: the apps add `client`; the engine sidecar uses the protocol alone. `quire-pdf`: `text` is in both editions, `render` in
   the full one. `quire-sync`: `remote` is S3-compatible storage and WebDAV, `mock-server` runs both inside a test.

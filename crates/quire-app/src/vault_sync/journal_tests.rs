@@ -3,14 +3,13 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::Path;
 
-use quire_sync::bases::{KeptCopy13, LeftCopy13, State13, Tracked13};
 use quire_sync::engine::{KeptCopy, LeftCopy};
 use quire_sync::protocol::RevId;
-use quire_sync::{Bases, DeleteMark, FileId, Print, Skipped, SyncState, Tracked};
+use quire_sync::{Bases, DeleteMark, FileId, Print, SyncState, Tracked};
 
 use super::*;
 
-const NAME: &str = "state.json";
+const NAME: &str = "state";
 
 struct Rng(u64);
 
@@ -162,111 +161,6 @@ fn a_commit_with_nothing_new_writes_nothing() {
     assert_eq!(dir_files(dir.path()), before, "opening a good record changes nothing");
 }
 
-fn fixture_013(cursor: u64) -> (State13, Vec<u8>) {
-    let t = |path: &str, base: &str| Tracked13 {
-        path: path.into(),
-        synced_path: path.into(),
-        head: RevId("r1".into()),
-        head_seq: 4,
-        base: base.into(),
-        deleted: false,
-        outside: false,
-        absorbed: false,
-        kept: None,
-        up: vec![RevId("r0".into())],
-    };
-    let mut kept = t("Work/Plan.md", "plan\n");
-    kept.outside = true;
-    kept.kept = Some(KeptCopy13 { path: "Work/Plan.md".into(), base: "plan, kept\n".into() });
-    let old = State13 {
-        cursor,
-        files: BTreeMap::from([
-            (FileId("f1".into()), t("Ideas.md", "# Ideas\nmany\n")),
-            (FileId("f2".into()), t("pic.png", &format!("sha256:{}", Print::of("iVBOR").to_hex()))),
-            (FileId("f3".into()), kept),
-        ]),
-        left: BTreeMap::from([("Old.md".into(), LeftCopy13 { file: FileId("f1".into()), base: Some("old\n".into()) })]),
-        skipped: BTreeMap::from([(FileId("f4".into()), Skipped { path: "a:b.md".into(), rev: RevId("r9".into()), why: "a colon".into() })]),
-        deletes_sent: vec![DeleteMark { at: 5, held: 10, sent: 2 }],
-    };
-    let bytes = serde_json::to_vec(&old).unwrap();
-    (old, bytes)
-}
-
-fn put_013(root: &Path, bytes: &[u8]) {
-    std::fs::create_dir_all(sync_dir(root)).unwrap();
-    std::fs::write(sync_dir(root).join(NAME), bytes).unwrap();
-}
-
-#[test]
-fn a_013_state_migrates_once_and_reads_back_equal() {
-    let dir = tempfile::tempdir().unwrap();
-    let (old, bytes) = fixture_013(12);
-    put_013(dir.path(), &bytes);
-    let o = open(dir.path());
-    let mut mem = quire_sync::MemoryBases::default();
-    let want = old.clone().into_state(&mut mem).unwrap();
-    assert_eq!(o.state, want);
-    assert!(o.notices.is_empty(), "{:?}", o.notices);
-    assert!(!sync_dir(dir.path()).join(NAME).exists(), "the 0.13 file is gone once migrated");
-    assert!(o.state.files.values().all(|t| t.disk.is_none()), "every note is read once by the first pass");
-    assert_eq!(State13::from_state(&o.state, &o.bases), Some(old));
-    assert_eq!(peek(dir.path(), NAME), want);
-    drop(o);
-    let o = open(dir.path());
-    assert_eq!(o.state, want, "opened again, not migrated again");
-    assert!(o.notices.is_empty(), "{:?}", o.notices);
-}
-
-#[test]
-fn an_older_quire_syncing_the_same_vault_is_named() {
-    let dir = tempfile::tempdir().unwrap();
-    put_013(dir.path(), &fixture_013(1).1);
-    let mut o = open(dir.path());
-    assert!(o.notices.is_empty(), "{:?}", o.notices);
-    let mut s = o.state.clone();
-    s.cursor = 50;
-    o.journal.commit(&s, 0, &none).unwrap();
-    drop(o);
-    put_013(dir.path(), &fixture_013(2).1);
-    let o = open(dir.path());
-    assert_eq!(o.state.cursor, 2, "the older file wins");
-    assert_eq!(o.notices, vec![OLDER_RAN_ONCE.to_string()]);
-    drop(o);
-    for cursor in [3, 4] {
-        put_013(dir.path(), &fixture_013(cursor).1);
-        let o = open(dir.path());
-        assert_eq!(o.state.cursor, cursor);
-        assert_eq!(o.notices, vec![OLDER_RUNS.to_string()], "from the second time, both Quires are named");
-    }
-}
-
-#[test]
-fn every_crash_or_error_during_a_migration_leaves_one_valid_state() {
-    let (old, bytes) = fixture_013(12);
-    let want = old.into_state(&mut quire_sync::MemoryBases::default()).unwrap();
-    for crash in [true, false] {
-        for n in 0.. {
-            let dir = tempfile::tempdir().unwrap();
-            put_013(dir.path(), &bytes);
-            inject(Some(n), crash);
-            let r = Journal::open(dir.path(), NAME);
-            let fired = fault_fired();
-            inject(None, false);
-            if !fired {
-                assert!(r.is_ok());
-                break;
-            }
-            drop(r);
-            power_cut();
-            let o = open(dir.path());
-            assert_eq!(o.state, want, "step {n} crash {crash}");
-            assert!(State13::from_state(&o.state, &o.bases).is_some(), "every text is there");
-            assert!(!sync_dir(dir.path()).join(NAME).exists());
-        }
-    }
-}
-
 #[test]
 fn every_crash_or_error_during_a_commit_leaves_the_old_or_the_new_state() {
     for crash in [true, false] {
@@ -398,16 +292,15 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
     let aside = state_dir(dir.path(), NAME).with_file_name("state.d.unreadable");
     std::fs::create_dir_all(&aside).unwrap();
     std::fs::copy(state_dir(dir.path(), NAME).join("bases-000001.pack"), aside.join("bases-000001.pack")).unwrap();
-    let legacy_aside = sync_dir(dir.path()).join("state.json.unreadable");
-    std::fs::write(&legacy_aside, b"{\"files\":{\"s\":{\"base\":\"secret day, version 1\n\"").unwrap();
-    let partial_aside = sync_dir(dir.path()).join("state-partial.json.unreadable-2");
-    std::fs::write(&partial_aside, b"secret day, an older copy").unwrap();
-    let shared_aside = state_dir(dir.path(), "state-shared.json").with_file_name("state-shared.d.unreadable");
+    let partial_aside = sync_dir(dir.path()).join("state-partial.d.unreadable-2");
+    std::fs::create_dir_all(&partial_aside).unwrap();
+    std::fs::copy(aside.join("bases-000001.pack"), partial_aside.join("bases-000001.pack")).unwrap();
+    let shared_aside = state_dir(dir.path(), "state-shared").with_file_name("state-shared.d.unreadable");
     std::fs::create_dir_all(&shared_aside).unwrap();
     std::fs::copy(aside.join("bases-000001.pack"), shared_aside.join("bases-000001.pack")).unwrap();
     state.cursor += 1;
     o.journal.commit(&state, 0, &none).unwrap();
-    assert!(legacy_aside.exists());
+    assert!(aside.join("bases-000001.pack").exists());
     let secret = state.files[&FileId("s".into())].base;
     let generation = o.journal.generation;
     state.files.get_mut(&FileId("s".into())).unwrap().base = Print::of("");
@@ -419,13 +312,12 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
         .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert!(!record.contains(&secret.to_hex()), "the locked note's print is in no checkpoint or journal");
-    assert!(!partial_aside.exists() && !shared_aside.join("bases-000001.pack").exists(), "every record's leftovers");
+    assert!(!partial_aside.join("bases-000001.pack").exists() && !shared_aside.join("bases-000001.pack").exists(), "every record's leftovers");
     assert!(!raw_has(dir.path(), "secret day"), "no version of the locked note's text in any pack");
     assert!(
         !state_dir(dir.path(), NAME).with_file_name("state.d.unreadable").join("bases-000001.pack").exists(),
         "nor in a record kept aside"
     );
-    assert!(!legacy_aside.exists(), "nor in a damaged 0.13 record kept aside");
     for i in 0..5 {
         assert_eq!(o.bases.get(&Print::of(&format!("plain {i} 3\n"))).unwrap().as_deref(), Some(format!("plain {i} 3\n").as_str()));
     }
@@ -617,12 +509,12 @@ fn leftovers_are_tidied_only_after_the_record_is_accepted() {
 fn records_move_with_the_selection_and_go_with_sync() {
     let dir = tempfile::tempdir().unwrap();
     committed_record(dir.path());
-    rename_record(dir.path(), NAME, "state-partial.json").unwrap();
-    assert!(!state_dir(dir.path(), NAME).exists() && state_dir(dir.path(), "state-partial.json").exists());
-    assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
-    assert!(exists(dir.path(), "state-partial.json"));
-    remove(dir.path(), "state-partial.json").unwrap();
-    assert!(!exists(dir.path(), "state-partial.json"));
+    rename_record(dir.path(), NAME, "state-partial").unwrap();
+    assert!(!state_dir(dir.path(), NAME).exists() && state_dir(dir.path(), "state-partial").exists());
+    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
+    assert!(exists(dir.path(), "state-partial"));
+    remove(dir.path(), "state-partial").unwrap();
+    assert!(!exists(dir.path(), "state-partial"));
 }
 
 #[test]
@@ -663,14 +555,12 @@ fn a_write_that_wrote_nothing_keeps_its_pack() {
 fn a_record_is_renamed_over_one_left_under_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
     committed_record(dir.path());
-    let stale = state_dir(dir.path(), "state-partial.json");
+    let stale = state_dir(dir.path(), "state-partial");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join(checkpoint_name(4)), b"an old record").unwrap();
-    std::fs::write(sync_dir(dir.path()).join("state-partial.json"), b"{}").unwrap();
-    rename_record(dir.path(), NAME, "state-partial.json").unwrap();
+    rename_record(dir.path(), NAME, "state-partial").unwrap();
     assert!(!state_dir(dir.path(), NAME).exists());
-    assert!(!sync_dir(dir.path()).join("state-partial.json").exists(), "the stale 0.13 file under the new name went");
-    assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
-    rename_record(dir.path(), NAME, "state-partial.json").unwrap();
-    assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
+    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
+    rename_record(dir.path(), NAME, "state-partial").unwrap();
+    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
 }
