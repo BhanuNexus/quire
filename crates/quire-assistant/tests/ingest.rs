@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Ingest into wiki…" with a scripted model on a fixture source:
-//! the expected pages, citations, index and log;
-//! the person's note gets a suggestion, not an edit; and "Revert run"
-//! restores the vault byte for byte.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -24,7 +20,6 @@ use serde_json::json;
 
 const SOURCE: &str = "---\nsource: https://example.org/ropes\ntrust: untrusted\n---\n# Ropes: an alternative to strings\n\n## Abstract\n\nRopes are binary trees whose leaves hold short strings. Concatenation of two ropes takes constant time.\n\n## Undo\n\nBecause subtrees are shared between versions, keeping old versions for undo is cheap.\n";
 
-/// Every file outside `.quire/` and `.trash/`, with its bytes.
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
 fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
@@ -97,7 +92,6 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     assert_eq!(steps.first().map(String::as_str), Some("Planning"));
     assert_eq!(report.dropped, 1, "the bullet whose quote isn't in the source is dropped");
 
-    // The source summary, cited.
     let summary = std::fs::read_to_string(root.join("wiki/sources/Ropes paper.md")).unwrap();
     assert!(summary.starts_with("---\ntype: source\nsource: \"[[raw/Ropes paper]]\"\ningested: 2026-11-03\nby: Scripted\n"), "{summary}");
     assert!(summary.contains("- Ropes are binary trees of short strings.[^1]"), "{summary}");
@@ -109,32 +103,26 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     );
     assert!(summary.contains("[^2]:") && !summary.contains("[^3]:") && !summary.contains("gap buffers"), "{summary}");
     assert!(summary.contains("## Concepts\n\n- [[Rope]]\n- [[Structural sharing]]"));
-    // The existing concept page got a section, numbered after its own footnote.
     let rope = std::fs::read_to_string(root.join("wiki/concepts/Rope.md")).unwrap();
     assert!(rope.contains("## From Ropes paper\n\n- Ropes share subtrees between versions.[^2]"), "{rope}");
     assert!(rope.contains("[^2]: [[raw/Ropes paper#Undo]]"), "{rope}");
-    // A new concept page under the contract's shape.
     let sharing = std::fs::read_to_string(root.join("wiki/concepts/Structural sharing.md")).unwrap();
     assert!(sharing.starts_with("---\ntype: concept\nsources:\n  - \"[[raw/Ropes paper]]\"\n"), "{sharing}");
     assert!(sharing.contains("Reusing unchanged parts of a structure across versions."));
-    // The index, between the markers only.
     let index = std::fs::read_to_string(root.join("wiki/index.md")).unwrap();
     assert!(
         index.starts_with("# My wiki\n\nHand-written intro.\n\n<!-- quire:index:start -->\n")
             && index.ends_with("<!-- quire:index:end -->\n\nHand-written footer.\n"),
         "{index}"
     );
-    // "Ropes paper" is also the raw note's name, so the link names its folder.
     assert!(
         index.contains("## Sources\n\n- [[wiki/sources/Ropes paper|Ropes paper]] — Ropes are binary trees of short strings.\n"),
         "{index}"
     );
     assert!(index.contains("- [[Structural sharing]] — Reusing unchanged parts of a structure across versions.\n"), "{index}");
-    // The log.
     let log = std::fs::read_to_string(root.join("wiki/log.md")).unwrap();
     let run = report.run.clone().unwrap();
     assert!(log.contains(&format!("- 2026-11-03 14:05 · ingest · [[raw/Ropes paper]] → 3 pages · Scripted (run {run})")), "{log}");
-    // The person's note: a suggestion, not an edit.
     assert_eq!(
         std::fs::read_to_string(root.join("Editors.md")).unwrap(),
         "# Editors\n\nMy editor uses structural sharing for its history.\n"
@@ -145,7 +133,6 @@ fn ingest_writes_the_wiki_suggests_links_and_reverts_byte_for_byte() {
     assert_eq!(report.created.len(), 2);
     assert_eq!(report.updated.len(), 1);
 
-    // Revert run: back to exactly what was there.
     let plan = agent.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
     let r = agent.revert_apply(&plan, "Revert the ingest");
     assert!(r.failed.is_empty() && r.proposal.is_none(), "{r:?}");
@@ -177,8 +164,6 @@ fn estimates_and_bad_replies() {
     assert_eq!(vault.notes().unwrap().len(), 1, "nothing written when the model fails");
 }
 
-/// A vault with `raw/Ropes paper.md`, `Journal/` locked and the policy
-/// `policy` (approved on this device).
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
 fn guarded_vault(root: &Path, policy: &str) -> (Vault, AgentStore) {
     std::fs::create_dir_all(root.join("raw")).unwrap();
@@ -198,8 +183,6 @@ fn guarded_vault(root: &Path, policy: &str) -> (Vault, AgentStore) {
     (vault, agent)
 }
 
-/// Security review S-M1: with AI off, a revoked client, or a source the
-/// client may not read, ingest stops before any model call.
 #[test]
 fn ingest_sends_nothing_the_client_may_not_read() {
     for (policy, why) in [
@@ -211,7 +194,6 @@ fn ingest_sends_nothing_the_client_may_not_read() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("vault");
         let (_vault, agent) = guarded_vault(&root, policy);
-        // A model with no answers: any call would fail with another error.
         let model = ScriptedChat::texts(Vec::<String>::new());
         let actor = Actor::agent("panel:anthropic", "Ingest", Via::App, "d_test");
         let job = Ingest {
@@ -227,10 +209,6 @@ fn ingest_sends_nothing_the_client_may_not_read() {
     }
 }
 
-/// Security review S-H3: the agent panel's context (open note, selection,
-/// mentions) goes through the policy check: revoke and AI off refuse, allow
-/// lists, deny zones and locked folders leave notes out, and mentions are
-/// read without keys.
 #[test]
 fn the_agent_panel_sends_only_what_the_client_may_read() {
     use quire_assistant::runner::{panel_actor, panel_context};
@@ -249,7 +227,6 @@ fn the_agent_panel_sends_only_what_the_client_may_read() {
         &tmp.path().join("vault"),
         "format = 1\ndefault = \"read\"\n[clients.\"panel:anthropic\"]\nallow_folders = [\"wiki/\", \"Journal/\"]\n",
     );
-    // The person's vault holds the key; the panel's reads don't.
     vault.unlock("Journal", "correct horse").unwrap();
     let cx =
         panel_context(&agent, &actor, Some("raw/Ropes paper.md"), Some("Ropes are"), &["wiki/Ropes.md", "Journal/Day.md"], true, &no_open)

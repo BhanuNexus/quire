@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The panel's tools rank through the agent's view, as MCP's do
-//! (`docs/design/0.14-agent-index.md`): with meaning on, a vault with notes
-//! the agent may not see answers `search` and `ask` exactly as the plain
-//! vault with meaning off (Fable's review, B1).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -23,9 +19,6 @@ const POLICY: &str = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"Private
 
 const GARDEN: &str = "# Garden\n\nTomatoes grow best in the sunny corner of the garden by the fence.\n\nThe zucchini plants need water every morning before the heat of the day.\n";
 
-/// The panel's tools over a vault, its policy approved; with `hidden`, the
-/// notes in `Private/` teach the meaning model that "zucchini" goes with
-/// "tomatoes", which no visible note says.
 fn host(hidden: bool) -> ToolHost {
     let mut files: Vec<(String, String)> = vec![
         (".quire/shared/agent-policy.toml".into(), POLICY.into()),
@@ -48,8 +41,6 @@ fn host(hidden: bool) -> ToolHost {
     let agent = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::new(SystemClock));
     agent.approve_policy(agent.policy_state().file_hash().as_ref()).unwrap();
     let host = ToolHost::open(vault, None, agent);
-    // The same file time in both vaults, made a moment apart, so replies
-    // that show `modified` compare whole.
     {
         let handle = host.index().handle();
         let mut ix = handle.write().unwrap();

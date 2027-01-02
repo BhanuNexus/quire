@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One index per desktop process: the agent panel's tools and the in-app MCP
-//! server search the workspace's index instead of indexing the vault again.
-//! What an agent sees does not change: the same answers as a server with its
-//! own index, through each caller's own view, and nothing from a deny zone,
-//! a hidden folder or a folder the client may not see.
-//!
-//! Its own test binary: it counts the index services this process spawns.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -28,9 +21,7 @@ use quire_mcp::{Server, ServerConfig, ToolRegistry};
 use serde_json::{Value, json};
 
 const NOW_MS: i64 = 1_793_577_600_000;
-/// A deny zone, and a client that may see only `Notes/`.
 const POLICY: &str = "format = 1\ndefault = \"read\"\n[[zone]]\npath = \"Private/\"\nrole = \"private\"\nmode = \"deny\"\n[clients.\"mcp:probe\"]\nallow_folders = [\"Notes/\"]\n";
-/// What must never reach the agent.
 const HIDDEN: &[&str] = &["privatezq", "hiddenzq", "otherzq"];
 
 fn device() -> DeviceInfo {
@@ -85,7 +76,6 @@ fn call(srv: &Server, name: &str, args: &Value) -> Value {
     v["result"].take()
 }
 
-/// Every read tool of the registry, with arguments that make it work here.
 fn answers(srv: &Server) -> String {
     let mut out = String::new();
     for t in ToolRegistry::standard().all() {
@@ -124,7 +114,6 @@ fn the_panel_and_the_mcp_host_share_the_workspace_index_and_answer_as_before() {
     store.set_state_dir(Some(state.clone()));
     store.approve_policy(store.policy_state().file_hash().as_ref()).unwrap();
 
-    // Before: a server with its own index of the vault.
     let own = Server::open_with(root.to_str().unwrap(), config(&state)).unwrap();
     own.index().flush_semantic();
     let want = answers(&own);
@@ -141,17 +130,12 @@ fn the_panel_and_the_mcp_host_share_the_workspace_index_and_answer_as_before() {
     assert_eq!(got, want, "an agent's answers are the same as with the server's own index");
     let leaked: Vec<&&str> = HIDDEN.iter().filter(|m| got.contains(**m)).collect();
     assert!(leaked.is_empty(), "hidden notes reached the agent: {leaked:?}");
-    // The person's own index holds every note; the agent's view does not widen it.
     assert!(ws.index().read().paths().iter().any(|p| p.as_str() == "Other/x.md"));
     drop(shared);
     drop(host);
-    // The workspace's index outlives both.
     assert_eq!(Arc::strong_count(&ws.shared_index()), 2);
 }
 
-/// Memory of a second index against a shared one, on a vault named by
-/// `QUIRE_A1_VAULT` (`quire-cli bench vault`): run by hand with
-/// `cargo test -p quire-assistant --test shared_index -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement on a large vault, run by hand"]
 fn measure_memory_of_a_shared_index() {
@@ -180,9 +164,6 @@ fn measure_memory_of_a_shared_index() {
     );
 }
 
-/// The agent panel's host on the workspace's index: after a vault switch a
-/// conversation started on vault A gets `vault_switching`, never B's notes;
-/// a host for B answers from B.
 #[test]
 fn the_panel_never_answers_from_another_vaults_index() {
     let dir = tempfile::tempdir().unwrap();

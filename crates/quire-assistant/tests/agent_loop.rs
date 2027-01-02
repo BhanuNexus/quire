@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The panel's agent loop with a scripted model:
-//! a three-step tool loop (search, view, edit) ends in a
-//! suggestion, not a write; the small model gets no tools; one change per
-//! message for the balanced model; Ask mode changes nothing.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -91,7 +87,6 @@ fn a_three_step_tool_loop_ends_in_a_suggestion() {
     assert_eq!(pending[0].id.to_string(), proposal.0);
     assert_eq!(pending[0].actor.id, "panel:anthropic");
 
-    // The model saw each tool's result before its next turn.
     let reqs = model.requests();
     assert_eq!(reqs.len(), 4);
     assert!(
@@ -133,7 +128,6 @@ fn small_models_chat_and_balanced_ones_make_one_change() {
     let text = vault.read(&"wiki/Ropes.md".into()).unwrap();
     assert!(text.contains("One.") && !text.contains("Two."), "{text}");
 
-    // Ask mode: no write tools offered, and a write that slips through is refused.
     let model = ScriptedChat::new(vec![
         tool("w", "append", json!({"path": "wiki/Ropes.md", "text": "Three."})),
         vec![ChatEvent::Text { text: "ok".into() }],
@@ -156,8 +150,6 @@ fn the_step_cap_ends_a_run_that_keeps_calling_tools() {
     assert!(events.iter().any(|e| matches!(e, RunEvent::Text(t) if t.contains("Stopped after 3 steps"))));
 }
 
-/// A removed 0.8 tool name gets the same answer in the panel as over MCP:
-/// what to call instead.
 #[test]
 fn a_removed_tool_name_says_what_to_use_instead() {
     let (_vault, _agent, host) = setup();

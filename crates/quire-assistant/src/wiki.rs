@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Ingest into wiki…" (`docs/design/0.9.md` §D.7).
-//!
-//! A source note becomes a summary page
-//! in `wiki/sources/`, concept pages in `wiki/concepts/` (new, or a section
-//! added to an existing page), suggested links from the person's own notes,
-//! and an up-to-date `wiki/index.md` and `wiki/log.md`.
-//!
-//! The model plans and writes the bullets (each with the exact source words
-//! it rests on); Quire builds the pages, cites every bullet with a
-//! `quire:cite` footnote, drops bullets whose quote isn't in the source, and
-//! submits two change sets under one run id: the wiki (agent-owned, written
-//! directly) and the person's notes (suggestions). "Revert run" undoes both.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,39 +14,32 @@ use serde_json::Value;
 
 use crate::prompts;
 
-/// Sources longer than this (in estimated tokens) are read in parts first.
 pub const LONG_SOURCE_TOKENS: usize = 12_000;
 const CHUNK_BYTES: usize = 30_000;
 const MAX_CONCEPTS: usize = 12;
 const MAX_LINK_SUGGESTIONS: usize = 8;
 
-/// The same estimate as MCP's token bounds: one token per three bytes.
 pub fn est_tokens(s: &str) -> usize {
     s.len().div_ceil(3)
 }
 
-/// What an ingest will cost, shown before a cloud run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Estimate {
     pub calls: usize,
     pub input_tokens: usize,
-    /// Parts a long source is read in (1 when it fits).
     pub parts: usize,
 }
 
 impl Estimate {
-    /// "about 38k input tokens in 11 requests".
     pub fn describe(&self) -> String {
         let t = if self.input_tokens >= 1000 { format!("{}k", (self.input_tokens + 500) / 1000) } else { self.input_tokens.to_string() };
         format!("about {t} input tokens in {} requests", self.calls)
     }
 }
 
-/// Estimate for a source of this text, assuming 8 concepts.
 pub fn estimate(source: &str) -> Estimate {
     let tokens = est_tokens(source);
     let parts = if tokens > LONG_SOURCE_TOKENS { source.len().div_ceil(CHUNK_BYTES) } else { 1 };
-    // Long sources are condensed to their points (about a tenth) after the first pass.
     let working = if parts > 1 { tokens / 10 + 500 } else { tokens };
     let concepts = 8;
     let prompt = 400;
@@ -67,7 +48,6 @@ pub fn estimate(source: &str) -> Estimate {
     Estimate { calls, input_tokens: input, parts }
 }
 
-/// What happened, step by step (for the dialog and the CLI).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IngestEvent {
     Step(String),
@@ -80,10 +60,7 @@ pub struct IngestReport {
     pub summary: Option<NotePath>,
     pub created: Vec<NotePath>,
     pub updated: Vec<NotePath>,
-    /// Suggestions in the person's notes (one proposal), and the wiki's own
-    /// if the vault's policy made those suggestions too.
     pub proposals: Vec<ProposalId>,
-    /// Bullets dropped because their quote wasn't in the source.
     pub dropped: usize,
 }
 
@@ -102,7 +79,6 @@ impl IngestReport {
     }
 }
 
-/// One cited bullet as the model wrote it.
 #[derive(Debug, Clone)]
 struct Point {
     text: String,
@@ -121,7 +97,6 @@ fn points(v: &Value) -> Vec<Point> {
         .collect()
 }
 
-/// The first JSON object in a reply (models sometimes wrap it in prose or a fence).
 pub fn first_json(reply: &str) -> Option<Value> {
     let start = reply.find('{')?;
     let mut depth = 0i32;
@@ -164,8 +139,6 @@ fn ask_json(model: &dyn ChatModel, prompt: String, cancel: &CancelFlag) -> Resul
     Err("the model didn't answer in the expected format".into())
 }
 
-/// A file name from a title: no path separators or characters that
-/// trouble file systems, at most 80 characters.
 pub fn file_name(title: &str) -> String {
     let cleaned: String = title
         .chars()
@@ -181,8 +154,6 @@ fn fold(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// Footnotes cite `source` (its vault path without `.md`); returns the bullet
-/// lines, the footnote lines, and how many points were dropped.
 fn cite(points: &[Point], source_path: &NotePath, source: &str, first_note: usize) -> (Vec<String>, Vec<String>, usize) {
     let target_base = source_path.as_str().trim_end_matches(".md").to_string();
     let (mut bullets, mut notes, mut dropped) = (Vec::new(), Vec::new(), 0);
@@ -208,8 +179,6 @@ fn cite(points: &[Point], source_path: &NotePath, source: &str, first_note: usiz
     (bullets, notes, dropped)
 }
 
-/// Where `quote` is in `source`: exactly, or ignoring case and runs of
-/// white space. Quotes shorter than 12 characters are too vague to cite.
 fn locate(source: &str, quote: &str) -> Option<std::ops::Range<usize>> {
     let q = quote.trim().trim_matches(['"', '“', '”']).trim();
     if q.chars().count() < 12 {
@@ -218,7 +187,6 @@ fn locate(source: &str, quote: &str) -> Option<std::ops::Range<usize>> {
     if let Some(i) = source.find(q) {
         return Some(i..i + q.len());
     }
-    // Normalized search: map each normalized char back to its byte offset.
     let mut norm = String::new();
     let mut map = Vec::new();
     let mut last_space = false;
@@ -246,14 +214,12 @@ fn locate(source: &str, quote: &str) -> Option<std::ops::Range<usize>> {
     Some(start..end.max(start + 1).min(source.len()))
 }
 
-/// The page already in the vault for a concept: same name (folded), or an alias.
 fn find_page(agent: &AgentStore, all: &[NotePath], concept: &str) -> Option<NotePath> {
     let want = fold(concept);
     if want.is_empty() {
         return None;
     }
     let by_name: Vec<&NotePath> = all.iter().filter(|p| fold(p.stem()) == want && !p.as_str().starts_with("raw/")).collect();
-    // Prefer the wiki's own page.
     if let Some(p) = by_name.iter().find(|p| p.as_str().starts_with(wikifiles::WIKI)).or_else(|| by_name.first()) {
         return Some((*p).clone());
     }
@@ -271,28 +237,20 @@ fn find_page(agent: &AgentStore, all: &[NotePath], concept: &str) -> Option<Note
         .cloned()
 }
 
-/// The highest footnote number used in `text`.
 fn max_footnote(text: &str) -> usize {
     text.match_indices("[^").filter_map(|(i, _)| text[i + 2..].split(']').next()?.parse::<usize>().ok()).max().unwrap_or(0)
 }
 
-/// Inputs for one ingest.
 pub struct Ingest<'a> {
     pub model: &'a dyn ChatModel,
     pub agent: &'a AgentStore,
     pub actor: &'a Actor,
     pub source: NotePath,
-    /// `YYYY-MM-DD` and `YYYY-MM-DD HH:MM`, from the caller's clock.
     pub today: String,
     pub now: String,
 }
 
-/// Run an ingest. Nothing is written until every model call is done; then
-/// the two change sets are submitted.
 pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(IngestEvent)) -> Result<IngestReport, String> {
-    // 0.11: the source goes to the model only if this client may read it:
-    // not revoked, AI not off, inside its allow lists and outside deny zones
-    // and locked folders (the same check as every agent read).
     if let Some(why) = job.agent.refused(&job.actor.id) {
         return Err(why);
     }
@@ -304,7 +262,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
     let title = quire_app::markdown::extract(&source_text).title().map_or_else(|| job.source.stem().to_string(), str::to_string);
     let source_link = format!("[[{}]]", job.source.as_str().trim_end_matches(".md"));
 
-    // 1. Plan (long sources are read in parts and condensed first).
     let working = if est_tokens(&source_text) > LONG_SOURCE_TOKENS {
         let chunks = split_chunks(&source_text, CHUNK_BYTES);
         let mut condensed = String::new();
@@ -330,7 +287,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
         }
     }
 
-    // 2. The source summary.
     progress(IngestEvent::Step("Summarizing the source".into()));
     let names: Vec<String> = concepts.iter().map(|(n, _)| n.clone()).collect();
     let summary = ask_json(job.model, prompts::ingest_summary(&title, &working, &names), cancel)?;
@@ -360,7 +316,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
         }
     }
 
-    // 3. Concept pages.
     let all = vault.notes().map_err(|e| e.to_string())?;
     let mut wiki_changes: Vec<Change> = Vec::new();
     let mut human_changes: Vec<Change> = Vec::new();
@@ -421,8 +376,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
     }
     report.dropped = dropped;
 
-    // 4. Links from the person's notes: the first plain mention of a concept
-    // in a note that doesn't link to it yet (suggestions only).
     for (name, _) in &concepts {
         if human_changes.len() >= MAX_LINK_SUGGESTIONS {
             break;
@@ -439,7 +392,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
         }
     }
 
-    // 5. Index and log, deterministically, as part of the same run.
     let mut pages: BTreeMap<NotePath, String> =
         all.iter().filter(|p| wikifiles::is_page(p)).map(|p| (p.clone(), vault.read(p).unwrap_or_default())).collect();
     for (p, t) in new_pages {
@@ -479,7 +431,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
         Change::Create { path: log_path, text: log_new }
     });
 
-    // 6. Submit: the wiki, then the person's notes.
     progress(IngestEvent::Step("Saving".into()));
     let sources = vec![SourceRef::uri(quire_mcp::resources::uri_for_path(&job.source))];
     let wiki = ChangeSet {
@@ -514,9 +465,6 @@ pub fn ingest(job: &Ingest<'_>, cancel: &CancelFlag, progress: &mut dyn FnMut(In
     Ok(report)
 }
 
-/// `text` with the first plain mention of `name` (outside code, links and
-/// front matter, at a word boundary) turned into `[[name]]`, if it doesn't
-/// link to it already.
 pub fn link_first_mention(text: &str, name: &str) -> Option<String> {
     let lower = text.to_lowercase();
     let lname = name.to_lowercase();
@@ -530,7 +478,6 @@ pub fn link_first_mention(text: &str, name: &str) -> Option<String> {
         let end = at + lname.len();
         from = end;
         if lower.len() != text.len() || !text.is_char_boundary(at) || !text.is_char_boundary(end) {
-            // Case folding changed lengths; don't guess positions.
             return None;
         }
         let before = text[..at].chars().next_back();
@@ -552,7 +499,6 @@ pub fn link_first_mention(text: &str, name: &str) -> Option<String> {
     None
 }
 
-/// Split on blank lines into parts of at most about `max` bytes.
 fn split_chunks(text: &str, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
