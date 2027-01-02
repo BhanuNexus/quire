@@ -10,7 +10,7 @@ struct Unlocked {
     id: FolderId,
     key: FolderKey,
     previous: Option<FolderKey>,
-    confirmed: Option<Vec<u8>>,
+    confirmed_by_key_file: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Default)]
@@ -31,17 +31,21 @@ impl KeyRing {
     pub fn insert(&self, folder: &str, id: FolderId, key: FolderKey) {
         let mut v = self.0.write().unwrap_or_else(PoisonError::into_inner);
         v.retain(|u| u.folder != folder);
-        v.push(Box::new(Unlocked { folder: folder.to_string(), id, key, previous: None, confirmed: None }));
+        v.push(Box::new(Unlocked { folder: folder.to_string(), id, key, previous: None, confirmed_by_key_file: None }));
     }
 
-    pub(crate) fn is_confirmed(&self, folder: &str, digest: &[u8]) -> bool {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).iter().any(|u| u.folder == folder && u.confirmed.as_deref() == Some(digest))
+    pub(crate) fn is_confirmed(&self, folder: &str, key_file_digest: &[u8]) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|u| u.folder == folder && u.confirmed_by_key_file.as_deref() == Some(key_file_digest))
     }
 
-    pub(crate) fn confirm(&self, folder: &str, digest: Vec<u8>) {
+    pub(crate) fn confirm(&self, folder: &str, key_file_digest: Vec<u8>) {
         let mut v = self.0.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(u) = v.iter_mut().find(|u| u.folder == folder) {
-            u.confirmed = Some(digest);
+            u.confirmed_by_key_file = Some(key_file_digest);
         }
     }
 

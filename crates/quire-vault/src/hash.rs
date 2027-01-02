@@ -6,11 +6,14 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+use crate::storage::without_bom;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(String);
 
 const PREFIX: &str = "sha256:";
 const HEX_LEN: usize = 32;
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 impl ContentHash {
     pub fn of(text: &str) -> Self {
@@ -18,13 +21,12 @@ impl ContentHash {
     }
 
     pub fn of_bytes(bytes: &[u8]) -> Self {
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-        let digest = Sha256::digest(bytes);
+        let digest = Sha256::digest(without_bom(bytes));
         let mut s = String::with_capacity(PREFIX.len() + HEX_LEN);
         s.push_str(PREFIX);
         for b in digest.iter().take(HEX_LEN / 2) {
-            s.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));
-            s.push(char::from(b"0123456789abcdef"[usize::from(b & 0xf)]));
+            s.push(char::from(HEX_DIGITS[usize::from(b >> 4)]));
+            s.push(char::from(HEX_DIGITS[usize::from(b & 0xf)]));
         }
         Self(s)
     }

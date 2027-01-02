@@ -88,7 +88,7 @@ impl Known {
         self.0.read().unwrap_or_else(PoisonError::into_inner).converting.iter().any(|c| c == folder)
     }
 
-    fn hint(&self) -> Vec<String> {
+    fn refusing_plain_writes(&self) -> Vec<String> {
         let st = self.0.read().unwrap_or_else(PoisonError::into_inner);
         st.folders.iter().filter(|k| !st.converting.contains(&k.folder)).map(|k| k.folder.clone()).collect()
     }
@@ -107,7 +107,7 @@ pub(crate) struct Converting<'a> {
 impl Drop for Converting<'_> {
     fn drop(&mut self) {
         self.known.0.write().unwrap_or_else(PoisonError::into_inner).converting.retain(|c| *c != self.folder);
-        self.storage.set_locked_folders(&self.known.hint());
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
     }
 }
 
@@ -135,7 +135,7 @@ impl crate::Vault {
                 st.local = local.map(Path::to_path_buf);
             }
         }
-        self.storage.set_locked_folders(&self.known.hint());
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
     }
 
     pub fn remember_locked_folders_in(&self, local: Option<&Path>, listing: &[NotePath]) -> Vec<String> {
@@ -150,7 +150,7 @@ impl crate::Vault {
                 all.push(KnownFolder { folder: f.path.clone(), id: kf.folder_id.clone(), check: kf.check });
             }
         }
-        let held = |folder: &str| on_disk.iter().any(|f| f.path == folder);
+        let has_a_key_file = |folder: &str| on_disk.iter().any(|f| f.path == folder);
         for k in mine.iter().chain(&shared).chain(&self.known.folders()) {
             if all.iter().any(|a| a.folder == k.folder) {
                 continue;
@@ -159,12 +159,13 @@ impl crate::Vault {
                 .iter()
                 .any(|p| is_encrypted_name(p.as_str()) && LockedFolder { path: k.folder.clone(), unlocking: false }.contains(p.as_str()));
             let in_shared = shared.iter().any(|s| s.folder == k.folder);
-            if held(&k.folder) || in_shared || encrypted {
+            let something_of_it_is_left = has_a_key_file(&k.folder) || in_shared || encrypted;
+            if something_of_it_is_left {
                 all.push(k.clone());
             }
         }
-        let outer = all.clone();
-        all.retain(|k| !outer.iter().any(|o| LockedFolder { path: o.folder.clone(), unlocking: false }.contains(&k.folder)));
+        let maybe_outer = all.clone();
+        all.retain(|k| !maybe_outer.iter().any(|o| LockedFolder { path: o.folder.clone(), unlocking: false }.contains(&k.folder)));
         all.sort_by(|a, b| a.folder.cmp(&b.folder));
         {
             let mut st = self.known.0.write().unwrap_or_else(PoisonError::into_inner);
@@ -205,14 +206,15 @@ impl crate::Vault {
 
     pub(crate) fn converting(&self, folder: &str) -> Converting<'_> {
         self.known.0.write().unwrap_or_else(PoisonError::into_inner).converting.push(folder.to_string());
-        self.storage.set_locked_folders(&self.known.hint());
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
         Converting { known: &self.known, storage: self.storage.as_ref(), folder: folder.to_string() }
     }
 
     fn save_known_over(&self, before: &[KnownFolder]) {
         let shared = self.storage.read(&NotePath::new(SHARED_RECORD)).map_or_default(|t| Record::parse(&t));
         let now = self.known.folders();
-        let mut merged: Vec<KnownFolder> = shared.iter().filter(|s| !before.iter().any(|b| b.folder == s.folder)).cloned().collect();
+        let only_other_devices_knew = |s: &&KnownFolder| !before.iter().any(|b| b.folder == s.folder);
+        let mut merged: Vec<KnownFolder> = shared.iter().filter(only_other_devices_knew).cloned().collect();
         merged.retain(|m| !now.iter().any(|n| n.folder == m.folder));
         merged.extend(now);
         merged.sort_by(|a, b| a.folder.cmp(&b.folder));
@@ -240,9 +242,9 @@ impl crate::Vault {
         if let Some(local) = self.known.local()
             && mine_before != now.as_slice()
         {
-            #[expect(clippy::let_underscore_must_use, reason = "best effort, as above: this process remembers the folder either way")]
+            #[expect(clippy::let_underscore_must_use, reason = "best effort: this process remembers the folder either way")]
             let _ = quire_base::fs::write_atomic(&local, Record::text(&now).as_bytes(), quire_base::fs::Options::STATE);
         }
-        self.storage.set_locked_folders(&self.known.hint());
+        self.storage.set_locked_folders(&self.known.refusing_plain_writes());
     }
 }

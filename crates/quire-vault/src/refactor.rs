@@ -65,7 +65,7 @@ fn apply<'a>(src: &str, edits: impl Iterator<Item = &'a (std::ops::Range<usize>,
     Some(out)
 }
 
-fn needs_quotes(name: &str) -> bool {
+fn yaml_could_misread_unquoted(name: &str) -> bool {
     name.contains([',', ':', '#', '\'', '"', '@', '`', '!', '&', '*', '%', '{', '}', '[', ']', '|', '>', '\\'])
         || name.starts_with(['-', '?', '~', '<', '='])
         || name.contains(" -")
@@ -73,7 +73,7 @@ fn needs_quotes(name: &str) -> bool {
         || name.chars().any(char::is_control)
 }
 
-fn dq(s: &str) -> String {
+fn double_quoted(s: &str) -> String {
     let mut q = String::with_capacity(s.len() + 2);
     q.push('"');
     for c in s.chars() {
@@ -90,11 +90,17 @@ fn dq(s: &str) -> String {
     q
 }
 
-type PlainGroups = std::collections::BTreeMap<(usize, usize), Vec<(std::ops::Range<usize>, String, bool)>>;
+struct LinkInUnquotedValue {
+    range: std::ops::Range<usize>,
+    text: String,
+    needs_quotes: bool,
+}
+
+type LinksByUnquotedValue = std::collections::BTreeMap<(usize, usize), Vec<LinkInUnquotedValue>>;
 
 fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &LinkRewrite<'_>) -> (Edits, Edits) {
     let (mut body, mut front): (Edits, Edits) = (Vec::new(), Vec::new());
-    let mut plain: PlainGroups = std::collections::BTreeMap::new();
+    let mut unquoted: LinksByUnquotedValue = std::collections::BTreeMap::new();
     for link in links {
         if !link.is_internal() || !rw.matches(&link.target) {
             continue;
@@ -106,21 +112,21 @@ fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &Link
         match &ctx {
             Some(FmContext::Single) => new_target = new_target.replace('\'', "''"),
             Some(FmContext::Double) => new_target = new_target.replace('\\', "\\\\").replace('"', "\\\""),
-            Some(FmContext::Unknown) if needs_quotes(&new_target) => continue,
+            Some(FmContext::Unknown) if yaml_could_misread_unquoted(&new_target) => continue,
             _ => {}
         }
         let text = match link.kind {
             LinkKind::Wiki | LinkKind::Embed => {
-                let open = if link.kind == LinkKind::Embed { 3 } else { 2 };
-                let inner = &raw[open..raw.len() - 2];
-                let cut = inner.find(['#', '|']).unwrap_or(inner.len());
-                format!("{}{new_target}{}]]", &raw[..open], &inner[cut..])
+                let open = if link.kind == LinkKind::Embed { "![[".len() } else { "[[".len() };
+                let inner = &raw[open..raw.len() - "]]".len()];
+                let heading_or_alias = inner.find(['#', '|']).unwrap_or(inner.len());
+                format!("{}{new_target}{}]]", &raw[..open], &inner[heading_or_alias..])
             }
             LinkKind::Relative => {
                 let Some(paren) = raw.rfind("](") else {
                     continue;
                 };
-                let dest = &raw[paren + 2..raw.len() - 1];
+                let dest = &raw[paren + "](".len()..raw.len() - ")".len()];
                 let (dest_core, title) = match dest.find(" \"") {
                     Some(i) => (&dest[..i], &dest[i..]),
                     None => (dest, ""),
@@ -132,28 +138,29 @@ fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &Link
             LinkKind::External => continue,
         };
         match ctx {
-            Some(FmContext::Flow) if needs_quotes(&new_target) => front.push((link.range.clone(), dq(&text))),
+            Some(FmContext::Flow) if yaml_could_misread_unquoted(&new_target) => front.push((link.range.clone(), double_quoted(&text))),
             Some(FmContext::Plain(r)) => {
-                plain.entry((r.start, r.end)).or_default().push((link.range.clone(), text, needs_quotes(&new_target)));
+                let needs_quotes = yaml_could_misread_unquoted(&new_target);
+                unquoted.entry((r.start, r.end)).or_default().push(LinkInUnquotedValue { range: link.range.clone(), text, needs_quotes });
             }
             Some(_) => front.push((link.range.clone(), text)),
             None => body.push((link.range.clone(), text)),
         }
     }
-    for ((start, end), items) in plain {
-        if !items.iter().any(|(_, _, q)| *q) {
-            front.extend(items.into_iter().map(|(r, t, _)| (r, t)));
+    for ((start, end), links) in unquoted {
+        if !links.iter().any(|l| l.needs_quotes) {
+            front.extend(links.into_iter().map(|l| (l.range, l.text)));
             continue;
         }
-        let mut text = String::new();
+        let mut whole_value = String::new();
         let mut pos = start;
-        for (r, t, _) in &items {
-            text.push_str(&src[pos..r.start]);
-            text.push_str(t);
-            pos = r.end;
+        for l in &links {
+            whole_value.push_str(&src[pos..l.range.start]);
+            whole_value.push_str(&l.text);
+            pos = l.range.end;
         }
-        text.push_str(&src[pos..end]);
-        front.push((start..end, dq(&text)));
+        whole_value.push_str(&src[pos..end]);
+        front.push((start..end, double_quoted(&whole_value)));
     }
     (body, front)
 }
@@ -235,7 +242,8 @@ mod tests {
                         let out = rewrite_links(&src, &rw).unwrap();
                         assert_eq!(frontmatter::yaml_valid(&out), Some(true), "YAML broke: {name:?}\nin  {src:?}\nout {out:?}");
                         let (b, a) = (extract(&src).links, extract(&out).links);
-                        if name.contains('`') {
+                        let two_links_pair_up_as_a_code_span = name.contains('`');
+                        if two_links_pair_up_as_a_code_span {
                             continue;
                         }
                         assert_eq!(b.len(), a.len(), "{name:?}\nin  {src:?}\nout {out:?}");
@@ -245,7 +253,7 @@ mod tests {
                             assert_eq!(y.target, want, "{name:?}\nin  {src:?}\nout {out:?}");
                             assert_eq!(x.heading, y.heading);
                         }
-                        assert!(out.contains("title: T") && out.contains("z: 1"));
+                        assert!(out.contains("title: T") && out.contains("z: 1"), "the other keys stay");
                         assert!(out.ends_with(&format!("body [[{name}]]{eol}")), "{out:?}");
                         if v.contains('\n') && v.contains("# why") {
                             assert!(out.contains("# why"));
@@ -265,6 +273,6 @@ mod tests {
         assert_eq!(rewrite_links("---\nup: [[Old]]\n---\n", &rw("Smith, John")).unwrap(), "---\nup: \"[[Smith, John]]\"\n---\n");
         assert_eq!(rewrite_links("---\nrel: Bob's [[Old]]\n---\n", &rw("N'M")).unwrap(), "---\nrel: \"Bob's [[N'M]]\"\n---\n");
         assert_eq!(rewrite_links("---\nup: [[Old]]\n---\n", &rw("New")).unwrap(), "---\nup: [[New]]\n---\n");
-        assert!(rewrite_links("---\nup: x # see [[Old]]\n---\n", &rw("New")).is_none());
+        assert!(rewrite_links("---\nup: x # see [[Old]]\n---\n", &rw("New")).is_none(), "a YAML comment holds no links");
     }
 }

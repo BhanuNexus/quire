@@ -80,7 +80,7 @@ fn nothing_plain_can_be_written_into_a_locked_folder() {
         assert!(matches!(fs.write_atomic(&np(p), SECRET), Err(VaultError::Locked(_))), "{p}");
     }
     assert!(matches!(fs.rename(&np("Plain.md"), &np("Journal/Plain.md")), Err(VaultError::Locked(_))));
-    assert!(fs.write_atomic(&np("Journal/Trips/quire-lock.json"), "{}").is_err());
+    assert!(fs.write_atomic(&np("Journal/Trips/quire-lock.json"), "{}").is_err(), "a nested key file is a plain file");
     assert!(fs.write_atomic(&np("Journal/x.md.qenc"), "ciphertext").is_ok());
     assert!(fs.write_atomic(&np(".quire/cache/x"), "ok").is_ok());
     let p = v.create_note("Journal", "Today", "MARKER-diary-7f3a new").unwrap();
@@ -175,7 +175,7 @@ fn moving_notes_in_out_and_within() {
     let r = v.move_note(&np("Plain.md"), "Journal").unwrap();
     assert_eq!(r.new_path, np("Journal/Plain.md"));
     assert!(fs.exists(&np("Journal/Plain.md.qenc")) && !fs.exists(&np("Plain.md")));
-    assert_eq!(fs.trashed(), []);
+    assert_eq!(fs.trashed(), [], "the plain original is removed, never trashed");
     assert!(is_encrypted_name(v.history(&np("Journal/Plain.md"))[0].file.as_str()));
     v.rename_note(&np("Journal/Plain.md"), "Renamed").unwrap();
     assert!(fs.exists(&np("Journal/Renamed.md.qenc")));
@@ -189,7 +189,7 @@ fn moving_notes_in_out_and_within() {
 }
 
 #[test]
-fn refuses_folders_it_cant_lock() {
+fn refuses_to_lock_app_hidden_nested_and_outside_folders() {
     let (v, _) = vault_with(&journal());
     for bad in ["", "/", ".quire", "Templates", "Templates/Sub", "a/../b"] {
         assert!(refuse_to_lock(&v, bad).is_some(), "{bad:?}");
@@ -206,12 +206,12 @@ fn refuses_folders_it_cant_lock() {
     assert!(lock_folder(&v2, "Z", Some("short"), Kdf::TEST, 1).is_err(), "weak passphrase");
 }
 
-struct Crash {
+struct StopsAfterChanges {
     inner: Arc<MemFs>,
     left: AtomicUsize,
 }
 
-impl Crash {
+impl StopsAfterChanges {
     fn step(&self) -> Result<()> {
         if self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
             return Err(VaultError::Io { path: "crash".into(), source: std::io::Error::other("the process stopped here") });
@@ -220,7 +220,7 @@ impl Crash {
     }
 }
 
-impl Storage for Crash {
+impl Storage for StopsAfterChanges {
     fn list(&self) -> Result<Vec<NotePath>> {
         self.inner.list()
     }
@@ -283,7 +283,7 @@ fn locking_interrupted_at_any_step_loses_nothing_and_finishes() {
         let fs = Arc::new(MemFs::with_files(files.iter().copied()));
         let plain = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
         plain.snapshot(&day, "# Day 1\nMARKER-diary-7f3a v0\n", 1, true).unwrap();
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         let done = lock_folder(&crashing, "Journal", Some(PASS), Kdf::TEST, 1).is_ok();
         all_readable(&fs, &files);
         let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
@@ -313,7 +313,7 @@ fn unlocking_for_good_interrupted_at_any_step_loses_nothing_and_finishes() {
         let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
         v.snapshot(&np("Journal/Day 1.md"), "# Day 1\nv0\n", 1, true).unwrap();
         lock_folder(&v, "Journal", Some(PASS), Kdf::TEST, 1).unwrap();
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         let done = unlock_folder_permanently(&crashing, "Journal", Some(PASS)).is_ok();
         all_readable(&fs, &files);
         let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
@@ -339,12 +339,14 @@ fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
+const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b];
+
 fn leaks(bytes: &[u8], marker: &str) -> bool {
     if contains(bytes, marker) {
         return true;
     }
     let mut out = Vec::new();
-    bytes.starts_with(&[0x1f, 0x8b]) && flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).is_ok() && contains(&out, marker)
+    bytes.starts_with(GZIP_MAGIC) && flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).is_ok() && contains(&out, marker)
 }
 
 fn assert_no_marker_in(fs: &MemFs) {
@@ -433,7 +435,7 @@ fn renaming_a_locked_note_updates_links_in_plain_notes() {
     assert!(v.read(&np("Journal/First day.md")).unwrap().contains(SECRET));
 }
 
-fn reopen(root: &Path, local: &Path) -> Vault {
+fn open_in_a_fresh_process(root: &Path, local: &Path) -> Vault {
     let v = Vault::open_local(root).unwrap();
     v.remember_locked_folders(Some(local));
     v
@@ -454,7 +456,7 @@ fn disk_with_journal() -> (tempfile::TempDir, PathBuf) {
 fn deleting_the_key_file_never_turns_a_locked_folder_plain() {
     let (dir, root) = disk_with_journal();
     let local = dir.path().join("device/locked-folders.json");
-    let v = reopen(&root, &local);
+    let v = open_in_a_fresh_process(&root, &local);
     lock(&v);
     let day = np("Journal/Day 1.md");
     std::fs::remove_file(root.join("Journal/quire-lock.json")).unwrap();
@@ -467,12 +469,12 @@ fn deleting_the_key_file_never_turns_a_locked_folder_plain() {
     assert!(matches!(fs.write_atomic(&day, "plain"), Err(VaultError::Locked(_))));
     assert!(matches!(fs.write_atomic(&np("Journal/Other.md"), "plain"), Err(VaultError::Locked(_))));
     std::fs::remove_file(root.join(SHARED_RECORD)).unwrap();
-    let v2 = reopen(&root, &local);
+    let v2 = open_in_a_fresh_process(&root, &local);
     assert_eq!(v2.known_locked().folders().len(), 1);
     assert!(matches!(v2.write(&np("Journal/Later.md"), "MARKER-diary-7f3a"), Err(VaultError::Locked(_))));
     assert!(matches!(v2.storage().write_atomic(&np("Journal/Later.md"), "x"), Err(VaultError::Locked(_))));
     assert!(!v2.notes().unwrap().iter().any(|p| p.as_str().starts_with("Journal/")));
-    assert!(root.join(SHARED_RECORD).exists());
+    assert!(root.join(SHARED_RECORD).exists(), "brought back from this device's record");
     let found = scan_for(&root, &[SECRET, "typed after"]);
     assert!(found.is_empty(), "{found:#?}");
     drop(dir);
@@ -482,7 +484,7 @@ fn deleting_the_key_file_never_turns_a_locked_folder_plain() {
 fn a_planted_unlocking_file_is_not_an_unlock() {
     let (dir, root) = disk_with_journal();
     let local = dir.path().join("device/locked-folders.json");
-    let v = reopen(&root, &local);
+    let v = open_in_a_fresh_process(&root, &local);
     lock(&v);
     std::fs::rename(root.join("Journal/quire-lock.json"), root.join("Journal/quire-lock.unlocking.json")).unwrap();
     let f = v.locked_folder(&np("Journal/Day 1.md")).unwrap();
@@ -490,12 +492,12 @@ fn a_planted_unlocking_file_is_not_an_unlock() {
     v.write(&np("Journal/Day 1.md"), "# Day 1\nMARKER-diary-7f3a after the rename\n").unwrap();
     assert!(!root.join("Journal/Day 1.md").exists());
     assert!(v.read(&np("Journal/Day 1.md")).unwrap().contains("after the rename"));
-    let v2 = reopen(&root, &local);
+    let v2 = open_in_a_fresh_process(&root, &local);
     assert!(matches!(v2.write(&np("Journal/Day 1.md"), "x"), Err(VaultError::Locked(_))));
     assert!(matches!(v2.storage().write_atomic(&np("Journal/Day 9.md"), "x"), Err(VaultError::Locked(_))));
     unlock_folder_permanently(&v2, "Journal", Some(PASS)).unwrap();
     assert!(v2.read(&np("Journal/Day 1.md")).unwrap().contains("after the rename"));
-    assert_eq!(reopen(&root, &local).known_locked().folders(), []);
+    assert_eq!(open_in_a_fresh_process(&root, &local).known_locked().folders(), []);
     assert!(scan_for(&root.join("Journal"), &["after the rename"]).len() == 1, "plain again, as asked");
     drop(dir);
 }
@@ -505,16 +507,16 @@ fn a_folder_unlocked_for_good_elsewhere_is_forgotten_but_not_while_anything_is_l
     let (dir, root) = disk_with_journal();
     let a_local = dir.path().join("a/locked-folders.json");
     let b_local = dir.path().join("b/locked-folders.json");
-    let a = reopen(&root, &a_local);
+    let a = open_in_a_fresh_process(&root, &a_local);
     lock(&a);
-    let b = reopen(&root, &b_local);
+    let b = open_in_a_fresh_process(&root, &b_local);
     assert!(b.known_locked().contains("Journal"));
     let kf = std::fs::read(root.join("Journal/quire-lock.json")).unwrap();
     std::fs::remove_file(root.join("Journal/quire-lock.json")).unwrap();
-    assert_eq!(reopen(&root, &b_local).remember_locked_folders(Some(&b_local)), ["Journal"]);
+    assert_eq!(open_in_a_fresh_process(&root, &b_local).remember_locked_folders(Some(&b_local)), ["Journal"]);
     std::fs::write(root.join("Journal/quire-lock.json"), kf).unwrap();
     unlock_folder_permanently(&a, "Journal", Some(PASS)).unwrap();
-    let b = reopen(&root, &b_local);
+    let b = open_in_a_fresh_process(&root, &b_local);
     assert_eq!(b.known_locked().folders(), []);
     b.write(&np("Journal/Plain now.md"), "x").unwrap();
     drop(dir);
@@ -530,7 +532,7 @@ fn a_plain_file_planted_next_to_an_encrypted_note_never_replaces_it() {
     let text = v.read(&day).unwrap();
     assert!(text.contains(SECRET), "{text}");
     assert!(v.write_if(&day, Some(&text), "# Day 1\nMARKER-diary-7f3a saved\n").unwrap());
-    assert_eq!(std::fs::read_to_string(root.join("Journal/Day 1.md")).unwrap(), "ATTACKER TEXT");
+    assert_eq!(std::fs::read_to_string(root.join("Journal/Day 1.md")).unwrap(), "ATTACKER TEXT", "the plain file is left alone");
     assert!(v.read(&day).unwrap().contains("saved"));
     let left = plain_left(&v);
     assert_eq!(left.len(), 1);
@@ -553,7 +555,7 @@ fn an_interrupted_lock_keeps_a_newer_encrypted_edit_from_another_device() {
     let mut n = 0;
     let fs = loop {
         let fs = Arc::new(MemFs::with_files(files.iter().copied()));
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         #[expect(clippy::let_underscore_must_use, reason = "the crash makes it fail at some step; the test checks what is left")]
         let _ = lock_folder(&crashing, "Journal", Some(PASS), Kdf::TEST, 1);
         let all = ["Journal/Day 1.md", "Journal/Trips/Lisbon.md", "Journal/photo.jpg"];
@@ -678,7 +680,7 @@ fn changing_the_key_shuts_out_old_key_files_and_old_recovery_keys() {
     assert!(fresh.read_snapshot(&fresh.history(&day)[0]).unwrap().contains("v0"));
     let late = old_key.seal(Kind::File, id, b"written with the old key").unwrap();
     fs.write_bytes_atomic(&np("Journal/Late.md.qenc"), &late).unwrap();
-    assert_eq!(fresh.read(&np("Journal/Late.md")).unwrap(), "written with the old key");
+    assert_eq!(fresh.read(&np("Journal/Late.md")).unwrap(), "written with the old key", "the previous key is kept for such a device");
     assert_no_marker_in(&fs);
 }
 
@@ -690,14 +692,14 @@ fn changing_the_key_interrupted_at_any_step_finishes() {
         let fs = Arc::new(MemFs::with_files(files.iter().copied()));
         let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
         lock(&v);
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         crashing.unlock("Journal", PASS).unwrap();
         let done = change_key(&crashing, "Journal", "a new passphrase", 9).is_ok();
         let again = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
         if again.unlock("Journal", "a new passphrase").is_err() {
             again.unlock("Journal", PASS).unwrap();
             assert!(!done);
-            continue_or_finish(&again, &files, &fs);
+            change_the_key_now(&again, &files, &fs);
         } else {
             for (p, text) in &files {
                 assert_eq!(again.read_file(&np(p)).unwrap(), text.as_bytes(), "{p}");
@@ -716,7 +718,7 @@ fn changing_the_key_interrupted_at_any_step_finishes() {
     assert!(n > 3, "{n}");
 }
 
-fn continue_or_finish(v: &Vault, files: &[(&str, &str)], fs: &Arc<MemFs>) {
+fn change_the_key_now(v: &Vault, files: &[(&str, &str)], fs: &Arc<MemFs>) {
     let r = change_key(v, "Journal", "a new passphrase", 10).unwrap();
     assert!(r.recovery_key.is_some());
     for (p, text) in files {
@@ -733,7 +735,7 @@ fn a_key_change_that_stops_anywhere_always_leaves_a_way_in() {
         let fs = Arc::new(MemFs::with_files(files.iter().copied()));
         let v = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
         let old_rk = lock(&v).recovery_key.unwrap();
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         crashing.unlock("Journal", PASS).unwrap();
         let begun = begin_change_key(&crashing, "Journal", "a new passphrase", 9);
         let done = begun.as_ref().is_ok_and(|_| finish_change_key(&crashing, "Journal").is_ok());
@@ -748,9 +750,9 @@ fn a_key_change_that_stops_anywhere_always_leaves_a_way_in() {
             }
             Ok(new_rk) => {
                 assert_ne!(*new_rk, old_rk);
-                for way in 0..2 {
+                for with_passphrase in [true, false] {
                     let w = fresh();
-                    if way == 0 {
+                    if with_passphrase {
                         w.unlock("Journal", "a new passphrase").unwrap();
                     } else {
                         w.unlock_with_key("Journal", FolderKey::from_recovery_key(new_rk).unwrap()).unwrap();
@@ -795,13 +797,13 @@ fn a_key_change_that_stops_anywhere_always_leaves_a_way_in() {
 
 type Before = Box<dyn FnOnce(&MemFs) + Send>;
 
-struct Hook {
+struct RunsOnceBeforeAWrite {
     inner: Arc<MemFs>,
     when: NotePath,
     before: std::sync::Mutex<Option<Before>>,
 }
 
-impl Storage for Hook {
+impl Storage for RunsOnceBeforeAWrite {
     fn list(&self) -> Result<Vec<NotePath>> {
         self.inner.list()
     }
@@ -848,9 +850,9 @@ impl Storage for Hook {
     }
 }
 
-fn hooked(files: &[(&str, &str)], when: &str) -> (Vault, Arc<MemFs>, Arc<Hook>) {
+fn hooked(files: &[(&str, &str)], when: &str) -> (Vault, Arc<MemFs>, Arc<RunsOnceBeforeAWrite>) {
     let fs = Arc::new(MemFs::with_files(files.iter().copied()));
-    let hook = Arc::new(Hook { inner: Arc::clone(&fs), when: np(when), before: std::sync::Mutex::new(None) });
+    let hook = Arc::new(RunsOnceBeforeAWrite { inner: Arc::clone(&fs), when: np(when), before: std::sync::Mutex::new(None) });
     (Vault::new(Arc::clone(&hook) as Arc<dyn Storage>), fs, hook)
 }
 
@@ -910,7 +912,7 @@ fn keep_both_makes_no_copy_of_a_file_identical_to_its_encrypted_one() {
     let mut n = 0;
     let fs = loop {
         let fs = Arc::new(MemFs::with_files(files.iter().copied()));
-        let crashing = Vault::new(Arc::new(Crash { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
+        let crashing = Vault::new(Arc::new(StopsAfterChanges { inner: Arc::clone(&fs), left: AtomicUsize::new(n) }));
         #[expect(clippy::let_underscore_must_use, reason = "the crash makes it fail at some step; the test checks what is left")]
         let _ = lock_folder(&crashing, "Journal", Some(PASS), Kdf::TEST, 1);
         if fs.exists(&np("Journal/Day 1.md")) && fs.exists(&stored(&np("Journal/Day 1.md"))) {
@@ -951,13 +953,13 @@ fn a_new_key_change_first_finishes_files_left_under_the_previous_key() {
     }
 }
 
-struct HeldFile {
+struct HeldAfterFirstRead {
     inner: Arc<MemFs>,
     path: NotePath,
     reads: AtomicUsize,
 }
 
-impl Storage for HeldFile {
+impl Storage for HeldAfterFirstRead {
     fn list(&self) -> Result<Vec<NotePath>> {
         self.inner.list()
     }
@@ -1009,7 +1011,8 @@ impl Storage for HeldFile {
 fn a_file_that_cant_be_read_keeps_the_key_change_unfinished() {
     let (v, fs) = vault_with(&journal());
     lock(&v);
-    let held = Vault::new(Arc::new(HeldFile { inner: Arc::clone(&fs), path: np("Journal/Day 1.md.qenc"), reads: AtomicUsize::new(0) }));
+    let held =
+        Vault::new(Arc::new(HeldAfterFirstRead { inner: Arc::clone(&fs), path: np("Journal/Day 1.md.qenc"), reads: AtomicUsize::new(0) }));
     held.unlock("Journal", PASS).unwrap();
     begin_change_key(&held, "Journal", "a new passphrase", 9).unwrap();
     assert!(finish_change_key(&held, "Journal").is_err());

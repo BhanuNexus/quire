@@ -26,6 +26,14 @@ pub struct TemplateMeta {
     pub applies_to: Vec<String>,
 }
 
+const OPEN: &str = "{{";
+const CLOSE: &str = "}}";
+const KEPT_OPEN: char = '\u{0}';
+const KEPT_CLOSE: char = '\u{1}';
+const HOURS_PER_DAY: i64 = 24;
+const DATE: &str = "date";
+const TIME: &str = "time";
+
 pub const META_KEY: &str = "quire-template";
 
 pub fn template_meta(tpl: &str) -> TemplateMeta {
@@ -54,14 +62,14 @@ fn strip_meta(tpl: &str) -> String {
 fn placeholders(tpl: &str) -> Vec<(std::ops::Range<usize>, &str)> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(open) = tpl[at..].find("{{").map(|o| at + o) {
-        let Some(close) = tpl[open + 2..].find("}}").map(|c| open + 2 + c) else { break };
-        if let Some(inner) = tpl[open + 2..close].rfind("{{") {
-            at = open + 2 + inner;
+    while let Some(open) = tpl[at..].find(OPEN).map(|o| at + o) {
+        let Some(close) = tpl[open + OPEN.len()..].find(CLOSE).map(|c| open + OPEN.len() + c) else { break };
+        if let Some(nested) = tpl[open + OPEN.len()..close].rfind(OPEN) {
+            at = open + OPEN.len() + nested;
             continue;
         }
-        out.push((open..close + 2, &tpl[open + 2..close]));
-        at = close + 2;
+        out.push((open..close + CLOSE.len(), &tpl[open + OPEN.len()..close]));
+        at = close + CLOSE.len();
     }
     out
 }
@@ -142,7 +150,7 @@ fn answer<'a>(answers: &'a BTreeMap<String, String>, key: &str) -> Option<&'a St
     answers.get(key).or_else(|| answers.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v))
 }
 
-fn expand_text(tpl: &str, vars: &TemplateVars, folder: &str, answers: &BTreeMap<String, String>, cursor_ok: bool) -> Expanded {
+fn expand_text(tpl: &str, vars: &TemplateVars, folder: &str, answers: &BTreeMap<String, String>, keeps_cursor: bool) -> Expanded {
     let mut out = String::with_capacity(tpl.len() + 32);
     let mut cursor = None;
     let mut at = 0;
@@ -157,7 +165,7 @@ fn expand_text(tpl: &str, vars: &TemplateVars, folder: &str, answers: &BTreeMap<
         match key {
             "title" => out.push_str(&vars.title),
             "folder" => out.push_str(folder),
-            "cursor" if cursor_ok => cursor = Some(out.chars().count()),
+            "cursor" if keeps_cursor => cursor = Some(out.chars().count()),
             "cursor" => {}
             k => match render_date(k, &vars.now) {
                 Some(s) => out.push_str(&s),
@@ -172,8 +180,8 @@ fn expand_text(tpl: &str, vars: &TemplateVars, folder: &str, answers: &BTreeMap<
 fn render_date(key: &str, now: &Zoned) -> Option<String> {
     let (head, arg) = key.split_once(':').map_or((key, None), |(h, a)| (h, Some(a.trim())));
     let (base, default_fmt) = match head.trim() {
-        h if h.starts_with("date") => (&h[4..], "%Y-%m-%d"),
-        h if h.starts_with("time") => (&h[4..], "%H:%M"),
+        h if h.starts_with(DATE) => (&h[DATE.len()..], "%Y-%m-%d"),
+        h if h.starts_with(TIME) => (&h[TIME.len()..], "%H:%M"),
         _ => return None,
     };
     let mut date = if base.is_empty() { now.clone() } else { offset(now, base)? };
@@ -201,13 +209,13 @@ fn offset(now: &Zoned, s: &str) -> Option<Zoned> {
     };
     let unit = rest.chars().last()?;
     let n: i64 = rest[..rest.len() - unit.len_utf8()].trim().parse().ok()?;
-    let hours = |days: i64| {
-        let at = now.timestamp().checked_add(Span::new().try_hours(days.checked_mul(24)?).ok()?).ok()?;
+    let days_of_24_hours = |days: i64| {
+        let at = now.timestamp().checked_add(Span::new().try_hours(days.checked_mul(HOURS_PER_DAY)?).ok()?).ok()?;
         Some(at.to_zoned_datetime(now.time_zone().clone()))
     };
     match unit {
-        'd' => hours(sign * n),
-        'w' => hours(sign * n * 7),
+        'd' => days_of_24_hours(sign * n),
+        'w' => days_of_24_hours(sign * n * 7),
         'm' | 'y' => {
             let months = sign * n.checked_mul(if unit == 'y' { 12 } else { 1 })?;
             let moved = now.datetime().checked_add(Span::new().try_months(months).ok()?).ok()?;
@@ -230,7 +238,7 @@ const WEEKDAY_NAMES: [(&str, Weekday); 7] = [
 pub fn relative_day(phrase: &str, today: Date) -> Option<Date> {
     let p = phrase.trim().to_ascii_lowercase();
     let words: Vec<&str> = p.split_whitespace().collect();
-    let weekday = |w: &str| WEEKDAY_NAMES.iter().find(|(n, _)| n.starts_with(w) && w.len() >= 3).map(|(_, d)| *d);
+    let weekday = |w: &str| WEEKDAY_NAMES.iter().find(|(n, _)| n.starts_with(w) && w.len() >= "mon".len()).map(|(_, d)| *d);
     let from_monday = |d: Weekday| i64::from(d.to_monday_zero_offset());
     let plus = |days: i64| dates::add_days(today, days);
     let next = |d: Weekday| {
@@ -278,17 +286,21 @@ pub fn expand_deferred(tpl: &str, vars: &TemplateVars, folder: &str) -> Expanded
         at = range.end;
         match parse_prompt(inner) {
             Some(p) if defaults.get(&p.key.to_lowercase()).is_none_or(String::is_empty) => {
-                keep.push('\u{0}');
+                keep.push(KEPT_OPEN);
                 keep.push_str(inner);
-                keep.push('\u{1}');
+                keep.push(KEPT_CLOSE);
             }
             _ => keep.push_str(&body[range]),
         }
     }
     keep.push_str(&body[at..]);
     let e = expand_text(&keep, vars, folder, &with_defaults(tpl, &HashMap::new()), true);
-    let cursor = e.cursor.map(|c| c + e.text.chars().take(c).filter(|ch| matches!(ch, '\u{0}' | '\u{1}')).count());
-    Expanded { text: e.text.replace('\u{0}', "{{").replace('\u{1}', "}}"), cursor }
+    let chars_gained_before = |c: usize| {
+        let markers = e.text.chars().take(c).filter(|ch| matches!(*ch, KEPT_OPEN | KEPT_CLOSE)).count();
+        markers * (OPEN.len() - KEPT_OPEN.len_utf8())
+    };
+    let cursor = e.cursor.map(|c| c + chars_gained_before(c));
+    Expanded { text: e.text.replace(KEPT_OPEN, OPEN).replace(KEPT_CLOSE, CLOSE), cursor }
 }
 
 pub fn pending_prompts(text: &str) -> Vec<(std::ops::Range<usize>, Prompt)> {
@@ -325,7 +337,7 @@ mod tests {
         assert_eq!(e("{{date:tomorrow}} {{date:end of month}}"), "2026-11-02 2026-11-30");
         assert_eq!(e("{{time:%H}}h in {{folder}}"), "09h in Meetings");
         assert_eq!(e("{{date:%Q}} {{date+3x}} {{date:someday}}"), "{{date:%Q}} {{date+3x}} {{date:someday}}", "bad ones stay as written");
-        assert_eq!(e("{{date:%#z}} {{time:%#z}}"), "{{date:%#z}} {{time:%#z}}");
+        assert_eq!(e("{{date:%#z}} {{time:%#z}}"), "{{date:%#z}} {{time:%#z}}", "a pattern that parses but can't be written");
         let sunday = Date::new(2026, 11, 1).unwrap();
         assert_eq!(relative_day("sunday", sunday), Some(sunday));
         assert_eq!(relative_day("next sunday", sunday), Some(Date::new(2026, 11, 8).unwrap()));
@@ -343,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn date_math_across_a_clock_change() {
+    fn across_a_clock_change_a_day_is_24_hours_and_a_month_keeps_the_time() {
         let Ok(_) = dates::TimeZone::get("Europe/Berlin") else { return };
         let v = TemplateVars { title: "T".into(), now: at(2026, 3, 28, 12, 0, "Europe/Berlin") };
         let e = |t: &str| expand(t, &v, "", &HashMap::new()).text;
@@ -379,11 +391,11 @@ mod tests {
         assert_eq!(expand_name(MEETING, &meta.name.unwrap(), &vars(), "", &answers), "2026-11-01 Roadmap");
         let (s, _) = expand_template(MEETING, &vars());
         assert_eq!(s, "---\ntags: [meeting]\n---\n# {{prompt:Topic}} with ACME\nStatus: planned\nAgain: ACME\n");
-        assert_eq!(pending_prompts(&s).len(), 1);
+        assert_eq!(pending_prompts(&s).len(), 1, "one without a default stays for later");
         let e = expand_deferred("{{prompt:A}} {{cursor}}x", &vars(), "");
         assert_eq!((e.text.as_str(), e.cursor), ("{{prompt:A}} x", Some(13)));
         let (s, _) = expand_template("---\nquire-template:\n  folder: X\n---\nBody {{title}}\n", &vars());
-        assert_eq!(s, "Body Standup\n");
+        assert_eq!(s, "Body Standup\n", "front matter that held only settings goes");
     }
 
     #[test]

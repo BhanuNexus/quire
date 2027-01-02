@@ -14,14 +14,15 @@ fn np(s: &str) -> NotePath {
 }
 
 const SEC: u64 = 1_000_000_000;
+const PATH_LEN_BYTES: usize = 1;
 
 #[derive(Default)]
-struct Fake {
+struct MovableClockFs {
     files: Mutex<BTreeMap<NotePath, (Vec<u8>, u64)>>,
     now: Arc<AtomicU64>,
 }
 
-impl Fake {
+impl MovableClockFs {
     fn new() -> Arc<Self> {
         let f = Self::default();
         f.now.store(1_000 * SEC, Ordering::SeqCst);
@@ -57,7 +58,7 @@ impl Fake {
     }
 }
 
-impl Storage for Fake {
+impl Storage for MovableClockFs {
     fn list(&self) -> Result<Vec<NotePath>> {
         Ok(self.paths().into_iter().filter(|p| !crate::storage::is_hidden(p.as_str())).collect())
     }
@@ -103,15 +104,38 @@ impl Storage for Fake {
     }
 }
 
-type Gate = (NotePath, Arc<AtomicBool>, Arc<AtomicBool>);
+#[derive(Clone, Default)]
+struct Gate {
+    reached: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+}
+
+impl Gate {
+    fn arrive_and_wait_until_open(&self) {
+        self.reached.store(true, Ordering::SeqCst);
+        while !self.open.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+
+    fn wait_until_reached(&self) {
+        while !self.reached.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+}
 
 struct Probe {
     inner: Arc<dyn Storage>,
     reads: AtomicUsize,
     fail_list: AtomicBool,
     fail_read: Mutex<Option<NotePath>>,
-    gate: Mutex<Option<Gate>>,
-    list_gate: Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
+    read_gate: Mutex<Option<(NotePath, Gate)>>,
+    listing_made_gate: Mutex<Option<Gate>>,
 }
 
 impl Probe {
@@ -121,12 +145,12 @@ impl Probe {
             reads: AtomicUsize::new(0),
             fail_list: AtomicBool::new(false),
             fail_read: Mutex::new(None),
-            gate: Mutex::new(None),
-            list_gate: Mutex::new(None),
+            read_gate: Mutex::new(None),
+            listing_made_gate: Mutex::new(None),
         })
     }
 
-    fn reads(&self) -> usize {
+    fn reads_since_last_asked(&self) -> usize {
         self.reads.swap(0, Ordering::SeqCst)
     }
 }
@@ -140,12 +164,9 @@ impl Storage for Probe {
             return Err(VaultError::Io { path: "Projects".into(), source: std::io::Error::other("the folder kept moving") });
         }
         let listing = self.inner.list_stat();
-        let gate = self.list_gate.lock().unwrap().clone();
-        if let Some((reached, open)) = gate {
-            reached.store(true, Ordering::SeqCst);
-            while !open.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
+        let gate = self.listing_made_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.arrive_and_wait_until_open();
         }
         listing
     }
@@ -154,14 +175,11 @@ impl Storage for Probe {
         if self.fail_read.lock().unwrap().as_ref() == Some(path) {
             return Err(VaultError::Io { path: path.to_string(), source: std::io::Error::other("permission denied") });
         }
-        let gate = self.gate.lock().unwrap().clone();
-        if let Some((p, reached, open)) = gate
+        let gate = self.read_gate.lock().unwrap().clone();
+        if let Some((p, gate)) = gate
             && p == *path
         {
-            reached.store(true, Ordering::SeqCst);
-            while !open.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
+            gate.arrive_and_wait_until_open();
         }
         self.inner.read_bytes(path)
     }
@@ -199,19 +217,19 @@ fn summary(m: &Manifest) -> BTreeMap<NotePath, (u64, FileHash)> {
     m.rows().into_iter().map(|r| (r.path, (r.size, r.hash))).collect()
 }
 
-fn cold(storage: Arc<dyn Storage>) -> BTreeMap<NotePath, (u64, FileHash)> {
+fn summary_built_from_nothing(storage: Arc<dyn Storage>) -> BTreeMap<NotePath, (u64, FileHash)> {
     let m = Manifest::open(&Vault::new(storage));
     m.verify().unwrap();
     summary(&m)
 }
 
-fn later() -> Clock {
+fn so_late_that_no_row_is_racy() -> Clock {
     Arc::new(|| SystemTime::now() + Duration::from_hours(1))
 }
 
 #[test]
 fn a_scan_reads_only_what_changed() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     fs.put("a.md", b"alpha");
     fs.put("Projects/b.md", b"beta");
@@ -222,19 +240,19 @@ fn a_scan_reads_only_what_changed() {
     let d = m.scan().unwrap();
     assert_eq!(d.changed.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["Projects/b.md", "a.md"]);
     assert!(d.removed.is_empty() && !d.verified && m.scanned());
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert_eq!(m.get(&np("a.md")).unwrap().hash, FileHash::of(b"alpha"));
     assert!(!m.has(&np(".quire/hidden.json")), "hidden files are not in the manifest");
     let g = m.generation();
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
+    assert_eq!(probe.reads_since_last_asked(), 0);
     assert_eq!(m.generation(), g);
     fs.put("a.md", b"alpha two");
     fs.put("c.md", b"gamma");
     fs.del(&np("Projects/b.md"));
     fs.tick(10 * SEC);
     let d = m.scan().unwrap();
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert_eq!(d.changed.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["a.md", "c.md"]);
     assert_eq!(d.removed, [np("Projects/b.md")]);
     assert_eq!(d.generation, g + 1);
@@ -247,14 +265,14 @@ fn a_scan_reads_only_what_changed() {
     fs.put("c.md", b"gamma");
     fs.tick(10 * SEC);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 1);
+    assert_eq!(probe.reads_since_last_asked(), 1);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
+    assert_eq!(probe.reads_since_last_asked(), 0);
 }
 
 #[test]
 fn an_edit_in_the_same_tick_is_found_by_the_next_scan_and_verify_finds_one_that_kept_size_and_time() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"aaaa");
@@ -270,15 +288,15 @@ fn an_edit_in_the_same_tick_is_found_by_the_next_scan_and_verify_finds_one_that_
     fs.tick(5 * SEC);
     assert!(m.scan().unwrap().is_empty());
     assert!(!m.get(&np("a.md")).unwrap().is_racy());
-    probe.reads();
+    probe.reads_since_last_asked();
     fs.put_keeping_time("a.md", b"cccc");
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
+    assert_eq!(probe.reads_since_last_asked(), 0);
     fs.put("other.md", b"x");
     fs.tick(10 * SEC);
     let d = m.verify().unwrap();
     assert!(d.verified);
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert_eq!(
         d.changed.iter().map(|r| (r.path.as_str(), r.hash)).collect::<Vec<_>>(),
         [("a.md", FileHash::of(b"cccc")), ("other.md", FileHash::of(b"x"))]
@@ -287,7 +305,7 @@ fn an_edit_in_the_same_tick_is_found_by_the_next_scan_and_verify_finds_one_that_
 
 #[test]
 fn a_listing_error_is_an_error_and_changes_no_row() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"a");
@@ -313,7 +331,7 @@ fn a_listing_error_is_an_error_and_changes_no_row() {
 
 #[test]
 fn one_unreadable_file_among_many_keeps_its_row_and_the_others_update() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     for i in 0..10 {
@@ -352,15 +370,15 @@ fn one_unreadable_file_among_many_keeps_its_row_and_the_others_update() {
     fail(Some("later.md"));
     let d = m.scan().unwrap();
     assert!(d.is_empty() && d.unread.len() == 1);
-    assert!(rx.try_recv().is_err());
+    assert!(rx.try_recv().is_err(), "an unreadable file alone is no news");
     fail(None);
     assert_eq!(changed(&m.scan().unwrap()), ["later.md"]);
-    assert_eq!(summary(&m), cold(Arc::clone(&fs) as Arc<dyn Storage>));
+    assert_eq!(summary(&m), summary_built_from_nothing(Arc::clone(&fs) as Arc<dyn Storage>));
 }
 
 #[test]
 fn subscribers_get_each_scans_delta_and_a_dropped_one_is_forgotten() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
     let (one, two) = (m.subscribe(), m.subscribe());
     fs.put("a.md", b"a");
@@ -386,7 +404,7 @@ fn subscribers_get_each_scans_delta_and_a_dropped_one_is_forgotten() {
 
 #[test]
 fn own_writes_update_the_row_at_once_and_count_as_racy() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"a");
@@ -408,16 +426,16 @@ fn own_writes_update_the_row_at_once_and_count_as_racy() {
     m.note_removed(&np("never-there.md"));
     assert_eq!(m.generation(), g + 2);
     fs.tick(10 * SEC);
-    probe.reads();
+    probe.reads_since_last_asked();
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 1);
+    assert_eq!(probe.reads_since_last_asked(), 1);
     assert!(rx.try_recv().is_err(), "own writes are not sent to subscribers");
     assert!(!m.get(&np("new.md")).unwrap().is_racy());
 }
 
 #[test]
 fn an_observed_change_reaches_subscribers_and_an_own_write_does_not() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"a");
@@ -443,9 +461,9 @@ fn an_observed_change_reaches_subscribers_and_an_own_write_does_not() {
     m.note_written(&np("b.md"), b"b, saved by us");
     assert!(rx.try_recv().is_err(), "own writes are not sent");
     fs.tick(10 * SEC);
-    probe.reads();
+    probe.reads_since_last_asked();
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert!(rx.try_recv().is_err(), "no duplicate");
     fs.put("c.md", b"c");
     {
@@ -461,12 +479,12 @@ fn an_observed_change_reaches_subscribers_and_an_own_write_does_not() {
     fs.tick(10 * SEC);
     assert!(m.scan().unwrap().is_empty());
     assert!(rx.try_recv().is_err());
-    assert_eq!(summary(&m), cold(Arc::clone(&fs) as Arc<dyn Storage>));
+    assert_eq!(summary(&m), summary_built_from_nothing(Arc::clone(&fs) as Arc<dyn Storage>));
 }
 
 #[test]
 fn own_writes_never_wait_for_the_table() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
     let g = m.generation();
     {
@@ -496,7 +514,7 @@ fn own_writes_never_wait_for_the_table() {
 
 #[test]
 fn an_own_write_during_a_scan_wins_until_the_next_scan() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"old");
@@ -505,67 +523,63 @@ fn an_own_write_during_a_scan_wins_until_the_next_scan() {
     m.scan().unwrap();
     fs.put("a.md", b"edited elsewhere");
     fs.tick(10 * SEC);
-    let (reached, open) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    *probe.gate.lock().unwrap() = Some((np("a.md"), Arc::clone(&reached), Arc::clone(&open)));
+    let gate = Gate::default();
+    *probe.read_gate.lock().unwrap() = Some((np("a.md"), gate.clone()));
     std::thread::scope(|s| {
         let scan = s.spawn(|| m.scan().unwrap());
-        while !reached.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        gate.wait_until_reached();
         let t = Instant::now();
         fs.put("a.md", b"saved");
         m.note_written(&np("a.md"), b"saved");
         fs.put("c.md", b"c");
         m.note_written(&np("c.md"), b"c");
         assert!(t.elapsed() < Duration::from_secs(1), "never waits for the scan");
-        open.store(true, Ordering::SeqCst);
+        gate.open();
         let d = scan.join().unwrap();
         assert!(d.changed.iter().all(|r| r.path.as_str() != "a.md"), "the scan's older read of a.md is not used");
         assert!(d.removed.is_empty(), "c.md was not in its listing, but is ours");
     });
-    *probe.gate.lock().unwrap() = None;
+    *probe.read_gate.lock().unwrap() = None;
     assert_eq!(m.get(&np("a.md")).unwrap().hash, FileHash::of(b"saved"));
     assert!(m.has(&np("c.md")));
     fs.tick(10 * SEC);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(summary(&m), cold(Arc::clone(&fs) as Arc<dyn Storage>));
+    assert_eq!(summary(&m), summary_built_from_nothing(Arc::clone(&fs) as Arc<dyn Storage>));
 }
 
 #[test]
 fn a_note_saved_while_the_scan_lists_is_not_taken_for_removed() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"a");
     fs.tick(10 * SEC);
     m.scan().unwrap();
-    let (reached, open) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    *probe.list_gate.lock().unwrap() = Some((Arc::clone(&reached), Arc::clone(&open)));
+    let gate = Gate::default();
+    *probe.listing_made_gate.lock().unwrap() = Some(gate.clone());
     std::thread::scope(|s| {
         let scan = s.spawn(|| m.scan().unwrap());
-        while !reached.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        gate.wait_until_reached();
         fs.put("new.md", b"new");
         m.note_written(&np("new.md"), b"new");
         fs.del(&np("a.md"));
         m.note_removed(&np("a.md"));
         let removed = m.generation();
-        open.store(true, Ordering::SeqCst);
+        gate.open();
         let d = scan.join().unwrap();
         assert!(d.removed.is_empty() && d.changed.is_empty(), "{d:?}");
         assert_eq!(m.generation(), removed);
     });
-    *probe.list_gate.lock().unwrap() = None;
+    *probe.listing_made_gate.lock().unwrap() = None;
     assert!(m.has(&np("new.md")) && !m.has(&np("a.md")));
     fs.tick(10 * SEC);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(summary(&m), cold(Arc::clone(&fs) as Arc<dyn Storage>));
+    assert_eq!(summary(&m), summary_built_from_nothing(Arc::clone(&fs) as Arc<dyn Storage>));
 }
 
-struct Rng(u64);
+struct Xorshift64Star(u64);
 
-impl Rng {
+impl Xorshift64Star {
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -582,8 +596,8 @@ impl Rng {
 fn after_random_changes_a_scan_equals_a_manifest_built_from_nothing() {
     let cases: u64 = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(200);
     for seed in 1..=cases {
-        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let fs = Fake::new();
+        let mut rng = Xorshift64Star(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let fs = MovableClockFs::new();
         let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
         let rx = m.subscribe();
         let mut seen: BTreeMap<NotePath, FileHash> = BTreeMap::new();
@@ -638,7 +652,7 @@ fn after_random_changes_a_scan_equals_a_manifest_built_from_nothing() {
                 seen.remove(p);
             }
         }
-        let want = cold(Arc::clone(&fs) as Arc<dyn Storage>);
+        let want = summary_built_from_nothing(Arc::clone(&fs) as Arc<dyn Storage>);
         assert_eq!(summary(&m), want, "seed {seed}");
         assert_eq!(seen, want.iter().map(|(p, (_, h))| (p.clone(), *h)).collect(), "seed {seed}: deltas and own writes");
         for r in m.rows() {
@@ -668,11 +682,11 @@ fn a_locked_folders_rows_hash_the_stored_bytes() {
 fn works_on_mem_fs_with_nothing_persisted() {
     let fs = Arc::new(MemFs::with_files([("a.md", "a"), ("b/c.md", "c")]));
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
-    let m = Manifest::open_with_clock(&vault_of(&probe), later());
+    let m = Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     assert_eq!(m.scan().unwrap().changed.len(), 2);
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0, "MemFs gives sizes and times");
+    assert_eq!(probe.reads_since_last_asked(), 0, "MemFs gives sizes and times");
     assert!(!m.is_dirty(), "no place on disk");
     m.flush().unwrap();
     assert!(fs.list_all().iter().all(|p| !p.as_str().starts_with(".quire")));
@@ -687,25 +701,25 @@ fn on_disk_a_scan_with_nothing_changed_opens_no_file_and_the_table_survives_a_re
     }
     local.write_atomic(&np(".quire/other.json"), "{}").unwrap();
     let probe = Probe::new(Arc::clone(&local) as Arc<dyn Storage>);
-    let m = Manifest::open_with_clock(&vault_of(&probe), later());
+    let m = Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     assert_eq!(m.scan().unwrap().changed.len(), 20);
-    assert_eq!(probe.reads(), 20);
+    assert_eq!(probe.reads_since_last_asked(), 20);
     assert!(m.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
+    assert_eq!(probe.reads_since_last_asked(), 0);
     local.write_atomic(&np("f0/n0.md"), "note 0, longer now").unwrap();
     assert_eq!(m.scan().unwrap().changed.len(), 1);
-    assert_eq!(probe.reads(), 1);
+    assert_eq!(probe.reads_since_last_asked(), 1);
     assert!(m.is_dirty());
     m.flush().unwrap();
     assert!(!m.is_dirty());
     assert!(dir.path().join(CACHE_PATH).is_file());
     let (epoch, generation) = (m.epoch(), m.generation());
-    let again = Manifest::open_with_clock(&vault_of(&probe), later());
+    let again = Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     assert_eq!(again.generation(), generation);
     assert_ne!(again.epoch(), epoch);
     assert!(!again.scanned() && again.has(&np("f1/n1.md")));
     assert!(again.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
+    assert_eq!(probe.reads_since_last_asked(), 0);
     assert_eq!(again.since(0).unwrap(), m.since(0).unwrap());
     assert!(!m.has(&np(".quire/other.json")) && !m.has(&np(CACHE_PATH)));
 }
@@ -731,15 +745,18 @@ fn every_open_has_a_new_epoch() {
     let dir = tempfile::tempdir().unwrap();
     let local = Arc::new(LocalFs::new(dir.path()).unwrap());
     local.write_atomic(&np("a.md"), "a").unwrap();
-    let a = Manifest::open_with_clock(&vault_of(&local), later());
+    let a = Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy());
     a.scan().unwrap();
     a.flush().unwrap();
-    let (b, c) = (Manifest::open_with_clock(&vault_of(&local), later()), Manifest::open_with_clock(&vault_of(&local), later()));
+    let (b, c) = (
+        Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy()),
+        Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy()),
+    );
     assert_eq!((b.generation(), c.generation()), (a.generation(), a.generation()));
     assert_eq!(b.rows(), a.rows());
     let epochs: HashSet<[u8; 16]> = [a.epoch(), b.epoch(), c.epoch()].into_iter().collect();
     assert_eq!(epochs.len(), 3);
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     assert_ne!(Manifest::open(&vault_of(&fs)).epoch(), Manifest::open(&vault_of(&fs)).epoch());
 }
 
@@ -751,47 +768,44 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
         local.write_atomic(&np(&format!("n{i}.md")), &format!("note {i}")).unwrap();
     }
     let probe = Probe::new(Arc::clone(&local) as Arc<dyn Storage>);
-    let open = || Manifest::open_with_clock(&vault_of(&probe), later());
+    let open = || Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     let a = open();
     a.scan().unwrap();
     a.flush().unwrap();
     let b = open();
-    probe.reads();
+    probe.reads_since_last_asked();
     local.write_atomic(&np("n1.md"), "note 1 changed in b").unwrap();
     b.scan().unwrap();
-    assert_eq!(probe.reads(), 1);
+    assert_eq!(probe.reads_since_last_asked(), 1);
     b.flush().unwrap();
     local.write_atomic(&np("n2.md"), "note 2 changed in a").unwrap();
     a.scan().unwrap();
-    assert_eq!(probe.reads(), 2, "a reads what b changed and its own change, nothing else");
+    assert_eq!(probe.reads_since_last_asked(), 2, "a reads what b changed and its own change, nothing else");
     a.flush().unwrap();
     let c = open();
     assert!(c.scan().unwrap().is_empty());
-    assert_eq!(probe.reads(), 0);
-    let truth = cold(Arc::clone(&local) as Arc<dyn Storage>);
+    assert_eq!(probe.reads_since_last_asked(), 0);
+    let truth = summary_built_from_nothing(Arc::clone(&local) as Arc<dyn Storage>);
     assert_eq!(summary(&c), truth);
     b.scan().unwrap();
     assert_eq!(summary(&b), truth);
-    probe.reads();
+    probe.reads_since_last_asked();
     let file = dir.path().join(CACHE_PATH);
     let good = std::fs::read(&file).unwrap();
-    for damage in [0, 1, 2] {
-        let mut bytes = good.clone();
-        match damage {
-            0 => bytes[cache::HEADER_LEN + 40] ^= 1,
-            1 => bytes.truncate(bytes.len() - 10),
-            _ => bytes.clear(),
-        }
-        if damage == 2 {
-            std::fs::remove_file(&file).unwrap();
-        } else {
-            std::fs::write(&file, &bytes).unwrap();
+    let mut one_flipped_bit = good.clone();
+    one_flipped_bit[cache::HEADER_LEN + 40] ^= 1;
+    let cut_short = good[..good.len() - 10].to_vec();
+    let no_file = None;
+    for damaged in [Some(one_flipped_bit), Some(cut_short), no_file] {
+        match damaged {
+            Some(bytes) => std::fs::write(&file, &bytes).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
         }
         let d = open();
         assert_ne!(d.epoch(), c.epoch(), "built from nothing: a new epoch");
         assert_eq!(d.since(0).unwrap(), []);
         d.scan().unwrap();
-        assert_eq!(probe.reads(), 10);
+        assert_eq!(probe.reads_since_last_asked(), 10);
         assert_eq!(summary(&d), truth);
     }
     std::fs::write(&file, &good).unwrap();
@@ -800,10 +814,10 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
     std::fs::copy(&file, other.path().join(CACHE_PATH)).unwrap();
     std::fs::write(other.path().join("n1.md"), "different").unwrap();
     let ofs = Arc::new(LocalFs::new(other.path()).unwrap());
-    let o = Manifest::open_with_clock(&vault_of(&ofs), later());
-    assert_eq!(o.rows(), []);
+    let o = Manifest::open_with_clock(&vault_of(&ofs), so_late_that_no_row_is_racy());
+    assert_eq!(o.rows(), [], "another vault's copy is not used");
     o.scan().unwrap();
-    assert_eq!(summary(&o), cold(ofs as Arc<dyn Storage>));
+    assert_eq!(summary(&o), summary_built_from_nothing(ofs as Arc<dyn Storage>));
 }
 
 #[test]
@@ -813,7 +827,7 @@ fn a_newer_format_on_disk_is_left_alone() {
     local.write_atomic(&np("a.md"), "a").unwrap();
     let file = dir.path().join(CACHE_PATH);
     assert_eq!(cache::write(&file, Kind::MANIFEST, FORMAT + 1, BUILDER, b"from a newer Quire").unwrap(), cache::Written::Written);
-    let m = Manifest::open_with_clock(&vault_of(&local), later());
+    let m = Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy());
     m.scan().unwrap();
     assert!(m.is_dirty());
     m.flush().unwrap();
@@ -823,7 +837,7 @@ fn a_newer_format_on_disk_is_left_alone() {
 
 #[test]
 fn old_tombstones_are_dropped_and_since_then_says_so() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
     for i in 0..1100 {
         fs.put(&format!("n{i}.md"), b"x");
@@ -847,7 +861,7 @@ fn old_tombstones_are_dropped_and_since_then_says_so() {
 
 #[test]
 fn the_body_round_trips_and_any_doubt_is_no_table() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
     fs.put("a.md", b"a");
     fs.put("b/c.md", b"c");
@@ -867,31 +881,29 @@ fn the_body_round_trips_and_any_doubt_is_no_table() {
     let mut long = body.clone();
     long.push(0);
     assert!(decode(&long, &origin).is_none(), "bytes left over");
-    let flags_at = 32 + 24 + 1 + "a.md".len();
+    let flags_at = BODY_HEADER_LEN + PATH_LEN_BYTES + "a.md".len();
     assert_eq!(body[flags_at], GONE);
     let mut flags = body.clone();
-    flags[flags_at] |= 4;
+    let unknown_flag = 4;
+    flags[flags_at] |= unknown_flag;
     assert!(decode(&flags, &origin).is_none(), "an unknown flag");
     flags[flags_at] = GONE | RACY;
     assert!(decode(&flags, &origin).is_none(), "a racy tombstone");
     let mut generation = body;
     generation[32..40].copy_from_slice(&0u64.to_le_bytes());
     assert!(decode(&generation, &origin).is_none(), "a row from a later generation");
-    let bad = |path: &str| {
-        let mut b = Table::fresh([0; 16]);
-        b.rows.insert(
-            np(path),
-            Row { path: np(path), size: 0, mtime_ns: 0, hash: FileHash([0; 32]), generation: 0, gone: false, racy: false },
-        );
+    let decode_with_raw_path = |path: &str| {
+        let mut b = Table::fresh(EPOCH_NOT_SET_YET);
+        b.rows.insert(np(path), Row { path: np(path), size: 0, mtime_ns: 0, hash: NO_HASH, generation: 0, gone: false, racy: false });
         let mut enc = encode(&b, &origin);
-        let at = 32 + 24 + 1;
+        let at = BODY_HEADER_LEN + PATH_LEN_BYTES;
         enc.splice(at..at + np(path).as_str().len(), path.bytes());
         enc[at - 1] = path.len() as u8;
         decode(&enc, &origin)
     };
-    assert!(bad("ok.md").is_some());
-    assert!(bad("../escape.md").is_none());
-    assert!(bad("/abs.md").is_none());
+    assert!(decode_with_raw_path("ok.md").is_some());
+    assert!(decode_with_raw_path("../escape.md").is_none());
+    assert!(decode_with_raw_path("/abs.md").is_none());
 }
 
 #[test]
@@ -902,7 +914,7 @@ fn a_removed_notes_hash_leaves_no_trace_in_the_cache_file() {
     local.write_atomic(&np("Journal/Day.md"), day).unwrap();
     local.write_atomic(&np("Plan.md"), plan).unwrap();
     local.write_atomic(&np("Kept.md"), "kept").unwrap();
-    let m = Manifest::open_with_clock(&vault_of(&local), later());
+    let m = Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy());
     m.scan().unwrap();
     m.flush().unwrap();
     let file = dir.path().join(CACHE_PATH);
@@ -915,13 +927,13 @@ fn a_removed_notes_hash_leaves_no_trace_in_the_cache_file() {
     assert_eq!(m.scan().unwrap().removed, [np("Journal/Day.md")]);
     let tombs: Vec<Row> = m.since(0).unwrap().into_iter().filter(|r| r.gone).collect();
     assert_eq!(tombs.len(), 2);
-    assert!(tombs.iter().all(|r| r.hash == FileHash([0; 32]) && r.size == 0), "{tombs:?}");
+    assert!(tombs.iter().all(|r| r.hash == NO_HASH && r.size == 0), "{tombs:?}");
     m.flush().unwrap();
     for h in hashes {
         assert!(!holds(h), "{h:?} is still in the cache file");
     }
     assert!(holds(FileHash::of(b"kept")));
-    let again = Manifest::open_with_clock(&vault_of(&local), later());
+    let again = Manifest::open_with_clock(&vault_of(&local), so_late_that_no_row_is_racy());
     assert_eq!(again.since(0).unwrap().iter().filter(|r| r.gone).count(), 2);
 }
 
@@ -944,22 +956,22 @@ fn budget(n: usize) {
         std::fs::write(folder.join(format!("A note with a title {i}.md")), format!("# Note {i}\n\nSome text of the note.\n")).unwrap();
     }
     let probe = Probe::new(Arc::new(LocalFs::new(dir.path()).unwrap()) as Arc<dyn Storage>);
-    let m = Manifest::open_with_clock(&vault_of(&probe), later());
+    let m = Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     let t = Instant::now();
     m.scan().unwrap();
     let cold = t.elapsed();
-    probe.reads();
+    probe.reads_since_last_asked();
     let mut best = Duration::MAX;
     for _ in 0..5 {
         let t = Instant::now();
         assert!(m.scan().unwrap().is_empty());
         best = best.min(t.elapsed());
     }
-    assert_eq!(probe.reads(), 0, "a warm scan opens no file");
+    assert_eq!(probe.reads_since_last_asked(), 0, "a warm scan opens no file");
     m.flush().unwrap();
     let size = std::fs::metadata(dir.path().join(CACHE_PATH)).unwrap().len();
     let t = Instant::now();
-    let again = Manifest::open_with_clock(&vault_of(&probe), later());
+    let again = Manifest::open_with_clock(&vault_of(&probe), so_late_that_no_row_is_racy());
     let load = t.elapsed();
     assert_eq!(again.rows().len(), n);
     println!(
@@ -970,7 +982,7 @@ fn budget(n: usize) {
 
 struct Endless {
     left: u64,
-    rng: Rng,
+    rng: Xorshift64Star,
     given: Sha256,
     biggest: usize,
 }
@@ -992,7 +1004,7 @@ impl std::io::Read for Endless {
 #[test]
 fn hashing_100_mb_never_holds_it_all() {
     let len = 100 * 1024 * 1024;
-    let mut r = Endless { left: len, rng: Rng(0x5eed), given: Sha256::new(), biggest: 0 };
+    let mut r = Endless { left: len, rng: Xorshift64Star(0x5eed), given: Sha256::new(), biggest: 0 };
     let (hash, n) = FileHash::of_reader(&mut r).unwrap();
     assert_eq!(n, len);
     assert_eq!(hash.0, <[u8; 32]>::from(r.given.finalize()));
@@ -1006,7 +1018,7 @@ fn a_streamed_hash_equals_the_one_shot_hash_across_buffer_boundaries() {
     let mem = MemFs::new();
     let b = HASH_BUFFER;
     let mut sizes = vec![0, 1, b - 1, b, b + 1, 2 * b - 1, 2 * b, 2 * b + 1, 3 * b + 17];
-    let mut rng = Rng(0xb0b);
+    let mut rng = Xorshift64Star(0xb0b);
     sizes.extend((0..12).map(|_| rng.below(5 * b as u64) as usize));
     for (i, size) in sizes.into_iter().enumerate() {
         let bytes: Vec<u8> = (0..size).map(|_| rng.next() as u8).collect();
@@ -1023,24 +1035,24 @@ fn a_streamed_hash_equals_the_one_shot_hash_across_buffer_boundaries() {
 
 #[test]
 fn verify_where_reads_only_the_files_it_is_given() {
-    let fs = Fake::new();
+    let fs = MovableClockFs::new();
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"aaaa");
     fs.put("video.mp4", b"vvvv");
     fs.tick(10 * SEC);
     m.scan().unwrap();
-    probe.reads();
+    probe.reads_since_last_asked();
     fs.put_keeping_time("a.md", b"bbbb");
     fs.put_keeping_time("video.mp4", b"wwww");
     let notes = |p: &NotePath| p.as_str() == "a.md";
     let d = m.verify_where(&notes).unwrap();
     assert!(d.verified);
-    assert_eq!(probe.reads(), 1, "the video is not read");
+    assert_eq!(probe.reads_since_last_asked(), 1, "the video is not read");
     assert_eq!(d.changed.iter().map(|r| (r.path.as_str(), r.hash)).collect::<Vec<_>>(), [("a.md", FileHash::of(b"bbbb"))]);
     fs.put("video.mp4", b"a longer video");
     fs.tick(10 * SEC);
     let d = m.verify_where(&notes).unwrap();
-    assert_eq!(probe.reads(), 2);
+    assert_eq!(probe.reads_since_last_asked(), 2);
     assert_eq!(d.changed.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["video.mp4"]);
 }

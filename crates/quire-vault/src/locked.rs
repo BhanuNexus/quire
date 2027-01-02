@@ -11,6 +11,8 @@ pub struct LockedFolderState {
     pub key_missing: bool,
 }
 
+const FILES_A_RECOVERY_KEY_IS_TRIED_ON: usize = 8;
+
 pub(crate) fn damaged(path: &NotePath, e: &LockError) -> VaultError {
     VaultError::Damaged { path: path.to_string(), reason: e.to_string() }
 }
@@ -27,12 +29,14 @@ impl Vault {
 
     pub fn locked_folder(&self, p: &NotePath) -> Option<LockedFolder> {
         match lock::folder_of(self.storage.as_ref(), p.as_str()) {
-            Some(f) if f.unlocking && self.known.contains(&f.path) && !self.known.is_converting(&f.path) => {
-                Some(LockedFolder { path: f.path, unlocking: false })
-            }
+            Some(f) if self.someone_else_renamed_the_key_file(&f) => Some(LockedFolder { path: f.path, unlocking: false }),
             Some(f) => Some(f),
             None => self.known.folder_of(p.as_str()).map(|path| LockedFolder { path, unlocking: false }),
         }
+    }
+
+    fn someone_else_renamed_the_key_file(&self, f: &LockedFolder) -> bool {
+        f.unlocking && self.known.contains(&f.path) && !self.known.is_converting(&f.path)
     }
 
     pub fn locked_folders(&self) -> Vec<LockedFolderState> {
@@ -44,7 +48,7 @@ impl Vault {
         let mut out: Vec<LockedFolderState> = on_disk
             .iter()
             .map(|f| {
-                let refused = f.unlocking && self.known.contains(&f.path) && !self.known.is_converting(&f.path);
+                let refused = self.someone_else_renamed_the_key_file(f);
                 let folder = LockedFolder { path: f.path.clone(), unlocking: f.unlocking && !refused };
                 LockedFolderState { unlocked: self.keys.is_unlocked(&f.path), folder, key_missing: refused }
             })
@@ -193,7 +197,7 @@ impl Vault {
             .list()?
             .into_iter()
             .filter(|p| inside.contains(p.as_str()) && lock::is_encrypted_name(p.as_str()))
-            .take(8)
+            .take(FILES_A_RECOVERY_KEY_IS_TRIED_ON)
             .collect();
         let bad = || damaged(&NotePath::join(folder, lock::KEY_FILE), &LockError::BadRecoveryKey);
         let known = self.known.get(folder);
@@ -252,8 +256,8 @@ impl Vault {
             Err(VaultError::NotFound(_)) => return Ok((id, key)),
             Err(e) => return Err(e),
         };
-        let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes).to_vec();
-        if self.keys.is_confirmed(folder, &digest) {
+        let key_file_digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes).to_vec();
+        if self.keys.is_confirmed(folder, &key_file_digest) {
             return Ok((id, key));
         }
         let kf = KeyFile::parse(&crate::storage::decode(&bytes)).map_err(|e| damaged(&path, &e))?;
@@ -262,7 +266,7 @@ impl Vault {
                 "{folder} (its key was changed elsewhere: unlock it again with its current passphrase)"
             )));
         }
-        self.keys.confirm(folder, digest);
+        self.keys.confirm(folder, key_file_digest);
         Ok((id, key))
     }
 
@@ -275,7 +279,8 @@ impl Vault {
         let had_encrypted = self.storage.exists(&stored);
         let sealed = key.seal(Kind::File, id, bytes).map_err(|e| damaged(&stored, &e))?;
         self.storage.write_bytes_atomic(&stored, &sealed)?;
-        if !had_encrypted && self.storage.exists(p) {
+        let left_by_an_interrupted_conversion = !had_encrypted && self.storage.exists(p);
+        if left_by_an_interrupted_conversion {
             self.storage.remove(p)?;
         }
         Ok(())
@@ -301,7 +306,7 @@ impl Vault {
             Err(VaultError::NotFound(_)) => None,
             Err(e) => return Err(e),
         };
-        let plain = if raw.is_none() {
+        let plain_leftover = if raw.is_none() {
             match self.storage.read_bytes(p) {
                 Ok(b) => Some(b),
                 Err(VaultError::NotFound(_)) => None,
@@ -310,7 +315,7 @@ impl Vault {
         } else {
             None
         };
-        let now = match (&raw, &plain) {
+        let now = match (&raw, &plain_leftover) {
             (Some(b), _) => Some(self.open_sealed(&f.path, Kind::File, id, &key, b).map_err(|e| damaged(&stored, &e))?),
             (None, Some(b)) => Some(b.clone()),
             (None, None) => None,
@@ -323,7 +328,7 @@ impl Vault {
         if !self.storage.write_bytes_if(&stored, &|cur| cur == raw.as_deref(), &sealed)? {
             return Ok(false);
         }
-        if let Some(b) = plain
+        if let Some(b) = plain_leftover
             && self.storage.read_bytes(p).is_ok_and(|now| now == b)
         {
             self.storage.remove(p)?;

@@ -5,10 +5,15 @@ use std::io::{Read, Write};
 
 use crate::{NotePath, Result, Vault, VaultError};
 
-const THROTTLE_MS: i64 = 2 * 60 * 1000;
-const MAX_SNAPSHOTS: usize = 200;
-const HOUR: i64 = 3_600_000;
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
+const WEEK: i64 = 7 * DAY;
+const TYPING_BURST: i64 = 2 * MINUTE;
+const EVERY_VERSION_FOR: i64 = HOUR;
+const HOURLY_VERSIONS_FOR: i64 = DAY;
+const DAILY_VERSIONS_FOR: i64 = 30 * DAY;
+const MAX_SNAPSHOTS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -20,21 +25,30 @@ pub struct Snapshot {
 const SNAPSHOT_EXT: &str = ".md.gz";
 const SEALED_EXT: &str = ".md.gz.qenc";
 const PROV_EXT: &str = ".prov.json";
+const WRITE_IN_FLIGHT_PREFIX: &str = ".tmp";
 
-fn snapshot_time(name: &str) -> Option<(i64, bool)> {
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x100_0000_01b3;
+
+struct SnapshotName {
+    at_ms: i64,
+    sealed: bool,
+}
+
+fn parse_snapshot_name(name: &str) -> Option<SnapshotName> {
     if let Some(t) = name.strip_suffix(SEALED_EXT) {
-        return Some((t.parse().ok()?, true));
+        return Some(SnapshotName { at_ms: t.parse().ok()?, sealed: true });
     }
-    Some((name.strip_suffix(SNAPSHOT_EXT)?.parse().ok()?, false))
+    Some(SnapshotName { at_ms: name.strip_suffix(SNAPSHOT_EXT)?.parse().ok()?, sealed: false })
 }
 
 const PATHS_LOG: &str = ".quire/history/paths.jsonl";
 
 fn folder_for(note: &NotePath) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = FNV_1A_OFFSET_BASIS;
     for b in note.as_str().to_lowercase().bytes() {
         h ^= u64::from(b);
-        h = h.wrapping_mul(0x100_0000_01b3);
+        h = h.wrapping_mul(FNV_1A_PRIME);
     }
     format!(".quire/history/{h:016x}")
 }
@@ -57,14 +71,14 @@ pub fn retained(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     let mut seen = std::collections::HashSet::new();
     for t in times {
         let age = now - t;
-        let bucket = if age < HOUR {
+        let bucket = if age < EVERY_VERSION_FOR {
             (0, t)
-        } else if age < DAY {
+        } else if age < HOURLY_VERSIONS_FOR {
             (1, t / HOUR)
-        } else if age < 30 * DAY {
+        } else if age < DAILY_VERSIONS_FOR {
             (2, t / DAY)
         } else {
-            (3, t / (7 * DAY))
+            (3, t / WEEK)
         };
         if seen.insert(bucket) {
             keep.push(t);
@@ -74,16 +88,21 @@ pub fn retained(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     keep
 }
 
-pub(crate) const PINNED_FOR_MS: i64 = 90 * DAY;
+const VERSIONS_AROUND_A_RECORDED_CHANGE_FOR: i64 = 90 * DAY;
 
-pub(crate) fn retained_pinned(mut snaps: Vec<(i64, bool)>, now: i64) -> Vec<i64> {
-    snaps.sort_unstable_by_key(|(t, _)| *t);
-    let mut keep = retained(snaps.iter().map(|(t, _)| *t).collect(), now);
-    for (i, (t, prov)) in snaps.iter().enumerate() {
-        if *prov && now - t < PINNED_FOR_MS {
-            keep.push(*t);
-            if let Some((before, _)) = i.checked_sub(1).and_then(|j| snaps.get(j)) {
-                keep.push(*before);
+struct Version {
+    at_ms: i64,
+    has_provenance: bool,
+}
+
+fn retained_with_what_an_undo_needs(mut versions: Vec<Version>, now: i64) -> Vec<i64> {
+    versions.sort_unstable_by_key(|v| v.at_ms);
+    let mut keep = retained(versions.iter().map(|v| v.at_ms).collect(), now);
+    for (i, version) in versions.iter().enumerate() {
+        if version.has_provenance && now - version.at_ms < VERSIONS_AROUND_A_RECORDED_CHANGE_FOR {
+            keep.push(version.at_ms);
+            if let Some(before) = i.checked_sub(1).and_then(|j| versions.get(j)) {
+                keep.push(before.at_ms);
             }
         }
     }
@@ -97,16 +116,16 @@ impl Vault {
         let files = self.storage().list_under(&folder_for(note)).unwrap_or_default();
         let provs: std::collections::HashMap<i64, NotePath> =
             files.iter().filter_map(|f| Some((f.file_name().strip_suffix(PROV_EXT)?.parse().ok()?, f.clone()))).collect();
-        let mut v: Vec<(Snapshot, bool)> = files
+        let mut plain_before_sealed: Vec<(Snapshot, bool)> = files
             .into_iter()
             .filter_map(|f| {
-                let (at_ms, sealed) = snapshot_time(f.file_name())?;
+                let SnapshotName { at_ms, sealed } = parse_snapshot_name(f.file_name())?;
                 Some((Snapshot { prov_file: provs.get(&at_ms).cloned(), file: f, at_ms }, sealed))
             })
             .collect();
-        v.sort_by_key(|(s, sealed)| (std::cmp::Reverse(s.at_ms), *sealed));
-        v.dedup_by_key(|(s, _)| s.at_ms);
-        v.into_iter().map(|(s, _)| s).collect()
+        plain_before_sealed.sort_by_key(|(s, sealed)| (std::cmp::Reverse(s.at_ms), *sealed));
+        plain_before_sealed.dedup_by_key(|(s, _)| s.at_ms);
+        plain_before_sealed.into_iter().map(|(s, _)| s).collect()
     }
 
     pub fn read_provenance(&self, s: &Snapshot) -> Option<serde_json::Value> {
@@ -192,7 +211,7 @@ impl Vault {
         let mut changed = 0;
         for f in self.storage().list_under(&a)? {
             let name = f.file_name().to_string();
-            if let Some((at, sealed)) = snapshot_time(&name) {
+            if let Some(SnapshotName { at_ms, sealed }) = parse_snapshot_name(&name) {
                 if sealed == want_sealed && a == b {
                     continue;
                 }
@@ -201,7 +220,7 @@ impl Vault {
                     Err(VaultError::NotFound(_)) => continue,
                     Err(e) => return Err(e),
                 };
-                let written = self.put_snapshot(to, at, &gz)?;
+                let written = self.put_snapshot(to, at_ms, &gz)?;
                 if self.snapshot_gz(&written)? != gz {
                     return Err(VaultError::Damaged { path: written.to_string(), reason: "the copy didn't read back the same".into() });
                 }
@@ -210,7 +229,7 @@ impl Vault {
                 }
                 changed += 1;
             } else if a != b {
-                if name.starts_with(".tmp") {
+                if name.starts_with(WRITE_IN_FLIGHT_PREFIX) {
                     continue;
                 }
                 let bytes = match self.storage().read_bytes(&f) {
@@ -261,38 +280,42 @@ impl Vault {
                 return Ok(false);
             }
             let age = now_ms - newest.at_ms;
-            let same_burst = !force && prov.is_none() && newest.prov_file.is_none() && (0..THROTTLE_MS).contains(&age);
-            if same_burst && hist.len() > 1 {
+            let replaces_the_newest = !force && prov.is_none() && newest.prov_file.is_none() && (0..TYPING_BURST).contains(&age);
+            if replaces_the_newest && hist.len() > 1 {
                 self.storage().remove(&newest.file)?;
             }
         }
         let at = hist.first().map_or(now_ms, |n| now_ms.max(n.at_ms + 1));
         let folder = folder_for(note);
         let file = NotePath::new(format!("{folder}/{at}{SNAPSHOT_EXT}"));
-        let prov = if self.locked_folder(note).is_some() { None } else { prov };
-        if let Some(p) = prov {
+        let provenance_would_hold_a_hash_of_a_locked_text = self.locked_folder(note).is_some();
+        if let Some(p) = prov.filter(|_| !provenance_would_hold_a_hash_of_a_locked_text) {
             let bytes = serde_json::to_vec(p).map_err(|e| VaultError::Io { path: file.to_string(), source: std::io::Error::other(e) })?;
             self.storage().write_bytes_atomic(&NotePath::new(format!("{folder}/{at}{PROV_EXT}")), &bytes)?;
         }
         self.put_snapshot(note, at, &gzip(content))?;
         if let Err(e) = self.prune_history(note, now_ms) {
-            self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(note, &e);
+            self.history_trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner).could_not_thin_out(note, &e);
         }
         Ok(true)
     }
 
     pub fn take_history_trouble(&self) -> Option<String> {
-        self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).untold.take()
+        self.history_trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waiting.take()
     }
 
     pub fn tell_once(&self, about: &NotePath, text: impl FnOnce() -> String) {
-        self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tell(about, text);
+        self.history_trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tell(about, text);
     }
 
     fn prune_history(&self, note: &NotePath, now_ms: i64) -> Result<()> {
         let hist = self.history(note);
-        let keep: std::collections::HashSet<i64> =
-            retained_pinned(hist.iter().map(|s| (s.at_ms, s.prov_file.is_some())).collect(), now_ms).into_iter().collect();
+        let keep: std::collections::HashSet<i64> = retained_with_what_an_undo_needs(
+            hist.iter().map(|s| Version { at_ms: s.at_ms, has_provenance: s.prov_file.is_some() }).collect(),
+            now_ms,
+        )
+        .into_iter()
+        .collect();
         for s in hist.iter().filter(|s| !keep.contains(&s.at_ms)) {
             if let Some(p) = &s.prov_file {
                 self.storage().remove(p)?;
@@ -301,8 +324,9 @@ impl Vault {
         }
         let live: std::collections::HashSet<i64> = hist.iter().map(|s| s.at_ms).filter(|t| keep.contains(t)).collect();
         for f in self.storage().list_under(&folder_for(note))? {
-            let orphan = f.file_name().strip_suffix(PROV_EXT).and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| !live.contains(&t));
-            if orphan {
+            let lost_its_snapshot =
+                f.file_name().strip_suffix(PROV_EXT).and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| !live.contains(&t));
+            if lost_its_snapshot {
                 self.storage().remove(&f)?;
             }
         }
@@ -311,7 +335,7 @@ impl Vault {
 
     pub(crate) fn move_history_or_tell(&self, from: &NotePath, to: &NotePath) {
         if let Err(e) = self.move_history(from, to) {
-            self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).moving(from, to, &e);
+            self.history_trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner).could_not_move(from, to, &e);
         }
     }
 
@@ -326,7 +350,7 @@ impl Vault {
             self.storage().append_line(&NotePath::new(PATHS_LOG), &line.to_string())?;
         }
         for f in files {
-            if f.file_name().starts_with(".tmp") {
+            if f.file_name().starts_with(WRITE_IN_FLIGHT_PREFIX) {
                 continue;
             }
             let bytes = match self.storage().read_bytes(&f) {
@@ -342,15 +366,15 @@ impl Vault {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct PruneTrouble {
+pub(crate) struct HistoryTrouble {
     told: std::collections::HashSet<NotePath>,
-    untold: Option<String>,
+    waiting: Option<String>,
 }
 
-impl PruneTrouble {
-    fn note(&mut self, note: &NotePath, e: &VaultError) {
-        if self.untold.is_none() && self.told.insert(note.clone()) {
-            self.untold = Some(format!(
+impl HistoryTrouble {
+    fn could_not_thin_out(&mut self, note: &NotePath, e: &VaultError) {
+        if self.waiting.is_none() && self.told.insert(note.clone()) {
+            self.waiting = Some(format!(
                 "Quire couldn't remove old versions of “{}” from its history ({e}). New versions are still kept; \
                  check that the vault's .quire/history folder can be written.",
                 note.stem()
@@ -359,14 +383,14 @@ impl PruneTrouble {
     }
 
     fn tell(&mut self, about: &NotePath, text: impl FnOnce() -> String) {
-        if self.untold.is_none() && self.told.insert(about.clone()) {
-            self.untold = Some(text());
+        if self.waiting.is_none() && self.told.insert(about.clone()) {
+            self.waiting = Some(text());
         }
     }
 
-    fn moving(&mut self, from: &NotePath, to: &NotePath, e: &VaultError) {
-        if self.untold.is_none() && self.told.insert(to.clone()) {
-            self.untold = Some(format!(
+    fn could_not_move(&mut self, from: &NotePath, to: &NotePath, e: &VaultError) {
+        if self.waiting.is_none() && self.told.insert(to.clone()) {
+            self.waiting = Some(format!(
                 "“{}” was renamed to “{}”, but Quire couldn't move all of its old versions with it ({e}). \
                  Some may still be listed under the old name; check that the vault's .quire/history folder can be written.",
                 from.stem(),
@@ -380,25 +404,27 @@ impl PruneTrouble {
 mod tests {
     use super::*;
 
-    const MIN: i64 = 60_000;
+    fn day_two_of_a_week_no_longer_pinned(now: i64) -> i64 {
+        (now - VERSIONS_AROUND_A_RECORDED_CHANGE_FOR - 10 * DAY) / WEEK * WEEK + DAY
+    }
 
     #[test]
-    fn snapshots_throttle_dedupe_and_restore() {
+    fn saves_in_one_typing_burst_keep_one_version() {
         let v = Vault::in_memory(&[("A.md", "v1")]);
         let a = NotePath::new("A.md");
         let t0 = 1_800_000_000_000;
         assert!(v.snapshot(&a, "v1", t0, false).unwrap());
-        assert!(!v.snapshot(&a, "v1", t0 + MIN, false).unwrap(), "identical content is skipped");
-        assert!(v.snapshot(&a, "v2", t0 + MIN, false).unwrap());
-        assert!(v.snapshot(&a, "v3", t0 + 2 * MIN, false).unwrap());
+        assert!(!v.snapshot(&a, "v1", t0 + MINUTE, false).unwrap(), "identical content is skipped");
+        assert!(v.snapshot(&a, "v2", t0 + MINUTE, false).unwrap());
+        assert!(v.snapshot(&a, "v3", t0 + 2 * MINUTE, false).unwrap());
         let h = v.history(&a);
-        assert_eq!(h.len(), 2);
+        assert_eq!(h.len(), 2, "a save inside the burst replaces v2");
         assert_eq!(v.read_snapshot(&h[0]).unwrap(), "v3");
         assert_eq!(v.read_snapshot(&h[1]).unwrap(), "v1");
-        assert!(v.snapshot(&a, "v4", t0 + 10 * MIN, false).unwrap());
-        assert_eq!(v.history(&a).len(), 3);
-        assert!(v.snapshot(&a, "v5", t0 + 10 * MIN + 1, true).unwrap());
-        assert_eq!(v.history(&a).len(), 4);
+        assert!(v.snapshot(&a, "v4", t0 + 10 * MINUTE, false).unwrap());
+        assert_eq!(v.history(&a).len(), 3, "a pause starts a new version");
+        assert!(v.snapshot(&a, "v5", t0 + 10 * MINUTE + 1, true).unwrap());
+        assert_eq!(v.history(&a).len(), 4, "a forced snapshot never replaces");
         assert!(v.notes().unwrap().iter().all(|p| !p.as_str().starts_with(".quire")));
     }
 
@@ -409,17 +435,17 @@ mod tests {
         let t0 = 1_800_000_000_000;
         let prov = serde_json::json!({"format": 1, "actor": {"kind": "agent", "id": "mcp:claude-code"}});
         assert!(v.snapshot(&a, "v1", t0, false).unwrap());
-        assert!(v.snapshot(&a, "human edit", t0 + MIN, false).unwrap());
-        assert!(v.snapshot_with(&a, "agent edit", t0 + MIN + 10, true, Some(&prov)).unwrap());
-        assert!(v.snapshot(&a, "human again", t0 + MIN + 20, false).unwrap());
-        assert!(v.snapshot(&a, "human again, more", t0 + MIN + 30, false).unwrap());
+        assert!(v.snapshot(&a, "human edit", t0 + MINUTE, false).unwrap());
+        assert!(v.snapshot_with(&a, "agent edit", t0 + MINUTE + 10, true, Some(&prov)).unwrap());
+        assert!(v.snapshot(&a, "human again", t0 + MINUTE + 20, false).unwrap());
+        assert!(v.snapshot(&a, "human again, more", t0 + MINUTE + 30, false).unwrap());
         let h = v.history(&a);
         let texts: Vec<String> = h.iter().map(|s| v.read_snapshot(s).unwrap()).collect();
         assert_eq!(texts, ["human again, more", "agent edit", "human edit", "v1"]);
         assert_eq!(v.read_provenance(&h[1]), Some(prov.clone()));
         assert!(h[0].prov_file.is_none() && h[2].prov_file.is_none());
-        assert!(v.snapshot_with(&a, "job edit", t0 + MIN + 40, false, Some(&prov)).unwrap());
-        assert_eq!(v.history(&a).len(), 5);
+        assert!(v.snapshot_with(&a, "job edit", t0 + MINUTE + 40, false, Some(&prov)).unwrap());
+        assert_eq!(v.history(&a).len(), 5, "one with provenance never replaces a typing save");
     }
 
     #[test]
@@ -428,11 +454,11 @@ mod tests {
         let a = NotePath::new("A.md");
         let now = 1_800_000_000_000;
         let prov = serde_json::json!({"format": 1});
-        let old = (now - 100 * DAY) / (7 * DAY) * (7 * DAY) + DAY;
+        let old = day_two_of_a_week_no_longer_pinned(now);
         v.snapshot_with(&a, "old 1", old, true, Some(&prov)).unwrap();
         v.snapshot_with(&a, "old 2", old + HOUR, true, Some(&prov)).unwrap();
         let folder = folder_for(&a);
-        v.storage().write_bytes_atomic(&NotePath::new(format!("{folder}/123.prov.json")), b"{}").unwrap();
+        v.storage().write_bytes_atomic(&NotePath::new(format!("{folder}/123{PROV_EXT}")), b"{}").unwrap();
         v.snapshot(&a, "new", now, true).unwrap();
         let files: Vec<String> = v.storage().list_under(&folder).unwrap().iter().map(|f| f.file_name().to_string()).collect();
         let provs = files.iter().filter(|f| f.ends_with(PROV_EXT)).count();
@@ -457,8 +483,8 @@ mod tests {
     #[test]
     fn retention_thins_old_versions() {
         let now = 1_800_000_000_000;
-        let times: Vec<i64> = (0..60 * 24 * 6).map(|i| now - i * 10 * MIN).collect();
-        let kept = retained(times, now);
+        let every_ten_minutes_for_60_days: Vec<i64> = (0..60 * DAY / (10 * MINUTE)).map(|i| now - i * 10 * MINUTE).collect();
+        let kept = retained(every_ten_minutes_for_60_days, now);
         assert!(kept.len() <= MAX_SNAPSHOTS);
         assert!(kept.iter().filter(|t| now - **t < HOUR).count() >= 6, "recent ones all kept");
         assert!(kept.iter().any(|t| now - t > 40 * DAY), "weekly ones survive");
@@ -470,18 +496,18 @@ mod tests {
         let a = NotePath::new("A.md");
         let day = 1_800_000_000_000 / DAY * DAY;
         let prov = serde_json::json!({"format": 1, "actor": {"kind": "agent", "id": "mcp:claude-code"}});
-        let (before, agent, human) = (day + 14 * HOUR + 4 * MIN + 59_000, day + 14 * HOUR + 5 * MIN, day + 14 * HOUR + 30 * MIN);
+        let (before, agent, human) = (day + 14 * HOUR + 4 * MINUTE + 59_000, day + 14 * HOUR + 5 * MINUTE, day + 14 * HOUR + 30 * MINUTE);
         v.snapshot(&a, "before", before, true).unwrap();
         v.snapshot_with(&a, "agent", agent, true, Some(&prov)).unwrap();
         v.snapshot(&a, "human", human, true).unwrap();
         for later in [day + DAY + 10 * HOUR, day + 40 * DAY] {
             v.snapshot(&a, &format!("later {later}"), later, true).unwrap();
             let kept: Vec<i64> = v.history(&a).iter().map(|s| s.at_ms).collect();
-            assert!(kept.contains(&before) && kept.contains(&agent), "{kept:?}");
+            assert!(kept.contains(&before) && kept.contains(&agent), "an undo needs both: {kept:?}");
         }
         v.snapshot(&a, "much later", day + 200 * DAY, true).unwrap();
         let kept: Vec<i64> = v.history(&a).iter().map(|s| s.at_ms).collect();
-        assert!(!kept.contains(&before), "{kept:?}");
+        assert!(!kept.contains(&before), "thinned once the pinning time is over: {kept:?}");
     }
 
     #[test]
@@ -492,7 +518,7 @@ mod tests {
         v.snapshot(&a, "old", now - DAY, true).unwrap();
         v.snapshot(&a, "from a clock a day ahead", now + DAY, true).unwrap();
         for (i, t) in ["one", "two", "three"].iter().enumerate() {
-            v.snapshot(&a, t, now + i as i64 * 10 * MIN, false).unwrap();
+            v.snapshot(&a, t, now + i as i64 * 10 * MINUTE, false).unwrap();
         }
         let texts: Vec<String> = v.history(&a).iter().map(|s| v.read_snapshot(s).unwrap()).collect();
         assert!(texts.contains(&"from a clock a day ahead".to_string()), "{texts:?}");
@@ -539,7 +565,7 @@ mod tests {
         let v = Vault::new(std::sync::Arc::new(NoRemove(crate::MemFs::new())));
         let a = NotePath::new("A.md");
         let now = 1_800_000_000_000;
-        let old = (now - 100 * DAY) / (7 * DAY) * (7 * DAY) + DAY;
+        let old = day_two_of_a_week_no_longer_pinned(now);
         v.snapshot(&a, "old 1", old, true).unwrap();
         v.snapshot(&a, "old 2", old + HOUR, true).unwrap();
         assert!(v.snapshot(&a, "new", now, true).unwrap(), "kept although thinning failed");
@@ -552,17 +578,17 @@ mod tests {
 
     #[test]
     fn a_second_trouble_waits_its_turn() {
-        let mut t = PruneTrouble::default();
+        let mut t = HistoryTrouble::default();
         let (a, ledger) = (NotePath::new("A.md"), NotePath::new(".quire/ledger"));
         t.tell(&a, || "version".into());
         t.tell(&ledger, || "ledger".into());
-        assert_eq!(t.untold.take().as_deref(), Some("version"));
+        assert_eq!(t.waiting.take().as_deref(), Some("version"));
         t.tell(&a, || "version again".into());
         t.tell(&ledger, || "ledger".into());
-        assert_eq!(t.untold.take().as_deref(), Some("ledger"));
+        assert_eq!(t.waiting.take().as_deref(), Some("ledger"));
         t.tell(&a, || "version again".into());
         t.tell(&ledger, || "ledger again".into());
-        assert_eq!(t.untold.take(), None, "each is told once");
+        assert_eq!(t.waiting.take(), None, "each is told once");
     }
 
     #[test]

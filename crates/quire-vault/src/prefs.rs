@@ -144,7 +144,7 @@ impl VaultPrefs {
     }
 }
 
-fn plain(v: &toml_edit::Value) -> Option<toml::Value> {
+fn what_it_says(v: &toml_edit::Value) -> Option<toml::Value> {
     let mut t: toml::Table = toml::from_str(&format!("v = {v}")).ok()?;
     t.remove("v")
 }
@@ -161,12 +161,13 @@ fn merge_table(old: &mut dyn toml_edit::TableLike, new: &dyn toml_edit::TableLik
                 continue;
             }
             if let (Item::Value(ov), Item::Value(nv)) = (&mut *o, item) {
-                if plain(ov).is_some_and(|a| plain(nv).is_some_and(|b| a == b)) {
+                let says_the_same = what_it_says(ov).is_some_and(|a| what_it_says(nv).is_some_and(|b| a == b));
+                if says_the_same {
                     continue;
                 }
-                let mut nv = nv.clone();
-                *nv.decor_mut() = ov.decor().clone();
-                *ov = nv;
+                let mut with_old_trailing_comment = nv.clone();
+                *with_old_trailing_comment.decor_mut() = ov.decor().clone();
+                *ov = with_old_trailing_comment;
                 continue;
             }
             *o = item.clone();
@@ -227,7 +228,7 @@ level = 3
     }
 
     #[test]
-    fn missing_bad_and_newer_files() {
+    fn a_file_that_cant_be_understood_is_read_as_far_as_possible_and_never_written_over() {
         let v = Vault::in_memory(&[]);
         let p = VaultPrefs::load(&v);
         assert_eq!(p.format(), 1);
@@ -270,7 +271,7 @@ level = 3
     }
 
     #[test]
-    fn sections_copy_from_another_vault() {
+    fn portable_sections_copy_from_another_vault_and_the_others_only_when_named() {
         let from = VaultPrefs::parse(
             "format = 1\n[periodic.daily]\nfolder = \"Journal\"\n[tags.colors]\nwork = \"#ff0000\"\n[order]\n\"P/\" = [\"a.md\"]\n",
         )

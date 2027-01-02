@@ -17,6 +17,20 @@ use quire_base::path::Rule;
 use crate::changes::FileHash;
 use crate::{NotePath, Result, VaultError, io_err};
 
+#[cfg(unix)]
+const NEW_NOTE_MODE: u32 = 0o644;
+const TRASH: &str = ".trash";
+const MOST_NAMES_TRIED_IN_THE_TRASH: usize = 10_000;
+const LONGEST_FILE_NAME: usize = 255;
+const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
+const LONGEST_RETRY_WAIT: Duration = Duration::from_millis(50);
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+pub(crate) const UNKNOWN_MTIME: u64 = 0;
+
+pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+}
+
 pub(crate) fn is_hidden(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules")
 }
@@ -29,7 +43,7 @@ pub struct FileStat {
 
 impl FileStat {
     pub fn nanos(t: SystemTime) -> u64 {
-        t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        t.duration_since(SystemTime::UNIX_EPOCH).map_or(UNKNOWN_MTIME, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
     }
 }
 
@@ -45,9 +59,7 @@ pub trait Storage: Send + Sync {
     }
     fn write_bytes_atomic(&self, path: &NotePath, bytes: &[u8]) -> Result<()>;
     fn read(&self, path: &NotePath) -> Result<String> {
-        let bytes = self.read_bytes(path)?;
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        Ok(decode(&self.read_bytes(path)?).into_owned())
     }
     fn write_atomic(&self, path: &NotePath, contents: &str) -> Result<()> {
         self.write_bytes_atomic(path, contents.as_bytes())
@@ -104,7 +116,7 @@ fn read_if_exists(s: &(impl Storage + ?Sized), path: &NotePath) -> Result<Option
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
+    String::from_utf8_lossy(without_bom(bytes))
 }
 
 static WRITES: Mutex<()> = Mutex::new(());
@@ -113,11 +125,23 @@ fn one_write_at_a_time() -> MutexGuard<'static, ()> {
     WRITES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Debug, Default)]
+struct Unopenable {
+    told: std::collections::HashSet<String>,
+    notice: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    PathsOnly,
+    WithSizeAndTime,
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalFs {
     root: PathBuf,
     locked: std::sync::Arc<RwLock<Vec<String>>>,
-    unopenable: std::sync::Arc<Mutex<(std::collections::HashSet<String>, Option<String>)>>,
+    unopenable: std::sync::Arc<Mutex<Unopenable>>,
 }
 
 impl LocalFs {
@@ -141,12 +165,12 @@ impl LocalFs {
 
     fn walk(&self, dir: &Path, out: &mut Vec<NotePath>, vanished: &mut Vec<String>) -> Result<()> {
         let mut found = Vec::new();
-        self.walk_stat(dir, false, &mut found, vanished)?;
+        self.walk_stat(dir, Walk::PathsOnly, &mut found, vanished)?;
         out.extend(found.into_iter().map(|(p, _)| p));
         Ok(())
     }
 
-    fn walk_stat(&self, dir: &Path, stat: bool, out: &mut Vec<(NotePath, Option<FileStat>)>, vanished: &mut Vec<String>) -> Result<()> {
+    fn walk_stat(&self, dir: &Path, walk: Walk, out: &mut Vec<(NotePath, Option<FileStat>)>, vanished: &mut Vec<String>) -> Result<()> {
         let rel_of = |p: &Path| p.strip_prefix(&self.root).map_or_default(|r| r.to_string_lossy().replace('\\', "/"));
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,
@@ -178,11 +202,11 @@ impl LocalFs {
                 reason = "a symlinked note or folder is skipped, as the watcher and sync skip it: it could point outside the vault"
             )]
             if ft.is_dir() {
-                self.walk_stat(&path, stat, out, vanished)?;
+                self.walk_stat(&path, walk, out, vanished)?;
             } else if ft.is_file() {
-                let st = if stat {
+                let st = if walk == Walk::WithSizeAndTime {
                     match entry.metadata() {
-                        Ok(m) => Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(0, FileStat::nanos) }),
+                        Ok(m) => Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(UNKNOWN_MTIME, FileStat::nanos) }),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             vanished.push(rel);
                             continue;
@@ -209,7 +233,7 @@ impl LocalFs {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&abs).map_or(0o644, |m| m.permissions().mode());
+            let mode = std::fs::metadata(&abs).map_or(NEW_NOTE_MODE, |m| m.permissions().mode());
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "best effort: the text is written either way, only with the temporary file's mode"
@@ -243,14 +267,14 @@ impl LocalFs {
 
     fn tell_unopenable(&self, folders: &[String]) {
         let mut st = self.unopenable.lock().unwrap_or_else(PoisonError::into_inner);
-        let new: Vec<&String> = folders.iter().filter(|f| !st.0.contains(*f)).collect();
+        let new: Vec<&String> = folders.iter().filter(|f| !st.told.contains(*f)).collect();
         if !new.is_empty() {
             let names = new.iter().map(|f| format!("{f}/")).collect::<Vec<_>>().join(", ");
-            st.1 = Some(format!(
+            st.notice = Some(format!(
                 "Quire can't open {names} in this vault (a name this system can't use, such as one ending in a space or a dot, \
                  or a drive that isn't there), so the notes in it are left out. Rename it with another program, or move it out of the vault."
             ));
-            st.0.extend(new.into_iter().cloned());
+            st.told.extend(new.into_iter().cloned());
         }
     }
 
@@ -273,21 +297,21 @@ impl LocalFs {
 
     fn move_to_trash_stamped(&self, path: &NotePath, stamp: &str) -> std::io::Result<()> {
         let src = self.abs(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
-        let dir = self.root.join(".trash");
+        let dir = self.root.join(TRASH);
         std::fs::create_dir_all(&dir)?;
         let mut n = 1;
-        let dest = loop {
+        let claimed = loop {
             let dest = dir.join(trash_name(stamp, path.file_name(), n));
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
                 Ok(_) => break dest,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < MOST_NAMES_TRIED_IN_THE_TRASH => n += 1,
                 Err(e) => return Err(e),
             }
         };
-        let r = std::fs::rename(&src, &dest);
+        let r = std::fs::rename(&src, &claimed);
         if r.is_err() {
             #[expect(clippy::let_underscore_must_use, reason = "cleanup after a failed rename; the rename's error is returned")]
-            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(&claimed);
         }
         r
     }
@@ -320,7 +344,8 @@ fn stable_listing<T: Listed>(
             return Ok(out);
         }
         vanished.sort();
-        if last.as_ref().is_some_and(|(o, v)| same_paths(o, &out) && *v == vanished) {
+        let can_never_be_opened = last.as_ref().is_some_and(|(o, v)| same_paths(o, &out) && *v == vanished);
+        if can_never_be_opened {
             unopenable(&vanished);
             return Ok(out);
         }
@@ -361,15 +386,13 @@ fn trash_name(stamp: &str, name: &str, n: usize) -> String {
         _ => (name, String::new()),
     };
     let suffix = if n <= 1 { String::new() } else { format!(" ({n})") };
-    let room = TRASH_NAME_MAX.saturating_sub(stamp.len() + 1 + suffix.len() + ext.len());
+    let room = LONGEST_FILE_NAME.saturating_sub(stamp.len() + 1 + suffix.len() + ext.len());
     let mut cut = stem.len().min(room);
     while !stem.is_char_boundary(cut) {
         cut -= 1;
     }
     format!("{stamp} {}{suffix}{ext}", &stem[..cut])
 }
-
-const TRASH_NAME_MAX: usize = 255;
 
 type Still<'a> = dyn Fn(Option<&[u8]>) -> bool + 'a;
 
@@ -380,7 +403,7 @@ enum Step<T> {
 
 fn retry_unlocked<T>(mut op: impl FnMut() -> Result<Step<T>>) -> Result<T> {
     let start = Instant::now();
-    let mut wait = Duration::from_millis(5);
+    let mut wait = FIRST_RETRY_WAIT;
     loop {
         let step = {
             let _one = one_write_at_a_time();
@@ -390,7 +413,7 @@ fn retry_unlocked<T>(mut op: impl FnMut() -> Result<Step<T>>) -> Result<T> {
             Step::Done(t) => return Ok(t),
             Step::Busy(_) if start.elapsed() + wait <= REPLACE_PATIENCE => {
                 std::thread::sleep(wait);
-                wait = (wait * 2).min(Duration::from_millis(50));
+                wait = (wait * 2).min(LONGEST_RETRY_WAIT);
             }
             Step::Busy(e) => return Err(e),
         }
@@ -418,7 +441,7 @@ impl Storage for LocalFs {
         stable_listing(
             |vanished| {
                 let mut out = Vec::new();
-                self.walk_stat(&self.root, true, &mut out, vanished)?;
+                self.walk_stat(&self.root, Walk::WithSizeAndTime, &mut out, vanished)?;
                 out.sort_by(|a, b| a.0.cmp(&b.0));
                 Ok(out)
             },
@@ -427,7 +450,7 @@ impl Storage for LocalFs {
     }
 
     fn take_listing_notice(&self) -> Option<String> {
-        self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).1.take()
+        self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).notice.take()
     }
 
     fn read_bytes(&self, path: &NotePath) -> Result<Vec<u8>> {
@@ -541,7 +564,7 @@ impl Storage for LocalFs {
         buf.push_str(line);
         buf.push('\n');
         let written = f.write_all(buf.as_bytes()).map_err(io_err(path.to_string()));
-        #[expect(clippy::let_underscore_must_use, reason = "closing the file below releases the lock anyway")]
+        #[expect(clippy::let_underscore_must_use, reason = "closing the file, next, releases the lock anyway")]
         let _ = f.unlock();
         written
     }
@@ -551,7 +574,7 @@ impl Storage for LocalFs {
 pub struct SingleFile {
     local: LocalFs,
     name: NotePath,
-    side: MemFs,
+    app_data: MemFs,
 }
 
 impl SingleFile {
@@ -563,7 +586,7 @@ impl SingleFile {
         let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
             return Err(VaultError::InvalidName(file.display().to_string()));
         };
-        Ok(Self { local: LocalFs::new(dir)?, name: NotePath::new(name.to_string_lossy()), side: MemFs::new() })
+        Ok(Self { local: LocalFs::new(dir)?, name: NotePath::new(name.to_string_lossy()), app_data: MemFs::new() })
     }
 
     pub fn note(&self) -> NotePath {
@@ -605,7 +628,10 @@ impl Storage for SingleFile {
     fn list_stat(&self) -> Result<Vec<(NotePath, Option<FileStat>)>> {
         let abs = self.local.abs(&self.name)?;
         match std::fs::metadata(&abs) {
-            Ok(m) => Ok(vec![(self.name.clone(), Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(0, FileStat::nanos) }))]),
+            Ok(m) => Ok(vec![(
+                self.name.clone(),
+                Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(UNKNOWN_MTIME, FileStat::nanos) }),
+            )]),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(io_err(self.name.to_string())(e)),
         }
@@ -615,7 +641,7 @@ impl Storage for SingleFile {
         if self.is_main(path) {
             return self.local.read_bytes(path);
         }
-        match self.side.read_bytes(path) {
+        match self.app_data.read_bytes(path) {
             Err(VaultError::NotFound(_)) if self.on_disk(path) => self.local.read_bytes(path),
             r => r,
         }
@@ -625,7 +651,7 @@ impl Storage for SingleFile {
         if self.is_main(path) {
             self.local.write_bytes_atomic(path, contents)
         } else if Self::is_app(path) {
-            self.side.write_bytes_atomic(path, contents)
+            self.app_data.write_bytes_atomic(path, contents)
         } else {
             Err(Self::refuse(path, "make other files"))
         }
@@ -635,26 +661,26 @@ impl Storage for SingleFile {
         if self.is_main(path) {
             self.local.write_bytes_if(path, still, bytes)
         } else if Self::is_app(path) {
-            self.side.write_bytes_if(path, still, bytes)
+            self.app_data.write_bytes_if(path, still, bytes)
         } else {
             Err(Self::refuse(path, "make other files"))
         }
     }
 
     fn rename(&self, from: &NotePath, to: &NotePath) -> Result<()> {
-        if Self::is_app(from) && Self::is_app(to) { self.side.rename(from, to) } else { Err(Self::refuse(from, "rename or move it")) }
+        if Self::is_app(from) && Self::is_app(to) { self.app_data.rename(from, to) } else { Err(Self::refuse(from, "rename or move it")) }
     }
 
     fn trash(&self, path: &NotePath) -> Result<()> {
-        if Self::is_app(path) { self.side.trash(path) } else { Err(Self::refuse(path, "delete it")) }
+        if Self::is_app(path) { self.app_data.trash(path) } else { Err(Self::refuse(path, "delete it")) }
     }
 
     fn exists(&self, path: &NotePath) -> bool {
-        self.side.exists(path) || (self.on_disk(path) && self.local.exists(path))
+        self.app_data.exists(path) || (self.on_disk(path) && self.local.exists(path))
     }
 
     fn modified(&self, path: &NotePath) -> Result<SystemTime> {
-        if self.on_disk(path) { self.local.modified(path) } else { self.side.modified(path) }
+        if self.on_disk(path) { self.local.modified(path) } else { self.app_data.modified(path) }
     }
 
     fn absolute(&self, path: &NotePath) -> Option<PathBuf> {
@@ -662,15 +688,15 @@ impl Storage for SingleFile {
     }
 
     fn list_under(&self, folder: &str) -> Result<Vec<NotePath>> {
-        if folder.starts_with('.') { self.side.list_under(folder) } else { Ok(Vec::new()) }
+        if folder.starts_with('.') { self.app_data.list_under(folder) } else { Ok(Vec::new()) }
     }
 
     fn remove(&self, path: &NotePath) -> Result<()> {
-        if Self::is_app(path) { self.side.remove(path) } else { Err(Self::refuse(path, "delete files")) }
+        if Self::is_app(path) { self.app_data.remove(path) } else { Err(Self::refuse(path, "delete files")) }
     }
 
     fn append_line(&self, path: &NotePath, line: &str) -> Result<()> {
-        if Self::is_app(path) { self.side.append_line(path, line) } else { Err(Self::refuse(path, "write to other files")) }
+        if Self::is_app(path) { self.app_data.append_line(path, line) } else { Err(Self::refuse(path, "write to other files")) }
     }
 }
 
@@ -824,7 +850,7 @@ mod tests {
             assert!(fs.write_atomic(&NotePath::new(p), "x").is_err(), "{p}");
         }
         for p in ["\\\\server\\share\\x.md", "/etc/x.md"] {
-            assert!(fs.absolute(&NotePath::new(p)).unwrap().starts_with(fs.root()), "{p}");
+            assert!(fs.absolute(&NotePath::new(p)).unwrap().starts_with(fs.root()), "read as a path inside the vault: {p}");
         }
         assert!(quire_base::path::leaves_root("/etc/passwd") && quire_base::path::leaves_root("\\x"));
         assert!(!quire_base::path::leaves_root("Meeting: notes.md") && !quire_base::path::leaves_root("a/C:/x.md"));
@@ -887,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_and_its_write_are_one_step_against_other_writes() {
+    fn no_line_is_lost_when_many_threads_check_then_write() {
         let dir = tempfile::tempdir().unwrap();
         let fs = std::sync::Arc::new(LocalFs::new(dir.path()).unwrap());
         let p = NotePath::new("Log.md");
@@ -952,7 +978,7 @@ mod tests {
             assert!(all.iter().any(|(_, t)| *t == format!("readme {i}")), "readme {i}: {all:?}");
         }
         assert!(fs.trash(&NotePath::new("missing.md")).is_err());
-        assert_eq!(trash_of(fs.root()).len(), 42);
+        assert_eq!(trash_of(fs.root()).len(), 42, "the name claimed for it is given back");
         assert_eq!(trash_name("s", "README", 3), "s README (3)");
         assert_eq!(trash_name("s", ".env", 2), "s .env (2)");
     }
@@ -977,7 +1003,7 @@ mod tests {
     #[test]
     fn the_trash_is_safe_from_several_writers_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (LocalFs::new(dir.path()).unwrap(), LocalFs::new(dir.path()).unwrap());
+        let [a, b] = [(); 2].map(|()| LocalFs::new(dir.path()).unwrap());
         for i in 0..20 {
             a.write_atomic(&NotePath::new(format!("a{i}/x.md").as_str()), &format!("a{i}")).unwrap();
             b.write_atomic(&NotePath::new(format!("b{i}/x.md").as_str()), &format!("b{i}")).unwrap();
@@ -1018,27 +1044,32 @@ mod tests {
         };
         let start = Instant::now();
         let r: Result<()> = retry_unlocked(|| {
-            assert!(WRITES.try_lock().is_err());
+            assert!(WRITES.try_lock().is_err(), "held for each try");
             Ok(Step::Busy(VaultError::NotFound("blocked".into())))
         });
         let took = start.elapsed();
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         t.join().unwrap();
         assert!(r.is_err());
-        assert!(took >= Duration::from_millis(200) && took < REPLACE_PATIENCE * 3, "{took:?}");
+        let wide_enough_for_a_ci_runner_that_oversleeps = REPLACE_PATIENCE * 3;
+        assert!(
+            took >= Duration::from_millis(200) && took < wide_enough_for_a_ci_runner_that_oversleeps,
+            "one bound, not one per try: {took:?}"
+        );
         assert!(free_while_waiting.load(std::sync::atomic::Ordering::SeqCst) > 5, "the lock was free while waiting");
-        let denied = std::io::Error::from_raw_os_error(5);
-        assert!(!is_read_busy(&denied));
-        assert_eq!(is_read_busy(&std::io::Error::from_raw_os_error(32)), cfg!(windows));
+        let (access_denied, sharing_violation) = (std::io::Error::from_raw_os_error(5), std::io::Error::from_raw_os_error(32));
+        assert!(!is_read_busy(&access_denied));
+        assert_eq!(is_read_busy(&sharing_violation), cfg!(windows));
     }
 
     #[test]
     fn a_failed_replace_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("dest/inside")).unwrap();
+        let a_folder_no_file_can_replace = dir.path().join("dest");
+        std::fs::create_dir_all(a_folder_no_file_can_replace.join("inside")).unwrap();
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         tmp.write_all(b"x").unwrap();
-        assert!(crate::replace_file(tmp, &dir.path().join("dest")).is_err());
+        assert!(crate::replace_file(tmp, &a_folder_no_file_can_replace).is_err());
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, ["dest"], "{names:?}");
         let fs = LocalFs::new(dir.path().join("v")).unwrap();
@@ -1046,13 +1077,14 @@ mod tests {
         fs.write_atomic(&p, "one").unwrap();
         assert!(!fs.write_bytes_if(&p, &|now| now.is_none(), b"two").unwrap());
         let names: Vec<_> = std::fs::read_dir(fs.root()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(names, ["A.md"], "{names:?}");
+        assert_eq!(names, ["A.md"], "a failed check drops its prepared file: {names:?}");
     }
 
     #[cfg(windows)]
     #[test]
     fn replacing_a_file_that_is_open_for_reading() {
         use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_BUT_NOT_DELETE: u32 = 1;
         let dir = tempfile::tempdir().unwrap();
         let fs = LocalFs::new(dir.path()).unwrap();
         let p = NotePath::new("Open.md");
@@ -1062,7 +1094,7 @@ mod tests {
         fs.write_atomic(&p, "two").unwrap();
         drop(held);
         assert_eq!(fs.read(&p).unwrap(), "two");
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&abs).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_BUT_NOT_DELETE).open(&abs).unwrap();
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             drop(held);
@@ -1070,7 +1102,7 @@ mod tests {
         fs.write_atomic(&p, "three").unwrap();
         t.join().unwrap();
         assert_eq!(fs.read(&p).unwrap(), "three");
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&abs).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_BUT_NOT_DELETE).open(&abs).unwrap();
         let start = Instant::now();
         assert!(fs.write_atomic(&p, "four").is_err());
         assert!(start.elapsed() < Duration::from_secs(2));
@@ -1090,7 +1122,10 @@ mod tests {
         fs.write_atomic(&NotePath::new("other.md"), "y").unwrap();
         fs.rename(&a, &b).unwrap();
         assert_eq!(fs.list().unwrap(), [b.clone(), NotePath::new("other.md")]);
-        assert!(matches!(fs.rename(&NotePath::new("other.md"), &NotePath::new("MEETING.md")), Err(VaultError::Exists(_))));
+        assert!(
+            matches!(fs.rename(&NotePath::new("other.md"), &NotePath::new("MEETING.md")), Err(VaultError::Exists(_))),
+            "another file has that name"
+        );
     }
 
     #[test]
@@ -1108,8 +1143,8 @@ mod tests {
 
     #[test]
     fn list_stat_lists_what_list_lists_with_sizes_and_times() {
-        struct Plain(MemFs);
-        impl Storage for Plain {
+        struct WithoutItsOwnListStat(MemFs);
+        impl Storage for WithoutItsOwnListStat {
             fn list(&self) -> Result<Vec<NotePath>> {
                 self.0.list()
             }
@@ -1156,7 +1191,7 @@ mod tests {
         let got = mem.list_stat().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1.map(|s| s.size), Some(3));
-        assert_eq!(Plain(mem).list_stat().unwrap(), [(NotePath::new("a.md"), None)]);
+        assert_eq!(WithoutItsOwnListStat(mem).list_stat().unwrap(), [(NotePath::new("a.md"), None)]);
         let single = SingleFile::open(&dir.path().join("a.md")).unwrap();
         let got = single.list_stat().unwrap();
         assert_eq!(got.len(), 1);
@@ -1183,7 +1218,7 @@ mod tests {
             },
             none,
         );
-        assert_eq!((got.unwrap(), tries), (vec![NotePath::new("Projects/a.md")], 2));
+        assert_eq!((got.unwrap(), tries), (vec![NotePath::new("Projects/a.md")], 2), "the second walk sees the new name");
         let mut tries = 0;
         let got = stable_listing(
             |v| {
@@ -1193,7 +1228,7 @@ mod tests {
             },
             none,
         );
-        assert!(tries == LIST_TRIES && got.as_ref().is_err_and(|e| e.to_string().contains("Work 3")), "{got:?}");
+        assert!(tries == LIST_TRIES && got.as_ref().is_err_and(|e| e.to_string().contains("Work 3")), "never a short listing: {got:?}");
         let mut told = Vec::new();
         let got = stable_listing(
             |v| {
@@ -1202,7 +1237,7 @@ mod tests {
             },
             |f| told.extend_from_slice(f),
         );
-        assert_eq!((got.unwrap(), told), (vec![NotePath::new("Keep/a.md")], vec!["Bad. ".to_string()]));
+        assert_eq!((got.unwrap(), told), (vec![NotePath::new("Keep/a.md")], vec!["Bad. ".to_string()]), "left out, and told");
         assert_eq!(fs.list().unwrap(), [NotePath::new("Keep/a.md")]);
         assert!(fs.take_listing_notice().is_none());
         std::fs::remove_dir_all(fs.root()).unwrap();

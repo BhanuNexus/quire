@@ -70,10 +70,13 @@ impl<'de> serde::Deserialize<'de> for NotePath {
     }
 }
 
+const INVALID_IN_A_FILE_NAME_ON_SOME_SYSTEM: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+const BREAKS_A_WIKILINK: [char; 5] = ['[', ']', '#', '|', '^'];
+
 pub fn sanitize_title(title: &str) -> String {
     let cleaned: String = title
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '[' | ']' | '#' | '^') { ' ' } else { c })
+        .map(|c| if INVALID_IN_A_FILE_NAME_ON_SOME_SYSTEM.contains(&c) || BREAKS_A_WIKILINK.contains(&c) { ' ' } else { c })
         .filter(|c| !c.is_control())
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -95,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes() {
+    fn a_title_loses_what_breaks_file_names_and_wikilinks() {
         assert_eq!(sanitize_title("  What? A/B: [test] #1  "), "What A B test 1");
         assert_eq!(sanitize_title(".."), "");
     }

@@ -5,55 +5,67 @@ locked (encrypted) folders. It never draws, never uses the network and never ind
 Depends on: quire-base, quire-markdown. Used by: quire-agent, quire-app, quire-import, quire-index, quire-intel,
 quire-pdf, quire-spell. Edition: both (P5).
 
-## Invariants
+## Notes and storage (`vault.rs`, `storage.rs`)
 - A write changes only the bytes it means to (P1). [review only; round-trip tests sit beside each editor in quire-markdown]
 - Every vault file is written through `Storage`: `write_bytes_atomic` for new content, `write_bytes_if` (compare-and-swap)
-  whenever the new bytes depend on what you read (`Vault::write_if` wraps it). [lint] `clippy.toml` bans `fs::write`,
-  `fs::rename`, `File::create` and `persist`; `storage.rs` is the one module with an `#![expect]` for them.
-- A listing that fails is an error, never an empty vault: sync turns notes it cannot see into deletes. `LocalFs::list`
-  walks again up to `LIST_TRIES` (3) times, then fails naming the folder.
-  [test] `a_listing_that_lost_a_folder_is_retried_then_refused` (`storage.rs`)
+  when the new bytes depend on what you read (`Vault::write_if` wraps it). Other programs can't be held off. [lint] `clippy.toml`
+- The bytes are written and flushed before the process-wide write lock is taken, and a busy file is waited for without it,
+  so a slow disk holds up nobody. [test] `a_blocked_write_waits_without_the_write_lock_and_within_one_bound`
+- The check for locked folders runs again under that lock: a key file may have arrived since. [review only]
+- A listing that fails is an error, never an empty vault: sync turns notes it cannot see into deletes. A folder that vanished
+  is listed again. One that can never be opened (on Windows a name ending in a dot or a space) is left out, with a notice.
+  [test] `a_listing_that_lost_a_folder_is_retried_then_refused`
+- Links are never followed: a symlinked note or folder could point outside the vault. Read a note named by an event or an
+  agent with `Vault::read_regular`, which checks before and after the read. [test] `changes_to_links_become_removals`
+- A rename or move reads every note before it changes anything, so a failed read leaves the vault as it was. [review only]
+- `trash` never replaces a file trashed in the same second: the name is claimed with an empty file first.
+  [test] `the_trash_never_replaces_a_file_trashed_in_the_same_second`. `remove` is for app data and plain originals.
+- A saved note keeps its file mode; a new one gets 0644, not the temporary file's 0600. [test] `local_fs_round_trip`
+- `append_line` opens the log for reading too: Windows can't lock an append-only handle. [review only]
+- A path leaving the root is refused by `LocalFs::abs`. The hidden-folder test is `storage::is_hidden`, the one copy.
+  [test] `local_fs_refuses_drive_and_rooted_paths`
+- `SingleFile` scans no folder, makes no `.quire/` and writes only its file; app data stays in memory. [review only]
+
+## Locked folders (`lock/`, `locked.rs`)
+The rules, the format and the order of each conversion: `docs/formats/locked-folders.md`. In short:
 - Notes in a locked folder are never in `Vault::notes`, never written as plain text, and their keys live in memory only.
-  The header of `lock/mod.rs` has the rules. [test] `lock/tests.rs`, for example
-  `deleting_the_key_file_never_turns_a_locked_folder_plain`
-- A key change always leaves a way in: `begin_change_key` returns the new recovery key before any file changes, and a new
-  change first finishes files left under the previous key. [test] `a_key_change_that_stops_anywhere_always_leaves_a_way_in`,
-  `a_new_key_change_first_finishes_files_left_under_the_previous_key`
-- Saves racing a conversion are kept: lock and unlock write over the copy they read, by compare-and-swap.
-  [test] `a_save_during_locking_is_kept`
-- `trash` and `trash_if` move a note to `.trash/` and never replace a file trashed in the same second.
-  [test] `the_trash_never_replaces_a_file_trashed_in_the_same_second`. `remove` is for app data (pruned history), never notes.
-- A snapshot written by someone other than the person typing has a provenance file and a typing save never replaces it
-  (`history.rs` header). Format: `docs/formats/provenance.md`. [review only]
-- A path leaving the root is refused by `LocalFs::abs` (`quire_base::path::Rule::InsideRoot`). The hidden-folder test is
-  `storage::is_hidden`, the one copy; do not write another. [test] `local_fs_refuses_drive_and_rooted_paths`
+  [test] `deleting_the_key_file_never_turns_a_locked_folder_plain`, `a_key_changed_elsewhere_is_not_used_to_write`
+- `X.qenc` is the note; a plain `X` beside it is a conflict, never read or written over.
+  [test] `a_plain_file_planted_next_to_an_encrypted_note_never_replaces_it`
+- A key change always leaves a way in, and a new one first finishes files left under the previous key. [test]
+  `a_key_change_that_stops_anywhere_always_leaves_a_way_in`, `a_new_key_change_first_finishes_files_left_under_the_previous_key`
+- Saves racing a conversion are kept, by compare-and-swap over the copy that was read. [test] `a_save_during_locking_is_kept`
+- Keys in `KeyRing` are boxed, so a growing list leaves no copy in freed memory. Wipe every derived key. [review only]
+- The `weak-kdf` feature accepts the tests' fast Argon2id settings. Only dev-dependencies turn it on. [review only]
+- Hand agents `Vault::without_keys()`, so they can't read even an unlocked folder. [review only]
+
+## History (`history.rs`)
+- A typing save replaces the newest snapshot only within one typing burst, and never one with provenance; provenance is
+  written before its snapshot. Rules: `docs/formats/provenance.md`. [test] `an_agent_version_survives_a_human_save_right_after_it`
+- Old versions that can't be thinned out or moved don't fail the save or rename: the person is told once.
+  [test] `old_versions_that_cant_be_removed_dont_fail_a_snapshot`, `a_rename_whose_history_cant_follow_is_told`
+
+## Manifest and watcher (`changes.rs`, `watch.rs`)
+- Rules: `docs/formats/manifest.md`. Call `note_written` after the write landed and before telling the index; use `observed`
+  for bytes Quire read but did not write. [test] `changes/tests.rs`
+- `FileHash` covers the bytes as stored. `ContentHash` drops a BOM and is 128 bits. They are never interchangeable.
+- A storage that wraps another forwards `hash_file` and `list_stat`, or loses streaming and sizes. [review only]
+- Whether a file is there now decides an event, not its kind: systems merge and delay events. Lost events cause a rescan.
+  [test] `notes_and_attachments_are_told_apart`, `a_rescan_reports_what_the_lost_events_would_have`
 
 ## Do not
-- Call `std::fs::write`, `File::create` or `fs::rename` on a vault or `.quire/` file. On Windows a rename over a file others
-  have open fails: use the `Storage` methods, or `quire_base::fs::replace_file` for a temporary file you made.
+- Call `std::fs::write`, `File::create` or `fs::rename` on a vault or `.quire/` file: use `Storage`, or
+  `quire_base::fs::replace_file` for a temporary file you made. [lint] `clippy.toml`; `storage.rs` has the one `#![expect]`
 - Call `Vault::open_local` outside `quire_app::secure_state::open_vault`: a locked folder whose key file is missing would be
   treated as plain. [lint] `clippy.toml`
-- Drop a `Result` with `let _ =`, or turn an error into another with `map_err(|_| ..)`: pass it up with `?`, tell the person
-  (`Vault::take_history_trouble` collects history trouble), or put `#[expect(clippy::let_underscore_must_use, reason = "...")]`
-  on the statement saying why losing it is right. A dropped save or history error is lost work nobody hears about.
-  [lint] `#![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]` in `lib.rs`
+- Drop a `Result` with `let _ =` or hide an error with `map_err(|_| ..)`: a dropped save or history error is lost work nobody
+  hears about. Pass it up, or `#[expect(.., reason)]`. [lint] in `lib.rs`
 - Write to storage inside the `still` closure of `write_bytes_if` or `trash_if` (it runs under the write lock).
 - Add a `Storage` method whose default silently ignores locked folders (`set_locked_folders` is a no-op by default on purpose).
 
-## Where things go
-- A new storage operation: a `Storage` method with a default, then `LocalFs`, `MemFs` and `SingleFile` in `storage.rs`, then
-  the test doubles that implement the trait: `lock/tests.rs` (`Crash`, `Hook`, `HeldFile`) and `Gate` in
-  `crates/quire-app/src/secure_state/tests.rs`.
-- The vault manifest (what is on disk, by hash): `changes.rs`, format `docs/formats/manifest.md`. It lists with
-  `Storage::list_stat` and never turns a listing error into removed rows. [test] `changes/tests.rs`
-- Locked-folder format or conversion: `lock/` (`format.rs`, `convert.rs`, `ring.rs`, `known.rs`); update
-  `docs/formats/locked-folders.md` and keep old key files readable (P3).
-
 ## Before you finish
-- `cargo test -p quire-vault --locked`; `cargo clippy -p quire-vault --all-targets --locked -- -D warnings`. The Windows
-  retry code (`retry_unlocked`, `replacing_a_file_that_is_open_for_reading`) runs only in CI on Windows.
-- Anything under `.quire/` changes: `docs/formats/`, and old data stays loadable.
-
-## Read first (only when changing that area)
-- Locked folders: `docs/formats/locked-folders.md`, `docs/design/0.11-secure.md` (current).
-- Trash, Windows replace, key changes, history: `docs/design/0.13.2-store.md` (record: the code wins).
+- A new storage operation: a `Storage` method with a default, then `LocalFs`, `MemFs` and `SingleFile`, then the test doubles in
+  `lock/tests.rs`, `changes/tests.rs` and `crates/quire-app/src/secure_state/tests.rs`.
+- The Windows retry code (`retry_unlocked`, `replacing_a_file_that_is_open_for_reading`) runs only in CI on Windows.
+- Anything under `.quire/`, or a key file: update `docs/formats/`, and old data stays loadable (P3).
+- Background: `docs/design/0.11-secure.md` (current), `docs/design/0.13.2-store.md` (record: the code wins).

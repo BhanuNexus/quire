@@ -101,12 +101,12 @@ pub fn in_any(folders: &[LockedFolder], path: &str) -> bool {
     folders.iter().any(|f| f.contains(path))
 }
 
-fn app_data(path: &str) -> bool {
+fn is_in_a_hidden_folder_at_the_top(path: &str) -> bool {
     path.split('/').next().is_some_and(|s| s.starts_with('.'))
 }
 
 pub fn refuses_plain(path: &str, exists: impl Fn(&str) -> bool, known: &[String]) -> Option<LockedFolder> {
-    if is_encrypted_name(path) || app_data(path) {
+    if is_encrypted_name(path) || is_in_a_hidden_folder_at_the_top(path) {
         return None;
     }
     let remembered = known.iter().find(|k| LockedFolder { path: (*k).clone(), unlocking: false }.contains(path));
@@ -115,13 +115,15 @@ pub fn refuses_plain(path: &str, exists: impl Fn(&str) -> bool, known: &[String]
         (_, Some(k)) => LockedFolder { path: k.clone(), unlocking: false },
         (Some(_), None) => return None,
         (None, None) => {
-            if !exists(&format!("{path}{EXT}")) {
+            let has_an_encrypted_copy = exists(&format!("{path}{EXT}"));
+            if !has_an_encrypted_copy {
                 return None;
             }
             LockedFolder { path: path.rsplit_once('/').map_or_else(String::new, |(d, _)| d.to_string()), unlocking: false }
         }
     };
-    if is_key_file(path) && path.rsplit_once('/').is_some_and(|(dir, _)| dir == f.path) {
+    let is_the_folders_own_key_file = is_key_file(path) && path.rsplit_once('/').is_some_and(|(dir, _)| dir == f.path);
+    if is_the_folders_own_key_file {
         return None;
     }
     Some(f)

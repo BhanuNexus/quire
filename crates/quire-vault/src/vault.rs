@@ -9,6 +9,8 @@ use crate::refactor::{LinkRewrite, rewrite_links};
 use crate::templates::{TemplateVars, expand_template};
 use crate::{LocalFs, MemFs, NotePath, Result, Storage, VaultError, sanitize_title};
 
+const DAILY_NOTE_HOUR: i8 = 9;
+
 #[derive(Debug, Clone)]
 pub struct VaultConfig {
     pub daily_folder: String,
@@ -43,7 +45,7 @@ pub struct Vault {
     pub config: VaultConfig,
     pub(crate) keys: crate::lock::KeyRing,
     pub(crate) known: crate::lock::Known,
-    pub(crate) pruning: Arc<std::sync::Mutex<crate::history::PruneTrouble>>,
+    pub(crate) history_trouble: Arc<std::sync::Mutex<crate::history::HistoryTrouble>>,
 }
 
 impl Vault {
@@ -53,7 +55,7 @@ impl Vault {
             config: VaultConfig::default(),
             keys: crate::lock::KeyRing::new(),
             known: crate::lock::Known::default(),
-            pruning: Arc::default(),
+            history_trouble: Arc::default(),
         }
     }
 
@@ -84,8 +86,7 @@ impl Vault {
     }
 
     pub fn is_regular_file(&self, path: &NotePath) -> bool {
-        let Some(root) = self.storage.absolute(&NotePath::new("")) else { return true };
-        let mut at = root;
+        let Some(mut at) = self.storage.absolute(&NotePath::new("")) else { return true };
         let segs: Vec<&str> = path.as_str().split('/').collect();
         for (i, seg) in segs.iter().enumerate() {
             if seg.is_empty() || *seg == "." || *seg == ".." {
@@ -135,12 +136,12 @@ impl Vault {
         if let Some(f) = self.locked_folder(p) {
             return self.write_locked_if(&f, p, expected, content);
         }
-        let still = |now: Option<&[u8]>| match (now, expected) {
+        let still_expected = |now: Option<&[u8]>| match (now, expected) {
             (None, None) => true,
             (Some(b), Some(e)) => crate::storage::decode(b) == e,
             _ => false,
         };
-        self.storage.write_bytes_if(p, &still, content.as_bytes())
+        self.storage.write_bytes_if(p, &still_expected, content.as_bytes())
     }
 
     pub fn exists(&self, p: &NotePath) -> bool {
@@ -201,7 +202,7 @@ impl Vault {
         let tpl_path = NotePath::join(&self.config.templates_folder, &self.config.daily_template);
         let body = match self.storage.read(&tpl_path) {
             Ok(tpl) => {
-                let now = dates::local_single(date.at(9, 0, 0, 0)).unwrap_or_else(dates::now_local);
+                let now = dates::local_single(date.at(DAILY_NOTE_HOUR, 0, 0, 0)).unwrap_or_else(dates::now_local);
                 expand_template(&tpl, &TemplateVars { title, now }).0
             }
             Err(_) => format!("# {title}\n\n"),
@@ -222,34 +223,7 @@ impl Vault {
         if self.exists(&to) && !to.as_str().eq_ignore_ascii_case(from.as_str()) {
             return Err(VaultError::Exists(to.to_string()));
         }
-        let plain = self.notes()?;
-        let mut notes = plain.clone();
-        if !notes.contains(from) {
-            notes.push(from.clone());
-        }
-        let mut rewrites = Vec::new();
-        for p in &plain {
-            let src = self.storage.read(p)?;
-            let check = |target: &str| resolve_in(&notes, target, Some(p)).as_ref() == Some(from);
-            let rw = LinkRewrite {
-                old_stem: from.stem(),
-                old_path: from.without_ext(),
-                new_stem: &new_stem,
-                resolves: Some(&check),
-                new_path: None,
-            };
-            if let Some(new_src) = rewrite_links(&src, &rw) {
-                rewrites.push((p, new_src));
-            }
-        }
-        self.rename_file(from, &to)?;
-        let mut updated = Vec::with_capacity(rewrites.len());
-        for (p, content) in rewrites {
-            let p = if p == from { to.clone() } else { p.clone() };
-            self.write(&p, &content)?;
-            updated.push(p);
-        }
-        Ok(RenameReport { old_path: from.clone(), new_path: to, updated })
+        self.rename_and_rewrite_links(from, &to, &new_stem, None)
     }
 
     pub fn move_note(&self, from: &NotePath, to_folder: &str) -> Result<RenameReport> {
@@ -264,34 +238,43 @@ impl Vault {
         if self.exists(&to) {
             return Err(VaultError::Exists(to.to_string()));
         }
-        let plain = self.notes()?;
-        let mut notes = plain.clone();
-        if !notes.contains(from) {
-            notes.push(from.clone());
+        self.rename_and_rewrite_links(from, &to, from.stem(), Some(to.without_ext()))
+    }
+
+    fn rename_and_rewrite_links(&self, from: &NotePath, to: &NotePath, new_stem: &str, new_path: Option<&str>) -> Result<RenameReport> {
+        let rewrites = self.link_rewrites_read_before_any_change(from, new_stem, new_path)?;
+        self.rename_file(from, to)?;
+        let mut updated = Vec::with_capacity(rewrites.len());
+        for (p, content) in rewrites {
+            let p = if p == *from { to.clone() } else { p };
+            self.write(&p, &content)?;
+            updated.push(p);
+        }
+        Ok(RenameReport { old_path: from.clone(), new_path: to.clone(), updated })
+    }
+
+    fn link_rewrites_read_before_any_change(
+        &self,
+        from: &NotePath,
+        new_stem: &str,
+        new_path: Option<&str>,
+    ) -> Result<Vec<(NotePath, String)>> {
+        let plain_notes = self.notes()?;
+        let mut link_targets = plain_notes.clone();
+        let from_is_in_a_locked_folder = !link_targets.contains(from);
+        if from_is_in_a_locked_folder {
+            link_targets.push(from.clone());
         }
         let mut rewrites = Vec::new();
-        for p in &plain {
-            let src = self.storage.read(p)?;
-            let check = |target: &str| resolve_in(&notes, target, Some(p)).as_ref() == Some(from);
-            let rw = LinkRewrite {
-                old_stem: from.stem(),
-                old_path: from.without_ext(),
-                new_stem: from.stem(),
-                resolves: Some(&check),
-                new_path: Some(to.without_ext()),
-            };
+        for p in plain_notes {
+            let src = self.storage.read(&p)?;
+            let resolves = |target: &str| resolve_in(&link_targets, target, Some(&p)).as_ref() == Some(from);
+            let rw = LinkRewrite { old_stem: from.stem(), old_path: from.without_ext(), new_stem, resolves: Some(&resolves), new_path };
             if let Some(new_src) = rewrite_links(&src, &rw) {
                 rewrites.push((p, new_src));
             }
         }
-        self.rename_file(from, &to)?;
-        let mut updated = Vec::with_capacity(rewrites.len());
-        for (p, content) in rewrites {
-            let p = if p == from { to.clone() } else { p.clone() };
-            self.write(&p, &content)?;
-            updated.push(p);
-        }
-        Ok(RenameReport { old_path: from.clone(), new_path: to, updated })
+        Ok(rewrites)
     }
 
     fn rename_file(&self, from: &NotePath, to: &NotePath) -> Result<()> {
@@ -319,8 +302,8 @@ impl Vault {
 
     pub fn save_locked_attachment(&self, folder: &str, file_name: &str, bytes: &[u8]) -> Result<NotePath> {
         let folder = folder.trim_matches('/');
-        let probe = NotePath::join(folder, "x");
-        let f = self.locked_folder(&probe).ok_or_else(|| VaultError::NotFound(format!("{folder}/ isn't a locked folder")))?;
+        let any_file_in_it = NotePath::join(folder, "x");
+        let f = self.locked_folder(&any_file_in_it).ok_or_else(|| VaultError::NotFound(format!("{folder}/ isn't a locked folder")))?;
         if !f.unlocking && !self.keys().is_unlocked(&f.path) {
             return Err(VaultError::Locked(f.path));
         }
@@ -360,9 +343,10 @@ impl Vault {
     }
 
     pub fn trash(&self, p: &NotePath) -> Result<()> {
-        let stored = crate::lock::stored(p);
-        if self.locked_folder(p).is_some() && self.storage.exists(&stored) {
-            return self.storage.trash(&stored);
+        let encrypted = crate::lock::stored(p);
+        let the_note_is_its_encrypted_file = self.locked_folder(p).is_some() && self.storage.exists(&encrypted);
+        if the_note_is_its_encrypted_file {
+            return self.storage.trash(&encrypted);
         }
         self.storage.trash(p)
     }
@@ -397,6 +381,7 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn move_note_rewrites_path_links_only() {
@@ -414,7 +399,6 @@ mod tests {
         let r = v.move_note(&NotePath::new("Projects/2026/Plan.md"), "").unwrap();
         assert_eq!(r.new_path.as_str(), "Plan.md");
     }
-    use super::*;
 
     fn vault() -> Vault {
         Vault::in_memory(&[
@@ -469,7 +453,7 @@ mod tests {
         assert_eq!(report.new_path.as_str(), "Projects/Text Buffers.md");
         assert_eq!(v.read(&NotePath::new("Projects/Ideas.md")).unwrap(), "Link to [[Text Buffers]] and [[Text Buffers#Undo]]");
         assert_eq!(v.read(&report.new_path).unwrap(), "# Rope Notes\nSelf link [[Text Buffers]]");
-        assert!(v.read(&NotePath::new("Root.md")).unwrap().contains("[[Rope Notes]]"));
+        assert!(v.read(&NotePath::new("Root.md")).unwrap().contains("[[Rope Notes]]"), "it resolved to Archive/Rope Notes");
         assert!(matches!(v.rename_note(&report.new_path, "Ideas"), Err(VaultError::Exists(_))));
     }
 }

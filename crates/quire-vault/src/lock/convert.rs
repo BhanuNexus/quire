@@ -68,6 +68,9 @@ fn stored_files(vault: &Vault, folder: &str) -> Result<Vec<NotePath>> {
     Ok(vault.storage().list()?.into_iter().filter(|p| f.contains(p.as_str())).collect())
 }
 
+const PASSES_BEFORE_A_KEY_CHANGE_GIVES_UP: usize = 3;
+const WRITES_TRIED_WHILE_A_SAVE_RACES: usize = 2;
+
 fn journal_path(id: FolderId) -> NotePath {
     NotePath::new(format!(".quire/lock/{}.json", id.to_hex()))
 }
@@ -76,7 +79,8 @@ fn journal_path(id: FolderId) -> NotePath {
 struct Journal {
     format: u32,
     folder: String,
-    files: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "files")]
+    tags_by_plain_path: std::collections::BTreeMap<String, String>,
 }
 
 impl Journal {
@@ -87,7 +91,7 @@ impl Journal {
             .ok()
             .and_then(|t| serde_json::from_str::<Self>(&t).ok())
             .filter(|j| j.folder == folder)
-            .unwrap_or_else(|| Self { format: 1, folder: folder.to_string(), files: std::collections::BTreeMap::new() })
+            .unwrap_or_else(|| Self { format: 1, folder: folder.to_string(), tags_by_plain_path: std::collections::BTreeMap::new() })
     }
 
     fn save(&self, vault: &Vault, id: FolderId) -> Result<()> {
@@ -142,39 +146,64 @@ pub fn lock_folder(vault: &Vault, folder: &str, passphrase: Option<&str>, kdf: K
         (None, Some(p)) => vault.unlock(&folder, p)?,
         (None, None) => return Err(VaultError::Locked(folder)),
     };
-    let mut journal = Journal::load(vault, id, &folder);
+    let sealed = seal_plain_files(vault, &folder, id, &key, &mut report)?;
+    remove_sealed_plain_files(vault, &key, &sealed, &mut report)?;
+    if vault.storage().exists(&journal_path(id)) {
+        vault.storage().remove(&journal_path(id))?;
+    }
+    for note in vault.locked_notes(&folder).into_iter().chain(vault.history_paths_under(&folder)?) {
+        report.history += vault.rehome_history(&note, &note)?;
+    }
+    report.conflicts.sort();
+    report.conflicts.dedup();
+    Ok(report)
+}
 
+struct PlainFileSealed {
+    plain: NotePath,
+    tag: String,
+}
+
+fn seal_plain_files(
+    vault: &Vault,
+    folder: &str,
+    id: FolderId,
+    key: &FolderKey,
+    report: &mut ConvertReport,
+) -> Result<Vec<PlainFileSealed>> {
+    let mut journal = Journal::load(vault, id, folder);
     let plain: Vec<NotePath> =
-        stored_files(vault, &folder)?.into_iter().filter(|p| !is_encrypted_name(p.as_str()) && !is_key_file(p.as_str())).collect();
-    let mut verified: Vec<(NotePath, String)> = Vec::with_capacity(plain.len());
-    for p in &plain {
-        let bytes = match vault.storage().read_bytes(p) {
+        stored_files(vault, folder)?.into_iter().filter(|p| !is_encrypted_name(p.as_str()) && !is_key_file(p.as_str())).collect();
+    let mut verified = Vec::with_capacity(plain.len());
+    for p in plain {
+        let bytes = match vault.storage().read_bytes(&p) {
             Ok(b) => b,
             Err(VaultError::NotFound(_)) => continue,
             Err(e) => return Err(e),
         };
         let tag = key.tag(&bytes);
-        let enc = stored(p);
+        let enc = stored(&p);
         let existing = match vault.storage().read_bytes(&enc) {
             Ok(b) => Some(b),
             Err(VaultError::NotFound(_)) => None,
             Err(e) => return Err(e),
         };
-        let recorded = journal.files.get(p.as_str()) == Some(&tag);
-        match existing.as_ref().map(|b| vault.open_sealed(&folder, Kind::File, id, &key, b)) {
-            Some(Ok(b)) if b == bytes => {}
-            Some(Ok(_)) if recorded => {}
-            Some(_) if !recorded => {
-                report.conflicts.push(p.clone());
+        let is_the_original_this_device_sealed = journal.tags_by_plain_path.get(p.as_str()) == Some(&tag);
+        match existing.as_ref().map(|b| vault.open_sealed(folder, Kind::File, id, key, b)) {
+            Some(Ok(sealed_text)) if sealed_text == bytes => {}
+            Some(Ok(_newer_edit_from_another_device)) if is_the_original_this_device_sealed => {}
+            Some(_) if !is_the_original_this_device_sealed => {
+                report.conflicts.push(p);
                 continue;
             }
-            _ => {
-                journal.files.insert(p.as_str().to_string(), tag.clone());
+            None | Some(_) => {
+                journal.tags_by_plain_path.insert(p.as_str().to_string(), tag.clone());
                 journal.save(vault, id)?;
                 let sealed = key.seal(Kind::File, id, &bytes).map_err(|e| damaged(&enc, &e))?;
-                if !vault.storage().write_bytes_if(&enc, &|cur| cur == existing.as_deref(), &sealed)? {
-                    if vault.storage().exists(p) {
-                        report.conflicts.push(p.clone());
+                let a_newer_save_landed = !vault.storage().write_bytes_if(&enc, &|cur| cur == existing.as_deref(), &sealed)?;
+                if a_newer_save_landed {
+                    if vault.storage().exists(&p) {
+                        report.conflicts.push(p);
                     }
                     continue;
                 }
@@ -187,26 +216,22 @@ pub fn lock_folder(vault: &Vault, folder: &str, passphrase: Option<&str>, kdf: K
                 }
             }
         }
-        verified.push((p.clone(), tag));
+        verified.push(PlainFileSealed { plain: p, tag });
         report.files += 1;
     }
-    for (p, tag) in &verified {
-        match vault.storage().read_bytes(p) {
-            Ok(now) if key.tag(&now) == *tag => vault.storage().remove(p)?,
-            Ok(_) => report.conflicts.push(p.clone()),
+    Ok(verified)
+}
+
+fn remove_sealed_plain_files(vault: &Vault, key: &FolderKey, sealed: &[PlainFileSealed], report: &mut ConvertReport) -> Result<()> {
+    for PlainFileSealed { plain, tag } in sealed {
+        match vault.storage().read_bytes(plain) {
+            Ok(now) if key.tag(&now) == *tag => vault.storage().remove(plain)?,
+            Ok(_changed_since) => report.conflicts.push(plain.clone()),
             Err(VaultError::NotFound(_)) => {}
             Err(e) => return Err(e),
         }
     }
-    if vault.storage().exists(&journal_path(id)) {
-        vault.storage().remove(&journal_path(id))?;
-    }
-    for note in vault.locked_notes(&folder).into_iter().chain(vault.history_paths_under(&folder)?) {
-        report.history += vault.rehome_history(&note, &note)?;
-    }
-    report.conflicts.sort();
-    report.conflicts.dedup();
-    Ok(report)
+    Ok(())
 }
 
 pub fn keep_both(vault: &Vault, folder: &str) -> Result<Vec<NotePath>> {
@@ -220,7 +245,8 @@ pub fn keep_both(vault: &Vault, folder: &str) -> Result<Vec<NotePath>> {
     let conflicts = plain_left(vault).into_iter().filter(|l| l.folder == folder).flat_map(|l| l.conflicts).collect::<Vec<_>>();
     for p in conflicts {
         let bytes = vault.storage().read_bytes(&p)?;
-        if vault.read_file(&p).is_ok_and(|enc| enc == bytes) {
+        let the_encrypted_copy_says_the_same = vault.read_file(&p).is_ok_and(|enc| enc == bytes);
+        if the_encrypted_copy_says_the_same {
             if vault.storage().read_bytes(&p).is_ok_and(|now| now == bytes) {
                 vault.storage().remove(&p)?;
             }
@@ -269,7 +295,7 @@ pub fn unlock_folder_permanently(vault: &Vault, folder: &str, passphrase: Option
         };
         let bytes = vault.open_sealed(&folder, Kind::File, id, &key, &data).map_err(|e| damaged(enc, &e))?;
         let mut written = None;
-        for _ in 0..2 {
+        for _ in 0..WRITES_TRIED_WHILE_A_SAVE_RACES {
             let target = match vault.storage().read_bytes(&plain) {
                 Ok(now) if now == bytes => break,
                 Ok(_) => copy_name(vault, &plain, "encrypted copy"),
@@ -333,7 +359,7 @@ pub fn begin_change_key(vault: &Vault, folder: &str, passphrase: &str, now_ms: i
         next
     } else {
         if let Some(prev) = vault.keys().previous(&folder) {
-            bring_to_key(vault, &folder, id, &prev, &current).map_err(|e| previous_key_left(&folder, &e))?;
+            bring_to_key(vault, &folder, id, &prev, &current).map_err(|e| why_a_new_key_change_did_not_start(&folder, &e))?;
         }
         let new = FolderKey::generate().map_err(|e| damaged(&key_path, &e))?;
         let mut next = KeyFile::new(id, &new, passphrase, kf.kdf, now_ms).map_err(|e| damaged(&key_path, &e))?;
@@ -343,12 +369,10 @@ pub fn begin_change_key(vault: &Vault, folder: &str, passphrase: &str, now_ms: i
         next.rotating = true;
         next
     };
-    let before = kf.to_json();
-    if !vault.storage().write_bytes_if(
-        &key_path,
-        &|cur| cur.is_some_and(|c| KeyFile::parse(&String::from_utf8_lossy(c)).is_ok_and(|k| k.to_json() == before)),
-        next.to_json().as_bytes(),
-    )? {
+    let as_read = kf.to_json();
+    let still_as_read =
+        |cur: Option<&[u8]>| cur.is_some_and(|c| KeyFile::parse(&String::from_utf8_lossy(c)).is_ok_and(|k| k.to_json() == as_read));
+    if !vault.storage().write_bytes_if(&key_path, &still_as_read, next.to_json().as_bytes())? {
         return Err(VaultError::InvalidName(format!("{folder}/'s key file changed meanwhile (another device?); try again.")));
     }
     let (_, stored_kf) = vault.key_file(&folder)?;
@@ -383,7 +407,8 @@ pub fn finish_change_key(vault: &Vault, folder: &str) -> Result<ConvertReport> {
     report.history += history;
     let before = vault.storage().read_bytes(&key_path)?;
     let mut done = KeyFile::parse(&crate::storage::decode(&before)).map_err(|e| damaged(&key_path, &e))?;
-    if done.check_key(&new).is_err() || !done.rotating {
+    let another_device_changed_it = done.check_key(&new).is_err() || !done.rotating;
+    if another_device_changed_it {
         return Err(VaultError::InvalidName(format!(
             "{folder}/'s key file changed while its key was being changed (another device?); unlock it again and check its key."
         )));
@@ -402,7 +427,7 @@ pub fn finish_change_key(vault: &Vault, folder: &str) -> Result<ConvertReport> {
     Ok(report)
 }
 
-fn previous_key_left(folder: &str, e: &VaultError) -> VaultError {
+fn why_a_new_key_change_did_not_start(folder: &str, e: &VaultError) -> VaultError {
     let unchanged = "The folder's key, passphrase and recovery key were not changed. Files that were still under the key from before \
                      the last key change may already have been encrypted again with the current key; they read the same.";
     VaultError::InvalidName(match e {
@@ -417,10 +442,10 @@ fn previous_key_left(folder: &str, e: &VaultError) -> VaultError {
 
 fn bring_to_key(vault: &Vault, folder: &str, id: FolderId, old: &FolderKey, new: &FolderKey) -> Result<(usize, usize)> {
     let mut files = 0;
-    let mut rounds = 0;
+    let mut passes = 0;
     loop {
         files += reseal_files(vault, folder, id, old, new)?;
-        let left = stored_files(vault, folder)?
+        let not_under_the_new_key = stored_files(vault, folder)?
             .into_iter()
             .filter(|p| is_encrypted_name(p.as_str()))
             .filter(|p| match vault.storage().read_bytes(p) {
@@ -429,14 +454,14 @@ fn bring_to_key(vault: &Vault, folder: &str, id: FolderId, old: &FolderKey, new:
                 Err(_) => true,
             })
             .count();
-        if left == 0 {
+        if not_under_the_new_key == 0 {
             break;
         }
-        rounds += 1;
-        if rounds == 3 {
+        passes += 1;
+        if passes == PASSES_BEFORE_A_KEY_CHANGE_GIVES_UP {
             return Err(VaultError::InvalidName(format!(
-                "{left} file{} in {folder}/ kept changing or couldn't be read while its key was changed; run it again to finish",
-                if left == 1 { "" } else { "s" }
+                "{not_under_the_new_key} file{} in {folder}/ kept changing or couldn't be read while its key was changed; run it again to finish",
+                if not_under_the_new_key == 1 { "" } else { "s" }
             )));
         }
     }
@@ -471,7 +496,8 @@ fn reseal_files(vault: &Vault, folder: &str, id: FolderId, old: &FolderKey, new:
                 Err(e) => return Err(e),
             };
             if new.open(Kind::File, id, &back).ok() != Some(plain) {
-                if back == sealed {
+                let no_save_replaced_it_since = back == sealed;
+                if no_save_replaced_it_since {
                     return Err(VaultError::Damaged {
                         path: enc.to_string(),
                         reason: "the encrypted copy didn't read back the same".into(),

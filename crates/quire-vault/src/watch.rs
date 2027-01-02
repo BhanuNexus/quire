@@ -21,12 +21,12 @@ pub enum VaultEvent {
 }
 
 impl VaultEvent {
-    pub(crate) fn from_fs(rel: NotePath, kind: EventKind, exists: bool) -> Option<Self> {
+    pub(crate) fn from_fs(rel: NotePath, kind: EventKind, there_now: bool) -> Option<Self> {
         if is_hidden(rel.as_str()) {
             return None;
         }
         let removed = match kind {
-            EventKind::Remove(_) | EventKind::Create(_) | EventKind::Modify(_) => !exists,
+            EventKind::Remove(_) | EventKind::Create(_) | EventKind::Modify(_) => !there_now,
             _ => return None,
         };
         Some(match (rel.is_markdown(), removed) {
@@ -53,7 +53,19 @@ impl VaultEvent {
     }
 }
 
-type Seen = HashMap<NotePath, (Option<SystemTime>, u64)>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LastSeen {
+    modified: Option<SystemTime>,
+    size: u64,
+}
+
+impl LastSeen {
+    fn of(m: &std::fs::Metadata) -> Self {
+        Self { modified: m.modified().ok(), size: m.len() }
+    }
+}
+
+type Seen = HashMap<NotePath, LastSeen>;
 
 fn scan(root: &Path) -> Seen {
     let mut out = Seen::new();
@@ -71,8 +83,8 @@ fn scan(root: &Path) -> Seen {
                 Ok(t) if t.is_dir() => todo.push(p),
                 #[expect(clippy::filetype_is_file, reason = "a symlinked note is skipped, as the vault listing skips it")]
                 Ok(t) if t.is_file() => {
-                    let m = e.metadata().ok();
-                    out.insert(NotePath::new(rel), (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())));
+                    let seen = e.metadata().map_or(LastSeen { modified: None, size: 0 }, |m| LastSeen::of(&m));
+                    out.insert(NotePath::new(rel), seen);
                 }
                 _ => {}
             }
@@ -114,14 +126,16 @@ impl Rescanner {
 
     fn start(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: without this first scan, the first rescan reports every file as changed, and nothing is lost"
+        )]
         let _ = std::thread::Builder::new().name("quire-watch-scan".into()).spawn(move || {
             let _one = me.running.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = scan(&me.root);
+            let mut merged = scan(&me.root);
             let mut seen = me.seen.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut merged = now;
-            if let Some(s) = seen.take() {
-                merged.extend(s);
+            if let Some(from_events_since_the_scan) = seen.take() {
+                merged.extend(from_events_since_the_scan);
             }
             *seen = Some(merged);
         });
@@ -133,7 +147,7 @@ impl Rescanner {
         match std::fs::symlink_metadata(path) {
             #[expect(clippy::filetype_is_file, reason = "a symlinked note is skipped, as the vault listing skips it")]
             Ok(m) if m.file_type().is_file() => {
-                seen.insert(rel.clone(), (m.modified().ok(), m.len()));
+                seen.insert(rel.clone(), LastSeen::of(&m));
             }
             _ => {
                 seen.remove(rel);
@@ -150,7 +164,8 @@ impl Rescanner {
             std::thread::sleep(RESCAN_SETTLE);
             me.rescan_now();
         });
-        if started.is_err() {
+        let a_later_ask_must_try_again = started.is_err();
+        if a_later_ask_must_try_again {
             self.pending.store(false, Ordering::SeqCst);
         }
     }
@@ -161,7 +176,8 @@ impl Rescanner {
         let now = scan(&self.root);
         let before = self.seen.lock().unwrap_or_else(PoisonError::into_inner).replace(now.clone()).unwrap_or_default();
         for ev in differences(&before, &now) {
-            if self.tx.send(ev).is_err() {
+            let the_watcher_was_dropped = self.tx.send(ev).is_err();
+            if the_watcher_was_dropped {
                 break;
             }
         }
@@ -236,7 +252,11 @@ mod tests {
         assert_eq!(ev(".quire/history/x/1.md.gz", create, true), None);
         assert_eq!(ev("notes/.tmpA1b2", create, true), None);
         assert_eq!(ev("A.md", EventKind::Access(notify::event::AccessKind::Any), true), None);
-        assert_eq!(ev("A.md", EventKind::Remove(RemoveKind::File), true), Some(VaultEvent::Changed("A.md".into())));
+        assert_eq!(
+            ev("A.md", EventKind::Remove(RemoveKind::File), true),
+            Some(VaultEvent::Changed("A.md".into())),
+            "deleted and made again"
+        );
     }
 
     #[test]
@@ -256,7 +276,7 @@ mod tests {
         let (tx, rx) = unbounded();
         let r = Rescanner::new(root.clone(), tx);
         r.rescan_now();
-        assert_eq!(rx.try_iter().count(), 4);
+        assert_eq!(rx.try_iter().count(), 4, "nothing was known before, so every file is new");
         write("Edited.md", "one, then more");
         std::fs::remove_file(root.join("Gone.md")).unwrap();
         write("New/Note.md", "n");
@@ -275,7 +295,7 @@ mod tests {
         write("Kept.md", "changed, and seen");
         r.saw(&NotePath::new("Kept.md"), &root.join("Kept.md"));
         r.rescan_now();
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(rx.try_iter().count(), 0, "an event the watcher saw is not reported again");
         write("Kept.md", "changed again, not seen");
         for _ in 0..20 {
             r.ask();
@@ -283,7 +303,7 @@ mod tests {
         let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(first, VaultEvent::Changed("Kept.md".into()));
         std::thread::sleep(RESCAN_SETTLE * 2);
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(rx.try_iter().count(), 0, "many asks make one rescan");
     }
 
     #[cfg(unix)]
@@ -332,6 +352,6 @@ mod tests {
         assert_eq!(vault.read_regular(&"Notes/to-deny.md".into()).unwrap(), None);
         assert_eq!(vault.read_regular(&"Alias/diary.md".into()).unwrap(), None);
         let mem = crate::Vault::in_memory(&[("A.md", "a")]);
-        assert_eq!(VaultEvent::Changed("A.md".into()).regular(&mem), VaultEvent::Changed("A.md".into()));
+        assert_eq!(VaultEvent::Changed("A.md".into()).regular(&mem), VaultEvent::Changed("A.md".into()), "a vault in memory has no links");
     }
 }

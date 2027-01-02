@@ -60,5 +60,13 @@ snapshot is gone (0.8 prunes without knowing about them). Thinning (the
 newest version per hour, day and week) never removes, for 90 days, a
 snapshot with provenance or the snapshot just before it: undoing that change
 needs both.
+* A newest snapshot dated in the future (a clock that was ahead) is never
+  replaced by a typing save.
+* A snapshot of a note in a locked folder has no provenance file: it would
+  hold a hash of the text.
+* `<fnv>` is the 64-bit FNV-1a hash of the note's lowercased path, 16 hex
+  digits, because it must not change with the Rust version.
+* Snapshots kept: all from the last hour, then the newest per hour for a day,
+  per day for 30 days and per week after that, at most 200.
 * The person's tag and property batches write their new versions with
   provenance too (`actor` the person, `op: write`), so they stay undoable.

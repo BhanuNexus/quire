@@ -10,6 +10,7 @@ use crossbeam_channel::{Receiver, Sender};
 use quire_base::cache::{self, Kind};
 use sha2::{Digest as _, Sha256};
 
+use crate::storage::UNKNOWN_MTIME;
 use crate::{FileStat, NotePath, Result, Storage, Vault, VaultError};
 
 pub const CACHE_PATH: &str = ".quire/cache/manifest";
@@ -18,9 +19,14 @@ pub const BUILDER: u32 = 1;
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 pub const HASH_BUFFER: usize = 64 * 1024;
 const MIN_TOMBSTONES: usize = 1024;
+const LIVE_ROWS_PER_TOMBSTONE: usize = 4;
+const HASH_LEN: usize = 32;
+const EPOCH_LEN: usize = 16;
+const NO_HASH: FileHash = FileHash([0; HASH_LEN]);
+const EPOCH_NOT_SET_YET: [u8; EPOCH_LEN] = [0; EPOCH_LEN];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FileHash(pub [u8; 32]);
+pub struct FileHash(pub [u8; HASH_LEN]);
 
 impl FileHash {
     pub fn of(bytes: &[u8]) -> Self {
@@ -73,17 +79,17 @@ impl Row {
 
     fn bury(&mut self, generation: u64) {
         (self.gone, self.generation) = (true, generation);
-        (self.hash, self.size, self.mtime_ns, self.racy) = (FileHash([0; 32]), 0, 0, false);
+        (self.hash, self.size, self.mtime_ns, self.racy) = (NO_HASH, 0, UNKNOWN_MTIME, false);
     }
 
     fn trusts(&self, stat: Option<FileStat>) -> bool {
-        !self.gone && !self.racy && self.mtime_ns != 0 && stat == Some(FileStat { size: self.size, mtime_ns: self.mtime_ns })
+        !self.gone && !self.racy && self.mtime_ns != UNKNOWN_MTIME && stat == Some(FileStat { size: self.size, mtime_ns: self.mtime_ns })
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Delta {
-    pub epoch: [u8; 16],
+    pub epoch: [u8; EPOCH_LEN],
     pub generation: u64,
     pub changed: Vec<Row>,
     pub removed: Vec<NotePath>,
@@ -100,9 +106,15 @@ impl Delta {
 
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    OurWrite,
+    FoundByReading,
+}
+
 #[derive(Debug, Clone)]
 enum Own {
-    Written { path: NotePath, size: u64, hash: FileHash, observed: bool },
+    Written { path: NotePath, size: u64, hash: FileHash, source: Source },
     Removed(NotePath),
 }
 
@@ -116,7 +128,7 @@ impl Own {
 
 #[derive(Debug)]
 struct Table {
-    epoch: [u8; 16],
+    epoch: [u8; EPOCH_LEN],
     generation: u64,
     floor: u64,
     rows: BTreeMap<NotePath, Row>,
@@ -128,7 +140,7 @@ struct Table {
 }
 
 impl Table {
-    fn fresh(epoch: [u8; 16]) -> Self {
+    fn fresh(epoch: [u8; EPOCH_LEN]) -> Self {
         Self {
             epoch,
             generation: 0,
@@ -148,17 +160,18 @@ impl Table {
         }
         let next = self.generation + 1;
         match own {
-            Own::Written { path, size, hash, observed } => {
+            Own::Written { path, size, hash, source } => {
                 match self.rows.get_mut(&path) {
-                    Some(r) if observed && !r.gone && r.hash == hash => return,
+                    Some(r) if source == Source::FoundByReading && !r.gone && r.hash == hash => return,
                     Some(r) if !r.gone && r.hash == hash => {
                         r.size = size;
-                        r.mtime_ns = 0;
+                        r.mtime_ns = UNKNOWN_MTIME;
                         r.racy = true;
                     }
                     _ => {
-                        let row = Row { path: path.clone(), size, mtime_ns: 0, hash, generation: next, gone: false, racy: true };
-                        if observed {
+                        let row =
+                            Row { path: path.clone(), size, mtime_ns: UNKNOWN_MTIME, hash, generation: next, gone: false, racy: true };
+                        if source == Source::FoundByReading {
                             self.outbox.push(Delta { epoch: self.epoch, generation: next, changed: vec![row.clone()], ..Delta::default() });
                         }
                         self.rows.insert(path, row);
@@ -238,7 +251,7 @@ impl Table {
     fn prune_tombstones(&mut self) {
         let tombs = self.rows.values().filter(|r| r.gone).count();
         let live = self.rows.len() - tombs;
-        let limit = MIN_TOMBSTONES.max(live / 4);
+        let limit = MIN_TOMBSTONES.max(live / LIVE_ROWS_PER_TOMBSTONE);
         if tombs <= limit {
             return;
         }
@@ -309,7 +322,7 @@ impl Manifest {
         let file = storage.absolute(&NotePath::new(CACHE_PATH));
         let origin: [u8; 32] = Sha256::digest(file.as_ref().map_or_default(|f| f.to_string_lossy().into_owned()).as_bytes()).into();
         let loaded = file.as_ref().and_then(|f| cache::read(f, Kind::MANIFEST, FORMAT, BUILDER)).and_then(|b| decode(&b, &origin));
-        let mut table = loaded.unwrap_or_else(|| Table::fresh([0; 16]));
+        let mut table = loaded.unwrap_or_else(|| Table::fresh(EPOCH_NOT_SET_YET));
         table.epoch = new_epoch(&origin);
         let saved = Saved { version: table.version, kept_newer: false };
         Self {
@@ -362,14 +375,14 @@ impl Manifest {
         let sh = &*self.shared;
         let _one = lock(&sh.scanning);
         let start_ns = FileStat::nanos((sh.clock)());
-        let early = {
+        let found_before_the_listing = {
             let mut t = self.write();
             t.drain(&sh.pending);
             t.scanning = true;
             t.touched.clear();
             std::mem::take(&mut t.outbox)
         };
-        self.send(early);
+        self.send(found_before_the_listing);
         let mark = ScanMark(&sh.table);
         let listing = sh.storage.list_stat()?;
         let to_read: Vec<(NotePath, Option<FileStat>)> = {
@@ -382,8 +395,8 @@ impl Manifest {
         for (path, stat) in to_read {
             match sh.storage.hash_file(&path) {
                 Ok((hash, size)) => {
-                    let mtime_ns = stat.map_or(0, |s| s.mtime_ns);
-                    let racy = mtime_ns == 0 || mtime_ns.saturating_add(RACY_NS) > start_ns;
+                    let mtime_ns = stat.map_or(UNKNOWN_MTIME, |s| s.mtime_ns);
+                    let racy = mtime_ns == UNKNOWN_MTIME || mtime_ns.saturating_add(RACY_NS) > start_ns;
                     read.push(Row { path, size, mtime_ns, hash, generation: 0, gone: false, racy });
                 }
                 Err(VaultError::NotFound(_)) => {
@@ -394,7 +407,7 @@ impl Manifest {
         }
         let listed: HashSet<NotePath> = listing.into_iter().map(|(p, _)| p).filter(|p| !vanished.contains(p)).collect();
         let opened = read.len() + unread.len();
-        let (delta, late) = {
+        let (delta, found_during_the_scan) = {
             let mut t = self.write();
             let mut delta = t.apply_scan(&listed, read, unread, verified);
             delta.read = opened;
@@ -405,19 +418,19 @@ impl Manifest {
         if !delta.is_empty() {
             self.send(vec![delta.clone()]);
         }
-        self.send(late);
+        self.send(found_during_the_scan);
         Ok(delta)
     }
 
     pub fn note_written(&self, path: &NotePath, bytes: &[u8]) -> FileHash {
         let hash = FileHash::of(bytes);
-        self.own(Own::Written { path: path.clone(), size: bytes.len() as u64, hash, observed: false });
+        self.own(Own::Written { path: path.clone(), size: bytes.len() as u64, hash, source: Source::OurWrite });
         hash
     }
 
     pub fn observed(&self, path: &NotePath, bytes: &[u8]) -> FileHash {
         let hash = FileHash::of(bytes);
-        self.own(Own::Written { path: path.clone(), size: bytes.len() as u64, hash, observed: true });
+        self.own(Own::Written { path: path.clone(), size: bytes.len() as u64, hash, source: Source::FoundByReading });
         hash
     }
 
@@ -453,11 +466,13 @@ impl Manifest {
         let queued = lock(&self.shared.pending).iter().rev().find(|o| o.path() == path).cloned();
         let t = self.read();
         match queued {
-            Some(Own::Written { observed: true, hash, .. }) if t.rows.get(path).is_some_and(|r| !r.gone && r.hash == hash) => {
+            Some(Own::Written { source: Source::FoundByReading, hash, .. })
+                if t.rows.get(path).is_some_and(|r| !r.gone && r.hash == hash) =>
+            {
                 t.rows.get(path).cloned()
             }
             Some(Own::Written { path, size, hash, .. }) => {
-                Some(Row { path, size, mtime_ns: 0, hash, generation: t.generation + 1, gone: false, racy: true })
+                Some(Row { path, size, mtime_ns: UNKNOWN_MTIME, hash, generation: t.generation + 1, gone: false, racy: true })
             }
             Some(Own::Removed(_)) => None,
             None => t.rows.get(path).filter(|r| !r.gone).cloned(),
@@ -484,7 +499,7 @@ impl Manifest {
         self.read().generation
     }
 
-    pub fn epoch(&self) -> [u8; 16] {
+    pub fn epoch(&self) -> [u8; EPOCH_LEN] {
         self.read().epoch
     }
 
@@ -525,19 +540,23 @@ impl Manifest {
 
 const RACY_NS: u64 = RACY_WINDOW.as_nanos() as u64;
 
-fn new_epoch(origin: &[u8; 32]) -> [u8; 16] {
-    quire_base::rand::bytes::<16>().unwrap_or_else(|_| {
-        let mut h = Sha256::new();
-        h.update(FileStat::nanos(SystemTime::now()).to_le_bytes());
-        h.update(std::process::id().to_le_bytes());
-        h.update(origin);
-        let d = h.finalize();
-        let mut e = [0u8; 16];
-        e.copy_from_slice(&d[..16]);
-        e
-    })
+fn new_epoch(origin: &[u8; 32]) -> [u8; EPOCH_LEN] {
+    quire_base::rand::bytes::<EPOCH_LEN>().unwrap_or_else(|_| epoch_that_only_differs_from_the_last(origin))
 }
 
+fn epoch_that_only_differs_from_the_last(origin: &[u8; 32]) -> [u8; EPOCH_LEN] {
+    let mut h = Sha256::new();
+    h.update(FileStat::nanos(SystemTime::now()).to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    h.update(origin);
+    let d = h.finalize();
+    let mut e = [0u8; EPOCH_LEN];
+    e.copy_from_slice(&d[..EPOCH_LEN]);
+    e
+}
+
+const BODY_HEADER_LEN: usize = HASH_LEN + 3 * size_of::<u64>();
+const TYPICAL_ROW_LEN: usize = 88;
 const GONE: u8 = 1;
 const RACY: u8 = 2;
 
@@ -550,7 +569,7 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
 }
 
 fn encode(t: &Table, origin: &[u8; 32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(80 + t.rows.len() * 80);
+    let mut out = Vec::with_capacity(BODY_HEADER_LEN + t.rows.len() * TYPICAL_ROW_LEN);
     out.extend_from_slice(origin);
     out.extend_from_slice(&t.generation.to_le_bytes());
     out.extend_from_slice(&t.floor.to_le_bytes());
@@ -608,7 +627,7 @@ fn decode(body: &[u8], origin: &[u8; 32]) -> Option<Table> {
     if r.array::<32>()? != *origin {
         return None;
     }
-    let mut t = Table::fresh([0; 16]);
+    let mut t = Table::fresh(EPOCH_NOT_SET_YET);
     t.generation = r.u64()?;
     t.floor = r.u64()?;
     let count = r.u64()?;
@@ -629,7 +648,7 @@ fn decode(body: &[u8], origin: &[u8; 32]) -> Option<Table> {
         if flags & !(GONE | RACY) != 0 || (gone && racy) || generation > t.generation {
             return None;
         }
-        let mut row = Row { path: path.clone(), size: 0, mtime_ns: 0, hash: FileHash([0; 32]), generation, gone, racy };
+        let mut row = Row { path: path.clone(), size: 0, mtime_ns: UNKNOWN_MTIME, hash: NO_HASH, generation, gone, racy };
         if !gone {
             row.size = r.varint()?;
             row.mtime_ns = r.u64()?;
