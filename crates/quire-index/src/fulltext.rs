@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 
-use quire_markdown::words;
+use quire_markdown::word_indices;
 use quire_vault::NotePath;
 
 use crate::record::NoteRecord;
 use crate::scope::DocStats;
 use crate::terms::{TermId, Terms};
-use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place, tokens};
+use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place};
+use crate::words::{Compounds, each_index_token, each_word, query_tokens, split_joined};
 
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
@@ -38,7 +39,7 @@ impl Query {
                 Some(close) => {
                     let phrase = fold_str(rest[open + 1..open + 1 + close].trim());
                     if !phrase.is_empty() {
-                        out.terms.extend(tokens(&phrase));
+                        out.terms.extend(query_tokens(&phrase));
                         out.phrases.push(phrase);
                     }
                     rest = &rest[open + close + 2..];
@@ -52,7 +53,7 @@ impl Query {
         if !q.ends_with(char::is_whitespace) && !q.ends_with('"') {
             let last_word = rest.split_whitespace().last().unwrap_or("");
             if !last_word.starts_with(['#', '-']) && !last_word.is_empty() {
-                let last_tok = tokens(last_word).last();
+                let last_tok = query_tokens(last_word).pop();
                 if let Some(t) = last_tok
                     && out.terms.last() == Some(&t)
                 {
@@ -69,9 +70,9 @@ impl Query {
             if let Some(tag) = w.strip_prefix('#').filter(|t| !t.is_empty()) {
                 self.tags.push(tag.to_lowercase());
             } else if let Some(ex) = w.strip_prefix('-').filter(|t| !t.is_empty()) {
-                self.exclude.extend(tokens(ex));
+                self.exclude.extend(query_tokens(ex));
             } else {
-                self.terms.extend(tokens(w));
+                self.terms.extend(query_tokens(w));
             }
         }
     }
@@ -121,22 +122,25 @@ pub(crate) fn note_terms(plain: &str, name: &str, title: &str, aliases: &[String
     let mut len = 0f32;
     let mut buf = String::new();
     for (text, weight) in [(plain, 1.0), (name, TITLE_WEIGHT)] {
-        for w in words(text) {
-            fold_into(w, &mut buf);
-            let content = is_content(&buf);
-            stem_in_place(&mut buf);
-            bump(&mut tf, &buf, weight, content);
-            len += 1.0;
+        let mut compounds = Compounds::new(text);
+        for (at, word) in word_indices(text) {
+            split_joined(word, &mut |w| {
+                fold_into(w, &mut buf);
+                let content = is_content(&buf);
+                stem_in_place(&mut buf);
+                bump(&mut tf, &buf, weight, content);
+                len += 1.0;
+            });
+            compounds.next_word(at, word, &mut |t| bump(&mut tf, t, weight, false));
         }
+        compounds.finish(&mut |t| bump(&mut tf, t, weight, false));
     }
-    for t in tokens(title).chain(aliases.iter().flat_map(|a| tokens(a))) {
-        bump(&mut tf, &t, TITLE_WEIGHT, false);
-        len += 1.0;
+    for names in std::iter::once(title).chain(aliases.iter().map(String::as_str)) {
+        each_index_token(names, |t| bump(&mut tf, t, TITLE_WEIGHT, false));
+        each_word(names, |_| len += 1.0);
     }
     for tag in tags {
-        for t in tokens(tag) {
-            bump(&mut tf, &t, TAG_WEIGHT, false);
-        }
+        each_index_token(tag, |t| bump(&mut tf, t, TAG_WEIGHT, false));
     }
     let mut terms: Vec<NoteTerm> = tf.into_iter().map(|(text, (weight, content))| NoteTerm { text, weight, content }).collect();
     terms.sort_unstable_by(|a, b| a.text.cmp(&b.text));

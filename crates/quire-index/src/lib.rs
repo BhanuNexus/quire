@@ -27,6 +27,7 @@ pub mod store;
 mod terms;
 pub mod tokenize;
 pub mod views;
+mod words;
 
 pub use actor::{CacheWrites, EmbedderSetup, IndexMsg, IndexService, IndexStatus, LoadReport, Scoped, vault_folder};
 pub use attach::{AttachmentKind, AttachmentText, TextSource};

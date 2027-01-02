@@ -13,7 +13,8 @@ use crate::fulltext::{DocId, Query, snippet};
 use crate::index::Index;
 use crate::scope::ScopeRead;
 use crate::semantic::SemanticIndex;
-use crate::tokenize::{fold_str, tokens};
+use crate::tokenize::fold_str;
+use crate::words::each_index_token;
 
 const RRF_K: f32 = 60.0;
 pub(crate) const MEANING_THRESHOLD: f32 = 0.2;
@@ -193,9 +194,14 @@ impl Index {
                     continue;
                 }
                 let mut tf: HashMap<String, f32> = HashMap::new();
-                for t in tokens(part.heading.as_deref().unwrap_or_default()).chain(tokens(&src[range.clone()])) {
-                    *tf.entry(t).or_default() += 1.0;
-                }
+                let mut count = |t: &str| match tf.get_mut(t) {
+                    Some(n) => *n += 1.0,
+                    None => {
+                        tf.insert(t.to_string(), 1.0);
+                    }
+                };
+                each_index_token(part.heading.as_deref().unwrap_or_default(), &mut count);
+                each_index_token(&src[range.clone()], &mut count);
                 let sat = |n: f32| n / (n + TERM_SATURATION);
                 let mut covered: f32 = weights.iter().map(|(t, w)| w * sat(tf.get(*t).copied().unwrap_or(0.0))).sum();
                 if let Some((p, w)) = prefix {

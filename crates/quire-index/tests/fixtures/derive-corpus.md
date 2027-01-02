@@ -1100,3 +1100,20 @@ date: 2026-11-09
 | a | b |
 |---|---|
 | 99 | [[Note 1]] |
+
+<!-- next note -->
+# Wi-Fi and the on-call rota
+Siobhán's router isn't l'équipe’s router; flush_segment in Cargo.toml calls SearchIndexWriter::mergePolicy.
+Version v0.14.0 costs 3.50 and re-balancing state-of-the-art funds since 2026-09-14.
+
+<!-- next note -->
+---
+aliases: [京都メモ]
+tags: [旅行/日本]
+---
+# 東京旅行
+浅草寺を見てから、データベースの設計をしました。备份数据到外部硬盘。
+
+<!-- next note -->
+# 여행 계획
+부산에서 사흘 동안 머문다. ต้มยำกุ้งต้องใช้ตะไคร้. नमस्ते दुनिया. Осенью нужно починить крышу.

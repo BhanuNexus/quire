@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use quire_markdown::words;
+use crate::words::each_word;
 
 const fn is_diacritic(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
@@ -129,8 +129,10 @@ impl Folded {
     }
 }
 
-pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    words(text).map(|w| stem_owned(fold_str(w)))
+pub fn tokens(text: &str) -> impl Iterator<Item = String> + use<> {
+    let mut out = Vec::new();
+    each_word(text, |w| out.push(stem_owned(fold_str(w))));
+    out.into_iter()
 }
 
 pub fn stem(w: &str) -> String {
@@ -282,8 +284,15 @@ pub fn is_stopword(t: &str) -> bool {
     )
 }
 
-pub fn content_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    words(text).map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
+pub fn content_tokens(text: &str) -> impl Iterator<Item = String> + use<> {
+    let mut out = Vec::new();
+    each_word(text, |w| {
+        let word = fold_str(w);
+        if is_content(&word) {
+            out.push(stem_owned(word));
+        }
+    });
+    out.into_iter()
 }
 
 pub(crate) fn is_content(folded: &str) -> bool {

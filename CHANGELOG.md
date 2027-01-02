@@ -66,6 +66,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Reminders:** a damaged record of the reminders already shown is kept beside the new one, and a record from a newer Quire is left alone.
 - **Sync:** when there are more vault settings than one pass sends, the next pass follows at once instead of at the next check.
 - **Canvas:** the pointer turns into a hand over a link in a card.
+- **Search:** words written with a hyphen, apostrophe, underscore or full stop inside are found by their parts and as one word (`wifi` finds Wi-Fi, `hébergement` finds l'hébergement), and Japanese, Chinese and Thai words are found as written instead of by single characters.
 
 ## [0.14.0] - 2027-01-02
 

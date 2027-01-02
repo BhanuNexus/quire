@@ -32,7 +32,7 @@ pub use frontmatter::{FrontMatter, Kind, Value};
 pub use outline::{Heading, outline};
 pub use scan::{Inline, WikiLink, scan_inlines, verbatim_ranges};
 pub use syntax::{Style, StyleRun, highlight};
-pub use words::words;
+pub use words::{word_indices, words};
 
 use std::borrow::Cow;
 use std::ops::Range;

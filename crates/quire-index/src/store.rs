@@ -17,7 +17,7 @@ use crate::index::Index;
 use crate::terms::TermId;
 use crate::tokenize::FastHash;
 
-pub const DERIVE_VERSION: u32 = 1;
+pub const DERIVE_VERSION: u32 = 2;
 pub(crate) const FORMAT: u32 = 4;
 pub const DIR: &str = ".quire/cache/index";
 const INDEX_FILE: &str = "records.idx";
