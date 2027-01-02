@@ -10,6 +10,11 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - Fonts: the full edition takes its faces from `quire-typeset`, so they are in the app once; Lite gzips them and unpacks on a thread before the window opens. [test] `bundled_gzip_faces_match_the_fonts`
 - The first frame is drawn before the vault is read (`open_vault_deferred`). [test] CI `perf` job
 
+## Starting (`main.rs`)
+- `DESKTOP_FILE_ID` is the Wayland app id and the X11 class. The desktop matches it to the installed `io.github.bhanunexus.Quire.desktop` (.deb, AppImage, Flatpak) for the icon, the name and grouping; macOS and Windows ignore it. [review only]
+- Lite's fonts are gzipped and are unpacked while the window opens; without that thread the first frame unpacks them. [review only]
+- macOS takes the icon from the bundle's `.icns`, not from `window_icon`. [review only]
+
 ## Keys and the clipboard
 - egui-winit turns Ctrl+V into a paste and drops the key (and sends nothing when the clipboard is empty), so that is switched off and `app::clipboard_keys` decides: Vim Normal and Visual keep the key. [test] `ctrl_v_reaches_vim_even_with_an_empty_clipboard`
 - egui quits on Ctrl+Q (`Options::quit_shortcuts`): off while Vim has the keys on Windows and Linux; Cmd+Q always quits. [review only]

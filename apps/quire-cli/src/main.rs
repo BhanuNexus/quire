@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Headless frontend over the same core the desktop app uses.
-//!
-//! Subcommands live in `commands/`, one module per area, each with a table
-//! of the commands it adds.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -13,10 +9,11 @@
 
 mod commands;
 
+const USAGE_MISTAKE: u8 = 2;
+
 use std::process::ExitCode;
 
 fn run(args: &[String]) -> Result<(), String> {
-    // `--no-cache` before the command name: `quire-cli --no-cache search …`.
     if args.first().is_some_and(|a| a == "--no-cache") {
         commands::set_no_cache();
         return run(&args[1..]);
@@ -35,17 +32,10 @@ fn run(args: &[String]) -> Result<(), String> {
         },
         name => {
             let c = commands::find(name).ok_or_else(|| commands::unknown_command(name))?;
-            // A standalone `--help` or `-h` anywhere before a `--` is help, and
-            // nothing runs (nothing is opened, nothing is written). After `--`,
-            // words are text, so `capture <vault> -- -h` captures "-h".
             if args.iter().skip(1).take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "--help" | "-h")) {
                 println!("{}", commands::command_usage(c));
                 return Ok(());
             }
-            // The first `--` splits options from literal operands. It is not
-            // an argument itself; commands read flags only from the options
-            // part (`commands::options`), so after it every word is text for
-            // every command.
             let mut rest = commands::take_no_cache(args);
             if let Some(i) = rest.iter().skip(1).position(|a| a == "--") {
                 rest.remove(i + 1);
@@ -67,8 +57,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
-            // 2: how the command was typed was wrong; 1: it ran and failed.
-            if commands::was_usage_error() { ExitCode::from(2) } else { ExitCode::FAILURE }
+            if commands::was_usage_error() { ExitCode::from(USAGE_MISTAKE) } else { ExitCode::FAILURE }
         }
     }
 }
