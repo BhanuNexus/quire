@@ -5,14 +5,15 @@ use quire_base::dates;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use egui::accesskit::Live;
 use egui::{Align2, Key, Modifiers, Pos2, RichText};
 use quire_app::index::NameMatch;
 use quire_app::vault::NotePath;
-use quire_app::workspace::NoticeLevel;
+use quire_app::workspace::{Notice, NoticeLevel};
 use quire_app::{COMMANDS, Command, Workspace};
 
 use crate::design::access::{Access, text_button};
-use crate::design::parts::danger_button;
+use crate::design::parts::{close_button, danger_button};
 use crate::design::tokens::{font, height, inset, space, stroke};
 use crate::theme::Palette;
 
@@ -767,33 +768,56 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize_
     close
 }
 
-pub(crate) fn toasts(ctx: &egui::Context, ws: &Workspace, pal: &Palette) {
-    let notices: Vec<_> = ws.notices(Duration::from_secs(5)).cloned().collect();
-    if notices.is_empty() {
-        return;
-    }
-    egui::Area::new(egui::Id::unique("quire-toasts"))
+const NOTICES_AT_ONCE: usize = 3;
+const NOTICE_WIDTH: f32 = 320.0;
+
+pub(crate) fn notices(ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) {
+    let now = Instant::now();
+    let shown: Vec<_> = ws.notices_on_screen(now).cloned().collect();
+    let Some(next_goes_in) = shown.iter().filter_map(|n| n.time_left(now)).min() else { return };
+    let mut dismissed = None;
+    egui::Area::new(egui::Id::unique("quire-notices"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0])
-        .interactable(false)
+        .interactable(shown.iter().any(Notice::stays_until_dismissed))
         .show(ctx, |ui| {
-            for n in notices.iter().rev().take(3) {
-                let color = match n.level {
-                    NoticeLevel::Info => pal.accent,
-                    NoticeLevel::Warn => pal.warn,
-                    NoticeLevel::Error => pal.danger,
-                };
-                egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(stroke::HAIRLINE, color)).inner_margin(inset::CARD).show(
-                    ui,
-                    |ui| {
-                        ui.set_max_width(360.0);
-                        ui.label(RichText::new(&n.text).color(pal.text));
-                    },
-                );
+            for n in shown.iter().take(NOTICES_AT_ONCE) {
+                if notice(ui, n, pal) {
+                    dismissed = Some(n);
+                }
                 ui.add_space(space::SNUG);
             }
+            if let Some(more) = shown.len().checked_sub(NOTICES_AT_ONCE).filter(|more| *more > 0) {
+                ui.label(RichText::new(format!("{more} more")).size(font::SMALL).color(pal.muted));
+            }
         });
-    ctx.request_repaint_after(Duration::from_millis(500));
+    if let Some(n) = dismissed {
+        ws.dismiss_notice(n);
+        ctx.request_repaint();
+    }
+    if next_goes_in < Duration::MAX {
+        ctx.request_repaint_after(next_goes_in);
+    }
+}
+
+fn notice(ui: &mut egui::Ui, n: &Notice, pal: &Palette) -> bool {
+    let (color, live) = match n.level {
+        NoticeLevel::Info => (pal.accent, Live::Polite),
+        NoticeLevel::Warn => (pal.warn, Live::Polite),
+        NoticeLevel::Error => (pal.danger, Live::Assertive),
+    };
+    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(stroke::HAIRLINE, color)).inner_margin(inset::CARD);
+    let drawn = frame.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width(NOTICE_WIDTH);
+                ui.label(RichText::new(&n.text).color(pal.text)).announced(live);
+            });
+            n.stays_until_dismissed() && close_button(ui, "Dismiss", pal).clicked()
+        })
+        .inner
+    });
+    drawn.inner
 }
 
 #[cfg(test)]

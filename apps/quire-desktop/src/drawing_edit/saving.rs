@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use quire_app::Workspace;
 use quire_app::drawings::{self, Saved};
 use quire_app::vault::{NotePath, Vault};
-use quire_app::workspace::NoticeLevel;
+use quire_app::workspace::{NotSaved, NoticeLevel};
 use quire_canvas::drawing::Drawing;
 use quire_canvas::excalidraw;
 
@@ -160,6 +160,7 @@ impl DrawingEditor {
                 self.disk_text = text;
                 self.dirty = false;
                 self.save_failed = None;
+                ws.saved_after_all(&NotSaved::File(self.path.clone()));
                 self.refresh_pictures();
             }
             Saved::ChangedElsewhere(theirs) => {
@@ -175,7 +176,7 @@ impl DrawingEditor {
             }
             Saved::Failed(e) => {
                 if self.save_failed.is_none() {
-                    ws.notify(NoticeLevel::Error, format!("Couldn't save “{}”: {e}", self.title_text()));
+                    ws.notify_not_saved(NotSaved::File(self.path.clone()), format!("Couldn't save “{}”: {e}", self.title_text()));
                 }
                 self.save_failed = Some(Instant::now());
             }

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::cell::OnceCell;
+
 use egui::{RichText, Ui};
 use quire_app::Workspace;
 
@@ -9,12 +11,14 @@ use crate::theme::Palette;
 
 pub(crate) const SOURCE_URL: &str = "https://github.com/BhanuNexus/quire";
 
+const DETAILS_HEIGHT: f32 = 160.0;
+
 const MATH_FONT_NOTICE: &[(&str, &str)] = &[
     #[cfg(feature = "typeset")]
     ("STIX Two Math", quire_typeset::fonts::STIX_TWO_MATH_LICENSE),
 ];
 
-pub(super) fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
+pub(super) fn about(ui: &mut Ui, details: &OnceCell<String>, ws: &mut Workspace, pal: &Palette) {
     let edition = if crate::typeset_ui::AVAILABLE { "" } else { " Lite" };
     ui.label(RichText::new(format!("Quire{edition} {}", env!("CARGO_PKG_VERSION"))).strong().size(font::LEAD));
     if !crate::typeset_ui::AVAILABLE {
@@ -46,6 +50,7 @@ pub(super) fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     });
     ui.add_space(space::ROOMY);
     ui.separator();
+    ui.collapsing("Details for a bug report", |ui| problem_details(ui, details, pal));
     ui.collapsing("Third-party notices", |ui| {
         ui.label(
             RichText::new(
@@ -92,4 +97,21 @@ pub(super) fn about(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
             ui.add(egui::Label::new(RichText::new(s).size(font::SMALL).color(pal.muted)).wrap());
         }
     });
+}
+
+fn problem_details(ui: &mut Ui, details: &OnceCell<String>, pal: &Palette) {
+    let details = details.get_or_init(|| quire_app::crash_log::problem_details(!crate::typeset_ui::AVAILABLE));
+    ui.label(
+        RichText::new(
+            "This is all there is to copy. Quire sends nothing by itself, and leaves out the words of your notes and their names.",
+        )
+        .size(font::SMALL)
+        .color(pal.muted),
+    );
+    egui::ScrollArea::vertical().id_salt("problem details").max_height(DETAILS_HEIGHT).show(ui, |ui| {
+        ui.label(RichText::new(details).monospace().size(font::CAPTION));
+    });
+    if ui.button("Copy details").clicked() {
+        ui.ctx().copy_text(details.clone());
+    }
 }

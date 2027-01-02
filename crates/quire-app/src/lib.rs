@@ -19,6 +19,7 @@ pub mod clipper;
 pub mod commands;
 pub mod connections;
 pub mod copy_html;
+pub mod crash_log;
 pub mod datefmt;
 pub mod decor;
 pub mod device;

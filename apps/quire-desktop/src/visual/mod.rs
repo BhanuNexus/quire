@@ -9,7 +9,7 @@ use std::time::Duration;
 use egui::{Event, Pos2, RawInput, Rect, Vec2};
 use quire_app::bookmarks::Bookmark;
 use quire_app::vault::{NotePath, Vault};
-use quire_app::{Command, Settings, Theme, Workspace};
+use quire_app::{Command, NoticeLevel, Settings, Theme, Workspace};
 
 use crate::app::QuireApp;
 use crate::overlays::Overlay;
@@ -210,6 +210,11 @@ const NOTE_SCENES: &[(&str, &str, Prepare)] = &[
         open_a_note_with_false_sentences(w);
         w.run(Command::NextUncheckedSentence);
         w.run(Command::ShowSentenceOrigin);
+    }),
+    ("failed-save", "Rope Notes.md", |w| {
+        let ws = w.app.workspace();
+        ws.notify(NoticeLevel::Error, "Couldn't save “Rope Notes”: the disk is full. Quire keeps trying; your edits stay open meanwhile.");
+        ws.notify(NoticeLevel::Info, "Moved “Plan” to Projects");
     }),
     ("welcome-note", "Welcome.md", |_| {}),
     ("roadmap", "Projects/Quire Roadmap.md", |_| {}),
