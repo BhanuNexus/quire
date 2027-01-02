@@ -162,7 +162,9 @@ impl Basis {
 
     fn quoted(&self, source: usize) -> Option<StatementId> {
         let quote = self.sources[source].quote.as_deref()?;
-        self.statements[source].iter().find(|s| overlaps(&s.text, quote)).map(|s| s.id.clone())
+        let quoted = self.statements[source].iter().filter(|s| overlaps(&s.text, quote));
+        let shared_length = |s: &&Statement| s.text.len().min(quote.len());
+        quoted.rev().max_by_key(shared_length).map(|s| s.id.clone())
     }
 
     fn sources_to_store(&self) -> Vec<SourceRef> {

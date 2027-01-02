@@ -274,3 +274,12 @@ fn what_rests_on_a_sentence_that_still_holds_is_left_alone() {
     assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM)]);
     assert_eq!(d.store.doubts_in(&"wiki/Budget.md".into(), &d.read("wiki/Budget.md")), []);
 }
+
+#[test]
+fn a_quote_names_its_sentence_and_not_a_heading_that_is_part_of_it() {
+    let d = Desk::new(&[("Facts.md", &format!("# Refunds\n\n{CLAIM}\n"))]);
+    d.writes("wiki/Plan.md", "We promise customers a month.\n", vec![named("Facts.md", Some(CLAIM))]);
+    let claim = d.mark("Facts.md", None);
+    let plan = found("wiki/Plan.md", RestsBy::NamingIt, "We promise customers a month.");
+    assert_eq!(d.resting(&claim), [found("Facts.md", RestsBy::SameWords, CLAIM), plan]);
+}
