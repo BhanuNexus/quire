@@ -100,3 +100,10 @@ rename travels with the note. Transports number and store revisions; only the en
 - `docs/design/0.14-sync-speed.md`: stamps, batches, chunks and the cursor.
 - `docs/design/0.13.2-sync.md`: why listings and unstorable names are handled as above (record: the code wins).
 - `docs/design/sync.md` is superseded; do not follow it.
+
+## Sealed records (`protocol.rs`)
+- Sealed forms: v1 binds space, file and revision (read since 0.5); v2 also device and parents (S3 and WebDAV, 0.12); v3 also the chain and key epoch (0.13). All stay readable. [test] `a_bound_header_cant_be_changed_and_old_revisions_still_open` (v1 and v2)
+- After a key change only v3 seals: the older forms use the first key, which a removed device has. [test] `a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key`
+- `chain` names the next `CHAIN` ancestors, so every device picks the same current revision even when one of them is lost for good. [review only]
+- Content is padded to 256 bytes, then powers of two up to 64 KB, then steps of 64 KB, so its length says little. [test] `padding_grows_by_powers_of_two_and_then_by_64_kib`
+- A line mirrored without a number (before 0.13) is older than any numbered `LanePos`. [test] `a_line_mirrored_without_a_number_is_older_than_any_numbered_position`

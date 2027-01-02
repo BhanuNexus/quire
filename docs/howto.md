@@ -5,7 +5,7 @@ One short section per job: where the code goes, what to register, which test mus
 ## Add a command
 
 - Add a variant to `Command` and a row to `COMMANDS` (`crates/quire-app/src/commands.rs`). That gives it a palette entry, a menu item and a line in the shortcut list. Pick its `Owner`.
-- Handle it in `Workspace::run` (`workspace.rs`) or in its feature's `*_state.rs` module. The handler goes in `quire-app`, never in `apps/quire-desktop`.
+- Handle it in `Workspace::run` (`workspace/run.rs`) or in its feature's `*_state.rs` module. The handler goes in `quire-app`, never in `apps/quire-desktop`.
 - Give it no default key unless `Keymap::conflicts` (`keymap.rs`) accepts it on all three platforms: AltGr (`Ctrl+Alt+<letter>` is a letter on German keyboards), Option on macOS, and reserved keys.
 - Tests that must pass: `shortcuts_are_unique` and `every_command_is_registered_once_with_an_owner` (`commands.rs`), and `every_default_shortcut_passes_the_conflict_checker` (`keymap.rs`), which fails on any conflict a new default key has.
 - A CLI subcommand is a different thing: a module in `apps/quire-cli/src/commands/` with a `COMMANDS` table, added to `all()` in its `mod.rs`.

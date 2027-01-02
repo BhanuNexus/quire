@@ -34,7 +34,7 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 - Call `process::exit`, start another program, or build an HTTP client by hand (`quire_base::net`). [lint] `clippy.toml`
 
 ## Where things go
-- A command: a `Command` variant and a `COMMANDS` row in `commands.rs`, its handler in `Workspace::run` (`workspace.rs`) or a
+- A command: a `Command` variant and a `COMMANDS` row in `commands.rs`, its handler in `Workspace::run` (`workspace/run.rs`) or a
   `*_state.rs` module. A setting: a table in `settings/<table>.rs`. Details: `docs/howto.md`.
 - Sync glue is `vault_sync/` (`config`, `state`, `store`, `session`, `worker`, `deletes`, `setup`, `workspace`, `harden`). Each
   child does `use super::*;` and `mod.rs` re-exports it, so `quire_app::vault_sync::X` paths hold.

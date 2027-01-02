@@ -123,3 +123,32 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - Windows memory is read through PowerShell, then `wmic` (gone from the newest Windows): the system call would need `unsafe`. [review only]
 - The update check sends no identifiers, only `User-Agent: Quire/<version>`, and never downloads or installs. [review only]
 - A settings table never takes the name of a top-level key or alias, or older versions can't read the file. [test] `new_tables_never_collide_with_0_8_keys` (`settings/compat.rs`)
+
+## Opening a vault (`workspace/vaults.rs`)
+- Sync starts only after the watcher runs, and notes restored before it are read again: what sync writes is merged into open notes, never overwritten by them. [review only]
+- Switching vaults detaches the index at once, so a save before the deferred start reaches neither the last vault's index nor its cache. [test] `a_vault_switch_writes_nothing_more_of_the_last_vault`
+- The manifest belongs to one vault: it is dropped on a switch, and the index and sync share the new one. [review only]
+- `prepare_spawner` runs at normal priority, from the UI thread: an engine started by a job thread would inherit its nice 19. [review only]
+- Background jobs get the vault without its keys, so they never read a locked folder. [review only]
+- A file opened on its own is not a vault: its folder is not scanned or watched, Quire writes nothing beside it, and the last vault's session stays. [test] `single_file_mode_leaves_the_folder_alone`
+
+## Saving and naming (`workspace/saving.rs`, `workspace/outside_changes.rs`, `history_ops.rs`)
+- A save replaces only the text the note last read or wrote; a file that is gone is written again. [review only]
+- A save tells the manifest first, then the index with the same hash. Locked notes skip this, as their stored bytes are not their text. [test] `a_save_tells_the_manifest_then_the_index`
+- A failing save waits longer each time, up to 30 seconds, and is told once: each try blocks the window. [test] `autosave_backs_off_after_a_failed_save`
+- A new note takes its first line as its name, but not in a locked folder: file names are not encrypted. [review only]
+- A note that became a link, or lies below a linked folder, counts as removed and is never read through the link. [review only]
+- A link to a note of a locked folder opens its lock screen: it is not in the index, and no new note is made in its place. [review only]
+- History is written on its own thread. A failure or a panic there is told once, until a version is kept again. [test] `a_history_failure_is_told_once` (the panic: [review only])
+- Insights of a note over 64 KB are worked out on a thread while the last ones stay shown; Home reads recent notes with `try_read`, as it runs every frame. [review only]
+- `paragraph_link` never puts an id on a fence or `$$` line: it would break that block. [test] `paragraph_links_put_ids_where_they_belong`
+
+## The vault as sync sees it (`vault_sync/store.rs`)
+- A write or delete replaces only the bytes first read in this pass, else those the scan found, as one step with the write. A refused one corrects the manifest, or the next pass would fail the same way. [test] `a_write_refused_by_a_hidden_edit_corrects_the_manifest`
+- A file that can't be read is skipped and named: never sent, sent as deleted or written over, while the rest syncs. [test] `an_unreadable_note_is_skipped_and_named_while_the_rest_syncs`
+- "Not found" counts as deleted only while the vault's own folder can be listed: on an unplugged drive every file is "not found". [review only]
+- Sync never decrypts: a locked folder's files travel as their `.qenc` bytes. [review only]
+- A settings file arriving turns settings sync on here in the same pass, or this device would pass on deletes for files it doesn't list. [review only]
+- Where the disk ignores capitals, or folds Unicode forms as macOS does, a name that opens another file is not written. [test] `names_that_differ_only_in_capitals_are_one_file_on_some_disks` (Unicode forms: [review only])
+- A note deleted elsewhere goes to the vault's trash. Shared review history is removed for good: it is a copy of another device's data. [review only]
+- An incoming agent's text merged with local edits gets no provenance, but is still marked untrusted when the sender said so. [test] `an_untrusted_note_stays_untrusted_on_the_next_device_whoever_wrote_it_last`

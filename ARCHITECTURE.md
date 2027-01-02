@@ -85,7 +85,7 @@ quire/
 │   ├── quire-typeset/         # Typst as a library: LaTeX math → SVG (MiTeX), Mermaid → SVG, Markdown → PDF
 │   ├── quire-spell/           # Markdown-aware spell checking (spellbook, bundled en_US/en_GB, system Hunspell)
 │   └── quire-app/             # application layer, UI‑agnostic
-│       └── src/ lib.rs  document.rs  workspace.rs  commands.rs  settings/  session.rs
+│       └── src/ lib.rs  document.rs  workspace/  commands.rs  settings/  session.rs
 │                find.rs  find_state.rs  attach.rs  ask_state.rs
 ├── apps/
 │   ├── quire-desktop/         # egui frontend

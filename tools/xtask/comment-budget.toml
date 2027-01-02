@@ -4,11 +4,8 @@
 ".github" = 337
 "apps/quire-cli" = 66
 "apps/quire-desktop" = 27
-"crates/quire-agent" = 1630
-"crates/quire-app" = 482
-"crates/quire-assistant" = 73
-"crates/quire-mcp" = 1680
-"crates/quire-sync" = 116
+"crates/quire-app" = 22
+"crates/quire-mcp" = 504
 fuzz = 24
 packaging = 433
 "top level" = 147
