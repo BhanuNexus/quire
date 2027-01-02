@@ -128,8 +128,8 @@ mod tests {
         assert_eq!(next_word_end(&b, 6), 16);
         assert_eq!(prev_word_start(&b, 16), 7);
         assert_eq!(prev_word_start(&b, 7), 5);
-        assert_eq!(next_word_end(&b, 22), 23);
-        assert_eq!(prev_word_start(&b, 23), 22);
+        assert_eq!(next_word_end(&b, 22), 23, "a line break stops the motion");
+        assert_eq!(prev_word_start(&b, 23), 22, "a line break stops the motion");
     }
 
     #[test]

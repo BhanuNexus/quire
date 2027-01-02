@@ -92,7 +92,7 @@ pub(super) struct Lines {
     pub marks: Vec<(char, usize)>,
 }
 
-fn address(s: &str, at: &Lines) -> Option<(usize, usize)> {
+fn line_and_bytes_of_address(s: &str, at: &Lines) -> Option<(usize, usize)> {
     let bytes = s.as_bytes();
     match bytes.first()? {
         b'.' => Some((at.cur, 1)),
@@ -116,10 +116,10 @@ fn range<'a>(s: &'a str, at: &Lines) -> (Option<(usize, usize)>, &'a str) {
     if let Some(rest) = s.strip_prefix('%') {
         return (Some((0, at.last)), rest);
     }
-    let Some((a, n)) = address(s, at) else { return (None, s) };
+    let Some((a, n)) = line_and_bytes_of_address(s, at) else { return (None, s) };
     let rest = &s[n..];
     if let Some(r2) = rest.strip_prefix(',')
-        && let Some((b, m)) = address(r2, at)
+        && let Some((b, m)) = line_and_bytes_of_address(r2, at)
     {
         return (Some((a.min(b), a.max(b))), &r2[m..]);
     }

@@ -62,11 +62,15 @@ fn hunks<'a>(base: &[&str], other: &[&'a str], side: Side) -> Vec<Hunk<'a>> {
 
 const fn overlaps(gs: usize, ge: usize, h: &Hunk<'_>) -> bool {
     let (s, e) = (h.start, h.end);
+    let both_insert_at_the_same_point = gs == s;
+    let group_inserts_strictly_inside_h = s < gs && gs < e;
+    let h_inserts_strictly_inside_the_group = gs < s && s < ge;
+    let they_share_a_line = s < ge && gs < e;
     match (gs == ge, s == e) {
-        (true, true) => gs == s,
-        (true, false) => s < gs && gs < e,
-        (false, true) => gs < s && s < ge,
-        (false, false) => s < ge && gs < e,
+        (true, true) => both_insert_at_the_same_point,
+        (true, false) => group_inserts_strictly_inside_h,
+        (false, true) => h_inserts_strictly_inside_the_group,
+        (false, false) => they_share_a_line,
     }
 }
 
@@ -88,7 +92,7 @@ fn push_all(out: &mut String, lines: &[&str]) {
     }
 }
 
-fn push_block(out: &mut String, lines: &[&str]) {
+fn push_all_and_end_the_line(out: &mut String, lines: &[&str]) {
     push_all(out, lines);
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -186,7 +190,7 @@ fn push_owned(out: &mut String, lines: &[String]) {
     }
 }
 
-fn push_owned_block(out: &mut String, lines: &[String]) {
+fn push_owned_and_end_the_line(out: &mut String, lines: &[String]) {
     push_owned(out, lines);
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -210,18 +214,18 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> MergeResult {
         match r {
             Region::Same(l) | Region::Both(l) => push_owned(&mut out, l),
             Region::Mine { base, mine } => {
-                let both_added = base.is_empty() && matches!(regions.get(k + 1), Some(Region::Theirs { base, .. }) if base.is_empty());
-                if both_added { push_owned_block(&mut out, mine) } else { push_owned(&mut out, mine) }
+                let both_added_here = base.is_empty() && matches!(regions.get(k + 1), Some(Region::Theirs { base, .. }) if base.is_empty());
+                if both_added_here { push_owned_and_end_the_line(&mut out, mine) } else { push_owned(&mut out, mine) }
             }
             Region::Theirs { theirs, .. } => push_owned(&mut out, theirs),
             Region::Conflict { mine, theirs, .. } => {
                 conflicts += 1;
                 out.push_str(MINE);
                 out.push('\n');
-                push_owned_block(&mut out, mine);
+                push_owned_and_end_the_line(&mut out, mine);
                 out.push_str(SEPARATOR);
                 out.push('\n');
-                push_owned_block(&mut out, theirs);
+                push_owned_and_end_the_line(&mut out, theirs);
                 out.push_str(THEIRS);
                 out.push('\n');
             }
@@ -232,13 +236,13 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> MergeResult {
 
 pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
     let (lo, ln) = (lines(old), lines(new));
-    let mut starts = Vec::with_capacity(lo.len() + 1);
+    let mut line_starts_and_end = Vec::with_capacity(lo.len() + 1);
     let mut at = 0;
     for l in &lo {
-        starts.push(at);
+        line_starts_and_end.push(at);
         at += l.chars().count();
     }
-    starts.push(at);
+    line_starts_and_end.push(at);
     let mut out = Vec::new();
     for op in capture_diff_slices(Algorithm::Myers, &lo, &ln) {
         let (s, e, new_range) = match op {
@@ -253,7 +257,7 @@ pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
         let room = was.len().min(now.len()) - pre;
         let suf = was.iter().rev().zip(now.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
         let text: String = now[pre..now.len() - suf].iter().collect();
-        out.push(Change::new(starts[s] + pre, starts[e] - suf, text));
+        out.push(Change::new(line_starts_and_end[s] + pre, line_starts_and_end[e] - suf, text));
     }
     out
 }
@@ -268,16 +272,16 @@ pub fn merge2(mine: &str, theirs: &str) -> MergeResult {
     for op in capture_diff_slices(Algorithm::Myers, &lm, &lt) {
         match op {
             DiffOp::Equal { old_index, len, .. } => push_all(&mut out, &lm[old_index..old_index + len]),
-            DiffOp::Delete { old_index, old_len, .. } => push_block(&mut out, &lm[old_index..old_index + old_len]),
+            DiffOp::Delete { old_index, old_len, .. } => push_all_and_end_the_line(&mut out, &lm[old_index..old_index + old_len]),
             DiffOp::Insert { new_index, new_len, .. } => push_all(&mut out, &lt[new_index..new_index + new_len]),
             DiffOp::Replace { old_index, old_len, new_index, new_len } => {
                 conflicts += 1;
                 out.push_str(MINE);
                 out.push('\n');
-                push_block(&mut out, &lm[old_index..old_index + old_len]);
+                push_all_and_end_the_line(&mut out, &lm[old_index..old_index + old_len]);
                 out.push_str(SEPARATOR);
                 out.push('\n');
-                push_block(&mut out, &lt[new_index..new_index + new_len]);
+                push_all_and_end_the_line(&mut out, &lt[new_index..new_index + new_len]);
                 out.push_str(THEIRS);
                 out.push('\n');
             }
@@ -425,15 +429,15 @@ mod tests {
         for round in 0..500 {
             let n = 6 + rng.next(30);
             let base: Vec<String> = (0..n).map(|i| format!("line {i}\n")).collect();
-            let cut = 1 + rng.next(n - 2);
-            let mine = mutate(&base, 0, cut, "m", &mut rng);
-            let theirs = mutate(&base, cut + 1, n, "t", &mut rng);
-            let gap = format!("line {cut}\n");
+            let untouched = 1 + rng.next(n - 2);
+            let mine = mutate(&base, 0, untouched, "m", &mut rng);
+            let theirs = mutate(&base, untouched + 1, n, "t", &mut rng);
+            let gap = format!("line {untouched}\n");
             let mine_head = mine.iter().take_while(|l| !l.starts_with(&gap));
             let expected: String = mine_head
                 .cloned()
-                .chain(std::iter::once(base[cut].clone()))
-                .chain(theirs.iter().skip_while(|l| **l != base[cut]).skip(1).cloned())
+                .chain(std::iter::once(base[untouched].clone()))
+                .chain(theirs.iter().skip_while(|l| **l != base[untouched]).skip(1).cloned())
                 .collect();
             let r = merge3(&base.concat(), &mine.concat(), &theirs.concat());
             assert!(r.is_clean(), "round {round}: {}", r.text);
@@ -531,7 +535,11 @@ mod tests {
         let longer = "a\n- [ ] Call Bo [time:: 1h10m]\nnext\n";
         let tx = Transaction::new(line_changes(old, longer)).unwrap();
         assert_eq!(tx.map_selection(Selection::cursor(in_call)), Selection::cursor(in_call));
-        assert_eq!(tx.map_selection(Selection::cursor(end)), Selection::cursor(end + 2));
+        assert_eq!(
+            tx.map_selection(Selection::cursor(end)),
+            Selection::cursor(end + 2),
+            "positions after a longer total move by the difference"
+        );
         for (o, n) in [("ab\r\n", "ab\n"), ("aXb\n", "ab\n"), ("aa\n", "aaa\n"), ("x\ny\n", "y\nx\n")] {
             let mut buf = Buffer::from(o);
             Transaction::new(line_changes(o, n)).unwrap().apply(&mut buf).unwrap();
@@ -544,9 +552,9 @@ mod tests {
         assert_eq!(distance("a\nb\n", "a\nc\nd\n"), 2);
         let r = merge(None, "# T\nshared\nlaptop line\n", "# T\nphone line\nshared\n");
         assert!(r.is_clean());
-        assert_eq!(r.text, "# T\nphone line\nshared\nlaptop line\n");
+        assert_eq!(r.text, "# T\nphone line\nshared\nlaptop line\n", "lines only one side has are kept");
         let r = merge(None, "# T\nShip it.\n", "# T\nShip it on Friday.\n");
-        assert_eq!(r.conflicts, 1);
+        assert_eq!(r.conflicts, 1, "a line both sides changed is a conflict, not two lines");
         assert_eq!(r.text, format!("# T\n{MINE}\nShip it.\n{SEPARATOR}\nShip it on Friday.\n{THEIRS}\n"));
         assert_eq!(merge(Some("a\n"), "a\nb\n", "a\n").text, "a\nb\n");
     }

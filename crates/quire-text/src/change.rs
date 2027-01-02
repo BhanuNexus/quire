@@ -235,7 +235,8 @@ mod tests {
         let tx = Transaction::new(vec![Change::new(0, 0, "x\ny\n"), Change::new(4, 7, "")]).unwrap();
         assert_eq!(
             tx.line_deltas(&b),
-            vec![LineDelta { start_line: 2, old_lines: 2, new_lines: 1 }, LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }]
+            vec![LineDelta { start_line: 2, old_lines: 2, new_lines: 1 }, LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }],
+            "back to front: two lines became one, and two breaks came in on line 0"
         );
         let same_line = Transaction::new(vec![Change::new(0, 0, "\n"), Change::new(1, 1, "\n")]).unwrap();
         assert_eq!(same_line.line_deltas(&Buffer::from("ab")), vec![LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }]);

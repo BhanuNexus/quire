@@ -4,7 +4,7 @@
 use super::Key;
 use super::motions::FindKind;
 
-const MAX_PENDING: usize = 24;
+const LONGEST_COMMAND: usize = 24;
 pub(super) const MAX_COUNT: usize = 9_999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,10 +15,10 @@ pub(super) enum Motion {
     Down,
     DisplayUp,
     DisplayDown,
-    WordFwd(bool),
-    WordBack(bool),
-    WordEnd(bool),
-    WordEndBack(bool),
+    WordFwd { big: bool },
+    WordBack { big: bool },
+    WordEnd { big: bool },
+    WordEndBack { big: bool },
     LineStart,
     FirstNonBlank,
     LineEnd,
@@ -31,13 +31,13 @@ pub(super) enum Motion {
     ParaBack,
     MatchPair,
     Find(FindKind, char),
-    RepeatFind(bool),
-    SearchNext(bool),
+    RepeatFind { reversed: bool },
+    SearchNext { reversed: bool },
     PageDown,
     PageUp,
     HalfPageDown,
     HalfPageUp,
-    Mark(char, bool),
+    Mark { name: char, exact: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,14 +105,14 @@ pub(super) enum Simple {
     WriteQuit,
     QuitNow,
     Swap,
-    VisualOp(Op, bool),
+    VisualOp { op: Op, whole_lines: bool },
     VisualBlock,
     Record(char),
     Execute(char),
     SetMark(char),
     BlockInsert { append: bool },
-    BlockEol(Op),
-    SwapSide,
+    BlockToLineEnds(Op),
+    SwapToOtherSideOfRow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,12 +185,12 @@ fn motion_key(c: &mut Cursor<'_>, k: Key) -> Step<Motion> {
         Key::Char('l' | ' ') | Key::Right => Motion::Right,
         Key::Char('j') | Key::Down | Key::Ctrl('n' | 'j') => Motion::Down,
         Key::Char('k') | Key::Up | Key::Ctrl('p') => Motion::Up,
-        Key::Char('w') => Motion::WordFwd(false),
-        Key::Char('W') => Motion::WordFwd(true),
-        Key::Char('b') => Motion::WordBack(false),
-        Key::Char('B') => Motion::WordBack(true),
-        Key::Char('e') => Motion::WordEnd(false),
-        Key::Char('E') => Motion::WordEnd(true),
+        Key::Char('w') => Motion::WordFwd { big: false },
+        Key::Char('W') => Motion::WordFwd { big: true },
+        Key::Char('b') => Motion::WordBack { big: false },
+        Key::Char('B') => Motion::WordBack { big: true },
+        Key::Char('e') => Motion::WordEnd { big: false },
+        Key::Char('E') => Motion::WordEnd { big: true },
         Key::Char('0') | Key::Home => Motion::LineStart,
         Key::Char('^') => Motion::FirstNonBlank,
         Key::Char('$') | Key::End => Motion::LineEnd,
@@ -201,10 +201,10 @@ fn motion_key(c: &mut Cursor<'_>, k: Key) -> Step<Motion> {
         Key::Char('}') => Motion::ParaFwd,
         Key::Char('{') => Motion::ParaBack,
         Key::Char('%') => Motion::MatchPair,
-        Key::Char(';') => Motion::RepeatFind(false),
-        Key::Char(',') => Motion::RepeatFind(true),
-        Key::Char('n') => Motion::SearchNext(false),
-        Key::Char('N') => Motion::SearchNext(true),
+        Key::Char(';') => Motion::RepeatFind { reversed: false },
+        Key::Char(',') => Motion::RepeatFind { reversed: true },
+        Key::Char('n') => Motion::SearchNext { reversed: false },
+        Key::Char('N') => Motion::SearchNext { reversed: true },
         Key::PageDown | Key::Ctrl('f') => Motion::PageDown,
         Key::PageUp | Key::Ctrl('b') => Motion::PageUp,
         Key::Ctrl('d') => Motion::HalfPageDown,
@@ -212,7 +212,7 @@ fn motion_key(c: &mut Cursor<'_>, k: Key) -> Step<Motion> {
         Key::Char(q @ ('`' | '\'')) => {
             return match c.next() {
                 None => Ok(None),
-                Some(Key::Char(ch @ ('a'..='z' | '\'' | '`' | '.' | '<' | '>'))) => Ok(Some(Motion::Mark(ch, q == '`'))),
+                Some(Key::Char(ch @ ('a'..='z' | '\'' | '`' | '.' | '<' | '>'))) => Ok(Some(Motion::Mark { name: ch, exact: q == '`' })),
                 Some(_) => Err(()),
             };
         }
@@ -236,8 +236,8 @@ fn motion_key(c: &mut Cursor<'_>, k: Key) -> Step<Motion> {
                 Some(Key::Char('g')) => Ok(Some(Motion::GotoFirst)),
                 Some(Key::Char('j') | Key::Down) => Ok(Some(Motion::DisplayDown)),
                 Some(Key::Char('k') | Key::Up) => Ok(Some(Motion::DisplayUp)),
-                Some(Key::Char('e')) => Ok(Some(Motion::WordEndBack(false))),
-                Some(Key::Char('E')) => Ok(Some(Motion::WordEndBack(true))),
+                Some(Key::Char('e')) => Ok(Some(Motion::WordEndBack { big: false })),
+                Some(Key::Char('E')) => Ok(Some(Motion::WordEndBack { big: true })),
                 Some(Key::Char('_')) => Ok(Some(Motion::LineEnd)),
                 Some(Key::Char('0')) => Ok(Some(Motion::LineStart)),
                 _ => Err(()),
@@ -383,7 +383,7 @@ fn mark_name(c: &mut Cursor<'_>) -> Result<Option<char>, ()> {
 }
 
 pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
-    if keys.len() > MAX_PENDING {
+    if keys.len() > LONGEST_COMMAND {
         return Parsed::Invalid;
     }
     let mut c = Cursor { keys, i: 0 };
@@ -395,7 +395,8 @@ pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
     let Some(k) = c.next() else { return Parsed::Incomplete };
     let done = |act: Act| Parsed::Done(Cmd { reg, count, act });
     let start = c.i;
-    if !matches!(k, Key::Char('g')) || matches!(c.peek(), Some(Key::Char('v' | 'J'))) {
+    let g_starts_an_operator_or_motion = matches!(k, Key::Char('g')) && !matches!(c.peek(), Some(Key::Char('v' | 'J')));
+    if !g_starts_an_operator_or_motion {
         match simple(&mut c, k) {
             Ok(Some(s)) => return done(Act::Do(s)),
             Ok(None) => return Parsed::Incomplete,
@@ -437,7 +438,7 @@ pub(super) fn parse_normal(keys: &[Key]) -> Parsed {
 }
 
 pub(super) fn parse_visual(keys: &[Key], block: bool) -> Parsed {
-    if keys.len() > MAX_PENDING {
+    if keys.len() > LONGEST_COMMAND {
         return Parsed::Invalid;
     }
     let mut c = Cursor { keys, i: 0 };
@@ -448,13 +449,13 @@ pub(super) fn parse_visual(keys: &[Key], block: bool) -> Parsed {
     };
     let Some(k) = c.next() else { return Parsed::Incomplete };
     let done = |act: Act| Parsed::Done(Cmd { reg, count, act });
-    let vop = |op: Op, lines: bool| done(Act::Do(Simple::VisualOp(op, lines)));
+    let vop = |op: Op, lines: bool| done(Act::Do(Simple::VisualOp { op, whole_lines: lines }));
     match k {
         Key::Char('I') if block => done(Act::Do(Simple::BlockInsert { append: false })),
         Key::Char('A') if block => done(Act::Do(Simple::BlockInsert { append: true })),
-        Key::Char('D') if block => done(Act::Do(Simple::BlockEol(Op::Delete))),
-        Key::Char('O') if block => done(Act::Do(Simple::SwapSide)),
-        Key::Char('C') if block => done(Act::Do(Simple::BlockEol(Op::Change))),
+        Key::Char('D') if block => done(Act::Do(Simple::BlockToLineEnds(Op::Delete))),
+        Key::Char('O') if block => done(Act::Do(Simple::SwapToOtherSideOfRow)),
+        Key::Char('C') if block => done(Act::Do(Simple::BlockToLineEnds(Op::Change))),
         Key::Ctrl('v' | 'q') => done(Act::Do(Simple::VisualBlock)),
         Key::Char('m') => match mark_name(&mut c) {
             Ok(Some(ch)) => done(Act::Do(Simple::SetMark(ch))),

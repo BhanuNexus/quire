@@ -16,7 +16,7 @@ pub enum EditKind {
 struct Node {
     parent: usize,
     children: Vec<usize>,
-    last_child: Option<usize>,
+    redo_child: Option<usize>,
     forward: Vec<Transaction>,
     inverse: Vec<Transaction>,
     sel_before: Selection,
@@ -31,6 +31,8 @@ pub struct UndoStep {
     pub selection: Selection,
 }
 
+const ONE_BURST_OF_TYPING: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone)]
 pub struct History {
     nodes: Vec<Node>,
@@ -40,7 +42,7 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        Self::new(Duration::from_millis(500))
+        Self::new(ONE_BURST_OF_TYPING)
     }
 }
 
@@ -49,7 +51,7 @@ impl History {
         let root = Node {
             parent: 0,
             children: Vec::new(),
-            last_child: None,
+            redo_child: None,
             forward: Vec::new(),
             inverse: Vec::new(),
             sel_before: Selection::default(),
@@ -87,7 +89,7 @@ impl History {
         self.nodes.push(Node {
             parent: self.current,
             children: Vec::new(),
-            last_child: None,
+            redo_child: None,
             forward: vec![forward],
             inverse: vec![inverse],
             sel_before,
@@ -97,7 +99,7 @@ impl History {
         });
         let parent = &mut self.nodes[self.current];
         parent.children.push(id);
-        parent.last_child = Some(id);
+        parent.redo_child = Some(id);
         self.current = id;
     }
 
@@ -112,7 +114,7 @@ impl History {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.nodes[self.current].last_child.is_some()
+        self.nodes[self.current].redo_child.is_some()
     }
 
     pub fn undo(&mut self) -> Option<UndoStep> {
@@ -122,13 +124,13 @@ impl History {
         let node = &self.nodes[self.current];
         let step = UndoStep { transactions: node.inverse.iter().rev().cloned().collect(), selection: node.sel_before };
         let (parent, me) = (node.parent, self.current);
-        self.nodes[parent].last_child = Some(me);
+        self.nodes[parent].redo_child = Some(me);
         self.current = parent;
         Some(step)
     }
 
     pub fn redo(&mut self) -> Option<UndoStep> {
-        let child = self.nodes[self.current].last_child?;
+        let child = self.nodes[self.current].redo_child?;
         let node = &self.nodes[child];
         let step = UndoStep { transactions: node.forward.clone(), selection: node.sel_after };
         self.current = child;
@@ -144,8 +146,8 @@ impl History {
         if node.children.len() < 2 {
             return;
         }
-        let idx = node.last_child.and_then(|c| node.children.iter().position(|&x| x == c)).unwrap_or(0);
-        node.last_child = Some(node.children[(idx + 1) % node.children.len()]);
+        let idx = node.redo_child.and_then(|c| node.children.iter().position(|&x| x == c)).unwrap_or(0);
+        node.redo_child = Some(node.children[(idx + 1) % node.children.len()]);
     }
 
     pub fn len(&self) -> usize {
@@ -236,6 +238,6 @@ mod tests {
         d.undo();
         d.hist.switch_branch();
         d.redo();
-        assert_eq!(d.buf.to_string(), "xA");
+        assert_eq!(d.buf.to_string(), "xA", "the abandoned branch is still there");
     }
 }

@@ -4,11 +4,11 @@
 use super::{Ex, Host, Key, Mode, Outcome, Register, Scratch, VimState, diff_span, undo_cursor};
 use crate::{Buffer, Selection, multi};
 
-const MAX_DEPTH: usize = 20;
-const MAX_KEYS: usize = 200_000;
+const MAX_NESTING: usize = 20;
+const MAX_KEYS_IN_A_RUN: usize = 200_000;
 
-const SPECIAL: [Key; 8] = [Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp];
-const PRIVATE: u32 = 0xE000;
+const KEYS_WITHOUT_A_CHARACTER: [Key; 8] = [Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp];
+const FIRST_PRIVATE_USE_CHAR: u32 = 0xE000;
 
 fn key_char(k: Key) -> char {
     match k {
@@ -18,8 +18,12 @@ fn key_char(k: Key) -> char {
         Key::Backspace => '\u{8}',
         Key::Tab => '\t',
         Key::Ctrl(c) => char::from(c as u8 - b'a' + 1),
-        Key::PageDown => char::from_u32(PRIVATE + SPECIAL.len() as u32).unwrap_or('\u{fffd}'),
-        k => SPECIAL.iter().position(|s| *s == k).and_then(|i| char::from_u32(PRIVATE + i as u32)).unwrap_or('\u{fffd}'),
+        Key::PageDown => char::from_u32(FIRST_PRIVATE_USE_CHAR + KEYS_WITHOUT_A_CHARACTER.len() as u32).unwrap_or('\u{fffd}'),
+        k => KEYS_WITHOUT_A_CHARACTER
+            .iter()
+            .position(|s| *s == k)
+            .and_then(|i| char::from_u32(FIRST_PRIVATE_USE_CHAR + i as u32))
+            .unwrap_or('\u{fffd}'),
     }
 }
 
@@ -31,9 +35,9 @@ fn char_key(c: char) -> Key {
         '\t' => Key::Tab,
         '\n' => Key::Ctrl('j'),
         '\u{1}'..='\u{1a}' => Key::Ctrl(char::from(c as u8 - 1 + b'a')),
-        _ => match (c as u32).checked_sub(PRIVATE).map(|i| i as usize) {
-            Some(i) if i < SPECIAL.len() => SPECIAL[i],
-            Some(i) if i == SPECIAL.len() => Key::PageDown,
+        _ => match (c as u32).checked_sub(FIRST_PRIVATE_USE_CHAR).map(|i| i as usize) {
+            Some(i) if i < KEYS_WITHOUT_A_CHARACTER.len() => KEYS_WITHOUT_A_CHARACTER[i],
+            Some(i) if i == KEYS_WITHOUT_A_CHARACTER.len() => Key::PageDown,
             _ => Key::Char(c),
         },
     }
@@ -99,7 +103,7 @@ impl VimState {
         let reg = if reg == '@' {
             let Some(r) = self.last_macro else {
                 self.message = Some("E748: No previously used register".into());
-                self.error = true;
+                self.failed = true;
                 return pos;
             };
             r
@@ -108,13 +112,13 @@ impl VimState {
         };
         let Some(text) = self.registers.get(&reg).map(|r| r.text.clone()).filter(|t| !t.is_empty()) else {
             self.message = Some(format!("Nothing in register {reg}"));
-            self.error = true;
+            self.failed = true;
             return pos;
         };
         self.last_macro = Some(reg);
-        if self.depth >= MAX_DEPTH {
+        if self.macro_depth >= MAX_NESTING {
             self.message = Some("Macros nested too deep".into());
-            self.error = true;
+            self.failed = true;
             return pos;
         }
         let keys = to_keys(&text);
@@ -124,8 +128,8 @@ impl VimState {
         let mut extra: Vec<Selection> = Vec::new();
         let mut undo: Vec<(Buffer, (usize, usize))> = Vec::new();
         let mut redo: Vec<(Buffer, (usize, usize))> = Vec::new();
-        let mut budget = MAX_KEYS;
-        self.depth += 1;
+        let mut budget = MAX_KEYS_IN_A_RUN;
+        self.macro_depth += 1;
         'run: for _ in 0..count.max(1) {
             for k in &keys {
                 if budget == 0 {
@@ -133,7 +137,7 @@ impl VimState {
                     break 'run;
                 }
                 budget -= 1;
-                self.error = false;
+                self.failed = false;
                 let o = self.handle(*k, &buf, sel, host);
                 if !o.consumed {
                     type_key(*k, &mut buf, &mut sel, &mut extra);
@@ -179,7 +183,7 @@ impl VimState {
                 }
                 if o.paste_clipboard.is_some() {
                     self.message = Some("A macro can't put from the clipboard".into());
-                    self.error = true;
+                    self.failed = true;
                 }
                 match o.ex {
                     Some(Ex::Substitute(s)) => {
@@ -190,23 +194,23 @@ impl VimState {
                             sel = Selection::cursor(super::motions::first_non_blank(&buf, line.min(super::motions::last_line(&buf))));
                         } else {
                             self.message = Some(format!("Pattern not found: {}", s.pattern));
-                            self.error = true;
+                            self.failed = true;
                         }
                     }
                     Some(e) => out.ex = Some(e),
                     None => {}
                 }
-                if self.error {
+                if self.failed {
                     break 'run;
                 }
             }
         }
-        self.depth -= 1;
-        self.seen = Some(buf.clone());
+        self.macro_depth -= 1;
+        self.marks_placed_in = Some(buf.clone());
         let (s, oe, ne) = diff_span(&start, &buf);
         if (s, oe, ne) != (s, s, s) {
             sx.replace(s..oe, &buf.slice(s..ne));
-            sx.marks_done = true;
+            sx.marks_already_follow = true;
         }
         if matches!(self.mode, Mode::Insert | Mode::Replace) {
             out.group = super::Group::Begin;
@@ -232,6 +236,6 @@ mod tests {
         let text = to_text(&keys);
         assert_eq!(&text[..4], "ihi\r");
         assert_eq!(to_keys(&text), keys);
-        assert_eq!(to_keys("dd\n"), vec![Key::Char('d'), Key::Char('d'), Key::Ctrl('j')]);
+        assert_eq!(to_keys("dd\n"), vec![Key::Char('d'), Key::Char('d'), Key::Ctrl('j')], "a yanked line's break runs as Ctrl-J, down");
     }
 }
