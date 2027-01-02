@@ -3,13 +3,12 @@
 ".config" = 9
 ".github" = 338
 "apps/quire-cli" = 66
-"apps/quire-desktop" = 2826
+"apps/quire-desktop" = 2824
 "crates/quire-agent" = 1650
-"crates/quire-app" = 5942
+"crates/quire-app" = 5941
 "crates/quire-assistant" = 73
 "crates/quire-mcp" = 1685
-"crates/quire-sync" = 2505
-"crates/quire-vault" = 1549
+"crates/quire-sync" = 116
 fuzz = 24
 packaging = 433
 "top level" = 147
