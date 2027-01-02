@@ -9,10 +9,11 @@ rest of the sync design is in `docs/design/sync.md`.
 |---|---|---|
 | 1 | 0.5–0.8 | revisions, spaces, long polls |
 | 2 | 0.9 | `GET /v1/info`, the `Quire-Sync-Protocol` header, per-space minimums, `actor` in revisions |
+| 3 | 0.13 | a token per device, key epochs, and a header bound whole to its sealed text |
 
-* `GET /v1/info` (no token) answers `{"protocol": {"min": 1, "max": 2}, "server": "0.9.0"}`.
+* `GET /v1/info` (no token) answers `{"protocol": {"min": 1, "max": 3}, "server": "0.13.0"}`.
   A `404` means a 0.8 server: protocol 1.
-* Clients send `Quire-Sync-Protocol: 2` on every request; a request without
+* Clients send `Quire-Sync-Protocol: 3` on every request; a request without
   it is protocol 1.
 * `PUT /v1/spaces/{id}/min_protocol` with `{"min": 2}` (token needed) raises
   the space's minimum; it is never lowered. A client below the minimum gets
