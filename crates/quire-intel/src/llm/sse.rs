@@ -96,7 +96,7 @@ mod tests {
                 SseEvent { event: String::new(), data: "tail".into() },
             ]
         );
-        assert!(all("").is_empty());
+        assert_eq!(all(""), []);
         assert!(all("event: lonely\n\n").is_empty(), "an event without data is not dispatched");
     }
 }

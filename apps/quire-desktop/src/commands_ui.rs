@@ -571,7 +571,7 @@ mod tests {
         let km = Keymap::new(&ws.settings.commands);
         assert_eq!(km.keys_of(Command::Bold), vec![ctrl_i]);
         assert!(km.keys_of(Command::Italic).is_empty(), "taken from Italic");
-        assert!(km.duplicates().is_empty());
+        assert_eq!(km.duplicates(), []);
     }
 
     #[test]

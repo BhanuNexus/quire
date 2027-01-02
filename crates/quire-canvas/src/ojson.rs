@@ -291,7 +291,7 @@ impl Doc {
                 match (raw, before, v) {
                     (Some(t), Some(b), _) if b == v => out.push_str(t),
                     (_, Some(Json::Arr(b)), Json::Arr(a)) if !a.is_empty() => {
-                        let texts = self.raw_items.iter().find(|(rk, _)| rk == k).map(|(_, t)| t.as_slice()).unwrap_or_default();
+                        let texts = self.raw_items.iter().find(|(rk, _)| rk == k).map_or_default(|(_, t)| t.as_slice());
                         self.write_items(&mut out, a, b, texts);
                     }
                     _ => write_value(&mut out, v, &self.indent, 1),
@@ -663,6 +663,14 @@ mod tests {
         assert!(out.contains("    {\"id\": \"x\", \"t\": \"n\\u00e9e \\ud800 \\/\", \"n\": 1E2},\n"), "{out}");
         assert!(out.contains("\"n\": 2") && out.ends_with("  ],\n  \"b\": {\"k\":[1,2]}\n}\n"), "{out}");
         assert!(out.contains("\\ud800"), "a lone surrogate in an unchanged element stays as written");
+    }
+
+    #[test]
+    fn a_list_that_became_empty_is_written_closed() {
+        let d = Doc::parse("{\n  \"a\": [\n    1\n  ]\n}\n").unwrap();
+        let mut v = d.value.clone();
+        *v.as_obj_mut().unwrap().get_mut("a").unwrap() = Json::Arr(Vec::new());
+        assert_eq!(d.write_keeping(&v), "{\n  \"a\": []\n}\n");
     }
 
     #[test]

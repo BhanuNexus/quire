@@ -886,7 +886,7 @@ mod tests {
         assert!(content.contains(&"cable") && content.contains(&"rope"), "{content:?}");
         ix.remove_no_refresh(&a);
         assert_eq!(ix.fulltext().doc_len(id_a), None);
-        assert!(ix.fulltext().doc_terms(id_a).is_empty());
+        assert_eq!(ix.fulltext().doc_terms(id_a), []);
         ix.upsert(c.clone(), "rope");
         assert_ne!(ix.doc_id(&c), Some(id_a), "not reused in the batch that removed it");
         ix.end_batch();
@@ -895,7 +895,7 @@ mod tests {
         assert_eq!(ix.fulltext().doc_count(), 3);
         // A term no note uses any more is gone from search but keeps its id.
         assert!(ix.idf("tree").is_none() && ix.term_id("tree").is_some());
-        assert!(ix.search("tree", 5).is_empty());
+        assert_eq!(ix.search("tree", 5), []);
     }
 
     /// Frame rule 4 (`docs/design/0.14-architecture.md` §7): the keyword index
@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(ix.search("rope -bread", 10).len(), 2);
         assert_eq!(ix.search("\"balanced tree\"", 10).len(), 1);
         assert_eq!(ix.search("edit", 10)[0].path.as_str(), "Editors.md"); // prefix
-        assert!(ix.search("rope zebra", 10).is_empty());
+        assert_eq!(ix.search("rope zebra", 10), []);
         assert!(ix.search("#cs", 10).iter().any(|h| h.path.as_str() == "Rope Notes.md"));
     }
 
@@ -994,7 +994,7 @@ mod tests {
         let found = |q: &str| ix.search(q, 10).iter().map(|h| h.path.as_str().to_string()).collect::<Vec<_>>();
         assert_eq!(found("#proj"), ["A.md", "B.md"]);
         assert_eq!(found("#proj/web/api"), ["A.md"]);
-        assert!(found("#proj/hidden").is_empty());
+        assert_eq!(found("#proj/hidden"), Vec::<String>::new());
     }
 
     #[test]
@@ -1004,7 +1004,7 @@ mod tests {
         assert_eq!(bl.len(), 1);
         let g = ix.graph();
         assert_eq!(g.neighbors(&NotePath::new("Rope Notes.md"), 1, crate::graph::Direction::In), [(NotePath::new("Editors.md"), 1)]);
-        assert!(g.neighbors(&NotePath::new("Rope Notes.md"), 1, crate::graph::Direction::Out).is_empty());
+        assert_eq!(g.neighbors(&NotePath::new("Rope Notes.md"), 1, crate::graph::Direction::Out), []);
         assert_eq!(g.neighbors(&NotePath::new("Editors.md"), 3, crate::graph::Direction::Both).len(), 1);
         assert_eq!(ix.line_of(&NotePath::new("Editors.md"), 0), 1);
         assert_eq!(ix.line_of(&NotePath::new("Editors.md"), 12), 2);
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(ix.backlinks(&lodz).len(), 2);
         assert_eq!(ix.resolve("angstrom", None), Some(NotePath::new("Ångström.md")));
         assert_eq!(ix.backlinks(&NotePath::new("Ångström.md")).len(), 2);
-        assert!(ix.graph().unresolved().is_empty());
+        assert_eq!(ix.graph().unresolved(), []);
         assert_eq!(ix.quick_open("lodz", 3)[0].path, lodz);
         assert_eq!(ix.quick_open("łódź", 3)[0].path, lodz);
     }
@@ -1059,7 +1059,7 @@ mod tests {
     fn removal_cleans_up() {
         let mut ix = index();
         ix.remove(&NotePath::new("Editors.md"));
-        assert!(ix.backlinks(&NotePath::new("Rope Notes.md")).is_empty());
+        assert_eq!(ix.backlinks(&NotePath::new("Rope Notes.md")), []);
         assert_eq!(ix.search("helix", 10).len(), 0);
     }
 }

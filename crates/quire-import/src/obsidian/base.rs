@@ -143,7 +143,7 @@ fn filter_expr(y: &Yaml) -> Option<String> {
         Yaml::Hash(h) => {
             let mut parts = Vec::new();
             for (k, v) in h {
-                let items: Vec<String> = v.as_vec().map(|l| l.iter().filter_map(filter_expr).collect()).unwrap_or_default();
+                let items: Vec<String> = v.as_vec().map_or_default(|l| l.iter().filter_map(filter_expr).collect());
                 if items.is_empty() {
                     continue;
                 }
@@ -239,7 +239,7 @@ impl Filters {
 
 /// `name: expression` pairs of a YAML map (`formulas:`, `summaries:`).
 fn named(y: &Yaml) -> Vec<(String, String)> {
-    y.as_hash().map(|h| h.iter().filter_map(|(k, v)| Some((s(k)?, s(v)?))).collect()).unwrap_or_default()
+    y.as_hash().map_or_default(|h| h.iter().filter_map(|(k, v)| Some((s(k)?, s(v)?))).collect())
 }
 
 /// A column name as a quire-view key part (`order."to: do"`), as
@@ -283,10 +283,8 @@ pub fn parse(text: &str) -> Result<Base, String> {
     let top_expr = if doc["filters"].is_badvalue() { None } else { filter_expr(&doc["filters"]) };
     let formulas = named(&doc["formulas"]);
     let custom_summaries = named(&doc["summaries"]);
-    let display: Vec<(String, String)> = doc["properties"]
-        .as_hash()
-        .map(|h| h.iter().filter_map(|(k, v)| Some((s(k)?, s(&v["displayName"])?))).collect())
-        .unwrap_or_default();
+    let display: Vec<(String, String)> =
+        doc["properties"].as_hash().map_or_default(|h| h.iter().filter_map(|(k, v)| Some((s(k)?, s(&v["displayName"])?))).collect());
     let labels: Vec<(String, String)> = display.iter().filter_map(|(k, l)| Some((field(k).ok()?, l.clone()))).collect();
     let mut views = Vec::new();
     let empty = vec![Yaml::Hash(yaml_rust2::yaml::Hash::new())];
@@ -334,7 +332,7 @@ pub fn parse(text: &str) -> Result<Base, String> {
         }
         let mut columns = Vec::new();
         let mut fields = vec!["title".to_string()];
-        for o in v["order"].as_vec().map(Vec::as_slice).unwrap_or_default() {
+        for o in v["order"].as_vec().map_or_default(Vec::as_slice) {
             let Some(name) = s(o) else { continue };
             if let Ok(x) = field(&name)
                 && x != "name"
@@ -402,7 +400,7 @@ pub fn parse(text: &str) -> Result<Base, String> {
             if let Some(h) = v["cardOrder"].as_hash() {
                 for (col, ids) in h {
                     let Some(col) = s(col) else { continue };
-                    let ids: Vec<String> = ids.as_vec().map(|l| l.iter().filter_map(s).collect()).unwrap_or_default();
+                    let ids: Vec<String> = ids.as_vec().map_or_default(|l| l.iter().filter_map(s).collect());
                     push(&format!("order.{}", quire_index_column_key(&col)), &id_list(&ids));
                 }
             }
@@ -755,7 +753,7 @@ views:
             ]
         );
         assert_eq!(v.spec, "from: Bills/\nfields: [title, price, qty, due]\nlayout: table\n");
-        assert!(v.unsupported.is_empty());
+        assert!(v.unsupported.is_empty(), "{:?}", v.unsupported);
         for (_, f) in &b.formulas {
             assert!(super::super::expr::parse(f).is_ok(), "{f}");
         }

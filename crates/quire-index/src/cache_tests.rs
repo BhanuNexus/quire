@@ -171,8 +171,7 @@ fn segments(v: &Vault) -> (Vec<u64>, Vec<u64>) {
     on_disk.sort_unstable();
     let mut used: Vec<u64> = cache::read(&dir.join("records.idx"), Kind::RECORDS_INDEX, st::FORMAT, st::DERIVE_VERSION)
         .and_then(|b| st::decode_index(&b))
-        .map(|rows| rows.values().map(|r| r.segment).collect())
-        .unwrap_or_default();
+        .map_or_default(|rows| rows.values().map(|r| r.segment).collect());
     used.sort_unstable();
     used.dedup();
     (on_disk, used)
@@ -300,7 +299,7 @@ fn between_the_phases_answers_are_complete_and_texts_come_on_demand() {
             assert_eq!(ix.line_of(p, text.len() / 2), *line, "{p}");
         }
     }
-    assert!(fill_texts(&texts, &index, 2).is_empty());
+    assert_eq!(fill_texts(&texts, &index, 2), []);
     let ix = index.read().expect("lock");
     for (p, text, line) in &want.1 {
         assert_eq!(ix.source(p), Some(text.as_str()));
@@ -331,7 +330,7 @@ fn a_flush_stopped_anywhere_costs_parses_never_results() {
         let index = RwLock::new(Index::new());
         let shared = Shared::default();
         let cfg = crate::relations::LinkConfig::default();
-        let (mut c, parse, _texts) = load_cached(&v, m.clone(), cfg.clone(), &index, &shared);
+        let (mut c, parse, _texts) = load_cached(&v, m, cfg, &index, &shared);
         assert_eq!(parse.len(), st::SEGMENT_NOTES + 21);
         let full = |c: &mut Cached, index: &RwLock<Index>| {
             let mut ix = index.write().expect("lock");
@@ -527,7 +526,7 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     b.flush_cache();
     a.flush_cache();
     assert!(!holds(&cache_bytes(&v), MARKER), "no marker after the next flush");
-    assert!(a.read().search(MARKER, 5).is_empty());
+    assert_eq!(a.read().search(MARKER, 5), []);
     drop((a, b));
     // Locked while closed: the cache of a plain folder, then it is locked
     // with no Quire running.
@@ -563,7 +562,7 @@ fn only_files_the_manifest_lists_are_indexed() {
     }
     svc.flush();
     assert_eq!(view(&svc.read()), before, "the index is unchanged");
-    assert!(svc.read().search(MARKER, 5).is_empty());
+    assert_eq!(svc.read().search(MARKER, 5), []);
     // A save: the manifest is told first, then the index.
     v.write(&np("Saved.md"), "# Saved\nfresh words\n").expect("write");
     let hash = m.note_written(&np("Saved.md"), b"# Saved\nfresh words\n");
@@ -815,14 +814,14 @@ fn a_reader_never_purges_the_writers_files_at_load() {
     b[n] ^= 1;
     std::fs::write(&idx, b).expect("write");
     let (before, _) = segments(&v);
-    assert!(!before.is_empty());
+    assert!(!before.is_empty(), "{before:?}");
     let found = Store::open(&v).expect("on disk").load(&[], 1);
     assert!(found.segments.is_empty(), "nothing read from an unusable index");
     assert_eq!(segments(&v).0, before, "the reader deleted none of the writer's segments");
     drop(a);
     // With no writer left, the next load takes the lock and purges.
     let _ = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(segments(&v).0.is_empty());
+    assert_eq!(segments(&v).0, Vec::<u64>::new());
 }
 
 /// The notes the meaning index has rows for, and those with passages.
@@ -1103,7 +1102,7 @@ fn an_update_made_for_one_vault_never_reaches_the_next_ones_index() {
         assert!(ix.source(&np("G/B0.md")).is_some_and(|s| !s.contains(MARKER)), "B's note keeps B's text");
         assert!(ix.get(&np("G/B1.md")).is_some(), "B's note stays");
         assert!(ix.get(&np("F0/N0.md")).is_none(), "A's note doesn't enter B's index");
-        assert!(ix.search(MARKER, 5).is_empty());
+        assert_eq!(ix.search(MARKER, 5), []);
     }
     let epoch_b = svc.bound_to(&vault_folder(&b).expect("on disk")).expect("holds B");
     assert!(svc.bound_to(&vault_folder(&a).expect("on disk")).is_none());

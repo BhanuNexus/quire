@@ -661,7 +661,7 @@ pub fn parse(src: &str) -> Option<FrontMatter> {
 /// fail safe on a repeated key (any `trust: untrusted` wins) reads them all
 /// here. Empty without front matter.
 pub fn fields_in_order(src: &str) -> Vec<(String, Value)> {
-    parse_doc(src).map(|doc| doc.entries.into_iter().map(|e| (e.key, e.value)).collect()).unwrap_or_default()
+    parse_doc(src).map_or_default(|doc| doc.entries.into_iter().map(|e| (e.key, e.value)).collect())
 }
 
 // ------------------------------------------------------------------ writer
@@ -1391,7 +1391,7 @@ mod tests {
         assert_eq!(all[0].1, Value::Str("untrusted".into()));
         // `parse` keeps the last one.
         assert_eq!(parse(src).unwrap().get("trust"), Some(&Value::Str("trusted".into())));
-        assert!(fields_in_order("no front matter").is_empty());
+        assert_eq!(fields_in_order("no front matter"), []);
     }
 
     /// A hostile note (synced, shared or imported) nests maps tens of

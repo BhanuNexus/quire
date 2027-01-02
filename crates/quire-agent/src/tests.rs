@@ -156,7 +156,7 @@ fn errors_change_nothing() {
     let huge = "x".repeat(300_000);
     let e = store.submit(&agent, ChangeSet::one(Change::Create { path: "wiki/Big.md".into(), text: huge })).unwrap_err();
     assert_eq!(e.code(), "too_large");
-    assert!(store.log(&LedgerQuery::default()).is_empty());
+    assert_eq!(store.log(&LedgerQuery::default()), []);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn properties_renames_and_deletes() {
     assert_eq!(read(&v, "wiki/C.md"), "c");
     // The revert is one batch, and can itself be undone.
     let again = store.revert_plan(&RevertSelector { batch: Some(report.batch), ..Default::default() });
-    assert!(!again.steps.is_empty());
+    assert!(!again.steps.is_empty(), "{:?}", again.steps);
     assert!(store.revert_plan(&RevertSelector { actor: Some(agent.id), since: Some(T0 + 1), ..Default::default() }).note.is_some());
 }
 
@@ -376,7 +376,7 @@ fn lifecycle_rename_delete_expire_restore() {
     // 31 days later the other one expires, and can be brought back.
     clock.advance(31 * 86_400_000);
     assert_eq!(store.expire(), 1);
-    assert!(store.proposals(&ProposalFilter::pending()).is_empty());
+    assert_eq!(store.proposals(&ProposalFilter::pending()), []);
     assert!(store.archived_proposals().iter().any(|p| p.id == pa && p.status == ProposalStatus::Expired));
     store.restore_proposal(&pa).unwrap();
     assert_eq!(store.proposal(&pa).unwrap().status, ProposalStatus::Pending);
@@ -578,7 +578,7 @@ fn review_human_batch_can_be_reverted() {
     (e.before, e.after) = (Some(ContentHash::of("#project\n")), Some(ContentHash::of("#work\n")));
     store.record(&e);
     // Without a batch, the person's own writes are never selected.
-    assert!(store.revert_plan(&RevertSelector::default()).steps.is_empty());
+    assert_eq!(store.revert_plan(&RevertSelector::default()).steps, []);
     let plan = store.revert_plan(&RevertSelector { batch: Some("b_test".into()), ..Default::default() });
     assert!(!plan.steps.is_empty(), "{:?}", plan.note);
     store.revert_apply(&plan, "Undo the rename");

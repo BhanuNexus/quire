@@ -292,7 +292,7 @@ mod tests {
         let load: LoadParams = serde_json::from_str(r#"{"model":"bge","path":"/m","sha256":"ab","kind":"embed"}"#).unwrap();
         assert_eq!((load.kind, load.ctx), (ModelKind::Embed, 0));
         let t: TranscribeParams = serde_json::from_str(r#"{"model":"whisper-base","audio_path":"/a.wav"}"#).unwrap();
-        assert!(t.language.is_empty());
+        assert!(t.language.is_empty(), "{:?}", t.language);
         assert_eq!(serde_json::to_string(&ModelKind::Transcribe).unwrap(), r#""transcribe""#);
     }
 }

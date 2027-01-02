@@ -107,7 +107,7 @@ pub(crate) fn build_job(text: &str, runs: &[StyleRun], p: &Palette, size: f32, f
     let mut pos = 0;
     let mut push = |range: std::ops::Range<usize>, format: TextFormat| {
         if range.start < range.end {
-            job.sections.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(range.start)..ByteIndex(range.end), format });
+            job.sections.push(LayoutSection::new(ByteIndex(range.start)..ByteIndex(range.end), format));
         }
     };
     for run in runs {
@@ -120,7 +120,7 @@ pub(crate) fn build_job(text: &str, runs: &[StyleRun], p: &Palette, size: f32, f
     if pos < text.len() || text.is_empty() {
         push(pos..text.len(), plain.clone());
         if text.is_empty() {
-            job.sections.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(0), format: plain });
+            job.sections.push(LayoutSection::new(ByteIndex(0)..ByteIndex(0), plain));
         }
     }
     job

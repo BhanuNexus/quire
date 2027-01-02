@@ -469,7 +469,7 @@ impl AcpClient {
         match method {
             "session/update" => {
                 let u = &p["update"];
-                let text = |v: &Value| v["content"]["text"].as_str().map(str::to_string).unwrap_or_default();
+                let text = |v: &Value| v["content"]["text"].as_str().map_or_default(str::to_string);
                 match u["sessionUpdate"].as_str().unwrap_or_default() {
                     "agent_message_chunk" => host.event(AcpEvent::Text(text(u))),
                     "agent_thought_chunk" => host.event(AcpEvent::Thought(text(u))),
@@ -550,9 +550,9 @@ impl AcpClient {
             "clientInfo": { "name": "quire", "version": env!("CARGO_PKG_VERSION") },
         });
         self.agent_info = self.request("initialize", &init, host, &cancel, Some(SETUP_TIMEOUT))?;
-        let servers: Vec<Value> = mcp
-            .map(|(cli, key)| vec![json!({ "name": "quire", "command": cli.to_string_lossy(), "args": mcp_args(cwd, key), "env": [] })])
-            .unwrap_or_default();
+        let servers: Vec<Value> = mcp.map_or_default(|(cli, key)| {
+            vec![json!({ "name": "quire", "command": cli.to_string_lossy(), "args": mcp_args(cwd, key), "env": [] })]
+        });
         let r = self.request(
             "session/new",
             &json!({ "cwd": cwd.to_string_lossy(), "mcpServers": servers }),

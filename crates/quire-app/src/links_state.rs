@@ -107,7 +107,7 @@ fn title_of(ix: &Joined<'_>, p: &NotePath) -> String {
 pub fn type_label(field: &str) -> String {
     let words = field.replace(['-', '_'], " ");
     let mut c = words.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next().map_or_default(|f| f.to_uppercase().chain(c).collect())
 }
 
 /// Sort key of a free-form group: Supports, Contradicts, then by name.
@@ -350,7 +350,7 @@ impl Workspace {
         // Never wait for the index worker on a frame: keep the last result
         // (or nothing) until it has finished its batch.
         let Some(rc) = self.try_with_notes(|ix| Rc::new(relations_in(ix, p))) else {
-            return st.cache.borrow().as_ref().filter(|(k, _)| k.1 == key.1).map(|(_, v)| Rc::clone(v)).unwrap_or_default();
+            return st.cache.borrow().as_ref().filter(|(k, _)| k.1 == key.1).map_or_default(|(_, v)| Rc::clone(v));
         };
         *st.cache.borrow_mut() = Some((key, Rc::clone(&rc)));
         rc
@@ -435,7 +435,7 @@ impl Workspace {
     /// The vault's `[links]` settings: the last saved or read, else what the index has
     /// (never waits for the index: busy means the defaults for now).
     pub fn link_settings(&self) -> LinkConfig {
-        self.features.links.settings.clone().unwrap_or_else(|| self.index.try_read().map(|ix| ix.link_config().clone()).unwrap_or_default())
+        self.features.links.settings.clone().unwrap_or_else(|| self.index.try_read().map_or_default(|ix| ix.link_config().clone()))
     }
 
     /// Save the `[links]` section of vault.toml and give the settings to

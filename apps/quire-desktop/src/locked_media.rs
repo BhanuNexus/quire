@@ -90,7 +90,7 @@ mod tests {
         ctx.include_bytes(gone.clone(), b"secret".to_vec());
         ctx.data_mut(|d| d.insert_temp(key(), vec![gone.clone()]));
         sweep(&ctx, &ws);
-        assert!(shown(&ctx).is_empty());
+        assert_eq!(shown(&ctx), Vec::<String>::new());
         assert!(uri(&ctx, &ws, "photo.png").is_none(), "nothing to show");
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);

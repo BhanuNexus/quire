@@ -154,7 +154,7 @@ impl HierarchyUi {
             };
             Rc::new(links_state::tree_rows_in(ix, &roots, open))
         }) else {
-            return self.rows.as_ref().map(|(_, r)| Rc::clone(r)).unwrap_or_default();
+            return self.rows.as_ref().map_or_default(|(_, r)| Rc::clone(r));
         };
         self.rows = Some((key, Rc::clone(&rows)));
         rows

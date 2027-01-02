@@ -264,6 +264,6 @@ mod figure_tests {
             (13, 16, FigureKind::Diagram, "graph TD\n  A --> B")
         );
         // Still typing: no closing fence yet.
-        assert!(figures("```mermaid\ngraph TD\n").is_empty());
+        assert_eq!(figures("```mermaid\ngraph TD\n"), []);
     }
 }

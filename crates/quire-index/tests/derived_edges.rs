@@ -59,7 +59,7 @@ fn tag_notes() {
     assert!(ix.relations().of(&p("Recipes.md")).iter().all(|e| e.derived));
     // Implied reverse edges as for written links.
     assert_eq!(ix.relations().parents(&p("Soup.md")), [&p("Recipes.md")]);
-    assert!(ix.relations().of(&p("Other.md")).is_empty());
+    assert_eq!(ix.relations().of(&p("Other.md")), []);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn list_notes() {
 
 #[test]
 fn dendron_names_need_the_setting() {
-    assert!(vault(LinkConfig::default()).relations().parents(&p("proj.alpha.md")).is_empty());
+    assert_eq!(vault(LinkConfig::default()).relations().parents(&p("proj.alpha.md")), Vec::<&NotePath>::new());
     let on = vault(LinkConfig { dendron: Dendron { enabled: true, ..Dendron::default() }, ..LinkConfig::default() });
     assert_eq!(edges(&on, "proj.alpha.beta.md", "up"), set(&["proj.alpha.md"]));
     assert_eq!(on.relations().trails(&p("proj.alpha.beta.md"), 4, 10), [vec![p("proj.md"), p("proj.alpha.md"), p("proj.alpha.beta.md")]]);
@@ -119,8 +119,8 @@ fn derived_edges_and_their_reverses_name_the_note_that_made_them() {
     // Hide the list note: the neighbour edges, the implied ones and the trails through them go with it.
     let keep = |q: &NotePath| q.as_str() != "Reading List.md";
     assert!(!next.visible(&keep) && !prev.visible(&keep));
-    assert!(rel.related_where(&p("Book One.md"), Hier::Next, &keep).is_empty());
-    assert!(rel.related_where(&p("Book Two.md"), Hier::Prev, &keep).is_empty());
+    assert_eq!(rel.related_where(&p("Book One.md"), Hier::Next, &keep), Vec::<&NotePath>::new());
+    assert_eq!(rel.related_where(&p("Book Two.md"), Hier::Prev, &keep), Vec::<&NotePath>::new());
     assert_eq!(rel.related(&p("Book One.md"), Hier::Next), [&p("Book Two.md")]);
     // A written link has no origin.
     assert!(rel.of(&p("Recipes.md")).iter().all(|e| e.origin == Some(p("Recipes.md"))));

@@ -166,13 +166,7 @@ fn canvas_read(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             break;
         }
         let v = serde_json::to_value(e).unwrap_or(Value::Null);
-        let line = format!(
-            "- edge {}: {} → {}{}",
-            e.id,
-            e.from_node,
-            e.to_node,
-            e.label.as_deref().map(|l| format!(" ({l})")).unwrap_or_default()
-        );
+        let line = format!("- edge {}: {} → {}{}", e.id, e.from_node, e.to_node, e.label.as_deref().map_or_default(|l| format!(" ({l})")));
         budget = budget.saturating_sub(line.len());
         lines.push(line);
         edges.push(v);

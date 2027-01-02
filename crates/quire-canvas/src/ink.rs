@@ -566,7 +566,7 @@ pub fn parse_svg(text: &str) -> Result<Sketch, String> {
             break t;
         }
     };
-    let view: Vec<f32> = root.attr("viewBox").map(|v| v.split([' ', ',']).filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
+    let view: Vec<f32> = root.attr("viewBox").map_or_default(|v| v.split([' ', ',']).filter_map(|n| n.parse().ok()).collect());
     let mut sketch = Sketch {
         width: root.num("width").or_else(|| view.get(2).copied()).unwrap_or(400.0),
         height: root.num("height").or_else(|| view.get(3).copied()).unwrap_or(300.0),

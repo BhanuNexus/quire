@@ -580,12 +580,9 @@ fn two_pane(
     if let Some(f) = ws.features.nav.reveal_folder.take() {
         st.browse_folder = Some(f);
     }
-    let folder = st
-        .browse_folder
-        .clone()
-        .filter(|f| tree.contains_key(f))
-        .unwrap_or_else(|| active.map(|p| p.folder().to_string()).unwrap_or_default());
-    let notes = tree.get(&folder).map(|n| sorted_notes(ws, &folder, n)).unwrap_or_default();
+    let folder =
+        st.browse_folder.clone().filter(|f| tree.contains_key(f)).unwrap_or_else(|| active.map_or_default(|p| p.folder().to_string()));
+    let notes = tree.get(&folder).map_or_default(|n| sorted_notes(ws, &folder, n));
     let times = quire_app::nav::note_times(ws, &notes);
     let full = ui.available_rect_before_wrap();
     let left_w = (full.width() * 0.38).clamp(90.0, 180.0);
@@ -627,18 +624,14 @@ fn two_pane(
         let previews: Vec<String> = notes
             .iter()
             // The first 160 characters, without copying the rest of the note (every frame).
-            .map(|p| {
-                ix.get(p).map(|r| r.plain.trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect()).unwrap_or_default()
-            })
+            .map(|p| ix.get(p).map_or_default(|r| r.plain.trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect()))
             .collect();
         drop(ix);
         for (p, preview) in notes.iter().zip(&previews) {
             let is_active = active == Some(p);
             let title = note_label(ws, p);
-            let date = times
-                .get(p)
-                .map(|(m, _)| quire_app::local_time_fmt(*m).split(' ').next().unwrap_or_default().to_string())
-                .unwrap_or_default();
+            let date =
+                times.get(p).map_or_default(|(m, _)| quire_app::local_time_fmt(*m).split(' ').next().unwrap_or_default().to_string());
             let resp = crate::theme::row(ui, is_active, 64.0, pal, |painter, rect| {
                 let w = rect.width() - 16.0;
                 let mut job = LayoutJob::simple_singleline(title.clone(), FontId::proportional(13.0), pal.strong);
@@ -841,7 +834,7 @@ pub(crate) fn sidebar(
                 };
                 st.cache = Some((st.query.clone(), version, sv, hits));
             }
-            let hits = st.cache.as_ref().map(|c| c.3.clone()).unwrap_or_default();
+            let hits = st.cache.as_ref().map_or_default(|c| c.3.clone());
             let meaning = hits.iter().filter(|h| h.by_meaning).count();
             let total = hits.len() + st.page_hits.len();
             let summary = match (st.query.trim().is_empty(), meaning) {
@@ -930,7 +923,7 @@ pub(crate) fn sidebar(
             {
                 st.tags = Some((version, Rc::new(ix.tags())));
             }
-            let tags = st.tags.as_ref().map(|(_, t)| Rc::clone(t)).unwrap_or_default();
+            let tags = st.tags.as_ref().map_or_default(|(_, t)| Rc::clone(t));
             let mut tag_color: Option<(String, Option<quire_app::themes::Rgba>)> = None;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, (tag, count)) in tags.iter().enumerate() {
@@ -990,7 +983,7 @@ pub(crate) fn sidebar(
                         {
                             st.tag_notes = Some((version, tag.clone(), Rc::new(ix.notes_with_tag(tag))));
                         }
-                        let notes = st.tag_notes.as_ref().filter(|(_, t, _)| t == tag).map(|(_, _, n)| Rc::clone(n)).unwrap_or_default();
+                        let notes = st.tag_notes.as_ref().filter(|(_, t, _)| t == tag).map_or_default(|(_, _, n)| Rc::clone(n));
                         for p in notes.iter() {
                             ui.horizontal(|ui| {
                                 ui.add_space(depth as f32 * 14.0 + 18.0);
@@ -1019,7 +1012,7 @@ pub(crate) fn sidebar(
             {
                 st.tasks = Some((version, Rc::new(t)));
             }
-            let tasks = st.tasks.as_ref().map(|(_, t)| Rc::clone(t)).unwrap_or_default();
+            let tasks = st.tasks.as_ref().map_or_default(|(_, t)| Rc::clone(t));
             ui.label(RichText::new(format!("{} open", tasks.len())).color(pal.muted).size(11.5));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let mut last: Option<NotePath> = None;
@@ -1083,7 +1076,7 @@ pub(crate) fn sidebar(
 pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePath, pal: &Palette) {
     egui::ScrollArea::vertical().id_salt("quire-surface-insights").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(6.0);
-        let ext = path.as_str().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = path.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
         // Home has no file: its name is a label, not a path.
         let name = if ext == "quire-home" { "Home" } else { path.file_name() };
         ui.label(RichText::new(name).strong().color(pal.strong));

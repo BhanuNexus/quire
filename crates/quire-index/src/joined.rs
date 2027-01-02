@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(r.siblings(&p("Plain.md")), [p("Journal/Kid.md")]);
         // The vault index alone knows nothing of the locked side.
         let m = Joined::main_only(&main);
-        assert!(m.relations().parents(&p("Plain.md")).is_empty());
+        assert_eq!(m.relations().parents(&p("Plain.md")), Vec::<&NotePath>::new());
         assert!(m.relations().trails(&p("Own.md"), 3, 10).iter().all(|t| t.iter().all(|q| !q.as_str().starts_with("Journal/"))));
     }
 }

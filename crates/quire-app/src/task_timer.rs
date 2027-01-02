@@ -239,7 +239,7 @@ impl Workspace {
         if let Some(p) = &self.timer_state().prefs {
             return p.clone();
         }
-        self.vault().map(prefs).unwrap_or_default()
+        self.vault().map_or_default(prefs)
     }
 
     pub fn reload_task_prefs(&mut self) {
@@ -305,7 +305,7 @@ impl Workspace {
         if let Some(t) = TaskRef::inline(path.as_str(), line_no, &line, locked) {
             return Some(t);
         }
-        let props = doc.extracted().front_matter.as_ref().map(|f| f.fields.clone()).unwrap_or_default();
+        let props = doc.extracted().front_matter.as_ref().map_or_default(|f| f.fields.clone());
         let title = if locked {
             quire_plan::timer::locked_title(path.as_str())
         } else {
@@ -627,7 +627,7 @@ impl Workspace {
     /// recurring note's next dates. Front-matter lines it doesn't change keep their bytes.
     pub fn toggle_task_note(&mut self, path: &NotePath) -> bool {
         let Some(src) = self.note_text_now(path) else { return false };
-        let props = quire_markdown::frontmatter::parse(&src).map(|f| f.fields).unwrap_or_default();
+        let props = quire_markdown::frontmatter::parse(&src).map_or_default(|f| f.fields);
         let changes = task_note::toggle_changes(&props, &self.task_prefs(), dates::today());
         self.apply_property_changes(path, &src, &changes)
     }
@@ -635,7 +635,7 @@ impl Workspace {
     /// Set a task note's property (kanban and agenda edits), under the name the note already uses.
     pub fn set_task_property(&mut self, path: &NotePath, prop: task_note::Prop, value: Option<Value>) -> bool {
         let Some(src) = self.note_text_now(path) else { return false };
-        let props = quire_markdown::frontmatter::parse(&src).map(|f| f.fields).unwrap_or_default();
+        let props = quire_markdown::frontmatter::parse(&src).map_or_default(|f| f.fields);
         let key = task_note::key_for(&props, prop, self.task_prefs().style());
         self.apply_property_changes(path, &src, &[(key, value)])
     }

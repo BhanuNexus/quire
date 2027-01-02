@@ -149,8 +149,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 .lines()
                 .map(|l| l.trim().trim_start_matches('#').trim())
                 .find(|l| !l.is_empty() && !l.starts_with("![[") && !l.starts_with("[["))
-                .map(|l| shorten(l, 50))
-                .unwrap_or_default();
+                .map_or_default(|l| shorten(l, 50));
             let day = created.map_or_else(|| "undated".to_string(), |c| iso(c).get(..10).unwrap_or_default().to_string());
             let title = sanitize_title(&first);
             let title = if title.is_empty() {
@@ -249,5 +248,18 @@ mod tests {
         assert_eq!(p.files.len(), 2);
         assert_eq!(a.times.created, Some(1_793_527_200));
         assert!(p.warnings.iter().any(|w| w.contains("weren't in the export")), "{:?}", p.warnings);
+    }
+
+    /// A title is the first line of words, not an attachment above it.
+    #[test]
+    fn a_title_skips_blank_lines_and_attachments() {
+        let json = br#"{"metadata":{"version":"1.0"},"entries":[{"uuid":"1","creationDate":"2026-11-03T10:00:00Z",
+            "text":"![](dayone-moment://P1)\n\n[](dayone-moment:/audio/A1)\n\nAfter lunch",
+            "photos":[{"identifier":"P1","md5":"abc123","type":"jpeg"}],
+            "audios":[{"identifier":"A1","md5":"def456","format":"m4a"}]}]}"#;
+        let t = Tree::from_files([("Journal.json", &json[..]), ("photos/abc123.jpeg", b"jpg"), ("audios/def456.m4a", b"m4a")]);
+        let p = plan(&t);
+        assert!(p.notes[0].content.contains("![[abc123.jpeg]]\n\n[[def456.m4a]]\n\nAfter lunch"), "{}", p.notes[0].content);
+        assert_eq!(p.notes[0].path.as_str(), "Journal/2026-11-03 After lunch.md");
     }
 }

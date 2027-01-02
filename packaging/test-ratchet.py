@@ -56,7 +56,7 @@ UOD = "core::result::Result::unwrap_or_default"
 class Ratchet(unittest.TestCase):
     def test_at_the_baseline_passes(self):
         lines = [artifact(), hit(UOD, "crates/a/src/x.rs", 1), hit(UOD, "crates/b/src/y.rs", 2),
-                 hit("jiff::Zoned::now", "crates/a/src/x.rs", 9), hit("std::env::var", "apps/c/src/main.rs")]
+                 hit("jiff::ZonedDateTime::now", "crates/a/src/x.rs", 9), hit("std::env::var", "apps/c/src/main.rs")]
         status, out, summary = run(lines, BASE)
         self.assertEqual(status, 0, out)
         self.assertIn("at the baseline", out)

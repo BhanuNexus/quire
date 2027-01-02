@@ -367,7 +367,7 @@ mod tests {
         embed_doc_mut(&mut ws, t).unwrap().apply(Transaction::insert(3, " here"), EditKind::Other).unwrap();
         ws.vault().unwrap().write(&"Target.md".into(), "one\n\ntwo there\n").unwrap();
         // The quit's single save is refused and merges; the retry writes the merge.
-        assert!(unsaved_after_retry(&mut ws).is_empty());
+        assert_eq!(unsaved_after_retry(&mut ws), Vec::<String>::new());
         assert_eq!(ws.vault().unwrap().read(&"Target.md".into()).unwrap(), "one here\n\ntwo there\n");
     }
 }

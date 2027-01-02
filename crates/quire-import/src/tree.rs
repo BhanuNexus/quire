@@ -111,7 +111,7 @@ impl Tree {
         if meta.is_dir() {
             t.add_dir(path, path, 0, limits)?;
         } else {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
             let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut magic = [0u8; 4];
             let n = f.read(&mut magic).map_err(|e| e.to_string())?;

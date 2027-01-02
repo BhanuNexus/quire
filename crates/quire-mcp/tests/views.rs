@@ -39,7 +39,7 @@ fn a_folder_locked_since_the_view_met_it_is_hidden() {
     assert_eq!(search(&srv, "beta"), ["F/y.md"]);
     vault.storage().write_bytes_atomic(&NotePath::new(format!("F/{KEY_FILE}")), b"{}").unwrap();
     // The index still has the note (no watcher here): only the view can hide it.
-    assert!(search(&srv, "beta").is_empty());
+    assert_eq!(search(&srv, "beta"), Vec::<String>::new());
     assert_eq!(search(&srv, "words"), ["A/x.md"]);
     assert_eq!(srv.index().scope_count(), 2, "a new view for the new fingerprint");
 }

@@ -511,7 +511,7 @@ impl Parsed {
                 }
                 let at = jiff::Timestamp::from_second(ts.checked_add(offset).ok_or(ParseError::Impossible)?)
                     .map_err(|_| ParseError::Impossible)?
-                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                     .datetime();
                 let mut p = self.clone();
                 if p.second == Some(60) {
@@ -532,7 +532,7 @@ impl Parsed {
 }
 
 fn utc_seconds(dt: DateTime) -> R<i64> {
-    Ok(dt.to_zoned(jiff::tz::TimeZone::UTC).map_err(|_| ParseError::Impossible)?.timestamp().as_second())
+    Ok(dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).map_err(|_| ParseError::Impossible)?.timestamp().as_second())
 }
 
 /// `s` read with `pattern` as a date (chrono's `NaiveDate::parse_from_str`).
@@ -748,5 +748,5 @@ pub fn parse_rfc2822(s: &str) -> R<DateTime> {
     let (second, nano) = if second == 60 { (59, 999_999_999) } else { (second, 0) };
     let local = date.to_datetime(Time::new(n(hour)?, n(minute)?, n(second)?, nano).map_err(|_| ParseError::Impossible)?);
     let utc = utc_seconds(local)? - off;
-    Ok(jiff::Timestamp::from_second(utc).map_err(|_| ParseError::Impossible)?.to_zoned(jiff::tz::TimeZone::UTC).datetime())
+    Ok(jiff::Timestamp::from_second(utc).map_err(|_| ParseError::Impossible)?.to_zoned_datetime(jiff::tz::TimeZone::UTC).datetime())
 }

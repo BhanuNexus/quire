@@ -78,11 +78,9 @@ fn assert_texts(state: &SyncState, bases: &PackBases, texts: &BTreeMap<Print, St
 
 fn dir_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let d = state_dir(root, NAME);
-    std::fs::read_dir(&d)
-        .map(|rd| {
-            rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap_or_default())).collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_dir(&d).map_or_default(|rd| {
+        rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap_or_default())).collect()
+    })
 }
 
 /// A random change to `state`, its texts put in `bases`.
@@ -230,7 +228,7 @@ fn a_013_state_migrates_once_and_reads_back_equal() {
     drop(o);
     let o = open(dir.path());
     assert_eq!(o.state, want, "opened again, not migrated again");
-    assert!(o.notices.is_empty());
+    assert!(o.notices.is_empty(), "{:?}", o.notices);
 }
 
 #[test]
@@ -238,7 +236,7 @@ fn an_older_quire_syncing_the_same_vault_is_named() {
     let dir = tempfile::tempdir().unwrap();
     put_013(dir.path(), &fixture_013(1).1);
     let mut o = open(dir.path());
-    assert!(o.notices.is_empty());
+    assert!(o.notices.is_empty(), "{:?}", o.notices);
     let mut s = o.state.clone();
     s.cursor = 50;
     o.journal.commit(&s, 0, &none).unwrap();
@@ -562,7 +560,7 @@ fn a_torn_journal_tail_is_cut_silently() {
     assert_eq!(std::fs::metadata(&j).unwrap().len(), len, "a look changes nothing");
     let o = open(dir.path());
     assert_eq!(o.state, state);
-    assert!(o.notices.is_empty());
+    assert!(o.notices.is_empty(), "{:?}", o.notices);
     assert_eq!(std::fs::metadata(&j).unwrap().len(), len - 8);
 }
 
@@ -592,7 +590,7 @@ fn a_bad_journal_line_before_good_ones_stops_there_and_is_said() {
     drop(o);
     let o = open(dir.path());
     assert_eq!(o.state, state, "saved as a new checkpoint");
-    assert!(o.notices.is_empty());
+    assert!(o.notices.is_empty(), "{:?}", o.notices);
 }
 
 #[test]

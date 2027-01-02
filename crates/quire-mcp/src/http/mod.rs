@@ -277,7 +277,7 @@ fn rpc_error(status: StatusCode, id: Value, code: i64, message: impl Into<String
 async fn guard(State(st): State<Arc<HttpState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let h = req.headers();
     if let Some(origin) = h.get(header::ORIGIN) {
-        let ok = origin.to_str().ok().is_some_and(|o| st.urls.origin.as_deref().is_some_and(|allowed| o.eq_ignore_ascii_case(allowed)));
+        let ok = origin.to_str().is_ok_and(|o| st.urls.origin.as_deref().is_some_and(|allowed| o.eq_ignore_ascii_case(allowed)));
         if !ok {
             return rpc_error(StatusCode::FORBIDDEN, Value::Null, code::INVALID_REQUEST, "Origin not allowed");
         }

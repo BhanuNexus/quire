@@ -872,7 +872,7 @@ mod tests {
         assert_eq!(edit(&src, &op), src, "not even the removal of `z` is applied");
         let path: NotePath = "N.md".into();
         let (edits, refused) = plan_with_refusals([(&path, src.as_str())], &op);
-        assert!(edits.is_empty());
+        assert!(edits.is_empty(), "{edits:?}");
         assert_eq!(refused, vec![path]);
         // The same op on a note without the deep entry works.
         let plain = "---\nz: 1\n---\n";

@@ -291,7 +291,7 @@ impl AgentStore {
                 // For review: the undo of every change from the agent's last
                 // version (the person's edits between them kept); the review
                 // rebases it on the note and marks the overlaps.
-                let base = changes.last().map(|(_, a)| a.clone()).unwrap_or_default();
+                let base = changes.last().map_or_default(|(_, a)| a.clone());
                 let text = undo_chain(&base, &changes, true).unwrap_or_else(|| first_before.clone());
                 Ok(Some(RevertAction::Propose { base, text }))
             }

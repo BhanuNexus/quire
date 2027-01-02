@@ -430,7 +430,7 @@ fn raw(base: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     let mut answer = String::new();
     s.read_to_string(&mut answer).unwrap();
     let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
-    let body = answer.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    let body = answer.split_once("\r\n\r\n").map_or_default(|(_, b)| b.to_string());
     (status, body)
 }
 
@@ -513,7 +513,7 @@ fn info_names_the_batch_feature_and_keeps_the_protocol() {
     // A 0.13 server: no features, and no route.
     let (old, _, _) = serve(false);
     let info: ServerInfo = serde_json::from_str(&raw(&old, "GET", "/v1/info", &[], "").1).unwrap();
-    assert!(info.features.is_empty());
+    assert!(info.features.is_empty(), "{:?}", info.features);
     assert!(!body.is_empty() && !raw(&old, "GET", "/v1/info", &[], "").1.contains("features"));
     let (space, _) = space(&old);
     assert_eq!(post(&old, &space, TOKEN, 3, &[]).0, 404);
@@ -607,8 +607,7 @@ fn three_devices_batching_through_the_server_converge() {
                 }
                 _ => {
                     let p = format!("N{}.md", rng.below(12));
-                    let mut lines: Vec<String> =
-                        devs[i].local.read(&p).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
+                    let mut lines: Vec<String> = devs[i].local.read(&p).map_or_default(|t| t.lines().map(str::to_string).collect());
                     let at = rng.below(lines.len() + 1);
                     lines.insert(at, format!("w{step}"));
                     devs[i].local.write(&p, &(lines.join("\n") + "\n")).unwrap();

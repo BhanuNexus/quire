@@ -432,7 +432,7 @@ impl Workspace {
         if let Some(p) = self.features.switch.prefs.borrow().as_ref() {
             return Rc::clone(p);
         }
-        let p = Rc::new(self.vault.as_ref().map(read_prefs).unwrap_or_default());
+        let p = Rc::new(self.vault.as_ref().map_or_default(read_prefs));
         *self.features.switch.prefs.borrow_mut() = Some(Rc::clone(&p));
         p
     }
@@ -755,7 +755,7 @@ impl Workspace {
         let today = dates::today();
         // Never wait for the index worker on a frame: while it applies a batch, keep what Home showed.
         let Some(recent) = self.recent_with_active(cfg.recent.clamp(1, MAX_RECENT)) else {
-            return self.features.switch.home.borrow().as_ref().map(|(_, d)| Rc::clone(d)).unwrap_or_default();
+            return self.features.switch.home.borrow().as_ref().map_or_default(|(_, d)| Rc::clone(d));
         };
         let agent = &self.features.agent.inbox;
         let pending: Vec<&quire_agent::Proposal> =
@@ -776,7 +776,7 @@ impl Workspace {
         let vault = self.vault.as_ref();
         // 0.13.1: the reads below don't wait for the index worker either; while it
         // applies a batch Home keeps what it showed and reads again next frame.
-        let keep = || self.features.switch.home.borrow().as_ref().map(|(_, d)| Rc::clone(d)).unwrap_or_default();
+        let keep = || self.features.switch.home.borrow().as_ref().map_or_default(|(_, d)| Rc::clone(d));
         let mut data = HomeData::default();
         {
             let Some(ix) = self.index.try_read() else { return keep() };

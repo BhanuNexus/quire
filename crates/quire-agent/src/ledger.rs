@@ -133,7 +133,7 @@ impl Ledger {
             }
             let Ok(text) = self.vault.storage().read(&f) else { continue };
             let old_read = |l: &str| {
-                serde_json::from_str::<serde_json::Value>(l).ok().is_some_and(|v| {
+                serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| {
                     v.get("op").and_then(|o| o.as_str()) == Some("read")
                         && v.get("at").and_then(serde_json::Value::as_i64).is_some_and(|t| t < before)
                 })

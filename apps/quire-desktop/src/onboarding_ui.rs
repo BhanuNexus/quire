@@ -292,7 +292,7 @@ impl OnboardingOverlay {
             && (!engine_needed || catalog().get("engine").is_some_and(quire_ai::catalog::CatalogEntry::is_pinned));
         if !models.is_empty() && !can_download {
             ui.label(
-                RichText::new("This build of Quire can't download these models yet. Your choices are saved; install the files with “Install from file…” in Settings → AI, or download them from a release build.")
+                RichText::new("This version of Quire can't download these models. Your choices are saved; you can install the files with “Install from file…” in Settings → AI.")
                     .size(12.0)
                     .color(pal.warn),
             );

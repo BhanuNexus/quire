@@ -366,7 +366,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
         heading(ui, pal, "GETTING STALE");
         changed |= ui.checkbox(&mut ws.settings.trust.staleness, "Weekly digest of notes that may be out of date").changed();
         note(ui, pal, "Looks at age (or reviewed: and review_every: in a note), linked notes that changed a lot since, and words like “currently”. Offline. Folders and the threshold are in .quire/shared/vault.toml under [staleness].");
-        let run = ws.features.trust.shared.stale.lock().map(|r| r.clone()).unwrap_or_default();
+        let run = ws.features.trust.shared.stale.lock().map_or_default(|r| r.clone());
         ui.horizontal_wrapped(|ui| {
             let text = match run.at {
                 Some(t) => {
@@ -479,7 +479,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                     changed |= ui.add(egui::DragValue::new(&mut ws.settings.trust.claims_daily_cap).range(10..=5_000).speed(5)).changed();
                 });
                 if ws.settings.trust.contradictions {
-                    let s = ws.features.trust.shared.claims.lock().map(|s| s.clone()).unwrap_or_default();
+                    let s = ws.features.trust.shared.claims.lock().map_or_default(|s| s.clone());
                     let mut text = format!("{} claims · {} contradiction{} found", s.claims, s.contradictions, if s.contradictions == 1 { "" } else { "s" });
                     if cloud {
                         text = format!("Today: {} of {} requests · {text}", s.requests_today, ws.settings.trust.claims_daily_cap);

@@ -65,7 +65,7 @@ fn scans_are_reported_for_ocr() {
     let pages = extract(&fixture("scanned.pdf")).unwrap();
     assert_eq!(pages.len(), 1);
     assert!(pages[0].image_only);
-    assert!(pages[0].text().is_empty());
+    assert_eq!(pages[0].text(), "");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn links_and_page_geometry() {
     assert_eq!(links.len(), 2, "{links:?}");
     assert_eq!(links[0].target, LinkTarget::Uri("https://en.wikipedia.org/wiki/Rope_(data_structure)".into()));
     assert_eq!(links[1].target, LinkTarget::Page(1));
-    assert!(doc.page_links(1).is_empty());
+    assert_eq!(doc.page_links(1), []);
 }
 
 #[test]

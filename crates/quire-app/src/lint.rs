@@ -84,7 +84,7 @@ impl Job for LintJob {
                     return Step::Idle(wait.clamp(Duration::from_millis(250), Duration::from_secs(5)));
                 }
                 self.changed_at = None;
-                let paths = cx.index.read().map(|ix| ix.paths()).unwrap_or_default();
+                let paths = cx.index.read().map_or_default(|ix| ix.paths());
                 self.phase = Phase::Reading { paths, notes: Vec::new(), started: Instant::now() };
                 Step::Continue
             }
@@ -95,8 +95,7 @@ impl Job for LintJob {
                     let sources: Vec<(NotePath, String)> = cx
                         .index
                         .read()
-                        .map(|ix| take.into_iter().filter_map(|p| Some((p.clone(), ix.source(&p)?.to_string()))).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|ix| take.into_iter().filter_map(|p| Some((p.clone(), ix.source(&p)?.to_string()))).collect());
                     notes.extend(sources.into_iter().map(|(p, t)| LintNote::from_source(p, t)));
                     return Step::Continue;
                 }
@@ -205,6 +204,6 @@ mod tests {
         }
         shared.now.store(true, Ordering::Release);
         while matches!(job.step(&cx), Step::Continue) {}
-        assert!(agent.inbox().stored().is_empty());
+        assert_eq!(agent.inbox().stored(), []);
     }
 }

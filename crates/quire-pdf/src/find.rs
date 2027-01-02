@@ -164,7 +164,7 @@ mod tests {
         let pages = vec![page(&["Ropes are balanced", "trees of strings."]), page(&["Nothing here"])];
         let hits = find(&pages, "balanced  TREES");
         assert_eq!(hits, vec![Hit { page: 0, start: 10, end: 24 }]);
-        assert!(find(&pages, "   ").is_empty());
+        assert_eq!(find(&pages, "   "), []);
         assert_eq!(find_in("aaaa", "aa").len(), 2, "matches don't overlap");
     }
 

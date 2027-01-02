@@ -354,11 +354,30 @@ pub struct Fetched {
     pub bytes: Vec<u8>,
 }
 
-fn agent(opts: &FetchOptions, direct: bool, timeout: Duration) -> ureq::Agent {
+/// `p`, tunnelling plain `http://` too (CONNECT). Since 3.6.1 `ureq` would
+/// forward those requests instead, and then the proxy's own error pages
+/// (`403`, `407`) look like the page's replies. `None` when `p` has no say
+/// over `url` (`NO_PROXY`).
+fn tunnel(p: &ureq::Proxy, url: &str) -> Option<ureq::Proxy> {
+    if url.parse().is_ok_and(|uri| p.is_no_proxy(&uri)) {
+        return None;
+    }
+    let mut b = ureq::Proxy::builder(p.protocol()).host(p.host()).port(p.port()).resolve_target(p.resolve_target()).force_tunnel(true);
+    if let Some(name) = p.username() {
+        b = b.username(name);
+    }
+    if let Some(password) = p.password() {
+        b = b.password(password);
+    }
+    Some(b.build().unwrap_or_else(|_| p.clone()))
+}
+
+fn agent(opts: &FetchOptions, url: &str, direct: bool, timeout: Duration) -> ureq::Agent {
     // A proxy connects for us, past the connect-time check (see the module
     // docs); the pre-check in `fetch` still applies, and local addresses
     // (allowed with `allow_private`) never use one.
     let proxy = if direct { None } else { opts.proxy.as_deref().map_or_else(ureq::Proxy::try_from_env, |p| ureq::Proxy::new(p).ok()) };
+    let proxy = proxy.and_then(|p| tunnel(&p, url));
     let exempt = proxy.as_ref().map(|p| (bare_host(p.host()), p.port()));
     // Redirects are followed by `fetch`, which checks each address first.
     let config = quire_base::net::config("capture", quire_base::net::Timeouts::total(timeout), quire_base::net::Redirects::Refuse)
@@ -379,7 +398,7 @@ pub fn fetch(url: &str, opts: &FetchOptions, limit: u64) -> Result<Fetched, WebE
         let addrs = check_host(&current.host, current.port, opts.allow_private)?;
         let local = addrs.iter().any(|a| is_forbidden(a.ip()));
         let left = opts.timeout.checked_sub(started.elapsed()).ok_or_else(|| WebError::Network("timed out".into()))?;
-        let mut res = agent(opts, local, left).get(current.as_string()).call().map_err(|e| match e {
+        let mut res = agent(opts, &current.as_string(), local, left).get(current.as_string()).call().map_err(|e| match e {
             ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => WebError::Blocked(current.host.clone()),
             other => WebError::Network(other.to_string()),
         })?;
@@ -520,7 +539,7 @@ fn plain_text(tree: &htmd::node::Tree) -> String {
     let mut stack = vec![tree.root()];
     while let Some(node) = stack.pop() {
         match node.node_type() {
-            htmd::node::NodeType::Text => push_text(&mut out, &node.text().map(|t| t.to_string()).unwrap_or_default()),
+            htmd::node::NodeType::Text => push_text(&mut out, &node.text().map_or_default(|t| t.to_string())),
             htmd::node::NodeType::Element => {
                 let tag = node.tag_name().unwrap_or_default();
                 if SKIP_TAGS.contains(&tag) {
@@ -1576,7 +1595,7 @@ mod tests {
         assert_eq!(pieces.iter().map(|p| p.len()).collect::<Vec<_>>(), [4097, 10]);
         assert_eq!(pieces.concat(), html);
         assert_eq!(markup::pieces(&"a".repeat(8192)).iter().map(|p| p.len()).collect::<Vec<_>>(), [4096, 4096]);
-        assert!(markup::pieces("").is_empty());
+        assert_eq!(markup::pieces(""), Vec::<String>::new());
     }
 
     /// When the article step keeps no text (only a picture), the whole body
@@ -1636,6 +1655,20 @@ mod tests {
         let md = capture(&format!("http://127.0.0.1:{port}/notes/md"), &opts).unwrap();
         assert_eq!(md.article.markdown, format!("[x](http://127.0.0.1:{port}/notes/y)"));
         server.join().unwrap();
+    }
+
+    /// The rebuilt proxy is the configured one, and always a tunnel.
+    #[test]
+    fn a_proxy_keeps_its_address_and_sign_in_and_tunnels() {
+        for url in ["http://ann:p%40ss%25@[::1]:8080", "http://proxy.example:3128", "https://ann@proxy.example"] {
+            let p = ureq::Proxy::new(url).unwrap();
+            let t = tunnel(&p, "http://example.com/").unwrap();
+            assert!(t.force_tunnel() && !p.force_tunnel(), "{url}");
+            assert_eq!((t.protocol(), t.host(), t.port()), (p.protocol(), p.host(), p.port()), "{url}");
+            assert_eq!((t.username(), t.password()), (p.username(), p.password()), "{url}");
+        }
+        let p = ureq::Proxy::builder(ureq::ProxyProtocol::Http).host("proxy.example").no_proxy("*.lan").build().unwrap();
+        assert!(tunnel(&p, "http://nas.lan/").is_none() && tunnel(&p, "http://example.com/").is_some());
     }
 
     /// Exact link scan results where brackets nest or an image mark is escaped.

@@ -11,7 +11,8 @@
 #   flatpak run io.github.bhanunexus.Quire
 app-id: io.github.bhanunexus.Quire
 runtime: org.freedesktop.Platform
-# 26.08 ships Rust 1.98 in its rust-stable extension; the workspace needs 1.97.
+# 26.08 ships Rust 1.100.1 in its rust-stable extension; the workspace needs 1.100
+# (`rust-version` in Cargo.toml: keep it at or below the extension's).
 runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
 sdk-extensions:

@@ -1354,7 +1354,7 @@ impl Engine {
             if t.absorbed {
                 // Filed as the same note as the one at its path: tell the others.
                 let content = Content { path: t.path.clone(), deleted: true, text: String::new(), from: String::new(), at: 0, actor: None };
-                plan.push((id, t.head.clone(), content, None));
+                plan.push((id, t.head, content, None));
                 continue;
             }
             if !t.deleted {
@@ -1402,7 +1402,7 @@ impl Engine {
                 }
                 (None, true) => continue,
                 (None, false) if local.held_back(&t.path) => {
-                    report.held_back.push(t.path.clone());
+                    report.held_back.push(t.path);
                     continue;
                 }
                 (None, false) => {
@@ -1453,7 +1453,7 @@ impl Engine {
                 }
                 changes_kept += 1;
             }
-            plan.push((id, t.head.clone(), content, stamp));
+            plan.push((id, t.head, content, stamp));
         }
         // Several vault settings files at once: asked first too.
         if settings.len() > MANY_SETTINGS_DELETES && !settings.iter().all(|(id, _)| self.allowed_deletes.contains(id)) {
@@ -1620,7 +1620,7 @@ impl Engine {
         // A revision built on the note's head names the head's ancestors
         // too (0.13): the head rule then holds across a revision lost for good.
         let chain = match (how, parent) {
-            (Sealing::Epoch, Some(_)) => self.state.files.get(file).map(|t| t.up.iter().take(CHAIN).cloned().collect()).unwrap_or_default(),
+            (Sealing::Epoch, Some(_)) => self.state.files.get(file).map_or_default(|t| t.up.iter().take(CHAIN).cloned().collect()),
             _ => Vec::new(),
         };
         let mut r = Revision {

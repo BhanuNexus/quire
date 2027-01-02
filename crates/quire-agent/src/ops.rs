@@ -649,7 +649,7 @@ mod tests {
         assert!(matches!(e, Err(DecideError::Write(_))));
         let p = store.proposal(&id).unwrap();
         assert_eq!(p.status, ProposalStatus::Pending);
-        assert!(p.changes[0].decisions.is_empty());
+        assert!(p.changes[0].decisions.is_empty(), "{:?}", p.changes[0].decisions);
         assert!(!store.log(&crate::LedgerQuery::default()).iter().any(|e| e.op == Op::Accept));
         // The write happens after the proposal is saved.
         let seen = p.updated;

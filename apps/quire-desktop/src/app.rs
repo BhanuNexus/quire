@@ -103,7 +103,7 @@ impl QuireApp {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, vault_arg: Option<PathBuf>) -> Self {
         let fonts = theme::install_fonts(&cc.egui_ctx);
         let (settings, settings_problem) = Settings::load_reporting();
-        let session = Session::path().map(|p| Session::load_from(&p)).unwrap_or_default();
+        let session = Session::path().map_or_default(|p| Session::load_from(&p));
         let mut ws = Workspace::new(settings);
         if let Some(problem) = settings_problem {
             ws.notify(NoticeLevel::Warn, problem);
@@ -396,7 +396,7 @@ impl QuireApp {
                 _ => return,
             },
             UiRequest::ConfirmDelete => Overlay::ConfirmDelete,
-            UiRequest::OpenVault => Overlay::OpenVault { input: self.ws.vault_root().map(|p| p.display().to_string()).unwrap_or_default() },
+            UiRequest::OpenVault => Overlay::OpenVault { input: self.ws.vault_root().map_or_default(|p| p.display().to_string()) },
             UiRequest::Find => {
                 self.focus_find = true;
                 return;
@@ -680,7 +680,7 @@ impl QuireApp {
         ui.painter().line_segment([egui::pos2(mid, full.top()), egui::pos2(mid, full.bottom())], egui::Stroke::new(1.0, pal.border));
         let (active_rect, other_rect) = if self.split_left { (right, left) } else { (left, right) };
         let header = |ui: &mut egui::Ui, ws: &Workspace, id: DocId, active: bool| -> bool {
-            let title = ws.docs().iter().find(|d| d.id == id).map(quire_app::Document::title).unwrap_or_default();
+            let title = ws.docs().iter().find(|d| d.id == id).map_or_default(quire_app::Document::title);
             let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
             let color = if active { pal.strong } else { pal.muted };
             ui.painter().text(

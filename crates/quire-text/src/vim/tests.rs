@@ -455,7 +455,7 @@ fn a_block_is_one_selection_a_row() {
     s.run("<C-v>jjI");
     assert_eq!(s.extra.len(), 2);
     s.run("--<Esc>");
-    assert!(s.extra.is_empty());
+    assert!(s.extra.is_empty(), "{:?}", s.extra);
     assert_eq!(s.show(), "|--abc\n--def\n--ghi");
     assert_eq!(s.run("u"), "|abc\ndef\nghi");
 }

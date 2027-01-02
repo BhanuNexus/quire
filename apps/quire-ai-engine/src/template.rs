@@ -830,7 +830,7 @@ mod tests {
         );
         assert_eq!(p.calls(), 1);
         let mut p = ReplyParser::new();
-        assert!(p.push("<tool_call>{\"name\": \"x\", \"arguments\": \"{\\\"a\\\": 1}\"}").is_empty());
+        assert_eq!(p.push("<tool_call>{\"name\": \"x\", \"arguments\": \"{\\\"a\\\": 1}\"}"), []);
         assert_eq!(
             p.finish(true),
             vec![Piece::ToolCall { id: "call_1".into(), name: "x".into(), input: json!({"a": 1}) }],

@@ -230,7 +230,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         }
         if can_edit {
             ui.add_space(4.0);
-            let folders = ws.vault().map(quire_app::vault::Vault::folders).unwrap_or_default();
+            let folders = ws.vault().map_or_default(quire_app::vault::Vault::folders);
             let free: Vec<&String> = folders.iter().filter(|f| !shown.zones.iter().any(|z| z.path.trim_end_matches('/').eq_ignore_ascii_case(f))).collect();
             ui.horizontal(|ui| {
                 let shown_folder = if st.new_folder.is_empty() { "Add a folder…".to_string() } else { format!("{}/", st.new_folder) };

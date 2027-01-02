@@ -147,7 +147,7 @@ impl Prepared {
         if opts.create_dirs {
             fs::create_dir_all(dir)?;
         }
-        let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
         let name = shorten(&name, MAX_TMP_BASE);
         let mut tries = 0;
         let (path, mut file) = loop {

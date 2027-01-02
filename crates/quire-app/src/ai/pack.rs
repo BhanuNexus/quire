@@ -145,7 +145,7 @@ pub fn off_text(offer: &PackOffer) -> (String, bool) {
             (format!("Text in images and scanned PDFs, read on this computer. Writing on this computer needs 8 GB of memory.{WAIT}"), true)
         }
         (false, true) => (format!("Text in images and scanned PDFs, read on this computer.{WAIT}"), true),
-        (false, false) => ("This build of Quire can't download on-device models. A release build can.".to_string(), false),
+        (false, false) => ("This version of Quire has no on-device models to download.".to_string(), false),
     }
 }
 
@@ -426,7 +426,7 @@ mod tests {
         let (t, on) = off_text(&offer(&no_ocr, Some(16), true));
         assert!(on && t.starts_with("Qwen 3.5 for writing and the agent, on this computer"), "{t}");
         let (t, on) = off_text(&offer(&Catalog::builtin(), Some(16), true));
-        assert!(!on && t.contains("can't download"), "this build pins nothing yet: {t}");
+        assert!(!on && t.contains("no on-device models to download"), "this build pins nothing yet: {t}");
     }
 
     #[test]
@@ -443,6 +443,6 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("ocrs")).unwrap();
         assert_eq!(stray_folders(dir.path(), &c), [("old-test-model".to_string(), 20), ("qwen3-1.7b-q4km".to_string(), 1100)]);
         assert!(dir.path().join("old-test-model").exists(), "listing deletes nothing");
-        assert!(stray_folders(&dir.path().join("missing"), &c).is_empty());
+        assert_eq!(stray_folders(&dir.path().join("missing"), &c), []);
     }
 }

@@ -104,7 +104,7 @@ fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     let id = propose(&s, AGENT);
     // Shared state off: nothing leaves either device.
     carry(&s, &d);
-    assert!(d.store.proposals(&ProposalFilter::pending()).is_empty());
+    assert_eq!(d.store.proposals(&ProposalFilter::pending()), []);
     // On: the desktop gets it, from the server.
     s.store.export_shared();
     carry(&s, &d);
@@ -138,7 +138,7 @@ fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     assert_eq!((r.decided, r.settled), (1, 1), "{r:?}");
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     assert_eq!(read(&s, "Launch.md"), NOTE, "never applied by the import");
-    assert!(s.store.proposals(&ProposalFilter::pending()).is_empty());
+    assert_eq!(s.store.proposals(&ProposalFilter::pending()), []);
     // Taking the decisions in again changes nothing.
     assert!(!s.store.import_shared().changed_anything());
 
@@ -255,7 +255,7 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
     assert!(d.vault.history(&NotePath::new("wiki/Plan.md")).is_empty(), "no local versions to undo from");
     // Without the shared history the desktop can't undo it.
     let sel = RevertSelector { run: Some(run), ..RevertSelector::default() };
-    assert!(d.store.revert_plan(&sel).steps.is_empty());
+    assert_eq!(d.store.revert_plan(&sel).steps, []);
     exchange(&s, &d);
     let plan = d.store.revert_plan(&sel);
     assert_eq!(plan.events.len(), 2, "{plan:?}");
@@ -297,7 +297,7 @@ fn files_from_newer_versions_and_bad_names_are_left_alone() {
     d.vault.storage().write_bytes_atomic(&file, &serde_json::to_vec(&v).unwrap()).unwrap();
     d.vault.storage().write_atomic(&NotePath::new(format!("{DEVICES_DIR}/..%2F.json")), "{\"format\":1,\"id\":\"..\"}").unwrap();
     assert!(!d.store.import_shared().changed_anything());
-    assert!(d.store.proposals(&ProposalFilter::default()).is_empty());
+    assert_eq!(d.store.proposals(&ProposalFilter::default()), []);
     let mut v2 = v.clone();
     v2["format"] = 1.into();
     d.vault
@@ -546,7 +546,7 @@ fn mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in() {
         *v.pointer_mut(field).unwrap() = value;
         d.vault.storage().write_bytes_atomic(&file, &serde_json::to_vec(&v).unwrap()).unwrap();
         assert_eq!(d.store.import_shared().added, 0, "{field} = {v}");
-        assert!(d.store.proposals(&ProposalFilter::default()).is_empty());
+        assert_eq!(d.store.proposals(&ProposalFilter::default()), []);
     }
     // Trust can be lowered here, never raised: a source in raw/ is untrusted.
     let mut v = good;

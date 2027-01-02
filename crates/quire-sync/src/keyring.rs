@@ -566,8 +566,7 @@ impl Resolved {
                 .records
                 .values()
                 .next_back()
-                .map(|r| r.snapshots.iter().filter(|(l, _, _)| l == lane).map(|(_, n, h)| (n.clone(), h.clone())).collect())
-                .unwrap_or_default(),
+                .map_or_default(|r| r.snapshots.iter().filter(|(l, _, _)| l == lane).map(|(_, n, h)| (n.clone(), h.clone())).collect()),
         }
     }
 }

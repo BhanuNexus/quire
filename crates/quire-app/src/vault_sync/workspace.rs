@@ -71,8 +71,7 @@ impl Workspace {
             }
             .into());
         }
-        let root =
-            if kind == SetupKind::List { self.vault_root().map(Path::to_path_buf).unwrap_or_default() } else { self.sync_parts()?.0 };
+        let root = if kind == SetupKind::List { self.vault_root().map_or_default(Path::to_path_buf) } else { self.sync_parts()?.0 };
         // Older errors and lists are stale now.
         self.sync.setup.done.retain(|d| matches!(d, SetupDone::Created(_)));
         let rx = in_background({

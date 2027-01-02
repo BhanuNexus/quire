@@ -215,7 +215,7 @@ impl LocalFs {
     /// [`Self::walk`], with each file's size and time when `stat` is set
     /// (on Unix one `lstat` per file; on Windows the folder listing has them).
     fn walk_stat(&self, dir: &Path, stat: bool, out: &mut Vec<(NotePath, Option<FileStat>)>, vanished: &mut Vec<String>) -> Result<()> {
-        let rel_of = |p: &Path| p.strip_prefix(&self.root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let rel_of = |p: &Path| p.strip_prefix(&self.root).map_or_default(|r| r.to_string_lossy().replace('\\', "/"));
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,
             Err(e) if dir != self.root && e.kind() == std::io::ErrorKind::NotFound => {
@@ -236,7 +236,7 @@ impl LocalFs {
             let ft = match entry.file_type() {
                 Ok(ft) => ft,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    vanished.push(rel.clone());
+                    vanished.push(rel);
                     continue;
                 }
                 Err(e) => return Err(io_err(rel)(e)),
@@ -253,7 +253,7 @@ impl LocalFs {
                         Ok(m) => Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(0, FileStat::nanos) }),
                         // Gone since the folder was read: as a vanished entry above.
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            vanished.push(rel.clone());
+                            vanished.push(rel);
                             continue;
                         }
                         Err(e) => return Err(io_err(rel)(e)),
@@ -434,7 +434,7 @@ fn stable_listing<T: Listed>(
         }
         last = Some((out, vanished));
     }
-    let names = last.map(|(_, v)| v.join(", ")).unwrap_or_default();
+    let names = last.map_or_default(|(_, v)| v.join(", "));
     Err(VaultError::Io {
         path: names.clone(),
         source: std::io::Error::other(format!(
@@ -1001,7 +1001,7 @@ mod tests {
         fs.rename(&p, &q).unwrap();
         assert!(!fs.exists(&p) && fs.exists(&q));
         fs.trash(&q).unwrap();
-        assert!(fs.list().unwrap().is_empty());
+        assert_eq!(fs.list().unwrap(), []);
         assert!(fs.read(&NotePath::new("../escape.md")).is_err());
         let log = NotePath::new(".quire/agent/log.jsonl");
         fs.append_line(&log, "{\"v\":1}").unwrap();

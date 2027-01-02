@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(items[0].text, "App wants access");
         assert_eq!(items[0].command, Some(Command::ConnectAgent));
         ws.features.mcp.decide("r1", true).unwrap();
-        assert!(ws.features.mcp.pending.is_empty());
+        assert!(ws.features.mcp.pending.is_empty(), "{:?}", ws.features.mcp.pending);
         ws.settings.mcp_http.enabled = false;
         assert!(tick(&mut ws, t + POLL));
         assert!(ws.features.mcp.url().is_none());

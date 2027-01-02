@@ -341,7 +341,7 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
                 // The folder's name only, with systemd's `%` specifiers and
                 // `\` (a line continuation at the end) escaped.
                 vault.file_name().map_or_else(|| "a vault".to_string(), |n| n.to_string_lossy().replace('\\', "\\\\").replace('%', "%%")),
-                env.tz.as_ref().map(|t| format!("Environment=TZ={t}\n")).unwrap_or_default(),
+                env.tz.as_ref().map_or_default(|t| format!("Environment=TZ={t}\n")),
                 systemd_quote(&cli_s),
                 systemd_quote(&vault_s)
             );
@@ -364,7 +364,7 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
         }
         Backend::Cron => {
             // Cron jobs don't get the desktop session's bus; point at the usual one.
-            let mut bus = env.uid.map(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus ")).unwrap_or_default();
+            let mut bus = env.uid.map_or_default(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus "));
             if let Some(t) = &env.tz {
                 bus = format!("TZ={t} {bus}");
             }
@@ -775,7 +775,7 @@ mod tests {
         log.save(at("2026-11-05 09:31")).unwrap();
         // The app (or the next run) sees they were shown.
         let mut again = FiredLog::load_in(dir.path(), Path::new("/v"));
-        assert!(take_due(&all, &mut again, at("2026-11-05 09:32")).is_empty());
+        assert_eq!(take_due(&all, &mut again, at("2026-11-05 09:32")), []);
         assert_eq!(take_due(&all, &mut again, at("2026-11-05 18:00")).len(), 1);
         again.save(at("2026-12-20 00:00")).unwrap();
         assert!(again.fired.is_empty(), "old entries are forgotten");

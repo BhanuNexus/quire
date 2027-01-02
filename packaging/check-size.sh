@@ -3,15 +3,17 @@
 # lowered in 0.10 to the measured size plus about 10 %: 67.6 and 40.0 MiB,
 # docs/design/0.10-perf.md §2; raised in 0.13 to 80 and 50 MiB; lowered in
 # 0.13.1 to 76 and 48 MiB: the release dry run of the whole 0.13.1 branch
-# measured 73 and 45 MiB (this script rounds up), docs/design/0.13.1-perf.md §1).
+# measured 73 and 45 MiB (this script rounds up), docs/design/0.13.1-perf.md §1; raised after
+# 0.14.0 to 80 and 51 MiB: its release build measured 75 and 47 MiB, and the library
+# update that followed (egui 0.38, ureq's aws-lc-rs TLS and others) added about 3 MiB).
 #   packaging/check-size.sh <binary> full|lite|engine
 # Budgets are for the stripped release binary, in MiB.
 set -euo pipefail
 bin="$1"
 edition="$2"
 case "$edition" in
-  full) budget=76 ;;
-  lite) budget=48 ;;
+  full) budget=80 ;;
+  lite) budget=51 ;;
   engine) budget=25 ;;
   *) echo "edition must be full, lite or engine" >&2; exit 2 ;;
 esac

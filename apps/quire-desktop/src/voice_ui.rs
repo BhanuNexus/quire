@@ -206,7 +206,7 @@ impl VoiceDialog {
             return false;
         };
         #[cfg(feature = "voice")]
-        let (samples, rate) = mic.map(mic::Mic::finish).unwrap_or_default();
+        let (samples, rate) = mic.map_or_default(mic::Mic::finish);
         #[cfg(not(feature = "voice"))]
         let (samples, rate): (Vec<f32>, u32) = (Vec::new(), 0);
         if samples.len() < (rate as usize) / 4 {

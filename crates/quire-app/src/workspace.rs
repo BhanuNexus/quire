@@ -578,7 +578,7 @@ impl Workspace {
     }
 
     pub fn templates(&self) -> Vec<NotePath> {
-        self.vault.as_ref().map(Vault::templates).unwrap_or_default()
+        self.vault.as_ref().map_or_default(Vault::templates)
     }
 
     pub fn new_from_template(&mut self, template: &NotePath, title: &str) -> Option<DocId> {
@@ -1309,7 +1309,7 @@ impl Workspace {
         let note = path.cloned().or_else(|| doc.and_then(|d| d.path.clone()));
         let html = match &self.vault {
             Some(vault) => {
-                let note = note.unwrap_or_else(|| NotePath::new(format!("{}.md", doc.map(Document::title).unwrap_or_default())));
+                let note = note.unwrap_or_else(|| NotePath::new(format!("{}.md", doc.map_or_default(Document::title))));
                 crate::copy_html::render(vault, &self.index.read(), &self.features.citations.library, &note, &src)
             }
             None => crate::copy_html::render_without_vault(&crate::citations::render_source(self, &src)),
@@ -1965,7 +1965,7 @@ impl Workspace {
                 .filter_map(|d| d.path.as_ref().map(|p| OpenTab { path: p.to_string(), caret: d.selection().head }))
                 .collect(),
             active: self.active.unwrap_or(0),
-            scratchpad: self.docs.iter().find(|d| d.path.is_none()).map(|d| d.text().to_string()).unwrap_or_default(),
+            scratchpad: self.docs.iter().find(|d| d.path.is_none()).map_or_default(|d| d.text().to_string()),
             recent: self.recent.iter().map(ToString::to_string).collect(),
         }
     }
@@ -2258,7 +2258,7 @@ mod tests {
         assert!(w.save(id));
         w.index().flush();
         let before = index_cache(a.path());
-        assert!(!before.is_empty());
+        assert!(!before.is_empty(), "{before:?}");
         // The switch, then a save in the new vault before its deferred start.
         w.open_vault_deferred(b.path()).unwrap();
         w.open_note(&NotePath::new("Shared.md")).unwrap();

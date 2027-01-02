@@ -165,7 +165,7 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
             for m in &ws.settings.commands.macros {
                 let id = quire_app::settings::commands::macro_id(&m.name);
                 let Some(s) = fuzzy_score(&format!("Macro {}", m.name), query) else { continue };
-                let keys = keymap.keys(&quire_app::keymap::Action::Macro(m.name.clone())).first().map(|k| k.label(mac)).unwrap_or_default();
+                let keys = keymap.keys(&quire_app::keymap::Action::Macro(m.name.clone())).first().map_or_default(|k| k.label(mac));
                 let label = format!("Macro: {}{}", pin_mark(&id), m.name);
                 v.push((s + boost(&id), Item { label, detail: keys, action: Action::Macro(m.name.clone()) }));
             }
@@ -431,7 +431,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
             });
         }
         Overlay::ConfirmDelete => {
-            let name = ws.active_doc().map(quire_app::Document::title).unwrap_or_default();
+            let name = ws.active_doc().map_or_default(quire_app::Document::title);
             egui::Modal::new(egui::Id::unique("quire-delete")).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.heading(format!("Move “{name}” to trash?"));

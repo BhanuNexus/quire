@@ -6,12 +6,12 @@
     python3 -I packaging/flatpak/pin-requirements.py > packaging/flatpak/requirements.txt
 
 PINS below is the whole list (the two packages the generator imports and what
-they need, for Python 3.10 and newer). To update: change a version, run this,
-read the diff. update-cargo-sources.sh installs the result with
-`pip install --require-hashes --only-binary=:all:`, so a package whose files
-differ from these hashes (a re-uploaded or tampered release, a dependency
-that isn't listed) fails the install instead of running. Every wheel and the
-source archive of a version is listed, so any Python or CPU works.
+they need, for Python 3.11 and newer: multidict 7.2 dropped 3.10). To update:
+change a version, run this, read the diff. update-cargo-sources.sh installs the
+result with `pip install --require-hashes --only-binary=:all:`, so a package
+whose files differ from these hashes (a re-uploaded or tampered release, a
+dependency that isn't listed) fails the install instead of running. Every wheel
+and the source archive of a version is listed, so any Python or CPU works.
 """
 
 import json
@@ -22,14 +22,13 @@ PINS = [
     ("aiohappyeyeballs", "2.7.1", None),
     ("aiohttp", "3.14.5", None),
     ("aiosignal", "1.4.0", None),
-    ("async-timeout", "5.0.1", 'python_version < "3.11"'),
-    ("attrs", "26.1.0", None),
+    ("attrs", "26.2.0", None),
     ("frozenlist", "1.8.0", None),
-    ("idna", "3.20", None),
-    ("multidict", "6.9.1", None),
+    ("idna", "3.22", None),
+    ("multidict", "7.3.0", None),
     ("propcache", "0.5.4", None),
-    ("tomlkit", "0.13.3", None),
-    ("typing-extensions", "4.15.0", 'python_version < "3.13"'),
+    ("tomlkit", "0.15.3", None),
+    ("typing-extensions", "4.16.0", 'python_version < "3.13"'),
     ("yarl", "1.25.1", None),
 ]
 

@@ -271,7 +271,7 @@ fn an_unreadable_note_is_skipped_and_named_while_the_rest_syncs() {
     a.pass().unwrap();
     assert_eq!(b.get("Secret.md").as_deref(), Some("one on A\ntwo\nthree on B\n"));
     assert_eq!(a.get("Secret.md"), b.get("Secret.md"));
-    assert!(b.store.unreadable().is_empty());
+    assert_eq!(b.store.unreadable(), []);
 }
 
 #[test]

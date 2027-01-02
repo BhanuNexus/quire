@@ -276,7 +276,7 @@ impl Workspace {
         }
         let at = now_ms();
         let device = self.device().id.clone();
-        let note = path.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
+        let note = path.as_ref().map_or_default(|p| p.as_str().to_string());
         for (old, new) in &add.renames {
             if self.features.srs.states.contains_key(old) {
                 let ev = ReviewEvent::rename(old, new, &note, at, &device);

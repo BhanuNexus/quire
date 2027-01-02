@@ -319,7 +319,7 @@ impl Workspace {
         // The vault's templates, expanded in place.
         for t in self.templates() {
             let Some(text) = self.vault().and_then(|v| v.read(&t).ok()) else { continue };
-            let title = self.active_doc().map(crate::document::Document::title).unwrap_or_default();
+            let title = self.active_doc().map_or_default(crate::document::Document::title);
             let (body, cursor) = expand_template(&text, &TemplateVars { title, now: now.clone() });
             let insert = match cursor {
                 Some(c) => {

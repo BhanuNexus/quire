@@ -90,7 +90,7 @@ impl Default for TrustShared {
 
 impl TrustShared {
     pub fn settings(&self) -> TrustSettings {
-        self.settings.lock().map(|s| s.clone()).unwrap_or_default()
+        self.settings.lock().map_or_default(|s| s.clone())
     }
 
     pub fn set_settings(&self, s: TrustSettings) {
@@ -460,21 +460,15 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let g = ws.features.trust.shared.generation.load(Ordering::Acquire);
     if g != ws.features.trust.seen_generation {
         ws.features.trust.seen_generation = g;
-        let flagged: HashMap<NotePath, usize> = ws
-            .features
-            .trust
-            .shared
-            .citations
-            .lock()
-            .map(|m| m.iter().map(|(p, cs)| (p.clone(), cs.iter().filter(|c| c.flagged()).count())).filter(|(_, n)| *n > 0).collect())
-            .unwrap_or_default();
+        let flagged: HashMap<NotePath, usize> = ws.features.trust.shared.citations.lock().map_or_default(|m| {
+            m.iter().map(|(p, cs)| (p.clone(), cs.iter().filter(|c| c.flagged()).count())).filter(|(_, n)| *n > 0).collect()
+        });
         ws.features.trust.flagged = flagged;
         ws.features.decor_generation += 1;
         ws.features.agent.reload_inbox_soon();
         repaint = true;
     }
-    let done: Vec<(NotePath, usize, bool)> =
-        ws.features.trust.shared.checked.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+    let done: Vec<(NotePath, usize, bool)> = ws.features.trust.shared.checked.lock().map_or_default(|mut v| std::mem::take(&mut *v));
     for (path, n, verified) in done {
         let checks = ws.citation_checks(&path);
         let moved = checks.iter().filter(|c| !c.status.holds()).count();

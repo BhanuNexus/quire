@@ -77,7 +77,6 @@ impl HeightIndex {
 }
 
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "sums of small integers are exact in f32")]
 mod tests {
     use super::*;
 

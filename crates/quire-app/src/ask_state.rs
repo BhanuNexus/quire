@@ -375,7 +375,7 @@ mod tests {
         w.ask.hypothesis = "something about trees".into();
         w.ask_evidence();
         assert_eq!(w.ask.step, AskStep::Evidence);
-        assert!(!w.ask.clusters.is_empty());
+        assert!(!w.ask.clusters.is_empty(), "{:?}", w.ask.clusters);
         w.ask_answer();
         assert_eq!(w.ask.step, AskStep::Answer);
         assert!(w.ask.answer.is_some());
@@ -410,7 +410,7 @@ mod tests {
         let a = w.ask.answer.clone().unwrap();
         assert_eq!(a.markdown, "Ropes share unchanged subtrees [1].");
         assert_eq!(a.by, "Scripted");
-        assert!(!a.citations.is_empty());
+        assert!(!a.citations.is_empty(), "{:?}", a.citations);
         assert!(model.requests()[0].system.contains("NOT_FOUND"));
         w.ask();
         wait(&mut w);

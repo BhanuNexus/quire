@@ -441,8 +441,7 @@ impl Manifest {
     pub fn open_with_clock(vault: &Vault, clock: Clock) -> Self {
         let storage = Arc::clone(vault.storage());
         let file = storage.absolute(&NotePath::new(CACHE_PATH));
-        let origin: [u8; 32] =
-            Sha256::digest(file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().as_bytes()).into();
+        let origin: [u8; 32] = Sha256::digest(file.as_ref().map_or_default(|f| f.to_string_lossy().into_owned()).as_bytes()).into();
         let loaded = file.as_ref().and_then(|f| cache::read(f, Kind::MANIFEST, FORMAT, BUILDER)).and_then(|b| decode(&b, &origin));
         let mut table = loaded.unwrap_or_else(|| Table::fresh([0; 16]));
         // New on every open: after a crash, or with another process's file,

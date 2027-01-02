@@ -49,8 +49,7 @@ pub fn hidden_in_vault(vault: &Vault) -> Vec<String> {
         .get("web")
         .and_then(|w| w.get("hide"))
         .and_then(toml::Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
     normalize_hidden(&list)
 }
 
@@ -97,7 +96,7 @@ impl Guard {
             let folders: Vec<String> = self.vault.locked_folders().into_iter().map(|f| f.folder.path).collect();
             *l = Some((std::time::Instant::now(), normalize_hidden(&folders)));
         }
-        all.extend(l.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
+        all.extend(l.as_ref().map_or_default(|(_, v)| v.clone()));
         all
     }
 

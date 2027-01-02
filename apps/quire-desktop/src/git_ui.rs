@@ -279,8 +279,8 @@ impl TrustDialog {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let g = &ws.features.git;
         Box::new(Self {
-            root: g.found.as_ref().map(|f| f.root().display().to_string()).unwrap_or_default(),
-            outside: g.found.as_ref().map(|f| f.outside_root().iter().map(|p| p.display().to_string()).collect()).unwrap_or_default(),
+            root: g.found.as_ref().map_or_default(|f| f.root().display().to_string()),
+            outside: g.found.as_ref().map_or_default(|f| f.outside_root().iter().map(|p| p.display().to_string()).collect()),
             automatic: g.prefs.automatic(),
             error: None,
         })

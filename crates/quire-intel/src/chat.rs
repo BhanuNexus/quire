@@ -319,7 +319,7 @@ impl ChatModel for LanguageModelChat {
             return Err(LlmError::Cancelled);
         }
         let prompt = flatten(&req.messages);
-        let question = req.messages.iter().rev().find(|m| m.role == Role::User).map(ChatMessage::text).unwrap_or_default();
+        let question = req.messages.iter().rev().find(|m| m.role == Role::User).map_or_default(ChatMessage::text);
         let text = self
             .inner
             .complete(&Assist::Ask { question }, &LlmRequest { system: req.system.clone(), prompt, max_tokens: req.max_tokens })?;

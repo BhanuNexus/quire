@@ -481,7 +481,7 @@ impl Workspace {
         }
         let Some(note_text) = self.note_text_now_pub(&path) else { return false };
         let fm = quire_markdown::frontmatter::parse(&note_text);
-        let props = fm.as_ref().map(|f| f.fields.clone()).unwrap_or_default();
+        let props = fm.as_ref().map_or_default(|f| f.fields.clone());
         let prefs = self.task_prefs();
         let title = match props.iter().find(|(k, _)| k.eq_ignore_ascii_case("title")).and_then(|(_, v)| v.as_str()) {
             Some(t) if !t.trim().is_empty() => t.trim().to_string(),
@@ -770,7 +770,7 @@ impl Workspace {
         let mut cached = self.features.tasks.agenda_board.borrow_mut();
         let extra = cached.get_or_insert_with(|| {
             let read = self.agenda_board_path().and_then(|p| std::fs::read_to_string(p).ok());
-            read.and_then(|t| serde_json::from_str::<AgendaBoardFile>(&t).ok()).map(|f| f.view).unwrap_or_default()
+            read.and_then(|t| serde_json::from_str::<AgendaBoardFile>(&t).ok()).map_or_default(|f| f.view)
         });
         format!("{AGENDA_BOARD_SPEC}{extra}")
     }

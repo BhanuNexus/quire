@@ -74,7 +74,7 @@ pub fn related_notes(index: &Index, path: &NotePath, limit: usize) -> Vec<Relate
 /// Related notes blending word overlap (TF-IDF) with meaning (semantic index)
 /// when one is available. `because` always lists the shared words.
 pub fn related_notes_with(index: &Index, semantic: Option<&SemanticIndex>, path: &NotePath, limit: usize) -> Vec<RelatedNote> {
-    let sem: HashMap<NotePath, f32> = semantic.map(|s| s.related(path, 30).into_iter().collect()).unwrap_or_default();
+    let sem: HashMap<NotePath, f32> = semantic.map_or_default(|s| s.related(path, 30).into_iter().collect());
     let Some(me) = index.get(path) else {
         return Vec::new();
     };
@@ -130,7 +130,7 @@ mod tests {
         ix.upsert(NotePath::new("Bread.md"), "Sourdough bread needs flour, water, salt and patience.");
         ix.upsert(NotePath::new("Gap Buffer.md"), "Gap buffers power Emacs. A text buffer with a gap. See [[Ropes]].");
         let rel = related_notes(&ix, &NotePath::new("Ropes.md"), 5);
-        assert!(!rel.is_empty());
+        assert!(!rel.is_empty(), "{rel:?}");
         assert!(rel.iter().all(|r| r.path.as_str() != "Bread.md"));
         assert!(rel.iter().any(|r| r.path.as_str() == "Gap Buffer.md" && r.linked));
         assert!(rel[0].because.iter().any(|t| t.starts_with("text") || t.starts_with("editor")));

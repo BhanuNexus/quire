@@ -553,7 +553,7 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
                 let place =
                     if path == "Note.md" { "notes outside any zone".to_string() } else { path.trim_end_matches("x.md").to_string() };
                 let (was, now) = (o.iter().map(|x| x.0).min_by_key(|m| rank(*m)), n.iter().map(|x| x.0).min_by_key(|m| rank(*m)));
-                let (was, now) = (was.map_or(Mode::Deny, |m| m), now.map_or(Mode::Deny, |m| m));
+                let (was, now) = (was.unwrap_or(Mode::Deny), now.unwrap_or(Mode::Deny));
                 let what = format!("{who} could {} in {place} (before: {})", now.describe(), was.describe());
                 if !out.iter().any(|w| w.what == what) {
                     out.push(Widening { what });
@@ -794,7 +794,7 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
         let mut narrower = Policy::default();
         narrower.zones[0].mode = Mode::Read;
         narrower.limits.writes_per_minute = 5;
-        assert!(widenings(&d, &narrower).is_empty());
+        assert_eq!(widenings(&d, &narrower), []);
         let wider = Policy { default: Mode::Direct, ..Policy::default() };
         let w = widenings(&d, &wider);
         assert!(w.iter().any(|w| w.what.contains("notes outside any zone") && w.what.contains("write directly")), "{w:?}");

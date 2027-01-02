@@ -62,7 +62,7 @@ pub struct Codes(HashMap<String, Code>);
 use quire_base::enc::escape_html as escape;
 
 fn page(title: &str, body: &str, refresh: Option<&str>) -> String {
-    let meta = refresh.map(|u| format!("<meta http-equiv=\"refresh\" content=\"2;url={}\">", escape(u))).unwrap_or_default();
+    let meta = refresh.map_or_default(|u| format!("<meta http-equiv=\"refresh\" content=\"2;url={}\">", escape(u)));
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">{meta}<title>{t}</title>\
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:4em auto;padding:0 1em;color:#222}}h1{{font-size:1.4em}}code{{background:#eee;padding:.1em .3em}}</style>\
@@ -118,7 +118,7 @@ pub(crate) async fn authorization_server(State(st): State<Arc<HttpState>>) -> Re
 }
 
 pub(crate) async fn authorize(State(st): State<Arc<HttpState>>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let get = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
+    let get = |k: &str| q.get(k).map_or_default(String::as_str);
     let client_id = get("client_id").to_string();
     if client_id.is_empty() {
         return error_page("The app didn't say who it is (client_id is missing).");
@@ -321,7 +321,7 @@ fn pkce_ok(verifier: &str, challenge: &str) -> bool {
 }
 
 pub(crate) async fn token(State(st): State<Arc<HttpState>>, Form(f): Form<HashMap<String, String>>) -> Response {
-    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+    let get = |k: &str| f.get(k).map_or_default(String::as_str);
     let now = now_ms();
     let resource = if get("resource").is_empty() { st.urls.resource.clone() } else { get("resource").to_string() };
     if resource != st.urls.resource {

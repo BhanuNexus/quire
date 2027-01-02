@@ -94,8 +94,8 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     for h in hits.iter().skip(skip) {
         let src = ix.source(&h.path).unwrap_or_default().to_string();
         let (untrusted, origin) = trust(cx, &h.path, &src);
-        let title = ix.get(&h.path).map(|r| r.title.clone()).unwrap_or_default();
-        let sec = h.heading.as_deref().map(|x| format!(" › {x}")).unwrap_or_default();
+        let title = ix.get(&h.path).map_or_default(|r| r.title.clone());
+        let sec = h.heading.as_deref().map_or_default(|x| format!(" › {x}"));
         let how = if h.by_meaning {
             " (by meaning)"
         } else if h.partial {

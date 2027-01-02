@@ -272,9 +272,9 @@ fn simulate(seed: u64, server: &dyn Transport, devs: &mut [Device]) {
             _ => {
                 let p = format!("N{}.md", rng.below(12));
                 let w = format!("w{step}");
-                let mut lines: Vec<String> = devs[i].store.read(&p).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
+                let mut lines: Vec<String> = devs[i].store.read(&p).map_or_default(|t| t.lines().map(str::to_string).collect());
                 let at = rng.below(lines.len() + 1);
-                lines.insert(at, w.clone());
+                lines.insert(at, w);
                 devs[i].store.write(&p, &(lines.join("\n") + "\n")).unwrap();
             }
         }

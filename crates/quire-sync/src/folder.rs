@@ -1265,11 +1265,9 @@ impl FolderTransport {
 
     /// Devices with a lane here (they wrote revisions).
     pub fn writers(&self) -> Vec<DeviceId> {
-        let mut out: Vec<DeviceId> = fs::read_dir(self.logs.join("devices"))
-            .map(|rd| {
-                rd.flatten().filter_map(|e| e.file_name().to_str().filter(|n| is_device_name(n)).map(|n| DeviceId(n.to_string()))).collect()
-            })
-            .unwrap_or_default();
+        let mut out: Vec<DeviceId> = fs::read_dir(self.logs.join("devices")).map_or_default(|rd| {
+            rd.flatten().filter_map(|e| e.file_name().to_str().filter(|n| is_device_name(n)).map(|n| DeviceId(n.to_string()))).collect()
+        });
         out.sort();
         out
     }
@@ -1750,8 +1748,8 @@ mod tests {
         assert!(root.join(&space.0).join("shared/devices").join(&d.0).join("000001.jsonl").is_file());
         // The main logs (all that 0.8 reads) don't have it.
         let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
-        assert!(other.pull(0).unwrap().is_empty());
-        assert!(main.pull(0).unwrap().is_empty());
+        assert_eq!(other.pull(0).unwrap(), []);
+        assert_eq!(main.pull(0).unwrap(), []);
         let main_rev = rev(&FileId::random().unwrap(), &[], &d);
         main.push(&main_rev).unwrap();
         let other_lane = FolderTransport::lane(&root, &space, DeviceId::random().unwrap(), None, SHARED_LANE);
@@ -1797,7 +1795,7 @@ mod tests {
         let root = sync_root(dir.path());
         assert!(root.ends_with(FOLDER_NAME));
         assert_eq!(sync_root(&root), root);
-        assert!(list_spaces(&root).unwrap().is_empty());
+        assert_eq!(list_spaces(&root).unwrap(), []);
         let space = SpaceId::random().unwrap();
         let key = VaultKey::generate().unwrap();
         let wrapped = WrappedKey::wrap(&key, "correct horse", KdfParams::TEST).unwrap();

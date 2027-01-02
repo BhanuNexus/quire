@@ -204,7 +204,7 @@ impl Job for CitationsJob {
         let resolve = |target: &str, from: &NotePath| cx.index.read().ok().and_then(|ix| ix.resolve(target, Some(from)));
         // First run: find the notes that cite, once the index has loaded.
         if self.scan.is_none() {
-            let paths = cx.index.read().map(|ix| ix.paths()).unwrap_or_default();
+            let paths = cx.index.read().map_or_default(|ix| ix.paths());
             if paths.is_empty() {
                 return Step::Idle(Duration::from_secs(1));
             }
@@ -213,15 +213,11 @@ impl Job for CitationsJob {
         let Some(scan) = self.scan.as_mut() else { return Step::Idle(Duration::from_secs(1)) };
         if !scan.is_empty() {
             let take: Vec<NotePath> = scan.drain(..scan.len().min(SCAN_CHUNK)).collect();
-            let found: Vec<(NotePath, String)> = cx
-                .index
-                .read()
-                .map(|ix| {
-                    take.into_iter()
-                        .filter_map(|p| ix.source(&p).filter(|s| s.contains("quire:cite")).map(|s| (p.clone(), s.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let found: Vec<(NotePath, String)> = cx.index.read().map_or_default(|ix| {
+                take.into_iter()
+                    .filter_map(|p| ix.source(&p).filter(|s| s.contains("quire:cite")).map(|s| (p.clone(), s.to_string())))
+                    .collect()
+            });
             for (p, s) in found {
                 self.note_citations(&p, &s, &resolve);
                 self.enqueue(&p);
@@ -229,7 +225,7 @@ impl Job for CitationsJob {
             return Step::Continue;
         }
         // Changes since last time: the note itself and the notes citing it.
-        let changed: Vec<NotePath> = self.shared.drift_changed.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let changed: Vec<NotePath> = self.shared.drift_changed.lock().map_or_default(|mut q| q.drain(..).collect());
         for p in changed {
             let src = cx.index.read().ok().and_then(|ix| ix.source(&p).map(str::to_string));
             if let Some(s) = src {
@@ -251,7 +247,7 @@ impl Job for CitationsJob {
             }
         }
         // "Check citations": this note now, with the model when there is one.
-        let asked = self.shared.check_now.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+        let asked = self.shared.check_now.lock().map_or_default(|mut v| std::mem::take(&mut *v));
         let (path, verify) = match asked.into_iter().next() {
             Some(p) => (p, true),
             None => match self.queue.pop_front() {

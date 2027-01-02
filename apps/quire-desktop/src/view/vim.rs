@@ -297,7 +297,7 @@ mod tests {
             let mut out = self.ctx.run_ui(input, |ui| fast.show(ui, ws, &crate::theme::LIGHT, crate::theme::FontSupport::default()));
             out.textures_delta.clear();
             self.ws.tick(std::time::Instant::now());
-            self.ws.active_doc().map(|d| d.text().to_string()).unwrap_or_default()
+            self.ws.active_doc().map_or_default(|d| d.text().to_string())
         }
 
         /// Ctrl+V as the system sends it: a paste of the clipboard.

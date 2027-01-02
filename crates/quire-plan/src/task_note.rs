@@ -225,7 +225,7 @@ pub fn is_task_note(props: &BTreeMap<String, Value>, tag: &str) -> bool {
 
 /// A list property: `[a, b]`, a block list, or `a, b`.
 fn list(props: &BTreeMap<String, Value>, p: Prop) -> Vec<String> {
-    get(props, p).map(|(_, v)| v.as_list()).unwrap_or_default()
+    get(props, p).map_or_default(|(_, v)| v.as_list())
 }
 
 /// Read a task note. `offset` is the local offset for instants written
@@ -355,7 +355,7 @@ pub fn new_note(t: &NewTask, prefs: &TaskPrefs, body: &str) -> String {
         fm.push_str("type: task\n");
     }
     let s = |v: &str| Value::Str(v.to_string());
-    fm.push_str(&format_field("status", &s(t.status.as_deref().unwrap_or(&prefs.open_status()))));
+    fm.push_str(&format_field("status", &s(&t.status.clone().unwrap_or_else(|| prefs.open_status()))));
     let opt = [
         (Prop::Priority, t.priority.as_deref()),
         (Prop::Due, t.due.as_deref()),

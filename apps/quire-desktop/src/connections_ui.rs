@@ -40,14 +40,12 @@ fn tokens() -> Vec<TokenInfo> {
         return Vec::new();
     }
     let now = quire_base::time::now_ms();
-    quire_mcp::tokens::TokenStore::default_store()
-        .map(|s| {
-            s.summary(now)
-                .into_iter()
-                .map(|r| TokenInfo { actor: r.actor, label: r.name, scopes: r.scopes, created: r.created, last_used: r.last_used })
-                .collect()
-        })
-        .unwrap_or_default()
+    quire_mcp::tokens::TokenStore::default_store().map_or_default(|s| {
+        s.summary(now)
+            .into_iter()
+            .map(|r| TokenInfo { actor: r.actor, label: r.name, scopes: r.scopes, created: r.created, last_used: r.last_used })
+            .collect()
+    })
 }
 
 fn ago(ms: Option<i64>) -> String {
@@ -78,7 +76,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut ConnectionsUi
     if st.cache.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2)) {
         st.cache = Some((Instant::now(), connections::gather(&store, &tokens(), now)));
     }
-    let list = st.cache.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+    let list = st.cache.as_ref().map_or_default(|c| c.1.clone());
     ui.add(
         egui::Label::new(
             RichText::new(

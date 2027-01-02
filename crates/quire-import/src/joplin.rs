@@ -46,8 +46,8 @@ fn parse_item(text: &str) -> Option<Item> {
     while head.last().is_some_and(|l| l.trim().is_empty()) {
         head.pop();
     }
-    let title = head.first().map(|t| t.trim().to_string()).unwrap_or_default();
-    let body = head.get(2..).map(|b| b.join("\n")).unwrap_or_default();
+    let title = head.first().map_or_default(|t| t.trim().to_string());
+    let body = head.get(2..).map_or_default(|b| b.join("\n"));
     Some(Item { title, body, meta })
 }
 

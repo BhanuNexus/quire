@@ -143,7 +143,7 @@ fn search(args: &[String]) -> Result<(), String> {
     let us = t.elapsed().as_micros();
     for h in &hits {
         let mark = if h.by_meaning { "≈" } else { " " };
-        let head = h.heading.as_deref().map(|x| format!(" › {x}")).unwrap_or_default();
+        let head = h.heading.as_deref().map_or_default(|x| format!(" › {x}"));
         println!("{mark} {:.4}  {}{head}\n        {}", h.score, h.path, h.snippet);
     }
     for h in &pages {

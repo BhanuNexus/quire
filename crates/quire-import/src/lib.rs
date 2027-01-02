@@ -417,7 +417,7 @@ pub fn apply_observed(
                     set_times(vault, &target, f.times, &mut report);
                     if target != wanted {
                         retarget.insert(file_name(wanted.as_str()).to_lowercase(), file_name(target.as_str()).to_string());
-                        report.renamed_files.push((wanted.clone(), target.clone()));
+                        report.renamed_files.push((wanted, target.clone()));
                     }
                     report.created.push(target.clone());
                     report.files += 1;

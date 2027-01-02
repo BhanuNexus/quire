@@ -738,7 +738,7 @@ impl DrawingEditor {
         let tid = d.add(t, &mut self.cx);
         let link = Json::Obj(quire_canvas::ojson::Obj(vec![("type".into(), Json::str("text")), ("id".into(), Json::str(&tid))]));
         d.edit(id, &mut self.cx, |o| {
-            let mut list = o.arr("boundElements").map(<[Json]>::to_vec).unwrap_or_default();
+            let mut list = o.arr("boundElements").map_or_default(<[Json]>::to_vec);
             list.push(link);
             o.set("boundElements", Json::Arr(list));
         });
@@ -1700,8 +1700,7 @@ impl DrawingEditor {
                         .d
                         .as_ref()
                         .and_then(|d| drawing::union_box(self.sel.iter().filter_map(|id| d.get(id))))
-                        .map(|b| (b.0, b.1))
-                        .unwrap_or_default();
+                        .map_or_default(|b| (b.0, b.1));
                     let target = self.snapped((corner.0 + dx, corner.1 + dy));
                     (dx, dy) = (target.0 - corner.0, target.1 - corner.1);
                 }

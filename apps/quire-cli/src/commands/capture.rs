@@ -27,7 +27,7 @@ fn capture(args: &[String]) -> Result<(), String> {
     if let Some(url) = flag(args, "--url") {
         return capture_url(&v, url, args);
     }
-    let mut text = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
+    let mut text = args.get(2..).map_or_default(|a| a.join(" "));
     if text == "-" {
         text.clear();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| e.to_string())?;

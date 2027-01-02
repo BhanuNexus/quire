@@ -521,7 +521,7 @@ fn on_device_rows_follow_the_pack() {
         "{onboarding}"
     );
     // This build pins no model yet, so Settings says so instead of promising one.
-    assert!(settings.contains("can't download on-device models") && settings.contains("Advanced"), "{settings}");
+    assert!(settings.contains("no on-device models to download") && settings.contains("Advanced"), "{settings}");
     assert!(!settings.contains("Turn on on-device AI"), "{settings}");
     for row in ["Writing and agent", "Read text in images", "Engine", "Install from file"] {
         assert!(!settings.contains(row), "{row} shown while off: {settings}");
@@ -568,7 +568,7 @@ fn the_off_text_follows_what_can_be_offered() {
         ("writing and OCR", offer(Some(None), true), "Qwen 3.5 for writing and the agent, and text in images"),
         ("OCR only", offer(None, true), "Text in images and scanned PDFs, read on this computer."),
         ("writing needs memory", offer(Some(Some("needs a computer with 8 GB of memory")), true), "needs 8 GB of memory"),
-        ("nothing offered", offer(None, false), "can't download on-device models"),
+        ("nothing offered", offer(None, false), "no on-device models to download"),
     ] {
         let mut ws = workspace_with(false);
         let mut fui = crate::registry::FeatureUi::default();

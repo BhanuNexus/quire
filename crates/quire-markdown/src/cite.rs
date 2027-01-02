@@ -395,7 +395,7 @@ mod tests {
             }]
         );
         assert_eq!(keys("[@{weird key}] @ada"), ["weird key", "ada"]);
-        assert!(scan("```\n[@ada]\n```\n$@ada$").is_empty());
+        assert_eq!(scan("```\n[@ada]\n```\n$@ada$"), []);
         assert!(scan("---\nauthor: \"@ada\"\n---\nText").is_empty(), "front matter is skipped");
         assert_eq!(at("x [@ada] y", 4).map(|c| c.range), Some(2..8));
     }
@@ -431,7 +431,7 @@ mod tests {
         for s in ["{}", "{ }", "{a\nb}", "{abc"] {
             assert_eq!(key_at(s), None, "{s:?}");
         }
-        assert!(scan("@{} x [@{ }] @{a\nb} y").is_empty());
+        assert_eq!(scan("@{} x [@{ }] @{a\nb} y"), []);
         let src = "[@{ a b }] and @{c d}, then";
         let c = scan(src);
         assert_eq!(c.iter().map(|c| &src[c.range.clone()]).collect::<Vec<_>>(), ["[@{ a b }]", "@{c d}"]);
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn a_citation_inside_a_wikilink_is_skipped_up_to_the_closing_brackets() {
         // The scan resumes after the `]]`, not at the last bytes of the link, where the `@k` starts.
-        assert!(scan("[[a @k]]").is_empty());
+        assert_eq!(scan("[[a @k]]"), []);
         let v = scan("[[a @k]] @j");
         assert_eq!(v.len(), 1);
         assert_eq!(keys_of(&v[0]), vec!["j"]);

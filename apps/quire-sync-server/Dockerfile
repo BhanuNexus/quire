@@ -10,12 +10,12 @@
 #     -e QUIRE_SYNC_TOKEN="$(openssl rand -hex 32)" \
 #     -v quire-sync:/data quire-sync-server
 
-FROM rust:1.97.0-slim-bookworm AS build
+FROM rust:1.101.0-slim-trixie AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p quire-sync-server
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN useradd --system --uid 10001 --home-dir /data quire && mkdir -p /data && chown quire /data
 COPY --from=build /src/target/release/quire-sync-server /usr/local/bin/quire-sync-server
 COPY LICENSE /usr/share/doc/quire-sync-server/LICENSE

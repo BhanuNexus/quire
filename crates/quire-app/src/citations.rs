@@ -193,7 +193,7 @@ impl Formatter for Library {
     }
 
     fn authors(&self, key: &str) -> String {
-        self.get(key).map(Reference::short_authors).unwrap_or_default()
+        self.get(key).map_or_default(Reference::short_authors)
     }
 
     fn year(&self, key: &str) -> String {
@@ -257,16 +257,9 @@ impl Formatter for Library {
     }
 
     fn sort_key(&self, key: &str) -> String {
-        self.get(key)
-            .map(|r| {
-                format!(
-                    "{} {} {}",
-                    r.names().first().map(|n| n.family.to_lowercase()).unwrap_or_default(),
-                    self.year(key),
-                    r.title.to_lowercase()
-                )
-            })
-            .unwrap_or_default()
+        self.get(key).map_or_default(|r| {
+            format!("{} {} {}", r.names().first().map_or_default(|n| n.family.to_lowercase()), self.year(key), r.title.to_lowercase())
+        })
     }
 }
 
@@ -317,9 +310,8 @@ pub fn parse_bibtex(text: &str) -> Result<Vec<Reference>, String> {
             let line = text[..e.span.start.min(text.len())].matches('\n').count() + 1;
             format!("line {line}: {:?}", e.kind)
         })?;
-    let field = |e: &biblatex::Entry, k: &str| {
-        e.get(k).map(|c| c.format_verbatim().split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
-    };
+    let field =
+        |e: &biblatex::Entry, k: &str| e.get(k).map_or_default(|c| c.format_verbatim().split_whitespace().collect::<Vec<_>>().join(" "));
     Ok(bib
         .iter()
         .map(|e| {
@@ -333,8 +325,8 @@ pub fn parse_bibtex(text: &str) -> Result<Vec<Reference>, String> {
             Reference {
                 key: e.key.clone(),
                 kind: e.entry_type.to_string(),
-                authors: e.author().map(|v| v.iter().map(person).collect()).unwrap_or_default(),
-                editors: e.editors().map(|v| v.iter().flat_map(|(ps, _)| ps.iter().map(person)).collect()).unwrap_or_default(),
+                authors: e.author().map_or_default(|v| v.iter().map(person).collect()),
+                editors: e.editors().map_or_default(|v| v.iter().flat_map(|(ps, _)| ps.iter().map(person)).collect()),
                 title: field(e, "title"),
                 container,
                 year: if year.len() == 4 { year } else { String::new() },
@@ -355,22 +347,20 @@ pub fn parse_bibtex(text: &str) -> Result<Vec<Reference>, String> {
 }
 
 fn csl_names(v: Option<&Json>) -> Vec<Name> {
-    v.and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|n| {
-                    let s = |k: &str| n.get(k).and_then(Json::as_str).unwrap_or_default().trim().to_string();
-                    let literal = s("literal");
-                    if !literal.is_empty() {
-                        return Some(Name { family: literal, given: String::new() });
-                    }
-                    let particle = s("non-dropping-particle");
-                    let family = if particle.is_empty() { s("family") } else { format!("{particle} {}", s("family")) };
-                    (!family.is_empty()).then(|| Name { family, given: s("given") })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    v.and_then(Json::as_array).map_or_default(|a| {
+        a.iter()
+            .filter_map(|n| {
+                let s = |k: &str| n.get(k).and_then(Json::as_str).unwrap_or_default().trim().to_string();
+                let literal = s("literal");
+                if !literal.is_empty() {
+                    return Some(Name { family: literal, given: String::new() });
+                }
+                let particle = s("non-dropping-particle");
+                let family = if particle.is_empty() { s("family") } else { format!("{particle} {}", s("family")) };
+                (!family.is_empty()).then(|| Name { family, given: s("given") })
+            })
+            .collect()
+    })
 }
 
 /// The references in CSL-JSON (an array, as Zotero exports it).

@@ -1251,7 +1251,7 @@ pub(super) fn peek(root: &Path, name: &str) -> SyncState {
             .and_then(|s| s.into_state(&mut quire_sync::MemoryBases::default()).ok())
             .unwrap_or_default();
     }
-    read_dir(&state_dir(root, name)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map(|f| f.body.state).unwrap_or_default()
+    read_dir(&state_dir(root, name)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
 }
 
 /// Write the record of the 0.13 state file `name` back as Quire 0.13 kept

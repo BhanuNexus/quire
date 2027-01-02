@@ -537,7 +537,7 @@ impl AgentStore {
             let Some(path) = e.path.clone() else { continue };
             let month = month_of(e.at);
             let Some(file) = files.get_mut(&month) else { continue };
-            for (snap, hash) in [(e.snap_before, e.before.clone()), (e.snap_after, e.after.clone())] {
+            for (snap, hash) in [(e.snap_before, e.before.clone()), (e.snap_after, e.after)] {
                 let (Some(snap), Some(hash)) = (snap, hash) else { continue };
                 if have.contains(&hash) {
                     continue;
@@ -738,8 +738,12 @@ impl AgentStore {
             let all = crate::review::review_hunks(&path, &base, &current, &new, c.review.as_ref());
             if crate::review::visible(&current, all, &c.decisions, &c.decided, &self.device().id).is_empty() {
                 let at = c.decisions.iter().map(|x| x.at).max().unwrap_or_default();
-                let by =
-                    crate::ops::effective(&c.decisions).iter().filter_map(|x| x.device()).min().unwrap_or(&self.device().id).to_string();
+                let by = crate::ops::effective(&c.decisions)
+                    .iter()
+                    .filter_map(|x| x.device())
+                    .min()
+                    .unwrap_or_else(|| &self.device().id)
+                    .to_string();
                 c.set_state(crate::ops::final_state(&c.decisions), &by, at);
                 c.review = None;
                 any = true;

@@ -90,7 +90,7 @@ impl Row for RecordRow<'_> {
             "name" | "basename" => Val::Str(self.r.name.clone()),
             "path" => Val::Str(p.as_str().to_string()),
             "folder" => Val::Str(p.folder().to_string()),
-            "ext" => Val::Str(p.as_str().rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default()),
+            "ext" => Val::Str(p.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_string())),
             "size" => Val::Num(self.r.stats.chars as f64),
             // No creation time is kept: both are the last change.
             "ctime" | "mtime" => Val::Date(local(self.modified?)?, true),
