@@ -51,6 +51,6 @@ fn guard_gives_claude_code_the_command_line_not_the_window() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let claude = std::fs::read_dir(notes.path().join(".claude")).unwrap();
     let settings: String = claude.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap()).collect();
-    let hooks = settings.matches("/quire").count();
-    assert!(hooks > 0 && settings.matches("/quire-cli").count() == hooks, "{settings}");
+    let programs: Vec<&str> = settings.lines().map(str::trim).filter(|line| line.starts_with("\"command\":")).collect();
+    assert!(!programs.is_empty() && programs.iter().all(|program| program.contains("/quire-cli\"")), "{settings}");
 }
