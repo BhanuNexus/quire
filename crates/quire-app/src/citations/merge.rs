@@ -71,7 +71,7 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> Result<Impor
             None => plan.added.push(r),
             Some(old) => {
                 let merged = keep_what_import_leaves_out(r, old);
-                if is_same_work(old, &merged) {
+                if is_unchanged_except_source(old, &merged) {
                     plan.unchanged += 1;
                 } else {
                     plan.updated.push(merged);
@@ -82,7 +82,7 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> Result<Impor
     Ok(plan)
 }
 
-fn is_same_work(a: &Reference, b: &Reference) -> bool {
+fn is_unchanged_except_source(a: &Reference, b: &Reference) -> bool {
     let mut b2 = b.clone();
     b2.source.clone_from(&a.source);
     *a == b2
