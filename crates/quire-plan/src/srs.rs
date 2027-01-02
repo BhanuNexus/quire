@@ -73,6 +73,7 @@ pub struct ReviewEvent {
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<Rating>,
+    #[serde(default)]
     pub elapsed_days: f64,
     pub device: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
