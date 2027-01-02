@@ -169,7 +169,8 @@ pub(super) fn save_all_hidden(ws: &mut Workspace) {
 ///
 /// A change from elsewhere is merged in by the first refused save and written
 /// by the second, so saving is repeated while notes wait. Returns the titles
-/// (tabs and embeds) of the notes whose edits still were not written.
+/// (tabs and embeds) of the notes whose edits still were not written, and
+/// the scratchpad's if its text can't be saved.
 pub fn unsaved_after_retry(ws: &mut Workspace) -> Vec<String> {
     for _ in 0..3 {
         let waiting = ws.docs.iter().chain(ws.features.nav.hidden.iter()).any(|d| d.is_dirty() && d.path.is_some());
@@ -178,7 +179,10 @@ pub fn unsaved_after_retry(ws: &mut Workspace) -> Vec<String> {
         }
         ws.save_open_notes();
     }
-    ws.docs.iter().chain(ws.features.nav.hidden.iter()).filter(|d| d.is_dirty() && d.path.is_some()).map(Document::title).collect()
+    let mut left: Vec<String> =
+        ws.docs.iter().chain(ws.features.nav.hidden.iter()).filter(|d| d.is_dirty() && d.path.is_some()).map(Document::title).collect();
+    left.extend(ws.unsaved_scratchpad());
+    left
 }
 
 /// Autosave hidden documents, hand them over to tabs, forget idle ones.
@@ -357,6 +361,22 @@ mod tests {
             vault.history(&"Target.md".into()).iter().any(|v| vault.read_snapshot(v).is_ok_and(|c| c == "one theirs\n")),
             "their version is in history"
         );
+    }
+
+    #[test]
+    fn quitting_asks_first_when_the_scratchpad_cant_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::settings::use_test_dir(dir.path());
+        let mut ws = ws_with(&[("A.md", "a\n")]);
+        ws.open_scratchpad("call Bo");
+        assert_eq!(unsaved_after_retry(&mut ws), Vec::<String>::new());
+        let file = dir.path().join("session.json");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("call Bo"));
+        // A folder stands where the file goes.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!(unsaved_after_retry(&mut ws), ["Scratchpad"]);
+        assert!(ws.notices(Duration::from_mins(1)).any(|n| n.text.contains("Couldn't save the scratchpad")));
     }
 
     #[test]

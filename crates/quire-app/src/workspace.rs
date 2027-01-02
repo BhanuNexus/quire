@@ -2005,13 +2005,27 @@ impl Workspace {
         // 0.11: edits in a locked folder that couldn't be saved are kept encrypted.
         self.keep_unsaved_locked();
         self.history.flush();
-        // A single file isn't a vault: the last vault's tabs stay as they were.
-        if self.single_file.is_none()
-            && let Some(p) = Session::path()
-        {
-            let _ = self.session().save_to(&p);
-        }
+        let _ = self.save_session();
         let _ = self.settings.save();
+    }
+
+    /// Write `session.json`: the open tabs, and the scratchpad's text, which
+    /// is nowhere else. A single file isn't a vault: the last vault's session
+    /// stays as it was.
+    fn save_session(&self) -> std::io::Result<()> {
+        match Session::path().filter(|_| self.single_file.is_none()) {
+            Some(p) => self.session().save_to(&p),
+            None => Ok(()),
+        }
+    }
+
+    /// Quitting: the scratchpad's title when it holds text that can't be
+    /// saved, which is also told.
+    pub(crate) fn unsaved_scratchpad(&mut self) -> Option<String> {
+        let title = self.docs.iter().find(|d| d.path.is_none() && !d.text().trim().is_empty())?.title();
+        let e = self.save_session().err()?;
+        self.notify(NoticeLevel::Error, format!("Couldn't save the scratchpad: {e}. Copy its text into a note to keep it."));
+        Some(title)
     }
 }
 
