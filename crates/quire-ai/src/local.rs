@@ -456,7 +456,7 @@ impl LocalTranscriber {
 }
 
 pub fn ocr_text(lines: &[OcrLine]) -> String {
-    let mut v: Vec<&OcrLine> = lines.iter().filter(|l| !l.text.trim().is_empty()).collect();
+    let mut v: Vec<&OcrLine> = lines.iter().filter(|l| l.text.chars().any(char::is_alphanumeric)).collect();
     v.sort_by(|a, b| {
         let (ay, by) = (a.quad[0][1].min(a.quad[1][1]), b.quad[0][1].min(b.quad[1][1]));
         ay.total_cmp(&by).then(a.quad[0][0].total_cmp(&b.quad[0][0]))
@@ -513,7 +513,7 @@ mod tests {
             quad: [[x, y], [x + 10.0, y], [x + 10.0, y + 5.0], [x, y + 5.0]],
             conf: 0.9,
         };
-        assert_eq!(ocr_text(&[line("second", 0.0, 20.0), line("first", 0.0, 2.0), line(" ", 0.0, 9.0)]), "first\nsecond");
+        assert_eq!(ocr_text(&[line("second", 0.0, 20.0), line("first", 0.0, 2.0), line("-- ?", 0.0, 9.0)]), "first\nsecond");
         let dir = tempfile::tempdir().unwrap();
         let p = ocr_cache_path(dir.path(), "ab");
         write_ocr_cache(&p, "ocrs", &["page one".into()]).unwrap();

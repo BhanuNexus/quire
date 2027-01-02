@@ -138,7 +138,7 @@ url = "https://huggingface.co/Qwen/Qwen3.5-9B/resolve/main/tokenizer.json"
 [[model]]
 id = "ocrs"
 purpose = "ocr"
-label = "Latin script"
+label = "English and other text without accents"
 model_name = "ocrs"
 licence = "CC-BY-SA-4.0"
 attribution = "Ocrs models (github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research. Licensed under CC BY-SA 4.0."
@@ -148,9 +148,13 @@ revision = "ocrs-0.13"
 [[model.files]]
 name = "text-detection.onnx"
 url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx"
+sha256 = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe"
+size = 2499479
 [[model.files]]
 name = "text-recognition.onnx"
 url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx"
+sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5"
+size = 9713177
 
 [[model]]
 id = "whisper-tiny"
