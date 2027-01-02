@@ -4,6 +4,23 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+**Upgrading:**
+- The on-device AI engine is no longer part of the download (the Flatpak still has it). If you use on-device AI, press Download when Quire asks.
+- The macOS download is now two files: `macos-apple-silicon` for Macs with an Apple chip, `macos-intel` for the others.
+
+### Added
+
+- **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and gets it when you press Download. A download that fails because you are offline says so, and scanned pages in Quire Lite say what is missing.
+
+### Changed
+
+- **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on.
+- **macOS:** the download is less than half the size, as it holds Quire for your Mac's chip alone.
+
+### Fixed
+
+- **Windows:** Quire starts on a PC that has no Microsoft Visual C++ runtime.
+
 ## [0.15.0] - 2027-01-02
 
 Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
@@ -33,7 +50,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
 - **Take it back:** choose "This sentence is false…", or run `quire-cli claims false note.md:12`, and Quire flags every sentence in your notes that was written from it. Agents are told when they read one and can't write it again, and Quire suggests the correction for you to review.
 - **Agents in a shell:** `quire-cli mcp call <vault> <tool> '{…}'` calls any of the tools AI apps get over MCP and prints the result as JSON, under the same policy. `quire-cli mcp tools` lists them with their arguments.
-- **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and downloads it when you press Download. Scanned pages in Quire Lite say what is missing, and a download that fails because you are offline says so.
 
 ### Security
 - **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.
@@ -88,15 +104,6 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Search:** a note whose name, alias or heading is what you typed comes first, before notes that only repeat the word, and words found side by side count for more than the same words apart.
 - **Quick open:** when no note name has the letters you typed, the names with the nearest spelling are listed (`bugdet` finds Budget).
 - **Ask your notes:** the offline answer quotes the sentence that says what you asked, also when only its heading names the subject, before sentences that share a common word with the question. Notes in Chinese, Japanese and Thai can be quoted too.
-
-### Changed
-
-- **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on. Each version of Quire has its own engine, so Quire asks you to download it again after an update.
-- **macOS:** there is a download for Macs with an Apple chip and one for Intel Macs, each less than half the size of the old one.
-
-### Fixed
-
-- **Windows:** Quire starts on a PC that has no Microsoft Visual C++ runtime.
 
 ## [0.14.0] - 2027-01-02
 
