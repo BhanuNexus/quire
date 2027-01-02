@@ -6,13 +6,13 @@ Every release is built by GitHub Actions from a tag. It's published as an immuta
 |---|---|---|
 | Windows 10/11 x64 | `Quire-<v>-windows-x64-setup.exe` (per-user installer, no admin), `Quire-<v>-windows-x64-portable.zip` | `packaging/windows/package.sh msvc` |
 | macOS 11+ (Apple Silicon + Intel) | `Quire-<v>-macos-universal.dmg` | `packaging/macos/package.sh` |
-| Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.gz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
+| Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.xz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
 | Flatpak, x86_64 and ARM64 | `Quire-<v>-linux-<arch>.flatpak` (the full edition only) | `packaging/flatpak/io.github.bhanunexus.Quire.yml`, with `flatpak-builder`, from source and offline |
 | All | `SHA256SUMS`, `Quire-<v>-sbom.spdx.json`, and the on-device AI engine downloads `quire-ai-engine-<target>.gz` | release workflow |
 
 Every edition also has a Quire Lite file (`Quire-Lite-<v>-…`) for Windows, macOS and Linux (not the Flatpak). The exact list of files in a release is one file, [`packaging/release-files.txt`](packaging/release-files.txt): the workflow fails when the files it collected are not exactly those. Change it in the same commit as any change to what is built.
 
-`quire-cli` (search, import, history and the MCP server) ships in every package.
+`quire-cli` (search, import, history and the MCP server) ships in every package. On Linux and macOS it is a link to `quire`, which answers as the command line when it is started by that name, so the code is packed once. On Windows it is a program of its own: one executable there is either a window or a console program.
 
 ## Cutting a release
 
@@ -80,7 +80,7 @@ Also, once: **Settings → General → Releases → Enable release immutability*
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing                       # integrity
-gh attestation verify Quire-0.4.0-linux-x86_64.tar.gz --repo BhanuNexus/quire   # built by this repo's release workflow
+gh attestation verify Quire-<v>-linux-x86_64.tar.xz --repo BhanuNexus/quire   # built by this repo's release workflow
 ```
 
 `gh attestation verify` checks a signed statement from GitHub that names the exact workflow, commit and tag that produced the file.

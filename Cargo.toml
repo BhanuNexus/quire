@@ -56,6 +56,7 @@ quire-ai = { path = "crates/quire-ai", default-features = false }
 quire-mcp = { path = "crates/quire-mcp" }
 quire-assistant = { path = "crates/quire-assistant" }
 quire-web = { path = "crates/quire-web" }
+quire-cli = { path = "apps/quire-cli", default-features = false }
 
 ropey = "1.6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

@@ -14,7 +14,8 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/256x256/apps"
-install -m 755 "$here/quire" "$here/quire-cli" "$bin/"
+install -m 755 "$here/quire" "$bin/"
+ln -sf quire "$bin/quire-cli"
 is_full_edition() { [ -f "$here/quire-ai-engine" ]; }
 if is_full_edition; then
   install -m 755 "$here/quire-ai-engine" "$bin/"

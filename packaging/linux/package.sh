@@ -6,7 +6,7 @@ if [[ "${1:-}" == --help ]]; then
 usage: packaging/linux/package.sh                 the full edition, and the sync server on x86_64
        EDITION=lite packaging/linux/package.sh    Quire Lite
 
-Builds dist/Quire-<version>-linux-* for this machine's architecture: a tar.gz, a .deb (needs
+Builds dist/Quire-<version>-linux-* for this machine's architecture: a tar.xz, a .deb (needs
 dpkg-deb) and an AppImage (needs APPIMAGETOOL and APPIMAGE_RUNTIME: fetch-appimagetool.sh).
 
 ARCH=x86_64|aarch64              the same architecture said explicitly; nothing cross-compiles
@@ -56,19 +56,20 @@ identical_code_folding="-C link-arg=-Wl,--icf=all"
 if [[ "$arch" == x86_64 ]]; then
   export RUSTFLAGS="${RUSTFLAGS:-} $identical_code_folding"
 fi
-cargo build --release --locked --target "$target" -p quire-desktop -p quire-cli ${features[@]+"${features[@]}"}
+cargo build --release --locked --target "$target" -p quire-desktop ${features[@]+"${features[@]}"}
 [[ "$edition" == full && "$arch" == x86_64 ]] && cargo build --release --locked --target "$target" -p quire-sync-server
 mkdir -p "$out"
 
 rm -rf "$stage" && mkdir -p "$stage"
-install -m 755 "$bin/quire" "$bin/quire-cli" "$stage/"
+install -m 755 "$bin/quire" "$stage/"
+ln -s quire "$stage/quire-cli"
 [[ -n "$engine" ]] && install -m 755 "$engine" "$stage/quire-ai-engine"
 install -m 644 packaging/linux/quire.desktop "$stage/"
 install -m 644 packaging/icons/quire-256.png "$stage/quire.png"
 install -m 755 packaging/linux/install.sh "$stage/"
 install -m 644 README.md LICENSE "$stage/"
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-  -C "$out" -cf - "$name" | gzip -9n > "$out/$name.tar.gz"
+  -C "$out" -cf - "$name" | xz -9e -T1 > "$out/$name.tar.xz"
 rm -rf "$stage"
 
 server="quire-sync-server-$version-linux-x86_64"
@@ -92,7 +93,7 @@ trap 'rm -f "$metainfo" "$engine_pin"' EXIT
 install_system_wide_layout() {
   local root="$1"
   install -Dm 755 "$bin/quire" "$root/usr/bin/quire"
-  install -Dm 755 "$bin/quire-cli" "$root/usr/bin/quire-cli"
+  ln -s quire "$root/usr/bin/quire-cli"
   if [[ -n "$engine" ]]; then install -Dm 755 "$engine" "$root/usr/bin/quire-ai-engine"; fi
   sed 's/^Icon=quire$/Icon='"$app_id"'/' packaging/linux/quire.desktop \
     | install -Dm 644 /dev/stdin "$root/usr/share/applications/$app_id.desktop"
@@ -130,7 +131,7 @@ Description: Fast, local-first Markdown notes$([[ "$edition" == lite ]] && echo 
  Nothing leaves your computer unless you turn on an AI provider.
 EOF
   find "$pkg" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-  dpkg-deb --root-owner-group -Zxz --build "$pkg" "$out/$deb" > /dev/null
+  dpkg-deb --root-owner-group -Zxz -z9 -Sextreme --build "$pkg" "$out/$deb" > /dev/null
   rm -rf "$pkg"
 fi
 
@@ -155,7 +156,8 @@ case "$(basename "${ARGV0:-quire}")" in
 esac
 EOF
   chmod 755 "$appdir/AppRun"
-  ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream --runtime-file "$APPIMAGE_RUNTIME" \
+  ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream --comp zstd \
+    --mksquashfs-opt -b --mksquashfs-opt 1M --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --runtime-file "$APPIMAGE_RUNTIME" \
     "$appdir" "$out/$appimage" > /dev/null
   rm -rf "$appdir"
 fi

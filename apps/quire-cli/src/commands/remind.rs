@@ -26,17 +26,15 @@ fn remind(args: &[String]) -> Result<(), String> {
         if flag("--status") {
             let on = remind_bg::installed(backend, &root, &env);
             println!("{} for {}", if on { "Installed" } else { "Not installed" }, root.display());
-            for l in remind_bg::describe(
-                backend,
-                &remind_bg::plan_install(backend, &std::env::current_exe().map_err(|e| e.to_string())?, &root, &env)?,
-            ) {
+            let program = super::this_command_line()?;
+            println!("  Program: {}", program.display());
+            for l in remind_bg::describe(backend, &remind_bg::plan_install(backend, &program, &root, &env)?) {
                 println!("  {l}");
             }
             return Ok(());
         }
         let plan = if flag("--install") {
-            let me = std::env::current_exe().map_err(|e| e.to_string())?;
-            remind_bg::install(backend, &me, &root, &env)?
+            remind_bg::install(backend, &super::this_command_line()?, &root, &env)?
         } else {
             remind_bg::uninstall(backend, &root, &env)?
         };

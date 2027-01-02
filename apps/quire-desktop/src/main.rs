@@ -77,6 +77,7 @@ mod view_ui;
 mod visual;
 mod voice_ui;
 
+use std::process::ExitCode;
 use std::sync::Arc;
 
 const DESKTOP_FILE_ID: &str = "io.github.bhanunexus.Quire";
@@ -87,7 +88,29 @@ fn window_icon() -> Option<Arc<egui::IconData>> {
     Some(Arc::new(egui::IconData { rgba: img.into_raw(), width, height }))
 }
 
-fn main() -> eframe::Result {
+#[cfg(not(windows))]
+fn was_started_as_the_command_line(program: Option<std::ffi::OsString>) -> bool {
+    program.is_some_and(|p| std::path::Path::new(&p).file_name().is_some_and(|name| name == "quire-cli"))
+}
+
+fn main() -> ExitCode {
+    #[cfg(not(windows))]
+    if was_started_as_the_command_line(std::env::args_os().next()) {
+        return quire_cli::main();
+    }
+    match open_the_app() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            #[expect(clippy::print_stderr, reason = "there is no window to say it in")]
+            {
+                eprintln!("Quire couldn't open its window: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn open_the_app() -> eframe::Result {
     #[cfg(feature = "bench")]
     {
         bench::mark_start();
@@ -115,4 +138,22 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions { viewport, clipboard_shortcuts: false, ..Default::default() };
     eframe::run_native("Quire", options, Box::new(move |cc| Ok(Box::new(app::QuireApp::new(cc, start_with)))))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn only_the_name_quire_cli_starts_the_command_line() {
+        for (program, want) in [
+            ("quire-cli", true),
+            ("/usr/bin/quire-cli", true),
+            ("quire", false),
+            ("/home/quire-cli/quire", false),
+            ("quire-cli-old", false),
+        ] {
+            assert_eq!(super::was_started_as_the_command_line(Some(program.into())), want, "{program}");
+        }
+        assert!(!super::was_started_as_the_command_line(None));
+    }
 }

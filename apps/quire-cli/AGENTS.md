@@ -4,6 +4,11 @@ Headless Quire over the core the desktop uses: one-shot commands, the MCP server
 and sync without the app (`sync`). Results go to stdout, errors and progress to stderr. Edition: both (P5); Lite leaves out
 the `typeset` feature (`pdf`). `eval` and `bench-hooks` are development features, never in releases.
 
+The commands are a library: `src/main.rs` is the program of its own that Windows gets and that tests and CI run. On Linux and
+macOS the packages ship only `quire`, with `quire-cli` a link to it, and the desktop's `main` hands over when it is started by
+that name. `current_exe` then gives `quire` on Linux, so a path that is written down for later comes from `this_command_line`
+(`commands/mod.rs`) or `clipper::native_host_program`. [test] `apps/quire-desktop/tests/one_program.rs`
+
 ## Adding a command
 - `src/commands/` has one module per area, each with a `COMMANDS` table; declare the module in `mod.rs` and add its table to `all`.
 - `usage` is what people read in `--help`, which is built from the tables; `rank` is the place in it, 0.8 commands first.

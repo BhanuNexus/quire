@@ -55,14 +55,13 @@ if [[ -n "$engine" ]]; then
 fi
 
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo build --release --locked --target "$t" -p quire-desktop -p quire-cli ${features[@]+"${features[@]}"}
+  cargo build --release --locked --target "$t" -p quire-desktop ${features[@]+"${features[@]}"}
 done
 
 rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-for bin in quire quire-cli; do
-  lipo -create -output "$app/Contents/MacOS/$bin" \
-    "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
-done
+lipo -create -output "$app/Contents/MacOS/quire" \
+  target/aarch64-apple-darwin/release/quire target/x86_64-apple-darwin/release/quire
+ln -s quire "$app/Contents/MacOS/quire-cli"
 cp packaging/icons/quire.icns "$app/Contents/Resources/quire.icns"
 cp LICENSE "$app/Contents/Resources/LICENSE"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
@@ -70,7 +69,6 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"
 [[ -n "$engine" ]] && cp -p "$signed_engine" "$app/Contents/MacOS/quire-ai-engine"
 
-codesign "${sign_flags[@]}" "$app/Contents/MacOS/quire-cli"
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 if [[ -n "$engine" ]]; then
@@ -85,7 +83,7 @@ ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
 made=""
 for attempt in 1 2 3 4 5; do
-  if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format UDZO "$dmg"; then
+  if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format ULMO "$dmg"; then
     made=1
     break
   fi

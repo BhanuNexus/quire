@@ -131,7 +131,7 @@ The layers (and the order of rows) go from the bottom up. The drawing in §2 is 
 | 8 | `quire-web` | `crates/quire-web` | the web app of `quire-cli serve` | quire-agent, quire-app, quire-base, quire-mcp |
 | 9 | `quire-ai-engine` | `apps/quire-ai-engine` | on-device AI engine: a separate process speaking JSON lines over stdio | quire-ai |
 | 9 | `quire-cli` | `apps/quire-cli` | headless Quire: search, import, export, tasks, sync, MCP, `serve` | quire-agent, quire-ai, quire-app, quire-assistant, quire-base, quire-import, quire-mcp, quire-pdf, quire-web |
-| 9 | `quire-desktop` | `apps/quire-desktop` | egui desktop app (draws and forwards input) | quire-ai, quire-app, quire-assistant, quire-base, quire-canvas, quire-import, quire-mcp, quire-pdf, quire-spell, quire-typeset |
+| 9 | `quire-desktop` | `apps/quire-desktop` | egui desktop app (draws and forwards input); on Linux and macOS it is also `quire-cli` when started by that name | quire-ai, quire-app, quire-assistant, quire-base, quire-canvas, quire-cli, quire-import, quire-mcp, quire-pdf, quire-spell, quire-typeset |
 | 9 | `quire-sync-server` | `apps/quire-sync-server` | self-hostable sync server (sees only encrypted data) | quire-sync |
 | 9 | `xtask` | `tools/xtask` | checks for working on this repository (`cargo xtask`); never shipped | none |
 
@@ -139,6 +139,7 @@ Same-layer edges (the only ones allowed; the check reads these lines):
 
 - `quire-web` → `quire-mcp`
 - `quire-assistant` → `quire-mcp`
+- `quire-desktop` → `quire-cli`
 
 
 ---

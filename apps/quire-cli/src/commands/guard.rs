@@ -125,7 +125,7 @@ pub(super) fn note_and_line<'a>(place: &'a str, command: &str) -> Result<(&'a st
 
 fn turn_on(folder: &Path) -> Result<String, String> {
     let root = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
-    let program = std::env::current_exe().map_err(|e| format!("can't find this program's own path: {e}"))?;
+    let program = super::this_command_line()?;
     std::fs::create_dir_all(root.join(".quire")).map_err(|e| format!("{}: {e}", root.join(".quire").display()))?;
     let store = open(&root)?;
     let notes = store.keep_every_note()?;

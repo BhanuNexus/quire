@@ -2,7 +2,8 @@
 
 The egui window: it draws `quire_app::Workspace` and sends it `Command`s. It never decides what a command does, never owns note
 data, and never blocks a frame.
-Depends on: quire-app (and quire-ai, quire-assistant, quire-base, quire-canvas, quire-import, quire-mcp, quire-pdf, quire-spell,
+Started as `quire-cli` (a link, on Linux and macOS) it is the command line of `apps/quire-cli` instead.
+Depends on: quire-app (and quire-ai, quire-assistant, quire-base, quire-canvas, quire-cli, quire-import, quire-mcp, quire-pdf, quire-spell,
 quire-typeset). Used by: nothing (a binary). Editions: full, and Lite (`--no-default-features`: no `typeset`, no `voice`).
 Features: `typeset`, `voice` (default), `bench` (timing runs for the CI `perf` job; never in a release).
 

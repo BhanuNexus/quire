@@ -17,6 +17,10 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
 - Sign the engine before hashing it, and never again: the app is built with the SHA-256 of the file as shipped
   (`crates/quire-ai/engine.bundled.sha256`) and checks it before every start. So macOS signs inner files, then the bundle,
   without `--deep`. The scripts delete that pin when they exit, or a later development build would embed it.
+- On Linux and macOS `quire-cli` is a link to `quire`, which is the command line when started by that name: the two programs
+  shared nearly all their code, and packing it twice doubled the download. Windows has two, as an executable there is either a
+  window or a console program. [test] `apps/quire-desktop/tests/one_program.rs`
+- Compression is set as strong as it goes, as a package is packed once and downloaded often. The sync server stays `.tar.gz`.
 - Linux archives are reproducible: fixed order, owner and times. `--icf=all` is for x86_64 alone, as only `rust-lld` has it
   (`docs/design/0.13-pack.md` §1); it is safe because Rust promises no unique function addresses.
 - The `.deb` lists windowing and GL libraries by hand: they are loaded at run time, so the binary links only libc, and ALSA in
