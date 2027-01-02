@@ -61,20 +61,19 @@ fn every_list_tool_then_filters_then_handshakes() -> Vec<(&'static str, Value)> 
         out.push((spec.name, args));
     }
     assert!(out.len() >= 14, "the registry's list tools: {:?}", out.iter().map(|(t, _)| *t).collect::<Vec<_>>());
-    out.extend(FILTERS_IN_NEW_AND_OLD_SPELLINGS.iter().map(|(t, a)| (*t, serde_json::from_str(a).unwrap())));
+    out.extend(FILTERED_LISTS.iter().map(|(t, a)| (*t, serde_json::from_str(a).unwrap())));
     out.extend(HANDSHAKES.iter().map(|h| (*h, json!({}))));
     out
 }
 
-const FILTERS_IN_NEW_AND_OLD_SPELLINGS: &[(&str, &str)] = &[
+const FILTERED_LISTS: &[(&str, &str)] = &[
     ("list", r#"{"since": "3650d", "until": "2099-01-01", "tags": ["t3", "shared"], "folder": "Folder 3", "where": "status = s0"}"#),
-    ("list", r#"{"tag": "t3", "limit": 5}"#),
+    ("list", r#"{"tags": ["t3"], "limit": 5}"#),
     ("tasks", r#"{"folder": "Folder 3", "tags": ["t3"]}"#),
     (
         "search",
         r#"{"query": "topic 3", "since": "3650d", "until": "2099-01-01", "tags": ["shared"], "folder": "Folder 3", "where": "status = s0"}"#,
     ),
-    ("search", r#"{"query": "topic 3", "filters": {"modified_after": "3650d", "tags": ["shared"]}}"#),
     ("ask", r#"{"question": "What are the words about topic 3?", "limit": 3}"#),
     ("query_view", r#"{"spec": "group: status", "limit": 2}"#),
     ("proposals", r#"{"actor": "all"}"#),

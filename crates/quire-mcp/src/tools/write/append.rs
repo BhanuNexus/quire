@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, opt_any, outcome_schema, req, text_props,
-    tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, Tool, ToolCx, ToolOutput, Value, edit, json, opt, outcome_schema, req, text_props, tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -24,7 +23,7 @@ pub(super) fn register() -> Box<dyn Tool> {
 
 fn append(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     match req(a, "text") {
-        Ok(text) => edit(cx, ext, a, "append", &EditOp::Append { text, under: opt_any(a, &["section", "under_heading"]) }),
+        Ok(text) => edit(cx, ext, a, "append", &EditOp::Append { text, under: opt(a, "section") }),
         Err(e) => e,
     }
 }

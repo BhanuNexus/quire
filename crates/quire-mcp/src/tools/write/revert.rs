@@ -25,7 +25,7 @@ pub(super) fn register() -> Box<dyn Tool> {
 
 fn revert(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let now = cx.agent.now_ms();
-    let since = match super::super::common::time_any(a, &["since"], now) {
+    let since = match super::super::common::time_arg(a, "since", now) {
         Ok(t) => t,
         Err(e) => return e,
     };

@@ -36,7 +36,7 @@ fn ask(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(_) => return ToolOutput::error("invalid_args", "`question` is empty."),
         Err(e) => return e,
     };
-    let limit = int_any(a, &["limit", "k"], 6, 1, 20);
+    let limit = int(a, "limit", 6, 1, 20);
     let model = s(a, "mode") == "model";
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
     let vis = cx.visibility();
