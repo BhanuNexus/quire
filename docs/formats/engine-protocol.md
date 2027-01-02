@@ -44,7 +44,7 @@ on-device model reads a long prompt, `generate` also sends
 **Behaviour.** Model work runs on one worker thread, so `cancel` and
 `status` are answered while a model runs. A model is unloaded after
 `idle_unload_s` without use (300 s when not given), and the engine exits
-after ten minutes with nothing loaded; the app starts it again when needed.
+after one minute with nothing loaded; the app starts it again when needed.
 A panic in model code ends that request with error `5`, not the engine.
 The app starts the engine with `nice -n 10` on Unix (when `nice` exists)
 and below-normal priority on Windows, restarts it at most twice after a

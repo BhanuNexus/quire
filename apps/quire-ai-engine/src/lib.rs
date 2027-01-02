@@ -58,7 +58,7 @@ pub trait Backend: Send + 'static {
 }
 
 pub const DEFAULT_IDLE_UNLOAD: Duration = Duration::from_mins(5);
-pub const EXIT_WHEN_EMPTY: Duration = Duration::from_mins(10);
+pub const EXIT_WHEN_EMPTY: Duration = Duration::from_mins(1);
 const MAX_TEXTS_PER_REQUEST: usize = 64;
 
 struct Loaded {
