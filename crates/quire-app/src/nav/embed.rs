@@ -7,7 +7,7 @@ use quire_text::merge;
 use quire_vault::{NotePath, VaultEvent};
 
 use crate::document::{DocId, Document};
-use crate::workspace::{NoticeLevel, Workspace};
+use crate::workspace::{NotSaved, NoticeLevel, Workspace};
 
 pub const EMBED_DOC_BIT: u64 = 1 << 62;
 const SAVE_ATTEMPTS_ON_QUIT: usize = 3;
@@ -105,7 +105,10 @@ fn save_hidden(ws: &mut Workspace, id: DocId) -> bool {
             false
         }
         Err(e) => {
-            ws.notify(NoticeLevel::Error, format!("Couldn't save {}: {e}", path.stem()));
+            let failed_saves = ws.features.nav.hidden.iter_mut().find(|d| d.id == id).map(Document::count_failed_save);
+            if failed_saves == Some(1) {
+                ws.notify_not_saved(NotSaved::Note(id), format!("Couldn't save “{}”: {e}. Quire keeps trying.", path.stem()));
+            }
             false
         }
     }
@@ -175,7 +178,7 @@ fn autosave_hidden(ws: &mut Workspace, now: Instant) -> bool {
         .nav
         .hidden
         .iter()
-        .filter(|d| d.is_dirty() && !d.conflict && d.last_edit().is_some_and(|t| now.duration_since(t) >= delay))
+        .filter(|d| d.is_dirty() && !d.conflict && d.may_try_to_save(now) && d.last_edit().is_some_and(|t| now.duration_since(t) >= delay))
         .map(|d| d.id)
         .collect();
     let mut changed = false;
@@ -198,12 +201,18 @@ fn hand_over_to_tabs(ws: &mut Workspace) -> bool {
         if ws.features.nav.hidden.iter().any(|d| d.id == id && d.is_dirty()) {
             save_hidden(ws, id);
         }
-        let text = ws.features.nav.hidden.iter().find(|d| d.id == id).map(Document::text);
+        let handed_over = ws.features.nav.hidden.iter().find(|d| d.id == id);
+        let still_unsaved = handed_over.is_some_and(Document::is_dirty);
+        let text = handed_over.map(Document::text);
         if let (Some(text), Some(tab)) = (text, ws.docs.iter_mut().find(|t| t.path.as_ref() == Some(&path)))
             && !tab.is_dirty()
             && *tab.text() != *text
         {
-            tab.reload(&text);
+            if still_unsaved {
+                tab.replace_minimally(&text);
+            } else {
+                tab.reload(&text);
+            }
         }
         drop_hidden(ws, id);
     }
@@ -339,6 +348,38 @@ mod tests {
             vault.history(&"Target.md".into()).iter().any(|v| vault.read_snapshot(v).is_ok_and(|c| c == "one theirs\n")),
             "their version is in history"
         );
+    }
+
+    #[test]
+    fn an_embed_that_cant_be_saved_is_told_until_it_is_saved_and_keeps_its_edits_in_a_tab() {
+        for opened_in_a_tab in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("Target.md"), "one\n").unwrap();
+            let mut ws = Workspace::new(crate::Settings::default());
+            ws.open_vault(dir.path()).unwrap();
+            let t = embed_doc(&mut ws, &"Target.md".into()).unwrap();
+            if opened_in_a_tab {
+                ws.open_note(&"Target.md".into()).unwrap();
+            }
+            ws.features.nav.hidden[0].apply(Transaction::insert(3, " mine"), EditKind::Other).unwrap();
+            let note = dir.path().join("Target.md");
+            std::fs::remove_file(&note).unwrap();
+            std::fs::create_dir_all(&note).unwrap();
+            assert!(!save_hidden(&mut ws, t));
+            let told = |ws: &Workspace| ws.notices_on_screen(Instant::now()).filter(|n| n.text.starts_with("Couldn't save")).count();
+            assert_eq!(told(&ws), 1);
+            if opened_in_a_tab {
+                hand_over_to_tabs(&mut ws);
+                let tab = ws.active_doc().unwrap();
+                assert!(tab.is_dirty() && &*tab.text() == "one mine\n", "not taken for saved");
+            }
+            std::fs::remove_dir(&note).unwrap();
+            std::fs::write(&note, "one\n").unwrap();
+            ws.save_all();
+            ws.tick(Instant::now());
+            assert_eq!(told(&ws), 0);
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), "one mine\n");
+        }
     }
 
     #[test]

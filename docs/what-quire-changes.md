@@ -31,6 +31,7 @@ Guard runs on your computer and sends nothing. Claude Code itself sends what it 
 | Where | What is in it |
 |---|---|
 | Linux `~/.config/quire`, macOS `~/Library/Application Support/dev.Quire.Quire`, Windows `%APPDATA%\Quire\Quire` | Settings, the open tabs, the scratchpad's text, your themes and dictionary, recent folders, and `crashes.log` |
+| Linux `~/.local/share/io.github.bhanunexus.quire`, macOS `~/Library/Application Support/io.github.bhanunexus.Quire`, Windows `%APPDATA%\io.github.bhanunexus.Quire` | The size and place of the window and its panels |
 | Linux `~/.local/share/quire`; the folders above on macOS and Windows | Models, only if you turn on on-device AI |
 | The system's keychain | API keys and sync secrets. Without a keychain, a file in the settings folder that only you can read |
 
@@ -47,11 +48,12 @@ Some features add something to the system, only when you use them:
 
 ## What goes over the network
 
-Nothing, until you turn one of these on:
+Nothing, until you use or turn on one of these:
 
 | Feature | Who is asked | What is sent |
 |---|---|---|
 | Check for updates | GitHub | A request for the latest release. Nothing about you or your notes |
+| Capture web page, `quire-cli capture --url`, and the same by an agent you allowed to write | The address you or the agent gives, and the pictures on that page | An ordinary request for the page. Nothing from your notes |
 | An AI provider, embeddings or transcripts | The address you enter | Your question and the passages used to answer it, the notes to embed, or the recording |
 | On-device AI | The address shown before the download | A request for the files. Your notes stay here |
 | Sync | The folder, storage or server you choose | Your notes, encrypted on your device |

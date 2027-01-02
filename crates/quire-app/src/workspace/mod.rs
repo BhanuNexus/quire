@@ -220,17 +220,17 @@ impl Workspace {
         self.jobs.set_user_active(self.docs.iter().filter_map(Document::last_edit).any(|t| now.saturating_duration_since(t) < pause));
         changed |= crate::features::tick(self, now);
         crate::manifest_verify::tick(self, now);
+        changed |= self.forget_notices_of_saved_notes();
         changed
     }
 
     fn autosave(&mut self, now: Instant) -> bool {
         let delay = Duration::from_millis(self.settings.autosave_ms);
         let paused_typing = |d: &Document| d.last_edit().is_some_and(|t| now.duration_since(t) >= delay);
-        let may_try_again = |d: &Document| d.save_retry.is_none_or(|(at, _)| now >= at);
         let due: Vec<DocId> = self
             .docs
             .iter()
-            .filter(|d| d.path.is_some() && d.is_dirty() && !d.conflict && paused_typing(d) && may_try_again(d))
+            .filter(|d| d.path.is_some() && d.is_dirty() && !d.conflict && paused_typing(d) && d.may_try_to_save(now))
             .map(|d| d.id)
             .collect();
         let mut saved_any = false;

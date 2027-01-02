@@ -783,7 +783,7 @@ pub(crate) fn notices(ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) {
         .show(ctx, |ui| {
             for n in shown.iter().take(NOTICES_AT_ONCE) {
                 if notice(ui, n, pal) {
-                    dismissed = Some(n.text.clone());
+                    dismissed = Some(n);
                 }
                 ui.add_space(space::SNUG);
             }
@@ -791,8 +791,8 @@ pub(crate) fn notices(ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) {
                 ui.label(RichText::new(format!("{more} more")).size(font::SMALL).color(pal.muted));
             }
         });
-    if let Some(text) = dismissed {
-        ws.dismiss_notice(&text);
+    if let Some(n) = dismissed {
+        ws.dismiss_notice(n);
         ctx.request_repaint();
     }
     if next_goes_in < Duration::MAX {

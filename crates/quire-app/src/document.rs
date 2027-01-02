@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use quire_markdown::{Extracted, Heading, StyleRun};
 use quire_text::{Buffer, EditKind, History, LineDelta, Selection, Transaction, TransactionError};
@@ -48,6 +48,11 @@ pub struct Document {
 }
 
 const LINE_LOG_CAP: usize = 256;
+const LONGEST_SAVE_RETRY_WAIT: Duration = Duration::from_secs(30);
+
+fn wait_before_next_save(failed_saves: u32) -> Duration {
+    Duration::from_secs(1u64 << failed_saves.min(5)).min(LONGEST_SAVE_RETRY_WAIT)
+}
 
 impl Document {
     pub fn new(id: DocId, path: Option<NotePath>, text: &str, large_threshold_bytes: usize) -> Self {
@@ -115,6 +120,16 @@ impl Document {
 
     pub fn last_save_failed(&self) -> bool {
         self.save_retry.is_some()
+    }
+
+    pub(crate) fn may_try_to_save(&self, now: Instant) -> bool {
+        self.save_retry.is_none_or(|(at, _)| now >= at)
+    }
+
+    pub(crate) fn count_failed_save(&mut self) -> u32 {
+        let failed_before = self.save_retry.map_or(0, |(_, failed_saves)| failed_saves);
+        self.save_retry = Some((Instant::now() + wait_before_next_save(failed_before), failed_before + 1));
+        failed_before + 1
     }
 
     pub fn last_edit(&self) -> Option<Instant> {
@@ -240,6 +255,7 @@ impl Document {
         self.saved_revision = self.revision;
         self.disk_text = Some(Rc::from(disk_text));
         self.conflict = false;
+        self.save_retry = None;
     }
 
     pub fn disk_text(&self) -> Option<Rc<str>> {
