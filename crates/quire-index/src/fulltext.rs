@@ -326,6 +326,9 @@ impl FullText {
     /// subtracting never outlives a load).
     pub(crate) fn recount_len(&mut self) {
         self.terms.settle();
+        for p in &mut self.postings {
+            p.0.shrink_to_fit();
+        }
         // In id order, so the sum is the same on every run.
         self.total_len = self.paths.iter().zip(&self.doc_len).filter(|(p, _)| p.is_some()).map(|(_, l)| f64::from(*l)).sum();
     }
