@@ -13,7 +13,9 @@ use quire_vault::NotePath;
 use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 
 pub const DEBOUNCE: Duration = Duration::from_secs(30);
-const CHUNK: usize = 40;
+const NOTES_PER_STEP: usize = 40;
+const SHORTEST_WAIT: Duration = Duration::from_millis(250);
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct LintShared {
@@ -68,8 +70,8 @@ impl Job for LintJob {
                 let now = self.shared.now.swap(false, Ordering::AcqRel);
                 let due = self.changed_at.is_some_and(|t| t.elapsed() >= DEBOUNCE);
                 if !now && !due {
-                    let wait = self.changed_at.map_or(Duration::from_secs(5), |t| DEBOUNCE.saturating_sub(t.elapsed()));
-                    return Step::Idle(wait.clamp(Duration::from_millis(250), Duration::from_secs(5)));
+                    let wait = self.changed_at.map_or(LONGEST_WAIT, |t| DEBOUNCE.saturating_sub(t.elapsed()));
+                    return Step::Idle(wait.clamp(SHORTEST_WAIT, LONGEST_WAIT));
                 }
                 self.changed_at = None;
                 let paths = cx.index.read().map_or_default(|ix| ix.paths());
@@ -78,7 +80,7 @@ impl Job for LintJob {
             }
             Phase::Reading { paths, notes, started } => {
                 if !paths.is_empty() {
-                    let take: Vec<NotePath> = paths.drain(..paths.len().min(CHUNK)).collect();
+                    let take: Vec<NotePath> = paths.drain(..paths.len().min(NOTES_PER_STEP)).collect();
                     let sources: Vec<(NotePath, String)> = cx
                         .index
                         .read()
@@ -110,13 +112,13 @@ pub fn run_checks(cx: &JobCx, notes: &[LintNote]) -> Vec<Finding> {
 
 pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, notes: &[LintNote]) -> Vec<Finding> {
     let mut files: Vec<NotePath> = vault.storage().list().unwrap_or_default().into_iter().filter(|p| !p.is_markdown()).collect();
-    let locked: Vec<NotePath> = files
+    let notes_in_locked_folders: Vec<NotePath> = files
         .iter()
         .filter_map(quire_vault::lock::plain_name)
         .filter(|p| p.is_markdown() && vault.locked_folder(p).is_some())
         .map(|p| NotePath::new(p.without_ext()))
         .collect();
-    files.extend(locked);
+    files.extend(notes_in_locked_folders);
     let policy = agent.policy();
     let contracts = agent.contracts();
     let prefs = prefs(vault);

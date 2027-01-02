@@ -130,6 +130,21 @@ impl Graph {
     }
 }
 
+const IDEAL_EDGE_LENGTH: f32 = 60.0;
+const START_SPREAD: f32 = 1.2;
+const HEAT_AFTER_A_GRAPH_CHANGE: f32 = 0.5;
+const SETTLED_HEAT: f32 = 0.02;
+const COOLING_PER_STEP: f32 = 0.985;
+const REPULSION_REACH_IN_EDGES: f32 = 2.0;
+const PULL_TO_THE_MIDDLE: f32 = 0.02;
+const PULL_TO_THE_MIDDLE_UNLINKED: f32 = 0.06;
+const FORCE_TO_VELOCITY: f32 = 0.02;
+const VELOCITY_KEPT_PER_STEP: f32 = 0.55;
+const SAME_SPOT_DISTANCE_SQUARED: f32 = 0.01;
+const SAME_SPOT_NUDGE: [f32; 2] = [0.1, 0.05];
+const SAME_SPOT_NUDGE_SQUARED: f32 = 0.0125;
+const SHORTEST_EDGE: f32 = 0.01;
+
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub pos: Vec<[f32; 2]>,
@@ -139,10 +154,12 @@ pub struct Layout {
     pub pinned: Option<usize>,
 }
 
-fn seed(p: &NotePath) -> [f32; 2] {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+fn stable_start(p: &NotePath) -> [f32; 2] {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = FNV_OFFSET;
     for b in p.as_str().bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
     }
     let x = (h & 0xffff) as f32 / 65535.0 - 0.5;
     let y = ((h >> 16) & 0xffff) as f32 / 65535.0 - 0.5;
@@ -151,9 +168,9 @@ fn seed(p: &NotePath) -> [f32; 2] {
 
 impl Layout {
     pub fn new(g: &Graph) -> Self {
-        let k = 60.0;
-        let spread = k * (g.nodes.len() as f32).sqrt().max(1.0) * 1.2;
-        let pos = g.nodes.iter().map(|n| seed(&n.path)).map(|[x, y]| [x * spread, y * spread]).collect();
+        let k = IDEAL_EDGE_LENGTH;
+        let spread = k * (g.nodes.len() as f32).sqrt().max(1.0) * START_SPREAD;
+        let pos = g.nodes.iter().map(|n| stable_start(&n.path)).map(|[x, y]| [x * spread, y * spread]).collect();
         Self { pos, vel: vec![[0.0; 2]; g.nodes.len()], k, heat: 1.0, pinned: None }
     }
 
@@ -164,11 +181,11 @@ impl Layout {
                 self.pos[i] = *p;
             }
         }
-        self.heat = 0.5;
+        self.heat = HEAT_AFTER_A_GRAPH_CHANGE;
     }
 
     pub fn settled(&self) -> bool {
-        self.heat < 0.02
+        self.heat < SETTLED_HEAT
     }
 
     pub fn reheat(&mut self, to: f32) {
@@ -182,7 +199,7 @@ impl Layout {
         }
         let k = self.k;
         let mut force = vec![[0.0f32; 2]; n];
-        let cell = 2.0 * k;
+        let cell = REPULSION_REACH_IN_EDGES * k;
         let key = |p: [f32; 2]| ((p[0] / cell).floor() as i32, (p[1] / cell).floor() as i32);
         let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         for (i, p) in self.pos.iter().enumerate() {
@@ -200,15 +217,16 @@ impl Layout {
                         let q = self.pos[j];
                         let (mut ddx, mut ddy) = (p[0] - q[0], p[1] - q[1]);
                         let mut d2 = ddx * ddx + ddy * ddy;
-                        if d2 < 0.01 {
-                            ddx = if i < j { 0.1 } else { -0.1 };
-                            ddy = 0.05;
-                            d2 = 0.0125;
+                        if d2 < SAME_SPOT_DISTANCE_SQUARED {
+                            ddx = if i < j { SAME_SPOT_NUDGE[0] } else { -SAME_SPOT_NUDGE[0] };
+                            ddy = SAME_SPOT_NUDGE[1];
+                            d2 = SAME_SPOT_NUDGE_SQUARED;
                         }
                         if d2 >= cell * cell {
                             continue;
                         }
-                        let f = k * k / d2 * (1.0 - d2 / (cell * cell));
+                        let fade_to_zero_at_reach = 1.0 - d2 / (cell * cell);
+                        let f = k * k / d2 * fade_to_zero_at_reach;
                         force[i][0] += ddx * f;
                         force[i][1] += ddy * f;
                     }
@@ -217,7 +235,7 @@ impl Layout {
         }
         for &(a, b) in &g.edges {
             let (dx, dy) = (self.pos[b][0] - self.pos[a][0], self.pos[b][1] - self.pos[a][1]);
-            let d = dx.hypot(dy).max(0.01);
+            let d = dx.hypot(dy).max(SHORTEST_EDGE);
             let f = d / k;
             force[a][0] += dx * f;
             force[a][1] += dy * f;
@@ -225,7 +243,7 @@ impl Layout {
             force[b][1] -= dy * f;
         }
         for (i, p) in self.pos.iter().enumerate() {
-            let pull = if g.nodes[i].degree == 0 { 0.06 } else { 0.02 };
+            let pull = if g.nodes[i].degree == 0 { PULL_TO_THE_MIDDLE_UNLINKED } else { PULL_TO_THE_MIDDLE };
             force[i][0] -= p[0] * pull;
             force[i][1] -= p[1] * pull;
         }
@@ -236,14 +254,14 @@ impl Layout {
                 *v = [0.0; 2];
                 continue;
             }
-            *v = [(v[0] + f[0] * 0.02) * 0.55, (v[1] + f[1] * 0.02) * 0.55];
+            *v = [(v[0] + f[0] * FORCE_TO_VELOCITY) * VELOCITY_KEPT_PER_STEP, (v[1] + f[1] * FORCE_TO_VELOCITY) * VELOCITY_KEPT_PER_STEP];
             let len = v[0].hypot(v[1]);
             let scale = if len > max_step { max_step / len } else { 1.0 };
             p[0] += v[0] * scale;
             p[1] += v[1] * scale;
             moved = moved.max(len * scale);
         }
-        self.heat *= 0.985;
+        self.heat *= COOLING_PER_STEP;
         moved
     }
 

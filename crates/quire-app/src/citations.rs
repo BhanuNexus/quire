@@ -154,6 +154,9 @@ fn join_names(names: &[String]) -> String {
     }
 }
 
+const MOST_NAMES_LISTED_IN_FULL: usize = 10;
+const NAMES_BEFORE_ET_AL: usize = 7;
+
 impl Formatter for Library {
     fn has(&self, key: &str) -> bool {
         self.by_key.contains_key(key)
@@ -176,8 +179,8 @@ impl Formatter for Library {
     fn reference(&self, key: &str) -> String {
         let Some(r) = self.get(key) else { return String::new() };
         let mut names: Vec<String> = r.names().iter().enumerate().map(|(i, n)| if i == 0 { n.inverted() } else { n.natural() }).collect();
-        if names.len() > 10 {
-            names.truncate(7);
+        if names.len() > MOST_NAMES_LISTED_IN_FULL {
+            names.truncate(NAMES_BEFORE_ET_AL);
             names.push("et al".into());
         }
         let mut s = md_escape(&join_names(&names));
@@ -389,31 +392,37 @@ pub fn parse_any(text: &str) -> Result<Vec<Reference>, String> {
 }
 
 fn bib_value(s: &str) -> String {
+    if has_balanced_braces(s) { s.to_string() } else { s.replace(['{', '}'], "") }
+}
+
+fn has_balanced_braces(s: &str) -> bool {
     let mut depth = 0_i32;
     for c in s.chars() {
         match c {
             '{' => depth += 1,
-            '}' if depth == 0 => return s.replace(['{', '}'], ""),
+            '}' if depth == 0 => return false,
             '}' => depth -= 1,
             _ => {}
         }
     }
-    if depth == 0 { s.to_string() } else { s.replace(['{', '}'], "") }
+    depth == 0
 }
 
 fn bib_names(v: &[Name]) -> String {
     v.iter()
-        .map(|n| if n.given.is_empty() && n.family.contains(char::is_whitespace) { format!("{{{}}}", n.family) } else { n.inverted() })
+        .map(|n| {
+            let is_multi_word_family = n.given.is_empty() && n.family.contains(char::is_whitespace);
+            if is_multi_word_family { format!("{{{}}}", n.family) } else { n.inverted() }
+        })
         .collect::<Vec<_>>()
         .join(" and ")
 }
 
 pub fn to_bibtex(r: &Reference) -> String {
-    let names = bib_names;
     let journal = r.kind == "article";
-    let fields: [(&str, String); 13] = [
-        ("author", names(&r.authors)),
-        ("editor", names(&r.editors)),
+    let fields: [(&str, String); 12] = [
+        ("author", bib_names(&r.authors)),
+        ("editor", bib_names(&r.editors)),
         ("title", r.title.clone()),
         (if journal { "journal" } else { "booktitle" }, r.container.clone()),
         ("year", r.year.clone()),
@@ -424,11 +433,10 @@ pub fn to_bibtex(r: &Reference) -> String {
         ("doi", r.doi.clone()),
         ("url", r.url.clone()),
         ("file", r.file.clone()),
-        ("", String::new()),
     ];
     let mut s = format!("@{}{{{},\n", if r.kind.is_empty() { "misc" } else { &r.kind }, r.key);
     for (k, v) in fields {
-        if !k.is_empty() && !v.trim().is_empty() {
+        if !v.trim().is_empty() {
             writeln!(s, "  {k} = {{{}}},", bib_value(v.trim())).expect("a String takes any text");
         }
     }
@@ -498,8 +506,8 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
         match existing.get(&r.key) {
             None => plan.added.push(r),
             Some(old) => {
-                let merged = fill_from(r, old);
-                if same(old, &merged) {
+                let merged = keep_what_import_leaves_out(r, old);
+                if is_same_work(old, &merged) {
                     plan.unchanged += 1;
                 } else {
                     plan.updated.push(merged);
@@ -510,13 +518,13 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
     plan
 }
 
-fn same(a: &Reference, b: &Reference) -> bool {
+fn is_same_work(a: &Reference, b: &Reference) -> bool {
     let mut b2 = b.clone();
     b2.source.clone_from(&a.source);
     *a == b2
 }
 
-fn fill_from(mut new: Reference, old: &Reference) -> Reference {
+fn keep_what_import_leaves_out(mut new: Reference, old: &Reference) -> Reference {
     for (n, o) in [
         (&mut new.kind, &old.kind),
         (&mut new.title, &old.title),
@@ -608,11 +616,17 @@ fn to_bibtex_with(r: &Reference, extra: &[(String, String)]) -> String {
 
 #[derive(Debug)]
 struct RawField {
-    name: String,
+    name_lowercase: String,
     value: Range<usize>,
 }
 
-fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
+struct RawEntry {
+    kind: Range<usize>,
+    fields: Vec<RawField>,
+    last_field_end: usize,
+}
+
+fn raw_entry(t: &str) -> Option<RawEntry> {
     let b = t.as_bytes();
     let at = t.find('@')?;
     let open = at + 1 + t[at + 1..].find(['{', '('])?;
@@ -620,7 +634,7 @@ fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
     let kind = at + 1..open;
     let mut i = open + 1 + t[open + 1..].find(',')? + 1;
     let mut fields = Vec::new();
-    let mut last_end = i;
+    let mut last_field_end = i;
     let skip_ws = |i: &mut usize| {
         while *i < b.len() && b[*i].is_ascii_whitespace() {
             *i += 1;
@@ -642,7 +656,7 @@ fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
         if i == name_start {
             return None;
         }
-        let name = t[name_start..i].to_ascii_lowercase();
+        let name_lowercase = t[name_start..i].to_ascii_lowercase();
         skip_ws(&mut i);
         if b.get(i) != Some(&b'=') {
             return None;
@@ -695,20 +709,20 @@ fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
                 skip_ws(&mut i);
                 continue;
             }
-            fields.push(RawField { name, value: v_start..v_end });
-            last_end = v_end;
+            fields.push(RawField { name_lowercase, value: v_start..v_end });
+            last_field_end = v_end;
             break;
         }
     }
-    Some((kind, fields, last_end))
+    Some(RawEntry { kind, fields, last_field_end })
 }
 
 fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String, String)]) -> Option<String> {
-    let (kind, fields, last_end) = raw_entry(entry)?;
+    let RawEntry { kind, fields, last_field_end } = raw_entry(entry)?;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut added: Vec<(String, String)> = Vec::new();
     let braced = |v: &str| format!("{{{}}}", bib_value(v.trim()));
-    let find = |names: &[&str]| names.iter().find_map(|n| fields.iter().find(|f| f.name == *n));
+    let find = |names: &[&str]| names.iter().find_map(|n| fields.iter().find(|f| f.name_lowercase == *n));
     let mut set = |names: &[&str], default: &str, old_v: &str, new_v: &str, value: String| {
         if old_v == new_v || new_v.trim().is_empty() {
             return;
@@ -745,7 +759,7 @@ fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String,
         }
     }
     for (k, v) in extras {
-        match fields.iter().find(|f| f.name == k.to_ascii_lowercase()) {
+        match fields.iter().find(|f| f.name_lowercase == k.to_ascii_lowercase()) {
             Some(f) if entry[f.value.clone()] != *v => edits.push((f.value.clone(), v.clone())),
             Some(_) => {}
             None => added.push((k.clone(), v.clone())),
@@ -760,7 +774,7 @@ fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String,
         for (k, v) in &added {
             write!(tail, ",\n  {k} = {v}").expect("a String takes any text");
         }
-        out.insert_str(last_end, &tail);
+        out.insert_str(last_field_end, &tail);
     }
     edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
     for (r, v) in edits {
@@ -856,6 +870,10 @@ impl CitationPrefs {
         let named = self.library.list();
         let names = if named.is_empty() { vec![DEFAULT_LIBRARY.to_string()] } else { named };
         names.iter().map(|n| NotePath::new(n.trim().trim_start_matches("./"))).filter(|p| vault.exists(p)).collect()
+    }
+
+    fn library_files_names(&self) -> Vec<String> {
+        self.library.list().into_iter().map(|n| n.trim().trim_start_matches("./").to_string()).collect()
     }
 
     pub fn import_target(&self) -> NotePath {
@@ -966,12 +984,6 @@ pub(crate) fn file_changed(ws: &mut Workspace, path: &NotePath) {
     }
 }
 
-impl CitationPrefs {
-    fn library_files_names(&self) -> Vec<String> {
-        self.library.list().into_iter().map(|n| n.trim().trim_start_matches("./").to_string()).collect()
-    }
-}
-
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if std::mem::take(&mut ws.features.citations.needs_load) {
         reload(ws);
@@ -1001,7 +1013,8 @@ fn check_watched(ws: &mut Workspace) -> bool {
     let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return false };
     let last = ws.features.citations.watched;
     ws.features.citations.watched = Some(modified);
-    if last == Some(modified) || (last.is_none() && !ws.features.citations.library.is_empty()) {
+    let is_first_look_with_library = last.is_none() && !ws.features.citations.library.is_empty();
+    if last == Some(modified) || is_first_look_with_library {
         return false;
     }
     let Ok(text) = std::fs::read_to_string(&path) else { return false };
@@ -1194,6 +1207,10 @@ pub fn open_reference(ws: &mut Workspace, r: &Reference) {
     }
 }
 
+const MAX_QUERY_CHARS: usize = 60;
+const MAX_SUGGESTIONS: usize = 8;
+const SUGGESTION_TITLE_CHARS: usize = 70;
+
 pub fn suggestions(ws: &Workspace, before: &str) -> Option<(usize, String, Vec<crate::suggest::SuggestItem>)> {
     let lib = &ws.features.citations.library;
     if lib.is_empty() {
@@ -1206,16 +1223,16 @@ pub fn suggestions(ws: &Workspace, before: &str) -> Option<(usize, String, Vec<c
     }
     let at = inside.rfind('@')?;
     let query = &inside[at + 1..];
-    if query.contains(|c: char| c.is_whitespace() || c == ',' || c == ';') || query.chars().count() > 60 {
+    if query.contains(|c: char| c.is_whitespace() || c == ',' || c == ';') || query.chars().count() > MAX_QUERY_CHARS {
         return None;
     }
     let col = before[..=open + 1 + at].chars().count();
     let items = lib
-        .search(query, 8)
+        .search(query, MAX_SUGGESTIONS)
         .into_iter()
         .map(|r| crate::suggest::SuggestItem {
             label: format!("{} {}", r.short_authors(), if r.year.is_empty() { "n.d." } else { &r.year }),
-            detail: r.title.chars().take(70).collect(),
+            detail: r.title.chars().take(SUGGESTION_TITLE_CHARS).collect(),
             insert: r.key.clone(),
         })
         .collect::<Vec<_>>();
@@ -1325,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn review_update_keeps_fields() {
+    fn an_import_rewrites_only_the_fields_that_changed() {
         let lib = "@incollection{k1,
   author = {{World Health Organization}},
   title = {The {DNA} of things},
@@ -1364,6 +1381,10 @@ mod tests {
         newer.key = "k2".into();
         let added = to_bibtex(&newer);
         assert!(added.contains("author = {{United Nations}}"), "{added}");
+    }
+
+    #[test]
+    fn braces_stay_when_they_balance_and_all_go_when_they_dont() {
         assert_eq!(bib_value("The {DNA}"), "The {DNA}");
         assert_eq!(bib_value("odd } brace"), "odd  brace");
     }
@@ -1409,7 +1430,7 @@ mod tests {
         std::fs::write(dir.path().join("references.bib"), "@article{ada, title = {Notes}, author = {Lovelace, Ada}, year = {18x3}}\n")
             .unwrap();
         let path = crate::export_pdf::export_pdf(&v, "Engines", "Cited [@ada].", &out).unwrap();
-        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
+        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"), "a bibliography Typst can't read still gives a PDF");
     }
 
     #[test]

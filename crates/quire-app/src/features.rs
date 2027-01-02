@@ -41,17 +41,20 @@ pub struct Features {
 }
 
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
-    agent_state::tick(ws, now)
-        | mcp_state::tick(ws, now)
-        | trust_jobs::tick(ws, now)
-        | assistant_state::tick(ws, now)
-        | tasks_state::tick(ws, now)
-        | nav::tick(ws, now)
-        | canvas_state::tick(ws, now)
-        | secure_state::tick(ws, now)
-        | crate::history_ops::tick(ws, now)
-        | links_state::tick(ws, now)
-        | switch_state::tick(ws, now)
+    let repaint_by_feature = [
+        agent_state::tick(ws, now),
+        mcp_state::tick(ws, now),
+        trust_jobs::tick(ws, now),
+        assistant_state::tick(ws, now),
+        tasks_state::tick(ws, now),
+        nav::tick(ws, now),
+        canvas_state::tick(ws, now),
+        secure_state::tick(ws, now),
+        crate::history_ops::tick(ws, now),
+        links_state::tick(ws, now),
+        switch_state::tick(ws, now),
+    ];
+    repaint_by_feature.contains(&true)
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {

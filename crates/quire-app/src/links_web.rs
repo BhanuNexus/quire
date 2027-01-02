@@ -94,7 +94,7 @@ pub fn typed_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
     format!("<section class=\"typed\"><h2>Links by type</h2><dl>{out}</dl></section>")
 }
 
-const TREE_CAP: usize = 3000;
+const MAX_NOTES_ON_THE_PAGE: usize = 3000;
 
 fn walk(
     q: &NotePath,
@@ -108,7 +108,7 @@ fn walk(
     *count += 1;
     let Some(h) = href(q) else { return };
     let again = path.contains(q);
-    let sub = if again || *count > TREE_CAP { Vec::new() } else { kids(q) };
+    let sub = if again || *count > MAX_NOTES_ON_THE_PAGE { Vec::new() } else { kids(q) };
     write!(out, "<li>{}{}", link(&h, &title(q)), if again { " <small class=\"muted\">(again)</small>" } else { "" })
         .expect("a String takes any text");
     if !sub.is_empty() {
@@ -146,7 +146,7 @@ pub fn hierarchy_html(ix: &Index, href: Href<'_>) -> String {
         walk(r, &mut Vec::new(), &mut count, &mut out, href, &title, &kids);
     }
     out.push_str("</ul>");
-    if count > TREE_CAP {
+    if count > MAX_NOTES_ON_THE_PAGE {
         out.push_str("<p class=\"muted\">The list stops here; open a note to see what is below it.</p>");
     }
     out

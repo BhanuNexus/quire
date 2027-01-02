@@ -17,6 +17,8 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
+const MAX_NAME_CHARS: usize = 80;
+
 enum AskMsg {
     Text(String),
     Done(Result<(), LlmError>),
@@ -196,7 +198,7 @@ impl Workspace {
         let (Some(vault), Some(store)) = (self.vault.clone(), self.agent_store().cloned()) else { return None };
         let folder = self.answer_folder();
         let mut name = quire_vault::sanitize_title(&q);
-        name.truncate(name.char_indices().nth(80).map_or(name.len(), |(i, _)| i));
+        name.truncate(name.char_indices().nth(MAX_NAME_CHARS).map_or(name.len(), |(i, _)| i));
         if name.trim().is_empty() {
             name = "Answer".into();
         }

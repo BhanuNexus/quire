@@ -28,6 +28,8 @@ fn print(d: Date, format: &str) -> Option<String> {
     dates::format(format, &dates::Moment::date(d)).ok()
 }
 
+const MAX_REMEMBERED_FORMATS: usize = 32;
+
 pub fn valid(format: &str) -> bool {
     thread_local! {
         static SEEN: std::cell::RefCell<std::collections::HashMap<String, bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
@@ -38,7 +40,7 @@ pub fn valid(format: &str) -> bool {
     let verdict = compute_valid(format);
     SEEN.with(|m| {
         let mut m = m.borrow_mut();
-        if m.len() >= 32 {
+        if m.len() >= MAX_REMEMBERED_FORMATS {
             m.clear();
         }
         m.insert(format.to_string(), verdict);

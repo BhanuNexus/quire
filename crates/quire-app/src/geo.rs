@@ -7,6 +7,9 @@ use quire_vault::NotePath;
 
 const LAND: &[u8] = include_bytes!("../assets/ne_110m_land.bin");
 
+const OUTLINE_MAGIC: &[u8; 4] = b"QNE1";
+const OUTLINE_STEPS_PER_DEGREE: f32 = 100.0;
+
 pub fn land() -> &'static [Vec<(f32, f32)>] {
     static RINGS: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
     RINGS.get_or_init(|| decode(LAND).unwrap_or_default())
@@ -15,7 +18,7 @@ pub fn land() -> &'static [Vec<(f32, f32)>] {
 fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
     let u32_at = |at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
     let i16_at = |at: usize| b.get(at..at + 2).map(|s| i16::from_le_bytes([s[0], s[1]]));
-    if b.get(..4)? != b"QNE1" {
+    if b.get(..OUTLINE_MAGIC.len())? != OUTLINE_MAGIC {
         return None;
     }
     let rings = u32_at(4)?;
@@ -27,7 +30,7 @@ fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
         let mut ring = Vec::with_capacity(n);
         for _ in 0..n {
             let (x, y) = (i16_at(at)?, i16_at(at + 2)?);
-            ring.push((f32::from(x) / 100.0, f32::from(y) / 100.0));
+            ring.push((f32::from(x) / OUTLINE_STEPS_PER_DEGREE, f32::from(y) / OUTLINE_STEPS_PER_DEGREE));
             at += 4;
         }
         out.push(ring);
@@ -130,9 +133,14 @@ pub fn pins(ws: &crate::Workspace, rows: &[quire_index::views::ViewRow]) -> Vec<
     out
 }
 
+const INHABITED_WORLD: (f64, f64, f64, f64) = (-180.0, -60.0, 180.0, 85.0);
+const ROOM_AROUND_PINS: f64 = 1.4;
+const MIN_HALF_WIDTH_DEGREES: f64 = 10.0;
+const MIN_HALF_HEIGHT_DEGREES: f64 = 6.0;
+
 pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
     if pins.is_empty() {
-        return (-180.0, -60.0, 180.0, 85.0);
+        return INHABITED_WORLD;
     }
     let (mut w, mut s, mut e, mut n) = (180.0f64, 90.0f64, -180.0f64, -90.0f64);
     for p in pins {
@@ -142,8 +150,8 @@ pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
         n = n.max(p.lat);
     }
     let (cx, cy) = (f64::midpoint(w, e), f64::midpoint(s, n));
-    let half_w = ((e - w) / 2.0 * 1.4).max(10.0);
-    let half_h = ((n - s) / 2.0 * 1.4).max(6.0);
+    let half_w = ((e - w) / 2.0 * ROOM_AROUND_PINS).max(MIN_HALF_WIDTH_DEGREES);
+    let half_h = ((n - s) / 2.0 * ROOM_AROUND_PINS).max(MIN_HALF_HEIGHT_DEGREES);
     ((cx - half_w).max(-180.0), (cy - half_h).max(-90.0), (cx + half_w).min(180.0), (cy + half_h).min(90.0))
 }
 
@@ -170,10 +178,10 @@ mod tests {
         let tri: f64 = idx.chunks(3).map(|t| area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]])).sum();
         let rings: f64 = land().iter().map(|r| area(&r[..r.len() - 1])).sum();
         assert!((tri - rings).abs() / rings < 0.01, "{tri} vs {rings}");
-        let l = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
-        let t = triangulate(&l);
+        let concave = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
+        let t = triangulate(&concave);
         assert_eq!(t.len(), 4);
-        assert!((t.iter().map(|t| area(&[l[t[0]], l[t[1]], l[t[2]]])).sum::<f64>() - 3.0).abs() < 1e-6);
+        assert!((t.iter().map(|t| area(&[concave[t[0]], concave[t[1]], concave[t[2]]])).sum::<f64>() - 3.0).abs() < 1e-6);
     }
 
     #[test]

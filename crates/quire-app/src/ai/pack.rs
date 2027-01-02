@@ -90,7 +90,7 @@ impl PackOffer {
 
     pub fn memory_line(&self, choice: &PackChoice, macos: bool) -> Option<String> {
         let o = self.rows.iter().find(|o| choice.llm.as_deref() == Some(o.row.id))?;
-        let gb = quire_ai::memory::gb(u64::from(o.ram_mb) * 1_000_000);
+        let gb = quire_ai::memory::gb(u64::from(o.ram_mb) * BYTES_PER_MB);
         Some(if macos {
             format!("Writing uses about {gb} of memory; close other programs if your Mac is short of memory.")
         } else {
@@ -117,8 +117,14 @@ pub fn off_text(offer: &PackOffer) -> (String, bool) {
     }
 }
 
+const BYTES_PER_MB: u64 = 1_000_000;
+const BYTES_PER_DF_BLOCK: u64 = 1024;
+const DF_AVAILABLE_COLUMN: usize = 3;
+const DISK_SPACE_LEFT_FREE: u64 = 500 * BYTES_PER_MB;
+
 pub const fn space_needed(bytes: u64) -> u64 {
-    bytes + bytes / 10 + 500 * 1_000_000
+    let margin = bytes / 10;
+    bytes + margin + DISK_SPACE_LEFT_FREE
 }
 
 pub fn check_space(bytes: u64, free: Option<u64>) -> Result<(), String> {
@@ -157,8 +163,8 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn parse_df(out: &str) -> Option<u64> {
-    let kb: u64 = out.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
-    kb.checked_mul(1024)
+    let blocks: u64 = out.lines().nth(1)?.split_whitespace().nth(DF_AVAILABLE_COLUMN)?.parse().ok()?;
+    blocks.checked_mul(BYTES_PER_DF_BLOCK)
 }
 
 fn parse_number(out: &str) -> Option<u64> {

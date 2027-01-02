@@ -13,6 +13,8 @@ use crate::decor::{Decoration, DecorationEvent, StatusItem};
 use crate::document::Document;
 use crate::workspace::{UiRequest, Workspace};
 
+const DOWNLOAD_PROGRESS_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
 #[derive(Default)]
 pub struct AssistantState {
     wiki: Option<wiki_job::Handle>,
@@ -37,7 +39,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
-    ws.features.ai.busy().then(|| Instant::now() + std::time::Duration::from_millis(250))
+    ws.features.ai.busy().then(|| Instant::now() + DOWNLOAD_PROGRESS_POLL)
 }
 
 pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {

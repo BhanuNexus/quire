@@ -42,12 +42,18 @@ pub fn compile(pattern: &str, opts: FindOptions) -> Result<Regex, String> {
     RegexBuilder::new(&pat).case_insensitive(!opts.case_sensitive).multi_line(true).build().map_err(|e| e.to_string())
 }
 
-fn variants() -> &'static std::collections::HashMap<char, Vec<char>> {
+const LETTER_BLOCKS_WITH_ACCENTS: [std::ops::RangeInclusive<u32>; 5] = [LATIN, GREEK, CYRILLIC, LATIN_EXTENDED, GREEK_EXTENDED];
+const LATIN: std::ops::RangeInclusive<u32> = 0x00C0..=0x024F;
+const GREEK: std::ops::RangeInclusive<u32> = 0x0370..=0x03FF;
+const CYRILLIC: std::ops::RangeInclusive<u32> = 0x0400..=0x04FF;
+const LATIN_EXTENDED: std::ops::RangeInclusive<u32> = 0x1E00..=0x1EFF;
+const GREEK_EXTENDED: std::ops::RangeInclusive<u32> = 0x1F00..=0x1FFF;
+
+fn accented_by_base_letter() -> &'static std::collections::HashMap<char, Vec<char>> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<char, Vec<char>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut t: std::collections::HashMap<char, Vec<char>> = std::collections::HashMap::new();
-        let ranges = [0x00C0..=0x024F, 0x0370..=0x03FF, 0x0400..=0x04FF, 0x1E00..=0x1EFF, 0x1F00..=0x1FFF];
-        for c in ranges.into_iter().flatten().filter_map(char::from_u32) {
+        for c in LETTER_BLOCKS_WITH_ACCENTS.into_iter().flatten().filter_map(char::from_u32) {
             let f = quire_index::tokenize::fold_str(&c.to_string());
             let mut it = f.chars();
             if let (Some(base), None) = (it.next(), it.next())
@@ -61,7 +67,7 @@ fn variants() -> &'static std::collections::HashMap<char, Vec<char>> {
     })
 }
 
-const MARKS: &str = r"[\x{0300}-\x{036F}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}]*";
+const OPTIONAL_COMBINING_ACCENTS: &str = r"[\x{0300}-\x{036F}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}]*";
 
 fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
     use std::fmt::Write as _;
@@ -80,7 +86,7 @@ fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
         if upper {
             members.extend(f.to_uppercase());
         }
-        if let Some(v) = variants().get(&f) {
+        if let Some(v) = accented_by_base_letter().get(&f) {
             members.extend(v.iter().copied().filter(|x| !case_sensitive || x.is_uppercase() == upper));
         }
         if case_sensitive && upper {
@@ -93,7 +99,7 @@ fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
             write!(out, "\\x{{{:X}}}", u32::from(m)).expect("a String takes any text");
         }
         out.push(']');
-        out.push_str(MARKS);
+        out.push_str(OPTIONAL_COMBINING_ACCENTS);
         out
     };
     let mut out = String::new();

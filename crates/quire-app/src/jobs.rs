@@ -12,6 +12,9 @@ use quire_intel::chat::{CancelFlag, ChatModel};
 use quire_vault::Vault;
 
 pub const IDLE_AFTER: Duration = Duration::from_mins(1);
+const BUDGET_WINDOW: Duration = Duration::from_mins(1);
+const WORKER_POLL: Duration = Duration::from_millis(250);
+const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -63,7 +66,7 @@ pub struct DailyCap {
 
 impl DailyCap {
     pub fn try_take(&mut self, cap: u32, now_ms: i64) -> bool {
-        let day = now_ms.div_euclid(86_400_000);
+        let day = now_ms.div_euclid(MS_PER_DAY);
         if day != self.day {
             self.day = day;
             self.used = 0;
@@ -214,7 +217,7 @@ fn blocked(e: &Entry, now: Instant, active: Option<&'static str>, idle_long: boo
     if e.budget.needs == Needs::Idle && !idle_long {
         return Some("waiting until you're idle");
     }
-    let fresh_minute = now.duration_since(e.minute_start) >= Duration::from_mins(1);
+    let fresh_minute = now.duration_since(e.minute_start) >= BUDGET_WINDOW;
     if !fresh_minute && e.used_ms >= u64::from(e.budget.cpu_ms_per_min) {
         return Some("over its time budget");
     }
@@ -222,14 +225,13 @@ fn blocked(e: &Entry, now: Instant, active: Option<&'static str>, idle_long: boo
 }
 
 fn work(shared: &Shared) {
-    let tick = Duration::from_millis(250);
     loop {
         let mut st = shared.lock();
         if shared.stop.load(Ordering::Acquire) {
             return;
         }
         let Some(cx) = st.cx.clone() else {
-            drop(shared.wake.wait_timeout(st, tick));
+            drop(shared.wake.wait_timeout(st, WORKER_POLL));
             continue;
         };
         let now = Instant::now();
@@ -253,7 +255,7 @@ fn work(shared: &Shared) {
             }
         }
         let Some(i) = pick else {
-            drop(shared.wake.wait_timeout(st, tick));
+            drop(shared.wake.wait_timeout(st, WORKER_POLL));
             continue;
         };
         let mut job = st.jobs[i].job.take();
@@ -264,7 +266,7 @@ fn work(shared: &Shared) {
         let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut st = shared.lock();
         let e = &mut st.jobs[i];
-        if started.duration_since(e.minute_start) >= Duration::from_mins(1) {
+        if started.duration_since(e.minute_start) >= BUDGET_WINDOW {
             e.minute_start = started;
             e.used_ms = 0;
         }

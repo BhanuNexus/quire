@@ -76,27 +76,31 @@ fn strip_footnote_refs(s: &str) -> String {
     out
 }
 
+const MAX_DESCRIPTION_CHARS: usize = 120;
+const SHORTEST_CLIP_AT_A_WORD: usize = MAX_DESCRIPTION_CHARS / 2;
+
 fn clip(s: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= 120 {
+    if s.chars().count() <= MAX_DESCRIPTION_CHARS {
         return s;
     }
-    let mut out: String = s.chars().take(119).collect();
-    if let Some(i) = out.rfind(' ').filter(|&i| i > 60) {
+    let mut out: String = s.chars().take(MAX_DESCRIPTION_CHARS - 1).collect();
+    if let Some(i) = out.rfind(' ').filter(|&i| i > SHORTEST_CLIP_AT_A_WORD) {
         out.truncate(i);
     }
     out.push('…');
     out
 }
 
-type Folders = BTreeMap<String, Vec<(String, String)>>;
+type SortKeyAndLine = (String, String);
+type LinesByFolder = BTreeMap<String, Vec<SortKeyAndLine>>;
 
 pub fn index_block(pages: &[(NotePath, String)], all: &[NotePath]) -> String {
     let mut stems: HashMap<String, usize> = HashMap::new();
     for p in all {
         *stems.entry(p.stem().to_lowercase()).or_default() += 1;
     }
-    let mut groups: BTreeMap<(u8, String), Folders> = BTreeMap::new();
+    let mut groups: BTreeMap<(u8, String), LinesByFolder> = BTreeMap::new();
     for (path, src) in pages.iter().filter(|(p, _)| is_page(p)) {
         let fm = quire_markdown::extract(src).front_matter;
         let kind = fm.as_ref().and_then(|f| f.get("type")).and_then(|v| v.as_str()).unwrap_or_default().trim().to_lowercase();
@@ -134,23 +138,25 @@ pub fn index_block(pages: &[(NotePath, String)], all: &[NotePath]) -> String {
     out
 }
 
+fn last_marked_block(text: &str) -> Option<std::ops::Range<usize>> {
+    text.rmatch_indices(START).find_map(|(at, _)| {
+        let inner = at + START.len();
+        text[inner..].find(END).map(|len| inner..inner + len)
+    })
+}
+
 pub fn with_index(existing: Option<&str>, block: &str) -> String {
     let Some(text) = existing else {
         return format!(
             "# Wiki index\n\nQuire keeps the list below up to date. Write anything you like outside the markers.\n\n{START}\n{block}{END}\n"
         );
     };
-    let pair = text.rmatch_indices(START).find_map(|(s, _)| {
-        let inner = s + START.len();
-        text[inner..].find(END).map(|k| (s, inner + k))
-    });
-    if let Some((s, e)) = pair {
-        let inner = s + START.len();
+    if let Some(old_block) = last_marked_block(text) {
         let mut out = String::with_capacity(text.len() + block.len());
-        out.push_str(&text[..inner]);
+        out.push_str(&text[..old_block.start]);
         out.push('\n');
         out.push_str(block);
-        out.push_str(&text[e..]);
+        out.push_str(&text[old_block.end..]);
         return out;
     }
     let mut out = text.to_string();
@@ -233,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn review_malformed_markers_never_grow_the_index() {
+    fn markers_mentioned_in_the_persons_text_never_grow_the_index() {
         let mine = format!("# My wiki\nThe block ends at {END}.\n");
         let once = with_index(Some(&mine), "\n- [[A]]\n\n");
         let twice = with_index(Some(&once), "\n- [[A]]\n\n");

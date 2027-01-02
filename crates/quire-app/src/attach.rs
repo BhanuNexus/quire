@@ -33,6 +33,15 @@ impl FileCache {
     }
 }
 
+const FILE_LIST_MAX_AGE_WHILE_WATCHED: Duration = Duration::from_mins(1);
+const FILE_LIST_MAX_AGE_UNWATCHED: Duration = Duration::from_secs(5);
+
+enum AttachmentPlace {
+    VaultFolder,
+    LockedFolder(String),
+    RefusedWhileLocked,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachmentSource {
     File(PathBuf),
@@ -93,19 +102,19 @@ impl Workspace {
         self.insert_text(&t);
     }
 
-    fn attachment_folder(&mut self) -> Result<Option<String>, ()> {
-        let Some(path) = self.active_doc().and_then(|d| d.path.clone()) else { return Ok(None) };
-        let Some(f) = self.vault.as_ref().and_then(|v| v.locked_folder(&path)) else { return Ok(None) };
+    fn attachment_place(&mut self) -> AttachmentPlace {
+        let Some(path) = self.active_doc().and_then(|d| d.path.clone()) else { return AttachmentPlace::VaultFolder };
+        let Some(f) = self.vault.as_ref().and_then(|v| v.locked_folder(&path)) else { return AttachmentPlace::VaultFolder };
         if self.in_unlocked_folder(&path) {
-            return Ok(Some(f.path));
+            return AttachmentPlace::LockedFolder(f.path);
         }
         self.notify(NoticeLevel::Info, format!("{}/ is locked: unlock it to add pictures and files to its notes.", f.path));
-        Err(())
+        AttachmentPlace::RefusedWhileLocked
     }
 
-    fn store_attachment(&self, folder: Option<&str>, name: &str, bytes: &[u8]) -> quire_vault::Result<NotePath> {
+    fn store_attachment(&self, locked_folder: Option<&str>, name: &str, bytes: &[u8]) -> quire_vault::Result<NotePath> {
         let vault = self.vault.as_ref().ok_or_else(|| quire_vault::VaultError::NotFound("no vault is open".into()))?;
-        match folder {
+        match locked_folder {
             Some(f) => vault.save_locked_attachment(f, name, bytes),
             None => vault.save_attachment(name, bytes),
         }
@@ -114,7 +123,11 @@ impl Workspace {
     pub fn paste_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> Option<NotePath> {
         self.vault.as_ref()?;
         self.active_doc()?;
-        let folder = self.attachment_folder().ok()?;
+        let locked_folder = match self.attachment_place() {
+            AttachmentPlace::VaultFolder => None,
+            AttachmentPlace::LockedFolder(f) => Some(f),
+            AttachmentPlace::RefusedWhileLocked => return None,
+        };
         let png = match encode_png(width, height, rgba) {
             Ok(b) => b,
             Err(e) => {
@@ -123,7 +136,7 @@ impl Workspace {
             }
         };
         let name = format!("Pasted image {}.png", dates::now_fmt("%Y%m%d %H%M%S"));
-        match self.store_attachment(folder.as_deref(), &name, &png) {
+        match self.store_attachment(locked_folder.as_deref(), &name, &png) {
             Ok(p) => {
                 self.file_cache.clear();
                 self.insert_at_caret(&format!("![[{}]]\n", p.file_name()));
@@ -139,7 +152,11 @@ impl Workspace {
 
     pub fn import_files(&mut self, files: &[PathBuf]) -> usize {
         let Some(vault) = self.vault.clone() else { return 0 };
-        let Ok(folder) = self.attachment_folder() else { return 0 };
+        let locked_folder = match self.attachment_place() {
+            AttachmentPlace::VaultFolder => None,
+            AttachmentPlace::LockedFolder(f) => Some(f),
+            AttachmentPlace::RefusedWhileLocked => return 0,
+        };
         let root = self.vault_root().map(Path::to_path_buf);
         let mut links = Vec::new();
         for f in files {
@@ -153,7 +170,7 @@ impl Workspace {
                 None => match std::fs::read(f) {
                     Ok(bytes) if is_md => {
                         let title = name.trim_end_matches(".md");
-                        match vault.create_note(folder.as_deref().unwrap_or(""), title, &String::from_utf8_lossy(&bytes)) {
+                        match vault.create_note(locked_folder.as_deref().unwrap_or(""), title, &String::from_utf8_lossy(&bytes)) {
                             Ok(p) => {
                                 self.index.upsert(p.clone(), String::from_utf8_lossy(&bytes).into_owned());
                                 format!("[[{}]]", p.stem())
@@ -164,7 +181,7 @@ impl Workspace {
                             }
                         }
                     }
-                    Ok(bytes) => match self.store_attachment(folder.as_deref(), &name, &bytes) {
+                    Ok(bytes) => match self.store_attachment(locked_folder.as_deref(), &name, &bytes) {
                         Ok(p) if is_image(&name) => format!("![[{}]]", p.file_name()),
                         Ok(p) => format!("[[{}]]", p.file_name()),
                         Err(e) => {
@@ -201,7 +218,7 @@ impl Workspace {
         if c.pending.is_some() || self.deferred_start {
             return;
         }
-        let max_age = if self.watcher.is_some() { Duration::from_mins(1) } else { Duration::from_secs(5) };
+        let max_age = if self.watcher.is_some() { FILE_LIST_MAX_AGE_WHILE_WATCHED } else { FILE_LIST_MAX_AGE_UNWATCHED };
         if !c.stale && c.map.as_ref().is_some_and(|(t, _)| t.elapsed() <= max_age) {
             return;
         }

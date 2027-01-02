@@ -67,15 +67,18 @@ fn record_path(id: &str) -> NotePath {
     NotePath::new(format!("{RECORD_DIR}/{id}.json"))
 }
 
-fn valid_id(id: &str) -> bool {
-    id.strip_prefix("i_").is_some_and(|d| !d.is_empty() && d.len() <= 20 && d.bytes().all(|b| b.is_ascii_digit()))
+const ID_PREFIX: &str = "i_";
+const MAX_ID_DIGITS: usize = 20;
+
+fn is_record_id(id: &str) -> bool {
+    id.strip_prefix(ID_PREFIX).is_some_and(|d| !d.is_empty() && d.len() <= MAX_ID_DIGITS && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn origin_name(source: &std::path::Path) -> String {
     source.file_name().map_or_else(|| "export".to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-const SAVE_EVERY: usize = 20;
+const FILES_BETWEEN_RECORD_SAVES: usize = 20;
 
 pub fn run(
     vault: &Vault,
@@ -89,7 +92,7 @@ pub fn run(
 ) -> Result<(ImportReport, ImportRecord), String> {
     let source = plan.source.map_or("Unknown", quire_import::Source::label);
     let mut rec = ImportRecord {
-        id: format!("i_{now_ms}"),
+        id: format!("{ID_PREFIX}{now_ms}"),
         at_ms: now_ms,
         source: source.to_string(),
         origin: origin_name(origin),
@@ -118,7 +121,7 @@ pub fn run(
             rec.files.push(item);
         }
         since_save += 1;
-        if since_save >= SAVE_EVERY {
+        if since_save >= FILES_BETWEEN_RECORD_SAVES {
             since_save = 0;
             #[expect(clippy::let_underscore_must_use, reason = "saved again at the end, where an error is returned; the files are written")]
             let _ = save(vault, &rec);
@@ -162,7 +165,7 @@ fn create_record(vault: &Vault, rec: &mut ImportRecord) -> Result<(), String> {
             return Ok(());
         }
         rec.at_ms += 1;
-        rec.id = format!("i_{}", rec.at_ms);
+        rec.id = format!("{ID_PREFIX}{}", rec.at_ms);
     }
     Err("couldn't make a free import record".into())
 }
@@ -193,7 +196,7 @@ pub fn list(vault: &Vault) -> Vec<ImportRecord> {
         .iter()
         .filter(|p| std::path::Path::new(p.as_str()).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
         .filter_map(|p| serde_json::from_str::<ImportRecord>(&vault.storage().read(p).ok()?).ok())
-        .filter(|r| r.format <= RECORD_FORMAT && valid_id(&r.id))
+        .filter(|r| r.format <= RECORD_FORMAT && is_record_id(&r.id))
         .collect();
     out.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
     out
@@ -206,7 +209,7 @@ pub struct UndoPlan {
     pub missing: Vec<NotePath>,
 }
 
-fn trustworthy(rec: &ImportRecord, p: &NotePath) -> bool {
+fn is_plain_path_in_import_folder(rec: &ImportRecord, p: &NotePath) -> bool {
     let s = p.as_str();
     let inside = rec.folder.is_empty() || s.starts_with(&format!("{}/", rec.folder));
     inside && quire_base::path::Rule::PlainNote.accepts(s)
@@ -215,7 +218,7 @@ fn trustworthy(rec: &ImportRecord, p: &NotePath) -> bool {
 pub fn undo_plan(vault: &Vault, rec: &ImportRecord) -> UndoPlan {
     let mut plan = UndoPlan::default();
     for item in rec.notes.iter().chain(&rec.files) {
-        if !trustworthy(rec, &item.path) {
+        if !is_plain_path_in_import_folder(rec, &item.path) {
             continue;
         }
         if !vault.exists(&item.path) {
@@ -242,7 +245,8 @@ fn remove_emptied_folders(vault: &Vault, trashed: &[NotePath], created: &[String
             folder = NotePath::new(&folder).folder().to_string();
         }
     }
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    let innermost_first = |d: &std::path::PathBuf| std::cmp::Reverse(d.components().count());
+    dirs.sort_by_key(innermost_first);
     for d in dirs {
         if d.canonicalize().is_ok_and(|c| c != root && c.starts_with(&root)) {
             crate::dropped::leftover(std::fs::remove_dir(&d));
@@ -251,7 +255,7 @@ fn remove_emptied_folders(vault: &Vault, trashed: &[NotePath], created: &[String
 }
 
 pub fn undo(vault: &Vault, id: &str, now_ms: i64) -> Result<(ImportRecord, UndoPlan), String> {
-    if !valid_id(id) {
+    if !is_record_id(id) {
         return Err("that isn't an import id".into());
     }
     let mut rec = list(vault).into_iter().find(|r| r.id == id).ok_or_else(|| format!("no import {id} in this vault"))?;
@@ -362,7 +366,7 @@ mod tests {
         };
         let plan = undo_plan(&v, &rec);
         assert_eq!(plan.trash, vec![NotePath::new("Imported/Ok.md")]);
-        assert!(!valid_id("i_../x") && !valid_id("../x") && valid_id("i_17"));
+        assert!(!is_record_id("i_../x") && !is_record_id("../x") && is_record_id("i_17"));
         let v = Vault::in_memory(&[("Imported/Q1: Plans.md", "x"), ("Imported/c\u{7}.md", "y")]);
         let rec = ImportRecord {
             id: "i_6".into(),
@@ -415,7 +419,7 @@ mod tests {
         assert!(list(&v).is_empty() && v.storage().list_under(RECORD_DIR).unwrap_or_default().is_empty());
         let a = run(&v, &plan(), "A", std::path::Path::new("x"), "d", 9, None, &mut |_| {}).unwrap().1;
         let b = run(&v, &plan(), "B", std::path::Path::new("x"), "d", 9, None, &mut |_| {}).unwrap().1;
-        assert_ne!(a.id, b.id);
+        assert_ne!(a.id, b.id, "two imports in the same millisecond get two records");
         assert_eq!(list(&v).len(), 2);
     }
 
@@ -440,7 +444,7 @@ mod tests {
         assert_eq!((before.trash.len(), before.edited.len()), (2, 0), "{before:?}");
         v.write(&NotePath::new("Journal/Day.md"), "edited").unwrap();
         let after = undo_plan(&v, &rec);
-        assert_eq!((after.trash.len(), after.edited.len()), (1, 1));
+        assert_eq!((after.trash.len(), after.edited.len()), (1, 1), "an edit seals the note again, so its stored bytes differ");
         let (_, done) = undo(&v, &rec.id, 2).unwrap();
         assert_eq!(done.trash.len(), 1);
         assert_eq!(v.read(&NotePath::new("Journal/Day.md")).unwrap(), "edited");

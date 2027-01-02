@@ -69,6 +69,8 @@ pub struct LinksState {
 
 const MAX_TRAILS: usize = 4;
 const MAX_TRAIL_DEPTH: usize = 32;
+const MAX_TREE_ROWS: usize = 100_000;
+const MAX_QUERY_CHARS: usize = 60;
 
 fn title_of(ix: &Joined<'_>, p: &NotePath) -> String {
     ix.get(p).map_or_else(|| p.stem().to_string(), |r| r.title.clone())
@@ -157,8 +159,8 @@ pub fn relations_where(ix: &Joined<'_>, p: &NotePath, keep: &dyn Fn(&NotePath) -
     free.sort_by_key(|(k, _)| free_rank(k));
     for g in hier.iter_mut().chain(free.iter_mut().map(|(_, g)| g)) {
         g.items.sort_by_cached_key(|i| {
-            let derived = i.implied || i.incoming || i.derived;
-            (derived, if derived { i.title.to_lowercase() } else { String::new() })
+            let not_written_here = i.implied || i.incoming || i.derived;
+            (not_written_here, if not_written_here { i.title.to_lowercase() } else { String::new() })
         });
     }
     let groups = hier.into_iter().chain(free.into_iter().map(|(_, g)| g)).collect();
@@ -215,7 +217,7 @@ pub fn tree_rows_in<S: std::hash::BuildHasher>(
         let repeat = path.contains(p);
         let mut kids: Vec<&NotePath> = rel.children(p);
         out.push(TreeRow { path: p.clone(), title: title_of(ix, p), depth, has_children: !kids.is_empty() && !repeat, repeat });
-        if repeat || !open.contains(p) || out.len() > 100_000 {
+        if repeat || !open.contains(p) || out.len() > MAX_TREE_ROWS {
             return;
         }
         kids.sort_by_key(|k| title_of(ix, k).to_lowercase());
@@ -259,7 +261,7 @@ pub fn field_value_query(before: &str) -> Option<(String, usize, String)> {
     let part_at = value.rfind(',').map_or(0, |i| i + 1);
     let part = &value[part_at..];
     let query = part.trim_start();
-    if query.contains(['[', ']', '(', ')']) || query.chars().count() > 60 {
+    if query.contains(['[', ']', '(', ')']) || query.chars().count() > MAX_QUERY_CHARS {
         return None;
     }
     let key = match head.rfind(['[', '(']) {

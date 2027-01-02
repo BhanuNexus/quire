@@ -255,7 +255,7 @@ mod tests {
             assert_eq!(ws.take_ui_requests(), vec![UiRequest::OpenFile("papers/paper.pdf".into())]);
         } else {
             let d = ws.active_doc().unwrap();
-            assert_eq!(d.path.as_ref().map(NotePath::as_str), Some("papers/paper (annotations).md"));
+            assert_eq!(d.path.as_ref().map(NotePath::as_str), Some("papers/paper (annotations).md"), "Lite opens the annotation note");
         }
     }
 }

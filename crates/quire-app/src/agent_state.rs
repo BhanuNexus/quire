@@ -27,6 +27,16 @@ use crate::document::{DocId, Document};
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
 pub const TITLE_WIDGET: u64 = 0xFFFF_0000;
+const TITLE_WIDGET_KIND_BITS: u64 = !0xFFFF;
+const TITLE_WIDGET_INDEX_BITS: u64 = 0xFFFF;
+
+const ACTIVITY_DAYS_SHOWN: i64 = 30;
+
+const INBOX_DELAY_AFTER_OPENING: Duration = Duration::from_millis(300);
+const INBOX_DELAY_AFTER_DECIDING: Duration = Duration::from_millis(50);
+const INBOX_DELAY_AFTER_STORE_CHANGE: Duration = Duration::from_millis(200);
+const INBOX_DELAY_AFTER_NOTE_CHANGE: Duration = Duration::from_millis(300);
+const LOADING_POLL: Duration = Duration::from_millis(100);
 
 pub struct Bg<T> {
     rx: Option<Receiver<T>>,
@@ -104,7 +114,8 @@ pub mod activity {
         }
     }
 
-    const GAP_MS: i64 = 10 * 60 * 1000;
+    const LONGEST_PAUSE_IN_A_RUN_MS: i64 = 10 * 60 * 1000;
+    const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
     pub fn runs(entries: Vec<LedgerEntry>) -> Vec<Run> {
         runs_on(entries, "", &std::collections::BTreeMap::new())
@@ -120,7 +131,7 @@ pub mod activity {
                     && match (&e.run, &e.batch) {
                         (Some(run), _) => r.id.as_ref() == Some(run),
                         (None, Some(b)) => r.batch.as_ref() == Some(b),
-                        (None, None) => r.id.is_none() && r.batch.is_none() && e.at - r.end < GAP_MS,
+                        (None, None) => r.id.is_none() && r.batch.is_none() && e.at - r.end < LONGEST_PAUSE_IN_A_RUN_MS,
                     }
             });
             match same {
@@ -151,7 +162,7 @@ pub mod activity {
     }
 
     pub fn load(store: &quire_agent::AgentStore, days: i64) -> Vec<Run> {
-        let since = store.now_ms() - days * 86_400_000;
+        let since = store.now_ms() - days * MS_PER_DAY;
         runs_on(store.log(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }), &store.device().id, &store.device_names())
     }
 
@@ -172,7 +183,7 @@ pub mod activity {
             let mut c = LedgerEntry::new(Actor::agent("mcp:x", "X", Via::McpHttp, "d_gone"), Op::Write, at + 2_000);
             c.run = Some(RunId::new(at));
             let runs = super::runs_on(vec![a, b, c], "d_desk", &names);
-            assert_eq!(runs.len(), 3);
+            assert_eq!(runs.len(), 3, "one client key without a run id, on two devices, is two runs");
             let by: Vec<(&str, &str)> = runs.iter().map(|r| (r.device.as_str(), r.device_name.as_str())).collect();
             assert!(by.contains(&("", "")), "this device: {by:?}");
             assert!(by.contains(&("d_srv", "home server")), "{by:?}");
@@ -198,7 +209,7 @@ pub struct AgentState {
     pub(crate) accept_undo: Vec<AcceptRecord>,
     undo_checked: Option<(DocId, u64)>,
     pub lint: Arc<lint::LintShared>,
-    instructions_dirty: bool,
+    has_unsaved_instruction_edits: bool,
     pub activity: Vec<activity::Run>,
     pub activity_bg: Bg<Vec<activity::Run>>,
     pub activity_loaded: Option<Instant>,
@@ -207,7 +218,7 @@ pub struct AgentState {
 
 impl AgentState {
     pub fn reload_inbox_soon(&mut self) {
-        self.loader.request(Duration::from_millis(50));
+        self.loader.request(INBOX_DELAY_AFTER_DECIDING);
     }
 
     fn warn_only(c: LintCheck, prefs: &quire_agent::lint::LintPrefs) -> bool {
@@ -222,7 +233,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let mut changed = false;
     if !ws.features.agent.started {
         ws.features.agent.started = true;
-        ws.features.agent.loader.request(Duration::from_millis(300));
+        ws.features.agent.loader.request(INBOX_DELAY_AFTER_OPENING);
     }
     if ws.features.agent.watcher.is_none()
         && ws.features.agent.inbox.loaded_at_ms > 0
@@ -231,7 +242,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         ws.features.agent.watcher = AgentWatcher::start(&root).ok();
     }
     if ws.features.agent.watcher.as_ref().is_some_and(AgentWatcher::take) {
-        ws.features.agent.loader.request(Duration::from_millis(200));
+        ws.features.agent.loader.request(INBOX_DELAY_AFTER_STORE_CHANGE);
         if ws.sync_shares_state() {
             ws.sync_nudge();
         }
@@ -281,14 +292,14 @@ fn approve_own_instruction_edits(ws: &mut Workspace) {
         .find(|d| d.path.as_ref().is_some_and(quire_agent::instructions::is_instructions_name))
         .map(|d| (d.is_dirty(), d.text()))
     else {
-        ws.features.agent.instructions_dirty = false;
+        ws.features.agent.has_unsaved_instruction_edits = false;
         return;
     };
     if dirty {
-        ws.features.agent.instructions_dirty = true;
+        ws.features.agent.has_unsaved_instruction_edits = true;
         return;
     }
-    if std::mem::take(&mut ws.features.agent.instructions_dirty)
+    if std::mem::take(&mut ws.features.agent.has_unsaved_instruction_edits)
         && let Some(store) = ws.agent_store()
         && let Some(i) = store.instructions().filter(|i| !i.approved && *i.text == *text)
     {
@@ -302,7 +313,7 @@ fn approve_own_instruction_edits(ws: &mut Workspace) {
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let a = &ws.features.agent;
-    let busy = (a.loader.loading() || a.activity_bg.busy()).then(|| Instant::now() + Duration::from_millis(100));
+    let busy = (a.loader.loading() || a.activity_bg.busy()).then(|| Instant::now() + LOADING_POLL);
     let settle = a
         .review
         .as_ref()
@@ -397,11 +408,11 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
 
 pub fn load_activity(ws: &mut Workspace) {
     if let Some(store) = ws.agent_store().cloned() {
-        ws.features.agent.activity_bg.start(move || activity::load(&store, 30));
+        ws.features.agent.activity_bg.start(move || activity::load(&store, ACTIVITY_DAYS_SHOWN));
     }
 }
 
-fn shift(line: usize, deltas: &[quire_text::LineDelta]) -> usize {
+fn moved_line(line: usize, deltas: &[quire_text::LineDelta]) -> usize {
     let mut l = line;
     for d in deltas {
         if l >= d.start_line + d.old_lines {
@@ -420,7 +431,7 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
         let gen_ = r.generation & 0xFF_FFFF;
         let last = doc.buffer().len_lines().saturating_sub(1);
         for (k, h) in r.hunks.iter().enumerate() {
-            let (s, e) = (shift(h.range_in_current.start as usize, &deltas), shift(h.range_in_current.end as usize, &deltas));
+            let (s, e) = (moved_line(h.range_in_current.start as usize, &deltas), moved_line(h.range_in_current.end as usize, &deltas));
             if e > s {
                 out.push(Decoration::tint(s..e, if h.conflict { Tone::Conflict } else { Tone::Removed }));
                 out.push(Decoration::strike(s..e));
@@ -442,10 +453,13 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
     }
 }
 
+fn proposal_of_title_widget(id: u64) -> Option<usize> {
+    (id & TITLE_WIDGET_KIND_BITS == TITLE_WIDGET).then(|| usize::try_from(id & TITLE_WIDGET_INDEX_BITS).unwrap_or(usize::MAX))
+}
+
 pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     let ActionId { id, .. } = ev.action;
-    if id & 0xFFFF_0000 == TITLE_WIDGET && id >> 32 == 0 {
-        let i = usize::try_from(id & 0xFFFF).unwrap_or(usize::MAX);
+    if let Some(i) = proposal_of_title_widget(id) {
         let target = ws.features.agent.inbox.pending.get(i).map(|p| p.id.clone());
         let path = ws.doc(ev.doc).and_then(|d| d.path.clone());
         if let Some(pid) = target {
@@ -476,7 +490,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
             if quire_agent::instructions::is_instructions_name(p)
                 || ws.features.agent.inbox.pending.iter().any(|x| x.summary().files.contains(p))
             {
-                ws.features.agent.loader.request(Duration::from_millis(300));
+                ws.features.agent.loader.request(INBOX_DELAY_AFTER_NOTE_CHANGE);
             }
         }
         VaultEvent::Removed(p) => {
@@ -486,7 +500,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
                     ws.notify(NoticeLevel::Info, line);
                 }
             }
-            ws.features.agent.loader.request(Duration::from_millis(300));
+            ws.features.agent.loader.request(INBOX_DELAY_AFTER_NOTE_CHANGE);
             if ws.features.agent.review.as_ref().is_some_and(|r| r.path.as_ref() == Some(p)) {
                 ws.reload_review();
             }

@@ -43,7 +43,7 @@ pub fn register_host_factory(f: HostFactory) {
     let _ = FACTORY.set(f);
 }
 
-const POLL: Duration = Duration::from_millis(800);
+const CONSENT_POLL: Duration = Duration::from_millis(800);
 
 #[derive(Default)]
 pub struct McpState {
@@ -116,7 +116,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if let Some(h) = st.host.as_mut()
         && st.next_poll.is_none_or(|t| now >= t)
     {
-        st.next_poll = Some(now + POLL);
+        st.next_poll = Some(now + CONSENT_POLL);
         let pending = h.pending();
         if pending != st.pending {
             st.pending = pending;
@@ -231,7 +231,7 @@ mod tests {
         ws.features.mcp.decide("r1", true).unwrap();
         assert!(ws.features.mcp.pending.is_empty(), "{:?}", ws.features.mcp.pending);
         ws.settings.mcp_http.enabled = false;
-        assert!(tick(&mut ws, t + POLL));
+        assert!(tick(&mut ws, t + CONSENT_POLL));
         assert!(ws.features.mcp.url().is_none());
         assert!(available(&ws, Command::CaptureWebPage));
         assert!(matches!(run(&ws, Command::CaptureWebPage), Some(UiRequest::Feature(Command::CaptureWebPage))));

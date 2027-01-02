@@ -40,6 +40,9 @@ impl Default for OcrState {
 }
 
 const PAGES_AHEAD: usize = 4;
+const FAILURES_BEFORE_A_REST: u32 = 3;
+const REST_AFTER_FAILURES: Duration = Duration::from_mins(10);
+const EMPTY_QUEUE_WAIT: Duration = Duration::from_secs(5);
 
 fn wants(p: &NotePath) -> bool {
     let s = p.as_str().to_ascii_lowercase();
@@ -134,7 +137,7 @@ impl Job for OcrJob {
     }
 
     fn step(&mut self, cx: &JobCx) -> Step {
-        let Some(item) = lock(&self.queue).pop_front() else { return Step::Idle(Duration::from_secs(5)) };
+        let Some(item) = lock(&self.queue).pop_front() else { return Step::Idle(EMPTY_QUEUE_WAIT) };
         let cancel = CancelFlag::new();
         let path = match item {
             Item::Image(p) => p,
@@ -152,7 +155,7 @@ impl Job for OcrJob {
                     Err(quire_ai::engine::EngineError::NotInstalled) => Step::Done,
                     Err(_) => {
                         lock(&self.queue).push_back(Item::Page(req));
-                        self.failed()
+                        self.step_after_failure()
                     }
                 };
             }
@@ -173,7 +176,7 @@ impl Job for OcrJob {
                     pages
                 }
                 Err(quire_ai::engine::EngineError::NotInstalled) => return Step::Done,
-                Err(_) => return self.failed(),
+                Err(_) => return self.step_after_failure(),
             }
         };
         self.failures = 0;
@@ -184,11 +187,11 @@ impl Job for OcrJob {
 }
 
 impl OcrJob {
-    fn failed(&mut self) -> Step {
+    fn step_after_failure(&mut self) -> Step {
         self.failures += 1;
-        if self.failures >= 3 {
+        if self.failures >= FAILURES_BEFORE_A_REST {
             self.failures = 0;
-            return Step::Idle(Duration::from_mins(10));
+            return Step::Idle(REST_AFTER_FAILURES);
         }
         Step::Continue
     }

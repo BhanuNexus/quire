@@ -339,6 +339,9 @@ pub fn plan<'a>(notes: impl IntoIterator<Item = (&'a NotePath, &'a str)>, op: &M
     plan_with_refusals(notes, op).0
 }
 
+const PREVIEW_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+const PREVIEW_POLLS: usize = 2000;
+
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub op: MetaOp,
@@ -487,12 +490,12 @@ impl Workspace {
     }
 
     pub fn meta_preview_wait(&mut self) -> Option<Arc<Vec<FileEdit>>> {
-        for _ in 0..2000 {
+        for _ in 0..PREVIEW_POLLS {
             self.features.meta.poll();
             if let Some(e) = self.features.meta.preview.as_ref().and_then(|p| p.edits.clone()) {
                 return Some(e);
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(PREVIEW_POLL);
         }
         None
     }
@@ -725,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn review_apply_reads_closed_notes_from_disk() {
+    fn applying_reads_closed_notes_from_disk_not_the_index() {
         let mut w = ws(&[("B.md", "---\ntags: [old]\n---\nB\n")]);
         w.meta_preview(MetaOp::RenameTag { from: "old".into(), to: "new".into() });
         w.meta_preview_wait().unwrap();
@@ -736,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn review_a_batch_is_undone_after_a_restart() {
+    fn a_batch_is_undone_after_a_restart() {
         let mut w = ws(&[("A.md", "# A #old\n"), ("B.md", "#old b\n")]);
         w.open_note(&"A.md".into()).unwrap();
         w.meta_preview(MetaOp::RenameTag { from: "old".into(), to: "new".into() });

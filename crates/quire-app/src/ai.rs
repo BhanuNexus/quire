@@ -63,8 +63,11 @@ pub fn on_device(settings: &Settings) -> bool {
     settings.ai_local.on_device()
 }
 
+const MODELS_DIR_ENV: &str = "QUIRE_MODELS_DIR";
+const ENGINE_STATUS_MAX_AGE: Duration = Duration::from_secs(3);
+
 pub fn models_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("QUIRE_MODELS_DIR") {
+    if let Some(d) = std::env::var_os(MODELS_DIR_ENV) {
         return Some(PathBuf::from(d));
     }
     directories::ProjectDirs::from("dev", "Quire", "Quire").map(|d| d.data_dir().join("models"))
@@ -94,8 +97,8 @@ pub fn engine(settings: &Settings) -> Engine {
     static E: OnceLock<Engine> = OnceLock::new();
     let e = E.get_or_init(|| Engine::new(EngineConfig::default()));
     let found = Engine::find_with_source(models_dir().as_deref());
-    let binary = catalog().get(ENGINE_ID).and_then(|en| en.other.get(BINARY_SHA256)).and_then(toml::Value::as_str);
-    let sha256 = found.as_ref().and_then(|(_, src)| src.required_sha256(quire_ai::catalog::bundled_engine_sha256(), binary));
+    let downloaded_sha256 = catalog().get(ENGINE_ID).and_then(|en| en.other.get(BINARY_SHA256)).and_then(toml::Value::as_str);
+    let sha256 = found.as_ref().and_then(|(_, src)| src.required_sha256(quire_ai::catalog::bundled_engine_sha256(), downloaded_sha256));
     let (path, source) = found.map_or((None, None), |(p, s)| (Some(p), Some(s)));
     let cfg = EngineConfig { path, source, sha256, threads: settings.ai_local.threads, ..EngineConfig::default() };
     if e.config() != cfg {
@@ -522,7 +525,7 @@ impl Workspace {
             st.snapshot = Some((Instant::now(), s));
             st.status_rx = None;
         }
-        let stale = st.snapshot.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3));
+        let stale = st.snapshot.as_ref().is_none_or(|(t, _)| t.elapsed() > ENGINE_STATUS_MAX_AGE);
         if stale && st.status_rx.is_none() {
             let e = engine(&self.settings);
             let (tx, rx) = bounded(1);
@@ -651,7 +654,7 @@ mod tests {
         assert!(w.jobs.statuses().iter().all(|j| j.id != "ocr"), "no OCR job");
         assert!(!engine(&w.settings).is_running(), "no engine process");
         w.index().flush_semantic();
-        assert!(w.index().semantic().is_some_and(|sem| sem.embedder_name().contains("latent")));
+        assert!(w.index().semantic().is_some_and(|sem| sem.embedder_name().contains("latent")), "meaning search uses the built-in index");
         assert_eq!(w.settings.ai_local, s.ai_local, "the choices are kept");
 
         w.settings.ai_local.experimental = true;

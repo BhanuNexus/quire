@@ -312,7 +312,7 @@ mod tests {
         assert!(!is_customized(&s, &Action::Command(Command::Bold)));
         s.keys.insert("FutureCommand".into(), vec!["F8".into()]);
         s.keys.insert("Save".into(), vec!["Ctrl+Nope".into(), "Ctrl+Alt+S".into()]);
-        assert_eq!(Keymap::new(&s).keys_of(Command::Save), vec![k("Ctrl+Alt+S")]);
+        assert_eq!(Keymap::new(&s).keys_of(Command::Save), vec![k("Ctrl+Alt+S")], "ids and keys this version can't read are skipped");
     }
 
     #[test]
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn every_default_shortcut_passes_the_conflict_checker() {
         use Command as C;
-        let warned: &[(Command, &str, &str)] = &[
+        let defaults_with_warnings: &[(Command, &str, &str)] = &[
             (C::DailyNote, "Alt+D", "Option"),
             (C::Scratchpad, "Alt+S", "Option"),
             (C::ShowTasks, "Alt+T", "Option"),
@@ -368,10 +368,11 @@ mod tests {
             assert!(km.bindings().len() >= 80, "every default of COMMANDS is bound on {at}: {}", km.bindings().len());
             for (combo, action) in km.bindings() {
                 let Action::Command(cmd) = action else { panic!("the defaults bind no macro") };
+                let is_reserved_elsewhere = |c: &Conflict| matches!(c, Conflict::Reserved { platform: p, .. } if *p != platform);
                 let mut conflicts = km.conflicts(combo, action);
-                conflicts.retain(|c| !matches!(c, Conflict::Reserved { platform: p, .. } if *p != platform));
+                conflicts.retain(|c| !is_reserved_elsewhere(c));
                 let got: Vec<String> = conflicts.iter().map(said).collect();
-                let listed = warned.iter().find(|(c, k, _)| c == cmd && *k == combo.spec());
+                let listed = defaults_with_warnings.iter().find(|(c, k, _)| c == cmd && *k == combo.spec());
                 let want: Vec<String> = listed.map_or_default(|(_, _, w)| vec![(*w).to_string()]);
                 if got != want {
                     wrong.push(format!("{at}: {cmd:?} {}: the checker says {got:?}, the table {want:?}", combo.spec()));
@@ -382,7 +383,7 @@ mod tests {
                 seen.push((*cmd, combo.spec()));
             }
         }
-        for (c, k, _) in warned {
+        for (c, k, _) in defaults_with_warnings {
             if !seen.iter().any(|(sc, sk)| sc == c && sk == k) {
                 wrong.push(format!("{c:?} {k}: no longer a default; take its row out"));
             }
@@ -426,7 +427,7 @@ mod tests {
         assert_eq!(on(&s, Platform::Linux, Command::AddCursorAbove), vec!["Alt+Shift+ArrowUp"], "no key twice");
         let mut t = CommandSettings::default();
         t.keys.insert("Bold".into(), vec!["Ctrl+H".into()]);
-        assert_eq!(on(&t, Platform::Mac, Command::Bold), vec!["Ctrl+H"]);
+        assert_eq!(on(&t, Platform::Mac, Command::Bold), vec!["Ctrl+H"], "only the command that moved gets the platform's key");
     }
 
     #[test]

@@ -11,7 +11,10 @@ use quire_agent::inbox::{InboxItem, LintCheck, StoredItem};
 use quire_agent::instructions::Instructions;
 use quire_agent::{AgentStore, PolicyState, Proposal, ProposalStatus, ProposalSummary};
 
-pub const DIGEST_MS: i64 = 7 * 86_400_000;
+const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+pub const DIGEST_MS: i64 = 7 * MS_PER_DAY;
+const EXPIRE_EVERY: Duration = Duration::from_hours(6);
+const MAX_RESOLVED_SHOWN: usize = 200;
 
 #[derive(Clone, Default)]
 pub struct InboxData {
@@ -263,7 +266,7 @@ impl InboxLoader {
             self.due = None;
             let store = store.clone();
             let resolved = self.want_resolved;
-            let expire = self.last_expire.is_none_or(|t| now.duration_since(t) > Duration::from_hours(6));
+            let expire = self.last_expire.is_none_or(|t| now.duration_since(t) > EXPIRE_EVERY);
             if expire {
                 self.last_expire = Some(now);
             }
@@ -287,7 +290,8 @@ pub fn load(store: &AgentStore, resolved: bool, expire: bool) -> InboxData {
         .into_iter()
         .filter(|p| p.status == ProposalStatus::Pending)
         .collect();
-    let resolved = if resolved { store.archived_proposals().iter().take(200).map(Proposal::summary).collect() } else { Vec::new() };
+    let resolved =
+        if resolved { store.archived_proposals().iter().take(MAX_RESOLVED_SHOWN).map(Proposal::summary).collect() } else { Vec::new() };
     store.refresh();
     InboxData {
         pending,
@@ -336,7 +340,7 @@ mod tests {
         assert_eq!(data.badge(&|_| false), 4);
         store.update_device_state(|s| s.digest_seen = 1_793_000_000_000).unwrap();
         let seen = load(&store, false, false);
-        assert!(!seen.digest_due());
+        assert!(!seen.digest_due(), "checks just looked at wait for next week's digest");
         assert_eq!(seen.badge(&|_| false), 3);
         store.update_device_state(|s| s.digest_seen = 0).unwrap();
         assert_eq!(proposal_fingerprint(&data.pending[0]), InboxItem::Proposal(data.pending[0].summary()).fingerprint());
