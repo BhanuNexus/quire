@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Claims and the contradiction finder (`docs/design/0.9.md` §C.5), a Preview that is
-//! off until the person turns it on (Settings → AI).
-//!
-//! While the person is idle, the job goes through changed passages: their
-//! claims come from the cache or one model request each; new claims are
-//! compared with their nearest claims elsewhere, and the model judges each
-//! new pair once. Cloud requests count against a daily cap. Pairs judged a
-//! contradiction (or a strong tension) become Inbox items; an item whose
-//! claim was edited away is resolved.
 
 use quire_base::dates::{self, Date};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,20 +20,15 @@ use quire_vault::{ContentHash, NotePath, Vault};
 use super::TrustShared;
 use crate::jobs::{Budget, DailyCap, Job, JobCx, Needs, Step};
 
-/// What the claims job is doing, for Settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimsStatus {
-    /// Model requests today (extraction and judging).
     pub requests_today: u32,
-    /// Passages waiting.
     pub waiting: usize,
     pub claims: usize,
     pub contradictions: usize,
-    /// Why it stopped, if it did.
     pub note: Option<String>,
 }
 
-/// One passage to go through.
 #[derive(Debug, Clone)]
 struct Passage {
     path: NotePath,
@@ -53,7 +39,6 @@ struct Passage {
     raw: bool,
 }
 
-/// A note is in a raw (sources) zone: never the subject of a contradiction.
 fn is_raw(agent: &quire_agent::AgentStore, path: &NotePath) -> bool {
     agent.policy().zones.iter().any(|z| {
         z.role == quire_agent::policy::ZoneRole::Raw && {
@@ -64,14 +49,12 @@ fn is_raw(agent: &quire_agent::AgentStore, path: &NotePath) -> bool {
     })
 }
 
-/// Notes marked as replaced or past their `valid_until`.
 fn retired(props: &std::collections::BTreeMap<String, Value>, today: Date) -> bool {
     let get = |k: &str| props.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).and_then(|(_, v)| v.as_str().map(str::to_string));
     get("superseded_by").is_some_and(|s| !s.trim().is_empty())
         || get("valid_until").and_then(|d| quire_intel::stale::parse_date(&d)).is_some_and(|d| d < today)
 }
 
-/// How many passages the first run would send: (passages, not yet cached).
 pub fn estimate(vault: &Vault, notes: &[(NotePath, String)], model: &str) -> (usize, usize) {
     let cache = ClaimCache::new(vault.clone(), &claims::extractor_key(model));
     let mut total = 0;
@@ -90,14 +73,11 @@ pub fn estimate(vault: &Vault, notes: &[(NotePath, String)], model: &str) -> (us
 pub struct ClaimsJob {
     shared: Arc<TrustShared>,
     cap: DailyCap,
-    /// Notes gone through, at this version.
     done: HashMap<NotePath, ContentHash>,
     queue: VecDeque<Passage>,
-    /// Claims of each passage last time (for the timeline's events).
     previous: HashMap<(NotePath, usize), Vec<Claim>>,
     index: ClaimIndex,
     judges: Option<(String, JudgeCache)>,
-    /// Claim vectors were made with this semantic index version.
     vectors_of: u64,
     model_name: String,
 }
@@ -123,7 +103,6 @@ impl ClaimsJob {
         }
     }
 
-    /// Take one request from today's cap (cloud models only).
     fn take_call(&mut self, model: &dyn ChatModel, cap: u32) -> bool {
         if model.locality() != Locality::Cloud {
             return true;
@@ -135,7 +114,6 @@ impl ClaimsJob {
         ok
     }
 
-    /// Queue the passages of notes that changed since last time.
     fn refill(&mut self, cx: &JobCx) {
         let notes: Vec<(NotePath, String)> = cx.index.read().map_or_default(|ix| {
             ix.paths()
@@ -158,7 +136,6 @@ impl ClaimsJob {
             }
             Self::resolve_gone(cx, &p, &src);
         }
-        // Notes that went away.
         let live: HashSet<NotePath> = cx.index.read().map_or_default(|ix| ix.paths().into_iter().collect());
         let gone: Vec<NotePath> = self.done.keys().filter(|p| !live.contains(*p)).cloned().collect();
         for p in gone {
@@ -170,7 +147,6 @@ impl ClaimsJob {
         self.status(|s| s.waiting = waiting);
     }
 
-    /// Contradictions about `path` whose claim is no longer in it are resolved.
     fn resolve_gone(cx: &JobCx, path: &NotePath, src: &str) {
         let inbox = cx.agent.inbox();
         for s in inbox.stored() {
@@ -189,7 +165,6 @@ impl ClaimsJob {
         (!v.iter().all(|x| *x == 0.0)).then_some(v)
     }
 
-    /// The claims of one passage: cached, or one model request (and one retry).
     fn extract(&mut self, cx: &JobCx, model: &dyn ChatModel, cap: u32, p: &Passage) -> Result<Option<Vec<Claim>>, String> {
         let cache = ClaimCache::new(cx.vault.clone(), &claims::extractor_key(model.name()));
         if let Some(c) = cache.get(&p.hash) {
@@ -205,7 +180,6 @@ impl ClaimsJob {
                 return Ok(Some(found));
             }
         }
-        // Two unreadable replies: remember "none" so it isn't asked again.
         cache.put(&p.hash, &[])?;
         Ok(Some(Vec::new()))
     }
@@ -226,7 +200,6 @@ impl ClaimsJob {
             }
         };
         self.status(|s| s.note = None);
-        // The passage's text in its note: offsets of claim spans move with it.
         let src = cx.index.read().ok().and_then(|ix| ix.source(&p.path).map(str::to_string)).unwrap_or_default();
         let body_at = src.get(p.start..p.end.min(src.len())).and_then(|b| {
             let body = p.text.split_once('\n').map_or(p.text.as_str(), |(_, b)| b);
@@ -276,7 +249,6 @@ impl ClaimsJob {
         Step::Continue
     }
 
-    /// Judge a pair (cached); raise it if it disagrees. False when the cap is reached.
     fn judge(&mut self, cx: &JobCx, model: &dyn ChatModel, cap: u32, a: &ClaimRef, b: &ClaimRef) -> bool {
         let key = contradict::judge_key(model.name());
         if self.judges.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -334,7 +306,6 @@ impl ClaimsJob {
         let key = (p.path.clone(), p.start);
         let before = self.previous.insert(key, claims.to_vec());
         let Some(before) = before else {
-            // First time this session: the cache's view is the baseline.
             return;
         };
         let (added, removed) = timeline::changes(&before, claims);
@@ -365,7 +336,6 @@ fn keep_seen(cx: &JobCx, events: &[Seen]) {
     }
 }
 
-/// (context sentence, title, modified date) of a claim for the judge.
 fn side(ix: &quire_index::Index, c: &ClaimRef) -> (String, String, String) {
     let src = ix.source(&c.path).unwrap_or_default();
     let ctx_start = src[..c.span.0.min(src.len())].rfind("\n\n").map_or(0, |i| i + 2);
@@ -396,7 +366,6 @@ impl Job for ClaimsJob {
             return Step::Idle(Duration::from_secs(5));
         };
         if model.name() != self.model_name {
-            // Another model: its own cache; start over.
             self.model_name = model.name().to_string();
             *self = Self {
                 shared: Arc::clone(&self.shared),
@@ -407,7 +376,6 @@ impl Job for ClaimsJob {
         }
         let version = self.shared.semantic_version.load(Ordering::Acquire);
         if version != self.vectors_of {
-            // A rebuilt semantic index: claim vectors are made again.
             self.vectors_of = version;
             self.index = ClaimIndex::default();
             self.done.clear();
@@ -436,14 +404,11 @@ mod tests {
         serde_json::json!([{"text": text, "source_span": span, "subject": subject, "polarity": "positive"}]).to_string()
     }
 
-    /// The scripted-model fixture: exactly the expected Inbox
-    /// item, and no second request on a cache hit.
     #[test]
     fn finds_a_contradiction_once_and_caches() {
         let v = Vault::in_memory(&[
             ("Plan.md", "# Plan\n\nThe launch date is March 2027 for the new app.\n"),
             ("Update.md", "# Update\n\nThe launch date is June 2027 for the new app.\n"),
-            // Other topics, so the built-in embedder learns which words matter.
             ("Bread.md", "# Bread\n\nSourdough bread needs flour, water and a slow rise.\n"),
             ("Garden.md", "# Garden\n\nTomatoes need sun, water and a stake in the garden.\n"),
             ("Cars.md", "# Cars\n\nThe car engine needs oil and a long road trip.\n"),
@@ -464,7 +429,6 @@ mod tests {
             user_active: Arc::new(AtomicBool::new(false)),
             cancel: quire_intel::chat::CancelFlag::new(),
         };
-        // Notes in path order: Bread, Cars, Garden (no claims), Plan, Update, then the judge.
         let script = ScriptedChat::texts([
             "[]".to_string(),
             "[]".to_string(),
@@ -494,11 +458,9 @@ mod tests {
         let mut quotes = [a.quote.as_str(), b.quote.as_str()];
         quotes.sort_unstable();
         assert_eq!(quotes, ["The launch date is June 2027 for the new app.", "The launch date is March 2027 for the new app."]);
-        // Everything again from scratch: all from the caches, no request.
         let mut again = ClaimsJob::new(Arc::clone(&shared));
         let quiet = Arc::new(ScriptedChat::texts(Vec::<String>::new()));
         shared.set_chat(Some(Arc::clone(&quiet) as Arc<dyn ChatModel>));
-        // Same model name: the scripted one is called "Scripted" too.
         for _ in 0..20 {
             if matches!(again.step(&cx), Step::Idle(_)) && again.queue.is_empty() {
                 break;
@@ -506,7 +468,6 @@ mod tests {
         }
         assert!(quiet.requests().is_empty(), "cache hits make no request");
         assert_eq!(agent.inbox().stored().len(), 1, "the same item, not a second one");
-        // Edited away: resolved.
         svc.upsert("Update.md".into(), "# Update\n\nWe haven't picked a date.\n".into());
         svc.flush_semantic();
         shared.set_semantic(svc.semantic(), svc.semantic_version());

@@ -1,25 +1,3 @@
-//! Sync's record on this device: a checkpoint, a journal of what changed
-//! since, and the merge bases in pack files (`docs/design/0.14-sync-speed.md` §3.2, §3.3).
-//! Format: `docs/formats/sync-state.md`.
-//!
-//! One folder per engine state, beside where Quire 0.13 kept one JSON
-//! file: `.quire/sync/state.d/` (`state-partial.d/`, `state-shared.d/`).
-//!
-//! * A **commit** writes nothing when nothing changed; otherwise it flushes
-//!   the pack it appended to, then appends one journal line naming what
-//!   changed. Data first, then the record that names it, each flushed.
-//! * The journal is folded into a new checkpoint once it passes a quarter
-//!   of the checkpoint (at least 256 KiB).
-//! * **Opening** takes the highest checkpoint that parses and its journal
-//!   lines while each one's hash holds. Only then are leftovers tidied (a
-//!   torn journal tail, pack bytes past what the record names, files it
-//!   doesn't name). A folder that can't be read is an error; a damaged one
-//!   is kept aside and sync starts afresh, saying so.
-//! * A 0.13 `state.json` is **migrated** once (and again if an older Quire
-//!   wrote a newer one meanwhile: the older file wins).
-//!
-//! Only the process holding the [`super::SyncLock`] writes here.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -32,21 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use super::sync_dir;
 
-/// The layout of checkpoints and journal lines this build writes.
 const FORMAT: u32 = 1;
-/// A pack is closed for appends past this size (small in tests, so they
-/// see several).
 const PACK_LIMIT: u64 = if cfg!(test) { 4 * 1024 } else { 16 * 1024 * 1024 };
-/// The journal is folded into a checkpoint past this size (or a quarter
-/// of the checkpoint, if larger).
 const JOURNAL_MIN: u64 = if cfg!(test) { 2 * 1024 } else { 256 * 1024 };
 
-/// What sync says when its record can't be read now.
 fn cant_read(path: &Path, e: &std::io::Error) -> String {
     format!("Couldn't read what sync did last ({}): {e}", path.display())
 }
 
-/// What sync says when it started afresh over a damaged record.
 fn started_afresh(aside: &Path) -> String {
     format!(
         "Sync's record of what it last did on this device was damaged, so it started afresh (the old record is kept as “{}” until a folder is next locked). Nothing is deleted; a note that differs from the synced version is kept next to it as a copy, like “Plan (2).md”.",
@@ -54,8 +25,6 @@ fn started_afresh(aside: &Path) -> String {
     )
 }
 
-/// What sync says when part of its record was damaged and it went on
-/// from what was good.
 fn went_back(aside: &Path) -> String {
     format!(
         "Part of sync's record of what it last did on this device was damaged (kept as “{}”), so sync went on from the part before it. Nothing is deleted; a note that differs from the synced version is kept next to it as a copy, like “Plan (2).md”.",
@@ -69,17 +38,11 @@ const OLDER_RAN_ONCE: &str = "Sync found a newer record left by an older Quire (
 
 const OLDER_RUNS: &str = "An older Quire (0.13 or earlier) also syncs this vault on this device, so each of them starts sync afresh and keeps changed notes as copies. Update every Quire on this device (the app and `quire-cli`) together.";
 
-// ------------------------------------------------------------------ faults
-
 #[cfg(test)]
 thread_local! {
-    /// Tests: the disk step that fails (counting down to 0), and whether a
-    /// failure is a crash (every later step fails too, and a write stops
-    /// half-way).
     static FAULT: std::cell::Cell<(Option<usize>, bool, bool)> = const { std::cell::Cell::new((None, false, false)) };
 }
 
-/// One step that touches the disk; `Err` when a test says it fails.
 #[cfg(test)]
 fn step() -> std::io::Result<()> {
     FAULT.with(|f| {
@@ -108,8 +71,6 @@ const fn step() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Tests: whether the fault that just fired was a crash (a write then
-/// stops half-way).
 #[cfg(test)]
 fn crashed() -> bool {
     FAULT.with(|f| f.get().2)
@@ -120,25 +81,19 @@ const fn crashed() -> bool {
     false
 }
 
-/// Tests: make step `n` (0 first) fail, as a crash or an error; `None` clears it.
 #[cfg(test)]
 pub(super) fn inject(n: Option<usize>, crash: bool) {
     FAULT.with(|f| f.set((n, crash, false)));
 }
 
-/// Tests: whether the fault set by [`inject`] fired.
 #[cfg(test)]
 pub(super) fn fault_fired() -> bool {
     FAULT.with(|f| f.get().0.is_none())
 }
 
-/// Tests: what a power cut keeps. Each file this module appended to has the
-/// length last flushed (`sync_data`), and a file made since its folder was
-/// last flushed has no entry in it yet.
 #[cfg(test)]
 #[derive(Default)]
 struct Disk {
-    /// path → (bytes flushed, folder entry flushed)
     files: BTreeMap<PathBuf, (u64, bool)>,
 }
 
@@ -147,7 +102,6 @@ thread_local! {
     static DISK: std::cell::RefCell<Disk> = std::cell::RefCell::default();
 }
 
-/// Open `path` to append to it (made if missing).
 fn open_append(path: &Path) -> std::io::Result<File> {
     #[cfg(test)]
     {
@@ -159,8 +113,6 @@ fn open_append(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
-/// Tests: a power cut now. Every file is cut back to what was flushed, and
-/// a file whose folder entry wasn't flushed is gone; the fault is cleared.
 #[cfg(test)]
 pub(super) fn power_cut() {
     inject(None, false);
@@ -204,7 +156,6 @@ fn folder_flushed(dir: &Path) {
 fn write_all(f: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(e) = step() {
         if crashed() {
-            // A crash in the middle of a write: part of it landed.
             f.write_all(&bytes[..bytes.len() / 2])?;
         }
         return Err(e);
@@ -225,7 +176,6 @@ fn sync_data(f: &File, path: &Path) -> std::io::Result<()> {
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     step()?;
     quire_base::fs::write_atomic(path, bytes, quire_base::fs::Options::STATE)?;
-    // Flushed, renamed and its folder flushed (Options::STATE).
     #[cfg(test)]
     flushed(path, Some(bytes.len() as u64), true);
     Ok(())
@@ -254,8 +204,6 @@ fn set_len(path: &Path, len: u64) -> std::io::Result<()> {
     OpenOptions::new().write(true).open(path)?.set_len(len)
 }
 
-/// Flush a folder's list of files, so a file made or removed in it stays
-/// so after a power cut (Unix; Windows has no such call).
 fn sync_folder(dir: &Path) -> std::io::Result<()> {
     step()?;
     #[cfg(unix)]
@@ -275,7 +223,6 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
-/// `path` with `.unreadable` added, or `-2`, `-3`… after it if taken.
 fn aside_name(path: &Path) -> PathBuf {
     let base = format!("{}.unreadable", path.display());
     (1..10_000)
@@ -284,18 +231,14 @@ fn aside_name(path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(base))
 }
 
-// ------------------------------------------------------------------ framing
-
 fn sha256_hex(s: &str) -> String {
     quire_base::enc::sha256_hex(s.as_bytes())
 }
 
-/// One journal line: `{"h":"<SHA-256 of d>","d":<d>}` and a newline.
 fn frame(d: &str) -> String {
     format!("{{\"h\":\"{}\",\"d\":{d}}}\n", sha256_hex(d))
 }
 
-/// The `d` of a line (without its newline) whose hash holds.
 fn unframe(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("{\"h\":\"")?;
     let (h, rest) = rest.split_at_checked(64)?;
@@ -303,14 +246,12 @@ fn unframe(line: &str) -> Option<&str> {
     (sha256_hex(d) == h).then_some(d)
 }
 
-/// What a checkpoint file holds.
 enum Checkpoint {
     Good(Box<Body>),
     Damaged,
     Newer,
 }
 
-/// A checkpoint file: `{"format":1,"h":"…","d":<body>}` and a newline.
 fn checkpoint_bytes(body: &Body) -> Result<Vec<u8>, String> {
     let d = serde_json::to_string(body).map_err(|e| e.to_string())?;
     Ok(format!("{{\"format\":{FORMAT},\"h\":\"{}\",\"d\":{d}}}\n", sha256_hex(&d)).into_bytes())
@@ -331,29 +272,20 @@ fn parse_checkpoint(bytes: &[u8]) -> Checkpoint {
     }
 }
 
-// ------------------------------------------------------------------ the record
-
-/// Where a base's record is: pack number, offset, length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Place(u32, u64, u32);
 
-/// Everything a checkpoint holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Body {
     state: SyncState,
-    /// When every note was last read again (Unix ms; 0: never).
     #[serde(default)]
     verified_at: i64,
-    /// The packs and how much of each the record names.
     #[serde(default)]
     packs: BTreeMap<u32, u64>,
-    /// Where each base's text is.
     #[serde(default)]
     places: BTreeMap<Print, Place>,
-    /// SHA-256 of the 0.13 `state.json` this record was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     migrated_from: Option<String>,
-    /// How many times an older Quire's newer `state.json` replaced this record.
     #[serde(default, skip_serializing_if = "is_zero")]
     older_runs: u32,
 }
@@ -363,8 +295,6 @@ const fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// One journal line's change: the entries that changed (`null`: removed),
-/// and the other parts whole when they changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Delta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -445,8 +375,6 @@ impl Delta {
     }
 }
 
-/// The note texts `state` needs kept: every base, kept copy and left copy
-/// of a note (attachments keep only a print; an empty text needs no record).
 pub(super) fn live_prints(state: &SyncState) -> BTreeSet<Print> {
     let empty = Print::of("");
     let notes = state
@@ -457,14 +385,10 @@ pub(super) fn live_prints(state: &SyncState) -> BTreeSet<Print> {
     notes.filter(|(p, b)| !is_attachment(p) && *b != empty).map(|(_, b)| b).collect()
 }
 
-// ------------------------------------------------------------------ packs
-
 fn pack_name(n: u32) -> String {
     format!("bases-{n:06}.pack")
 }
 
-/// A record: `u32 length | print | codec | bytes`, the length of `bytes`
-/// little-endian; codec 0 raw, 1 deflate.
 fn encode_record(p: Print, text: &str) -> Vec<u8> {
     let raw = text.as_bytes();
     let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -481,7 +405,6 @@ fn encode_record(p: Print, text: &str) -> Vec<u8> {
     out
 }
 
-/// The text in a whole record, if it is `p`'s.
 fn decode_record(rec: &[u8], p: &Print) -> Option<String> {
     let len = usize::try_from(u32::from_le_bytes(rec.get(..4)?.try_into().ok()?)).ok()?;
     if rec.get(4..36)? != p.0 || rec.len() != 37 + len {
@@ -500,24 +423,16 @@ fn decode_record(rec: &[u8], p: &Print) -> Option<String> {
     (Print::of(&text) == *p).then_some(text)
 }
 
-/// The packs of one state folder, shared by the engine (as its [`Bases`])
-/// and the [`Journal`] that commits them.
 #[derive(Debug)]
 struct Packs {
     dir: PathBuf,
     places: BTreeMap<Print, Place>,
-    /// Bytes in each pack (named or appended since).
     lens: BTreeMap<u32, u64>,
-    /// The pack appended to.
     active: u32,
-    /// Packs appended to since the last commit, still to be flushed.
     touched: BTreeSet<u32>,
-    /// A pack file was made since the last commit (its folder entry is flushed too).
     made: bool,
-    /// A damaged record was found (told once).
     damaged: bool,
     told: bool,
-    /// The active pack, open for appending (kept across puts).
     open: Option<(u32, File)>,
 }
 
@@ -557,8 +472,6 @@ impl Packs {
         Ok(text)
     }
 
-    /// `p`'s record is damaged: it names nothing now, so the text is
-    /// written again if it comes back.
     fn lost(&mut self, p: &Print) {
         self.damaged = true;
         self.places.remove(p);
@@ -583,7 +496,6 @@ impl Packs {
         }
         let res = match self.open.as_mut() {
             Some((_, f)) => match f.metadata() {
-                // Bytes this process didn't name (a failed append): start a new pack.
                 Ok(m) if m.len() != at => Err(std::io::Error::other("pack length changed")),
                 Ok(_) => write_all(f, &rec),
                 Err(e) => Err(e),
@@ -592,9 +504,6 @@ impl Packs {
         };
         if let Err(e) = res {
             self.open = None;
-            // When part of it landed, that part is past what any record
-            // names: later records go to a new pack. When nothing did (a
-            // full disk refusing the write), the same pack is tried again.
             if std::fs::metadata(&path).is_ok_and(|m| m.len() != at) {
                 self.lens.entry(self.active).or_insert(0);
                 self.active = self.lens.keys().next_back().map_or(1, |n| n + 1);
@@ -608,10 +517,7 @@ impl Packs {
         Ok(())
     }
 
-    /// Flush what was appended since the last commit.
     fn flush(&mut self) -> Result<(), String> {
-        // Each pack leaves the list only once flushed: a failure keeps it,
-        // and every one after it, for the next try.
         for n in self.touched.clone() {
             let path = self.path(n);
             let f = OpenOptions::new().append(true).open(&path).map_err(|e| e.to_string());
@@ -627,15 +533,12 @@ impl Packs {
         Ok(())
     }
 
-    /// Copy pack `n`'s live records to the active pack (a new one if `n`
-    /// is it). A record that is damaged is dropped (its base is missing).
     fn compact(&mut self, n: u32) -> Result<(), String> {
         if n == self.active {
             self.active = self.lens.keys().next_back().map_or(1, |m| m + 1);
         }
         let moving: Vec<Print> = self.places.iter().filter(|(_, pl)| pl.0 == n).map(|(p, _)| *p).collect();
         for p in moving {
-            // Its place moves only once the copy landed.
             match self.read(&p)? {
                 Some(text) => self.append(p, &text)?,
                 None => {
@@ -647,7 +550,6 @@ impl Packs {
         Ok(())
     }
 
-    /// Live bytes per pack.
     fn live_bytes(&self) -> BTreeMap<u32, u64> {
         let mut out = BTreeMap::new();
         for Place(n, _, len) in self.places.values() {
@@ -657,7 +559,6 @@ impl Packs {
     }
 }
 
-/// The merge bases of one state folder (see [`Bases`]). Clones share the packs.
 #[derive(Debug, Clone)]
 pub(super) struct PackBases(Arc<Mutex<Packs>>);
 
@@ -682,7 +583,6 @@ impl PackBases {
         })))
     }
 
-    /// A notice once, when a damaged base was found.
     pub(super) fn take_notice(&self) -> Option<String> {
         let mut p = self.lock();
         (p.damaged && !p.told).then(|| {
@@ -706,28 +606,18 @@ impl Bases for PackBases {
     }
 }
 
-// ------------------------------------------------------------------ the journal
-
-/// One engine state's record on disk (see the module docs).
 #[derive(Debug)]
 pub(super) struct Journal {
     dir: PathBuf,
-    /// The checkpoint's number; 0 before the first one is written.
     generation: u32,
-    /// What the last commit wrote.
     committed: Body,
     log_len: u64,
     checkpoint_len: u64,
-    /// The journal may end in a partly written line: fold it into a
-    /// checkpoint at the next commit rather than append after it.
     broken: bool,
-    /// Packs the record no longer names whose delete failed: tried again
-    /// at each commit.
     unremoved: BTreeSet<u32>,
     bases: PackBases,
 }
 
-/// What [`Journal::open`] gives a session.
 #[derive(Debug)]
 pub(super) struct Opened {
     pub(super) journal: Journal,
@@ -736,8 +626,6 @@ pub(super) struct Opened {
     pub(super) notices: Vec<String>,
 }
 
-/// The state folder of the 0.13 state file `name` (`state.json` →
-/// `state.d`).
 pub(super) fn state_dir(root: &Path, name: &str) -> PathBuf {
     sync_dir(root).join(format!("{}.d", name.trim_end_matches(".json")))
 }
@@ -750,13 +638,11 @@ fn journal_name(n: u32) -> String {
     format!("journal-{n:06}.jsonl")
 }
 
-/// The number in `<prefix><6 digits><suffix>`.
 fn numbered(name: &str, prefix: &str, suffix: &str) -> Option<u32> {
     let n = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
     (n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
 }
 
-/// What a state folder holds, as found.
 #[derive(Debug, Default)]
 struct Found {
     body: Body,
@@ -764,26 +650,15 @@ struct Found {
     log_len: u64,
     checkpoint_len: u64,
     notices: Vec<String>,
-    /// The journal had a bad line before good ones: write a checkpoint now.
     refold: bool,
-    /// Files the record doesn't name, and lengths to cut files back to:
-    /// tidied only once the record was accepted.
     stale: Vec<PathBuf>,
     cut: Vec<(PathBuf, u64)>,
-    /// Damaged files to keep aside (renamed).
     aside: Vec<PathBuf>,
-    /// The folder held checkpoints, none of which parses.
     all_damaged: bool,
-    /// It held any checkpoint at all.
     any_checkpoint: bool,
 }
 
-/// Read the state folder `dir` without changing anything. `Ok(None)`: no
-/// folder.
 fn read_dir(dir: &Path) -> Result<Option<Found>, String> {
-    // A file gone between the listing and its read: a checkpoint being
-    // rotated by the process that syncs (a look from `sync status` while it
-    // runs). Read again; never answer with an empty record for it.
     for _ in 0..10 {
         match read_dir_once(dir) {
             Err(e) if e == VANISHED => {}
@@ -793,7 +668,6 @@ fn read_dir(dir: &Path) -> Result<Option<Found>, String> {
     read_dir_once(dir)
 }
 
-/// [`read_dir_once`] found a file gone that it had just listed.
 const VANISHED: &str = "a file of the record went away while it was read";
 
 fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
@@ -847,11 +721,9 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
     if let Some(aside) = found.aside.first() {
         found.notices.push(went_back(&aside_name(aside)));
     }
-    // The journal of that checkpoint, line by line while each holds.
     let jpath = dir.join(journal_name(g));
     let bytes = match std::fs::read(&jpath) {
         Ok(b) => b,
-        // Rotated meanwhile (its checkpoint is gone too): read again.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.join(checkpoint_name(g)).exists() => return Err(VANISHED.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(cant_read(&jpath, &e)),
@@ -873,13 +745,10 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
         let later =
             lines[i + 1..].iter().any(|l| l.ends_with(b"\n") && std::str::from_utf8(&l[..l.len() - 1]).ok().and_then(unframe).is_some());
         if later {
-            // Damage, not a crash: what follows can't be trusted to build
-            // on what is lost. Kept aside; the state up to here is used.
             found.aside.push(jpath.clone());
             found.notices.push(went_back(&aside_name(&jpath)));
             found.refold = true;
         } else {
-            // A crash's torn last line: cut it off.
             found.cut.push((jpath, at as u64));
         }
         break;
@@ -902,8 +771,6 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
     Ok(Some(found))
 }
 
-/// Read a 0.13 state file's bytes: its state and bases, or a fresh one
-/// with a notice when it is damaged (the file is kept aside first).
 fn read_013(path: &Path, bytes: &[u8], bases: &mut dyn Bases) -> Result<(SyncState, Option<String>), String> {
     if let Ok(old) = serde_json::from_slice::<quire_sync::bases::State13>(bytes) {
         return Ok((old.into_state(bases)?, None));
@@ -913,10 +780,6 @@ fn read_013(path: &Path, bytes: &[u8], bases: &mut dyn Bases) -> Result<(SyncSta
 }
 
 impl Journal {
-    /// Open the record of the 0.13 state file `name` (`state.json`,
-    /// `state-partial.json`, `state-shared.json`) for a sync session:
-    /// migrate it if it is there, else open its folder, else start afresh.
-    /// An error when it can't be read now: nothing is written then.
     pub(super) fn open(root: &Path, name: &str) -> Result<Opened, String> {
         let legacy = sync_dir(root).join(name);
         let dir = state_dir(root, name);
@@ -927,22 +790,17 @@ impl Journal {
         }
     }
 
-    /// Open the state folder `dir` (no 0.13 file beside it).
     fn open_dir(dir: PathBuf) -> Result<Opened, String> {
         let Some(mut found) = read_dir(&dir)? else { return Ok(Self::fresh(&dir, Vec::new())) };
         if found.all_damaged {
-            // Kept aside whole (a rename: packs included), and a fresh start.
             let aside = aside_name(&dir);
             rename(&dir, &aside).map_err(|e| format!("Couldn't keep the damaged {} aside: {e}", dir.display()))?;
             return Ok(Self::fresh(&dir, vec![started_afresh(&aside)]));
         }
         if !found.any_checkpoint {
-            // Never committed (a first pass or a migration that stopped
-            // before its checkpoint): nothing in it is named.
             remove_dir_all(&dir).map_err(|e| e.to_string())?;
             return Ok(Self::fresh(&dir, Vec::new()));
         }
-        // Accepted: now tidy.
         for p in &found.aside {
             if p.exists() {
                 rename(p, &aside_name(p)).map_err(|e| e.to_string())?;
@@ -992,20 +850,16 @@ impl Journal {
         Opened { journal, state: SyncState::default(), bases, notices }
     }
 
-    /// A 0.13 state file is here (`docs/design/0.14-sync-speed.md` §3.7).
     fn migrate(dir: &Path, legacy: &Path, bytes: &[u8]) -> Result<Opened, String> {
         let hash = quire_base::enc::sha256_hex(bytes);
         let mut older_runs = 0;
         if let Some(found) = read_dir(dir)? {
             if found.body.migrated_from.as_deref() == Some(hash.as_str()) && !found.all_damaged && found.any_checkpoint {
-                // A crash after the checkpoint and before the old file went.
                 remove_file(legacy).map_err(|e| e.to_string())?;
                 sync_folder(&sync_dir_of(legacy)).map_err(|e| e.to_string())?;
                 return Self::open_dir(dir.to_path_buf());
             }
             if found.any_checkpoint {
-                // Written later by an older Quire (a downgrade and back, or
-                // two versions syncing here): the old file wins.
                 older_runs = found.body.older_runs + 1;
             }
             remove_dir_all(dir).map_err(|e| format!("Couldn't clear {}: {e}", dir.display()))?;
@@ -1033,24 +887,16 @@ impl Journal {
         Ok(opened)
     }
 
-    /// The record last committed: when every note was last read again.
     pub(super) const fn verified_at(&self) -> i64 {
         self.committed.verified_at
     }
 
-    /// Commit `state` (see the module docs), with `verified_at`. `locked`
-    /// says whether a note path is in a locked folder now: when the last
-    /// committed record kept the text of a note there and `state` no
-    /// longer does (its delete was sent, or the scrub cleared it), the
-    /// text leaves every pack in this commit (`docs/design/0.11-secure.md`).
-    /// Returns whether anything was written.
     pub(super) fn commit(&mut self, state: &SyncState, verified_at: i64, locked: &dyn Fn(&str) -> bool) -> Result<bool, String> {
         self.retry_removals();
         let live = live_prints(state);
         let purging = self.locked_prints_dropped(&live, locked) || self.moved_into_a_locked_folder(state, &live);
         let mut packs = self.bases.lock();
         packs.places.retain(|p, _| live.contains(p));
-        // Nothing new: nothing written, and nothing copied to find that out.
         if !purging
             && packs.touched.is_empty()
             && verified_at == self.committed.verified_at
@@ -1059,11 +905,6 @@ impl Journal {
         {
             return Ok(false);
         }
-        // Compaction: a pack mostly dead (not the one appended to). On a
-        // purge, every pack with any dead bytes, the one appended to
-        // included: none may keep that text, nor an older version of it,
-        // nor the text of a note deleted earlier
-        // (docs/design/0.14-sync-speed.md §3.2).
         let live_bytes = packs.live_bytes();
         let due: BTreeSet<u32> = packs
             .lens
@@ -1095,8 +936,6 @@ impl Journal {
         if delta.is_empty() && gone.is_empty() {
             return Ok(false);
         }
-        // A purge is a checkpoint: older journal lines would otherwise keep
-        // the locked note's print and stamp until the next fold.
         if purging || self.generation == 0 || self.broken || self.log_len > JOURNAL_MIN.max(self.checkpoint_len / 4) {
             self.checkpoint(body)?;
         } else {
@@ -1107,7 +946,6 @@ impl Journal {
                 self.checkpoint(body)?;
             }
         }
-        // Packs the record no longer names: gone now, or at the next commit.
         self.unremoved.extend(gone);
         self.retry_removals();
         if purging {
@@ -1116,8 +954,6 @@ impl Journal {
         Ok(true)
     }
 
-    /// Whether the last committed record kept the text of a note in a
-    /// locked folder that `live` no longer has.
     fn locked_prints_dropped(&self, live: &BTreeSet<Print>, locked: &dyn Fn(&str) -> bool) -> bool {
         let empty = Print::of("");
         let st = &self.committed.state;
@@ -1128,11 +964,6 @@ impl Journal {
             .any(|(path, b)| b != empty && !is_attachment(path) && !live.contains(&b) && locked(path))
     }
 
-    /// Whether this commit drops a note's text and starts tracking an
-    /// encrypted file the last record didn't have: a plain note moved into
-    /// a folder that was already locked (the move writes `….md.qenc` there
-    /// and removes the plain file, whose path is not a locked one). Not
-    /// every dropped text: that would rewrite the active pack on each edit.
     fn moved_into_a_locked_folder(&self, state: &SyncState, live: &BTreeSet<Print>) -> bool {
         let empty = Print::of("");
         let old = &self.committed.state;
@@ -1144,21 +975,12 @@ impl Journal {
         new_qenc && old.files.values().any(|t| t.base != empty && !is_attachment(&t.path) && !live.contains(&t.base))
     }
 
-    /// Delete the packs the record no longer names; a failure is tried
-    /// again at the next commit (and the next open deletes them too).
     fn retry_removals(&mut self) {
         let named = &self.committed.packs;
         let dir = &self.dir;
         self.unremoved.retain(|n| !named.contains_key(n) && remove_file(&dir.join(pack_name(*n))).is_err());
     }
 
-    /// What sync kept aside as damaged holds texts nothing reads any more:
-    /// a purge deletes it, so it never keeps a locked note's text. For each
-    /// of the three records (`state`, `state-partial`, `state-shared`),
-    /// whichever this one is: a 0.13 file kept aside
-    /// (`state.json.unreadable`, `-2`…) is deleted, and so are the packs of a
-    /// folder kept aside (`state.d.unreadable…`); its checkpoints and
-    /// journals hold prints only and stay for a look.
     fn purge_aside(&self) {
         let Some(parent) = self.dir.parent() else { return };
         let names = ["state", "state-partial", "state-shared"];
@@ -1195,8 +1017,6 @@ impl Journal {
             Ok(())
         })();
         if let Err(e) = res {
-            // Part of the line may be there: the next commit writes a
-            // checkpoint instead of appending after it.
             self.broken = true;
             return Err(format!("Couldn't save what sync did in {}: {e}", path.display()));
         }
@@ -1204,7 +1024,6 @@ impl Journal {
         Ok(())
     }
 
-    /// Write `body` as the next checkpoint, then remove the older pair.
     fn checkpoint(&mut self, body: Body) -> Result<(), String> {
         let next = self.generation + 1;
         let bytes = checkpoint_bytes(&body)?;
@@ -1214,7 +1033,6 @@ impl Journal {
         if self.generation == 0
             && let Some(parent) = self.dir.parent()
         {
-            // A new record folder: its entry in `.quire/sync/` is flushed too.
             sync_folder(parent).map_err(|e| format!("Couldn't save what sync did in {}: {e}", parent.display()))?;
         }
         let old = self.generation;
@@ -1240,12 +1058,8 @@ fn sync_dir_of(legacy: &Path) -> PathBuf {
     legacy.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
-/// The engine state as last committed for the 0.13 state file `name`, for
-/// a look (`sync status`, history): nothing is changed, migrated or tidied.
-/// A fresh state when there is none or it can't be read.
 pub(super) fn peek(root: &Path, name: &str) -> SyncState {
     if let Ok(bytes) = std::fs::read(sync_dir(root).join(name)) {
-        // Not migrated yet, or written by an older Quire since: it wins.
         return serde_json::from_slice::<quire_sync::bases::State13>(&bytes)
             .ok()
             .and_then(|s| s.into_state(&mut quire_sync::MemoryBases::default()).ok())
@@ -1254,10 +1068,6 @@ pub(super) fn peek(root: &Path, name: &str) -> SyncState {
     read_dir(&state_dir(root, name)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
 }
 
-/// Write the record of the 0.13 state file `name` back as Quire 0.13 kept
-/// it, beside its folder, so the next pass migrates it once (the perf
-/// job's migration row, `docs/design/0.14-sync-speed.md` §2). Its size in
-/// bytes.
 #[cfg(feature = "bench-hooks")]
 pub(super) fn write_013(root: &Path, name: &str) -> Result<usize, String> {
     let o = Journal::open(root, name)?;
@@ -1268,7 +1078,6 @@ pub(super) fn write_013(root: &Path, name: &str) -> Result<usize, String> {
     Ok(bytes.len())
 }
 
-/// Whether the record for the 0.13 state file `name` exists (in either form).
 pub(super) fn exists(root: &Path, name: &str) -> bool {
     sync_dir(root).join(name).exists() || state_dir(root, name).exists()
 }
@@ -1286,15 +1095,11 @@ pub(super) fn gone(path: &Path, removed: std::io::Result<()>) -> Result<(), Stri
     }
 }
 
-/// Rename the record of `from` to `to` (a selection set or cleared), in
-/// whichever form it is.
 pub(super) fn rename_record(root: &Path, from: &str, to: &str) -> Result<(), String> {
     let dir = sync_dir(root);
     if !exists(root, from) {
         return Ok(());
     }
-    // A record left under the new name (an older Quire's, or one from
-    // before a selection was set and cleared) is not this one's: it goes.
     remove_file(&dir.join(to)).map_err(|e| e.to_string())?;
     remove_dir_all(&state_dir(root, to)).map_err(|e| e.to_string())?;
     if dir.join(from).exists() {
@@ -1306,7 +1111,6 @@ pub(super) fn rename_record(root: &Path, from: &str, to: &str) -> Result<(), Str
     Ok(())
 }
 
-/// Tests: the text of every whole record in every pack of `name`'s record.
 #[cfg(test)]
 pub(super) fn pack_texts(root: &Path, name: &str) -> Vec<String> {
     let mut out = Vec::new();

@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The citation check (`docs/design/0.9.md` §C.3): drift and, when asked, verify.
-//!
-//! The job finds the notes that cite others (`quire:cite` footnotes), and
-//! checks a note again whenever it, or a note it cites, changes. A quote
-//! that drifted or was lost becomes a `CitationDrift` item in the Inbox;
-//! one found again resolves it. "Check citations" also asks the AI model
-//! whether each cited passage supports the sentence citing it (`no` raises
-//! `VerifyFailed`); without a model only a weak word overlap is pointed out,
-//! in the note and never in the Inbox.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -23,39 +14,29 @@ use quire_vault::{ContentHash, NotePath, Vault};
 use super::TrustShared;
 use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 
-/// What the check found for one footnote.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CiteCheck {
     pub citation: Citation,
-    /// The cited note, when it resolves.
     pub target: Option<NotePath>,
     pub anchor: Option<Anchor>,
     pub status: AnchorStatus,
-    /// What the cited lines say now (drifted), or the quote's text.
     pub now: Option<String>,
-    /// Few words in common with the sentence citing it (offline hint).
     pub weak: bool,
-    /// The model's verdict, after "Check citations".
     pub support: Option<(Support, String)>,
 }
 
 impl CiteCheck {
-    /// Worth the person's attention in the note.
     pub fn flagged(&self) -> bool {
         !self.status.holds() || self.weak || matches!(self.support, Some((Support::No | Support::Partly, _)))
     }
 }
 
-/// History versions searched for an anchor's old text.
 const HISTORY_LOOKUP: usize = 20;
 
-/// The note at `version`, from its history.
 pub fn old_text(vault: &Vault, path: &NotePath, version: &ContentHash) -> Option<String> {
     vault.history(path).iter().take(HISTORY_LOOKUP).filter_map(|s| vault.read_snapshot(s).ok()).find(|t| ContentHash::of(t) == *version)
 }
 
-/// Check every citation of `path` (its text `src`). `source` gives a
-/// note's current text and `resolve` a wikilink's note.
 pub fn check_note(
     vault: &Vault,
     path: &NotePath,
@@ -101,7 +82,6 @@ pub fn check_note(
     out
 }
 
-/// Keep the Inbox in step with a note's checks.
 pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &[CiteCheck], previous: &[CiteCheck]) {
     let inbox = agent.inbox();
     for c in checks {
@@ -124,7 +104,6 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
             None => {}
         }
     }
-    // Footnotes that went away take their findings with them.
     let live: HashSet<String> = checks.iter().filter_map(|c| c.anchor.as_ref()).map(|a| format!("{}#{}", a.path, a.quote)).collect();
     for p in previous {
         let Some(a) = &p.anchor else { continue };
@@ -139,17 +118,12 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
     }
 }
 
-/// Notes scanned for footnotes per step.
 const SCAN_CHUNK: usize = 400;
 
-/// The drift check (`citations`).
 pub struct CitationsJob {
     shared: Arc<TrustShared>,
-    /// Paths still to scan for footnotes on the first run.
     scan: Option<Vec<NotePath>>,
-    /// Cited note → notes citing it.
     cited_by: HashMap<NotePath, HashSet<NotePath>>,
-    /// Notes with footnotes.
     citing: HashSet<NotePath>,
     queue: VecDeque<NotePath>,
 }
@@ -202,7 +176,6 @@ impl Job for CitationsJob {
             return Step::Done;
         }
         let resolve = |target: &str, from: &NotePath| cx.index.read().ok().and_then(|ix| ix.resolve(target, Some(from)));
-        // First run: find the notes that cite, once the index has loaded.
         if self.scan.is_none() {
             let paths = cx.index.read().map_or_default(|ix| ix.paths());
             if paths.is_empty() {
@@ -224,7 +197,6 @@ impl Job for CitationsJob {
             }
             return Step::Continue;
         }
-        // Changes since last time: the note itself and the notes citing it.
         let changed: Vec<NotePath> = self.shared.drift_changed.lock().map_or_default(|mut q| q.drain(..).collect());
         for p in changed {
             let src = cx.index.read().ok().and_then(|ix| ix.source(&p).map(str::to_string));
@@ -239,14 +211,12 @@ impl Job for CitationsJob {
             if self.citing.contains(&p) {
                 self.enqueue(&p);
             }
-            // In path order, not the set's hash order.
             let mut citing: Vec<NotePath> = self.cited_by.get(&p).cloned().unwrap_or_default().into_iter().collect();
             citing.sort();
             for c in citing {
                 self.enqueue(&c);
             }
         }
-        // "Check citations": this note now, with the model when there is one.
         let asked = self.shared.check_now.lock().map_or_default(|mut v| std::mem::take(&mut *v));
         let (path, verify) = match asked.into_iter().next() {
             Some(p) => (p, true),
@@ -260,7 +230,6 @@ impl Job for CitationsJob {
         let model: Option<Arc<dyn ChatModel>> = if verify { self.shared.chat() } else { None };
         let checks = check_note(&cx.vault, &path, &src, &resolve, &source, model.as_deref(), &cx.cancel);
         let previous = self.shared.citations.lock().ok().and_then(|m| m.get(&path).cloned()).unwrap_or_default();
-        // Keep earlier verdicts while the passage is unchanged.
         let checks: Vec<CiteCheck> = checks
             .into_iter()
             .map(|mut c| {
@@ -326,7 +295,6 @@ mod tests {
         assert_eq!(checks[0].status, AnchorStatus::Exact);
         assert_eq!(checks[0].support, Some((Support::No, "different".into())));
         assert!(model.requests()[0].messages[0].text().contains("Undo is cheap with ropes."));
-        // Into the Inbox and out again.
         let agent = quire_agent::AgentStore::open(
             &v,
             quire_agent::DeviceInfo { id: "d".into(), name: "D".into() },
@@ -347,7 +315,6 @@ mod tests {
             .collect();
         sync_inbox(&agent, &path, &ok, &drifted);
         assert!(agent.inbox().stored().is_empty(), "both resolved");
-        // A note that's gone: lost.
         let gone = |_: &NotePath| None;
         assert_eq!(check_note(&v, &path, &answer, &resolve, &gone, None, &cancel)[0].status, AnchorStatus::Lost);
     }

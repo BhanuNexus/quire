@@ -1,8 +1,3 @@
-//! `VaultStore` on the vault manifest: what a pass opens, the
-//! compare-and-swap by hash, a listing error with a warm manifest, an
-//! unreadable note, and the verify pass.
-//! See `docs/design/0.14-sync-speed.md` §3.1 and §3.6.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,8 +10,6 @@ use quire_vault::{FileStat, NotePath, Storage, Vault, VaultError};
 
 use super::*;
 
-/// A vault's storage with its reads counted (the "note files opened"
-/// budget) and faults on demand.
 struct Probe {
     inner: Arc<dyn Storage>,
     reads: AtomicUsize,
@@ -75,8 +68,6 @@ impl Storage for Probe {
     }
 }
 
-/// Far ahead of every file time, so nothing written by a test counts as
-/// racy (the manifest hashes a file again within 2 s of its time).
 fn later() -> Clock {
     Arc::new(|| SystemTime::now() + Duration::from_hours(1))
 }
@@ -135,7 +126,6 @@ fn an_idle_pass_opens_no_note_and_a_changed_one_is_read_once() {
     a.put("pic.png", "not really a png");
     a.pass().unwrap();
     b.pass().unwrap();
-    // B wrote what it received: the manifest hashes its own writes once more.
     b.pass().unwrap();
     a.pass().unwrap();
     a.probe.reads();
@@ -148,15 +138,10 @@ fn an_idle_pass_opens_no_note_and_a_changed_one_is_read_once() {
     a.put("Notes/07.md", "note 7, longer now\n");
     let r = a.pass().unwrap();
     assert_eq!(r.pushed, 1);
-    // One read by the manifest's scan (its size changed) and one by sync
-    // for the text it sends.
     assert_eq!(a.probe.reads(), 2);
     let r = b.pass().unwrap();
     assert_eq!(r.pulled, 1);
     assert_eq!(b.get("Notes/07.md").as_deref(), Some("note 7, longer now\n"));
-    // Receiving opens the note three times: its old text (changed here?),
-    // the check that no unsynced file is in the way, and the write's
-    // compare-and-swap. Only that note.
     assert_eq!(b.probe.reads(), 3);
     a.pass().unwrap();
     b.pass().unwrap();
@@ -175,13 +160,10 @@ fn an_edit_that_kept_its_time_and_size_merges_on_the_second_pass() {
     a.pass().unwrap();
     b.pass().unwrap();
     b.pass().unwrap();
-    // On B, an edit that keeps the file's size and time (a tool that
-    // restores times, a coarse clock).
     let p = b.root.join("Plan.md");
     let t = std::fs::metadata(&p).unwrap().modified().unwrap();
     std::fs::write(&p, "one\ntwo\nTHREE\n").unwrap();
     std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(t).unwrap();
-    // A changes another line.
     a.put("Plan.md", "ONE\ntwo\nthree\n");
     a.pass().unwrap();
     let first = b.pass();
@@ -203,8 +185,6 @@ fn a_write_refused_by_a_hidden_edit_corrects_the_manifest() {
     let t = std::fs::metadata(&p).unwrap().modified().unwrap();
     std::fs::write(&p, "ONE\n").unwrap();
     std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(t).unwrap();
-    // The engine writes without reading first: refused, and the row learns
-    // the bytes on disk, so the next pass reads the note.
     assert!(LocalStore::write(&mut a.store, "Plan.md", "from sync\n").is_err());
     assert!(LocalStore::write(&mut a.store, "Plan.md", "from sync\n").is_err(), "still refused in this pass");
     assert_eq!(a.get("Plan.md").as_deref(), Some("ONE\n"));
@@ -222,7 +202,6 @@ fn a_listing_error_with_a_warm_manifest_still_stops() {
     a.pass().unwrap();
     b.pass().unwrap();
     a.store.manifest().flush().unwrap();
-    // The vault can't be listed now; the manifest still has every row.
     a.probe.fail_list.store(true, Ordering::SeqCst);
     let e = a.pass().unwrap_err();
     assert!(e.contains("the drive went away"), "{e}");
@@ -244,7 +223,6 @@ fn an_unreadable_note_is_skipped_and_named_while_the_rest_syncs() {
     a.pass().unwrap();
     b.pass().unwrap();
     b.pass().unwrap();
-    // On B, Secret.md changes and then can't be read.
     b.put("Secret.md", "one\ntwo\nthree on B\n");
     *b.probe.fail_read.lock().unwrap() = Some(NotePath::new("Secret.md"));
     a.put("Other.md", "other, edited\n");
@@ -259,12 +237,10 @@ fn an_unreadable_note_is_skipped_and_named_while_the_rest_syncs() {
     assert!(r.skipped.iter().any(|(p, why)| p == "Secret.md" && why.starts_with(UNREADABLE)), "{r:?}");
     let told = skipped_notice("Secret.md", &r.skipped[0].1);
     assert!(told.contains("can't be read on this computer"), "{told}");
-    // Every pass names it, and sends nothing for it.
     let r = b.pass().unwrap();
     assert!(r.pushed == 0 && b.store.unreadable().len() == 1);
     a.pass().unwrap();
     assert_eq!(a.get("Secret.md").as_deref(), Some("one on A\ntwo\n"), "not sent as deleted");
-    // Readable again: both edits meet.
     *b.probe.fail_read.lock().unwrap() = None;
     b.pass().unwrap();
     b.pass().unwrap();
@@ -283,7 +259,6 @@ fn a_verify_pass_finds_a_change_that_kept_its_time_and_size() {
     std::fs::write(va.join("Plan.md"), "one\n").unwrap();
     sync_create_at(&va, &SyncTarget::Folder(shared), "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    // Wait out the manifest's racy window, so the file's row is trusted.
     std::thread::sleep(Duration::from_millis(2100));
     sync_once_at(&va).unwrap();
     let p = va.join("Plan.md");
@@ -295,8 +270,6 @@ fn a_verify_pass_finds_a_change_that_kept_its_time_and_size() {
     assert!(journal::Journal::open(&va, "state.json").unwrap().journal.verified_at() > 0);
 }
 
-/// Every record of every pack under `.quire/sync/` (aside folders
-/// included), raw and decoded, holds `needle`.
 fn packs_hold(root: &Path, needle: &str) -> bool {
     let mut found = false;
     let mut todo = vec![root.join(".quire/sync")];
@@ -321,9 +294,6 @@ fn packs_hold(root: &Path, needle: &str) -> bool {
     found || names.iter().any(|n| journal::pack_texts(root, n).iter().any(|t| t.contains(needle)))
 }
 
-/// A folder locked between two real passes: the pass that sends the plain
-/// notes' deletes leaves none of their text in any pack
-/// (`docs/design/0.11-secure.md`, the promise kept by `docs/design/0.14-sync-speed.md` §3.2).
 #[test]
 fn locking_a_folder_leaves_no_plain_text_in_the_packs_after_a_real_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -336,7 +306,6 @@ fn locking_a_folder_leaves_no_plain_text_in_the_packs_after_a_real_pass() {
     }
     sync_create_at(&va, &SyncTarget::Folder(shared), "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    // A second version of each: the first is now dead bytes in a pack.
     for i in 0..5 {
         std::fs::write(va.join(format!("Journal/{i}.md")), format!("secret day {i}, second\n")).unwrap();
     }
@@ -349,10 +318,6 @@ fn locking_a_folder_leaves_no_plain_text_in_the_packs_after_a_real_pass() {
     assert!(packs_hold(&va, "plain note 3"));
 }
 
-/// A file that became unreadable without changing its size or time (a
-/// permission taken away): the scan trusts its row, so only applying an
-/// incoming revision finds out. That note is skipped and named; the pass
-/// finishes and later revisions arrive.
 #[test]
 fn an_unreadable_file_with_a_trusted_row_is_skipped_not_retried_forever() {
     let dir = tempfile::tempdir().unwrap();
@@ -372,7 +337,6 @@ fn an_unreadable_file_with_a_trusted_row_is_skipped_not_retried_forever() {
     assert!(r.skipped.iter().any(|(p, why)| p == "Locked away.md" && why.starts_with(UNREADABLE)), "{r:?}");
     assert_eq!(b.store.unreadable().len(), 1, "named in the status");
     assert_eq!(std::fs::read_to_string(b.root.join("Locked away.md")).unwrap(), "one\n", "never written over");
-    // Readable again: it arrives.
     *b.probe.fail_read.lock().unwrap() = None;
     b.pass().unwrap();
     assert_eq!(b.get("Locked away.md").as_deref(), Some("one, edited on A\n"));
@@ -387,9 +351,6 @@ fn an_overdue_verify_runs_whatever_the_last_pass_did() {
     assert!(!verify_due(true, day - 1, 0));
 }
 
-/// With the app workspace's manifest, sync's daily verify leaves the
-/// Markdown notes to the workspace's own (each note read once a day); a
-/// session of its own (`sync once`) reads every file it tracks.
 #[test]
 fn a_shared_manifest_leaves_the_notes_to_the_workspace_verify() {
     let tracked = ["Plan.md", "Notes/Day.MD", "logo.png", "Journal/Day.md.qenc", ".quire/shared/vault.toml"];
@@ -401,9 +362,6 @@ fn a_shared_manifest_leaves_the_notes_to_the_workspace_verify() {
     assert_eq!(shared, [".quire/shared/vault.toml", "Journal/Day.md.qenc", "logo.png"]);
 }
 
-/// A device whose sync can't reach the other devices (a `sync once` cron
-/// offline): its verify counts once the vault was rehashed, so the next
-/// run doesn't read the whole vault again.
 #[test]
 fn a_verify_counts_even_when_the_pass_fails_after_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -413,7 +371,6 @@ fn a_verify_counts_even_when_the_pass_fails_after_it() {
     std::fs::write(va.join("Plan.md"), "one\n").unwrap();
     sync_create_at(&va, &SyncTarget::Folder(shared.clone()), "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    // The sync folder goes away: passes fail after their scan.
     std::fs::rename(&shared, dir.path().join("Shared, unplugged")).unwrap();
     assert!(sync_verify_at(&va).is_err());
     let verified = journal::Journal::open(&va, "state.json").unwrap().journal.verified_at();
@@ -423,7 +380,6 @@ fn a_verify_counts_even_when_the_pass_fails_after_it() {
     assert_eq!(journal::Journal::open(&va, "state.json").unwrap().journal.verified_at(), verified, "not verified again");
 }
 
-/// The daily verify rehashes the notes sync tracks, not every file.
 #[test]
 fn a_verify_reads_only_the_files_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
@@ -441,9 +397,6 @@ fn a_verify_reads_only_the_files_it_is_given() {
     assert_eq!(a.store.list().unwrap(), ["A.md", "B.md", "film.mov"]);
 }
 
-/// A synced note moved into a folder that is already locked: the move
-/// writes its encrypted file there and removes the plain one. The pass that
-/// sends that delete leaves none of its text in any pack.
 #[test]
 fn a_note_moved_into_a_locked_folder_leaves_no_plain_text_in_the_packs() {
     let dir = tempfile::tempdir().unwrap();
@@ -460,8 +413,6 @@ fn a_note_moved_into_a_locked_folder_leaves_no_plain_text_in_the_packs() {
     sync_create_at(&va, &SyncTarget::Folder(shared), "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
     assert!(packs_hold(&va, "secret diary"));
-    // What moving it into the locked folder does on disk: the encrypted
-    // file appears there, the plain one goes.
     std::fs::write(va.join("Journal/Diary.md.qenc"), b"QENC encrypted bytes of the diary").unwrap();
     std::fs::remove_file(va.join("Diary.md")).unwrap();
     sync_once_at(&va).unwrap();
@@ -469,9 +420,6 @@ fn a_note_moved_into_a_locked_folder_leaves_no_plain_text_in_the_packs() {
     assert!(packs_hold(&va, "plain note 2"));
 }
 
-/// A note sync receives reaches the index through the shared manifest,
-/// without a scan or the file watcher; the watcher's report of the same
-/// bytes, or a scan finding them, changes nothing more.
 #[test]
 fn a_note_sync_writes_reaches_the_index_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -486,7 +434,6 @@ fn a_note_sync_writes_reaches_the_index_once() {
     index.flush();
     assert_eq!(index.read().search("syncedword", 5).len(), 1, "taken in without the watcher");
     let version = index.version();
-    // The watcher's event for the same write, then a scan.
     let p = NotePath::new("Notes/Received.md");
     b.store.manifest().observed(&p, b"# Received\nsyncedword here\n");
     b.store.manifest().scan().unwrap();

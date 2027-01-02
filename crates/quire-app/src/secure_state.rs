@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.11 security in the workspace: locked folders (docs/design/0.11-secure.md)
-//! and the vault's "AI off" switch.
-//!
-//! Locked notes never enter the vault index (`Vault::notes` leaves them out
-//! and the index service drops them). While a folder is unlocked its notes
-//! are searchable through a second, in-memory index kept here and dropped
-//! on lock. Keys live in the vault's key ring (memory only), and in the OS
-//! keychain only when the person asks for "unlock automatically on this
-//! computer".
-//!
-//! State lives in `ws.features.secure`.
 
 use quire_base::dates;
 use std::collections::HashMap;
@@ -26,97 +15,47 @@ use crate::decor::StatusItem;
 use crate::document::Document;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// Argon2id settings for new locked folders (fast ones in unit tests).
 const KDF: Kdf = if cfg!(test) { Kdf::TEST } else { Kdf::DEFAULT };
 
-/// What a background conversion finished with.
 enum Done {
-    Locked {
-        folder: String,
-        recovery: Option<String>,
-        remember: bool,
-        conflicts: usize,
-    },
-    Unlocked {
-        folder: String,
-        id: String,
-    },
-    Rekeyed {
-        folder: String,
-        recovery: Option<String>,
-        remembered: bool,
-    },
-    Failed {
-        folder: String,
-        error: String,
-        recovery: Option<String>,
-        what: Conversion,
-    },
-    /// Not the end: a key change wrote its key file, and its new recovery
-    /// key is shown now, before any file is encrypted again.
-    KeyReady {
-        folder: String,
-        recovery: String,
-        remembered: bool,
-    },
+    Locked { folder: String, recovery: Option<String>, remember: bool, conflicts: usize },
+    Unlocked { folder: String, id: String },
+    Rekeyed { folder: String, recovery: Option<String>, remembered: bool },
+    Failed { folder: String, error: String, recovery: Option<String>, what: Conversion },
+    KeyReady { folder: String, recovery: String, remembered: bool },
 }
 
-/// Which conversion a job runs (for what to say when it stops).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Conversion {
     Lock,
     UnlockForGood,
-    /// A key change; `begun` once the key file has the new key.
-    ChangeKey {
-        begun: bool,
-    },
+    ChangeKey { begun: bool },
 }
 
 struct Job {
     label: String,
-    /// The folder being converted. While it runs, this process's own
-    /// rewrites of its files are not read back as changes made elsewhere.
     folder: String,
     what: Conversion,
     rx: Receiver<Done>,
 }
 
-/// The workspace's security state.
 #[derive(Default)]
 pub struct SecureState {
-    /// Search over the notes of unlocked locked folders. In memory only.
     locked_index: Option<Index>,
-    /// Bumped when `locked_index` changes (UI caches).
     pub locked_version: u64,
     building: Option<Receiver<Index>>,
-    /// Open locked notes as last put in `locked_index` (path → revision).
     indexed: HashMap<NotePath, u64>,
-    /// The person's last input (keys, mouse); with typing, what idle is measured from.
     last_input: Option<Instant>,
     job: Option<Job>,
-    /// Shown once after a folder is locked: (folder, recovery key).
     recovery: Option<(String, lock::zeroize::Zeroizing<String>)>,
-    /// AI-off as last applied to the chat model and embedder.
     ai_off_applied: bool,
-    /// Idle locking waits until then (a folder kept unlocked because a note
-    /// in it couldn't be saved).
     idle_retry: Option<Instant>,
-    /// Folders asked to lock while a drawing in them had edits not yet
-    /// written: they lock once the editors have saved (and since when).
     lock_waiting: Vec<(String, Instant)>,
-    /// The person chose to quit although notes in locked folders can't be
-    /// saved; and the window should close now.
     quit_confirmed: bool,
     quit_now: bool,
-    /// The locked folders, read at most once a second (sidebar rows).
-    /// The pass over a newly opened vault (one listing, off the UI thread).
     opening: Option<Receiver<Opened>>,
-    /// "Agent connections…": the Agents tab opens on its Connections view.
     pub show_connections: bool,
-    /// [`ai_off`], as last read.
     ai_cache: std::cell::Cell<Option<(Instant, bool)>>,
-    /// 0.12: links between plain notes and notes of unlocked folders, by
-    /// (vault index version, `locked_version`). Memory only.
     cross: overlay::CrossCache,
 }
 
@@ -127,24 +66,15 @@ impl std::fmt::Debug for SecureState {
 }
 
 impl SecureState {
-    /// Apply the AI switch again at the next check (settings changed).
     pub(crate) const fn reapply_ai_switch(&mut self) {
         self.ai_off_applied = false;
     }
 }
 
-/// This device's record of the vault's locked folders
-/// (`<config>/vaults/<key>/locked-folders.json`), kept outside the vault so
-/// nobody who only reaches the vault can change it.
 pub fn local_record(root: &std::path::Path) -> Option<std::path::PathBuf> {
     quire_agent::approval::default_state_dir(root).map(|d| d.join(lock::LOCAL_RECORD))
 }
 
-/// Open the vault at `root`, remembering its locked folders on this device.
-///
-/// A locked folder whose key file disappears stays locked
-/// (docs/formats/locked-folders.md#remembered-locked-folders). Use it
-/// wherever a vault on disk is opened to be written.
 pub fn open_vault(root: &std::path::Path) -> Result<Vault, String> {
     #[expect(clippy::disallowed_methods, reason = "this is the gate: it opens the vault, then remembers its locked folders")]
     let v = Vault::open_local(root).map_err(|e| e.to_string())?;
@@ -152,10 +82,6 @@ pub fn open_vault(root: &std::path::Path) -> Result<Vault, String> {
     Ok(v)
 }
 
-/// [`open_vault`] for the app, before its first frame: the records of the
-/// vault's locked folders are applied at once, without listing the vault;
-/// checking them against the disk waits for a background pass
-/// ([`vault_opened`]). Until then every recorded folder counts as locked.
 pub(crate) fn open_vault_now(root: &std::path::Path) -> Result<Vault, String> {
     #[expect(
         clippy::disallowed_methods,
@@ -166,13 +92,11 @@ pub(crate) fn open_vault_now(root: &std::path::Path) -> Result<Vault, String> {
     Ok(v)
 }
 
-/// What the background pass over a newly opened vault found.
 struct Opened {
     states: Vec<LockedFolderState>,
     left: Vec<lock::PlainLeft>,
 }
 
-/// What to tell the person about a locked folder whose key file is missing.
 pub fn key_missing_text(folder: &str) -> String {
     format!(
         "{folder}/ is locked, but its key file ({}) is missing or was renamed. Quire keeps it locked and writes nothing plain there. \
@@ -181,10 +105,6 @@ pub fn key_missing_text(folder: &str) -> String {
     )
 }
 
-/// What to tell the person about an unfinished unlock for good.
-///
-/// Its key file has the `unlocking` name, and this process isn't running
-/// that conversion: until it does, nothing plain is written there.
 pub fn unlock_unfinished_text(folder: &str) -> String {
     format!(
         "Unlocking {folder}/ for good didn't finish, so its notes can't be saved yet. Run “Stop locking a folder…” on it again to finish \
@@ -194,19 +114,14 @@ pub fn unlock_unfinished_text(folder: &str) -> String {
     )
 }
 
-/// The keychain entry of a folder's key ("unlock automatically").
 fn keychain_name(root: &std::path::Path, id: &str) -> String {
     format!("locked-folder:{}:{id}", quire_agent::approval::vault_key(root))
 }
 
-/// Whether secrets go to a real OS keychain (not the private-file fallback,
-/// which would leave the key next to the vault it opens).
 pub fn system_keychain() -> bool {
     crate::secrets::store().kind() == "system keychain"
 }
 
-/// Whether AI is off for the open vault (agent policy `ai = "off"`), read
-/// from the policy at most once a second (the UI asks every frame).
 pub fn ai_off(ws: &Workspace) -> bool {
     let cache = &ws.features.secure.ai_cache;
     if let Some((at, off)) = cache.get()
@@ -219,14 +134,10 @@ pub fn ai_off(ws: &Workspace) -> bool {
     off
 }
 
-/// Whether AI is off for the open vault, as last applied (each tick and
-/// when the vault opens): for checks that can't read the policy.
 pub(crate) const fn ai_off_applied(ws: &Workspace) -> bool {
     ws.features.secure.ai_off_applied
 }
 
-/// Save a note of a locked folder over what it last read (`base`): the
-/// editor's compare-and-swap, through the folder's key.
 pub(crate) fn save_locked(vault: &Vault, path: &NotePath, base: &str, text: &str) -> quire_vault::Result<bool> {
     if !vault.exists(path) {
         vault.write(path, text)?;
@@ -235,8 +146,6 @@ pub(crate) fn save_locked(vault: &Vault, path: &NotePath, base: &str, text: &str
     vault.write_if(path, Some(base), text)
 }
 
-/// Export writes to `Exports/` in the vault, unencrypted: refused for a
-/// note of a locked folder, with the reason. Returns whether it refused.
 pub(crate) fn refuse_export(ws: &mut Workspace) -> bool {
     let locked =
         ws.active_doc().and_then(|d| d.path.clone()).is_some_and(|p| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&p).is_some()));
@@ -249,9 +158,6 @@ pub(crate) fn refuse_export(ws: &mut Workspace) -> bool {
     locked
 }
 
-/// Writing help (summarize, rewrite…) through an AI provider on a locked
-/// note: refused, with the reason, so its text never reaches the provider.
-/// The offline assistant is fine. Returns whether it refused.
 pub(crate) fn refuse_ai_for_active(ws: &mut Workspace) -> bool {
     let locked =
         ws.active_doc().and_then(|d| d.path.clone()).is_some_and(|p| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&p).is_some()));
@@ -262,8 +168,6 @@ pub(crate) fn refuse_ai_for_active(ws: &mut Workspace) -> bool {
     locked && provider
 }
 
-/// A note in a locked folder a link names (names aren't secret): for links
-/// to locked notes, which the vault index doesn't hold.
 pub(crate) fn resolve_locked(ws: &Workspace, target: &str) -> Option<NotePath> {
     let vault = ws.vault.as_ref()?;
     let notes: Vec<NotePath> = vault.locked_folders().iter().flat_map(|f| vault.locked_notes(&f.folder.path)).collect();
@@ -275,55 +179,40 @@ pub(crate) fn resolve_locked(ws: &Workspace, target: &str) -> Option<NotePath> {
 }
 
 impl Workspace {
-    /// Every locked folder of the vault and whether it is unlocked.
     pub fn locked_folders(&self) -> Vec<LockedFolderState> {
         self.vault.as_ref().map_or_default(Vault::locked_folders)
     }
 
-    /// The locked folder `path` is in (by plain or stored name).
     pub fn locked_folder_of(&self, path: &NotePath) -> Option<lock::LockedFolder> {
         let plain = lock::plain_name(path).unwrap_or_else(|| path.clone());
         self.vault.as_ref()?.locked_folder(&plain)
     }
 
-    /// The locked folder `path` is in, from the folders this process knows
-    /// are locked ([`lock::Known`], kept in memory: cheap enough for every
-    /// row of the sidebar, and never a walk of the vault). It learns of a
-    /// folder when it is opened (records first, then the disk, in the
-    /// background), locked, unlocked for good, or when a key file arrives.
     pub fn locked_folder_cached(&self, path: &NotePath) -> Option<String> {
         self.vault.as_ref()?.known_locked().folder_of(path.as_str())
     }
 
-    /// The locked folders this process knows of and whether each is
-    /// unlocked (no walk of the vault; see [`Self::locked_folder_cached`]).
     pub fn known_locked_folders(&self) -> Vec<(String, bool)> {
         let Some(v) = &self.vault else { return Vec::new() };
         v.known_locked().folders().into_iter().map(|k| (k.folder.clone(), v.keys().is_unlocked(&k.folder))).collect()
     }
 
-    /// Whether the background pass over the vault just opened is still running.
     pub fn locked_pass_pending(&self) -> bool {
         self.features.secure.opening.is_some()
     }
 
-    /// Whether `folder` is a locked folder (cached as [`Self::locked_folder_cached`]).
     pub fn is_locked_folder(&self, folder: &str) -> bool {
         self.locked_folder_cached(&NotePath::new(format!("{folder}/x"))).is_some_and(|f| f == folder)
     }
 
-    /// Whether `folder` is unlocked here.
     pub fn is_unlocked(&self, folder: &str) -> bool {
         self.vault.as_ref().is_some_and(|v| v.keys().is_unlocked(folder))
     }
 
-    /// The person did something (a key, a click): idle locking counts from here.
     pub fn note_user_activity(&mut self) {
         self.features.secure.last_input = Some(Instant::now());
     }
 
-    /// Unlock `folder` with its passphrase. `remember` keeps the key in the
-    /// OS keychain so this computer unlocks it at start.
     pub fn unlock_folder(&mut self, folder: &str, passphrase: &str, remember: bool) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let key = vault.unlock(folder, passphrase).map_err(|e| unlock_error(&vault, folder, &e))?;
@@ -334,13 +223,9 @@ impl Workspace {
         Ok(())
     }
 
-    /// Unlock `folder` with its recovery key, and give it a new passphrase
-    /// when one is given.
     pub fn unlock_with_recovery_key(&mut self, folder: &str, recovery: &str, new_passphrase: Option<&str>) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let key = FolderKey::from_recovery_key(recovery).map_err(|e| e.to_string())?;
-        // Checked before anything is written: against the key file, or, with
-        // the key file lost, against the folder's encrypted files.
         vault.unlock_with_key(folder, key.clone()).map_err(|e| unlock_error(&vault, folder, &e))?;
         if let Some(p) = new_passphrase {
             vault.change_passphrase(folder, Some(key), p, crate::history_ops::now_ms()).map_err(|e| e.to_string())?;
@@ -351,7 +236,6 @@ impl Workspace {
 
     fn after_unlock(&mut self, folder: &str) {
         self.features.secure.last_input = Some(Instant::now());
-        // Edits kept while the folder was locked can be saved again.
         let f = lock::LockedFolder { path: folder.to_string(), unlocking: false };
         for d in &mut self.docs {
             if d.conflict && d.pending_merge.is_none() && d.path.as_ref().is_some_and(|p| f.contains(p.as_str())) {
@@ -363,8 +247,6 @@ impl Workspace {
         let n = self.vault.as_ref().map_or(0, |v| v.locked_notes(folder).len());
         self.notify(NoticeLevel::Info, format!("Unlocked {folder}/ ({n} note{})", if n == 1 { "" } else { "s" }));
         if let Some(v) = self.vault.clone() {
-            // A folder locked on another device: this device's own history of
-            // its notes (plain, from before) is encrypted now, in the background.
             let f = folder.to_string();
             std::thread::Builder::new()
                 .name("quire-lock-history".into())
@@ -393,20 +275,7 @@ impl Workspace {
         }
     }
 
-    /// Lock `folder` now: its open notes are saved and closed, their text
-    /// and search entries dropped, and the key forgotten. A note that can't
-    /// be saved (it changed on disk meanwhile, say) is kept as an encrypted
-    /// copy beside it (`Day (unsaved 2026-11-08 14.30).md`), never in plain
-    /// text; if even that fails the folder stays unlocked. Returns how many
-    /// notes were closed, or `None` when the folder isn't locked yet: it was
-    /// kept unlocked, or it waits for a drawing's edits to be written (the
-    /// lock follows on a later tick, or is refused with a notice; a drawing
-    /// that is in "changed elsewhere" with edits keeps it unlocked until the
-    /// person chooses what to keep).
     pub fn lock_folder_now(&mut self, folder: &str) -> Option<usize> {
-        // A drawing's edits wait up to 0.6 s for autosave, and a locked
-        // folder can't be written: have the editors save first, and lock on
-        // a later tick (`lock_when_saved`).
         if self.features.canvas.unsaved_in(folder) {
             if !self.is_lock_waiting(folder) {
                 self.features.canvas.save_now += 1;
@@ -440,20 +309,15 @@ impl Workspace {
         Some(closed)
     }
 
-    /// Whether `folder` already waits for its drawings to save.
     fn is_lock_waiting(&self, folder: &str) -> bool {
         self.features.secure.lock_waiting.iter().any(|(f, _)| f == folder)
     }
 
-    /// The open notes (tabs and hidden ones) in `folder`.
     fn docs_in(&self, folder: &str) -> Vec<crate::document::DocId> {
         let f = lock::LockedFolder { path: folder.to_string(), unlocking: false };
         self.docs.iter().filter(|d| d.path.as_ref().is_some_and(|p| f.contains(p.as_str()))).map(|d| d.id).collect()
     }
 
-    /// Keep the unsaved text of open note `id` (in an unlocked locked
-    /// folder) as an encrypted copy beside it, and mark the note saved.
-    /// Returns whether it did.
     fn keep_unsaved_copy(&mut self, id: crate::document::DocId) -> bool {
         let (Some(vault), Some(doc)) = (self.vault.clone(), self.doc(id)) else { return false };
         let Some(path) = doc.path.clone() else { return false };
@@ -483,21 +347,17 @@ impl Workspace {
         }
     }
 
-    /// Lock every unlocked folder now. Returns the folders locked.
     pub fn lock_all_now(&mut self) -> Vec<String> {
         let unlocked = self.vault.as_ref().map_or_default(|v| v.keys().unlocked());
         unlocked.into_iter().filter(|f| self.lock_folder_now(f).is_some()).collect()
     }
 
-    /// Idle locking: like [`Self::lock_all_now`], except that a folder with
-    /// a note that can't be saved isn't locked yet (its edits stay where
-    /// they are, and idle locking tries again in a minute).
     fn lock_idle(&mut self) -> Vec<String> {
         let unlocked = self.vault.as_ref().map_or_default(|v| v.keys().unlocked());
         let mut locked = Vec::new();
         for f in unlocked {
             if self.is_lock_waiting(&f) {
-                continue; // already asked its drawings to save; `lock_when_saved` decides
+                continue;
             }
             let open = self.docs_in(&f);
             for id in &open {
@@ -518,17 +378,11 @@ impl Workspace {
         locked
     }
 
-    /// Drop what the window keeps of notes no longer readable: the
-    /// insights of the open note and other per-note caches.
     fn forget_unlocked_text(&mut self) {
         self.clear_note_caches();
         self.features.decor_generation += 1;
     }
 
-    /// Notes in locked folders with edits that can't be saved or kept: the
-    /// folder is locked here (by another device or the CLI) and this
-    /// process has no key. Their edits are lost when Quire quits, so the
-    /// app asks first.
     pub fn unsaveable_locked_notes(&self) -> Vec<String> {
         let Some(v) = &self.vault else { return Vec::new() };
         self.docs
@@ -539,25 +393,19 @@ impl Workspace {
             .collect()
     }
 
-    /// The person confirmed quitting without the notes
-    /// [`Self::unsaveable_locked_notes`] lists.
     pub const fn confirm_quit(&mut self) {
         self.features.secure.quit_confirmed = true;
         self.features.secure.quit_now = true;
     }
 
-    /// Whether quitting was confirmed ([`Self::confirm_quit`]).
     pub const fn quit_confirmed(&self) -> bool {
         self.features.secure.quit_confirmed
     }
 
-    /// Whether the window should close now (once).
     pub const fn take_quit_request(&mut self) -> bool {
         std::mem::replace(&mut self.features.secure.quit_now, false)
     }
 
-    /// Before quitting: notes in unlocked locked folders that couldn't be
-    /// saved are kept as encrypted copies beside them.
     pub(crate) fn keep_unsaved_locked(&mut self) {
         let Some(v) = self.vault.clone() else { return };
         let dirty: Vec<_> = self
@@ -571,9 +419,6 @@ impl Workspace {
         }
     }
 
-    /// Start making `folder` a locked folder (or finishing that) in the
-    /// background. A new folder's recovery key is then offered once
-    /// ([`Self::take_recovery_key`]).
     pub fn start_locking(&mut self, folder: &str, passphrase: &str, remember: bool) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let folder = folder.trim().trim_matches('/').to_string();
@@ -583,7 +428,6 @@ impl Workspace {
         if self.features.secure.job.is_some() {
             return Err("A folder is already being converted; wait for it to finish.".into());
         }
-        // Edits in the folder are saved first, so the conversion encrypts them.
         self.save_open_notes();
         let pass = passphrase.to_string();
         let (tx, rx) = bounded(1);
@@ -592,8 +436,6 @@ impl Workspace {
             .name("quire-lock".into())
             .spawn(move || {
                 let pass = lock::zeroize::Zeroizing::new(pass);
-                // The key file first, and its recovery key back before any file is
-                // converted: if the conversion then stops, the key is still shown.
                 let failed = |folder, error: VaultError, recovery| Done::Failed {
                     folder,
                     error: error.to_string(),
@@ -614,8 +456,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Start turning `folder` back into an ordinary folder (decrypting it)
-    /// in the background. Needs it unlocked or `passphrase`.
     pub fn start_unlocking_for_good(&mut self, folder: &str, passphrase: Option<&str>) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let folder = folder.trim().trim_matches('/').to_string();
@@ -644,19 +484,14 @@ impl Workspace {
         Ok(())
     }
 
-    /// The conversion under way, in words.
     pub fn lock_job(&self) -> Option<&str> {
         self.features.secure.job.as_ref().map(|j| j.label.as_str())
     }
 
-    /// The recovery key of the folder just locked, once: (folder, key).
     pub fn take_recovery_key(&mut self) -> Option<(String, String)> {
         self.features.secure.recovery.take().map(|(f, k)| (f, k.to_string()))
     }
 
-    /// `folder`'s recovery key, to show again (it is the folder key in
-    /// another form). Asks for the passphrase, even while the folder is
-    /// unlocked, so someone at an unlocked computer can't take it away.
     pub fn folder_recovery_key(&self, folder: &str, passphrase: &str) -> Result<String, String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let (_, kf) = vault.key_file(folder).map_err(|e| unlock_error(&vault, folder, &e))?;
@@ -667,8 +502,6 @@ impl Workspace {
         Ok(key.recovery_key())
     }
 
-    /// Keep both sides of the plain files that sit next to an encrypted
-    /// copy in `folder` (see [`lock::keep_both`]). Needs it unlocked.
     pub fn keep_both_copies(&mut self, folder: &str) -> Result<usize, String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let kept = lock::keep_both(&vault, folder).map_err(|e| e.to_string())?;
@@ -680,7 +513,6 @@ impl Workspace {
         Ok(kept.len())
     }
 
-    /// A new passphrase for `folder`, with the current one or the recovery key.
     pub fn change_folder_passphrase(&mut self, folder: &str, current_or_recovery: &str, new: &str) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let key = if let Ok(k) = FolderKey::from_recovery_key(current_or_recovery) {
@@ -693,19 +525,10 @@ impl Workspace {
             })?
         };
         vault.change_passphrase(folder, Some(key), new, crate::history_ops::now_ms()).map_err(|e| e.to_string())?;
-        // A key remembered on this computer is the same key: it keeps working.
         self.notify(NoticeLevel::Info, format!("{folder}/ has a new passphrase"));
         Ok(())
     }
 
-    /// Start giving `folder` a new key and passphrase in the background
-    /// ([`lock::change_key`]): every file is encrypted again, and old
-    /// copies of the key file and the old recovery key stop opening it. The
-    /// new recovery key is then offered once ([`Self::take_recovery_key`]),
-    /// also when the rest of the change stops: the key file has the new
-    /// key before any file changes. `current_or_recovery` unlocks it first
-    /// if needed. After a key change that didn't finish, that is the new
-    /// passphrase; `new` is then the passphrase the folder keeps.
     pub fn start_changing_key(&mut self, folder: &str, current_or_recovery: &str, new: &str) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
         let folder = folder.trim().trim_matches('/').to_string();
@@ -738,8 +561,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Keep `folder`'s current key in this computer's keychain again (after
-    /// a key change, the one kept there is the old one).
     fn remember_new_key(&mut self, folder: &str) {
         if let Some((_, key)) = self.vault.as_ref().and_then(|v| v.keys().get(folder))
             && let Err(e) = self.remember_key(folder, &key)
@@ -748,13 +569,11 @@ impl Workspace {
         }
     }
 
-    /// Whether this computer unlocks `folder` automatically.
     pub fn remembers_folder(&self, folder: &str) -> bool {
         let (Some(root), Some(v)) = (self.vault_root(), &self.vault) else { return false };
         v.key_file(folder).is_ok_and(|(_, kf)| crate::secrets::store().get(&keychain_name(root, &kf.folder_id)).is_some())
     }
 
-    /// Stop unlocking `folder` automatically on this computer.
     pub fn forget_folder_key(&self, folder: &str) -> Result<(), String> {
         let (Some(root), Some(v)) = (self.vault_root().map(std::path::Path::to_path_buf), self.vault.clone()) else {
             return Ok(());
@@ -772,18 +591,14 @@ impl Workspace {
         crate::secrets::store().set(&keychain_name(&root, &kf.folder_id), &lock::zeroize::Zeroizing::new(key.to_hex()))
     }
 
-    /// Search the notes of unlocked locked folders (never the vault index).
     pub fn locked_search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         self.features.secure.locked_index.as_ref().map_or_default(|ix| ix.search(query, limit))
     }
 
-    /// Quick open over the notes of unlocked locked folders.
     pub fn locked_quick_open(&self, query: &str, limit: usize) -> Vec<QuickOpenHit> {
         self.features.secure.locked_index.as_ref().map_or_default(|ix| ix.quick_open(query, limit))
     }
 
-    /// Read the notes of every unlocked folder into the in-memory index (in
-    /// the background), or drop it when nothing is unlocked.
     fn rebuild_locked_index(&mut self) {
         self.forget_overlay_links();
         let st = &mut self.features.secure;
@@ -799,8 +614,6 @@ impl Workspace {
             st.building = None;
             return;
         }
-        // 0.12: notes of a folder that locked leave the overlay now, not
-        // when the new one is built (the features read it).
         if let Some(ix) = st.locked_index.as_mut() {
             let gone: Vec<NotePath> =
                 ix.paths().into_iter().filter(|p| vault.locked_folder(p).is_none_or(|f| !vault.keys().is_unlocked(&f.path))).collect();
@@ -830,8 +643,6 @@ impl Workspace {
         st.building = Some(rx);
     }
 
-    /// Open notes of a folder just unlocked or changed elsewhere: take in
-    /// what changed on disk.
     fn recheck_locked_docs(&mut self) {
         let Some(vault) = self.vault.clone() else { return };
         let open: Vec<NotePath> = self.docs.iter().filter_map(|d| d.path.clone()).filter(|p| vault.locked_folder(p).is_some()).collect();
@@ -842,8 +653,6 @@ impl Workspace {
         }
     }
 
-    /// Turn AI off or back on for the chat model, assistant and embedder,
-    /// following the vault's switch.
     pub(crate) fn apply_ai_switch(&mut self) {
         let off = ai_off(self);
         if off == self.features.secure.ai_off_applied {
@@ -865,7 +674,6 @@ impl Workspace {
         }
     }
 
-    /// Turn AI off (or back on) for this vault, in its agent policy.
     pub fn set_ai_off(&mut self, off: bool) -> Result<(), String> {
         let store = self.agent.clone().ok_or("No vault is open")?;
         let text = store.vault().storage().read(&NotePath::new(quire_agent::policy::POLICY_PATH)).ok();
@@ -878,7 +686,6 @@ impl Workspace {
     }
 }
 
-/// After a key change that didn't finish, what opens the folder now.
 fn rekey_unfinished(vault: &Vault, folder: &str) -> Option<String> {
     vault.key_file(folder).ok().filter(|(_, kf)| kf.rotating).map(|_| {
         format!(
@@ -888,9 +695,6 @@ fn rekey_unfinished(vault: &Vault, folder: &str) -> Option<String> {
     })
 }
 
-/// A key change, on its own thread: the key file first, and the new
-/// recovery key sent ([`Done::KeyReady`]) before any file is encrypted
-/// again, so a crash or quit during the long part never loses it.
 fn run_key_change(vault: &Vault, f: String, new: &str, remembered: bool, tx: &crossbeam_channel::Sender<Done>) {
     let failed = |folder, error: VaultError, begun| Done::Failed {
         folder,
@@ -923,8 +727,6 @@ fn unlock_error(vault: &Vault, folder: &str, e: &VaultError) -> String {
     }
 }
 
-// ---------------------------------------------------------------- feature hooks
-
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let mut changed = false;
     ws.apply_ai_switch();
@@ -933,7 +735,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         opened(ws, &o);
         changed = true;
     }
-    // A finished conversion, or one whose thread stopped without a word (a panic).
     let done = ws.features.secure.job.as_ref().and_then(|j| match j.rx.try_recv() {
         Ok(d) => Some(d),
         Err(crossbeam_channel::TryRecvError::Empty) => None,
@@ -951,7 +752,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if let Some(done) = done {
         changed = true;
         if let Done::KeyReady { folder, recovery, remembered } = done {
-            // The job goes on: the new recovery key is shown now.
             if remembered {
                 ws.remember_new_key(&folder);
             }
@@ -969,7 +769,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         st.locked_version += 1;
         changed = true;
     }
-    // Open locked notes, as edited, in the in-memory index.
     if ws.features.secure.locked_index.is_some() {
         let edited: Vec<(NotePath, u64, String)> = ws
             .docs
@@ -978,7 +777,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
                 let p = d.path.clone()?;
                 let rev = d.revision();
                 let v = ws.vault.as_ref()?;
-                // Only notes of folders still unlocked: an edit kept open after its folder locked stays out.
                 let unlocked = v.locked_folder(&p).is_some_and(|f| v.keys().is_unlocked(&f.path));
                 (ws.features.secure.indexed.get(&p) != Some(&rev) && unlocked).then(|| (p, rev, d.text().to_string()))
             })
@@ -993,8 +791,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
             st.locked_version += 1;
         }
     }
-    // Unsaved edits to a note whose folder got locked (elsewhere: another
-    // device, the CLI): kept open, autosave paused until it is unlocked.
     if let Some(vault) = ws.vault.clone() {
         let stuck: Vec<usize> = ws
             .docs
@@ -1019,7 +815,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         }
     }
     changed |= lock_when_saved(ws);
-    // Idle locking.
     if let Some(at) = idle_deadline(ws)
         && now >= at
     {
@@ -1034,11 +829,8 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     changed
 }
 
-/// How long a folder waits for its drawings to save before staying unlocked.
 const DRAWING_SAVE_WAIT: Duration = Duration::from_secs(5);
 
-/// Lock the folders that waited for drawing editors to save, once they have;
-/// one whose drawing still can't be saved stays unlocked, as for a note.
 fn lock_when_saved(ws: &mut Workspace) -> bool {
     let waiting = std::mem::take(&mut ws.features.secure.lock_waiting);
     let mut changed = false;
@@ -1053,7 +845,6 @@ fn lock_when_saved(ws: &mut Workspace) -> bool {
                         "{folder}/ stays unlocked: a drawing in it has edits that couldn't be saved, or changed elsewhere and waits for you to choose what to keep."
                     ),
                 );
-                // Idle locking tries again in a minute, not every frame.
                 ws.features.secure.idle_retry = Some(Instant::now() + Duration::from_mins(1));
                 changed = true;
             }
@@ -1069,14 +860,11 @@ fn folders_words(f: &[String]) -> String {
     f.iter().map(|f| format!("{f}/")).collect::<Vec<_>>().join(", ")
 }
 
-/// The person's last input (keys, mouse) or typing, if any yet.
 pub(crate) fn last_activity(ws: &Workspace) -> Option<Instant> {
     let typed = ws.docs.iter().filter_map(Document::last_edit).max();
     ws.features.secure.last_input.into_iter().chain(typed).max()
 }
 
-/// When unlocked folders lock for idleness: the later of the last input and
-/// the last typing, plus the setting.
 fn idle_deadline(ws: &Workspace) -> Option<Instant> {
     let mins = ws.settings.security.lock_after_idle_minutes;
     if mins == 0 || ws.vault.as_ref().is_none_or(|v| v.keys().is_empty()) {
@@ -1092,7 +880,6 @@ fn finished(ws: &mut Workspace, done: Done) {
     match done {
         Done::Locked { folder, recovery, remember, conflicts } => {
             if let Some(v) = ws.vault.clone() {
-                // Out of the vault index and everything built on it.
                 for p in v.locked_notes(&folder) {
                     ws.index.remove(p);
                 }
@@ -1116,9 +903,8 @@ fn finished(ws: &mut Workspace, done: Done) {
                 plain_left_notice(ws, &left);
             }
         }
-        Done::KeyReady { .. } => {} // handled in `tick`
+        Done::KeyReady { .. } => {}
         Done::Rekeyed { folder, recovery, remembered } => {
-            // The key this computer kept is the old one: keep the new one instead.
             if remembered {
                 ws.remember_new_key(&folder);
             }
@@ -1157,8 +943,6 @@ fn finished(ws: &mut Workspace, done: Done) {
     }
 }
 
-/// What to tell the person when a conversion of `folder` stopped: what
-/// state the folder is in, and how to finish.
 fn failed_text(folder: &str, error: &str, key_shown: bool, what: Conversion) -> String {
     match what {
         Conversion::Lock => {
@@ -1188,7 +972,6 @@ fn failed_text(folder: &str, error: &str, key_shown: bool, what: Conversion) -> 
     }
 }
 
-/// Tell the person about plain files in a locked folder.
 fn plain_left_notice(ws: &mut Workspace, left: &lock::PlainLeft) {
     let s = |n: usize| if n == 1 { "" } else { "s" };
     if !left.files.is_empty() {
@@ -1218,9 +1001,6 @@ fn plain_left_notice(ws: &mut Workspace, left: &lock::PlainLeft) {
     }
 }
 
-/// What this device derived from a folder's notes before it was locked:
-/// agents' suggestions about them (they hold text), and the caches built
-/// from plain text (content-keyed, so cleared whole; they're rebuilt).
 pub(crate) fn forget_derived(ws: &mut Workspace, folder: &str) {
     if let Some(agent) = ws.agent.clone() {
         let n = agent.forget_suggestions_under(folder);
@@ -1228,8 +1008,6 @@ pub(crate) fn forget_derived(ws: &mut Workspace, folder: &str) {
             ws.notify(NoticeLevel::Info, format!("Removed {n} agent suggestion{} about notes in {folder}/", if n == 1 { "" } else { "s" }));
         }
     }
-    // The index's startup cache: deleted now by its worker, which also
-    // keeps a write already scheduled from putting the text back.
     ws.index.purge_cache();
     let left = ws.vault_root().map_or_default(clear_caches);
     if let Some(first) = left.first() {
@@ -1248,7 +1026,6 @@ pub(crate) fn refuse_while_converting(ws: &Workspace) -> Result<(), String> {
     }
 }
 
-/// Deletes caches that can hold notes' text or vectors; returns those it couldn't.
 pub fn clear_caches(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let cache = root.join(".quire").join("cache");
     let mut left = Vec::new();
@@ -1262,9 +1039,6 @@ pub fn clear_caches(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         let removed = std::fs::remove_dir_all(&path);
         note(path, removed);
     }
-    // The index's startup cache: every file but `writer.lock`, which another
-    // process may hold; deleting it would let a second process become a
-    // writer beside the first (`docs/formats/index-cache.md`).
     for e in std::fs::read_dir(cache.join("index")).into_iter().flatten().flatten() {
         if e.file_name() != "writer.lock" {
             note(e.path(), std::fs::remove_file(e.path()));
@@ -1321,10 +1095,6 @@ pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
 
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     let Some(vault) = ws.vault.clone() else { return };
-    // This process's own conversion rewrites the folder's files one by one:
-    // reading them back now (the locked index, versions) would race with
-    // it, and on Windows make its replaces fail. It is all read once, when
-    // the conversion ends (`finished`).
     if let Some(job) = &ws.features.secure.job
         && (lock::LockedFolder { path: job.folder.clone(), unlocking: false }).contains(ev.path().as_str())
     {
@@ -1333,19 +1103,14 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     match ev {
         VaultEvent::AttachmentChanged(p) => {
             if lock::is_key_file(p.as_str()) {
-                // A folder was locked or unlocked elsewhere (another device, the CLI).
                 let folder = p.folder().to_string();
                 let new = !vault.known_locked().contains(&folder);
-                // The key was changed elsewhere (another device, the command
-                // line): the one held here is the old one, and the vault
-                // refuses to seal with it.
                 let stale =
                     vault.keys().get(&folder).is_some_and(|(_, k)| vault.key_file(&folder).is_ok_and(|(_, kf)| kf.check_key(&k).is_err()));
                 if stale {
                     key_changed_elsewhere(ws, &folder);
                 }
                 if vault.note_locked_folder(&folder).is_ok() && new {
-                    // What this device derived from its notes while they were plain goes too.
                     forget_derived(ws, &folder);
                 }
                 for n in vault.locked_notes(&folder) {
@@ -1393,11 +1158,6 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     }
 }
 
-/// `folder`'s key was changed elsewhere while it was unlocked here. This
-/// computer's remembered key is tried; otherwise the old key is forgotten
-/// (it no longer seals anything: [`quire_vault::Vault`] refuses it), open
-/// notes without edits close, and notes with edits stay open, kept in
-/// memory until the folder is unlocked again.
 fn key_changed_elsewhere(ws: &mut Workspace, folder: &str) {
     let Some(vault) = ws.vault.clone() else { return };
     if let (Some(root), Ok((_, kf))) = (ws.vault_root().map(std::path::Path::to_path_buf), vault.key_file(folder))
@@ -1424,20 +1184,13 @@ fn key_changed_elsewhere(ws: &mut Workspace, folder: &str) {
     );
 }
 
-/// A vault was opened. Nothing here lists the vault (it runs before the
-/// first frame): one pass in the background checks the remembered locked
-/// folders against the disk; [`tick`] then unlocks the folders this
-/// computer remembers and reports plain files and missing key files.
 pub(crate) fn vault_opened(ws: &mut Workspace) {
     ws.features.secure = SecureState::default();
-    // The app opens its startup vault deferred: the pass then starts with
-    // the rest of the deferred work, after the first frame.
     if !ws.deferred_start {
         start_pass(ws);
     }
 }
 
-/// Start the background pass over the vault just opened ([`vault_opened`]).
 pub(crate) fn start_pass(ws: &mut Workspace) {
     let Some(vault) = ws.vault.clone() else { return };
     let local = ws.vault_root().and_then(local_record);
@@ -1455,7 +1208,6 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
     ws.features.secure.opening = Some(rx);
 }
 
-/// The background pass over a newly opened vault is done.
 fn opened(ws: &mut Workspace, o: &Opened) {
     let Some(vault) = ws.vault.clone() else { return };
     if o.states.is_empty() {
