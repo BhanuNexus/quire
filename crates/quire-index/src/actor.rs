@@ -1673,16 +1673,24 @@ impl RefitProbe {
 
 /// The passages of `paths`, cut from the index's text a few hundred notes per short read lock.
 fn chunks_of(index: &RwLock<Index>, paths: &[NotePath]) -> Vec<crate::chunk::Chunk> {
-    let mut chunks = Vec::new();
+    let mut all = Vec::new();
+    each_chunks(index, paths, |chunks| all.extend(chunks));
+    all
+}
+
+fn each_chunks(index: &RwLock<Index>, paths: &[NotePath], mut take: impl FnMut(Vec<crate::chunk::Chunk>)) {
     for part in paths.chunks(SEMANTIC_NOTES_PER_LOCK) {
-        let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for p in part {
-            if let (Some(rec), Some(s)) = (ix.get(p), ix.source(p)) {
-                chunks.extend(crate::chunk::chunk_under(p, s, &rec.headings));
+        let mut chunks = Vec::new();
+        {
+            let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for p in part {
+                if let (Some(rec), Some(s)) = (ix.get(p), ix.source(p)) {
+                    chunks.extend(crate::chunk::chunk_under(p, s, &rec.headings));
+                }
             }
         }
+        take(chunks);
     }
-    chunks
 }
 
 /// Build the whole meaning index: fit the LSA on every passage, or embed
@@ -1695,15 +1703,16 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
     // 0.13.1: passages are cut from the index's own text, a few hundred notes per
     // short read lock, instead of from a copy of every note made first.
     let paths = index.read().unwrap_or_else(std::sync::PoisonError::into_inner).paths();
-    let chunks = chunks_of(index, &paths);
-    let fit_set = chunks.iter().map(|c| text_hash(&c.text)).collect();
     let started = std::time::Instant::now();
     if rebuild {
         let setup = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).setup.clone();
         sem.embedder = setup.map(|s| s());
     }
-    let built = match sem.embedder.as_mut() {
-        Some((e, cache)) => match SemanticIndex::try_with_cache(chunks.clone(), Arc::clone(e), cache) {
+    let mut fit_set = std::collections::HashSet::new();
+    let built = if let Some((e, cache)) = sem.embedder.as_mut() {
+        let chunks = chunks_of(index, &paths);
+        fit_set.extend(chunks.iter().map(|c| text_hash(&c.text)));
+        match SemanticIndex::try_with_cache(chunks.clone(), Arc::clone(e), cache) {
             Ok(ix) => {
                 cfg.write().unwrap_or_else(std::sync::PoisonError::into_inner).last_error = None;
                 ix
@@ -1713,8 +1722,14 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
                 sem.embedder = None;
                 SemanticIndex::fit_lsa(chunks)
             }
-        },
-        None => SemanticIndex::fit_lsa(chunks),
+        }
+    } else {
+        let mut read = crate::semantic::Read::default();
+        each_chunks(index, &paths, |chunks| {
+            fit_set.extend(chunks.iter().map(|c| text_hash(&c.text)));
+            read.add(chunks);
+        });
+        SemanticIndex::fit_read(read)
     };
     sem.since_fit = 0;
     sem.fitted_at = std::time::Instant::now();

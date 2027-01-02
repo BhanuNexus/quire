@@ -337,6 +337,46 @@ impl RowMap {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Read {
+    passages: Vec<(Passage, Counted)>,
+    words: Words,
+}
+
+struct Counted {
+    key: u64,
+    words: Vec<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct Words {
+    ids: HashMap<String, u32>,
+    seen: Vec<u32>,
+}
+
+impl Read {
+    pub(crate) fn add(&mut self, chunks: Vec<Chunk>) {
+        for c in chunks {
+            let counted = self.words.count(&c.text);
+            self.passages.push((Passage { path: c.path, heading: c.heading.map(Into::into), range: c.range }, counted));
+        }
+    }
+}
+
+impl Words {
+    fn count(&mut self, text: &str) -> Counted {
+        self.seen.clear();
+        for word in content_tokens(text) {
+            let next = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
+            self.seen.push(*self.ids.entry(word).or_insert(next));
+        }
+        self.seen.sort_unstable();
+        let mut words = Vec::with_capacity(self.seen.chunk_by(|a, b| a == b).count());
+        words.extend(self.seen.chunk_by(|a, b| a == b).map(|same| (same[0], u32::try_from(same.len()).unwrap_or(u32::MAX))));
+        Counted { key: text_hash("lsa", text), words }
+    }
+}
+
 /// A built index: passage rows (place and vector, no text) in blocks, and
 /// the model for queries (`docs/design/0.14-index-startup.md` §3.3).
 pub struct SemanticIndex {
@@ -418,15 +458,21 @@ impl SemanticIndex {
 
     /// Fit the built-in LSA on `chunks` and embed them with it.
     pub fn fit_lsa(chunks: Vec<Chunk>) -> Self {
+        let mut read = Read::default();
+        read.add(chunks);
+        Self::fit_read(read)
+    }
+
+    pub(crate) fn fit_read(read: Read) -> Self {
+        let Read { mut passages, words } = read;
         // In (path, offset) order whatever order they came in: two devices with the same notes
         // fit the same model (the fit sorts its texts too).
-        let mut chunks = chunks;
-        chunks.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
-        let (lsa, columns) = {
-            let texts: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
-            Lsa::fit_columns(&texts, 96)
-        };
-        let fitted = fitted_of(&chunks);
+        passages.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
+        let (places, texts): (Vec<Passage>, Vec<Counted>) = passages.into_iter().unzip();
+        let keys: Vec<u64> = texts.iter().map(|t| t.key).collect();
+        let (lsa, columns) = Lsa::fit_counted(texts, words, 96);
+        let mut fitted: Vec<NotePath> = places.iter().map(|p| p.path.clone()).collect();
+        fitted.dedup();
         let dims = Some(lsa.dims);
         let mut ix = Self {
             blocks: Vec::new(),
@@ -434,20 +480,17 @@ impl SemanticIndex {
             live: 0,
             dead: 0,
             model: Model::Lsa(std::sync::Arc::new(lsa)),
-            fitted,
+            fitted: fitted.into(),
             tainted: false,
             cache_problem: None,
         };
         // Each row made compact as it is embedded: no full-width copy of every vector at once.
         let Model::Lsa(lsa) = ix.model.clone() else { unreachable!("made above") };
-        let rows: Vec<Row> = chunks
+        let rows: Vec<Row> = places
             .into_iter()
+            .zip(keys)
             .zip(columns)
-            .map(|(c, column)| Row {
-                text_key: text_hash("lsa", &c.text),
-                vector: Vector::of(&lsa.project_column(&column), dims),
-                passage: Passage { path: c.path, heading: c.heading.map(Into::into), range: c.range },
-            })
+            .map(|((passage, text_key), column)| Row { passage, text_key, vector: Vector::of(&lsa.project_column(&column), dims) })
             .collect();
         ix.append(rows);
         ix
@@ -873,43 +916,23 @@ fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 impl Lsa {
     /// Fit on passages. `max_dims` caps the latent dimensionality.
     pub fn fit(texts: &[&str], max_dims: usize) -> Self {
-        Self::fit_columns(texts, max_dims).0
+        let mut words = Words::default();
+        let counted = texts.iter().map(|t| words.count(t)).collect();
+        Self::fit_counted(counted, words, max_dims).0
     }
 
-    fn fit_columns(texts: &[&str], max_dims: usize) -> (Self, Vec<Column>) {
+    fn fit_counted(texts: Vec<Counted>, words: Words, max_dims: usize) -> (Self, Vec<Column>) {
         // Every float sum below runs in a fixed order, so equal passages give equal bits whatever
         // order they arrive in (`docs/design/0.14-agent-index.md` §3.4). Equal texts are
-        // interchangeable, so sorting them loses nothing.
-        let mut sorted: Vec<usize> = (0..texts.len()).collect();
-        sorted.sort_unstable_by_key(|&i| texts[i]);
-        // Terms counted by a number, each word's text kept once: most of a fit's transient
-        // memory was a map of words per passage (`docs/design/0.14-index-startup.md` §3.3).
-        let mut ids: HashMap<String, u32> = HashMap::new();
-        let mut names: Vec<String> = Vec::new();
-        let docs: Vec<Vec<(u32, u32)>> = sorted
-            .iter()
-            .map(|&t| {
-                let mut tf: Vec<(u32, u32)> = Vec::new();
-                for tok in content_tokens(texts[t]) {
-                    let id = *ids.entry(tok).or_insert_with_key(|k| {
-                        names.push(k.clone());
-                        u32::try_from(names.len() - 1).unwrap_or(u32::MAX)
-                    });
-                    tf.push((id, 1));
-                }
-                tf.sort_unstable_by_key(|e| e.0);
-                tf.dedup_by(|b, a| {
-                    let same = a.0 == b.0;
-                    if same {
-                        a.1 += 1;
-                    }
-                    same
-                });
-                tf.shrink_to_fit();
-                tf
-            })
-            .collect();
-        drop(ids);
+        // interchangeable, so sorting them by their hash loses nothing.
+        let mut sorted: Vec<(usize, Counted)> = texts.into_iter().enumerate().collect();
+        sorted.sort_by_key(|(_, t)| t.key);
+        let (sorted, docs): (Vec<usize>, Vec<Vec<(u32, u32)>>) = sorted.into_iter().map(|(i, t)| (i, t.words)).unzip();
+        let mut names = vec![String::new(); words.ids.len()];
+        #[expect(clippy::iter_over_hash_type, reason = "each word goes to its own place")]
+        for (word, id) in words.ids {
+            names[id as usize] = word;
+        }
         let n = docs.len().max(1);
         let mut df: Vec<u32> = vec![0; names.len()];
         for d in &docs {
@@ -1040,7 +1063,7 @@ impl Lsa {
                 out
             })
             .collect();
-        let mut columns = vec![Column::new(); texts.len()];
+        let mut columns = vec![Column::new(); sorted.len()];
         for (i, col) in sorted.into_iter().zip(cols) {
             columns[i] = col;
         }
