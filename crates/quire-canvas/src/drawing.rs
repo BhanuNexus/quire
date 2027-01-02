@@ -1,24 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Excalidraw drawings as editable files (0.13, docs/formats/excalidraw.md).
-//!
-//! A [`Drawing`] is a `.excalidraw` file (the scene's JSON) or an
-//! `.excalidraw.md` note (the Obsidian plugin's form: Markdown with
-//! `## Text Elements`, `## Element Links`, `## Embedded Files` and the
-//! scene under `## Drawing`, plain or LZ-string compressed).
-//!
-//! Fidelity: elements are kept as ordered JSON objects ([`crate::ojson`]),
-//! so every field Quire doesn't know stays as it was, in its place; an
-//! element Quire doesn't change is written back byte for byte. Saving keeps
-//! the file's form (JSON or note, compressed or plain, its indent), and a
-//! note's own text above the drawing and its sections are kept; the
-//! `## Text Elements` and `## Element Links` sections are written again
-//! only when the texts or links changed.
-//!
-//! Edits follow Excalidraw's own rules ([`Cx::bump`]): each changed element
-//! gets `version + 1`, a new random `versionNonce` and `updated` set to
-//! now; new elements get a random `seed`; the fractional `index` stays in
-//! array order.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -26,90 +7,59 @@ use std::sync::Arc;
 use crate::excalidraw::{self, Element};
 use crate::ojson::{self, Doc, Indent, Json, Obj};
 
-/// An element: its JSON object, shared between undo steps.
 pub type El = Arc<Obj>;
 
-/// What is undone and redone: the elements, the scene's `files` and a
-/// note's embedded files.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
     pub elements: Vec<El>,
     pub files: Arc<Obj>,
-    /// `## Embedded Files` added since the note was read: (file id, link).
     pub embedded: Arc<Vec<(String, String)>>,
 }
 
-/// Where the drawing's JSON lives.
 #[derive(Debug, Clone, PartialEq)]
 enum Form {
-    /// A `.excalidraw` file: the JSON is the file.
     Json,
-    /// An `.excalidraw.md` note.
     Note(Note),
 }
 
-/// The fenced block's encoding in a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
-    /// ```` ```json ````
     Plain,
-    /// ```` ```compressed-json ````: LZ-string, base64, 256-character lines.
     Compressed,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Section {
-    /// The heading line, without its newline (`## Text Elements`).
     title: String,
-    /// Everything after the heading line up to the next section.
     body: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Note {
-    /// The note's own text, up to `# Excalidraw Data` (or up to the drawing).
     head: String,
-    /// `# Excalidraw Data` and the blank lines after it.
     data_heading: String,
     sections: Vec<Section>,
-    /// `%%` lines between the sections and `## Drawing`.
     pre_drawing: String,
-    /// `## Drawing` up to and including the fence's line (```` ```json\n ````).
     drawing_open: String,
     encoding: Encoding,
-    /// The fenced block's text as read.
     body: String,
-    /// The closing fence and everything after it.
     tail: String,
 }
 
-/// A drawing being edited.
 #[derive(Debug, Clone)]
 pub struct Drawing {
     form: Form,
-    /// The scene's JSON document; its `elements` and `files` are replaced
-    /// by [`Self::state`]'s when written.
     doc: Doc,
     pub state: State,
-    /// The scene's JSON as read (to keep an unedited drawing byte for byte).
     json_read: String,
     texts_read: String,
     links_read: String,
-    /// Embedded files in the note: (file id, link target), as read.
     embedded_read: Vec<(String, String)>,
-    /// `## Text Elements` entries no element owns (typed in Markdown, or
-    /// text without a `^id`), kept as written.
     orphans: Vec<String>,
-    /// Texts taken in from a note's `## Text Elements` and `## Element
-    /// Links`, where they differed from the drawing's JSON (edited in Markdown).
     from_markdown: usize,
-    /// The file used CRLF line ends: written back with them.
     crlf: bool,
 }
 
-// ---------------------------------------------------------------- reading
-
-/// The line ranges of `text`: (start, end without the newline, next line's start).
 fn lines(text: &str) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -125,11 +75,6 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
 }
 
 impl Drawing {
-    /// Read a drawing: `.excalidraw` JSON or an `.excalidraw.md` note.
-    ///
-    /// A note's `## Text Elements` and `## Element Links` are read too: a
-    /// text or link edited there in Markdown is taken into the drawing, as
-    /// the Obsidian plugin does ([`Self::markdown_edits`]).
     pub fn parse(text: &str) -> Result<Self, String> {
         if text.len() > excalidraw::limits::MAX_TEXT {
             return Err(excalidraw::TOO_LARGE.into());
@@ -173,14 +118,10 @@ impl Drawing {
         Ok(d)
     }
 
-    /// How many texts and links were taken in from the note's Markdown
-    /// sections (edited there since the drawing was saved).
     pub const fn markdown_edits(&self) -> usize {
         self.from_markdown
     }
 
-    /// Apply `## Text Elements` and `## Element Links` as written, where they
-    /// differ from the JSON; keep entries no element owns.
     fn take_markdown_edits(&mut self) {
         let Form::Note(n) = &self.form else { return };
         let section = |t: &str| n.sections.iter().find(|s| s.title.trim_end() == t).map(|s| s.body.clone());
@@ -193,7 +134,6 @@ impl Drawing {
                     continue;
                 }
                 let Some(i) = owner else {
-                    // Not an element's: kept as written.
                     let entry = id.map_or_else(|| text.clone(), |id| format!("{text} ^{id}"));
                     if !entry.trim().is_empty() {
                         self.orphans.push(entry);
@@ -271,8 +211,6 @@ impl Drawing {
         Ok(d)
     }
 
-    /// A new, empty drawing. `note`: as an `.excalidraw.md` note (compressed,
-    /// as the Obsidian plugin writes by default), else a `.excalidraw` file.
     pub fn new_empty(note: bool) -> Self {
         let i = if note { "\t" } else { "  " };
         let json = format!(
@@ -288,12 +226,10 @@ impl Drawing {
         Self::parse(&text).expect("a fixed drawing reads")
     }
 
-    /// Whether it is an `.excalidraw.md` note.
     pub const fn is_note(&self) -> bool {
         matches!(self.form, Form::Note(_))
     }
 
-    /// The note's encoding (`None` for a `.excalidraw` file).
     pub fn encoding(&self) -> Option<Encoding> {
         match &self.form {
             Form::Note(n) => Some(n.encoding),
@@ -301,12 +237,10 @@ impl Drawing {
         }
     }
 
-    /// `appState.viewBackgroundColor`.
     pub fn background(&self) -> Option<excalidraw::Rgba> {
         self.doc.value.as_obj()?.obj("appState")?.str("viewBackgroundColor").and_then(excalidraw::Rgba::parse)
     }
 
-    /// Pictures by file id: the scene's `files` (data URLs) and a note's `## Embedded Files`.
     pub fn file_ref(&self, id: &str) -> Option<excalidraw::FileRef> {
         if let Some(url) = self.state.files.obj(id).and_then(|f| f.str("dataURL")) {
             return Some(excalidraw::FileRef::DataUrl(url.to_string()));
@@ -318,7 +252,6 @@ impl Drawing {
             .map(|(_, l)| excalidraw::FileRef::Vault(l.clone()))
     }
 
-    /// The scene as a picture model (for `excalidraw::to_svg` and the loaders).
     pub fn scene(&self) -> excalidraw::Scene {
         let elements = self.state.elements.iter().filter_map(|e| to_element(e)).collect();
         let mut files = std::collections::BTreeMap::new();
@@ -333,9 +266,6 @@ impl Drawing {
         excalidraw::Scene { elements, background: self.background(), files }
     }
 
-    // ------------------------------------------------------------ writing
-
-    /// The scene's JSON now.
     pub fn json(&self) -> String {
         let mut root = self.doc.value.clone();
         if let Some(r) = root.as_obj_mut() {
@@ -344,11 +274,9 @@ impl Drawing {
                 r.set("files", Json::Obj((*self.state.files).clone()));
             }
         }
-        // Elements and members not changed keep their text as read.
         self.doc.write_keeping(&root)
     }
 
-    /// The file's text now, in its own form (and its line ends).
     pub fn to_text(&self) -> String {
         let t = self.text_lf();
         if self.crlf { t.replace('\n', "\r\n") } else { t }
@@ -409,7 +337,6 @@ impl Drawing {
         out
     }
 
-    /// `## Text Elements`, as the plugin writes it: each text and ` ^id`.
     fn text_elements_md(&self) -> String {
         let mut s = String::new();
         for e in live(&self.state.elements).filter(|e| e.str("type") == Some("text")) {
@@ -426,7 +353,6 @@ impl Drawing {
         s
     }
 
-    /// `## Element Links`: `id: link` for each element with a link.
     fn element_links_md(&self) -> String {
         let mut s = String::new();
         for e in live(&self.state.elements) {
@@ -440,7 +366,6 @@ impl Drawing {
         s
     }
 
-    /// The links in the drawing's texts and element links (`[[Note]]`), for the index.
     pub fn wikilinks(&self) -> Vec<String> {
         let mut out = Vec::new();
         for e in live(&self.state.elements) {
@@ -459,15 +384,12 @@ impl Drawing {
     }
 }
 
-/// The plugin's header for a new note (front matter it looks for).
 const NOTE_HEAD: &str = "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\nExcalidraw drawing. Open it in Quire, or in Obsidian with the Excalidraw plugin.\n\n\n";
 
-/// Elements not deleted.
 pub fn live(elements: &[El]) -> impl Iterator<Item = &El> {
     elements.iter().filter(|e| e.bool("isDeleted") != Some(true))
 }
 
-/// `[[Target]]`, `[[Target|alias]]`, `[[Target#heading]]` in `text`: the targets as written.
 pub fn wikilinks_in(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -490,7 +412,6 @@ fn set_section(sections: &mut Vec<Section>, title: &str, body: String, at: usize
     }
 }
 
-/// `## Embedded Files` lines: `id: [[path]]` (a colour map may follow).
 fn embedded_files(n: &Note) -> Vec<(String, String)> {
     let Some(s) = n.sections.iter().find(|s| s.title.trim_end() == "## Embedded Files") else { return Vec::new() };
     s.body
@@ -504,8 +425,6 @@ fn embedded_files(n: &Note) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `## Text Elements` entries: (text, its `^id`); a last piece without an
-/// id has `None`. An entry ends with a line ending in ` ^id`.
 fn text_entries(body: &str) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -529,15 +448,6 @@ fn text_entries(body: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
-/// The note around the drawing: everything but its sections, and the text
-/// between `# Excalidraw Data` and `## Drawing` (the sections, split later
-/// by [`split_sections`], which needs the drawing's text ids).
-///
-/// Found from the end: the drawing block is the last fenced ```` ```json ````
-/// or ```` ```compressed-json ```` block, under a `## Drawing` heading. So
-/// a text in the drawing holding `## Drawing`, ```` ``` ```` or other heading
-/// lines can't be mistaken for it, and neither can an example in the note's
-/// own text above the drawing.
 fn parse_note(text: &str) -> Result<(Note, String), String> {
     let all: Vec<(usize, usize, usize)> = lines(text).collect();
     let line = |k: usize| &text[all[k].0..all[k].1];
@@ -555,7 +465,6 @@ fn parse_note(text: &str) -> Result<(Note, String), String> {
     let body = text[body_start..close_at].to_string();
     let tail = text[close_at..].to_string();
     let drawing_open = text[dstart..body_start].to_string();
-    // `# Excalidraw Data`: the first, as the plugin finds it.
     let data = (0..heading).find(|&k| line(k).trim_end() == "# Excalidraw Data").map(|k| all[k].0);
     let (head, region) = match data {
         Some(d) => (text[..d].to_string(), text[d..dstart].to_string()),
@@ -566,16 +475,9 @@ fn parse_note(text: &str) -> Result<(Note, String), String> {
     Ok((note, region))
 }
 
-/// The plugin's sections, by their exact titles.
 const SECTIONS: [&str; 3] = ["## Text Elements", "## Element Links", "## Embedded Files"];
 
-/// Split the data part of a note into `# Excalidraw Data`, its sections and
-/// the `%%` before `## Drawing`. Only the plugin's three titles start a
-/// section, and `## Element Links` and `## Embedded Files` only after the
-/// last ` ^id` of a text in the drawing: a text holding such lines stays in
-/// `## Text Elements`. Any other `## ` line is text of the section it's in.
 fn split_sections(region: &str, text_ids: &[String]) -> (String, Vec<Section>, String) {
-    // Where the texts end: after the last ` ^id` of one of the drawing's texts.
     let texts_end = text_ids
         .iter()
         .filter_map(|id| {
@@ -605,7 +507,6 @@ fn split_sections(region: &str, text_ids: &[String]) -> (String, Vec<Section>, S
             None => data_heading.push_str(whole),
         }
     }
-    // A final `%%` line (with the blank lines around it) belongs before `## Drawing`.
     let mut pre_drawing = String::new();
     let last_body = sections.last_mut().map_or(&mut data_heading, |s| &mut s.body);
     if let Some(i) = last_body.trim_end_matches('\n').rfind('\n').map(|i| i + 1).or(Some(0))
@@ -617,14 +518,10 @@ fn split_sections(region: &str, text_ids: &[String]) -> (String, Vec<Section>, S
     (data_heading, sections, pre_drawing)
 }
 
-// ---------------------------------------------------------------- elements
-
-/// The picture model of one element (`None` when deleted).
 pub fn to_element(e: &Obj) -> Option<Element> {
     excalidraw::element(&Json::Obj(e.clone()).to_value())
 }
 
-/// Clock and randomness for edits (fixed in tests).
 #[derive(Debug, Clone)]
 pub struct Cx {
     pub now_ms: i64,
@@ -636,34 +533,27 @@ impl Cx {
         Self { now_ms, rng: seed | 1 }
     }
 
-    /// Now, and a seed from the clock.
     pub fn now() -> Self {
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         Self::new(d.as_millis() as i64, d.as_nanos() as u64 ^ 0x9E37_79B9_7F4A_7C15)
     }
 
-    /// Move the clock to now (before each edit).
     pub fn tick(&mut self) {
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         self.now_ms = self.now_ms.max(d.as_millis() as i64);
     }
 
     fn next(&mut self) -> u64 {
-        // xorshift64*
         self.rng ^= self.rng >> 12;
         self.rng ^= self.rng << 25;
         self.rng ^= self.rng >> 27;
         self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    /// A random integer in `0..2^31`, as Excalidraw's `randomInteger`.
     pub fn int(&mut self) -> i64 {
         (self.next() >> 33) as i64
     }
 
-    /// A new id: 21 characters as Excalidraw's nanoid, or 8 (text in a note, as the plugin).
-    /// Text ids in a note are block references (`^id`), which Obsidian
-    /// allows letters and digits in: those only, as the plugin makes them.
     pub fn id(&mut self, len: usize) -> String {
         const ALPHA: &[u8] = b"ModuleSymbhasOwnPr-0123456789ABCDEFGHNRVfgctiUvz_KqYTJkLxpZXIjQW";
         const ALNUM: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -671,8 +561,6 @@ impl Cx {
         (0..len).map(|_| alpha[(self.next() >> 32) as usize % alpha.len()] as char).collect()
     }
 
-    /// An edit to `o`, as Excalidraw's `mutateElement`: `version + 1`, a new
-    /// `versionNonce`, `updated` now.
     pub fn bump(&mut self, o: &mut Obj) {
         let v = o.num("version").unwrap_or(0.0);
         o.set_num("version", v + 1.0);
@@ -682,8 +570,6 @@ impl Cx {
     }
 }
 
-/// An element's box: (x, y, width, height), unrotated, in scene units.
-/// Lines, arrows and freehand strokes: the box of their points.
 pub fn bbox(e: &Obj) -> (f64, f64, f64, f64) {
     let (x, y) = (e.num("x").unwrap_or(0.0), e.num("y").unwrap_or(0.0));
     if let Some(pts) = e.arr("points").filter(|p| !p.is_empty()) {
@@ -705,7 +591,6 @@ fn point(p: &Json) -> (f64, f64) {
     (a.first().and_then(Json::as_f64).unwrap_or(0.0), a.get(1).and_then(Json::as_f64).unwrap_or(0.0))
 }
 
-/// An element's points, relative to its (x, y).
 pub fn points(e: &Obj) -> Vec<(f64, f64)> {
     e.arr("points").map_or_default(|ps| ps.iter().map(point).collect())
 }
@@ -714,7 +599,6 @@ fn points_json(pts: &[(f64, f64)]) -> Json {
     Json::Arr(pts.iter().map(|(x, y)| Json::Arr(vec![Json::num(*x), Json::num(*y)])).collect())
 }
 
-/// Set an element's points (relative), keeping its width and height their box.
 pub fn set_points(e: &mut Obj, pts: &[(f64, f64)]) {
     e.set("points", points_json(pts));
     let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
@@ -725,7 +609,6 @@ pub fn set_points(e: &mut Obj, pts: &[(f64, f64)]) {
     }
 }
 
-/// The element's centre (its rotation centre).
 pub fn center(e: &Obj) -> (f64, f64) {
     let (x, y, w, h) = bbox(e);
     (x + w / 2.0, y + h / 2.0)
@@ -740,7 +623,6 @@ fn rotate(p: (f64, f64), c: (f64, f64), a: f64) -> (f64, f64) {
     (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
 }
 
-/// The axis-aligned box around the rotated element.
 pub fn aabb(e: &Obj) -> (f64, f64, f64, f64) {
     let (x, y, w, h) = bbox(e);
     let a = e.num("angle").unwrap_or(0.0);
@@ -761,13 +643,10 @@ fn dist_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// Whether `p` (scene units) hits the element, within `tol` of its outline.
-/// Shapes with a fill, text and pictures are hit anywhere inside.
 pub fn hit(e: &Obj, p: (f64, f64), tol: f64) -> bool {
     let kind = e.str("type").unwrap_or_default();
     let (x, y, w, h) = bbox(e);
     let c = (x + w / 2.0, y + h / 2.0);
-    // Into the element's own (unrotated) frame.
     let q = rotate(p, c, -e.num("angle").unwrap_or(0.0));
     let filled = e.str("backgroundColor").is_some_and(|b| b != "transparent" && !b.is_empty());
     match kind {
@@ -799,10 +678,6 @@ pub fn hit(e: &Obj, p: (f64, f64), tol: f64) -> bool {
     }
 }
 
-// ---------------------------------------------------------------- fractional indices
-
-/// Fractional indices (`index`), as Excalidraw's `fractional-indexing`
-/// (base 62): keys that sort in the elements' order.
 pub mod fractional {
     const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const ZERO: u8 = b'0';
@@ -824,7 +699,6 @@ pub mod fractional {
         key.get(..int_len(*key.as_bytes().first()?)?)
     }
 
-    /// Whether `key` is a valid key.
     pub fn valid(key: &str) -> bool {
         let Some(i) = int_part(key) else { return false };
         if key == SMALLEST || !key.bytes().all(|b| digit(b).is_some()) {
@@ -938,7 +812,6 @@ pub mod fractional {
         String::from_utf8(out).ok()
     }
 
-    /// A key between `a` and `b` (either may be open), as `generateKeyBetween`.
     pub fn between(a: Option<&str>, b: Option<&str>) -> Option<String> {
         if a.is_some_and(|a| !valid(a)) || b.is_some_and(|b| !valid(b)) {
             return None;
@@ -984,9 +857,6 @@ pub mod fractional {
     }
 }
 
-// ---------------------------------------------------------------- edits
-
-/// Defaults for new elements (the style chosen in the editor).
 #[derive(Debug, Clone, PartialEq)]
 #[expect(clippy::struct_field_names, reason = "the names of Excalidraw's own fields (fillStyle, strokeStyle)")]
 pub struct Style {
@@ -1025,7 +895,6 @@ impl Default for Style {
     }
 }
 
-/// How to align elements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
     Left,
@@ -1036,7 +905,6 @@ pub enum Align {
     Bottom,
 }
 
-/// Z-order moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Z {
     Forward,
@@ -1058,7 +926,6 @@ impl Drawing {
         self.state.elements.iter().find(|e| e.str("id") == Some(id))
     }
 
-    /// Change element `id` (bumping its version). Returns false if missing.
     pub fn edit(&mut self, id: &str, cx: &mut Cx, f: impl FnOnce(&mut Obj)) -> bool {
         let Some(i) = self.index_of(id) else { return false };
         let o = Arc::make_mut(&mut self.state.elements[i]);
@@ -1067,12 +934,10 @@ impl Drawing {
         true
     }
 
-    /// Whether the drawing keeps fractional indices (Excalidraw 0.17 on, or a new drawing).
     fn uses_indices(&self) -> bool {
         self.state.elements.is_empty() || self.state.elements.iter().any(|e| e.get("index").is_some())
     }
 
-    /// A new element of `kind` at (x, y), with the base fields Excalidraw writes.
     pub fn new_element(&self, kind: &str, x: f64, y: f64, style: &Style, cx: &mut Cx) -> Obj {
         let mut o = Obj::default();
         let id_len = if kind == "text" && self.is_note() { 8 } else { 21 };
@@ -1100,7 +965,6 @@ impl Drawing {
         if self.uses_indices() {
             o.set("index", Json::Null);
         }
-        // Excalidraw's radius types: adaptive (3) for rectangles, proportional (2) for the rest.
         let roundness = match kind {
             "rectangle" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(3.0))])),
             "diamond" | "arrow" | "line" if style.rounded => Json::Obj(Obj(vec![("type".into(), Json::num(2.0))])),
@@ -1160,7 +1024,6 @@ impl Drawing {
         o
     }
 
-    /// Add an element on top. Returns its id.
     pub fn add(&mut self, o: Obj, cx: &mut Cx) -> String {
         let id = o.str("id").unwrap_or_default().to_string();
         self.state.elements.push(Arc::new(o));
@@ -1168,8 +1031,6 @@ impl Drawing {
         id
     }
 
-    /// Give elements whose `index` is missing or out of order a key between
-    /// their neighbours (Excalidraw's `syncInvalidIndices`).
     pub fn sync_indices(&mut self, cx: &mut Cx) {
         if !self.state.elements.iter().any(|e| e.get("index").is_some()) {
             return;
@@ -1185,7 +1046,6 @@ impl Drawing {
                 i += 1;
                 continue;
             }
-            // Elements i..j need keys between prev and element j's key.
             let mut j = i + 1;
             let upper = loop {
                 if j >= n {
@@ -1208,8 +1068,6 @@ impl Drawing {
         }
     }
 
-    /// Delete elements (Excalidraw marks them `isDeleted`), with the text
-    /// bound inside them; arrows bound to them let go.
     pub fn erase(&mut self, ids: &[String], cx: &mut Cx) {
         let mut gone: Vec<String> = ids.to_vec();
         for e in live(&self.state.elements) {
@@ -1223,7 +1081,6 @@ impl Drawing {
         for id in &gone {
             self.edit(id, cx, |o| o.set("isDeleted", Json::Bool(true)));
         }
-        // Bindings to and from what was deleted.
         let others: Vec<String> = live(&self.state.elements).filter_map(|e| e.str("id").map(str::to_string)).collect();
         for id in others {
             let Some(e) = self.get(&id) else { continue };
@@ -1250,8 +1107,6 @@ impl Drawing {
         }
     }
 
-    /// Move elements by (dx, dy), with the text inside them; arrows bound
-    /// to them follow.
     pub fn translate(&mut self, ids: &[String], dx: f64, dy: f64, cx: &mut Cx) {
         let mut all: Vec<String> = ids.to_vec();
         for e in live(&self.state.elements) {
@@ -1269,7 +1124,6 @@ impl Drawing {
                 o.set_num("y", y + dy);
             });
         }
-        // An arrow moved on its own lets go of what it was bound to.
         for id in ids {
             let is_arrow = self.get(id).is_some_and(|e| e.str("type") == Some("arrow"));
             if is_arrow {
@@ -1279,7 +1133,6 @@ impl Drawing {
         self.update_bound_arrows(&all, cx);
     }
 
-    /// Let an arrow go of its bindings, except to elements in `keep`.
     fn unbind_arrow(&mut self, arrow: &str, keep: &[String], cx: &mut Cx) {
         let Some(e) = self.get(arrow) else { return };
         let targets: Vec<(String, String)> = ["startBinding", "endBinding"]
@@ -1302,7 +1155,6 @@ impl Drawing {
         }
     }
 
-    /// Bind an arrow's end (`start`: its first point) to `target`.
     pub fn bind(&mut self, arrow: &str, start: bool, target: &str, cx: &mut Cx) {
         let key = if start { "startBinding" } else { "endBinding" };
         let binding =
@@ -1322,7 +1174,6 @@ impl Drawing {
         self.update_bound_arrows(&[target.to_string()], cx);
     }
 
-    /// Bring the ends of arrows bound to `moved` back onto their shapes.
     pub fn update_bound_arrows(&mut self, moved: &[String], cx: &mut Cx) {
         let arrows: Vec<String> = live(&self.state.elements)
             .filter(|e| e.str("type") == Some("arrow"))
@@ -1345,8 +1196,6 @@ impl Drawing {
                 let Some(t) = e.obj(b).and_then(|b| b.str("elementId")).and_then(|t| self.get(t)) else { continue };
                 let gap = e.obj(b).and_then(|b| b.num("gap")).unwrap_or(4.0);
                 let (end, near) = if start { (0, 1) } else { (n - 1, n - 2) };
-                // From the next point toward the target; a straight arrow bound at
-                // both ends aims at the other shape's centre, so it doesn't drift.
                 let other =
                     e.obj(if start { "endBinding" } else { "startBinding" }).and_then(|b| b.str("elementId")).and_then(|o| self.get(o));
                 let from = match other {
@@ -1365,7 +1214,6 @@ impl Drawing {
         }
     }
 
-    /// Resize element `id` to the box (x, y, w, h) (scene units, unrotated).
     pub fn resize(&mut self, id: &str, to: (f64, f64, f64, f64), cx: &mut Cx) {
         let Some(e) = self.get(id).cloned() else { return };
         let (bx, by, bw, bh) = bbox(&e);
@@ -1409,7 +1257,6 @@ impl Drawing {
         self.update_bound_arrows(&[id.to_string()], cx);
     }
 
-    /// The text bound inside a container, centred in it.
     pub fn center_bound_text(&mut self, container: &str, cx: &mut Cx) {
         let Some(c) = self.get(container).cloned() else { return };
         let text =
@@ -1425,7 +1272,6 @@ impl Drawing {
         });
     }
 
-    /// Rotate elements by `delta` radians around (cx, cy).
     pub fn rotate(&mut self, ids: &[String], delta: f64, about: (f64, f64), cx: &mut Cx) {
         let tau = std::f64::consts::TAU;
         for id in ids {
@@ -1444,15 +1290,12 @@ impl Drawing {
         self.update_bound_arrows(ids, cx);
     }
 
-    /// Set one style field on elements (text inside a container too, for colours).
     pub fn set_field(&mut self, ids: &[String], key: &str, v: &Json, cx: &mut Cx) {
         for id in ids {
             self.edit(id, cx, |o| o.set(key, v.clone()));
         }
     }
 
-    /// Copies of elements, offset by (dx, dy), on top; groups and bound
-    /// texts are copied together. Returns the copies' ids, in order.
     pub fn duplicate(&mut self, ids: &[String], dx: f64, dy: f64, cx: &mut Cx) -> Vec<String> {
         let mut take: Vec<String> = ids.to_vec();
         for e in live(&self.state.elements) {
@@ -1476,7 +1319,6 @@ impl Drawing {
         ids.iter().filter_map(|i| map.iter().find(|(a, _)| a == i).map(|(_, b)| b.clone())).collect()
     }
 
-    /// Group elements: a new group id, outermost, on each.
     pub fn group(&mut self, ids: &[String], cx: &mut Cx) -> String {
         let g = cx.id(21);
         for id in ids {
@@ -1489,7 +1331,6 @@ impl Drawing {
         g
     }
 
-    /// Take elements out of their outermost group.
     pub fn ungroup(&mut self, ids: &[String], cx: &mut Cx) {
         for id in ids {
             if self.get(id).and_then(|e| e.arr("groupIds")).is_some_and(|g| !g.is_empty()) {
@@ -1502,7 +1343,6 @@ impl Drawing {
         }
     }
 
-    /// The elements that select together with `id`: its outermost group.
     pub fn group_of(&self, id: &str) -> Vec<String> {
         let Some(g) = self.get(id).and_then(|e| e.arr("groupIds")).and_then(|g| g.last()).and_then(Json::as_str).map(str::to_string) else {
             return vec![id.to_string()];
@@ -1513,7 +1353,6 @@ impl Drawing {
             .collect()
     }
 
-    /// Move elements in the stacking order.
     pub fn reorder(&mut self, ids: &[String], z: Z, cx: &mut Cx) {
         let sel = |e: &El| e.str("id").is_some_and(|i| ids.iter().any(|s| s == i));
         let els = &mut self.state.elements;
@@ -1539,7 +1378,6 @@ impl Drawing {
                 }
             }
         }
-        // Moved elements take new keys between their neighbours.
         for id in ids {
             if let Some(i) = self.index_of(id) {
                 let prev = i.checked_sub(1).and_then(|p| self.state.elements[p].str("index")).map(str::to_string);
@@ -1554,7 +1392,6 @@ impl Drawing {
         self.sync_indices(cx);
     }
 
-    /// Align elements' boxes to the selection's box.
     pub fn align(&mut self, ids: &[String], how: Align, cx: &mut Cx) {
         let boxes: Vec<(String, (f64, f64, f64, f64))> = ids.iter().filter_map(|id| Some((id.clone(), aabb(self.get(id)?)))).collect();
         let Some(all) = union(boxes.iter().map(|(_, b)| *b)) else { return };
@@ -1573,19 +1410,14 @@ impl Drawing {
         }
     }
 
-    /// Lock or unlock elements.
     pub fn lock(&mut self, ids: &[String], locked: bool, cx: &mut Cx) {
         for id in ids {
             self.edit(id, cx, |o| o.set("locked", Json::Bool(locked)));
         }
     }
 
-    /// Set a text element's text (`raw` may hold `[[links]]`), with its measured size.
     pub fn set_text(&mut self, id: &str, raw: &str, size: (f64, f64), cx: &mut Cx) {
         let note = self.is_note();
-        // In a note, `[[Note|alias]]` shows `alias` and `rawText` keeps the
-        // link (the plugin's way). In a `.excalidraw` file, which Excalidraw
-        // shows as plain text, the text stays as typed.
         let shown = if note { display_text(raw) } else { raw.to_string() };
         let link = wikilinks_in(raw).into_iter().next().map(|l| format!("[[{l}]]"));
         let had_raw = self.get(id).is_some_and(|e| e.get("rawText").is_some());
@@ -1600,8 +1432,6 @@ impl Drawing {
             }
             o.set_num("width", size.0);
             o.set_num("height", size.1);
-            // The element's link follows the text's first link, in a note,
-            // unless it was set apart from the text (in the panel).
             let derived = o.str("link").is_none_or(|l| l.is_empty() || Some(l) == old_link.as_deref());
             if note && derived {
                 o.set("link", link.map_or(Json::Null, Json::Str));
@@ -1612,8 +1442,6 @@ impl Drawing {
         }
     }
 
-    /// Add a picture: a vault file in a note (`## Embedded Files`), else a
-    /// `data:` URL in the scene's `files`. Returns the file id.
     pub fn add_file(&mut self, link: &str, mime: &str, data_url: Option<String>, cx: &mut Cx) -> String {
         let id: String = (0..40).map(|_| char::from(b"0123456789abcdef"[(cx.int() & 15) as usize])).collect();
         match data_url {
@@ -1633,7 +1461,6 @@ impl Drawing {
     }
 }
 
-/// Text as shown: `[[Note|alias]]` shows `alias`, `[[Note]]` shows `Note`.
 pub fn display_text(raw: &str) -> String {
     let mut out = String::new();
     let mut rest = raw;
@@ -1656,13 +1483,10 @@ fn union(boxes: impl Iterator<Item = (f64, f64, f64, f64)>) -> Option<(f64, f64,
         .map(|(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0))
 }
 
-/// The box around several elements.
 pub fn union_box<'a>(els: impl Iterator<Item = &'a El>) -> Option<(f64, f64, f64, f64)> {
     union(els.map(|e| aabb(e)))
 }
 
-/// Where a line from `from` toward the element's centre meets its outline,
-/// `gap` outside it.
 fn edge_point(t: &Obj, from: (f64, f64), gap: f64) -> (f64, f64) {
     let (x, y, w, h) = bbox(t);
     let c = (x + w / 2.0, y + h / 2.0);
@@ -1684,18 +1508,15 @@ fn edge_point(t: &Obj, from: (f64, f64), gap: f64) -> (f64, f64) {
     rotate(p, c, a)
 }
 
-/// Undo and redo for a drawing.
 #[derive(Debug, Default, Clone)]
 pub struct History {
     undo: Vec<State>,
     redo: Vec<State>,
 }
 
-/// How many steps are kept.
 const UNDO_STEPS: usize = 200;
 
 impl History {
-    /// Remember `state` before a change.
     pub fn checkpoint(&mut self, state: &State) {
         self.undo.push(state.clone());
         if self.undo.len() > UNDO_STEPS {
@@ -1704,7 +1525,6 @@ impl History {
         self.redo.clear();
     }
 
-    /// Undo into `state`. Returns false when there's nothing to undo.
     pub fn undo(&mut self, state: &mut State) -> bool {
         let Some(prev) = self.undo.pop() else { return false };
         self.redo.push(std::mem::replace(state, prev));
@@ -1717,15 +1537,12 @@ impl History {
         true
     }
 
-    /// Go back to the last checkpoint without a redo step (an edit that
-    /// came to nothing, such as an empty new text).
     pub fn cancel(&mut self, state: &mut State) -> bool {
         let Some(prev) = self.undo.pop() else { return false };
         *state = prev;
         true
     }
 
-    /// Forget every step (the drawing was read again).
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -1740,12 +1557,10 @@ impl History {
     }
 }
 
-/// The indent of a JSON text (for tests and docs).
 pub fn indent_of(json: &str) -> Indent {
     Doc::parse(json).map_or(Indent::Compact, |d| d.indent)
 }
 
-/// Elements as Excalidraw's clipboard JSON (copy and paste), with the files they use.
 pub fn clipboard_json(els: &[El], files: &Obj) -> String {
     let used: Vec<&str> = els.iter().filter_map(|e| e.str("fileId")).collect();
     let files = Obj(files.0.iter().filter(|(k, _)| used.contains(&k.as_str())).cloned().collect());
@@ -1757,9 +1572,7 @@ pub fn clipboard_json(els: &[El], files: &Obj) -> String {
     ojson::to_compact(&Json::Obj(o))
 }
 
-/// Elements (and files) from Excalidraw's clipboard JSON.
 pub fn from_clipboard(text: &str) -> Option<(Vec<Obj>, Obj)> {
-    // The drawing's own limits (0.13 security review L3).
     if text.len() > excalidraw::limits::MAX_TEXT {
         return None;
     }
@@ -1770,7 +1583,6 @@ pub fn from_clipboard(text: &str) -> Option<(Vec<Obj>, Obj)> {
     }
     let els: Vec<Obj> =
         o.arr("elements")?.iter().filter_map(|e| e.as_obj().cloned()).filter(|e| e.bool("isDeleted") != Some(true)).collect();
-    // Only pictures a pasted element shows, and only as picture data URLs.
     let used: Vec<&str> = els.iter().filter_map(|e| e.str("fileId")).collect();
     let files = o.obj("files").map_or_default(|f| {
         Obj(f
@@ -1784,18 +1596,13 @@ pub fn from_clipboard(text: &str) -> Option<(Vec<Obj>, Obj)> {
     Some((els, files))
 }
 
-/// A `data:` URL of a PNG, JPEG, GIF or WebP picture.
 pub fn is_picture_data_url(u: &str) -> bool {
     ["data:image/png;", "data:image/jpeg;", "data:image/gif;", "data:image/webp;"].iter().any(|p| u.starts_with(p))
 }
 
-/// Why a paste was refused.
 pub const PASTE_TOO_LARGE: &str = "too much to paste: the drawing would go over its limits";
 
 impl Drawing {
-    /// Paste elements (from the clipboard) with new ids, their box's corner
-    /// at `at`. Returns the new ids of the top-level ones (not bound texts),
-    /// or [`PASTE_TOO_LARGE`] when the drawing would go over its limits.
     pub fn paste(&mut self, els: Vec<Obj>, files: &Obj, at: (f64, f64), cx: &mut Cx) -> Result<Vec<String>, &'static str> {
         let points = |e: &Obj| e.arr("points").map_or(0, <[Json]>::len);
         let have: usize = self.state.elements.iter().map(|e| points(e)).sum();
@@ -1816,7 +1623,6 @@ impl Drawing {
             }
         }
         let (mut copies, map) = copies(els, at.0 - b.0, at.1 - b.1, self.is_note(), cx);
-        // A frame not pasted along, and not in this drawing: no frame.
         for o in &mut copies {
             let dangling = o.str("frameId").is_some_and(|f| !map.iter().any(|(_, n)| n == f) && self.get(f).is_none());
             if dangling {
@@ -1829,9 +1635,6 @@ impl Drawing {
     }
 }
 
-/// New elements copied from `objs`: new ids, seeds and groups, moved by
-/// (dx, dy); links between them (bound text, arrow bindings) follow, links
-/// to elements not copied are dropped. Returns them and (old id, new id).
 fn copies(objs: Vec<Obj>, dx: f64, dy: f64, note: bool, cx: &mut Cx) -> (Vec<Obj>, Vec<(String, String)>) {
     let mut map: Vec<(String, String)> = Vec::new();
     let mut groups: Vec<(String, String)> = Vec::new();
@@ -1871,7 +1674,6 @@ fn copies(objs: Vec<Obj>, dx: f64, dy: f64, note: bool, cx: &mut Cx) -> (Vec<Obj
         .collect();
     let rename = |s: &str| map.iter().find(|(a, _)| a == s).map(|(_, b)| b.clone());
     for o in &mut out {
-        // In a frame copied along: the copy's frame (else the same frame).
         if let Some(f) = o.str("frameId").and_then(rename) {
             o.set_str("frameId", &f);
         }

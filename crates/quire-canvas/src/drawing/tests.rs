@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Round trips over the fixtures, Excalidraw's edit rules, and undo.
 
 use super::*;
 
-/// Every fixture: (name, text).
 const CORPUS: &[(&str, &str)] = &[
     ("Release.excalidraw", include_str!("../../testdata/excalidraw/Release.excalidraw")),
     ("legacy.excalidraw", include_str!("../../testdata/excalidraw/legacy.excalidraw")),
@@ -28,20 +26,16 @@ fn fixture(name: &str) -> Drawing {
     Drawing::parse(CORPUS.iter().find(|(n, _)| *n == name).expect("a fixture").1).expect("reads")
 }
 
-/// Open → save without edits: byte for byte.
 #[test]
 fn every_fixture_writes_back_byte_identical() {
     for (name, text) in CORPUS {
         let d = Drawing::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(d.to_text(), *text, "{name}");
-        // The JSON itself, written again from the elements, is the same too.
         let json = d.json();
         assert!(ojson::parse(&json).is_ok(), "{name}");
     }
 }
 
-/// Re-encoding (not just keeping the block) gives the same bytes: the
-/// JSON writer is `JSON.stringify`'s, the compressor lz-string's.
 #[test]
 fn rewritten_blocks_match_the_originals() {
     for (name, text) in CORPUS {
@@ -65,13 +59,10 @@ fn notes_keep_their_form_and_sections() {
     assert_eq!(fixture("Release.excalidraw").encoding(), None);
     assert_eq!(d.wikilinks(), ["Meeting notes#Decisions", "Roadmap"]);
     assert!(matches!(d.file_ref("3f2a9c"), Some(excalidraw::FileRef::Vault(p)) if p == "attachments/dot.png"));
-    // Both forms are the same drawing.
     assert_eq!(d.state.elements, fixture("Roadmap plain.excalidraw.md").state.elements);
     assert_eq!(d.scene().elements.len(), 4);
 }
 
-/// An edit changes the edited element only; every other byte of the
-/// drawing's JSON stays, unknown fields and element types included.
 #[test]
 fn an_edit_changes_only_that_element() {
     let mut d = fixture("Release.excalidraw");
@@ -114,15 +105,12 @@ fn a_compressed_note_stays_compressed_and_its_text_sections_follow() {
     assert_eq!(e.str("rawText"), Some("now with [[Inbox|a link]]"));
     assert_eq!(e.str("text"), Some("now with a link"));
     assert_eq!(again.wikilinks(), ["Inbox", "Meeting notes#Decisions", "Roadmap"]);
-    // The plugin's 256-character lines with a blank line between.
     let block = t.split("```compressed-json\n").nth(1).unwrap().split("\n```").next().unwrap();
     assert!(block.split("\n\n").all(|l| l.len() <= 256 && !l.contains('\n')));
-    // Plain stays plain, with a tab indent.
     let mut p = fixture("Roadmap plain.excalidraw.md");
     p.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
     let t = p.to_text();
     assert!(t.contains("```json\n{\n\t\"type\": \"excalidraw\""), "{t}");
-    // The commented-out form keeps its `%%` place.
     let mut k = fixture("Commented.excalidraw.md");
     k.translate(&ids(&["Kq3sXz1a"]), 1.0, 1.0, &mut c);
     let t = k.to_text();
@@ -130,8 +118,6 @@ fn a_compressed_note_stays_compressed_and_its_text_sections_follow() {
     assert!(Drawing::parse(&t).is_ok());
 }
 
-/// What Excalidraw's `mutateElement` does on each edit, and `newElement`
-/// on each new one.
 #[test]
 fn edits_follow_excalidraws_rules() {
     let mut d = fixture("Release.excalidraw");
@@ -177,14 +163,11 @@ fn edits_follow_excalidraws_rules() {
     assert_eq!(r.str("id").unwrap().len(), 21);
     assert!(r.num("seed").unwrap() >= 0.0 && r.num("seed").unwrap() < 2f64.powi(31));
     let id = d.add(r, &mut c);
-    // A fractional index after the last one.
     let idx = d.get(&id).unwrap().str("index").unwrap().to_string();
     assert!(idx.as_str() > "aC" && fractional::valid(&idx), "{idx}");
-    // In a note, a new text gets the plugin's 8-character id.
     let n = fixture("Roadmap sketch.excalidraw.md");
     let tid = n.new_element("text", 0.0, 0.0, &Style::default(), &mut c).str("id").unwrap().to_string();
     assert!(tid.len() == 8 && tid.bytes().all(|b| b.is_ascii_alphanumeric()), "{tid}: a block reference");
-    // A legacy drawing without indices gets none.
     let mut l = fixture("legacy.excalidraw");
     let e = l.new_element("ellipse", 0.0, 0.0, &Style::default(), &mut c);
     assert!(e.get("index").is_none());
@@ -203,7 +186,6 @@ fn fractional_keys_sort_between_their_neighbours() {
     assert_eq!(between(Some("Zz"), None).as_deref(), Some("a0"));
     assert_eq!(between(Some("a0V"), Some("a1")).as_deref(), Some("a0l"));
     assert_eq!(between(Some("a1"), Some("a0")), None);
-    // Many inserts at the same place stay ordered and valid.
     let mut lo = "a0".to_string();
     let hi = "a1".to_string();
     for _ in 0..200 {
@@ -244,15 +226,12 @@ fn bound_text_and_arrows_follow_their_shapes() {
     assert_eq!((lbl.num("x"), lbl.num("y")), (Some(152.5), Some(82.5)), "the label moves with its box");
     let a = d.get("arr1").unwrap();
     let start = (a.num("x").unwrap(), a.num("y").unwrap());
-    // The arrow now starts on the moved box's outline (gap 4 outside it).
     let (bx, by, bw, bh) = bbox(d.get("box1").unwrap());
     assert!(start.0 >= bx - 5.0 && start.0 <= bx + bw + 5.0 && start.1 >= by - 5.0 && start.1 <= by + bh + 5.0, "{start:?}");
-    // Deleting the box deletes its label and lets the arrow go.
     d.erase(&ids(&["box1"]), &mut c);
     assert_eq!(d.get("lbl1").unwrap().bool("isDeleted"), Some(true));
     assert!(d.get("arr1").unwrap().get("startBinding").is_some_and(Json::is_null));
     assert!(d.get("arr1").unwrap().obj("endBinding").is_some());
-    // An arrow moved alone lets go too; binding again puts it back on.
     d.translate(&ids(&["arr1"]), 0.0, 300.0, &mut c);
     assert!(d.get("arr1").unwrap().get("endBinding").is_some_and(Json::is_null));
     assert_eq!(d.get("ell1").unwrap().arr("boundElements").unwrap(), []);
@@ -312,7 +291,6 @@ fn resize_and_rotate() {
     assert!(hit(d.get("lin1").unwrap(), (220.0, 320.0), 3.0));
 }
 
-/// A small fixed-seed generator for the property tests.
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -326,7 +304,6 @@ impl Rng {
     }
 }
 
-/// One random edit, as the editor makes them.
 fn random_edit(d: &mut Drawing, rng: &mut Rng, c: &mut Cx) {
     let all: Vec<String> = live(&d.state.elements).filter_map(|e| e.str("id").map(str::to_string)).collect();
     if all.is_empty() {
@@ -384,9 +361,6 @@ fn random_edit(d: &mut Drawing, rng: &mut Rng, c: &mut Cx) {
     }
 }
 
-/// Property: after any sequence of edits, undoing them all gives back the
-/// exact state (and the exact file text); redoing them all gives back the
-/// edited state.
 #[test]
 fn undo_restores_the_exact_state() {
     let mut rng = Rng(0x5EED_1234_ABCD_0001);
@@ -422,9 +396,6 @@ fn undo_restores_the_exact_state() {
     }
 }
 
-/// Property: random edits keep the drawing valid as Excalidraw reads it:
-/// unique ids, versions only grow, indices in order, bindings point at
-/// elements that exist, and the file reads back the same.
 #[test]
 fn edits_keep_the_drawing_valid() {
     let mut rng = Rng(0xFACE_FEED_0000_0042);
@@ -477,8 +448,6 @@ fn display_text_hides_link_brackets() {
     assert_eq!(wikilinks_in("x [[A#h|t]] [[ ]] [[B]]"), ["A#h", "B"]);
 }
 
-// ---------------------------------------------------------------- 0.13 review fixes
-
 const PLAIN: &str = include_str!("../../testdata/excalidraw/Roadmap plain.excalidraw.md");
 const SKETCH: &str = include_str!("../../testdata/excalidraw/Roadmap sketch.excalidraw.md");
 
@@ -486,9 +455,6 @@ fn text_ids(d: &Drawing) -> Vec<String> {
     d.state.elements.iter().filter(|e| e.str("type") == Some("text")).filter_map(|e| e.str("id").map(String::from)).collect()
 }
 
-/// Data review H1: texts holding heading lines, `%%`, fences and the data
-/// heading don't move the note's sections; saving and reading again is a
-/// fixed point.
 #[test]
 fn texts_with_heading_lines_are_a_fixed_point() {
     let nasty = [
@@ -522,9 +488,6 @@ fn texts_with_heading_lines_are_a_fixed_point() {
     }
 }
 
-/// Data review #3: `## Text Elements` and `## Element Links` edited in
-/// Markdown are taken into the drawing (as the plugin does), and lines no
-/// element owns are kept when the section is written again.
 #[test]
 fn markdown_edits_to_texts_are_taken_in_and_kept() {
     let edited = PLAIN
@@ -542,15 +505,11 @@ fn markdown_edits_to_texts_are_taken_in_and_kept() {
     assert!(out.contains("no links here, EDITED IN [[Markdown]] ^pTq8nWm2\n\n"), "{out}");
     assert!(out.contains("A brand new line the user typed ^ZZZZZZZZ\n\n"), "{out}");
     assert!(out.contains("Plan for [[Roadmap]] v2 ^Kq3sXz1a"));
-    // An element link changed in Markdown.
     let links = PLAIN.replace("rectZZZZZZZZZZZZZZZZZ: [[Meeting notes#Decisions]]", "rectZZZZZZZZZZZZZZZZZ: [[Other note]]");
     let d = Drawing::parse(&links).unwrap();
     assert_eq!(d.get("rectZZZZZZZZZZZZZZZZZ").unwrap().str("link"), Some("[[Other note]]"));
 }
 
-/// Data review #8: CRLF files keep CRLF; JSON other tools wrote keeps its
-/// form outside the edited element; a lone surrogate in an element not
-/// edited stays as written.
 #[test]
 fn line_ends_and_foreign_json_are_kept() {
     for src in [PLAIN, SKETCH, include_str!("../../testdata/excalidraw/Release.excalidraw")] {
@@ -574,8 +533,6 @@ fn line_ends_and_foreign_json_are_kept() {
     assert_eq!(out.lines().filter(|l| src.lines().all(|s| s != *l)).count(), 15, "only b's lines are new:\n{out}");
 }
 
-/// Data review #9: in a `.excalidraw` file the text stays as typed; in a
-/// note, a link set in the panel isn't dropped by typing a text without one.
 #[test]
 fn typed_links_keep_their_brackets_in_excalidraw_files() {
     let mut d = fixture("Release.excalidraw");
@@ -591,8 +548,6 @@ fn typed_links_keep_their_brackets_in_excalidraw_files() {
     assert_eq!(n.get("Kq3sXz1a").unwrap().str("link"), Some("[[Other]]"), "a link from the text follows it");
 }
 
-/// Data review #11: copies of a frame's elements go in the copied frame;
-/// a pasted element's frame that isn't here is dropped.
 #[test]
 fn frames_follow_copies() {
     let mut d = fixture("Release.excalidraw");
@@ -608,8 +563,6 @@ fn frames_follow_copies() {
     assert!(other.get(&p[0]).unwrap().get("frameId").is_some_and(Json::is_null));
 }
 
-/// Security review L3: a paste respects the drawing's limits and takes only
-/// the pictures pasted elements show, as picture data.
 #[test]
 fn paste_respects_the_limits() {
     let el = "{\"id\":\"i\",\"type\":\"image\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"fileId\":\"f1\"}";
@@ -631,7 +584,6 @@ fn paste_respects_the_limits() {
     assert!(from_clipboard(&" ".repeat(excalidraw::limits::MAX_TEXT + 1)).is_none());
 }
 
-/// LZ-string: odd texts and long runs round-trip (from the review's script).
 #[test]
 fn lz_round_trips_odd_texts() {
     let mut s = String::new();

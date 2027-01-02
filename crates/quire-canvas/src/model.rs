@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The JSON Canvas 1.0 model (<https://jsoncanvas.org>), docs/formats/canvas.md.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::geom::Rect;
 
-/// A node: `text`, `file`, `link` or `group` (other types are kept as they are).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -22,7 +20,6 @@ pub struct Node {
     pub width: i64,
     #[serde(deserialize_with = "int")]
     pub height: i64,
-    /// `"1"`–`"6"` or `#RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +40,6 @@ pub struct Node {
     pub other: Map<String, Value>,
 }
 
-/// JSON Canvas positions are integers; a file with `10.5` still opens (rounded).
 fn int<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     let v = Value::deserialize(d)?;
     v.as_i64()
@@ -51,14 +47,12 @@ fn int<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
         .ok_or_else(|| serde::de::Error::custom(format!("expected a number, found {v}")))
 }
 
-/// What a node is, for code that draws or edits it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Text,
     File,
     Link,
     Group,
-    /// A type this version doesn't know; kept as it is.
     Other,
 }
 
@@ -85,7 +79,6 @@ impl Node {
         }
     }
 
-    /// A node of `kind` at a position, with no content.
     pub fn new(id: impl Into<String>, kind: NodeKind, x: i64, y: i64, width: i64, height: i64) -> Self {
         Self {
             id: id.into(),
@@ -117,8 +110,6 @@ impl Node {
         self.height = (r.h.round() as i64).max(1);
     }
 
-    /// A short name for lists and review: the first line of a text node, a
-    /// file's name, a link's address, a group's label.
     pub fn title(&self) -> String {
         let s = match self.node_kind() {
             NodeKind::Text => self
@@ -185,18 +176,15 @@ impl Edge {
         }
     }
 
-    /// Whether the end at the target has an arrow (the JSON Canvas default).
     pub fn arrow_at_to(&self) -> bool {
         self.to_end.as_deref() != Some("none")
     }
 
-    /// Whether the end at the source has an arrow (default: none).
     pub fn arrow_at_from(&self) -> bool {
         self.from_end.as_deref() == Some("arrow")
     }
 }
 
-/// A canvas. Nodes are in z-order (first is at the back).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Canvas {
     #[serde(default)]
@@ -224,17 +212,12 @@ impl Canvas {
         self.edges.iter().find(|e| e.id == id)
     }
 
-    /// Whether `id` is taken by a node or an edge.
     pub fn has_id(&self, id: &str) -> bool {
         self.nodes.iter().any(|n| n.id == id) || self.edges.iter().any(|e| e.id == id)
     }
 
-    /// A new id, 16 hex digits as Obsidian makes them, not used yet. `seed`
-    /// advances, so callers pass the same seed for several ids (tests pass a
-    /// fixed one; the app seeds from the clock).
     pub fn new_id(&self, seed: &mut u64) -> String {
         loop {
-            // xorshift64*: enough to avoid collisions, no dependency.
             let mut x = *seed | 1;
             x ^= x >> 12;
             x ^= x << 25;
@@ -247,20 +230,17 @@ impl Canvas {
         }
     }
 
-    /// Remove a node and the edges that touch it. Returns the node.
     pub fn remove_node(&mut self, id: &str) -> Option<Node> {
         let i = self.node_index(id)?;
         self.edges.retain(|e| e.from_node != id && e.to_node != id);
         Some(self.nodes.remove(i))
     }
 
-    /// The smallest rectangle around every node.
     pub fn bounds(&self) -> Option<Rect> {
         self.nodes.iter().map(Node::rect).reduce(Rect::union)
     }
 }
 
-/// Read a `.canvas` file. An empty file is an empty canvas.
 pub fn parse(text: &str) -> Result<Canvas, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
@@ -269,14 +249,6 @@ pub fn parse(text: &str) -> Result<Canvas, String> {
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
-/// Quire's file form: still plain JSON, but one node or edge per line:
-///
-/// ```text
-/// {"nodes":[
-/// {"id":"a1","type":"text","x":0,"y":0,"width":240,"height":120,"text":"…"}
-/// ],"edges":[
-/// ]}
-/// ```
 pub fn to_canonical(c: &Canvas) -> String {
     fn lines<T: Serialize>(items: &[T]) -> String {
         items.iter().map(|i| serde_json::to_string(i).unwrap_or_default()).collect::<Vec<_>>().join(",\n")
@@ -302,10 +274,8 @@ pub fn to_canonical(c: &Canvas) -> String {
     out
 }
 
-/// A node or edge colour: one of the six presets or `#RRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Color {
-    /// `"1"` red, `"2"` orange, `"3"` yellow, `"4"` green, `"5"` cyan, `"6"` purple.
     Preset(u8),
     Rgb(u8, u8, u8),
 }
@@ -324,7 +294,6 @@ impl Color {
         Some(Self::Rgb(ch(0)?, ch(2)?, ch(4)?))
     }
 
-    /// The colour as RGB (presets as Obsidian shows them).
     pub const fn rgb(self) -> (u8, u8, u8) {
         match self {
             Self::Preset(1) => (0xfb, 0x46, 0x4c),
@@ -344,7 +313,6 @@ impl Color {
         }
     }
 
-    /// The preset's name in the colour menu.
     pub const fn preset_name(n: u8) -> &'static str {
         match n {
             1 => "Red",
@@ -361,7 +329,6 @@ impl Color {
 mod tests {
     use super::*;
 
-    /// As Obsidian writes it: pretty-printed, with a key Quire doesn't know.
     const OBSIDIAN: &str = r##"{
 	"nodes":[
 		{"id":"a1","type":"text","text":"# Ropes","x":-100,"y":20,"width":250,"height":60,"color":"4","styleAttributes":{}},

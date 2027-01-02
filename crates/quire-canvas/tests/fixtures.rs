@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Canvases as Obsidian writes them open, save in Quire's form, and read back equal.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -27,9 +26,7 @@ fn obsidian_fixtures_round_trip() {
         let back = parse(&out).unwrap();
         assert_eq!(back, c, "{} parses back equal", path.display());
         assert_eq!(to_canonical(&back), out, "{} is stable", path.display());
-        // Every node and edge on its own line.
         assert_eq!(out.lines().count(), c.nodes.len() + c.edges.len() + 3, "{out}");
-        // Nothing was dropped: every key of the input is in the output.
         let a: serde_json::Value = serde_json::from_str(&text).unwrap();
         let b: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(normalize(a), normalize(b), "{}", path.display());
@@ -37,7 +34,6 @@ fn obsidian_fixtures_round_trip() {
     assert_eq!(seen, 3);
 }
 
-/// Missing `nodes`/`edges` read as empty lists.
 fn normalize(mut v: serde_json::Value) -> serde_json::Value {
     for k in ["nodes", "edges"] {
         v.as_object_mut().expect("a canvas is an object").entry(k).or_insert_with(|| serde_json::json!([]));

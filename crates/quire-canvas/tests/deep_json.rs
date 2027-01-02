@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hostile JSON nested 100,000 deep (lists, maps, a mix) must be refused by
-//! every JSON reader of the canvas crate, not overflow the stack. Each case
-//! runs on an ordinary spawned thread (2 MiB), so an overflow aborts the
-//! test run and fails it.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

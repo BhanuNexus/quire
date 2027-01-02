@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Geometry for the canvas editor, without a UI toolkit: rectangles, edge
-//! curves, hit tests, snapping, alignment and groups. Coordinates are canvas
-//! units (y grows downwards, as in JSON Canvas).
 
 use crate::model::{Canvas, Edge};
 
@@ -19,7 +16,6 @@ impl Rect {
         Self { x, y, w, h }
     }
 
-    /// The rectangle between two corners, in any order.
     pub fn from_corners(a: (f32, f32), b: (f32, f32)) -> Self {
         Self::new(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs())
     }
@@ -40,7 +36,6 @@ impl Rect {
         p.0 >= self.x && p.0 <= self.right() && p.1 >= self.y && p.1 <= self.bottom()
     }
 
-    /// Whether `other` lies entirely inside.
     pub fn contains_rect(self, other: Self) -> bool {
         other.x >= self.x && other.y >= self.y && other.right() <= self.right() && other.bottom() <= self.bottom()
     }
@@ -67,7 +62,6 @@ impl Rect {
     }
 }
 
-/// A side of a node, where an edge attaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Top,
@@ -92,7 +86,6 @@ impl Side {
         }
     }
 
-    /// The middle of this side of `r`.
     pub fn anchor(self, r: Rect) -> (f32, f32) {
         let (cx, cy) = r.center();
         match self {
@@ -103,7 +96,6 @@ impl Side {
         }
     }
 
-    /// The outward direction.
     pub const fn normal(self) -> (f32, f32) {
         match self {
             Self::Top => (0.0, -1.0),
@@ -114,8 +106,6 @@ impl Side {
     }
 }
 
-/// The sides to connect two rectangles by when the file doesn't say:
-/// facing sides along the axis where they are further apart.
 pub fn auto_sides(from: Rect, to: Rect) -> (Side, Side) {
     let (a, b) = (from.center(), to.center());
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -128,10 +118,8 @@ pub fn auto_sides(from: Rect, to: Rect) -> (Side, Side) {
     }
 }
 
-/// A cubic Bézier: start, two control points, end.
 pub type Curve = [(f32, f32); 4];
 
-/// The curve an edge is drawn along, leaving each node straight out of its side.
 pub fn curve(from: Rect, from_side: Option<Side>, to: Rect, to_side: Option<Side>) -> Curve {
     let (auto_from, auto_to) = auto_sides(from, to);
     let fs = from_side.unwrap_or(auto_from);
@@ -144,7 +132,6 @@ pub fn curve(from: Rect, from_side: Option<Side>, to: Rect, to_side: Option<Side
     [p0, (p0.0 + n0.0 * k, p0.1 + n0.1 * k), (p3.0 + n3.0 * k, p3.1 + n3.1 * k), p3]
 }
 
-/// The curve of `e` on `c`, if both its nodes exist.
 pub fn edge_curve(c: &Canvas, e: &Edge) -> Option<Curve> {
     let from = c.node(&e.from_node)?.rect();
     let to = c.node(&e.to_node)?.rect();
@@ -157,12 +144,10 @@ pub fn bezier_point(c: &Curve, t: f32) -> (f32, f32) {
     (a * c[0].0 + b * c[1].0 + cc * c[2].0 + d * c[3].0, a * c[0].1 + b * c[1].1 + cc * c[2].1 + d * c[3].1)
 }
 
-/// The curve as a polyline of `n + 1` points.
 pub fn flatten(c: &Curve, n: usize) -> Vec<(f32, f32)> {
     (0..=n).map(|i| bezier_point(c, i as f32 / n.max(1) as f32)).collect()
 }
 
-/// Distance from `p` to the segment `a`–`b`.
 pub fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
@@ -171,37 +156,30 @@ pub fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (p.0 - qx).hypot(p.1 - qy)
 }
 
-/// Distance from `p` to a curve (sampled; good to a fraction of a unit).
 pub fn dist_to_curve(c: &Curve, p: (f32, f32)) -> f32 {
     flatten(c, 24).windows(2).map(|w| dist_to_segment(p, w[0], w[1])).fold(f32::INFINITY, f32::min)
 }
 
-/// The direction of the curve at its end (for the arrow head), normalized.
 pub fn end_direction(c: &Curve) -> (f32, f32) {
     let (dx, dy) = (c[3].0 - c[2].0, c[3].1 - c[2].1);
     let len = dx.hypot(dy);
     if len <= f32::EPSILON { (1.0, 0.0) } else { (dx / len, dy / len) }
 }
 
-/// Round `v` to the grid (`grid` ≤ 0 means no snapping).
 pub fn snap(v: f32, grid: f32) -> f32 {
     if grid <= 0.0 { v } else { (v / grid).round() * grid }
 }
 
-/// The topmost node at `p` (last in z-order wins). Groups are hit only on
-/// their label bar unless `groups_anywhere`, so nodes inside stay clickable.
 pub fn node_at(c: &Canvas, p: (f32, f32), groups_anywhere: bool) -> Option<usize> {
     let hit = |i: &usize| {
         let n = &c.nodes[*i];
         let r = n.rect();
         if n.kind == "group" && !groups_anywhere {
-            // The label sits above the group's top edge, as in Obsidian.
             return Rect::new(r.x, r.y - 30.0, r.w.min(320.0), 30.0).contains(p) || (r.contains(p) && !inside_child(c, *i, p));
         }
         r.contains(p)
     };
     let mut idx: Vec<usize> = (0..c.nodes.len()).collect();
-    // Non-groups before groups, each topmost first.
     idx.sort_by_key(|i| (c.nodes[*i].kind == "group", std::cmp::Reverse(*i)));
     idx.into_iter().find(hit)
 }
@@ -211,7 +189,6 @@ fn inside_child(c: &Canvas, group: usize, p: (f32, f32)) -> bool {
     c.nodes.iter().enumerate().any(|(i, n)| i != group && g.contains_rect(n.rect()) && n.rect().contains(p))
 }
 
-/// The edge whose curve passes within `tol` of `p`.
 pub fn edge_at(c: &Canvas, p: (f32, f32), tol: f32) -> Option<usize> {
     c.edges
         .iter()
@@ -222,13 +199,11 @@ pub fn edge_at(c: &Canvas, p: (f32, f32), tol: f32) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// Nodes inside group `g` (fully contained), by index.
 pub fn group_members(c: &Canvas, g: usize) -> Vec<usize> {
     let r = c.nodes[g].rect();
     c.nodes.iter().enumerate().filter(|(i, n)| *i != g && r.contains_rect(n.rect())).map(|(i, _)| i).collect()
 }
 
-/// Nodes a marquee touches.
 pub fn nodes_in(c: &Canvas, r: Rect) -> Vec<usize> {
     c.nodes.iter().enumerate().filter(|(_, n)| r.intersects(n.rect())).map(|(i, _)| i).collect()
 }
@@ -243,7 +218,6 @@ pub enum Align {
     Bottom,
 }
 
-/// Line up nodes `ids` (indices) on their common edge or centre.
 pub fn align(c: &mut Canvas, ids: &[usize], how: Align) {
     let Some(b) = ids.iter().filter_map(|i| c.nodes.get(*i)).map(crate::model::Node::rect).reduce(Rect::union) else { return };
     for i in ids {
@@ -261,8 +235,6 @@ pub fn align(c: &mut Canvas, ids: &[usize], how: Align) {
     }
 }
 
-/// Space nodes evenly between the first and last along an axis
-/// (`horizontal` or vertical), keeping equal gaps.
 pub fn distribute(c: &mut Canvas, ids: &[usize], horizontal: bool) {
     let mut ids: Vec<usize> = ids.iter().copied().filter(|i| *i < c.nodes.len()).collect();
     if ids.len() < 3 {
