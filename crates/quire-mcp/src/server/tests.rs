@@ -136,6 +136,21 @@ fn search_marks_partial_keyword_matches() {
 }
 
 #[test]
+fn search_tells_which_words_it_read_as_others() {
+    let (r, _) = session(
+        false,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+            call(2, "search", &json!({"query": "subtreess"})),
+            call(3, "search", &json!({"query": "subtrees"})),
+        ],
+    );
+    assert_eq!(sc(&r[1])["corrected"], json!([{"written": "subtreess", "read_as": ["subtrees"]}]), "{}", body(&r[1]));
+    assert!(body(&r[1]).contains("searched for \"subtrees\" instead"), "{}", body(&r[1]));
+    assert!(sc(&r[2]).get("corrected").is_none());
+}
+
+#[test]
 fn allow_write_writes_per_policy() {
     let (r, vault) = session(
         true,

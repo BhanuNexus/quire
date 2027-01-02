@@ -53,6 +53,7 @@ fn index_of(notes: &BTreeMap<NotePath, String>, pdfs: &[AttachmentText]) -> Inde
 fn everything_told_of_searches(ix: &Index, scope: ScopeRead<'_>, queries: &[String]) -> String {
     let mut out = String::new();
     for q in queries {
+        let _ = writeln!(out, "{q}: {:?}", ix.corrections_in(q, scope));
         for h in ix.search_in(q, 50, scope) {
             let _ = writeln!(out, "{q}: {} {} {}", h.path, h.score.to_bits(), h.snippet);
         }

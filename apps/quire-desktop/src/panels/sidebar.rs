@@ -41,6 +41,7 @@ pub(crate) struct SidebarState {
     cache: Option<(String, u64, u64, Vec<HybridHit>)>,
     pub active_surface: Option<NotePath>,
     page_hits: Vec<quire_app::index::SectionHit>,
+    corrections: Vec<quire_app::index::Correction>,
     open_tag: Option<String>,
     collapsed_tags: std::collections::HashSet<String>,
     pub(super) browse_folder: Option<String>,
@@ -242,6 +243,7 @@ pub(crate) fn sidebar(
                     let filters = quire_app::index::SearchFilters { kind: quire_app::index::SearchKind::Attachments, ..Default::default() };
                     ws.index().search_sections(&st.query, &filters, 10)
                 };
+                st.corrections = if hits.is_empty() { Vec::new() } else { ws.index().read().corrections(&st.query) };
                 st.cache = Some((st.query.clone(), version, sv, hits));
             }
             let hits = st.cache.as_ref().map_or_default(|c| c.3.clone());
@@ -253,6 +255,9 @@ pub(crate) fn sidebar(
                 (false, m) => format!("{total} results · {m} by meaning (≈)"),
             };
             ui.label(RichText::new(summary).color(pal.muted).size(font::CAPTION));
+            for correction in &st.corrections {
+                ui.add(egui::Label::new(RichText::new(correction.to_string()).color(pal.text).size(font::SMALL)).wrap());
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for h in &hits {
                     let resp = ui

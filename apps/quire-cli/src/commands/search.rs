@@ -136,6 +136,10 @@ fn search(args: &[String]) -> Result<(), String> {
     let filters = quire_app::index::SearchFilters { kind: quire_app::index::SearchKind::Attachments, ..Default::default() };
     let pages = svc.search_sections(&q, &filters, 10);
     let us = t.elapsed().as_micros();
+    let corrections = svc.read().corrections(&q);
+    for correction in corrections {
+        println!("{correction}");
+    }
     for h in &hits {
         let mark = if h.by_meaning { "≈" } else { " " };
         let head = h.heading.as_deref().map_or_default(|x| format!(" › {x}"));

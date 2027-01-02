@@ -193,7 +193,9 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
             if !q.is_empty() && !v.iter().any(|i| i.label.eq_ignore_ascii_case(q)) {
                 v.push(Item { label: format!("Create “{q}”"), detail: "new note".into(), action: Action::Create(q.to_string()) });
             }
-            v.extend(near_spellings.into_iter().map(|(_, item)| item));
+            v.extend(
+                near_spellings.into_iter().map(|(_, item)| Item { detail: quire_app::nav::near_spelling_detail(&item.detail), ..item }),
+            );
             v
         }
         Mode::Templates => ws
