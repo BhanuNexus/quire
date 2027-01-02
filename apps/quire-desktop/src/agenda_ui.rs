@@ -10,6 +10,7 @@ use quire_app::tasks_state::{Action, PlanWidget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime, Time};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -89,7 +90,12 @@ fn task_row(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
 fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool, clicks: &mut RowClicks) {
     {
         let mut done = task.done;
-        if ui.checkbox(&mut done, "").on_hover_text(if task.done { "Mark not done" } else { "Mark done" }).changed() {
+        if ui
+            .checkbox(&mut done, "")
+            .named(&format!("Done: {}", task.text))
+            .on_hover_text(if task.done { "Mark not done" } else { "Mark done" })
+            .changed()
+        {
             clicks.toggled = true;
         }
         ui.vertical(|ui| {
@@ -104,8 +110,7 @@ fn row_body(ui: &mut Ui, pal: &Palette, task: &Task, detail: &str, strike: bool,
                 if strike || task.done {
                     text = text.strikethrough();
                 }
-                if ui
-                    .add(egui::Label::new(text).sense(Sense::click()))
+                if text_button(ui, egui::Label::new(text), pal)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Open the note at this task")
                     .clicked()
@@ -154,7 +159,8 @@ fn fold_header(
         })
         .response
         .interact(Sense::click());
-    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    let name = format!("{} {title}, {count}", if open { "Hide" } else { "Show" });
+    if r.pressable(ui, &name, pal).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         if open {
             st.folded.insert(key);
         } else {
@@ -242,7 +248,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Pa
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = space::SNUG;
                     ui.label(RichText::new(r.at.render("%H:%M")).size(font::SMALL).color(pal.warn).monospace());
-                    let label = ui.add(egui::Label::new(RichText::new(&r.text).color(pal.text)).sense(Sense::click()));
+                    let label = text_button(ui, egui::Label::new(RichText::new(&r.text).color(pal.text)), pal);
                     if label.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the note at this task").clicked() {
                         open = Some((NotePath::new(&r.path), r.offset));
                     }
@@ -405,7 +411,7 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
         painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         let label = format!("{} {}", b.start.render("%H:%M"), b.task.text);
         let galley = painter.layout(
-            label,
+            label.clone(),
             egui::FontId::proportional(font::CAPTION),
             if b.task.done { pal.muted } else { pal.text },
             r.width() - 8.0,
@@ -413,6 +419,7 @@ fn timeline(ui: &mut Ui, pal: &Palette, blocks: &[quire_app::plan::agenda::Block
         painter.with_clip_rect(r).galley(Pos2::new(r.left() + 4.0, r.top() + 2.0), galley, pal.text);
         let resp = ui.interact(r, ui.scope_id().with(("quire-block", &b.path, b.task.offset)), Sense::click());
         if resp
+            .pressable(ui, &label, pal)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("{}–{} · {}", b.start.render("%H:%M"), b.end.render("%H:%M"), note_name(&b.path)))
             .clicked()
@@ -520,7 +527,7 @@ fn view_row(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, row: &V
         None => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("•").color(pal.muted));
-                let r = ui.add(egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate().sense(Sense::click()));
+                let r = text_button(ui, egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate(), pal);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                     ws.plan_request(Action::OpenAt { path: row.path.clone(), offset: 0 });
                 }

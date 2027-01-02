@@ -17,6 +17,7 @@ use quire_mcp::http::{HttpConfig, HttpServer};
 use quire_mcp::tokens::{Kind, Scopes, TokenStore, parse_expiry};
 use quire_mcp::{Server, ServerConfig};
 
+use crate::design::access::Access;
 use crate::design::parts::primary_button;
 use crate::design::tokens::{font, space};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -133,7 +134,7 @@ fn snippet(ui: &mut egui::Ui, pal: &Palette, label: &str, text: &str) {
     ui.horizontal(|ui| {
         let mut shown = text.to_string();
         let w = (ui.available_width() - 70.0).max(120.0);
-        ui.add(TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(w).interactive(true));
+        ui.add(TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(w).interactive(true)).named("Text to copy");
         if ui.button("Copy").clicked() {
             ui.ctx().copy_text(text.to_string());
         }
@@ -215,12 +216,12 @@ fn body(
     changed |= ui.checkbox(&mut ws.settings.mcp_http.enabled, "Serve this vault over HTTP while Quire is open").changed();
     ui.horizontal(|ui| {
         ui.label("Port");
-        changed |= ui.add(egui::DragValue::new(&mut ws.settings.mcp_http.port).range(1024..=65535)).changed();
+        changed |= ui.add(egui::DragValue::new(&mut ws.settings.mcp_http.port).range(1024..=65535)).named("Port").changed();
         ui.label("Address");
         if me.bind_text.is_empty() {
             me.bind_text.clone_from(&ws.settings.mcp_http.bind);
         }
-        ui.add(TextEdit::singleline(&mut me.bind_text).desired_width(120.0));
+        ui.add(TextEdit::singleline(&mut me.bind_text).desired_width(120.0)).named("Address to listen on");
     });
     let wanted: Option<IpAddr> = me.bind_text.trim().parse().ok();
     match wanted {
@@ -253,6 +254,7 @@ fn body(
                     .hint_text("https://notes.example.com (behind a proxy or tunnel)")
                     .desired_width(320.0),
             )
+            .named("Public URL")
             .changed();
     });
     match (&ws.features.mcp.url(), &ws.features.mcp.error) {
@@ -355,7 +357,9 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
                 for (v, l) in [("30d", "30 days"), ("90d", "90 days"), ("365d", "1 year"), ("never", "never expires")] {
                     ui.selectable_value(&mut me.expiry, v, l);
                 }
-            });
+            })
+            .response
+            .named("When the token expires");
         if ui.button("Create token").clicked() {
             let mut scopes = vec!["notes:read"];
             if me.scope_propose {
@@ -384,7 +388,7 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
         ui.label(RichText::new("Copy it now: Quire shows it only once.").color(pal.warn));
         ui.horizontal(|ui| {
             let mut shown = t.clone();
-            ui.add(TextEdit::singleline(&mut shown).code_editor().desired_width(420.0));
+            ui.add(TextEdit::singleline(&mut shown).code_editor().desired_width(420.0)).named("New token");
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(t);
             }

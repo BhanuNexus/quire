@@ -5,6 +5,7 @@ use egui::RichText;
 use quire_app::Workspace;
 use quire_app::vault::NotePath;
 
+use crate::design::access::Access;
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
@@ -169,7 +170,7 @@ impl Surfaces {
                 .wrap(),
             );
             ui.add_space(space::SNUG);
-            ui.add(egui::TextEdit::singleline(&mut st.copy).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut st.copy).desired_width(f32::INFINITY)).named("Name of the copy");
             if let Some(e) = &st.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }

@@ -14,6 +14,7 @@ use quire_app::switch_state::linter::{Options, RULES};
 use quire_app::switch_state::{DiffRow, FileLint, LintPlan, diff_rows, fixes_text, lint_options, lint_text};
 use quire_app::vault::NotePath;
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
@@ -60,11 +61,15 @@ fn choice<T: Copy + PartialEq>(
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
         let current = all.iter().find(|(v, _)| v == value).map_or("", |(_, t)| *t);
-        ComboBox::from_id_salt(("quire-lint-choice", label)).selected_text(names(current)).show_ui(ui, |ui| {
-            for (v, t) in all {
-                ui.selectable_value(value, *v, names(t));
-            }
-        });
+        ComboBox::from_id_salt(("quire-lint-choice", label))
+            .selected_text(names(current))
+            .show_ui(ui, |ui| {
+                for (v, t) in all {
+                    ui.selectable_value(value, *v, names(t));
+                }
+            })
+            .response
+            .named(label);
     });
 }
 
@@ -108,6 +113,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                     .hint_text("Archive, Templates")
                     .desired_width(ui.available_width().clamp(60.0, 220.0)),
             )
+            .named("Leave alone these folders")
             .lost_focus();
     });
     ui.label(RichText::new("A note with `lint: false` in its front matter is always left alone.").size(font::SMALL).color(pal.muted));
@@ -117,7 +123,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     ui.checkbox(&mut o.heading_increment, "Headings go down one level at a time").on_hover_text(rule_help("headings"));
     ui.horizontal_wrapped(|ui| {
         ui.label("The first heading is at most level");
-        ui.add(egui::DragValue::new(&mut o.heading_start).range(0..=6));
+        ui.add(egui::DragValue::new(&mut o.heading_start).range(0..=6)).named("Level of the first heading");
         ui.label(RichText::new("0 for any").size(font::SMALL).color(pal.muted));
     });
     choice(ui, "Underlined headings", &mut o.heading_style, quire_markdown_choices::HEADING_STYLE, &|t| {
@@ -142,7 +148,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     ui.checkbox(&mut o.blank_lines, "A blank line around headings, lists and code").on_hover_text(rule_help("blank-lines"));
     ui.horizontal_wrapped(|ui| {
         ui.label("At most this many blank lines in a row");
-        ui.add(egui::DragValue::new(&mut o.max_blank_lines).range(1..=5));
+        ui.add(egui::DragValue::new(&mut o.max_blank_lines).range(1..=5)).named("Most blank lines in a row");
     });
     ui.checkbox(&mut o.final_newline, "End the file with one line ending");
     choice(ui, "Emphasis", &mut o.emphasis, quire_markdown_choices::EMPHASIS, &|t| match t {
@@ -172,6 +178,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                     .hint_text("title, tags, created")
                     .desired_width(ui.available_width().clamp(60.0, 220.0)),
             )
+            .named("Keys in this order first")
             .lost_focus();
     });
     choice(ui, "The other keys", &mut o.front_matter_sort, quire_markdown_choices::SORT, &|t| {
@@ -187,9 +194,15 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     if o.date_modified {
         ui.horizontal_wrapped(|ui| {
             ui.label("Property");
-            left |= ui.add(TextEdit::singleline(&mut buf.key).desired_width(ui.available_width().clamp(60.0, 100.0))).lost_focus();
+            left |= ui
+                .add(TextEdit::singleline(&mut buf.key).desired_width(ui.available_width().clamp(60.0, 100.0)))
+                .named("Property")
+                .lost_focus();
             ui.label("format");
-            left |= ui.add(TextEdit::singleline(&mut buf.format).desired_width(ui.available_width().clamp(60.0, 140.0))).lost_focus();
+            left |= ui
+                .add(TextEdit::singleline(&mut buf.format).desired_width(ui.available_width().clamp(60.0, 140.0)))
+                .named("Format")
+                .lost_focus();
         });
     }
     if left {
@@ -506,8 +519,8 @@ impl LintFolderDialog {
             |ui, range| {
                 for i in range {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.ticked[i], "");
                         let p = &plan.files[i].path;
+                        ui.checkbox(&mut self.ticked[i], "").named(&format!("Tidy {}", p.as_str()));
                         let selected = self.shown == i;
                         let bg = ui.painter().add(egui::Shape::Noop);
                         let label = egui::Label::new(RichText::new(p.as_str()).size(font::SMALL).color(if selected {
@@ -515,9 +528,8 @@ impl LintFolderDialog {
                         } else {
                             pal.text
                         }))
-                        .truncate()
-                        .sense(egui::Sense::click());
-                        let r = ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(p.as_str());
+                        .truncate();
+                        let r = text_button(ui, label, pal).on_hover_text(p.as_str());
                         if selected {
                             ui.painter().set(bg, egui::Shape::rect_filled(r.rect.expand2(egui::vec2(4.0, 1.0)), radius::CHIP, pal.hover));
                         }

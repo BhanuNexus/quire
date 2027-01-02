@@ -5,6 +5,7 @@ use egui::RichText;
 use quire_app::Workspace;
 
 use super::{modal, modal_width};
+use crate::design::access::Access;
 use crate::design::tokens::{font, space};
 use crate::theme::Palette;
 
@@ -39,7 +40,7 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
         ui.add_space(space::SNUG);
         egui::Grid::new("pub-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Site title");
-            ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(300.0));
+            ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(300.0)).named("Site title");
             ui.end_row();
             ui.label("Notes");
             ui.vertical(|ui| {
@@ -49,7 +50,7 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
             ui.end_row();
             ui.label("Into folder");
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.out).desired_width(230.0));
+                ui.add(egui::TextEdit::singleline(&mut st.out).desired_width(230.0)).named("Into folder");
                 if ui.button("Choose…").clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {

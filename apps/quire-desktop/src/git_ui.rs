@@ -6,6 +6,7 @@ use quire_app::git::{self, GitPrefs, LogEntry};
 use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
+use crate::design::access::Access;
 use crate::design::parts::section_title;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
@@ -127,7 +128,11 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("after").size(font::SMALL));
             let mut mins = (p.commit_after_idle_s / 60).max(1);
-            if ui.add(egui::DragValue::new(&mut mins).range(1..=1440).suffix(" min")).changed() {
+            if ui
+                .add(egui::DragValue::new(&mut mins).range(1..=1440).suffix(" min"))
+                .named("Minutes without edits before a commit")
+                .changed()
+            {
                 p.commit_after_idle_s = mins * 60;
                 changed = true;
             }
@@ -136,7 +141,10 @@ fn settings(ui: &mut Ui, ws: &mut Workspace, st: &mut GitUi, pal: &Palette) {
     });
     ui.horizontal(|ui| {
         ui.label(RichText::new("Message").size(font::SMALL));
-        let r = ui.add(egui::TextEdit::singleline(&mut p.message).desired_width(160.0)).on_hover_text("{{count}} is the number of files");
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut p.message).desired_width(160.0))
+            .named("Commit message")
+            .on_hover_text("{{count}} is the number of files");
         changed |= r.lost_focus() && p.message != current.message;
     });
     let sync = ws.sync.config.is_some();

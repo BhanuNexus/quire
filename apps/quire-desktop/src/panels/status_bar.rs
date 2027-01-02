@@ -6,6 +6,7 @@ use egui::{FontId, RichText};
 use quire_app::{Command, Workspace};
 
 use super::PanelOut;
+use crate::design::access::text_button;
 use crate::design::tokens::font;
 use crate::theme::Palette;
 
@@ -59,8 +60,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             for item in ws.status_items() {
                 let color = if item.warn { pal.warn } else { pal.muted };
-                let r = ui
-                    .add(egui::Label::new(RichText::new(&item.text).size(font::SMALL).color(color)).sense(egui::Sense::click()))
+                let r = text_button(ui, egui::Label::new(RichText::new(&item.text).size(font::SMALL).color(color)), pal)
                     .on_hover_text(&item.tooltip);
                 if let Some(c) = item.command
                     && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -82,8 +82,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                         SyncStatus::Elsewhere(e) => (pal.muted, e.clone()),
                         SyncStatus::Off => (pal.muted, String::new()),
                     };
-                    if ui
-                        .add(egui::Label::new(RichText::new(st.label()).size(font::SMALL).color(color)).sense(egui::Sense::click()))
+                    if text_button(ui, egui::Label::new(RichText::new(st.label()).size(font::SMALL).color(color)), pal)
                         .on_hover_text(hover)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
@@ -94,13 +93,13 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
                 }
             }
             if let Some(r) = &ws.updates.available {
-                let link = ui
-                    .add(
-                        egui::Label::new(RichText::new(format!("↑ Quire {} available", r.version)).size(font::SMALL).color(pal.accent))
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text("Open the release page. Right-click to skip this version.")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let link = text_button(
+                    ui,
+                    egui::Label::new(RichText::new(format!("↑ Quire {} available", r.version)).size(font::SMALL).color(pal.accent)),
+                    pal,
+                )
+                .on_hover_text("Open the release page. Right-click to skip this version.")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if link.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(r.url.clone()));
                 }
@@ -115,8 +114,7 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
             let conflicts = ws.conflict_copy_count();
             if conflicts > 0 {
                 let label = format!("⚠ {conflicts} sync conflict{}", if conflicts == 1 { "" } else { "s" });
-                if ui
-                    .add(egui::Label::new(RichText::new(label).size(font::SMALL).color(pal.warn)).sense(egui::Sense::click()))
+                if text_button(ui, egui::Label::new(RichText::new(label).size(font::SMALL).color(pal.warn)), pal)
                     .on_hover_text("A sync tool saved a conflicting copy of a note. Click to merge it back.")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()

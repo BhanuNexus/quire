@@ -6,6 +6,7 @@ use quire_app::Workspace;
 use quire_app::themes::{self, ThemeInfo};
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::access::swatch;
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -22,16 +23,16 @@ const ACCENTS: &[(&str, [u8; 3])] = &[
     ("Purple", [0x75, 0x47, 0xD1]),
 ];
 
-pub(crate) const TAG_COLORS: &[[u8; 3]] = &[
-    [0x4C, 0x8B, 0xF5],
-    [0x16, 0xA0, 0x85],
-    [0x3F, 0xA3, 0x4D],
-    [0xD9, 0xA4, 0x0B],
-    [0xE6, 0x7E, 0x22],
-    [0xE0, 0x4F, 0x5F],
-    [0xC2, 0x3A, 0x83],
-    [0x8E, 0x5C, 0xD9],
-    [0x7F, 0x8C, 0x8D],
+pub(crate) const TAG_COLORS: &[(&str, [u8; 3])] = &[
+    ("Blue", [0x4C, 0x8B, 0xF5]),
+    ("Teal", [0x16, 0xA0, 0x85]),
+    ("Green", [0x3F, 0xA3, 0x4D]),
+    ("Yellow", [0xD9, 0xA4, 0x0B]),
+    ("Orange", [0xE6, 0x7E, 0x22]),
+    ("Red", [0xE0, 0x4F, 0x5F]),
+    ("Pink", [0xC2, 0x3A, 0x83]),
+    ("Purple", [0x8E, 0x5C, 0xD9]),
+    ("Grey", [0x7F, 0x8C, 0x8D]),
 ];
 
 struct Row {
@@ -64,7 +65,7 @@ pub(crate) const fn available(_ws: &Workspace) -> bool {
     true
 }
 
-fn swatch(ui: &mut Ui, p: &Palette) {
+fn theme_sample(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::hover());
     ui.painter().rect_filled(r, radius::CHIP, p.bg);
     ui.painter().rect_stroke(r, radius::CHIP, egui::Stroke::new(stroke::HAIRLINE, p.border), egui::StrokeKind::Inside);
@@ -106,8 +107,8 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
             let selected = current.eq_ignore_ascii_case(&row.id);
             match &row.preview {
                 Some((l, d)) => {
-                    swatch(ui, l);
-                    swatch(ui, d);
+                    theme_sample(ui, l);
+                    theme_sample(ui, d);
                 }
                 None => {
                     ui.label(RichText::new("can't be read").size(font::SMALL).color(pal.warn));
@@ -156,12 +157,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
         for (name, rgb) in ACCENTS {
             let hex = themes::format_color([rgb[0], rgb[1], rgb[2], 255]);
             let chosen = accent.eq_ignore_ascii_case(&hex);
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-            ui.painter().circle_filled(r.center(), 9.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-            if chosen {
-                ui.painter().circle_stroke(r.center(), 11.0, egui::Stroke::new(stroke::STRONG, pal.strong));
-            }
-            if resp.on_hover_text(*name).clicked() {
+            if swatch(ui, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), name, chosen, pal).clicked() {
                 new_accent = Some(hex);
             }
         }
@@ -220,7 +216,7 @@ fn tag_colors(ui: &mut Ui, ws: &mut Workspace, input: &mut String, pal: &Palette
         let tag = input.trim().trim_start_matches('#').to_string();
         if ui.add_enabled(!tag.is_empty(), egui::Button::new("Add colour")).clicked() {
             let n = colored.len() % TAG_COLORS.len();
-            let c = TAG_COLORS[n];
+            let (_, c) = TAG_COLORS[n];
             change = Some((tag, Some([c[0], c[1], c[2], 255])));
             input.clear();
         }

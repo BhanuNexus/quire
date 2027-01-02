@@ -7,6 +7,7 @@ use quire_app::intel::timeline::{Event, Item, by_day};
 use quire_app::trust_jobs::Topic;
 use quire_app::vault::NotePath;
 
+use crate::design::access::text_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -219,7 +220,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
                                         pal.text
                                     });
                                     let text = if it.event == Event::Removed { text.strikethrough() } else { text };
-                                    ui.add(egui::Label::new(text).wrap().sense(Sense::click()))
+                                    text_button(ui, egui::Label::new(text).wrap(), pal)
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text(format!("{} · open the note", it.path))
                                         .clicked()

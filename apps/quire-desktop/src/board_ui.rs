@@ -11,6 +11,7 @@ use quire_app::tasks_state::{Action, BoardSetting, BoardTarget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 use crate::view_ui::ViewAction;
@@ -205,7 +206,9 @@ fn lanes_menu(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, targe
                     ws.plan_request(Action::ViewSetting { target: target.clone(), setting: BoardSetting::Lanes(Some(o.clone())) });
                 }
             }
-        });
+        })
+        .response
+        .named("Swimlanes");
 }
 
 fn column_header(
@@ -221,9 +224,10 @@ fn column_header(
     let name = if g.is_empty() { "(none)".to_string() } else { g.to_string() };
     let new_id = b.key.with(("new-in", g, lane.unwrap_or("")));
     ui.horizontal(|ui| {
-        let head = ui.add(
-            egui::Label::new(RichText::new(format!("{name} · {count}")).size(font::SMALL).color(tint.unwrap_or(pal.muted)).strong())
-                .sense(Sense::click()),
+        let head = text_button(
+            ui,
+            egui::Label::new(RichText::new(format!("{name} · {count}")).size(font::SMALL).color(tint.unwrap_or(pal.muted)).strong()),
+            pal,
         );
         if let Some(t) = &b.target {
             head.on_hover_text("Right-click for the column's colour").context_menu(|ui| {
@@ -267,12 +271,14 @@ fn column_header(
         }
     });
     let Some(mut draft) = ui.data(|d| d.get_temp::<String>(new_id)) else { return };
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut draft)
-            .id(new_id.with("t"))
-            .hint_text(if b.spec.tasks && b.spec.new.is_none() { "New task…" } else { "Title" })
-            .desired_width(f32::INFINITY),
-    );
+    let r = ui
+        .add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(new_id.with("t"))
+                .hint_text(if b.spec.tasks && b.spec.new.is_none() { "New task…" } else { "Title" })
+                .desired_width(f32::INFINITY),
+        )
+        .named("Title of the new card");
     if ui.data_mut(|d| d.remove_temp::<bool>(new_id.with("fresh"))).is_some() {
         r.request_focus();
     }
@@ -355,7 +361,7 @@ fn card(
                 if done {
                     title = title.strikethrough().color(pal.muted);
                 }
-                let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
+                let r = text_button(ui, egui::Label::new(title).truncate(), pal);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                     *open = Some(row.path.clone());
                 }

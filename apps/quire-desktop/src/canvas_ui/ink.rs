@@ -10,6 +10,7 @@ use quire_app::vault::{NotePath, Vault};
 use quire_app::workspace::NoticeLevel;
 use quire_canvas::ink::{self, Item, Point, Shape, ShapeKind, Sketch, Stroke as InkStroke, Tool};
 
+use crate::design::access::{Access, swatch};
 use crate::design::tokens::{font, inset, radius, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
@@ -286,12 +287,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, tool: &mut Option<InkTool>, settings: &
         let hl = *tool == Some(InkTool::Draw(Tool::Highlighter));
         for (i, (hex, name)) in INK_COLORS.iter().enumerate() {
             let chosen = if hl { settings.highlight_color } else { settings.color } == i;
-            let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 7.0, ink_color(hex, pal, 1.0));
-            if chosen {
-                ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(stroke::REGULAR, pal.accent));
-            }
-            if resp.on_hover_text(*name).clicked() {
+            if swatch(ui, ink_color(hex, pal, 1.0), name, chosen, pal).clicked() {
                 if hl {
                     settings.highlight_color = i;
                 } else {
@@ -518,6 +514,7 @@ impl Surface for SketchSurface {
         };
         let avail = ui.available_rect_before_wrap();
         let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
+        let resp = resp.drawing_surface("Sketch");
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, radius::SQUARE, pal.bg);
         let (w, h) = (sketch.width.max(1.0), sketch.height.max(1.0));

@@ -12,6 +12,7 @@ use quire_app::{Command, Workspace};
 
 use super::{PanelOut, section};
 use crate::bookmarks_ui::toggle_in_menu;
+use crate::design::access::Access;
 use crate::design::icon::Icon;
 use crate::design::parts::{disclosure, empty_state};
 use crate::design::tokens::{font, space, stroke};
@@ -135,8 +136,9 @@ impl InsightsRows {
     }
 }
 
-fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: egui::Color32) -> egui::Response {
+fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: egui::Color32, pal: &Palette) -> egui::Response {
     let resp = ui.interact(r, id, egui::Sense::click());
+    let name = text.text().to_string();
     let g = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width(), egui::TextStyle::Body);
     let pos = egui::pos2(r.left(), r.center().y - g.size().y / 2.0);
     if resp.hovered() {
@@ -145,7 +147,7 @@ fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: e
         ui.painter().line_segment([line.left_bottom(), line.right_bottom()], egui::Stroke::new(stroke::HAIRLINE, hover));
     }
     ui.painter().galley(pos, g, hover);
-    resp
+    resp.pressable(ui, &name, pal)
 }
 
 fn rows_in_view(ui: &egui::Ui, top: f32, h: f32, n: usize) -> std::ops::Range<usize> {
@@ -197,7 +199,8 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                     egui::pos2(rect.left() + indent, rect.top() + row_h * i as f32),
                     egui::pos2(rect.right(), rect.top() + row_h * (i + 1) as f32),
                 );
-                let shown = text_row(ui, r, egui::Id::unique(("quire-outline-row", i)), RichText::new(&h.text).color(pal.text), pal.text);
+                let shown =
+                    text_row(ui, r, egui::Id::unique(("quire-outline-row", i)), RichText::new(&h.text).color(pal.text), pal.text, pal);
                 if shown.clicked() {
                     jump_byte = Some(h.offset);
                 }
@@ -272,7 +275,7 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                 }
                 let color = if resolved.is_some() { pal.accent } else { pal.muted };
                 let id = egui::Id::unique(("quire-outgoing-link", i));
-                let link = text_row(ui, r, id, RichText::new(target).color(color), color);
+                let link = text_row(ui, r, id, RichText::new(target).color(color), color, pal);
                 crate::link_preview_ui::preview_on_hover(&link, ws, &LinkTarget { note: target.clone(), heading: None }, pal);
                 if link.clicked() {
                     open_link = Some((target.clone(), None));

@@ -15,7 +15,8 @@ Features: `typeset`, `voice` (default), `bench` (timing runs for the CI `perf` j
 - Sizes, gaps and corners are names from `design/tokens.rs`, never numbers. [test] `sizes_and_spaces_come_from_the_design_tokens`
 - Text and marks are readable in every bundled theme. [test] `every_bundled_theme_is_legible`
 - Rows, icon buttons, tabs, titles, empty states and dialogs come from `design/parts.rs`, so each has a name for screen readers
-  and a focus ring. [review only]
+  and a focus ring. What a screen draws itself gets both from `design/access.rs`.
+  [test] `everything_that_can_be_pressed_says_what_it_is`
 - A dialog must not grow on every repaint: no vertical separator, no `available_size()` that fills the height (`DECISIONS.md`,
   "Layout and drawing"). [test] `layout_check`
 - Every Settings tab is in `SETTINGS_TABS` (`registry.rs`). [test] `feature_tabs_keep_their_size`

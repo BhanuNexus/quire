@@ -12,6 +12,7 @@ use quire_app::agent_state::{Bg, load_activity};
 use quire_app::vault::NotePath;
 use quire_app::workspace::{NoticeLevel, UiRequest};
 
+use crate::design::access::Access;
 use crate::design::parts::danger_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::inbox_ui::review_ui::{added, short_time};
@@ -551,17 +552,27 @@ fn revert_body(ui: &mut egui::Ui, ws: &mut Workspace, a: &mut ActivityUi, now: i
         ui.horizontal_wrapped(|ui| {
             ui.label("Everything");
             let who = agents.iter().find(|(id, _)| Some(id) == a.agent.as_ref()).map_or("", |(_, l)| l.as_str());
-            egui::ComboBox::from_id_salt("quire-revert-agent").selected_text(who).width(120.0).show_ui(ui, |ui| {
-                for (id, l) in &agents {
-                    ui.selectable_value(&mut a.agent, Some(id.clone()), l);
-                }
-            });
+            egui::ComboBox::from_id_salt("quire-revert-agent")
+                .selected_text(who)
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for (id, l) in &agents {
+                        ui.selectable_value(&mut a.agent, Some(id.clone()), l);
+                    }
+                })
+                .response
+                .named("Agent");
             ui.label("did");
-            egui::ComboBox::from_id_salt("quire-revert-since").selected_text(a.since.label()).width(150.0).show_ui(ui, |ui| {
-                for s in Since::ALL {
-                    ui.selectable_value(&mut a.since, s, s.label());
-                }
-            });
+            egui::ComboBox::from_id_salt("quire-revert-since")
+                .selected_text(a.since.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for s in Since::ALL {
+                        ui.selectable_value(&mut a.since, s, s.label());
+                    }
+                })
+                .response
+                .named("Since when");
         });
         let busy = a.plan_bg.busy();
         ui.horizontal_wrapped(|ui| {

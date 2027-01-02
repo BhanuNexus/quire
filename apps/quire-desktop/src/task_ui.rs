@@ -10,6 +10,7 @@ use quire_app::tasks_state::Action;
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
@@ -184,21 +185,28 @@ impl OverlayView for NewTaskDialog {
             ui.add_space(space::TIGHT);
             egui::Grid::new("quire-new-task-grid").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label("Status");
-                egui::ComboBox::from_id_salt("quire-new-task-status").selected_text(self.status.clone()).width(160.0).show_ui(ui, |ui| {
-                    for s in &prefs.statuses {
-                        ui.selectable_value(&mut self.status, s.clone(), s);
-                    }
-                });
+                egui::ComboBox::from_id_salt("quire-new-task-status")
+                    .selected_text(self.status.clone())
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for s in &prefs.statuses {
+                            ui.selectable_value(&mut self.status, s.clone(), s);
+                        }
+                    })
+                    .response
+                    .named("Status");
                 ui.end_row();
                 ui.label("Priority");
-                egui::ComboBox::from_id_salt("quire-new-task-priority").selected_text(self.priority.clone()).width(160.0).show_ui(
-                    ui,
-                    |ui| {
+                egui::ComboBox::from_id_salt("quire-new-task-priority")
+                    .selected_text(self.priority.clone())
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
                         for p in ["highest", "high", "medium", "normal", "low", "lowest"] {
                             ui.selectable_value(&mut self.priority, p.to_string(), p);
                         }
-                    },
-                );
+                    })
+                    .response
+                    .named("Priority");
                 ui.end_row();
                 for (label, field, hint) in [
                     ("Due", &mut self.due, "2026-11-20, today, tomorrow"),
@@ -322,7 +330,7 @@ pub(crate) fn report(ui: &mut Ui, ws: &Workspace, pal: &Palette, day: &mut Date)
                     ui.add_space(space::BASE);
                     ui.label(RichText::new(format_duration(row.total)).monospace().strong().color(pal.strong));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let l = ui.add(egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate().sense(Sense::click()));
+                        let l = text_button(ui, egui::Label::new(RichText::new(&row.title).color(pal.accent)).truncate(), pal);
                         if l.on_hover_text(&row.path).clicked() {
                             open = Some(NotePath::new(&row.path));
                         }
@@ -363,7 +371,7 @@ fn grid(ui: &mut Ui, pal: &Palette, r: &quire_app::plan::time::WeekReport, monda
         };
         for row in &r.rows {
             let title: String = row.title.chars().take(40).collect();
-            let l = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).extend().sense(Sense::click()));
+            let l = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).extend(), pal);
             if l.on_hover_text(&row.path).clicked() {
                 *open = Some(NotePath::new(&row.path));
             }
@@ -506,7 +514,7 @@ pub(crate) fn calendar(ui: &mut Ui, ws: &Workspace, pal: &Palette, month: &mut (
                         } else {
                             pal.accent
                         });
-                        let l = ui.add(egui::Label::new(t).truncate().sense(Sense::click()));
+                        let l = text_button(ui, egui::Label::new(t).truncate(), pal);
                         if l.on_hover_text(format!("{} · {}", row.title, row.path.stem())).clicked() {
                             open = Some((row.path.clone(), row.task.as_ref().map_or(0, |t| if t.is_note { 0 } else { t.task.offset })));
                         }
@@ -537,11 +545,10 @@ pub(crate) fn note_cards(ui: &mut Ui, ws: &Workspace, pal: &Palette, notes: &[(N
                 ui.set_width(ui.available_width() - 10.0);
                 ui.horizontal(|ui| {
                     let mut done = n.task.done;
-                    if ui.checkbox(&mut done, "").on_hover_text("Done").changed() {
+                    if ui.checkbox(&mut done, "").named(&format!("Done: {}", n.task.text)).on_hover_text("Done").changed() {
                         ws.plan_request(Action::ToggleTaskNote { path: path.clone(), done });
                     }
-                    let l =
-                        ui.add(egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate().sense(Sense::click()));
+                    let l = text_button(ui, egui::Label::new(RichText::new(&n.task.text).color(pal.accent).strong()).truncate(), pal);
                     if l.on_hover_text(path.as_str()).clicked() {
                         open = Some(path.clone());
                     }
@@ -657,10 +664,19 @@ pub(crate) fn settings(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Pomodoro");
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.work).range(1..=180).suffix(" min work")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.short_break).range(1..=60).suffix(" min break")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.long_break).range(1..=120).suffix(" min long break")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.long_every).range(0..=12).prefix("every ")).changed();
+        changed |= ui.add(egui::DragValue::new(&mut p.pomodoro.work).range(1..=180).suffix(" min work")).named("Minutes of work").changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.short_break).range(1..=60).suffix(" min break"))
+            .named("Minutes of a short break")
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.long_break).range(1..=120).suffix(" min long break"))
+            .named("Minutes of a long break")
+            .changed();
+        changed |= ui
+            .add(egui::DragValue::new(&mut p.pomodoro.long_every).range(0..=12).prefix("every "))
+            .named("Pomodoros before a long break")
+            .changed();
     });
     changed |= ui.checkbox(&mut p.pomodoro.auto_continue, "Start the next pomodoro when a break ends").changed();
     if changed && let Err(e) = ws.set_task_prefs(&p) {

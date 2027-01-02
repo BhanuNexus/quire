@@ -13,6 +13,7 @@ use quire_app::workspace::{NoticeLevel, UiRequest};
 use quire_app::{Command, DocId, Session, Settings, Theme, Workspace};
 
 use crate::app_links_ui::{AppLinks, Follow, StartWith};
+use crate::design::access::Access;
 use crate::design::icon::Icon;
 use crate::design::parts::{Tab, empty_state, icon_tabs, panel_title};
 use crate::design::tokens::{font, inset, radius, space, stroke};
@@ -672,7 +673,7 @@ impl QuireApp {
             ui.painter().text(
                 egui::pos2(r.left() + 16.0, r.center().y),
                 egui::Align2::LEFT_CENTER,
-                title,
+                &title,
                 egui::FontId::proportional(font::SMALL),
                 color,
             );
@@ -682,7 +683,7 @@ impl QuireApp {
                     egui::Stroke::new(stroke::REGULAR, pal.accent.gamma_multiply(0.6)),
                 );
             }
-            resp.clicked()
+            resp.choice(ui, &title, active, pal).clicked()
         };
         let mut a = ui.new_child(egui::UiBuilder::new().max_rect(active_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let Some(active) = self.ws.active_doc().map(|d| d.id) else { return };

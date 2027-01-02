@@ -7,6 +7,7 @@ use quire_canvas::ojson::Json;
 
 use super::paint::View;
 use super::{DrawingEditor, Typing, paint};
+use crate::design::access::Access;
 use crate::design::tokens::{radius, stroke};
 use crate::theme::Palette;
 
@@ -117,7 +118,7 @@ impl DrawingEditor {
             .frame(egui::Frame::NONE)
             .desired_width(r.width())
             .text_color(pal.text);
-        let resp = ui.put(r, te);
+        let resp = ui.put(r, te).named("Text in the drawing");
         if !t.focused {
             resp.request_focus();
             t.focused = true;

@@ -5,7 +5,7 @@ use quire_base::dates;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use egui::{Id, RichText, Sense, Ui};
+use egui::{Id, RichText, Ui};
 use quire_app::Workspace;
 use quire_app::bases::{Cell, Table};
 use quire_app::decor::ActionId;
@@ -16,6 +16,7 @@ use quire_app::vault::NotePath;
 use quire_import::obsidian::base::{self, Base, ViewKind};
 use quire_import::obsidian::kanban;
 
+use crate::design::access::text_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
@@ -325,7 +326,7 @@ fn count_line(ui: &mut Ui, pal: &Palette, t: &Table) {
 fn cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath, c: &Cell, act: &mut Option<ViewAction>) {
     match c {
         Cell::Name(title) => {
-            let r = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).truncate().sense(Sense::click()));
+            let r = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).truncate(), pal);
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(path.as_str()).clicked() {
                 *act = Some(ViewAction::Open(path.clone()));
             }
@@ -416,10 +417,10 @@ fn cards(ui: &mut Ui, pal: &Palette, t: &Table) -> Option<ViewAction> {
                         for (h, c) in t.headings.iter().zip(&row.cells) {
                             match c {
                                 Cell::Name(title) => {
-                                    let r = ui.add(
-                                        egui::Label::new(RichText::new(title).size(font::BODY).color(pal.accent))
-                                            .truncate()
-                                            .sense(Sense::click()),
+                                    let r = text_button(
+                                        ui,
+                                        egui::Label::new(RichText::new(title).size(font::BODY).color(pal.accent)).truncate(),
+                                        pal,
                                     );
                                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
                                         act = Some(ViewAction::Open(row.path.clone()));

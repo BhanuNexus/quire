@@ -5,6 +5,7 @@ use egui::{RichText, Ui};
 use quire_app::Workspace;
 
 use super::sync_settings::{SyncForm, SyncVia};
+use crate::design::access::Access;
 use crate::design::tokens::font;
 use crate::theme::Palette;
 
@@ -62,30 +63,31 @@ pub(super) fn s3_fields(ui: &mut Ui, f: &mut SyncForm, pal: &Palette) {
     ui.end_row();
     ui.label("Endpoint");
     ui.vertical(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut f.s3_endpoint).hint_text("https://s3.us-east-1.amazonaws.com").desired_width(320.0));
+        ui.add(egui::TextEdit::singleline(&mut f.s3_endpoint).hint_text("https://s3.us-east-1.amazonaws.com").desired_width(320.0))
+            .named("Endpoint");
         if f.s3_endpoint.contains("ACCOUNT_ID") {
             ui.label(RichText::new("Put your Cloudflare account ID in the address.").size(font::SMALL).color(pal.muted));
         }
     });
     ui.end_row();
     ui.label("Region");
-    ui.add(egui::TextEdit::singleline(&mut f.s3_region).hint_text("us-east-1 (R2: auto)").desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.s3_region).hint_text("us-east-1 (R2: auto)").desired_width(320.0)).named("Region");
     ui.end_row();
     ui.label("Bucket");
-    ui.add(egui::TextEdit::singleline(&mut f.s3_bucket).hint_text("my-notes").desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.s3_bucket).hint_text("my-notes").desired_width(320.0)).named("Bucket");
     ui.end_row();
     ui.label("Folder in bucket");
-    ui.add(egui::TextEdit::singleline(&mut f.s3_prefix).hint_text("optional").desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.s3_prefix).hint_text("optional").desired_width(320.0)).named("Folder in the bucket");
     ui.end_row();
     s3_secret_fields(ui, f);
 }
 
 fn s3_secret_fields(ui: &mut Ui, f: &mut SyncForm) {
     ui.label("Access key ID");
-    ui.add(egui::TextEdit::singleline(&mut f.s3_access_key).desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.s3_access_key).desired_width(320.0)).named("Access key ID");
     ui.end_row();
     ui.label("Secret access key");
-    ui.add(egui::TextEdit::singleline(&mut f.s3_secret).password(true).desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.s3_secret).password(true).desired_width(320.0)).named("Secret access key");
     ui.end_row();
 }
 
@@ -95,17 +97,19 @@ pub(super) fn dav_fields(ui: &mut Ui, f: &mut SyncForm) {
         egui::TextEdit::singleline(&mut f.dav_url)
             .hint_text("https://cloud.example.com/remote.php/dav/files/me/Quire")
             .desired_width(320.0),
-    );
+    )
+    .named("WebDAV folder");
     ui.end_row();
     dav_secret_fields(ui, f);
 }
 
 fn dav_secret_fields(ui: &mut Ui, f: &mut SyncForm) {
     ui.label("User name");
-    ui.add(egui::TextEdit::singleline(&mut f.dav_user).desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.dav_user).desired_width(320.0)).named("User name");
     ui.end_row();
     ui.label("Password");
-    ui.add(egui::TextEdit::singleline(&mut f.dav_password).password(true).hint_text("an app password").desired_width(320.0));
+    ui.add(egui::TextEdit::singleline(&mut f.dav_password).password(true).hint_text("an app password").desired_width(320.0))
+        .named("Password");
     ui.end_row();
 }
 
