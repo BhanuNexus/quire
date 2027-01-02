@@ -66,6 +66,7 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Agent panel:** a conversation that can't be saved or deleted now says so, instead of being lost when you close Quire, or staying on this computer after you deleted it.
 - **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
 - **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
+- **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault. Hidden `.tmp…` files that older versions left are not touched.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
 - **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
 - **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.

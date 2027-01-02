@@ -15,7 +15,11 @@ who may change its format. The rules come from the 0.9 design (§1 P1–P5,
   file. A JSONL reader skips lines it can't parse or whose `v` is newer, and
   leaves them in place.
 * **Atomic.** Vault files are written through `Storage::write_bytes_atomic`
-  (temporary file, then rename). Files in the config folder go through
+  (temporary file, then rename). The temporary file is hidden and beside its
+  target, `.<name>.<16 hex>.tmp`; one left by a crash is deleted in the
+  background once it is a day old, in the vault's folders and under `.quire/`.
+  Versions up to 0.14 used `.tmpXXXXXX`; those are ignored, never deleted,
+  because a person could have made a file with such a name. Files in the config folder go through
   `quire_app::atomic::write`. Logs are appended with `Storage::append_line`,
   which locks the file around one write of one line.
 * **Edition independent.** Quire and Quire Lite read and write every file

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use quire_agent::inbox::InboxItem;
-use quire_vault::{NotePath, Vault};
+use quire_vault::{LeftoverSweep, NotePath, Vault};
 
 use crate::conversation_files;
 use crate::jobs::{Budget, Job, JobCx, Needs, Step};
@@ -19,9 +19,10 @@ const CONVERSATIONS_CHORE: &str = "Deleting old agent conversations";
 enum Chore {
     ExpireSuggestionsAndReadLog,
     DeleteOldConversations,
+    SweepLeftoversOfCrashes,
 }
 
-const ROUND: [Chore; 2] = [Chore::ExpireSuggestionsAndReadLog, Chore::DeleteOldConversations];
+const ROUND: [Chore; 3] = [Chore::ExpireSuggestionsAndReadLog, Chore::DeleteOldConversations, Chore::SweepLeftoversOfCrashes];
 
 pub(crate) fn vault_opened(ws: &mut Workspace) {
     if let Some(vault) = ws.vault.clone() {
@@ -32,12 +33,13 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
 struct Housekeeping {
     vault: Vault,
     chores: VecDeque<Chore>,
+    sweep: Option<LeftoverSweep>,
     next_round_in: Duration,
 }
 
 impl Housekeeping {
     fn new(vault: Vault) -> Self {
-        Self { vault, chores: VecDeque::new(), next_round_in: FIRST_ROUND_AFTER }
+        Self { vault, chores: VecDeque::new(), sweep: None, next_round_in: FIRST_ROUND_AFTER }
     }
 }
 
@@ -54,6 +56,10 @@ impl Job for Housekeeping {
         if !cx.is_for(&self.vault) {
             return Step::Done;
         }
+        if let Some(swept) = self.sweep.as_mut().and_then(LeftoverSweep::sweep_next_folder) {
+            crate::dropped::leftover(swept.map(|_| ()));
+            return Step::Continue;
+        }
         let Some(chore) = self.chores.pop_front() else {
             self.chores = ROUND.into();
             return Step::Idle(std::mem::replace(&mut self.next_round_in, ROUND_EVERY));
@@ -63,6 +69,7 @@ impl Job for Housekeeping {
                 cx.agent.expire();
             }
             Chore::DeleteOldConversations => delete_old_conversations(cx),
+            Chore::SweepLeftoversOfCrashes => self.sweep = LeftoverSweep::of(&cx.vault),
         }
         Step::Continue
     }
@@ -132,6 +139,22 @@ mod tests {
         run_one_round(&mut job, &later);
         assert!(!conversation.exists());
         assert_eq!(later.agent.archived_proposals().len(), 1);
+    }
+
+    #[test]
+    fn what_a_crash_left_of_a_note_is_gone_after_one_round() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open_local(tmp.path()).unwrap();
+        vault.write(&"Work/A.md".into(), "a\n").unwrap();
+        let left = tmp.path().join("Work/.A.md.0123456789abcdef.tmp");
+        std::fs::write(&left, "half").unwrap();
+        let two_days_ago = std::time::SystemTime::now() - Duration::from_hours(48);
+        std::fs::File::options().write(true).open(&left).unwrap().set_modified(two_days_ago).unwrap();
+        let cx = context(&vault, WRITTEN_MS);
+        let mut job = Housekeeping::new(vault);
+        run_one_round(&mut job, &cx);
+        run_one_round(&mut job, &cx);
+        assert!(!left.exists() && tmp.path().join("Work/A.md").exists());
     }
 
     #[test]

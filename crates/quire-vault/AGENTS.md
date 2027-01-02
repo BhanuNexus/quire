@@ -11,6 +11,9 @@ quire-pdf, quire-spell. Edition: both (P5).
   when the new bytes depend on what you read (`Vault::write_if` wraps it). Other programs can't be held off. [lint] `clippy.toml`
 - The bytes are written and flushed before the process-wide write lock is taken, and a busy file is waited for without it,
   so a slow disk holds up nobody. [test] `a_blocked_write_waits_without_the_write_lock_and_within_one_bound`
+- A file being written is `.<name>.<16 hex>.tmp` beside its target (older versions: `.tmpXXXXXX`; `is_write_in_flight` knows
+  both). `LeftoverSweep` deletes only the first form, after a day: a person could have named a file `.tmpbackup`.
+  [test] `old_halves_of_writes_are_swept_from_every_folder_quire_writes_in`
 - The check for locked folders runs again under that lock: a key file may have arrived since. [review only]
 - A listing that fails is an error, never an empty vault: sync turns notes it cannot see into deletes. A folder that vanished
   is listed again. One that can never be opened (on Windows a name ending in a dot or a space) is left out, with a notice.

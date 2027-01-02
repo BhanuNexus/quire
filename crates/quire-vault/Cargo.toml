@@ -14,7 +14,6 @@ weak-kdf = []
 [dependencies]
 quire-base.workspace = true
 quire-markdown.workspace = true
-tempfile.workspace = true
 notify.workspace = true
 crossbeam-channel.workspace = true
 thiserror.workspace = true
@@ -29,6 +28,9 @@ argon2 = "0.6"
 hkdf = "0.13"
 hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

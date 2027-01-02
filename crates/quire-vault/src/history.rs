@@ -25,7 +25,6 @@ pub struct Snapshot {
 const SNAPSHOT_EXT: &str = ".md.gz";
 const SEALED_EXT: &str = ".md.gz.qenc";
 const PROV_EXT: &str = ".prov.json";
-const WRITE_IN_FLIGHT_PREFIX: &str = ".tmp";
 
 const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_1A_PRIME: u64 = 0x100_0000_01b3;
@@ -229,7 +228,7 @@ impl Vault {
                 }
                 changed += 1;
             } else if a != b {
-                if name.starts_with(WRITE_IN_FLIGHT_PREFIX) {
+                if crate::storage::is_write_in_flight(&name) {
                     continue;
                 }
                 let bytes = match self.storage().read_bytes(&f) {
@@ -350,7 +349,7 @@ impl Vault {
             self.storage().append_line(&NotePath::new(PATHS_LOG), &line.to_string())?;
         }
         for f in files {
-            if f.file_name().starts_with(WRITE_IN_FLIGHT_PREFIX) {
+            if crate::storage::is_write_in_flight(f.file_name()) {
                 continue;
             }
             let bytes = match self.storage().read_bytes(&f) {

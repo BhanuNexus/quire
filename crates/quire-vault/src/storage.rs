@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use quire_base::fs::{Prepared, REPLACE_PATIENCE, is_busy, is_read_busy, retry_busy};
+use quire_base::fs::{Options, Prepared, REPLACE_PATIENCE, is_busy, is_leftover, is_read_busy, retry_busy};
 use quire_base::path::Rule;
 
 use crate::changes::FileHash;
@@ -24,6 +24,8 @@ const MOST_NAMES_TRIED_IN_THE_TRASH: usize = 10_000;
 const LONGEST_FILE_NAME: usize = 255;
 const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_millis(50);
+const PREFIX_OF_WRITES_BY_OLDER_VERSIONS: &str = ".tmp";
+const PRIVATE_UNTIL_ITS_MODE_IS_SET: Options = Options { owner_only: true, ..Options::EXISTING_FOLDER };
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 pub(crate) const UNKNOWN_MTIME: u64 = 0;
 
@@ -33,6 +35,10 @@ pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
 
 pub(crate) fn is_hidden(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules")
+}
+
+pub(crate) fn is_write_in_flight(name: &str) -> bool {
+    name.starts_with(PREFIX_OF_WRITES_BY_OLDER_VERSIONS) || is_leftover(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,9 +236,7 @@ impl LocalFs {
         self.no_plain_into_locked(path)?;
         let dir = abs.parent().unwrap_or(&self.root);
         std::fs::create_dir_all(dir).map_err(io_err(path.to_string()))?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io_err(path.to_string()))?;
-        tmp.write_all(contents).map_err(io_err(path.to_string()))?;
-        tmp.as_file().sync_data().map_err(io_err(path.to_string()))?;
+        let pending = Prepared::new(&abs, contents, PRIVATE_UNTIL_ITS_MODE_IS_SET).map_err(io_err(path.to_string()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -241,9 +245,9 @@ impl LocalFs {
                 clippy::let_underscore_must_use,
                 reason = "best effort: the text is written either way, only with the temporary file's mode"
             )]
-            let _ = tmp.as_file().set_permissions(std::fs::Permissions::from_mode(mode));
+            let _ = std::fs::set_permissions(pending.path(), std::fs::Permissions::from_mode(mode));
         }
-        Ok((abs, Prepared::adopt(tmp).map_err(io_err(path.to_string()))?))
+        Ok((abs, pending))
     }
 
     fn place(&self, path: &NotePath, abs: &Path, mut pending: Prepared, still: Option<&Still<'_>>) -> Result<bool> {
@@ -1067,6 +1071,18 @@ mod tests {
         let (access_denied, sharing_violation) = (std::io::Error::from_raw_os_error(5), std::io::Error::from_raw_os_error(32));
         assert!(!is_read_busy(&access_denied));
         assert_eq!(is_read_busy(&sharing_violation), cfg!(windows));
+    }
+
+    #[test]
+    fn a_write_that_a_crash_stops_leaves_a_name_the_sweep_and_history_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = LocalFs::new(dir.path()).unwrap();
+        let (_, pending) = fs.prepare(&NotePath::new("Work/Note.md"), b"half").unwrap();
+        let name = pending.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_leftover(&name) && is_write_in_flight(&name) && is_hidden(&name), "{name}");
+        assert!(is_write_in_flight(".tmpAb12Cd"), "one an older version left");
+        assert!(!is_write_in_flight("1793000000000.md.gz") && !is_write_in_flight("1793000000000.prov.json"));
+        assert_eq!(fs.list().unwrap(), []);
     }
 
     #[test]
