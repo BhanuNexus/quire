@@ -7,7 +7,8 @@ use quire_app::text::vim::{self, Ex, Key as VKey, Mode, Outcome, Paste};
 use quire_app::text::{Buffer, EditKind, Selection};
 use quire_app::{Workspace, nav};
 
-use super::{Cx, DocView, FastEditor};
+use super::line_layout::Cx;
+use super::{DocView, FastEditor};
 
 #[derive(Default)]
 pub(crate) struct VimView {
