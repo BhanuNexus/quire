@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::comment_count::{Language, comment_lines};
+use crate::rust_code;
 
 pub(crate) type LinesByArea = BTreeMap<String, usize>;
 
@@ -20,14 +21,47 @@ pub(crate) fn comment_lines_by_area(root: &Path) -> Result<LinesByArea, String> 
     let mut lines = LinesByArea::new();
     for path in listing.split_terminator('\0').filter(|path| !is_fixture(path)) {
         let Some(language) = Language::of_path(path) else { continue };
-        let file = root.join(path);
-        if !file.exists() {
-            continue;
+        if root.join(path).exists() {
+            *lines.entry(area_of(path)).or_default() += comment_lines(language, &read(root, path)?);
         }
-        let source = std::fs::read_to_string(&file).map_err(|error| format!("cannot read {path}: {error}"))?;
-        *lines.entry(area_of(path)).or_default() += comment_lines(language, &source);
     }
     Ok(lines)
+}
+
+pub(crate) fn strip_rust_comments(root: &Path, folder: &str) -> Result<usize, String> {
+    let listing = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", folder])?;
+    let mut stripped = 0;
+    for path in listing.split_terminator('\0').filter(|path| path.ends_with(".rs") && !is_fixture(path)) {
+        let source = read(root, path)?;
+        let bare = rust_code::without_comments(&source);
+        if bare != source {
+            write(root, path, &bare)?;
+            stripped += 1;
+        }
+    }
+    Ok(stripped)
+}
+
+pub(crate) fn rust_files_with_changed_code(root: &Path, since: &str) -> Result<Vec<String>, String> {
+    let listing = git(root, &["diff", "--name-only", "--no-renames", "-z", since, "--", "*.rs"])?;
+    let mut changed = Vec::new();
+    for path in listing.split_terminator('\0') {
+        let before = git(root, &["show", &format!("{since}:{path}")]);
+        let same = before.is_ok_and(|before| read(root, path).is_ok_and(|now| rust_code::is_same_code(&before, &now)));
+        if !same {
+            changed.push(path.to_owned());
+        }
+    }
+    Ok(changed)
+}
+
+fn read(root: &Path, path: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(path)).map_err(|error| format!("cannot read {path}: {error}"))
+}
+
+#[expect(clippy::disallowed_methods, reason = "a repository tool, never shipped: git keeps the old file")]
+pub(crate) fn write(root: &Path, path: &str, text: &str) -> Result<(), String> {
+    std::fs::write(root.join(path), text).map_err(|error| format!("cannot write {path}: {error}"))
 }
 
 fn is_fixture(path: &str) -> bool {
