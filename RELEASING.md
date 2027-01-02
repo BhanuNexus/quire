@@ -5,7 +5,7 @@ Every release is built by GitHub Actions from a tag. It's published as an immuta
 | Platform | Files | Built by |
 |---|---|---|
 | Windows 10/11 x64 | `Quire-<v>-windows-x64-setup.exe` (per-user installer, no admin), `Quire-<v>-windows-x64-portable.zip` | `packaging/windows/package.sh msvc` |
-| macOS 11+ (Apple Silicon + Intel) | `Quire-<v>-macos-universal.dmg` | `packaging/macos/package.sh` |
+| macOS 11+ | `Quire-<v>-macos-apple-silicon.dmg`, `Quire-<v>-macos-intel.dmg` | `packaging/macos/package.sh`, once for each chip |
 | Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.xz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
 | Flatpak, x86_64 and ARM64 | `Quire-<v>-linux-<arch>.flatpak` (the full edition only) | `packaging/flatpak/io.github.bhanunexus.Quire.yml`, with `flatpak-builder`, from source and offline |
 | All | `SHA256SUMS`, `Quire-<v>-sbom.spdx.json`, and the on-device AI engine downloads `quire-ai-engine-<target>.gz` | release workflow |
@@ -109,7 +109,7 @@ packaging/windows/package.sh gnu           # Windows, cross from Linux (mingw-w6
 packaging/macos/package.sh                 # macOS (on a Mac)
 ```
 
-Files land in `dist/`. Without `ENGINE_BIN` the full edition is packaged without the on-device AI engine (it then downloads it, like Lite). To include one, build it and pass it (on macOS, a universal binary made with `lipo`):
+Files land in `dist/`. Without `ENGINE_BIN` the full edition is packaged without the on-device AI engine (it then downloads it, like Lite). To include one, build it and pass it:
 
 ```bash
 cargo build --release --locked -p quire-ai-engine --bin quire-ai-engine

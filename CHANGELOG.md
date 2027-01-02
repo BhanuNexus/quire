@@ -89,6 +89,15 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Quick open:** when no note name has the letters you typed, the names with the nearest spelling are listed (`bugdet` finds Budget).
 - **Ask your notes:** the offline answer quotes the sentence that says what you asked, also when only its heading names the subject, before sentences that share a common word with the question. Notes in Chinese, Japanese and Thai can be quoted too.
 
+### Changed
+
+- **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on. Each version of Quire has its own engine, so Quire asks you to download it again after an update.
+- **macOS:** there is a download for Macs with an Apple chip and one for Intel Macs, each less than half the size of the old one.
+
+### Fixed
+
+- **Windows:** Quire starts on a PC that has no Microsoft Visual C++ runtime.
+
 ## [0.14.0] - 2027-01-02
 
 Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server and `quire-cli serve` start from a cache and read only the notes changed since the last start. The first sync of a large vault is much faster, and a sync pass with nothing to send no longer reads every note. Agents' searches rank only the notes they may see, every list an agent can ask for comes in pages, and a link clicked in the app opens outside Quire only when it is a web or mail address.

@@ -12,9 +12,11 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
 ## Packages (linux, macos, windows)
 - Both editions are one program over the same files and settings, under one name, bundle id and install place, so that
   installing either replaces the other. The `.deb`s are `quire` and `quire-lite`, which conflict with and replace each other.
-- The engine is bundled in the full edition only; Lite downloads it, and `install.sh` and the Windows installer remove one
-  left by the full edition. It sits beside `quire`, where the app looks first after `QUIRE_AI_ENGINE`.
-- Sign the engine before hashing it, and never again: the app is built with the SHA-256 of the file as shipped
+- No released package but the Flatpak carries the AI engine: both editions download it when on-device AI is turned on, which needs
+  a download for its models anyway. It was a quarter of the full edition. `install.sh` and the Windows installer remove one that
+  an older version left. Flathub allows no downloaded programs, so the Flatpak builds it in.
+- `ENGINE_BIN` still bundles one beside `quire`, for a package that has to work without a network. Sign it before hashing it, and
+  never again: the app is built with the SHA-256 of the file as shipped
   (`crates/quire-ai/engine.bundled.sha256`) and checks it before every start. So macOS signs inner files, then the bundle,
   without `--deep`. The scripts delete that pin when they exit, or a later development build would embed it.
 - On Linux and macOS `quire-cli` is a link to `quire`, which is the command line when started by that name: the two programs
@@ -27,6 +29,8 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
   the full edition for voice notes.
 - `quire.desktop`: `%u` is one file or a `quire://` link; a file manager starts one Quire for each file chosen. Listing `.md`
   offers Quire and never makes it the default, so nothing writes `mimeapps.list` (`docs/design/0.13-pack.md` §3).
+- macOS: a file for each chip, as a universal app carries all code twice and was twice the download. The Intel one also runs on
+  Apple chips, through Rosetta.
 - macOS: without a signing identity the app is ad-hoc signed; elsewhere than on the Mac that built it, Gatekeeper warns.
   `hdiutil create` fails with "Resource busy" on CI while Spotlight or XProtect holds the folder, hence the retries.
 - Windows: `LICENSE.txt` gets CRLF so that Notepad and the licence page show its lines. `makensis` changes into the

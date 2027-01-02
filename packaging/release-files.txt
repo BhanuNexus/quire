@@ -16,8 +16,10 @@ quire-sync-server-<v>-linux-x86_64.tar.gz
 Quire-<v>-linux-x86_64.flatpak
 Quire-<v>-linux-aarch64.flatpak
 
-Quire-<v>-macos-universal.dmg
-Quire-Lite-<v>-macos-universal.dmg
+Quire-<v>-macos-apple-silicon.dmg
+Quire-<v>-macos-intel.dmg
+Quire-Lite-<v>-macos-apple-silicon.dmg
+Quire-Lite-<v>-macos-intel.dmg
 
 Quire-<v>-windows-x64-setup.exe
 Quire-<v>-windows-x64-portable.zip

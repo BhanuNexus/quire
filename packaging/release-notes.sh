@@ -37,7 +37,8 @@ Every release comes in two editions. They're the same app working on the same fi
 | | Quire | Quire Lite |
 |---|---|---|
 | **Windows** | \`Quire-$version-windows-x64-setup.exe\` (or \`-portable.zip\`) | \`Quire-Lite-$version-windows-x64-setup.exe\` (or \`-portable.zip\`) |
-| **macOS** (Apple Silicon and Intel) | \`Quire-$version-macos-universal.dmg\` | \`Quire-Lite-$version-macos-universal.dmg\` |
+| **macOS** with an Apple chip (M1 or later) | \`Quire-$version-macos-apple-silicon.dmg\` | \`Quire-Lite-$version-macos-apple-silicon.dmg\` |
+| **macOS** with an Intel processor | \`Quire-$version-macos-intel.dmg\` | \`Quire-Lite-$version-macos-intel.dmg\` |
 | **Linux** (x86_64 and ARM64) | \`.deb\`, \`.AppImage\` or \`.tar.xz\` named \`Quire-$version-linux-…\`: \`amd64\` and \`x86_64\`, or \`arm64\` and \`aarch64\` | the same, named \`Quire-Lite-$version-linux-…\` |
 | **Flatpak** (x86_64 and ARM64) | \`Quire-$version-linux-x86_64.flatpak\`, \`Quire-$version-linux-aarch64.flatpak\` | not built (Quire only) |
 
