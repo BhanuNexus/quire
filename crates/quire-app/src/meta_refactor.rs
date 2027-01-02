@@ -701,7 +701,7 @@ impl Workspace {
         self.index.flush();
         let mut msg = format!("{title}: {} note{} restored", report.restored, if report.restored == 1 { "" } else { "s" });
         if !report.conflicts.is_empty() {
-            let _ = write!(msg, "; {} left as they are (edited since)", report.conflicts.len());
+            write!(msg, "; {} left as they are (edited since)", report.conflicts.len()).expect("a String takes any text");
         }
         self.notify(if report.conflicts.is_empty() { NoticeLevel::Info } else { NoticeLevel::Warn }, msg);
         report

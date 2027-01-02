@@ -69,7 +69,7 @@ impl Workspace {
             .spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export_pdf(&vault, &title, &text, &out)))
                     .unwrap_or_else(|_| Err("the typesetter failed on this note".into()));
-                let _ = tx.send(r);
+                crate::dropped::unheard(tx.send(r));
             })
             .expect("the system starts a thread");
         self.pdf_job = Some(rx);

@@ -24,6 +24,8 @@ use quire_mcp::http::{HttpConfig, HttpServer};
 use quire_mcp::tokens::{Kind, Scopes, TokenStore, parse_expiry};
 use quire_mcp::{Server, ServerConfig};
 
+use crate::design::parts::primary_button;
+use crate::design::tokens::{font, space};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -139,9 +141,9 @@ pub(crate) fn available(ws: &Workspace) -> bool {
 }
 
 fn section(ui: &mut egui::Ui, pal: &Palette, title: &str) {
-    ui.add_space(12.0);
+    ui.add_space(space::ROOMY);
     ui.label(RichText::new(title).strong().color(pal.strong));
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
 }
 
 /// A command line with a Copy button.
@@ -344,7 +346,7 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
             ui.label(who);
             ui.label(RichText::new(r.scopes.join(", ")).color(pal.muted));
             let used = r.last_used.map_or_else(|| "never used".to_string(), |t| format!("used {}", quire_app::local_time_fmt(t)));
-            ui.label(RichText::new(used).color(pal.faint));
+            ui.label(RichText::new(used).color(pal.muted));
             if ui.small_button("Revoke").clicked() {
                 let key = if r.kind == Kind::Personal { r.name.clone() } else { r.client.clone() };
                 me.message = Some(match store.revoke(&key) {
@@ -354,7 +356,7 @@ fn tokens(ui: &mut egui::Ui, pal: &Palette, me: &mut McpUi, store: &TokenStore) 
             }
         });
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.label(RichText::new("A token for an app that can't sign in:").color(pal.muted));
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(&mut me.token_name).hint_text("name, e.g. laptop-script").desired_width(160.0));
@@ -445,41 +447,48 @@ fn zones_sentence(ws: &Workspace) -> String {
     s
 }
 
+const CONSENT_BUTTONS_HEIGHT: f32 = 140.0;
+
 impl OverlayView for ConsentDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        egui::Modal::new(egui::Id::unique("quire-mcp-consent")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-mcp-consent", pal).show(ctx, |ui| {
             let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
-            ui.heading("An app wants to use your notes");
-            ui.add_space(6.0);
-            ui.label(RichText::new(&self.prompt.client_host).size(20.0).strong().color(pal.strong));
-            ui.label(RichText::new(format!("calls itself “{}”", self.prompt.client_name)).color(pal.muted));
-            ui.add(egui::Label::new(RichText::new(&self.prompt.client_id).size(11.5).color(pal.muted)).wrap());
-            if !self.prompt.verify_code.is_empty() {
-                ui.add_space(6.0);
-                ui.label("Your browser shows this code. Approve only if it matches:");
-                ui.label(RichText::new(&self.prompt.verify_code).size(20.0).strong().monospace().color(pal.strong));
-            }
-            ui.add_space(8.0);
-            ui.label("If you approve, it can:");
-            for w in &self.prompt.wants {
-                ui.label(format!("• {w}"));
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new(zones_sentence(ws)).color(pal.muted));
-            ui.label(
-                RichText::new(
-                    "Only approve if you just connected this app yourself. You can revoke it any time in Settings → Connections.",
-                )
-                .color(pal.muted),
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - CONSENT_BUTTONS_HEIGHT).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    ui.heading("An app wants to use your notes");
+                    ui.add_space(space::SNUG);
+                    ui.label(RichText::new(&self.prompt.client_host).size(font::HEADING).strong().color(pal.strong));
+                    ui.label(RichText::new(format!("calls itself “{}”", self.prompt.client_name)).color(pal.muted));
+                    ui.add(egui::Label::new(RichText::new(&self.prompt.client_id).size(font::CAPTION).color(pal.muted)).wrap());
+                    if !self.prompt.verify_code.is_empty() {
+                        ui.add_space(space::SNUG);
+                        ui.label("Your browser shows this code. Approve only if it matches:");
+                        ui.label(RichText::new(&self.prompt.verify_code).size(font::HEADING).strong().monospace().color(pal.strong));
+                    }
+                    ui.add_space(space::BASE);
+                    ui.label("If you approve, it can:");
+                    for w in &self.prompt.wants {
+                        ui.label(format!("• {w}"));
+                    }
+                    ui.add_space(space::TIGHT);
+                    ui.label(RichText::new(zones_sentence(ws)).color(pal.muted));
+                    ui.label(
+                        RichText::new(
+                            "Only approve if you just connected this app yourself. You can revoke it any time in Settings → Connections.",
+                        )
+                        .color(pal.muted),
+                    );
+                },
             );
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }
-            ui.add_space(8.0);
+            ui.add_space(space::BASE);
             ui.horizontal(|ui| {
-                if ui.button("Approve").clicked() {
+                if ui.add(primary_button("Approve", pal)).clicked() {
                     match ws.features.mcp.decide(&self.prompt.id, true) {
                         Ok(()) => res.close = true,
                         Err(e) => self.error = Some(e),
@@ -564,7 +573,7 @@ impl OverlayView for CaptureDialog {
                 Err(mpsc::TryRecvError::Disconnected) => self.busy = None,
             }
         }
-        egui::Modal::new(egui::Id::unique("quire-capture-web")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-capture-web", pal).show(ctx, |ui| {
             let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.heading("Capture web page");
@@ -572,7 +581,7 @@ impl OverlayView for CaptureDialog {
                 RichText::new("Saves the page's article and images as a note in raw/, marked as untrusted source material.")
                     .color(pal.muted),
             );
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             let r = ui.add(TextEdit::singleline(&mut self.url).hint_text("https://…").desired_width(w));
             if !self.focused {
                 r.request_focus();
@@ -582,7 +591,7 @@ impl OverlayView for CaptureDialog {
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(pal.danger));
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 let busy = self.busy.is_some();
                 if busy {

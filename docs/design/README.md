@@ -22,6 +22,7 @@ Status here follows what a note *is* (the design of a shipped feature, a record 
 | Headless and web | [0.10-serve.md](0.10-serve.md) (`quire-cli sync`, `quire-cli serve`) |
 | AI | [0.10-ai.md](0.10-ai.md) (on-device AI, Ask, tool calls, voice notes) |
 | Editor, commands, tasks | [0.11-editor.md](0.11-editor.md), [0.11-tasks.md](0.11-tasks.md), [0.10-human.md](0.10-human.md) (Vim, reminders, canvas cards, Bases) |
+| The look of the desktop app | [design-system.md](design-system.md) (sizes, colours, icons, shared parts, and how to photograph every screen) |
 | Links | [0.12-links.md](0.12-links.md), [0.13-links.md](0.13-links.md) |
 | Import | [0.12-switch.md](0.12-switch.md) |
 | Clipper, links from other apps | [0.15-clipper.md](0.15-clipper.md) |

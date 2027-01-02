@@ -177,7 +177,7 @@ impl ClaimsJob {
             let InboxItem::Contradiction { a, b, .. } = &s.item else { continue };
             for side in [a, b] {
                 if &side.path == path && !anchor::resolve(side, src, None).holds() {
-                    let _ = inbox.resolve(&s.fingerprint);
+                    crate::dropped::finding(inbox.resolve(&s.fingerprint));
                 }
             }
         }
@@ -300,7 +300,7 @@ impl ClaimsJob {
             let Ok((reply, _)) = chat_text(model, &req, &cx.cancel) else { return true };
             let Some(j) = contradict::parse_judgement(&reply) else { return true };
             if let Some((_, c)) = self.judges.as_mut() {
-                let _ = c.put(&a.id, &b.id, j.clone());
+                crate::dropped::cache(c.put(&a.id, &b.id, j.clone()));
             }
             j
         };
@@ -323,7 +323,7 @@ impl ClaimsJob {
                         text: c.text.clone(),
                         other: serde_json::Map::new(),
                     };
-                    let _ = timeline::append_seen(&cx.vault, &[ev(a), ev(b)]);
+                    keep_seen(cx, &[ev(a), ev(b)]);
                 }
             }
         }
@@ -353,7 +353,15 @@ impl ClaimsJob {
                 });
             }
         }
-        let _ = timeline::append_seen(&cx.vault, &events);
+        keep_seen(cx, &events);
+    }
+}
+
+fn keep_seen(cx: &JobCx, events: &[Seen]) {
+    if let Err(e) = timeline::append_seen(&cx.vault, events) {
+        cx.vault.tell_once(&NotePath::new("timeline"), || {
+            format!("Quire couldn't record when claims in your notes changed, so timelines may miss these changes: {e}.")
+        });
     }
 }
 

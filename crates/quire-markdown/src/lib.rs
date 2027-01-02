@@ -16,6 +16,7 @@ pub mod linter;
 pub mod outline;
 #[cfg(test)]
 mod perf_tests;
+pub mod plain;
 pub mod render;
 mod scan;
 pub mod srs;

@@ -25,7 +25,7 @@ impl std::fmt::Debug for SyncWorker {
 impl Drop for SyncWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(Msg::Stop);
+        crate::dropped::unheard(self.tx.send(Msg::Stop));
     }
 }
 
@@ -70,7 +70,7 @@ impl SyncWorker {
                         // Less often when asked (`sync watch --poll 5m`).
                         let every = if poll > APP_POLL { poll } else { REMOTE_POLL };
                         let mut last = t.fingerprint().ok();
-                        let _ = tx.send(Msg::Remote);
+                        crate::dropped::unheard(tx.send(Msg::Remote));
                         while !stop.load(Ordering::Relaxed) {
                             for _ in 0..every.as_secs() {
                                 if stop.load(Ordering::Relaxed) {
@@ -81,7 +81,7 @@ impl SyncWorker {
                             let now = t.fingerprint().ok();
                             if now.is_some() && now != last {
                                 last = now;
-                                let _ = tx.send(Msg::Remote);
+                                crate::dropped::unheard(tx.send(Msg::Remote));
                             }
                         }
                     })
@@ -95,7 +95,7 @@ impl SyncWorker {
                             while !stop.load(Ordering::Relaxed) {
                                 match http.wait(known.load(Ordering::Relaxed), 25) {
                                     Ok(latest) if latest > known.load(Ordering::Relaxed) => {
-                                        let _ = tx.send(Msg::Remote);
+                                        crate::dropped::unheard(tx.send(Msg::Remote));
                                         std::thread::sleep(Duration::from_millis(300));
                                     }
                                     Ok(_) => {}
@@ -125,13 +125,13 @@ impl SyncWorker {
                             // The worker's first pass may have read the folder before
                             // `last` was taken; a write in between would never show up
                             // as a change. One more pass after taking it closes that gap.
-                            let _ = tx.send(Msg::Remote);
+                            crate::dropped::unheard(tx.send(Msg::Remote));
                             while !stop.load(Ordering::Relaxed) {
                                 std::thread::sleep(Duration::from_secs(2));
                                 let now = print(&dir);
                                 if now != last {
                                     last = now;
-                                    let _ = tx.send(Msg::Remote);
+                                    crate::dropped::unheard(tx.send(Msg::Remote));
                                 }
                             }
                         })
@@ -163,7 +163,7 @@ impl SyncWorker {
                                     }
                                     LockError::Io(_) => SyncStatus::Error(e.to_string()),
                                 };
-                                let _ = events.send(SyncEvent::Status(what));
+                                crate::dropped::unheard(events.send(SyncEvent::Status(what)));
                                 told = true;
                             }
                             let wait = if quiet { Duration::from_millis(200) } else { Duration::from_secs(5) };
@@ -176,13 +176,13 @@ impl SyncWorker {
                 let mut session = match Session::open(root, vault, cfg, &token, key, lock, manifest) {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = events.send(SyncEvent::Status(SyncStatus::Error(e)));
+                        crate::dropped::unheard(events.send(SyncEvent::Status(SyncStatus::Error(e))));
                         return;
                     }
                 };
                 // A server that needs a newer Quire says so plainly instead of failing each pass.
                 if let Some(notice) = session.too_old() {
-                    let _ = events.send(SyncEvent::Status(SyncStatus::Error(notice)));
+                    crate::dropped::unheard(events.send(SyncEvent::Status(SyncStatus::Error(notice))));
                     return;
                 }
                 let mut wait = Duration::ZERO;
@@ -199,31 +199,31 @@ impl SyncWorker {
                             }
                         }
                         Ok(Msg::Compact) => {
-                            let _ = events.send(SyncEvent::Status(SyncStatus::Syncing));
+                            crate::dropped::unheard(events.send(SyncEvent::Status(SyncStatus::Syncing)));
                             // Key changes first: a removed device's late lines must not go into a snapshot.
                             session.refresh_keys();
                             let said = match &session.key_stuck {
                                 Some(why) => format!("Compaction waits: {why}"),
                                 None => session.compact(true).unwrap_or_else(|e| format!("Compaction failed: {e}")),
                             };
-                            let _ = events.send(SyncEvent::Notice(said));
+                            crate::dropped::unheard(events.send(SyncEvent::Notice(said)));
                         }
                         Ok(Msg::Remote) | Err(_) => {}
                     }
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let _ = events.send(SyncEvent::Status(SyncStatus::Syncing));
+                    crate::dropped::unheard(events.send(SyncEvent::Status(SyncStatus::Syncing)));
                     let pass = session.pass(poll);
                     if matches!(pass.status, SyncStatus::Synced(_)) {
                         session.maybe_compact();
                     }
                     known.store(session.engine.state.cursor, Ordering::Relaxed);
                     if let Some(r) = pass.report {
-                        let _ = events.send(SyncEvent::Report(r));
+                        crate::dropped::unheard(events.send(SyncEvent::Report(r)));
                     }
                     wait = pass.again;
-                    let _ = events.send(SyncEvent::Status(pass.status));
+                    crate::dropped::unheard(events.send(SyncEvent::Status(pass.status)));
                 }
             })
             .expect("the system starts a thread");
@@ -241,12 +241,12 @@ impl SyncWorker {
 
     /// Sync soon (local files changed).
     pub fn nudge(&self) {
-        let _ = self.tx.send(Msg::Nudge);
+        crate::dropped::unheard(self.tx.send(Msg::Nudge));
     }
 
     /// Compact the vault's history now (a [`SyncEvent::Notice`] says how it went).
     pub fn compact(&self) {
-        let _ = self.tx.send(Msg::Compact);
+        crate::dropped::unheard(self.tx.send(Msg::Compact));
     }
 
     /// What happened since the last call.
@@ -263,8 +263,9 @@ impl SyncWorker {
     /// it writes is written whole (atomically) before this returns.
     pub fn stop_and_wait(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(Msg::Stop);
+        crate::dropped::unheard(self.tx.send(Msg::Stop));
         if let Some(t) = self.thread.take() {
+            #[expect(clippy::let_underscore_must_use, reason = "the thread is over either way")]
             let _ = t.join();
         }
     }

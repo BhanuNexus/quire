@@ -41,21 +41,21 @@ fn default_name() -> String {
 /// kept aside and replaced; a file from a newer Quire is used, not rewritten.
 pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
     let path = dir.join(DEVICE_FILE);
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        match toml::from_str::<DeviceFile>(&text) {
-            Ok(f) if !f.id.is_empty() => {
-                let name = if f.name.is_empty() { default_name() } else { f.name };
-                return DeviceInfo { id: f.id, name };
-            }
-            _ => {
-                let _ = crate::atomic::keep_unreadable(&path);
-            }
+    match std::fs::read_to_string(&path).map(|text| toml::from_str::<DeviceFile>(&text)) {
+        Ok(Ok(f)) if !f.id.is_empty() => {
+            let name = if f.name.is_empty() { default_name() } else { f.name };
+            return DeviceInfo { id: f.id, name };
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ if crate::atomic::keep_unreadable(&path).is_none() => return DeviceInfo::generate(default_name()),
+        _ => {}
     }
     let d = DeviceInfo::generate(default_name());
     let file = DeviceFile { format: FORMAT, id: d.id.clone(), name: d.name.clone(), other: toml::Table::new() };
     if let Ok(text) = toml::to_string(&file) {
+        #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
         let _ = std::fs::create_dir_all(dir);
+        #[expect(clippy::let_underscore_must_use, reason = "without the file this id lasts for this run, and the next start makes another")]
         let _ = crate::atomic::write(&path, text.as_bytes(), false);
     }
     d

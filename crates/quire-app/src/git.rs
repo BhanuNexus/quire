@@ -335,16 +335,14 @@ fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, Strin
         .name("quire-git-stdout".into())
         .spawn(move || {
             let mut s = Vec::new();
-            let _ = out.read_to_end(&mut s);
-            s
+            out.read_to_end(&mut s).map(|_| s)
         })
         .expect("the system starts a thread");
     let err_t = std::thread::Builder::new()
         .name("quire-git-stderr".into())
         .spawn(move || {
             let mut s = Vec::new();
-            let _ = err.read_to_end(&mut s);
-            s
+            err.read_to_end(&mut s).map(|_| s)
         })
         .expect("the system starts a thread");
     let started = Instant::now();
@@ -352,18 +350,23 @@ fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, Strin
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if started.elapsed() > TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the error below says git was stopped; one that can't be is left to the system"
+                )]
+                let _ = child.kill().and_then(|()| child.wait());
                 return Err(format!("git {} took longer than {} s and was stopped", args.first().unwrap_or(&""), TIMEOUT.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(format!("Couldn't wait for git: {e}")),
         }
     };
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
+    let stdout = out_t.join().unwrap_or_else(|_| Err(std::io::Error::other("the reader stopped")));
+    let stderr = err_t.join().unwrap_or_else(|_| Ok(Vec::new())).unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr);
     if status.success() {
-        Ok(stdout)
+        let out = stdout.map_err(|e| format!("Couldn't read what git {} said: {e}", args.first().unwrap_or(&"")))?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     } else {
         let msg = stderr.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect::<Vec<_>>().join(" ");
         Err(if msg.is_empty() { format!("git {} failed ({status})", args.first().unwrap_or(&"")) } else { msg })
@@ -644,9 +647,13 @@ fn spawn(ws: &mut Workspace, op: Op) {
     let trust = st.trust.clone();
     let message = st.prefs.message.clone();
     let tx = st.tx.clone();
-    let _ = std::thread::Builder::new().name("quire-git".into()).spawn(move || {
-        let _ = tx.send(run_op(&trust, found.as_ref(), &vault, op, &message));
+    let started = std::thread::Builder::new().name("quire-git".into()).spawn(move || {
+        crate::dropped::unheard(tx.send(run_op(&trust, found.as_ref(), &vault, op, &message)));
     });
+    if let Err(e) = started {
+        ws.features.git.busy.pop();
+        ws.notify(NoticeLevel::Error, format!("Couldn't run git: {e}"));
+    }
 }
 
 // ------------------------------------------------------------ the feature
@@ -1496,7 +1503,7 @@ mod tests {
         sh(&r, &["commit", "-q", "-m", "gitlink"]);
         std::fs::write(x.join("B.md"), "# B2\n").unwrap();
         std::fs::write(r.join("C.md"), "# C\n").unwrap();
-        let _ = std::fs::remove_file(&marker);
+        crate::dropped::leftover(std::fs::remove_file(&marker));
         ws.features.git.status_at = None;
         wait(&mut ws, Instant::now());
         wait(&mut ws, Instant::now());

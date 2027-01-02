@@ -139,6 +139,7 @@ fn desktop_allowed() -> bool {
 fn notify_desktop(r: &Reminder, tx: Sender<Reply>, locked: bool) {
     let note = r.path.trim_end_matches(".md").to_string();
     let (key, text) = (r.key(), if locked { "A reminder in a locked note".to_string() } else { r.text.clone() });
+    #[expect(clippy::let_underscore_must_use, reason = "the app shows the reminder as a notice too")]
     let _ = std::thread::Builder::new().name("quire-reminder".into()).spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.summary("Quire reminder").body(&format!("{text}\n{note}")).appname("Quire");
@@ -148,10 +149,10 @@ fn notify_desktop(r: &Reminder, tx: Sender<Reply>, locked: bool) {
             if let Ok(handle) = n.show() {
                 handle.wait_for_action(|action| match action {
                     "open" | "default" => {
-                        let _ = tx.send(Reply::Open(key.clone()));
+                        crate::dropped::unheard(tx.send(Reply::Open(key.clone())));
                     }
                     "snooze" => {
-                        let _ = tx.send(Reply::Snooze(key.clone()));
+                        crate::dropped::unheard(tx.send(Reply::Snooze(key.clone())));
                     }
                     _ => {}
                 });

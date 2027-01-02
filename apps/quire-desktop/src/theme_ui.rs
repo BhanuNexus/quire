@@ -8,6 +8,7 @@ use quire_app::Workspace;
 use quire_app::themes::{self, ThemeInfo};
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::tokens::{font, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::{self, BASE_DARK, BASE_LIGHT, Palette};
@@ -73,8 +74,8 @@ pub(crate) const fn available(_ws: &Workspace) -> bool {
 /// Three dots of a palette: background, text and accent.
 fn swatch(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 4.0, p.bg);
-    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect_filled(r, radius::CHIP, p.bg);
+    ui.painter().rect_stroke(r, radius::CHIP, egui::Stroke::new(stroke::HAIRLINE, p.border), egui::StrokeKind::Inside);
     for (i, c) in [p.text, p.accent, p.tag].into_iter().enumerate() {
         ui.painter().circle_filled(egui::pos2(r.left() + 10.0 + i as f32 * 13.0, r.center().y), 4.0, c);
     }
@@ -105,10 +106,10 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
         RichText::new(
             "Colours for light and dark mode (View: Toggle theme switches between them). Theme files are plain text you can edit.",
         )
-        .size(12.0)
+        .size(font::SMALL)
         .color(pal.muted),
     );
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     let current = ws.settings.appearance.theme_file.clone();
     let mut pick: Option<String> = None;
     for row in st.rows.as_ref().map_or_default(|r| r.1.as_slice()) {
@@ -120,7 +121,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
                     swatch(ui, d);
                 }
                 None => {
-                    ui.label(RichText::new("can't be read").size(12.0).color(pal.warn));
+                    ui.label(RichText::new("can't be read").size(font::SMALL).color(pal.warn));
                 }
             }
             if ui.radio(selected, row.label.as_str()).clicked() && !selected {
@@ -132,7 +133,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
         choose(ui, ws, &id);
     }
     if let Some(e) = &ws.features.themes.error {
-        ui.label(RichText::new(format!("{e}. The built-in theme is in use.")).size(12.0).color(pal.warn));
+        ui.label(RichText::new(format!("{e}. The built-in theme is in use.")).size(font::SMALL).color(pal.warn));
     }
     ui.horizontal_wrapped(|ui| {
         if ui.button("New theme from these colours…").on_hover_text("Write a theme file with every colour, to edit").clicked() {
@@ -158,9 +159,9 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(space::ROOMY);
     ui.label(RichText::new("Accent colour").strong());
-    ui.label(RichText::new("Links, the caret, selections and buttons.").size(12.0).color(pal.muted));
+    ui.label(RichText::new("Links, the caret, selections and buttons.").size(font::SMALL).color(pal.muted));
     ui.horizontal_wrapped(|ui| {
         let mut new_accent: Option<String> = ui.selectable_label(accent.is_empty(), "Theme's").clicked().then(String::new);
         for (name, rgb) in ACCENTS {
@@ -169,7 +170,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
             let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
             ui.painter().circle_filled(r.center(), 9.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
             if chosen {
-                ui.painter().circle_stroke(r.center(), 11.0, egui::Stroke::new(2.0, pal.strong));
+                ui.painter().circle_stroke(r.center(), 11.0, egui::Stroke::new(stroke::STRONG, pal.strong));
             }
             if resp.on_hover_text(*name).clicked() {
                 new_accent = Some(hex);
@@ -186,7 +187,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(space::ROOMY);
     tag_colors(ui, ws, &mut st.tag_input, pal);
 }
 
@@ -209,10 +210,10 @@ fn new_theme_file() -> Result<String, String> {
 fn tag_colors(ui: &mut Ui, ws: &mut Workspace, input: &mut String, pal: &Palette) {
     ui.label(RichText::new("Tag colours").strong());
     if ws.vault().is_none() {
-        ui.label(RichText::new("Open a vault to colour its tags.").size(12.0).color(pal.muted));
+        ui.label(RichText::new("Open a vault to colour its tags.").size(font::SMALL).color(pal.muted));
         return;
     }
-    ui.label(RichText::new("Shown in notes and the sidebar, on every device the vault syncs to.").size(12.0).color(pal.muted));
+    ui.label(RichText::new("Shown in notes and the sidebar, on every device the vault syncs to.").size(font::SMALL).color(pal.muted));
     let colored: Vec<(String, themes::Rgba)> = ws.features.themes.tag_colors.iter().map(|(k, v)| (k.clone(), *v)).collect();
     let mut change: Option<(String, Option<themes::Rgba>)> = None;
     for (tag, c) in &colored {

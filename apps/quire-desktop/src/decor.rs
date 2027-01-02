@@ -12,6 +12,7 @@ use egui::{Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use quire_app::Workspace;
 use quire_app::decor::{ActionId, Decoration, DecorationKind, Tone};
 
+use crate::design::tokens::{radius, stroke};
 use crate::theme::Palette;
 
 pub(crate) fn tone_color(tone: Tone, pal: &Palette) -> Color32 {
@@ -39,7 +40,10 @@ pub(crate) fn struck(decos: &[Decoration], line: usize) -> bool {
 pub(crate) fn paint_strike(painter: &egui::Painter, galley: &egui::Galley, pos: Pos2, pal: &Palette) {
     for row in &galley.rows {
         let r = row.rect().translate(pos.to_vec2());
-        painter.line_segment([Pos2::new(r.left(), r.center().y), Pos2::new(r.right(), r.center().y)], Stroke::new(1.2, pal.danger));
+        painter.line_segment(
+            [Pos2::new(r.left(), r.center().y), Pos2::new(r.right(), r.center().y)],
+            Stroke::new(stroke::REGULAR, pal.danger),
+        );
     }
 }
 
@@ -106,7 +110,7 @@ fn ghost(
     for l in lines {
         let g = painter.layout(l.clone(), font.clone(), pal.text.gamma_multiply(0.85), width);
         let r = Rect::from_min_size(Pos2::new(at.x, y), Vec2::new(width, g.size().y));
-        painter.rect_filled(r, 2.0, tone_color(tone, pal));
+        painter.rect_filled(r, radius::MARK, tone_color(tone, pal));
         painter.galley(r.min, g, pal.text);
         y += r.height();
     }

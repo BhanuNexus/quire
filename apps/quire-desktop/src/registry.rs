@@ -27,6 +27,7 @@ use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 use quire_app::{Command, Workspace};
 
+use crate::design::icon::Icon;
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
@@ -38,6 +39,7 @@ pub(crate) type ShowFn = fn(&mut egui::Ui, &mut Workspace, &mut FeatureUi, &Pale
 pub(crate) struct TabDef {
     /// Stable id (`"inbox"`), stored while the app runs.
     pub id: &'static str,
+    pub icon: Icon,
     /// The tab's label; may include a count ("Inbox · 3").
     pub label: fn(&Workspace) -> String,
     /// Offered only when this says so.
@@ -84,6 +86,8 @@ pub(crate) struct FeatureUi {
     pub active_surface: Option<NotePath>,
 }
 
+pub(crate) const COUNT_MARK: &str = " · ";
+
 /// The built-in right-panel tab.
 pub(crate) const INSIGHTS: &str = "insights";
 
@@ -112,27 +116,70 @@ fn insights_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: 
 
 pub(crate) const RIGHT_TABS: &[TabDef] = &[
     // ---- Built in
-    TabDef { id: INSIGHTS, label: label!("Insights"), available: always, show: insights_tab },
+    TabDef { id: INSIGHTS, icon: Icon::Insights, label: label!("Insights"), available: always, show: insights_tab },
     // ---- Agent
-    TabDef { id: "inbox", label: crate::inbox_ui::label, available: crate::inbox_ui::available, show: crate::inbox_ui::show },
-    TabDef { id: "activity", label: label!("Activity"), available: crate::activity_ui::available, show: crate::activity_ui::show },
+    TabDef {
+        id: "inbox",
+        icon: Icon::Inbox,
+        label: crate::inbox_ui::label,
+        available: crate::inbox_ui::available,
+        show: crate::inbox_ui::show,
+    },
+    TabDef {
+        id: "activity",
+        icon: Icon::Activity,
+        label: label!("Activity"),
+        available: crate::activity_ui::available,
+        show: crate::activity_ui::show,
+    },
     // ---- Trust
-    TabDef { id: "timeline", label: label!("Timeline"), available: crate::timeline_ui::available, show: crate::timeline_ui::show },
+    TabDef {
+        id: "timeline",
+        icon: Icon::History,
+        label: label!("Timeline"),
+        available: crate::timeline_ui::available,
+        show: crate::timeline_ui::show,
+    },
     // ---- AI
-    TabDef { id: "agent", label: label!("Agent"), available: crate::agent_panel_ui::available, show: crate::agent_panel_ui::show },
+    TabDef {
+        id: "agent",
+        icon: Icon::Agent,
+        label: label!("Agent"),
+        available: crate::agent_panel_ui::available,
+        show: crate::agent_panel_ui::show,
+    },
     // ---- Planning
-    TabDef { id: "agenda", label: label!("Agenda"), available: crate::agenda_ui::available, show: crate::agenda_ui::show },
+    TabDef {
+        id: "agenda",
+        icon: Icon::Agenda,
+        label: label!("Agenda"),
+        available: crate::agenda_ui::available,
+        show: crate::agenda_ui::show,
+    },
     // ---- Editor
-    TabDef { id: "git", label: crate::git_ui::label, available: crate::git_ui::available, show: crate::git_ui::show },
+    TabDef { id: "git", icon: Icon::Branch, label: crate::git_ui::label, available: crate::git_ui::available, show: crate::git_ui::show },
 ];
 
 pub(crate) const SIDEBAR_TABS: &[TabDef] = &[
     // ---- Planning
-    TabDef { id: "agenda", label: label!("Agenda"), available: crate::agenda_ui::available, show: crate::agenda_ui::show },
-    TabDef { id: "calendar", label: label!("Calendar"), available: crate::calendar_ui::available, show: crate::calendar_ui::show },
+    TabDef {
+        id: "agenda",
+        icon: Icon::Agenda,
+        label: label!("Agenda"),
+        available: crate::agenda_ui::available,
+        show: crate::agenda_ui::show,
+    },
+    TabDef {
+        id: "calendar",
+        icon: Icon::Calendar,
+        label: label!("Calendar"),
+        available: crate::calendar_ui::available,
+        show: crate::calendar_ui::show,
+    },
     // ---- 0.12 typed links
     TabDef {
         id: "hierarchy",
+        icon: Icon::Hierarchy,
         label: label!("Hierarchy"),
         available: crate::links_ui::hierarchy_available,
         show: crate::links_ui::hierarchy,
@@ -143,32 +190,93 @@ pub(crate) const SIDEBAR_TABS: &[TabDef] = &[
 /// comes last). The AI tab is one of them (`id: "ai"`).
 pub(crate) const SETTINGS_TABS: &[TabDef] = &[
     // ---- Agent
-    TabDef { id: "agents", label: label!("Agents"), available: crate::agents_settings::available, show: crate::agents_settings::show },
+    TabDef {
+        id: "agents",
+        icon: Icon::Agent,
+        label: label!("Agents"),
+        available: crate::agents_settings::available,
+        show: crate::agents_settings::show,
+    },
     // ---- MCP (HTTP MCP and tokens: a section of the Agents tab, or a tab here)
-    TabDef { id: "mcp", label: label!("Connections"), available: crate::mcp_ui::available, show: crate::mcp_ui::show },
+    TabDef { id: "mcp", icon: Icon::Plug, label: label!("Connections"), available: crate::mcp_ui::available, show: crate::mcp_ui::show },
     // ---- Trust: Ask, citations, staleness and contradictions are in AI → Features
     // ---- AI
-    TabDef { id: "ai", label: label!("AI"), available: crate::ai_settings_ui::available, show: crate::ai_settings_ui::show },
+    TabDef {
+        id: "ai",
+        icon: Icon::Spark,
+        label: label!("AI"),
+        available: crate::ai_settings_ui::available,
+        show: crate::ai_settings_ui::show,
+    },
     // ---- Planning
-    TabDef { id: "planning", label: label!("Planning"), available: crate::agenda_ui::available, show: crate::agenda_ui::settings_tab },
+    TabDef {
+        id: "planning",
+        icon: Icon::Calendar,
+        label: label!("Planning"),
+        available: crate::agenda_ui::available,
+        show: crate::agenda_ui::settings_tab,
+    },
     // ---- Editor
-    TabDef { id: "editing", label: label!("Editing"), available: crate::view::settings::available, show: crate::view::settings::show },
-    TabDef { id: "appearance", label: label!("Appearance"), available: crate::theme_ui::available, show: crate::theme_ui::show },
+    TabDef {
+        id: "editing",
+        icon: Icon::Scratch,
+        label: label!("Editing"),
+        available: crate::view::settings::available,
+        show: crate::view::settings::show,
+    },
+    TabDef {
+        id: "appearance",
+        icon: Icon::Today,
+        label: label!("Appearance"),
+        available: crate::theme_ui::available,
+        show: crate::theme_ui::show,
+    },
     // ---- Spatial
     TabDef {
         id: "citations",
+        icon: Icon::Quote,
         label: label!("Citations"),
         available: crate::cite_ui::settings_available,
         show: crate::cite_ui::settings_tab,
     },
     // ---- 0.11 editor
-    TabDef { id: "commands", label: label!("Commands"), available: crate::commands_ui::available, show: crate::commands_ui::show },
-    TabDef { id: "toolbar", label: label!("Toolbar"), available: crate::commands_ui::available, show: crate::commands_ui::toolbar_tab },
+    TabDef {
+        id: "commands",
+        icon: Icon::Terminal,
+        label: label!("Commands"),
+        available: crate::commands_ui::available,
+        show: crate::commands_ui::show,
+    },
+    TabDef {
+        id: "toolbar",
+        icon: Icon::Toolbar,
+        label: label!("Toolbar"),
+        available: crate::commands_ui::available,
+        show: crate::commands_ui::toolbar_tab,
+    },
     // ---- 0.12 switching tools
-    TabDef { id: "linter", label: label!("Linter"), available: crate::lint_ui::available, show: crate::lint_ui::settings_tab },
-    TabDef { id: "home", label: label!("Home"), available: crate::home_ui::available, show: crate::home_ui::settings_tab },
+    TabDef {
+        id: "linter",
+        icon: Icon::Check,
+        label: label!("Linter"),
+        available: crate::lint_ui::available,
+        show: crate::lint_ui::settings_tab,
+    },
+    TabDef {
+        id: "home",
+        icon: Icon::Home,
+        label: label!("Home"),
+        available: crate::home_ui::available,
+        show: crate::home_ui::settings_tab,
+    },
     // ---- 0.13 typed links
-    TabDef { id: "links", label: label!("Links"), available: crate::links_ui::settings_available, show: crate::links_ui::settings_tab },
+    TabDef {
+        id: "links",
+        icon: Icon::Link,
+        label: label!("Links"),
+        available: crate::links_ui::settings_available,
+        show: crate::links_ui::settings_tab,
+    },
 ];
 
 /// A bar drawn above the note, below the find bar: full width, as tall as

@@ -15,6 +15,7 @@ use quire_app::ask_state::AskStep;
 use quire_app::intel::Source;
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -77,21 +78,21 @@ fn excerpt(s: &Source, n: usize) -> String {
 }
 
 fn small(text: impl Into<String>, pal: &Palette) -> RichText {
-    RichText::new(text).size(12.0).color(pal.muted)
+    RichText::new(text).size(font::SMALL).color(pal.muted)
 }
 
 /// A passage the person can click to open.
 fn source_row(ui: &mut egui::Ui, s: &Source, quote: Option<&str>, pal: &Palette, open: &mut Option<(NotePath, usize)>) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("{}.", s.n)).size(12.5).color(pal.muted));
-        if ui.link(RichText::new(place(s)).size(12.5)).on_hover_text(s.path.as_str()).clicked() {
+        ui.label(RichText::new(format!("{}.", s.n)).size(font::SMALL).color(pal.muted));
+        if ui.link(RichText::new(place(s)).size(font::SMALL)).on_hover_text(s.path.as_str()).clicked() {
             *open = Some((s.path.clone(), s.offset));
         }
     });
     let text = quote.map_or_else(|| excerpt(s, 180), |q| format!("“{}”", q.split_whitespace().collect::<Vec<_>>().join(" ")));
     ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal.muted)).wrap());
+        ui.add_space(space::LOOSE);
+        ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
     });
 }
 
@@ -110,14 +111,14 @@ impl OverlayView for AskOverlay {
             // Often enough for the answer to read as it is written.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        egui::Modal::new(egui::Id::unique("quire-ask")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-ask", pal).show(ctx, |ui| {
             let w = 640.0_f32.min(ctx.content_rect().width() - 48.0);
             let max_h = (ctx.content_rect().height() - 260.0).clamp(160.0, 420.0);
             ui.set_width(w);
             ui.set_max_width(w);
             ui.heading("Ask your notes");
             ui.label(small(format!("Answers come only from your vault · {}", ws.assistant_name()), pal));
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 let r =
                     ui.add(egui::TextEdit::singleline(&mut ws.ask.question).hint_text("What did I decide about…?").desired_width(w - 70.0));
@@ -132,7 +133,7 @@ impl OverlayView for AskOverlay {
                     go = true;
                 }
             });
-            ui.checkbox(&mut ws.ask.before_tell, RichText::new("Say what I expect first, then show the evidence").size(12.5))
+            ui.checkbox(&mut ws.ask.before_tell, RichText::new("Say what I expect first, then show the evidence").size(font::SMALL))
                 .on_hover_text(
                     "Think it through before the answer: you write what you expect, see the passages grouped by topic, then the answer.",
                 );
@@ -167,9 +168,9 @@ impl OverlayView for AskOverlay {
                                 let open = self.expanded.contains(&i);
                                 let label = if c.label.is_empty() { "Other passages".to_string() } else { c.label.join(" · ") };
                                 egui::Frame::NONE
-                                    .stroke(Stroke::new(1.0, pal.border))
-                                    .corner_radius(6.0)
-                                    .inner_margin(6.0)
+                                    .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+                                    .corner_radius(radius::CONTROL)
+                                    .inner_margin(inset::MENU)
                                     .outer_margin(egui::Margin { bottom: 4, ..egui::Margin::ZERO })
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -227,7 +228,7 @@ impl OverlayView for AskOverlay {
                                 .auto_shrink([false, true])
                                 .stick_to_bottom(true)
                                 .show(ui, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(partial).size(14.0)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(partial).size(font::BODY)).wrap());
                                 });
                         }
                     }
@@ -235,7 +236,7 @@ impl OverlayView for AskOverlay {
                         ui.label(
                             RichText::new(format!("The AI model failed ({e}); this answer quotes your notes instead."))
                                 .color(pal.warn)
-                                .size(12.0),
+                                .size(font::SMALL),
                         );
                     }
                     if let Some(a) = ws.ask.answer.clone() {
@@ -243,18 +244,21 @@ impl OverlayView for AskOverlay {
                             ui,
                             |ui| {
                                 if a.abstained {
-                                    ui.label(RichText::new(quire_app::intel::ask::NOT_FOUND_TEXT).size(15.0).color(pal.warn).strong());
+                                    ui.label(
+                                        RichText::new(quire_app::intel::ask::NOT_FOUND_TEXT).size(font::LEAD).color(pal.warn).strong(),
+                                    );
                                     ui.label(small("Nothing in your notes answers this. These passages came closest:", pal));
-                                    ui.add_space(4.0);
+                                    ui.add_space(space::TIGHT);
                                     for s in a.sources.iter().take(3) {
                                         source_row(ui, s, None, pal, &mut open_at);
                                     }
                                 } else {
                                     ui.add(
-                                        egui::Label::new(RichText::new(a.markdown.replace("[[", "").replace("]]", "")).size(14.0)).wrap(),
+                                        egui::Label::new(RichText::new(a.markdown.replace("[[", "").replace("]]", "")).size(font::BODY))
+                                            .wrap(),
                                     );
-                                    ui.add_space(8.0);
-                                    ui.label(RichText::new(format!("SOURCES · {}", a.by)).size(11.0).color(pal.muted).strong());
+                                    ui.add_space(space::BASE);
+                                    ui.label(RichText::new(format!("SOURCES · {}", a.by)).size(font::CAPTION).color(pal.muted).strong());
                                     let cited: Vec<&Source> =
                                         a.sources.iter().filter(|s| a.citations.iter().any(|(n, _)| *n == s.n)).collect();
                                     let list = if cited.is_empty() { a.sources.iter().collect() } else { cited };
@@ -265,7 +269,7 @@ impl OverlayView for AskOverlay {
                                 }
                             },
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(space::SNUG);
                         if let Some(p) = &ws.ask.saved {
                             ui.label(small(format!("Saved to {p}"), pal));
                         }

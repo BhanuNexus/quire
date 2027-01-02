@@ -185,6 +185,7 @@ fn claim(log: &mut FiredLog, due: Vec<Reminder>, now: DateTime) -> Vec<Reminder>
         log.record(r, now);
     }
     if !due.is_empty() {
+        #[expect(clippy::let_underscore_must_use, reason = "they are shown either way; the scheduled job may show them once more")]
         let _ = log.save(now);
     }
     due
@@ -197,6 +198,7 @@ pub fn notify(r: &Reminder) {
         return;
     }
     let note = r.path.trim_end_matches(".md");
+    #[expect(clippy::let_underscore_must_use, reason = "the command has printed the reminder, and has nowhere else to say it")]
     let _ = notify_rust::Notification::new().summary("Quire reminder").body(&format!("{}\n{note}", r.text)).appname("Quire").show();
 }
 
@@ -561,6 +563,10 @@ pub fn uninstall(backend: Backend, vault: &Path, env: &Env) -> Result<Plan, Stri
         }
     }
     if backend == Backend::SystemdUser {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the timer is disabled and its files are gone; systemd reads that at its next start"
+        )]
         let _ = run(&["systemctl".into(), "--user".into(), "daemon-reload".into()], None);
     }
     match backend {
@@ -723,7 +729,7 @@ mod tests {
         let all = vault_reminders(&v);
         for round in 0..5 {
             let now = dates::plus_seconds_dt(at("2026-11-05 09:00"), 60 * round);
-            let _ = std::fs::remove_file(config.join("reminders").join(format!("{}.json", vault_key(vault))));
+            crate::dropped::leftover(std::fs::remove_file(config.join("reminders").join(format!("{}.json", vault_key(vault)))));
             let mut seed = FiredLog::load_in(&config, vault);
             seed.fresh = false;
             seed.save(now).unwrap();

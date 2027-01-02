@@ -105,6 +105,7 @@ fn desktop_notify(summary: &str, body: &str) {
     if cfg!(test) || std::env::var_os("QUIRE_NO_NOTIFICATIONS").is_some() {
         return;
     }
+    #[expect(clippy::let_underscore_must_use, reason = "the timer in the app shows the same")]
     let _ = notify_rust::Notification::new().summary(summary).body(body).appname("Quire").show();
 }
 

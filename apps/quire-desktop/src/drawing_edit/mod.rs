@@ -31,6 +31,8 @@ use quire_canvas::excalidraw;
 use quire_canvas::ojson::Json;
 
 use self::paint::View;
+use crate::design::parts::close_button;
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
@@ -984,9 +986,9 @@ impl DrawingEditor {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut PanelOut) {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = space::HAIR;
             for (t, icon, name, keys) in Tool::ALL {
-                let r = ui.selectable_label(self.tool == t, RichText::new(icon).size(16.0)).on_hover_text(format!("{name} — {keys}"));
+                let r = ui.selectable_label(self.tool == t, RichText::new(icon).size(font::LEAD)).on_hover_text(format!("{name} — {keys}"));
                 if r.clicked() {
                     self.finish_typing();
                     self.tool = t;
@@ -1044,7 +1046,7 @@ impl DrawingEditor {
                 ("Saved".to_string(), pal.muted)
             };
             let lock = if self.locked_folder { " · 🔒 encrypted" } else { "" };
-            ui.label(RichText::new(format!("{status}{lock}")).size(11.0).color(col));
+            ui.label(RichText::new(format!("{status}{lock}")).size(font::CAPTION).color(col));
         });
     }
 
@@ -1052,7 +1054,7 @@ impl DrawingEditor {
         if self.conflict.is_none() {
             return;
         }
-        egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.15)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.15)).inner_margin(inset::TOOLBAR).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let gone = self.conflict == Some(Elsewhere::Deleted);
                 ui.label(
@@ -1088,11 +1090,11 @@ impl DrawingEditor {
         let kinds: Vec<String> = self.sel.iter().filter_map(|id| d?.get(id)?.str("type").map(str::to_string)).collect();
         let creating = self.tool.kind().is_some() || self.tool == Tool::Text;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = space::TIGHT;
             if first.is_none() && !creating {
-                ui.label(RichText::new("Select something to style it, or pick a tool.").color(pal.muted).size(12.0));
-                ui.add_space(8.0);
-                ui.label(RichText::new("Double-click: add text. Ctrl+click a link to open it.").color(pal.muted).size(11.0));
+                ui.label(RichText::new("Select something to style it, or pick a tool.").color(pal.muted).size(font::SMALL));
+                ui.add_space(space::BASE);
+                ui.label(RichText::new("Double-click: add text. Ctrl+click a link to open it.").color(pal.muted).size(font::CAPTION));
                 return;
             }
             let get_s = |k: &str, dflt: &str| first.as_ref().and_then(|e| e.str(k)).map_or_else(|| dflt.to_string(), str::to_string);
@@ -1100,8 +1102,8 @@ impl DrawingEditor {
             let has = |k: &[&str]| kinds.iter().any(|x| k.contains(&x.as_str())) || (first.is_none() && creating);
             let mut set: Option<(&'static str, Json)> = None;
             let label = |ui: &mut egui::Ui, t: &str| {
-                ui.add_space(4.0);
-                ui.label(RichText::new(t).size(11.0).color(pal.muted));
+                ui.add_space(space::TIGHT);
+                ui.label(RichText::new(t).size(font::CAPTION).color(pal.muted));
             };
             label(ui, "Stroke");
             let stroke = get_s("strokeColor", &self.style.stroke);
@@ -1181,7 +1183,7 @@ impl DrawingEditor {
                 for (key, cur) in [("startArrowhead", self.style.start_arrow.clone()), ("endArrowhead", self.style.end_arrow.clone())] {
                     let cur = first.as_ref().map_or(cur, |e| e.str(key).map(str::to_string));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(if key == "startArrowhead" { "Start" } else { "End" }).size(11.0));
+                        ui.label(RichText::new(if key == "startArrowhead" { "Start" } else { "End" }).size(font::CAPTION));
                         for (v, t) in [(None, "—"), (Some("arrow"), "→"), (Some("triangle"), "▶"), (Some("bar"), "|"), (Some("dot"), "●")]
                         {
                             if ui.selectable_label(cur.as_deref() == v, t).clicked() {
@@ -1338,7 +1340,7 @@ impl DrawingEditor {
                     ui.set_width(320.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Add a picture from the vault").strong());
-                        if ui.small_button("×").clicked() {
+                        if close_button(ui, "Close", pal).clicked() {
                             close = true;
                         }
                     });
@@ -1391,8 +1393,8 @@ impl DrawingEditor {
         let (bx, by, bw, bh) = container.unwrap_or_else(|| (x, y, w.max(40.0), h.max(f64::from(size / view.zoom) * 1.25)));
         let r = Rect::from_min_max(view.to_screen((bx, by)), view.to_screen((bx + bw, by + bh))).expand(4.0);
         let r = Rect::from_min_size(r.min, Vec2::new(r.width().max(160.0), r.height().max(size * 1.4)));
-        ui.painter().rect_filled(r, 4.0, pal.raised.gamma_multiply(0.92));
-        ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, pal.accent), StrokeKind::Outside);
+        ui.painter().rect_filled(r, radius::CHIP, pal.raised.gamma_multiply(0.92));
+        ui.painter().rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, pal.accent), StrokeKind::Outside);
         let id = Id::unique(("quire-drawing-text", t.id.as_str()));
         let te = egui::TextEdit::multiline(&mut t.buf)
             .id(id)
@@ -1424,7 +1426,7 @@ impl DrawingEditor {
             let [r, g, b, _] = c.0;
             Color32::from_rgb(r, g, b)
         });
-        painter.rect_filled(rect, 0.0, bg);
+        painter.rect_filled(rect, radius::SQUARE, bg);
         let view = self.view(rect);
         if self.grid && f64::from(self.zoom) * GRID >= 6.0 {
             let vis = view.visible();
@@ -1433,12 +1435,12 @@ impl DrawingEditor {
             let (gx0, gx1) = ((vis.min.x / step).floor() as i64, (vis.max.x / step).ceil() as i64);
             for gx in gx0..=gx1 {
                 let sx = view.to_screen((gx as f64 * GRID, 0.0)).x;
-                painter.line_segment([Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())], Stroke::new(1.0, line));
+                painter.line_segment([Pos2::new(sx, rect.top()), Pos2::new(sx, rect.bottom())], Stroke::new(stroke::HAIRLINE, line));
             }
             let (gy0, gy1) = ((vis.min.y / step).floor() as i64, (vis.max.y / step).ceil() as i64);
             for gy in gy0..=gy1 {
                 let sy = view.to_screen((0.0, gy as f64 * GRID)).y;
-                painter.line_segment([Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)], Stroke::new(1.0, line));
+                painter.line_segment([Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)], Stroke::new(stroke::HAIRLINE, line));
             }
         }
 
@@ -1462,7 +1464,7 @@ impl DrawingEditor {
             self.cache.retain(&ids);
         } else {
             let msg = self.error.clone().unwrap_or_else(|| "Reading the drawing…".into());
-            painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), pal.danger);
+            painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(font::BODY), pal.danger);
             return;
         }
 
@@ -1479,9 +1481,9 @@ impl DrawingEditor {
                 let p = view.to_screen((x + w, y));
                 let r = Rect::from_center_size(p + Vec2::new(10.0, -10.0), Vec2::splat(18.0));
                 if r.intersects(rect) {
-                    painter.rect_filled(r, 4.0, pal.raised);
-                    painter.rect_stroke(r, 4.0, Stroke::new(1.0, accent), StrokeKind::Inside);
-                    painter.text(r.center(), Align2::CENTER_CENTER, "↗", FontId::proportional(12.0), accent);
+                    painter.rect_filled(r, radius::CHIP, pal.raised);
+                    painter.rect_stroke(r, radius::CHIP, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
+                    painter.text(r.center(), Align2::CENTER_CENTER, "↗", FontId::proportional(font::SMALL), accent);
                     badges.push((r, l.to_string()));
                 }
             }
@@ -1498,27 +1500,32 @@ impl DrawingEditor {
                 });
                 let col = if e.bool("locked") == Some(true) { pal.muted } else { accent };
                 for i in 0..4 {
-                    painter.extend(egui::Shape::dashed_line(&[corners[i], corners[(i + 1) % 4]], Stroke::new(1.0, col), 4.0, 3.0));
+                    painter.extend(egui::Shape::dashed_line(
+                        &[corners[i], corners[(i + 1) % 4]],
+                        Stroke::new(stroke::HAIRLINE, col),
+                        4.0,
+                        3.0,
+                    ));
                 }
             }
         }
         if let Some((hs, rot)) = self.handles(view) {
             for h in &hs {
                 let r = Rect::from_center_size(*h, Vec2::splat(8.0));
-                painter.rect_filled(r, 1.0, Color32::WHITE);
-                painter.rect_stroke(r, 1.0, Stroke::new(1.0, accent), StrokeKind::Inside);
+                painter.rect_filled(r, radius::MARK, Color32::WHITE);
+                painter.rect_stroke(r, radius::MARK, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
             }
-            painter.circle(rot, 4.5, Color32::WHITE, Stroke::new(1.0, accent));
+            painter.circle(rot, 4.5, Color32::WHITE, Stroke::new(stroke::HAIRLINE, accent));
         }
         if let Some((_, ends)) = self.end_points(view) {
             for p in ends {
-                painter.circle(p, 5.0, Color32::WHITE, Stroke::new(1.5, accent));
+                painter.circle(p, 5.0, Color32::WHITE, Stroke::new(stroke::REGULAR, accent));
             }
         }
         if let Some(Drag::Marquee { start, now, .. }) = &self.drag {
             let r = Rect::from_two_pos(view.to_screen(*start), view.to_screen(*now));
-            painter.rect_filled(r, 0.0, accent.gamma_multiply(0.08));
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent), StrokeKind::Inside);
+            painter.rect_filled(r, radius::SQUARE, accent.gamma_multiply(0.08));
+            painter.rect_stroke(r, radius::SQUARE, Stroke::new(stroke::HAIRLINE, accent), StrokeKind::Inside);
         }
 
         // ---- input
@@ -2094,9 +2101,9 @@ fn swatch(ui: &mut egui::Ui, c: &str, on: bool, pal: &Palette) -> egui::Response
         Color32::from_rgba_unmultiplied(r, g, b, a)
     });
     let p = ui.painter();
-    p.rect_filled(r.shrink(2.0), 4.0, col);
+    p.rect_filled(r.shrink(2.0), radius::CHIP, col);
     if col == Color32::TRANSPARENT {
-        p.line_segment([r.shrink(5.0).left_bottom(), r.shrink(5.0).right_top()], Stroke::new(1.0, pal.danger));
+        p.line_segment([r.shrink(5.0).left_bottom(), r.shrink(5.0).right_top()], Stroke::new(stroke::HAIRLINE, pal.danger));
     }
     p.rect_stroke(
         r.shrink(2.0),
@@ -2223,8 +2230,8 @@ impl Surface for DrawingEditor {
         canvas_ui.set_clip_rect(canvas_rect.intersect(ui.clip_rect()));
         self.canvas(&mut canvas_ui, ws, pal, canvas_rect, &mut out);
         if let Some(pr) = panel_rect {
-            ui.painter().rect_filled(pr, 0.0, pal.panel);
-            ui.painter().line_segment([pr.left_top(), pr.left_bottom()], Stroke::new(1.0, pal.border));
+            ui.painter().rect_filled(pr, radius::SQUARE, pal.panel);
+            ui.painter().line_segment([pr.left_top(), pr.left_bottom()], Stroke::new(stroke::HAIRLINE, pal.border));
             let mut pui = ui.new_child(UiBuilder::new().max_rect(pr.shrink2(Vec2::new(10.0, 8.0))));
             self.panel_ui(&mut pui, ws, pal, &mut out);
         }
@@ -2241,7 +2248,7 @@ impl Surface for DrawingEditor {
             canvas_rect.left_bottom() + Vec2::new(8.0, -6.0),
             Align2::LEFT_BOTTOM,
             info,
-            FontId::proportional(10.0),
+            FontId::proportional(font::CAPTION),
             Color32::from_gray(140),
         );
         self.autosave(ws);

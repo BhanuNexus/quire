@@ -227,6 +227,26 @@ const KEYS_08: &[&str] = &[
     "spell_language",
 ];
 
+#[cfg(not(test))]
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    config_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    TEST_DIR.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+pub(crate) fn use_test_dir(dir: &Path) {
+    TEST_DIR.set(Some(dir.to_path_buf()));
+}
+
 /// The sidecar of `path`: what only 0.9 and later know.
 pub fn sidecar_path(path: &Path) -> PathBuf {
     path.with_file_name("settings.v09.toml")
@@ -243,10 +263,7 @@ fn older_than_09(written_by: Option<&toml::Value>) -> bool {
 impl Settings {
     /// The settings file. Unit tests get none, so they never touch real settings.
     pub fn path() -> Option<PathBuf> {
-        if cfg!(test) {
-            return None;
-        }
-        config_dir().map(|d| d.join("settings.toml"))
+        state_dir().map(|d| d.join("settings.toml"))
     }
 
     /// Settings from `path`; defaults if it's missing. A file that can't be
@@ -262,7 +279,11 @@ impl Settings {
     /// [`Settings::load_from`], and what to tell the person when the file
     /// couldn't be read as settings (defaults are used, and a copy is kept).
     pub fn load_from_reporting(path: &Path) -> (Self, Option<String>) {
-        let Ok(text) = std::fs::read_to_string(path) else { return (Self::default(), None) };
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => return (Self::default(), Some(Self::unreadable(path, &e))),
+        };
         let parsed = toml::from_str::<toml::Table>(&text).and_then(|mut t| {
             if older_than_09(t.get("written_by"))
                 && let Ok(side) = std::fs::read_to_string(sidecar_path(path))
@@ -279,14 +300,14 @@ impl Settings {
         });
         match parsed {
             Ok(s) => (s, None),
-            Err(e) => {
-                let copy = crate::atomic::keep_unreadable(path)
-                    .map_or_else(|| "no copy of it could be made".to_string(), |k| format!("a copy of it is at {}", k.display()));
-                let problem =
-                    format!("Couldn't read the settings file {} ({e}). Quire is using the default settings; {copy}.", path.display());
-                (Self::default(), Some(problem))
-            }
+            Err(e) => (Self::default(), Some(Self::unreadable(path, &e))),
         }
+    }
+
+    fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> String {
+        let copy = crate::atomic::keep_unreadable(path)
+            .map_or_else(|| "no copy of it could be made".to_string(), |k| format!("a copy of it is at {}", k.display()));
+        format!("Couldn't read the settings file {} ({e}). Quire is using the default settings; {copy}.", path.display())
     }
 
     pub fn load() -> Self {
@@ -400,6 +421,9 @@ mod tests {
         s.save_to(&p).unwrap();
         let kept = std::fs::read_to_string(dir.path().join("settings.toml.unreadable")).unwrap();
         assert!(kept.contains("not a number"));
+        std::fs::write(&p, b"font_size = 18.0 # \xff\n").unwrap();
+        assert!(Settings::load_from_reporting(&p).1.is_some_and(|m| m.contains("settings.toml.unreadable")));
+        assert!(std::fs::read(dir.path().join("settings.toml.unreadable")).unwrap().starts_with(b"font_size = 18.0"));
     }
 
     #[test]

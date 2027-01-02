@@ -168,7 +168,7 @@ impl Job for OcrJob {
                 return match self.ocr.pdf_page(&file, req.page, &cancel) {
                     Ok(lines) => {
                         self.failures = 0;
-                        let _ = self.pages.send((req, ocr_text(&lines)));
+                        crate::dropped::unheard(self.pages.send((req, ocr_text(&lines))));
                         Step::Continue
                     }
                     Err(quire_ai::engine::EngineError::NotInstalled) => Step::Done,
@@ -192,7 +192,7 @@ impl Job for OcrJob {
             match self.ocr.image(&file, &cancel) {
                 Ok(lines) => {
                     let pages = vec![ocr_text(&lines)];
-                    let _ = write_ocr_cache(&cache, &self.model, &pages);
+                    crate::dropped::cache(write_ocr_cache(&cache, &self.model, &pages));
                     pages
                 }
                 Err(quire_ai::engine::EngineError::NotInstalled) => return Step::Done,

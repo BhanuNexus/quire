@@ -224,7 +224,7 @@ impl Workspace {
     /// The upgrade card's ✕.
     pub fn dismiss_upgrade_card(&mut self) {
         self.settings.onboarding.upgrade_card_done = true;
-        let _ = self.settings.save();
+        self.save_settings();
     }
 
     fn finish_onboarding(&mut self, choice: &str) {
@@ -232,7 +232,7 @@ impl Workspace {
         o.ai_done = true;
         o.upgrade_card_done = true;
         o.ai_choice = choice.into();
-        let _ = self.settings.save();
+        self.save_settings();
     }
 }
 

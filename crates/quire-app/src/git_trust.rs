@@ -313,7 +313,7 @@ impl TrustStore {
         }
         self.save(&f)?;
         if read_id(repo).is_some_and(|id| gone.iter().any(|e| e.id == id)) {
-            let _ = std::fs::remove_file(repo.git_dir.join(ID_FILE));
+            crate::dropped::leftover(std::fs::remove_file(repo.git_dir.join(ID_FILE)));
         }
         Ok(())
     }

@@ -660,7 +660,7 @@ fn records_move_with_the_selection_and_go_with_sync() {
     assert!(!state_dir(dir.path(), NAME).exists() && state_dir(dir.path(), "state-partial.json").exists());
     assert_eq!(peek(dir.path(), "state-partial.json").files.len(), 6);
     assert!(exists(dir.path(), "state-partial.json"));
-    remove(dir.path(), "state-partial.json");
+    remove(dir.path(), "state-partial.json").unwrap();
     assert!(!exists(dir.path(), "state-partial.json"));
 }
 

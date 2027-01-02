@@ -19,6 +19,7 @@ use quire_app::links_state::{self, NoteRelations, RelGroup, TreeRow};
 use quire_app::markdown::fields::FieldStyle;
 use quire_app::vault::NotePath;
 
+use crate::design::tokens::{font, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -38,21 +39,21 @@ pub(crate) fn trail(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, 
     let mut open = None;
     for (n, t) in rel.trails.iter().enumerate() {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = space::TIGHT;
             for (i, (p, title)) in t.iter().enumerate() {
                 let last = i + 1 == t.len();
                 if last {
-                    ui.label(RichText::new(title).size(12.5).color(pal.strong));
+                    ui.label(RichText::new(title).size(font::SMALL).color(pal.strong));
                 } else {
-                    let r = ui.add(egui::Label::new(RichText::new(title).size(12.5).color(pal.link)).sense(Sense::click()));
+                    let r = ui.add(egui::Label::new(RichText::new(title).size(font::SMALL).color(pal.link)).sense(Sense::click()));
                     if r.on_hover_text(p.as_str()).clicked() {
                         open = Some(p.clone());
                     }
-                    ui.label(RichText::new("›").size(12.5).color(pal.faint));
+                    ui.label(RichText::new("›").size(font::SMALL).color(pal.muted));
                 }
             }
             if n == 0 && rel.trails.len() > 1 {
-                ui.label(RichText::new(format!("· {} paths", rel.trails.len())).size(11.5).color(pal.faint));
+                ui.label(RichText::new(format!("· {} paths", rel.trails.len())).size(font::CAPTION).color(pal.muted));
             }
         });
     }
@@ -82,8 +83,8 @@ fn item_hint(i: &links_state::RelItem) -> (&'static str, String) {
 pub(crate) fn insights_groups(ui: &mut egui::Ui, rel: &NoteRelations, pal: &Palette) -> Option<NotePath> {
     let mut open = None;
     for RelGroup { label, items, .. } in &rel.groups {
-        ui.add_space(6.0);
-        ui.label(RichText::new(format!("{label} · {}", items.len())).size(11.5).color(pal.muted).strong());
+        ui.add_space(space::SNUG);
+        ui.label(RichText::new(format!("{label} · {}", items.len())).size(font::CAPTION).color(pal.muted).strong());
         ui.horizontal_wrapped(|ui| {
             for i in items {
                 let (arrow, tip) = item_hint(i);
@@ -164,7 +165,7 @@ impl HierarchyUi {
 pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let st = &mut st.hierarchy;
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.horizontal(|ui| {
         let has_note = ws.active_doc().and_then(|d| d.path.as_ref()).is_some();
         if ui.selectable_label(!st.this_note, "All").clicked() {
@@ -183,13 +184,13 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(space::TIGHT);
     let rows = st.rows(ws);
     if rows.is_empty() {
         ui.label(
             RichText::new("No hierarchy yet. Give a note a parent with up:: [[Note]] or a property up: \"[[Note]]\" (Add typed link… does it for you).")
                 .color(pal.muted)
-                .size(12.5),
+                .size(font::SMALL),
         );
         return out;
     }
@@ -228,7 +229,7 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
             let r = ui.interact(text_rect, egui::Id::unique(("quire-tree-row", i)), Sense::click());
             let here = active.as_ref() == Some(&row.path);
             if here || r.hovered() {
-                ui.painter().rect_filled(text_rect, 4.0, if here { pal.active_bg } else { pal.hover });
+                ui.painter().rect_filled(text_rect, radius::CHIP, if here { pal.active_bg } else { pal.hover });
             }
             let label = if row.repeat { format!("{} (again)", row.title) } else { row.title.clone() };
             let color = if here { pal.strong } else { pal.text };
@@ -318,7 +319,7 @@ impl AddLinkDialog {
 impl OverlayView for AddLinkDialog {
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
         let mut res = OverlayResult::default();
-        egui::Modal::new(egui::Id::unique("quire-add-typed-link")).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-add-typed-link", pal).show(ctx, |ui| {
             let w = 460.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.heading("Add typed link");
@@ -326,8 +327,8 @@ impl OverlayView for AddLinkDialog {
                 Some(FieldStyle::Line) => "This note writes typed links as inline fields: field:: [[Note]].",
                 _ => "This note writes typed links as properties: field: \"[[Note]]\".",
             };
-            ui.label(RichText::new(how).size(12.0).color(pal.muted));
-            ui.add_space(6.0);
+            ui.label(RichText::new(how).size(font::SMALL).color(pal.muted));
+            ui.add_space(space::SNUG);
             let hint = if self.step == 0 { "Type: up, down, supports… or a new one" } else { "Note to link to" };
             if self.step == 1 {
                 ui.label(RichText::new(format!("Type: {}", self.field)).color(pal.text));
@@ -391,7 +392,7 @@ impl OverlayView for AddLinkDialog {
             if enter && !items.is_empty() {
                 chosen = Some(self.pick.min(items.len() - 1));
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 if self.step == 1 && ui.button("Back").clicked() {
                     self.step = 0;
@@ -474,10 +475,15 @@ fn swatch(ui: &mut egui::Ui, hex: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
     match quire_app::index::relations::parse_hex_color(hex) {
         Some([r, g, b]) => {
-            ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgb(r, g, b));
+            ui.painter().rect_filled(rect, radius::CHIP, egui::Color32::from_rgb(r, g, b));
         }
         None => {
-            ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                radius::CHIP,
+                egui::Stroke::new(stroke::HAIRLINE, ui.visuals().weak_text_color()),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -501,9 +507,9 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
         )
         .color(pal.muted),
     );
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.label(RichText::new("Hierarchy fields").strong());
-    ui.label(RichText::new("Names, separated by commas. The first is the one Quire writes.").size(12.0).color(pal.muted));
+    ui.label(RichText::new("Names, separated by commas. The first is the one Quire writes.").size(font::SMALL).color(pal.muted));
     let rows = [
         (Hier::Up, "Up (parents)"),
         (Hier::Down, "Down (children)"),
@@ -530,7 +536,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             }
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     ui.checkbox(&mut cfg.implied, "A link one way gives the other note the reverse (A up B shows B down A)");
     ui.horizontal_wrapped(|ui| {
         ui.label("Show the breadcrumbs trail");
@@ -546,7 +552,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                 ui.selectable_value(&mut cfg.trail, TrailMode::Off, "never");
             });
     });
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     ui.label(RichText::new("Dotted note names").strong());
     ui.checkbox(&mut cfg.dendron.enabled, "Read a.b.c as a child of a.b (Dendron style)");
     if cfg.dendron.enabled {
@@ -564,12 +570,16 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     }
     ui.label(
         RichText::new("Notes with Breadcrumbs' BC-tag-note-*, BC-folder-note-* and BC-list-note-* properties are read without a setting.")
-            .size(12.0)
+            .size(font::SMALL)
             .color(pal.muted),
     );
-    ui.add_space(8.0);
+    ui.add_space(space::BASE);
     ui.label(RichText::new("Link types").strong());
-    ui.label(RichText::new("Any field name is a type already. Add one here to give it a colour in the graph.").size(12.0).color(pal.muted));
+    ui.label(
+        RichText::new("Any field name is a type already. Add one here to give it a colour in the graph.")
+            .size(font::SMALL)
+            .color(pal.muted),
+    );
     let mut remove = None;
     let mut recolor = None;
     for (i, (name, text)) in st.colors.iter_mut().enumerate() {
@@ -629,7 +639,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
         .collect();
     if !offer.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("In this vault:").size(12.0).color(pal.muted));
+            ui.label(RichText::new("In this vault:").size(font::SMALL).color(pal.muted));
             for f in offer {
                 if ui.small_button(f).on_hover_text("Add this type").clicked() {
                     cfg.types.insert(f.clone(), quire_app::index::TypeStyle::default());

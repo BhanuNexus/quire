@@ -28,6 +28,7 @@ use quire_pdf::text::LinkTarget;
 use quire_pdf::text::{PageLink, Quad};
 use quire_pdf::{PageInfo, PageText, PdfDoc};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::surfaces::Surface;
 use crate::theme::Palette;
@@ -462,7 +463,7 @@ impl PdfSurface {
         let mut out = PanelOut::default();
         // Wraps on a narrow window rather than hiding its last buttons.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = space::SNUG;
             ui.label(RichText::new(self.path.file_name()).color(pal.strong));
             if !self.pages.is_empty() {
                 ui.label(RichText::new(format!("p. {} of {}", self.current_page + 1, self.pages.len())).color(pal.muted));
@@ -525,7 +526,7 @@ impl PdfSurface {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
                     ui.painter().circle_filled(rect.center(), 6.0, highlight_color(name, pal).to_opaque());
                     if self.color == i {
-                        ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(1.5, pal.accent));
+                        ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(stroke::REGULAR, pal.accent));
                     }
                     if resp.on_hover_text(format!("Highlight colour: {name}")).clicked() {
                         self.color = i;
@@ -572,7 +573,7 @@ impl PdfSurface {
     /// The side list: highlights, the chosen one's comment, detached ones.
     fn side_list(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
         let mut out = PanelOut::default();
-        ui.label(RichText::new("HIGHLIGHTS").size(11.0).color(pal.muted).strong());
+        ui.label(RichText::new("HIGHLIGHTS").size(font::CAPTION).color(pal.muted).strong());
         if self.highlights.is_empty() {
             ui.label(
                 RichText::new(if quire_pdf::CAN_RENDER {
@@ -581,7 +582,7 @@ impl PdfSurface {
                     "Highlights made in Quire (full edition) or written in the PDF's annotation note show here."
                 })
                 .color(pal.muted)
-                .size(12.0),
+                .size(font::SMALL),
             );
         }
         let mut action: Option<(String, bool)> = None;
@@ -591,29 +592,29 @@ impl PdfSurface {
                 let detached = self.detached.contains(&h.id);
                 let frame = egui::Frame::NONE
                     .fill(if chosen { pal.active_bg } else { pal.raised })
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same(8))
-                    .stroke(Stroke::new(1.0, pal.border));
+                    .corner_radius(radius::CONTROL)
+                    .inner_margin(inset::CARD)
+                    .stroke(Stroke::new(stroke::HAIRLINE, pal.border));
                 let resp = frame
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                             ui.painter().circle_filled(r.center(), 5.0, highlight_color(&h.anchor.c, pal).to_opaque());
-                            ui.label(RichText::new(format!("p. {}", h.anchor.p)).size(11.0).color(pal.muted));
+                            ui.label(RichText::new(format!("p. {}", h.anchor.p)).size(font::CAPTION).color(pal.muted));
                             if detached {
-                                ui.label(RichText::new("detached").size(11.0).color(pal.warn))
+                                ui.label(RichText::new("detached").size(font::CAPTION).color(pal.warn))
                                     .on_hover_text("This text wasn't found in the changed PDF; the highlight keeps its old place.");
                             }
                         });
                         if h.anchor.is_area() {
-                            ui.label(RichText::new("Area (its picture is in the note)").size(12.5).color(pal.muted));
+                            ui.label(RichText::new("Area (its picture is in the note)").size(font::SMALL).color(pal.muted));
                         } else {
                             let quote: String = h.quote.chars().take(220).collect();
-                            ui.label(RichText::new(quote).size(12.5).color(pal.text));
+                            ui.label(RichText::new(quote).size(font::SMALL).color(pal.text));
                         }
                         if !h.comment.is_empty() && !chosen {
-                            ui.label(RichText::new(&h.comment).size(12.0).color(pal.muted).italics());
+                            ui.label(RichText::new(&h.comment).size(font::SMALL).color(pal.muted).italics());
                         }
                         if chosen {
                             let r = ui.add(
@@ -655,7 +656,7 @@ impl PdfSurface {
                         self.flash = Some((h.id.clone(), Instant::now()));
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(space::SNUG);
             }
         });
         if let Some((id, save)) = action {
@@ -723,8 +724,8 @@ impl PdfSurface {
                     current = Some(i);
                 }
                 let r = page_rect_local.translate(full.min.to_vec2());
-                painter.rect_filled(r.expand(1.0), 2.0, pal.border);
-                painter.rect_filled(r, 0.0, Color32::WHITE);
+                painter.rect_filled(r.expand(1.0), radius::MARK, pal.border);
+                painter.rect_filled(r, radius::SQUARE, Color32::WHITE);
                 match self.textures.get(&(i, key)).or_else(|| self.textures.iter().find(|((p, _), _)| *p == i).map(|(_, t)| t)) {
                     Some(t) => {
                         painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -734,12 +735,18 @@ impl PdfSurface {
                             r.center(),
                             Align2::CENTER_CENTER,
                             "Can't render this page",
-                            FontId::proportional(15.0),
+                            FontId::proportional(font::LEAD),
                             Color32::from_rgb(120, 120, 120),
                         );
                     }
                     None => {
-                        painter.text(r.center(), Align2::CENTER_CENTER, "…", FontId::proportional(20.0), Color32::from_rgb(160, 160, 160));
+                        painter.text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            "…",
+                            FontId::proportional(font::HEADING),
+                            Color32::from_rgb(160, 160, 160),
+                        );
                     }
                 }
                 if !self.textures.contains_key(&(i, key)) && !self.failed.contains(&i) && self.pending.insert((i, key)) {
@@ -767,10 +774,10 @@ impl PdfSurface {
                     for q in &hl.anchor.q {
                         let rr = to_screen(*q);
                         if hl.anchor.is_area() {
-                            painter.rect_stroke(rr, 2.0, Stroke::new(2.0, c.to_opaque()), egui::StrokeKind::Outside);
-                            painter.rect_filled(rr, 2.0, c.gamma_multiply(0.3));
+                            painter.rect_stroke(rr, radius::MARK, Stroke::new(stroke::STRONG, c.to_opaque()), egui::StrokeKind::Outside);
+                            painter.rect_filled(rr, radius::MARK, c.gamma_multiply(0.3));
                         } else {
-                            painter.rect_filled(rr, 1.0, c);
+                            painter.rect_filled(rr, radius::MARK, c);
                         }
                     }
                 }
@@ -783,7 +790,7 @@ impl PdfSurface {
                             Color32::from_rgba_unmultiplied(255, 200, 0, 70)
                         };
                         for q in quads {
-                            painter.rect_filled(to_screen(*q), 1.0, c);
+                            painter.rect_filled(to_screen(*q), radius::MARK, c);
                         }
                     }
                 }
@@ -793,7 +800,7 @@ impl PdfSurface {
                     && let Some((t, _)) = self.texts.get(&i)
                 {
                     for q in t.quads(a.min(b)..a.max(b) + 1) {
-                        painter.rect_filled(to_screen(q), 1.0, pal.selection.gamma_multiply(0.7));
+                        painter.rect_filled(to_screen(q), radius::MARK, pal.selection.gamma_multiply(0.7));
                     }
                 }
                 // Links: a hand and the address.
@@ -868,7 +875,7 @@ impl PdfSurface {
                     && ap == i
                 {
                     let q = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
-                    painter.rect_stroke(to_screen(q), 2.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
+                    painter.rect_stroke(to_screen(q), radius::MARK, Stroke::new(stroke::REGULAR, pal.accent), egui::StrokeKind::Outside);
                 }
             }
             if resp.drag_stopped() {
@@ -942,7 +949,7 @@ impl PdfSurface {
         ui.label(
             RichText::new("Quire Lite shows the PDF's text. Open it in your system viewer to see the pages; highlights in its annotation note are listed here.")
                 .color(pal.muted)
-                .size(12.0),
+                .size(font::SMALL),
         );
         let mut area = egui::ScrollArea::vertical().id_salt(("pdf-text", self.path.as_str())).auto_shrink([false, false]);
         let scroll_page = self.scroll_to.take().map(|(p, _)| p);
@@ -952,7 +959,7 @@ impl PdfSurface {
         let hits = &self.hits;
         area.show(ui, |ui| {
             for (i, page) in all.iter().enumerate() {
-                let r = ui.label(RichText::new(format!("Page {}", i + 1)).size(12.0).color(pal.muted).strong());
+                let r = ui.label(RichText::new(format!("Page {}", i + 1)).size(font::SMALL).color(pal.muted).strong());
                 if scroll_page == Some(i) {
                     r.scroll_to_me(Some(egui::Align::TOP));
                 }
@@ -963,14 +970,14 @@ impl PdfSurface {
                     } else {
                         "(a scanned page: this build doesn't read text in images)"
                     };
-                    ui.label(RichText::new(why).color(pal.faint).size(12.0));
+                    ui.label(RichText::new(why).color(pal.muted).size(font::SMALL));
                 }
                 let n = hits.iter().filter(|(p, _)| *p == i).count();
                 if n > 0 {
-                    ui.label(RichText::new(format!("{n} match{}", if n == 1 { "" } else { "es" })).color(pal.warn).size(12.0));
+                    ui.label(RichText::new(format!("{n} match{}", if n == 1 { "" } else { "es" })).color(pal.warn).size(font::SMALL));
                 }
-                ui.add(egui::Label::new(RichText::new(text).size(13.5).color(pal.text)).selectable(true).wrap());
-                ui.add_space(14.0);
+                ui.add(egui::Label::new(RichText::new(text).size(font::BODY).color(pal.text)).selectable(true).wrap());
+                ui.add_space(space::LOOSE);
             }
         });
     }
@@ -1027,7 +1034,7 @@ impl Surface for PdfSurface {
             self.find_focus = 2;
         }
         let mut out = PanelOut::default();
-        egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+        egui::Frame::NONE.fill(pal.panel).inner_margin(inset::TOOLBAR).show(ui, |ui| {
             let o = self.toolbar(ui, ws, pal);
             out.jumped |= o.jumped;
         });
@@ -1043,7 +1050,7 @@ impl Surface for PdfSurface {
                 .resizable(true)
                 .default_size(280.0)
                 .size_range(200.0..=440.0)
-                .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 8)))
+                .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(inset::BANNER))
                 .show(ui, |ui| {
                     let o = self.side_list(ui, ws, pal);
                     out.jumped |= o.jumped;

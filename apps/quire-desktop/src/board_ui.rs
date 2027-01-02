@@ -24,6 +24,7 @@ use quire_app::tasks_state::{Action, BoardSetting, BoardTarget};
 use quire_app::vault::NotePath;
 use quire_base::dates::{self, Date, Strftime};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 use crate::view_ui::ViewAction;
 
@@ -113,7 +114,10 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
         let n = r.total;
         let what = if tasks { "task" } else { "note" };
         ui.label(
-            RichText::new(format!("Board by {field} · {n} {what}{}", if n == 1 { "" } else { "s" })).size(11.0).color(pal.muted).strong(),
+            RichText::new(format!("Board by {field} · {n} {what}{}", if n == 1 { "" } else { "s" }))
+                .size(font::CAPTION)
+                .color(pal.muted)
+                .strong(),
         );
         if let Some(t) = &b.target {
             lanes_menu(ui, ws, pal, spec, t, b.key);
@@ -128,10 +132,10 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
                 if let Some(l) = lane {
                     let shown = if l.is_empty() { "(none)".to_string() } else { l.clone() };
                     let count = r.rows.iter().filter(|x| x.lane.eq_ignore_ascii_case(l)).count();
-                    ui.add_space(4.0);
+                    ui.add_space(space::TIGHT);
                     ui.label(
                         RichText::new(format!("{} {shown} · {count}", spec.lanes.as_deref().unwrap_or("")))
-                            .size(12.0)
+                            .size(font::SMALL)
                             .color(pal.strong)
                             .strong(),
                     );
@@ -148,7 +152,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
                         let tint = spec.colors.iter().find(|(c, _)| c.eq_ignore_ascii_case(g)).and_then(|(_, c)| color(c));
                         let plain = blend(pal.bg, pal.text, 0.04);
                         let fill = tint.map_or(plain, |c| blend(pal.bg, c, if pal.dark { 0.16 } else { 0.10 }));
-                        let frame = egui::Frame::NONE.fill(fill).corner_radius(6.0).inner_margin(6.0);
+                        let frame = egui::Frame::NONE.fill(fill).corner_radius(radius::CONTROL).inner_margin(inset::MENU);
                         let mut rects: Vec<Rect> = Vec::new();
                         let (zone, dropped) = ui.dnd_drop_zone::<CardDrag, ()>(frame, |ui| {
                             ui.set_width(col_w);
@@ -167,7 +171,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
                             let top = zone.response.rect;
                             ui.painter().line_segment(
                                 [top.left_top() + egui::vec2(6.0, 1.5), top.right_top() + egui::vec2(-6.0, 1.5)],
-                                Stroke::new(3.0, tint),
+                                Stroke::new(stroke::STRONG, tint),
                             );
                         }
                         // A line where the card would land.
@@ -180,7 +184,7 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>) ->
                                 |rc| rc.top() - 3.0,
                             );
                             let x = zone.response.rect.x_range();
-                            ui.painter().hline(x.min + 6.0..=x.max - 6.0, y, Stroke::new(2.0, pal.accent));
+                            ui.painter().hline(x.min + 6.0..=x.max - 6.0, y, Stroke::new(stroke::STRONG, pal.accent));
                         }
                         if let Some(card) = dropped {
                             let p = ui.ctx().pointer_interact_pos().unwrap_or_default();
@@ -215,9 +219,10 @@ fn lanes_menu(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, targe
     }
     options.retain(|o| Some(o) != spec.group.as_ref());
     let label = current.as_deref().map_or_else(|| "Swimlanes: none".to_string(), |l| format!("Swimlanes: {l}"));
-    egui::ComboBox::from_id_salt(key.with("lanes")).selected_text(RichText::new(label).size(11.5).color(pal.muted)).width(150.0).show_ui(
-        ui,
-        |ui| {
+    egui::ComboBox::from_id_salt(key.with("lanes"))
+        .selected_text(RichText::new(label).size(font::CAPTION).color(pal.muted))
+        .width(150.0)
+        .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "None").clicked() {
                 ws.plan_request(Action::ViewSetting { target: target.clone(), setting: BoardSetting::Lanes(None) });
             }
@@ -226,8 +231,7 @@ fn lanes_menu(ui: &mut Ui, ws: &Workspace, pal: &Palette, spec: &ViewSpec, targe
                     ws.plan_request(Action::ViewSetting { target: target.clone(), setting: BoardSetting::Lanes(Some(o.clone())) });
                 }
             }
-        },
-    );
+        });
 }
 
 /// A column's heading: name and count, a colour menu (right-click), and "+".
@@ -245,12 +249,12 @@ fn column_header(
     let new_id = b.key.with(("new-in", g, lane.unwrap_or("")));
     ui.horizontal(|ui| {
         let head = ui.add(
-            egui::Label::new(RichText::new(format!("{name} · {count}")).size(12.0).color(tint.unwrap_or(pal.muted)).strong())
+            egui::Label::new(RichText::new(format!("{name} · {count}")).size(font::SMALL).color(tint.unwrap_or(pal.muted)).strong())
                 .sense(Sense::click()),
         );
         if let Some(t) = &b.target {
             head.on_hover_text("Right-click for the column's colour").context_menu(|ui| {
-                ui.label(RichText::new("Column colour").size(11.0).color(pal.muted));
+                ui.label(RichText::new("Column colour").size(font::CAPTION).color(pal.muted));
                 for (c, _) in COLORS {
                     let swatch = color(c).unwrap_or(pal.muted);
                     if ui.button(RichText::new(format!("● {c}")).color(swatch)).clicked() {
@@ -356,48 +360,62 @@ fn card(
         inline: row.task.as_ref().filter(|t| !t.is_note).map(|t| (t.task.offset, t.task.text.clone(), t.task.done)),
         is_task_note: row.task.as_ref().is_some_and(|t| t.is_note),
     };
-    let resp = egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-        ui.set_width(col_w - 12.0);
-        ui.horizontal(|ui| {
-            ui.dnd_drag_source(id, payload, |ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), Sense::hover());
-                for k in 0..3 {
-                    let y = r.top() + 3.0 + k as f32 * 4.0;
-                    ui.painter().line_segment([egui::pos2(r.left() + 1.0, y), egui::pos2(r.right() - 1.0, y)], Stroke::new(1.5, pal.faint));
+    let resp = egui::Frame::NONE
+        .fill(pal.panel)
+        .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+        .corner_radius(radius::CHIP)
+        .inner_margin(inset::MENU)
+        .show(ui, |ui| {
+            ui.set_width(col_w - 12.0);
+            ui.horizontal(|ui| {
+                ui.dnd_drag_source(id, payload, |ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), Sense::hover());
+                    for k in 0..3 {
+                        let y = r.top() + 3.0 + k as f32 * 4.0;
+                        ui.painter().line_segment(
+                            [egui::pos2(r.left() + 1.0, y), egui::pos2(r.right() - 1.0, y)],
+                            Stroke::new(stroke::REGULAR, pal.faint),
+                        );
+                    }
+                })
+                .response
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(format!("Drag to another column to change {field}, or up and down to reorder"));
+                let done = row.task.as_ref().is_some_and(|t| t.task.done);
+                let mut title = RichText::new(&row.title).color(pal.accent);
+                if done {
+                    title = title.strikethrough().color(pal.muted);
                 }
-            })
-            .response
-            .on_hover_cursor(egui::CursorIcon::Grab)
-            .on_hover_text(format!("Drag to another column to change {field}, or up and down to reorder"));
-            let done = row.task.as_ref().is_some_and(|t| t.task.done);
-            let mut title = RichText::new(&row.title).color(pal.accent);
-            if done {
-                title = title.strikethrough().color(pal.muted);
-            }
-            let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
-                *open = Some(row.path.clone());
-            }
-            if let Some(t) = &row.task {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let line = (!t.is_note).then_some((t.task.offset, t.task.text.as_str()));
-                    crate::task_ui::timer_button(ui, ws, pal, &row.path, line, &t.task.text);
-                });
-            }
+                let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.path.as_str()).clicked() {
+                    *open = Some(row.path.clone());
+                }
+                if let Some(t) = &row.task {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let line = (!t.is_note).then_some((t.task.offset, t.task.text.as_str()));
+                        crate::task_ui::timer_button(ui, ws, pal, &row.path, line, &t.task.text);
+                    });
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+                chips(ui, ws, pal, b, field, row);
+            });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-            chips(ui, ws, pal, b, field, row);
-        });
-    });
     resp.response.rect
 }
 
 /// A small clickable chip.
 fn chip(ui: &mut Ui, pal: &Palette, text: &str, color: Color32, hover: &str) -> egui::Response {
-    let t = RichText::new(text).size(11.0).color(color);
-    ui.add(egui::Button::new(t).fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).min_size(egui::vec2(0.0, 16.0)))
-        .on_hover_text(hover)
+    let t = RichText::new(text).size(font::CAPTION).color(color);
+    ui.add(
+        egui::Button::new(t)
+            .fill(pal.bg)
+            .stroke(Stroke::new(stroke::HAIRLINE, pal.border))
+            .corner_radius(radius::CARD)
+            .min_size(egui::vec2(0.0, 16.0)),
+    )
+    .on_hover_text(hover)
 }
 
 /// The card's properties: status, priority and due edit in place; the
@@ -493,14 +511,14 @@ fn chips(ui: &mut Ui, ws: &Workspace, pal: &Palette, b: &Board<'_>, field: &str,
             (None, None) => String::new(),
         };
         let over = matches!((t.spent, t.estimate), (Some(s), Some(e)) if s > e);
-        ui.add(egui::Label::new(RichText::new(text).size(11.0).color(if over { pal.warn } else { pal.muted })).extend());
+        ui.add(egui::Label::new(RichText::new(text).size(font::CAPTION).color(if over { pal.warn } else { pal.muted })).extend());
     }
     for f in &b.spec.fields {
         if matches!(f.as_str(), "title" | "text" | "status" | "priority" | "due" | "time_spent" | "time_estimate") || f == field {
             continue;
         }
         if let Some(v) = get(f) {
-            ui.label(RichText::new(v).size(11.0).color(pal.muted));
+            ui.label(RichText::new(v).size(font::CAPTION).color(pal.muted));
         }
     }
 }

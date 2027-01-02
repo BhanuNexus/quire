@@ -1,3 +1,4 @@
+#![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Application layer. Frontends render [`Workspace`] state and send it
@@ -13,6 +14,7 @@ pub mod assistant_state;
 pub mod atomic;
 pub mod attach;
 pub mod bases;
+pub mod bookmarks;
 pub mod canvas_state;
 pub mod capture;
 pub mod citations;
@@ -25,6 +27,7 @@ pub mod decor;
 pub mod device;
 pub mod document;
 pub mod drawings;
+mod dropped;
 #[cfg(feature = "typeset")]
 pub mod export_pdf;
 pub mod features;
@@ -44,6 +47,7 @@ pub mod jobs;
 pub mod keymap;
 // 0.12: typed links and hierarchy.
 pub mod known_vaults;
+pub mod link_preview;
 pub mod links_state;
 pub mod links_web;
 mod manifest_verify;

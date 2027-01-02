@@ -5,6 +5,7 @@
 //! moves the meshes of the elements in view. While the zoom changes, the
 //! kept meshes are scaled, and tessellated again once it rests.
 
+use crate::design::tokens::{font, radius};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -363,8 +364,14 @@ pub(super) fn draw(
                         }
                         painter.add(Shape::mesh(m));
                     } else {
-                        painter.rect_filled(r, 2.0, Color32::from_gray(225));
-                        painter.text(r.center(), Align2::CENTER_CENTER, "picture", FontId::proportional(11.0), Color32::from_gray(120));
+                        painter.rect_filled(r, radius::MARK, Color32::from_gray(225));
+                        painter.text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            "picture",
+                            FontId::proportional(font::CAPTION),
+                            Color32::from_gray(120),
+                        );
                     }
                 }
                 Op::Path { .. } => {}

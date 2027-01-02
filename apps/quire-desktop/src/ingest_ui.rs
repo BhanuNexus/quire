@@ -18,6 +18,7 @@ use quire_app::workspace::UiRequest;
 use quire_app::{Command, Workspace};
 use quire_assistant::wiki::{IngestEvent, IngestReport, estimate, ingest};
 
+use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
@@ -85,14 +86,14 @@ impl OverlayView for IngestDialog {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
-        egui::Modal::new(egui::Id::unique("quire-ingest")).frame(egui::Frame::popup(&ctx.global_style()).fill(pal.panel)).show(ctx, |ui| {
+        crate::design::parts::dialog(ctx, "quire-ingest", pal).show(ctx, |ui| {
             let w = 560.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            ui.label(RichText::new("Ingest into wiki").size(20.0).strong().color(pal.strong));
-            ui.add_space(2.0);
+            ui.label(RichText::new("Ingest into wiki").size(font::HEADING).strong().color(pal.strong));
+            ui.add_space(space::HAIR);
             ui.label(RichText::new("A source becomes a summary page and concept pages in wiki/, each point quoting the source. Links from your own notes arrive as suggestions.").color(pal.muted));
-            ui.add_space(10.0);
+            ui.add_space(space::ROOMY);
             match &mut self.state {
                 State::Choose => self.choose(ui, ws, pal, &mut res),
                 State::Running { step, cancel, .. } => {
@@ -100,7 +101,7 @@ impl OverlayView for IngestDialog {
                         ui.add(egui::Spinner::new());
                         ui.label(RichText::new(step.as_str()).color(pal.text));
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(space::ROOMY);
                     if ui.button("Stop").clicked() {
                         cancel.cancel();
                     }
@@ -125,41 +126,47 @@ impl IngestDialog {
     fn choose(&mut self, ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, res: &mut OverlayResult) {
         let model = self.model.clone();
         ui.label(RichText::new("Source").strong());
-        egui::Frame::NONE.stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(4.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical().id_salt("quire-ingest-sources").max_height(170.0).auto_shrink([false, false]).show(ui, |ui| {
-                if self.sources.is_empty() {
-                    ui.label(RichText::new("No notes in raw/ yet. Capture a web page, or move a source note into raw/.").color(pal.muted));
-                }
-                for s in &self.sources {
-                    let label = s.as_str().trim_start_matches("raw/").trim_end_matches(".md");
-                    if crate::theme::row(ui, self.chosen.as_ref() == Some(s), 26.0, pal, |painter, rect| {
-                        painter.text(
-                            egui::pos2(rect.left() + 8.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            egui::FontId::proportional(13.5),
-                            pal.text,
+        egui::Frame::NONE
+            .stroke(egui::Stroke::new(stroke::HAIRLINE, pal.border))
+            .corner_radius(radius::CONTROL)
+            .inner_margin(inset::MENU)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical().id_salt("quire-ingest-sources").max_height(170.0).auto_shrink([false, false]).show(ui, |ui| {
+                    if self.sources.is_empty() {
+                        ui.label(
+                            RichText::new("No notes in raw/ yet. Capture a web page, or move a source note into raw/.").color(pal.muted),
                         );
-                    })
-                    .clicked()
-                    {
-                        self.chosen = Some(s.clone());
                     }
-                }
+                    for s in &self.sources {
+                        let label = s.as_str().trim_start_matches("raw/").trim_end_matches(".md");
+                        if crate::design::parts::row(ui, label, self.chosen.as_ref() == Some(s), 26.0, pal, |painter, rect| {
+                            painter.text(
+                                egui::pos2(rect.left() + 8.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                egui::FontId::proportional(font::BODY),
+                                pal.text,
+                            );
+                        })
+                        .clicked()
+                        {
+                            self.chosen = Some(s.clone());
+                        }
+                    }
+                });
             });
-        });
         if let Some(c) = &self.chosen
             && !c.as_str().starts_with("raw/")
         {
-            ui.label(RichText::new(format!("Using the open note, {}.", c.stem())).size(12.0).color(pal.muted));
+            ui.label(RichText::new(format!("Using the open note, {}.", c.stem())).size(font::SMALL).color(pal.muted));
         }
         ui.horizontal(|ui| {
             if ui.button("Capture a web page…").on_hover_text("Save a page into raw/ first").clicked() {
                 res.run = Some(Command::CaptureWebPage);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         let Some(model) = model else {
             ui.label(RichText::new("Ingest needs an AI model.").color(pal.warn));
             ui.horizontal(|ui| {
@@ -179,9 +186,9 @@ impl IngestDialog {
         if model.locality() == Locality::Cloud {
             ui.label(RichText::new(format!("This sends {} to your provider.", e.describe())).color(pal.warn));
         } else {
-            ui.label(RichText::new(format!("{} on {where_}.", e.describe().replace("about", "About"))).size(12.0).color(pal.muted));
+            ui.label(RichText::new(format!("{} on {where_}.", e.describe().replace("about", "About"))).size(font::SMALL).color(pal.muted));
         }
-        ui.add_space(8.0);
+        ui.add_space(space::BASE);
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button("Cancel").clicked() {
@@ -237,11 +244,11 @@ fn done(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, r: &Result<IngestR
         }
         Ok(rep) => {
             ui.label(RichText::new(format!("✓ {}", rep.describe())).strong().color(pal.accent));
-            ui.add_space(4.0);
+            ui.add_space(space::TIGHT);
             let mut open = None;
             for (p, what) in rep.created.iter().map(|p| (p, "new")).chain(rep.updated.iter().map(|p| (p, "updated"))) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(what).size(11.0).color(pal.faint));
+                    ui.label(RichText::new(what).size(font::CAPTION).color(pal.muted));
                     if ui.link(p.stem()).clicked() {
                         open = Some(p.clone());
                     }
@@ -250,7 +257,7 @@ fn done(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, r: &Result<IngestR
             if rep.dropped > 0 {
                 ui.label(
                     RichText::new(format!("{} point(s) left out: their quotes weren't in the source.", rep.dropped))
-                        .size(12.0)
+                        .size(font::SMALL)
                         .color(pal.muted),
                 );
             }
@@ -260,7 +267,7 @@ fn done(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, r: &Result<IngestR
                 res.close = true;
                 res.jumped = true;
             }
-            ui.add_space(6.0);
+            ui.add_space(space::SNUG);
             ui.horizontal(|ui| {
                 if !rep.proposals.is_empty() && ui.button("Review suggestions").clicked() {
                     res.close = true;
@@ -277,7 +284,7 @@ fn done(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, r: &Result<IngestR
             });
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(space::SNUG);
     if ui.button("Close").clicked() {
         res.close = true;
     }

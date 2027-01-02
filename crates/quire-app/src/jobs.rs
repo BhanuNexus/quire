@@ -237,6 +237,7 @@ impl Drop for JobRunner {
         self.shared.stop.store(true, Ordering::Release);
         self.set_context(None);
         if let Some(w) = self.worker.take() {
+            #[expect(clippy::let_underscore_must_use, reason = "the runner is going; a job that panicked has nothing left to finish")]
             let _ = w.join();
         }
     }

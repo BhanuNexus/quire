@@ -103,7 +103,7 @@ pub fn collapse_insert(doc: &mut Document, base: &Buffer, base_rev: u64) {
         doc.set_selection(sel);
         return;
     }
-    let _ = doc.apply(Transaction::replace(s, old_end, target.slice(s..new_end)).with_selection(sel), EditKind::Other);
+    doc.apply_own(Transaction::replace(s, old_end, target.slice(s..new_end)).with_selection(sel), EditKind::Other);
 }
 
 /// `:s` on the active note: Vim's pattern and replacement as regular expressions.
@@ -142,12 +142,13 @@ fn substitute(ws: &mut Workspace, s: &Substitute) {
         super::vim_say(ws, format!("Pattern not found: {}", s.pattern));
         return;
     };
-    if let Ok(tx) = Transaction::new(changes) {
-        let mut after = buf.clone();
-        let _ = tx.apply(&mut after);
+    let mut after = buf.clone();
+    if let Ok(tx) = Transaction::new(changes)
+        && tx.apply(&mut after).is_ok()
+    {
         let line_start = after.line_to_char(l);
         let indent = after.line(l).chars().take_while(|c| *c == ' ' || *c == '\t').count();
-        let _ = doc.apply(tx.with_selection(Selection::cursor(line_start + indent)), EditKind::Other);
+        doc.apply_own(tx.with_selection(Selection::cursor(line_start + indent)), EditKind::Other);
     }
     let lines = s.lines.clone().filter(|l| *l < buf.len_lines()).count();
     if count > 2 || lines > 2 {

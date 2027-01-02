@@ -64,10 +64,10 @@ pub fn trail_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
             let last = i + 1 == t.len();
             match href(q) {
                 Some(h) if !last => {
-                    let _ = write!(out, "<li>{}</li>", link(&h, title));
+                    write!(out, "<li>{}</li>", link(&h, title)).expect("a String takes any text");
                 }
                 _ => {
-                    let _ = write!(out, "<li aria-current=\"page\">{}</li>", escape_html(title));
+                    write!(out, "<li aria-current=\"page\">{}</li>", escape_html(title)).expect("a String takes any text");
                 }
             }
         }
@@ -108,7 +108,7 @@ pub fn typed_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
         if items.is_empty() {
             continue;
         }
-        let _ = write!(out, "<dt>{}</dt><dd><ul>{}</ul></dd>", escape_html(&heading(g)), items.concat());
+        write!(out, "<dt>{}</dt><dd><ul>{}</ul></dd>", escape_html(&heading(g)), items.concat()).expect("a String takes any text");
     }
     if out.is_empty() {
         return String::new();
@@ -132,7 +132,8 @@ fn walk(
     let Some(h) = href(q) else { return };
     let again = path.contains(q);
     let sub = if again || *count > TREE_CAP { Vec::new() } else { kids(q) };
-    let _ = write!(out, "<li>{}{}", link(&h, &title(q)), if again { " <small class=\"muted\">(again)</small>" } else { "" });
+    write!(out, "<li>{}{}", link(&h, &title(q)), if again { " <small class=\"muted\">(again)</small>" } else { "" })
+        .expect("a String takes any text");
     if !sub.is_empty() {
         path.push(q.clone());
         out.push_str("<ul>");
@@ -219,17 +220,17 @@ mod tests {
             let mut fm = format!("publish: {publish}\n");
             for _ in 0..rng.below(4) {
                 let k = keys[rng.below(keys.len())];
-                let _ = writeln!(fm, "{k}: \"[[{}]]\"", stem(rng.below(n)));
+                writeln!(fm, "{k}: \"[[{}]]\"", stem(rng.below(n))).expect("a String takes any text");
             }
             match rng.below(8) {
                 0 => {
-                    let _ = write!(fm, "BC-tag-note-tag: shared\nBC-tag-note-field: lbl-zz{i}zz\n");
+                    write!(fm, "BC-tag-note-tag: shared\nBC-tag-note-field: lbl-zz{i}zz\n").expect("a String takes any text");
                 }
                 1 => {
-                    let _ = write!(fm, "BC-folder-note-field: lbl-zz{i}zz\nBC-folder-note-recurse: true\n");
+                    write!(fm, "BC-folder-note-field: lbl-zz{i}zz\nBC-folder-note-recurse: true\n").expect("a String takes any text");
                 }
                 2 => {
-                    let _ = write!(fm, "BC-list-note-field: down\nBC-list-note-neighbour-field: nbr-zz{i}zz\n");
+                    write!(fm, "BC-list-note-field: down\nBC-list-note-neighbour-field: nbr-zz{i}zz\n").expect("a String takes any text");
                 }
                 _ => {}
             }
@@ -239,7 +240,7 @@ mod tests {
             }
             if fm.contains("BC-list-note-field") {
                 for _ in 0..3 {
-                    let _ = writeln!(body, "- [[{}|item]]", stem(rng.below(n)));
+                    writeln!(body, "- [[{}|item]]", stem(rng.below(n))).expect("a String takes any text");
                 }
             }
             let folder = ["", "A/", "A/B/"][rng.below(3)];
