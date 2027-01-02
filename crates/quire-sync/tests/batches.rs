@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use quire_sync::folder::{self, FolderTransport};
 use quire_sync::{
-    BatchReply, DeviceId, Engine, FileId, KdfParams, LocalStore, MemoryServer, MemoryStore, PushOutcome, Revision, SpaceId, SyncError,
-    SyncState, Transport, TransportError, VaultKey, WrappedKey,
+    BatchReply, DeviceId, Engine, FileId, KdfParams, LocalStore, MemoryServer, MemoryStore, PushOutcome, Report, Revision, SpaceId,
+    SyncError, SyncState, Transport, TransportError, VaultKey, WrappedKey,
 };
 
 const TODAY: &str = "2026-11-20";
@@ -37,7 +37,7 @@ fn devices(n: usize, chunk: usize) -> (MemoryServer, Vec<Device>) {
     (server, devs)
 }
 
-fn sync(d: &mut Device, server: &dyn Transport) -> quire_sync::Report {
+fn sync(d: &mut Device, server: &dyn Transport) -> Report {
     d.engine.sync(&mut d.store, server, TODAY).unwrap()
 }
 
@@ -321,7 +321,7 @@ fn new_files_that_cant_be_read_take_no_room_and_start_no_pass() {
     assert_eq!(r.pushed, 0);
     assert!(!r.more_to_send(), "a pass that sent nothing starts no other at once");
     assert_eq!(server.len(), 3);
-    let stuck = quire_sync::Report { left: 5000, ..quire_sync::Report::default() };
+    let stuck = Report { left: 5000, ..Report::default() };
     assert!(!stuck.more_to_send(), "left work but sent nothing: wait for the usual poll");
 }
 
@@ -413,4 +413,12 @@ fn edits_to_more_notes_than_a_chunk_go_a_chunk_a_pass() {
     sync_all(&mut devs[1], &server);
     assert_eq!(devs[1].store, devs[0].store);
     assert_eq!(devs[1].store.read("N9.md").as_deref(), Some("three\n"));
+}
+
+#[test]
+fn a_report_added_to_another_keeps_what_is_left_and_every_notice() {
+    let mut notes = Report { pulled: 1, pushed: 2, left: 3, notices: vec!["notes".into()], ..Report::default() };
+    notes.add(Report { pulled: 10, pushed: 20, left: 30, notices: vec!["settings".into()], ..Report::default() });
+    assert_eq!((notes.pulled, notes.pushed, notes.left), (11, 22, 33));
+    assert_eq!(notes.notices, ["notes", "settings"]);
 }

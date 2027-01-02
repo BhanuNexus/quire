@@ -507,13 +507,7 @@ impl Session {
             self.store.shared = true;
         }
         let with_lane = synced.map(|settings| {
-            notes.pulled += settings.pulled;
-            notes.pushed += settings.pushed;
-            notes.merged.extend(settings.merged);
-            notes.conflict_copies.extend(settings.conflict_copies);
-            notes.kept_over_delete.extend(settings.kept_over_delete);
-            notes.held_back.extend(settings.held_back);
-            notes.skipped.extend(settings.skipped);
+            notes.add(settings);
             notes
         });
         (with_lane, saved)

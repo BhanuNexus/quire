@@ -59,6 +59,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Saves at the same moment:** importing references, changing a property from a board or a table, and merging a conflict copy no longer overwrite a change another program saves to the same file meanwhile.
 - **Citations:** importing into a library Quire can't read stops and names the line, instead of adding references it may already have.
 - **Reminders:** a damaged record of the reminders already shown is kept beside the new one, and a record from a newer Quire is left alone.
+- **Sync:** when there are more vault settings than one pass sends, the next pass follows at once instead of at the next check.
 
 ## [0.14.0] - 2027-01-02
 
