@@ -252,7 +252,7 @@ impl Workspace {
             Ok(()) => {
                 let item = quire_agent::inbox::InboxItem::Stale { path: path.clone(), score: 0.0, reasons: Vec::new() };
                 if let Some(store) = self.agent_store() {
-                    let _ = store.inbox().resolve(&item.fingerprint());
+                    crate::dropped::finding(store.inbox().resolve(&item.fingerprint()));
                 }
                 self.features.agent.reload_inbox_soon();
                 self.notify(NoticeLevel::Info, format!("Marked “{}” as reviewed today", path.stem()));
@@ -267,7 +267,7 @@ impl Workspace {
         match self.set_note_properties(path, &[("superseded_by", Value::Str(link))]) {
             Ok(()) => {
                 if let (Some(store), Some(fp)) = (self.agent_store(), fingerprint) {
-                    let _ = store.inbox().resolve(fp);
+                    crate::dropped::finding(store.inbox().resolve(fp));
                 }
                 self.features.agent.reload_inbox_soon();
                 self.notify(NoticeLevel::Info, format!("Marked “{}” as replaced by “{}”", path.stem(), by.stem()));
@@ -373,7 +373,7 @@ impl Workspace {
             let id = self.docs()[i].id;
             if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
                 let tx = quire_text::Transaction::replace(0, doc.buffer().len_chars(), new);
-                let _ = doc.apply(tx, quire_text::EditKind::Other);
+                doc.apply_own(tx, quire_text::EditKind::Other);
             }
             self.save(id);
             return;

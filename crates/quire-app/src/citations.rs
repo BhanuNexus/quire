@@ -227,20 +227,20 @@ impl Formatter for Library {
         let in_container = !r.container.is_empty();
         let title = md_escape(r.title.trim_end_matches('.'));
         if in_container {
-            let _ = write!(s, "“{title}.” *{}*", md_escape(&r.container));
+            write!(s, "“{title}.” *{}*", md_escape(&r.container)).expect("a String takes any text");
             if !r.volume.is_empty() {
                 s.push(' ');
                 s.push_str(&md_escape(&r.volume));
             }
             if !r.issue.is_empty() {
-                let _ = write!(s, " ({})", md_escape(&r.issue));
+                write!(s, " ({})", md_escape(&r.issue)).expect("a String takes any text");
             }
             if !r.pages.is_empty() {
-                let _ = write!(s, ": {}", md_escape(&r.pages.replace("--", "–")));
+                write!(s, ": {}", md_escape(&r.pages.replace("--", "–"))).expect("a String takes any text");
             }
             s.push('.');
         } else if !title.is_empty() {
-            let _ = write!(s, "*{title}*.");
+            write!(s, "*{title}*.").expect("a String takes any text");
         }
         if !r.publisher.is_empty() {
             s.push(' ');
@@ -249,9 +249,9 @@ impl Formatter for Library {
         }
         if !r.doi.is_empty() {
             let doi = r.doi.trim_start_matches("https://doi.org/");
-            let _ = write!(s, " <https://doi.org/{doi}>.");
+            write!(s, " <https://doi.org/{doi}>.").expect("a String takes any text");
         } else if !r.url.is_empty() && (r.url.starts_with("http://") || r.url.starts_with("https://")) {
-            let _ = write!(s, " <{}>.", r.url);
+            write!(s, " <{}>.", r.url).expect("a String takes any text");
         }
         s
     }
@@ -304,6 +304,7 @@ pub fn parse_bibtex(text: &str) -> Result<Vec<Reference>, String> {
     if too_deeply_braced(text) {
         return Err("the BibTeX file nests braces too deeply to read".to_string());
     }
+    #[expect(clippy::map_err_ignore, reason = "what a panic carries says nothing to the person")]
     let bib = std::panic::catch_unwind(|| biblatex::Bibliography::parse(text))
         .map_err(|_| "the BibTeX reader failed on this file".to_string())?
         .map_err(|e| {
@@ -480,7 +481,7 @@ pub fn to_bibtex(r: &Reference) -> String {
     let mut s = format!("@{}{{{},\n", if r.kind.is_empty() { "misc" } else { &r.kind }, r.key);
     for (k, v) in fields {
         if !k.is_empty() && !v.trim().is_empty() {
-            let _ = writeln!(s, "  {k} = {{{}}},", bib_value(v.trim()));
+            writeln!(s, "  {k} = {{{}}},", bib_value(v.trim())).expect("a String takes any text");
         }
     }
     s.push_str("}\n");
@@ -667,7 +668,7 @@ fn to_bibtex_with(r: &Reference, extra: &[(String, String)]) -> String {
     }
     s.truncate(s.len() - "}\n".len());
     for (k, v) in extra {
-        let _ = writeln!(s, "  {k} = {v},");
+        writeln!(s, "  {k} = {v},").expect("a String takes any text");
     }
     s.push_str("}\n");
     s
@@ -837,7 +838,7 @@ fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String,
     if !added.is_empty() {
         let mut tail = String::new();
         for (k, v) in &added {
-            let _ = write!(tail, ",\n  {k} = {v}");
+            write!(tail, ",\n  {k} = {v}").expect("a String takes any text");
         }
         out.insert_str(last_end, &tail);
     }
@@ -1053,7 +1054,7 @@ pub fn reload(ws: &mut Workspace) {
     std::thread::Builder::new()
         .name("quire-citations".into())
         .spawn(move || {
-            let _ = tx.send(read_library(&vault, &prefs));
+            crate::dropped::unheard(tx.send(read_library(&vault, &prefs)));
         })
         .expect("the system starts a thread");
     ws.features.citations.loading = Some(rx);

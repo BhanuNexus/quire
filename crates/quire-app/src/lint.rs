@@ -159,7 +159,7 @@ fn sync_inbox(cx: &JobCx, findings: &[Finding]) {
     }
     for s in inbox.stored() {
         if matches!(s.item, InboxItem::Lint { .. }) && !live.contains(&s.fingerprint) {
-            let _ = inbox.resolve(&s.fingerprint);
+            crate::dropped::finding(inbox.resolve(&s.fingerprint));
         }
     }
 }

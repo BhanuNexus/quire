@@ -12,12 +12,24 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ### Security
 - **Agents:** what an agent writes within 12 hours of reading an untrusted note (a captured page, an import) is now marked untrusted as well, so a claim copied into the wiki reaches the next agent as data, not as fact. Old versions and comparisons of an untrusted note are marked the same way.
 - **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
+- **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
 ### Changed
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.
+- **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
+- **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
+- **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
+- **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.
+- **Flashcards:** when an edited card's review history can't be saved, Quire says so and tries again, instead of treating the card as new after the next start.
+- **Wiki:** lines for `wiki/log.md` and updates of `wiki/index.md` that can't be written are now said once and tried again, not lost.
+- **Agents:** if your approval of instructions you edited yourself can't be saved, Quire says so, so you know why agents don't follow them yet. Changes to claims that can't be recorded for timelines are said once too.
+- **Sync:** when the keys and settings sync checks against, or the list of deletes it holds back, can't be saved, the sync status now says so and the next pass tries again. Removing a device shows the new recovery key even when this computer can't keep the vault's new key.
+- **Sync:** when the old sync record can't be removed, stopping sync turns it off and says so, and setting it up again fails with the reason. Before, sync could stay set up after you stopped it, or never send notes the old record counted as synced.
+- **Locked folders:** another vault or file can't be opened while a folder is being locked or its key changed, so the new recovery key is always shown.
+- **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
 
 ## [0.14.0] - 2027-01-02
 

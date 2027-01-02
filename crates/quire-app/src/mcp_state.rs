@@ -63,6 +63,7 @@ static FACTORY: OnceLock<HostFactory> = OnceLock::new();
 
 /// Called once by the desktop at start.
 pub fn register_host_factory(f: HostFactory) {
+    #[expect(clippy::let_underscore_must_use, reason = "only the first call counts")]
     let _ = FACTORY.set(f);
 }
 

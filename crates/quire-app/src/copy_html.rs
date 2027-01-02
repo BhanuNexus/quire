@@ -175,18 +175,18 @@ fn inline_callout_styles(html: &str) -> String {
         let Some(q) = after.find('"') else { break };
         let rgb = callout_rgb(&after[..q]);
         out.push_str(&rest[..i]);
-        let _ = write!(
+        write!(
             out,
             "<div style=\"margin:1em 0;padding:.6em 1em;border-left:3px solid rgb({rgb});background-color:rgba({rgb},.08);border-radius:4px\" class=\"callout\" data-callout=\""
-        );
+        ).expect("a String takes any text");
         rest = after;
         // Its title comes right after the opening tag.
         if let Some(t) = rest.find(TITLE).filter(|t| !rest[..*t].contains(OPEN)) {
             out.push_str(&rest[..t]);
-            let _ = write!(out, "<div style=\"font-weight:600;color:rgb({rgb})\" class=\"callout-title\">");
+            write!(out, "<div style=\"font-weight:600;color:rgb({rgb})\" class=\"callout-title\">").expect("a String takes any text");
             rest = &rest[t + TITLE.len()..];
             if let Some(rest_after_icon) = rest.strip_prefix(ICON) {
-                let _ = write!(out, "<span style=\"margin-right:.4em\" class=\"callout-icon\">");
+                write!(out, "<span style=\"margin-right:.4em\" class=\"callout-icon\">").expect("a String takes any text");
                 rest = rest_after_icon;
             }
         }

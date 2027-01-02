@@ -63,7 +63,7 @@ impl<T: Send + 'static> Bg<T> {
         if std::thread::Builder::new()
             .name("quire-agent-bg".into())
             .spawn(move || {
-                let _ = tx.send(f());
+                crate::dropped::unheard(tx.send(f()));
             })
             .is_ok()
         {
@@ -344,7 +344,10 @@ fn approve_own_instruction_edits(ws: &mut Workspace) {
         && let Some(store) = ws.agent_store()
         && let Some(i) = store.instructions().filter(|i| !i.approved && *i.text == *text)
     {
-        let _ = store.approve_instructions(&i.hash);
+        if let Err(e) = store.approve_instructions(&i.hash) {
+            let why = format!("Agents don't follow your edited instructions yet: Quire couldn't save that you approved them ({e})");
+            ws.notify(NoticeLevel::Error, why);
+        }
         ws.features.agent.reload_inbox_soon();
     }
 }
@@ -617,5 +620,27 @@ pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {
             command: Some(Command::OpenInbox),
             warn: approvals > 0,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_approval_of_your_own_instructions_that_cant_be_saved_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::new(crate::Settings::default());
+        ws.attach_vault(quire_vault::Vault::in_memory(&[("AGENTS.md", "Be brief.\n")]));
+        let state = dir.path().join("state");
+        std::fs::write(&state, "x").unwrap();
+        ws.agent_store().unwrap().set_state_dir(Some(state));
+        ws.open_note(&"AGENTS.md".into()).unwrap();
+        ws.active_doc_mut().unwrap().replace_minimally("Be brief and kind.\n");
+        approve_own_instruction_edits(&mut ws);
+        let id = ws.active_doc().unwrap().id;
+        assert!(ws.save(id));
+        approve_own_instruction_edits(&mut ws);
+        assert!(ws.notices.iter().any(|n| n.text.contains("couldn't save that you approved them")));
     }
 }

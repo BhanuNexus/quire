@@ -137,14 +137,18 @@ pub fn run(
     rec.created_folders = folders_to_create(vault, plan, &rec.folder);
     create_record(vault, &mut rec)?;
     let actor = Actor::import(source, device);
+    let id = rec.id.clone();
     let mut since_save = 0;
     let report = quire_import::apply_observed(plan, vault, folder, cancel, progress, &mut |p| {
         let Some(item) = item_for(vault, p) else { return };
         if p.is_markdown() {
             if let Ok(text) = vault.read(p) {
                 let prov = Provenance::new(actor.clone(), Op::Create, &text, now_ms);
-                // History is a convenience: a note that can't get a snapshot is still imported.
-                let _ = vault.snapshot_with(p, &text, now_ms, true, Some(&prov.to_json()));
+                if let Err(e) = vault.snapshot_with(p, &text, now_ms, true, Some(&prov.to_json())) {
+                    vault.tell_once(&record_path(&id), || {
+                        format!("Some imported notes have no version in their history saying where they came from: {e}.")
+                    });
+                }
             }
             rec.notes.push(item);
         } else {
@@ -153,14 +157,14 @@ pub fn run(
         since_save += 1;
         if since_save >= SAVE_EVERY {
             since_save = 0;
-            // A failed save here is retried at the end; the files are already written.
+            #[expect(clippy::let_underscore_must_use, reason = "saved again at the end, where an error is returned; the files are written")]
             let _ = save(vault, &rec);
         }
     });
     rec.in_progress = false;
     if rec.notes.is_empty() && rec.files.is_empty() && report.error.is_some() {
         // Nothing was written: no record to keep.
-        let _ = vault.storage().remove(&record_path(&rec.id));
+        crate::dropped::leftover(vault.storage().remove(&record_path(&rec.id)));
         return Err(report.error.unwrap_or_default());
     }
     save(vault, &rec)?;
@@ -301,7 +305,7 @@ fn remove_emptied_folders(vault: &Vault, trashed: &[NotePath], created: &[String
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in dirs {
         if d.canonicalize().is_ok_and(|c| c != root && c.starts_with(&root)) {
-            let _ = std::fs::remove_dir(&d);
+            crate::dropped::leftover(std::fs::remove_dir(&d));
         }
     }
 }

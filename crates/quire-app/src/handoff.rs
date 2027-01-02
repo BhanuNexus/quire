@@ -61,7 +61,7 @@ fn take_waiting_links(dir: &Path) -> Vec<String> {
 fn watch(dir: &Path, change_tx: channel::Sender<()>) -> Option<notify::RecommendedWatcher> {
     let arrivals_only = notify::Config::default().with_event_kinds(EventKindMask::CREATE | EventKindMask::MODIFY_NAME);
     let notify_change = move |_| {
-        let _ = change_tx.try_send(());
+        crate::dropped::unheard(change_tx.try_send(()));
     };
     let mut watcher = notify::RecommendedWatcher::new(notify_change, arrivals_only).ok()?;
     watcher.watch(dir, notify::RecursiveMode::NonRecursive).ok()?;

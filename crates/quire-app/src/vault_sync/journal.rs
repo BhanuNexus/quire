@@ -166,9 +166,9 @@ pub(super) fn power_cut() {
     inject(None, false);
     for (path, (len, entry)) in DISK.with(|d| std::mem::take(&mut d.borrow_mut().files)) {
         if !entry {
-            let _ = std::fs::remove_file(&path);
+            crate::dropped::leftover(std::fs::remove_file(&path));
         } else if std::fs::metadata(&path).is_ok_and(|m| m.len() > len) {
-            let _ = OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len));
+            OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len)).unwrap();
         }
     }
 }
@@ -1273,15 +1273,17 @@ pub(super) fn exists(root: &Path, name: &str) -> bool {
     sync_dir(root).join(name).exists() || state_dir(root, name).exists()
 }
 
-/// Remove the record for `name`, in both forms.
-pub(super) fn remove(root: &Path, name: &str) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "stopping sync removes what it can; a file left behind is never read as this setup's"
-    )]
-    let _ = std::fs::remove_file(sync_dir(root).join(name));
-    #[expect(clippy::let_underscore_must_use, reason = "as above")]
-    let _ = std::fs::remove_dir_all(state_dir(root, name));
+pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
+    let (file, dir) = (sync_dir(root).join(name), state_dir(root, name));
+    gone(&file, std::fs::remove_file(&file))?;
+    gone(&dir, std::fs::remove_dir_all(&dir))
+}
+
+pub(super) fn gone(path: &Path, removed: std::io::Result<()>) -> Result<(), String> {
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't remove {}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Rename the record of `from` to `to` (a selection set or cleared), in

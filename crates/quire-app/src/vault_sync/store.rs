@@ -251,7 +251,7 @@ impl VaultStore {
         a.kind = kind;
         let now = crate::history_ops::now_ms();
         let prov = quire_agent::Provenance::new(a, quire_agent::Op::Write, text, now);
-        let _ = self.vault.snapshot_with(&NotePath::new(path), text, now, true, Some(&prov.to_json()));
+        crate::history_ops::keep_or_tell(&self.vault, &NotePath::new(path), text, now, Some(&prov.to_json()));
     }
 
     fn size_and_time(&self, path: &str) -> Option<(u64, std::time::SystemTime)> {

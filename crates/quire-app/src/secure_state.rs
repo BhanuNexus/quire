@@ -369,8 +369,19 @@ impl Workspace {
             std::thread::Builder::new()
                 .name("quire-lock-history".into())
                 .spawn(move || {
-                    for note in v.locked_notes(&f).into_iter().chain(v.history_paths_under(&f).into_iter().flatten()) {
-                        let _ = v.rehome_history(&note, &note);
+                    let mut left = None;
+                    let mut notes = v.locked_notes(&f);
+                    match v.history_paths_under(&f) {
+                        Ok(p) => notes.extend(p),
+                        Err(e) => left = Some(e),
+                    }
+                    for note in notes {
+                        left = v.rehome_history(&note, &note).err().or(left);
+                    }
+                    if let Some(e) = left {
+                        v.tell_once(&NotePath::new(&f), || {
+                            format!("Some old versions of notes in {f}/ on this computer couldn't be encrypted and are still plain text: {e}. Unlock the folder again to retry.")
+                        });
                     }
                 })
                 .expect("the system starts a thread");
@@ -596,7 +607,7 @@ impl Workspace {
                         Err(e) => failed(f, e, recovery),
                     },
                 };
-                let _ = tx.send(done);
+                crate::dropped::unheard(tx.send(done));
             })
             .expect("the system starts a thread");
         self.features.secure.job = Some(Job { label: format!("Locking {folder}/…"), folder, what: Conversion::Lock, rx });
@@ -626,7 +637,7 @@ impl Workspace {
                     Ok(_) => Done::Unlocked { folder: f, id },
                     Err(e) => Done::Failed { folder: f, error: e.to_string(), recovery: None, what: Conversion::UnlockForGood },
                 };
-                let _ = tx.send(done);
+                crate::dropped::unheard(tx.send(done));
             })
             .expect("the system starts a thread");
         self.features.secure.job = Some(Job { label: format!("Decrypting {folder}/…"), folder, what: Conversion::UnlockForGood, rx });
@@ -813,7 +824,7 @@ impl Workspace {
                     }
                 }
                 ix.refresh();
-                let _ = tx.send(ix);
+                crate::dropped::unheard(tx.send(ix));
             })
             .expect("the system starts a thread");
         st.building = Some(rx);
@@ -890,14 +901,14 @@ fn run_key_change(vault: &Vault, f: String, new: &str, remembered: bool, tx: &cr
     let done = match lock::begin_change_key(vault, &f, new, crate::history_ops::now_ms()) {
         Err(e) => failed(f, e, false),
         Ok(rk) => {
-            let _ = tx.send(Done::KeyReady { folder: f.clone(), recovery: rk, remembered });
+            crate::dropped::unheard(tx.send(Done::KeyReady { folder: f.clone(), recovery: rk, remembered }));
             match lock::finish_change_key(vault, &f) {
                 Ok(_) => Done::Rekeyed { folder: f, recovery: None, remembered: false },
                 Err(e) => failed(f, e, true),
             }
         }
     };
-    let _ = tx.send(done);
+    crate::dropped::unheard(tx.send(done));
 }
 
 fn unlock_error(vault: &Vault, folder: &str, e: &VaultError) -> String {
@@ -1124,7 +1135,11 @@ fn finished(ws: &mut Workspace, done: Done) {
         }
         Done::Unlocked { folder, id } => {
             if let Some(root) = ws.vault_root() {
-                let _ = crate::secrets::store().delete(&keychain_name(root, &id));
+                let store = crate::secrets::store();
+                if let Err(e) = store.delete(&keychain_name(root, &id)) {
+                    let why = format!("The old key of {folder}/ is still in the {}: {e}", store.kind());
+                    ws.notify(NoticeLevel::Warn, why);
+                }
             }
             ws.reload_index();
             ws.rebuild_locked_index();
@@ -1216,32 +1231,53 @@ pub(crate) fn forget_derived(ws: &mut Workspace, folder: &str) {
     // The index's startup cache: deleted now by its worker, which also
     // keeps a write already scheduled from putting the text back.
     ws.index.purge_cache();
-    if let Some(root) = ws.vault_root() {
-        clear_caches(root);
+    let left = ws.vault_root().map_or_default(clear_caches);
+    if let Some(first) = left.first() {
+        let why = format!(
+            "Quire couldn't delete {}, which may hold text of the notes in {folder}/ from before it was locked. Delete it yourself; Quire makes it again when needed.",
+            first.display()
+        );
+        ws.notify(NoticeLevel::Warn, why);
     }
 }
 
-/// The caches under `.quire/cache/` that can hold text or vectors of notes.
-pub fn clear_caches(root: &std::path::Path) {
+pub(crate) fn refuse_while_converting(ws: &Workspace) -> Result<(), String> {
+    match &ws.features.secure.job {
+        Some(j) => Err(format!("{} Wait for it to finish before you open something else.", j.label)),
+        None => Ok(()),
+    }
+}
+
+/// Deletes caches that can hold notes' text or vectors; returns those it couldn't.
+pub fn clear_caches(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let cache = root.join(".quire").join("cache");
+    let mut left = Vec::new();
+    let mut note = |path: std::path::PathBuf, removed: std::io::Result<()>| {
+        if removed.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            left.push(path);
+        }
+    };
     for dir in ["served", "claims", "contradict", "pdf-text", "ocr"] {
-        let _ = std::fs::remove_dir_all(cache.join(dir));
+        let path = cache.join(dir);
+        let removed = std::fs::remove_dir_all(&path);
+        note(path, removed);
     }
     // The index's startup cache: every file but `writer.lock`, which another
     // process may hold; deleting it would let a second process become a
     // writer beside the first (`docs/formats/index-cache.md`).
     for e in std::fs::read_dir(cache.join("index")).into_iter().flatten().flatten() {
         if e.file_name() != "writer.lock" {
-            let _ = std::fs::remove_file(e.path());
+            note(e.path(), std::fs::remove_file(e.path()));
         }
     }
     for e in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let f16 = std::path::Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("f16"));
         if name == "embeddings.bin" || name == "stale.json" || (name.starts_with("vectors-") && f16) {
-            let _ = std::fs::remove_file(e.path());
+            note(e.path(), std::fs::remove_file(e.path()));
         }
     }
+    left
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
@@ -1413,7 +1449,7 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
             vault.remember_locked_folders_in(local.as_deref(), &listing);
             let states = vault.locked_folders_in(&listing);
             let left = if states.is_empty() { Vec::new() } else { lock::plain_left_in(&vault, &listing) };
-            let _ = tx.send(Opened { states, left });
+            crate::dropped::unheard(tx.send(Opened { states, left }));
         })
         .expect("the system starts a thread");
     ws.features.secure.opening = Some(rx);

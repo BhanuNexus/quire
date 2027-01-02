@@ -312,10 +312,9 @@ impl InboxLoader {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             self.rx = Some(rx);
-            // A thread that can't start drops `tx`: the next poll sees the
-            // channel closed and stops waiting, so the error needs no handling.
+            #[expect(clippy::let_underscore_must_use, reason = "one that can't start drops `tx`, and the next poll stops waiting")]
             let _ = std::thread::Builder::new().name("quire-inbox".into()).spawn(move || {
-                let _ = tx.send(load(&store, resolved, expire));
+                crate::dropped::unheard(tx.send(load(&store, resolved, expire)));
             });
         }
         out

@@ -24,7 +24,10 @@ impl SecretStore for Keychain {
         keyring::Entry::new("Quire", key).and_then(|e| e.set_password(value)).map_err(|e| e.to_string())
     }
     fn delete(&self, key: &str) -> Result<(), String> {
-        keyring::Entry::new("Quire", key).and_then(|e| e.delete_credential()).map_err(|e| e.to_string())
+        match keyring::Entry::new("Quire", key).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
     fn kind(&self) -> String {
         "system keychain".into()
@@ -41,13 +44,20 @@ impl FileSecrets {
         Self { path: path.into() }
     }
 
-    fn load(&self) -> BTreeMap<String, String> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return BTreeMap::new() };
-        toml::from_str(&text).unwrap_or_else(|_| {
-            // Keep the unreadable file rather than overwrite it with one key.
-            let _ = crate::atomic::keep_unreadable(&self.path);
-            BTreeMap::new()
-        })
+    fn load(&self) -> Result<BTreeMap<String, String>, String> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(format!("couldn't read {}: {e}", self.path.display())),
+        };
+        if let Some(m) = std::str::from_utf8(&bytes).ok().and_then(|t| toml::from_str(t).ok()) {
+            return Ok(m);
+        }
+        // The parse error isn't shown: it can quote a key.
+        match crate::atomic::keep_unreadable(&self.path) {
+            Some(_) => Ok(BTreeMap::new()),
+            None => Err(format!("{} is damaged and no copy of it could be made, so nothing was saved over it", self.path.display())),
+        }
     }
 
     fn store(&self, m: &BTreeMap<String, String>) -> Result<(), String> {
@@ -63,17 +73,17 @@ static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl SecretStore for FileSecrets {
     fn get(&self, key: &str) -> Option<String> {
-        self.load().remove(key)
+        self.load().ok()?.remove(key)
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut m = self.load();
+        let mut m = self.load()?;
         m.insert(key.to_string(), value.to_string());
         self.store(&m)
     }
     fn delete(&self, key: &str) -> Result<(), String> {
         let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut m = self.load();
+        let mut m = self.load()?;
         m.remove(key);
         self.store(&m)
     }
@@ -114,6 +124,7 @@ fn keychain_usable() -> bool {
         keyring::Entry::new("Quire", "__probe__")
             .and_then(|e| {
                 e.set_password("ok")?;
+                #[expect(clippy::let_underscore_must_use, reason = "the probe holds no secret, and the next one replaces it")]
                 let _ = e.delete_credential();
                 Ok(())
             })
@@ -159,5 +170,22 @@ mod tests {
         }
         set_api_key(&s, "openai", "").unwrap();
         assert!(s.get("openai-api-key").is_none());
+    }
+
+    #[test]
+    fn a_secrets_file_that_cant_be_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.toml");
+        let old = b"sync-key = \"abc\" # \xff\n";
+        std::fs::write(&p, old).unwrap();
+        let s = FileSecrets::new(&p);
+        let copy = dir.path().join("s.toml.unreadable");
+        std::fs::create_dir_all(&copy).unwrap();
+        assert!(s.set("openai-api-key", "sk-1").is_err() && s.delete("other").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), old);
+        std::fs::remove_dir(&copy).unwrap();
+        s.set("openai-api-key", "sk-1").unwrap();
+        assert_eq!(s.get("openai-api-key").as_deref(), Some("sk-1"));
+        assert_eq!(std::fs::read(&copy).unwrap(), old);
     }
 }

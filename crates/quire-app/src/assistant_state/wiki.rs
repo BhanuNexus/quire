@@ -137,12 +137,12 @@ pub fn index_block(pages: &[(NotePath, String)], all: &[NotePath]) -> String {
     }
     let mut out = String::new();
     for ((_, heading), folders) in groups {
-        let _ = write!(out, "\n## {heading}\n");
+        write!(out, "\n## {heading}\n").expect("a String takes any text");
         let several = folders.len() > 1;
         for (folder, mut lines) in folders {
             lines.sort();
             if several && !folder.is_empty() {
-                let _ = write!(out, "\n### {folder}\n");
+                write!(out, "\n### {folder}\n").expect("a String takes any text");
             }
             out.push('\n');
             for (_, l) in lines {
@@ -186,7 +186,7 @@ pub fn with_index(existing: Option<&str>, block: &str) -> String {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    let _ = write!(out, "\n{START}\n{block}{END}\n");
+    write!(out, "\n{START}\n{block}{END}\n").expect("a String takes any text");
     out
 }
 
@@ -208,7 +208,7 @@ pub fn log_line(at: &str, what: &str, detail: &str, by: &str, run: Option<&str>)
         s.push_str(by);
     }
     if let Some(r) = run {
-        let _ = write!(s, " (run {r})");
+        write!(s, " (run {r})").expect("a String takes any text");
     }
     s
 }

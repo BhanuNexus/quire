@@ -240,11 +240,11 @@ pub fn template(light: &[(&str, Rgba)], dark: &[(&str, Rgba)]) -> String {
          format = 1\n\n[light]\n",
     );
     for (k, c) in light {
-        let _ = writeln!(s, "{k} = \"{}\"", format_color(*c));
+        writeln!(s, "{k} = \"{}\"", format_color(*c)).expect("a String takes any text");
     }
     s.push_str("\n[dark]\n");
     for (k, c) in dark {
-        let _ = writeln!(s, "{k} = \"{}\"", format_color(*c));
+        writeln!(s, "{k} = \"{}\"", format_color(*c)).expect("a String takes any text");
     }
     s.push_str("\n[fonts]\n# ui = \"Inter.ttf\"\n# text = \"Literata.ttf\"\n# mono = \"JetBrainsMono.ttf\"\n");
     s

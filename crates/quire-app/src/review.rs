@@ -488,6 +488,10 @@ impl Workspace {
             match (c.op, c.to.clone()) {
                 (ChangeOp::Rename, Some(to)) => match self.move_open_note(doc_id, &subject, &to) {
                     Ok(()) => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "resolving the proposal below saves it again and reports what failed"
+                        )]
                         let _ = store.mark_change(id, &to, ChangeState::Applied);
                     }
                     Err(e) => self.notify(NoticeLevel::Error, e),

@@ -79,7 +79,7 @@ impl Transcription {
         std::thread::Builder::new()
             .name("quire-voice".into())
             .spawn(move || {
-                let _ = tx.send(run(&wav, &c));
+                crate::dropped::unheard(tx.send(run(&wav, &c)));
             })
             .expect("the system starts a thread");
         TranscribeJob { rx, cancel, label: self.label.clone() }
@@ -185,7 +185,7 @@ pub fn duration_label(seconds: f32) -> String {
 pub fn voice_note_markdown(file_name: &str, seconds: f32, transcript: Option<(&str, &str)>) -> String {
     let mut out = format!("![[{file_name}]]\n");
     if let Some((text, by)) = transcript.filter(|(t, _)| !t.trim().is_empty()) {
-        let _ = write!(out, "\n> [!ai] Transcript of the {} voice note · {by}\n", duration_label(seconds));
+        write!(out, "\n> [!ai] Transcript of the {} voice note · {by}\n", duration_label(seconds)).expect("a String takes any text");
         for line in text.trim().lines() {
             out.push_str("> ");
             out.push_str(line.trim_end());

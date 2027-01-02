@@ -107,7 +107,7 @@ impl HistoryWriter {
                             failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, r);
                         }
                         Job::Flush(done) => {
-                            let _ = done.send(());
+                            crate::dropped::unheard(done.send(()));
                         }
                     }
                 }
@@ -127,17 +127,25 @@ impl HistoryWriter {
 
     /// [`HistoryWriter::keep`] with provenance written next to the snapshot.
     pub(crate) fn keep_with(&self, vault: &Vault, path: &NotePath, text: &str, at: i64, force: bool, prov: Option<serde_json::Value>) {
-        let _ = self.tx.send(Job::Keep { vault: vault.clone(), path: path.clone(), text: text.to_string(), at, force, prov });
+        self.send(path, Job::Keep { vault: vault.clone(), path: path.clone(), text: text.to_string(), at, force, prov });
     }
 
     pub(crate) fn keep_first(&self, vault: &Vault, path: &NotePath, text: &str, at: i64) {
-        let _ = self.tx.send(Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
+        self.send(path, Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
+    }
+
+    fn send(&self, path: &NotePath, job: Job) {
+        if self.tx.send(job).is_err() {
+            let ended = Ok(Err("its thread ended; start Quire again".to_string()));
+            self.failure.lock().unwrap_or_else(PoisonError::into_inner).note(path, ended);
+        }
     }
 
     /// Wait until every version asked for so far is written.
     pub(crate) fn flush(&self) {
         let (done, wait) = bounded(1);
         if self.tx.send(Job::Flush(done)).is_ok() {
+            #[expect(clippy::let_underscore_must_use, reason = "after the wait the writer carries on, and tells what it can't keep")]
             let _ = wait.recv_timeout(Duration::from_secs(10));
         }
     }
@@ -158,13 +166,22 @@ pub struct DiffLine {
     pub text: String,
 }
 
+pub(crate) fn keep_or_tell(vault: &Vault, path: &NotePath, text: &str, at: i64, prov: Option<&serde_json::Value>) {
+    if let Err(e) = vault.snapshot_with(path, text, at, true, prov) {
+        vault.tell_once(path, || {
+            format!("“{}” was saved, but this version and who changed it couldn't be kept in its history: {e}.", path.stem())
+        });
+    }
+}
+
 /// Tell the person, once, that version history couldn't be written, and
 /// about folders of the vault that can't be opened (storage notices).
 pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
     // Versions that couldn't be written, and old ones that couldn't be thinned out.
     let pruning = ws.vault.as_ref().and_then(Vault::take_history_trouble);
     let listing = ws.vault.as_ref().and_then(|v| v.storage().take_listing_notice());
-    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).collect();
+    let session = crate::session::take_unreadable();
+    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).chain(session).collect();
     for text in &told {
         ws.notify(NoticeLevel::Warn, text.clone());
     }
@@ -316,6 +333,14 @@ mod tests {
         assert_eq!(vault.read_snapshot(&h[0]).unwrap(), "from the agent\ntyped more one\n");
     }
 
+    #[test]
+    fn a_version_asked_of_a_writer_that_ended_is_told() {
+        let writer = HistoryWriter { tx: unbounded().0, failure: Arc::default() };
+        let vault = Vault::in_memory(&[("N.md", "one")]);
+        writer.keep(&vault, &NotePath::new("N.md"), "one", 1, true);
+        assert!(writer.take_failure().is_some_and(|t| t.contains("“N”")));
+    }
+
     /// Reliability scan item 10: a version that can't be written is told
     /// once, not on every save, and told again after history worked.
     #[test]
@@ -329,7 +354,7 @@ mod tests {
         w.history.flush();
         // History's folder can't be made: a file stands where it goes.
         let history = dir.path().join(".quire/history");
-        let _ = std::fs::remove_dir_all(&history);
+        crate::dropped::leftover(std::fs::remove_dir_all(&history));
         std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
         std::fs::write(&history, "not a folder").unwrap();
         let told = |w: &Workspace| w.notices.iter().filter(|n| n.text.contains("couldn't keep a version")).count();
