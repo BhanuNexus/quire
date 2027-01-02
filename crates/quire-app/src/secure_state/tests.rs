@@ -116,7 +116,13 @@ fn locking_a_folder_in_the_app_and_using_it() {
     ws.history.flush();
     assert!(root.join("Journal/Day.md.qenc").exists() && !root.join("Journal/Day.md").exists());
     until(&mut [&mut ws], "the search to follow the edit", |w| !w[0].locked_search("second", 5).is_empty());
-    assert!(ws.vault().unwrap().history(&np("Journal/Day.md")).iter().all(|s| quire_vault::lock::is_encrypted_name(s.file().as_str())));
+    assert!(
+        ws.vault()
+            .unwrap()
+            .history(&np("Journal/Day.md"))
+            .iter()
+            .all(|s| quire_vault::lock::is_encrypted_name(s.own_file().unwrap().as_str()))
+    );
     ws.open_note(&np("Plain.md")).unwrap();
     let opened = ws.open_link("Day", None);
     assert_eq!(opened, Some(id));
@@ -962,7 +968,7 @@ fn plain_history_that_cant_be_encrypted_on_unlocking_is_told() {
     let mut ws = open(&root);
     lock_and_wait(&mut ws, "Journal");
     ws.vault().unwrap().snapshot(&np("Journal/Day.md"), "# Day\nx\n", 2_000, true).unwrap();
-    let kept = ws.vault().unwrap().history(&np("Journal/Day.md")).remove(0).file().clone();
+    let kept = ws.vault().unwrap().history(&np("Journal/Day.md")).remove(0).own_file().unwrap().clone();
     let dir = root.join(kept.folder());
     std::fs::write(dir.join("1000.md.gz"), "plain").unwrap();
     std::fs::create_dir_all(dir.join("1000.md.gz.qenc")).unwrap();

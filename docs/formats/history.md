@@ -53,4 +53,7 @@ so damage to one leaves the others readable.
 * **Locked folders.** Versions of a locked note are never packed. Locking a
   folder, or moving a note into one, writes each packed version as its own
   encrypted file, checks it, and then deletes the pack.
+  A folder locked while a pack is being written keeps that pack for the locking,
+  which waits for the packing and then encrypts it. If another process did the
+  locking, the pack can stay as plain text until the folder is next unlocked.
 * **Renames** move the pack. If the new name already has one, they are joined.

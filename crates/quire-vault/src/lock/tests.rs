@@ -102,13 +102,13 @@ fn history_of_a_locked_note_is_encrypted() {
     assert_eq!(r.history, 2);
     let h = v.history(&day);
     assert_eq!(h.len(), 2);
-    assert!(h.iter().all(|s| s.file().as_str().ends_with(".md.gz.qenc")));
+    assert!(h.iter().all(|s| s.own_file().unwrap().as_str().ends_with(".md.gz.qenc")));
     assert!(v.read_snapshot(&h[1]).unwrap().contains("old version"));
     let prov = serde_json::json!({"actor": "x"});
     assert!(v.snapshot_with(&day, "# Day 1\nMARKER-diary-7f3a newest\n", 2_000_000, true, Some(&prov)).unwrap());
     let h = v.history(&day);
     assert_eq!(h.len(), 3);
-    assert!(is_encrypted_name(h[0].file().as_str()) && !h[0].has_provenance());
+    assert!(is_encrypted_name(h[0].own_file().unwrap().as_str()) && !h[0].has_provenance());
     assert_eq!(v.read_snapshot(&h[0]).unwrap(), "# Day 1\nMARKER-diary-7f3a newest\n");
     assert_no_marker_in(&fs);
     v.lock_folder_now("Journal");
@@ -117,7 +117,7 @@ fn history_of_a_locked_note_is_encrypted() {
     let r = unlock_folder_permanently(&v, "Journal", Some(PASS)).unwrap();
     assert_eq!((r.files, r.history), (3, 3));
     let h = v.history(&day);
-    assert!(h.iter().all(|s| s.file().as_str().ends_with(".md.gz")), "{h:?}");
+    assert!(h.iter().all(|s| s.own_file().unwrap().as_str().ends_with(".md.gz")), "{h:?}");
     assert_eq!(v.read_snapshot(&h[2]).unwrap(), "# Day 1\nMARKER-diary-7f3a old version\n");
     assert!(v.notes().unwrap().contains(&day), "a plain folder again");
     assert!(fs.trashed().iter().any(|p| p.as_str() == "Journal/Day 1.md.qenc"), "the encrypted files are the backup");
@@ -139,10 +139,30 @@ fn locking_encrypts_packed_versions_and_leaves_no_plain_pack() {
     assert_eq!(lock(&v).history, 2);
     assert_no_marker_in(&fs);
     let h = v.history(&day);
-    assert!(h.iter().all(|s| is_encrypted_name(s.file().as_str())));
+    assert!(h.iter().all(|s| is_encrypted_name(s.own_file().unwrap().as_str())));
     assert_eq!((v.read_snapshot(&h[1]).unwrap().as_str(), v.read_provenance(&h[1])), (old, Some(prov)));
     v.pack_history(&day, 2 * two_days_on).unwrap();
     assert!(!v.history(&day).iter().any(crate::Snapshot::is_packed), "the versions of a locked note are never packed");
+}
+
+#[test]
+fn locking_encrypts_versions_that_are_both_in_the_pack_and_in_their_own_files() {
+    let (v, fs) = vault_with(&journal());
+    let day = np("Journal/Day 1.md");
+    for at in [1_000, 2_000] {
+        v.snapshot(&day, &format!("MARKER-diary-7f3a {at}"), at, true).unwrap();
+    }
+    let own_files: Vec<_> = v.history(&day).iter().map(|s| s.own_file().unwrap().clone()).collect();
+    let bytes: Vec<_> = own_files.iter().map(|f| fs.read_bytes(f).unwrap()).collect();
+    v.pack_history(&day, 1_000_000_000).unwrap();
+    for (file, bytes) in own_files.iter().zip(&bytes) {
+        fs.write_bytes_atomic(file, bytes).unwrap();
+    }
+    lock(&v);
+    let h = v.history(&day);
+    assert_eq!(h.len(), 2);
+    assert!(h.iter().all(|s| is_encrypted_name(s.own_file().unwrap().as_str())));
+    assert_no_marker_in(&fs);
 }
 
 #[test]
@@ -158,7 +178,7 @@ fn a_packed_note_moved_into_a_locked_folder_leaves_no_plain_text() {
     v.move_note(&plain, "Journal").unwrap();
     let h = v.history(&np("Journal/Plain.md"));
     assert_eq!(h.len(), 2);
-    assert!(h.iter().all(|s| is_encrypted_name(s.file().as_str())));
+    assert!(h.iter().all(|s| is_encrypted_name(s.own_file().unwrap().as_str())));
     assert_no_marker_in(&fs);
 }
 
@@ -180,7 +200,7 @@ fn damaged_moved_and_swapped_files_are_reported() {
     fs.write_bytes_atomic(&np("B/x.md.qenc"), &good).unwrap();
     assert!(matches!(v.read(&np("B/x.md")), Err(VaultError::Damaged { reason, .. }) if reason.contains("another locked folder")));
     v.snapshot(&np("A/z.md"), "zzz v2", 10, true).unwrap();
-    let snap = v.history(&np("A/z.md"))[0].file().clone();
+    let snap = v.history(&np("A/z.md"))[0].own_file().unwrap().clone();
     fs.write_bytes_atomic(&x, &fs.read_bytes(&snap).unwrap()).unwrap();
     assert!(matches!(v.read(&np("A/x.md")), Err(VaultError::Damaged { .. })));
     assert!(v.read(&np("A/x.md")).is_err());
@@ -213,13 +233,13 @@ fn moving_notes_in_out_and_within() {
     assert_eq!(r.new_path, np("Journal/Plain.md"));
     assert!(fs.exists(&np("Journal/Plain.md.qenc")) && !fs.exists(&np("Plain.md")));
     assert_eq!(fs.trashed(), [], "the plain original is removed, never trashed");
-    assert!(is_encrypted_name(v.history(&np("Journal/Plain.md"))[0].file().as_str()));
+    assert!(is_encrypted_name(v.history(&np("Journal/Plain.md"))[0].own_file().unwrap().as_str()));
     v.rename_note(&np("Journal/Plain.md"), "Renamed").unwrap();
     assert!(fs.exists(&np("Journal/Renamed.md.qenc")));
     assert!(v.read(&np("Journal/Renamed.md")).unwrap().contains("Plain"));
     v.move_note(&np("Journal/Renamed.md"), "").unwrap();
     assert!(v.read(&np("Renamed.md")).unwrap().contains("Plain"));
-    assert!(v.history(&np("Renamed.md"))[0].file().as_str().ends_with(".md.gz"));
+    assert!(v.history(&np("Renamed.md"))[0].own_file().unwrap().as_str().ends_with(".md.gz"));
     v.lock_folder_now("Journal");
     assert!(v.move_note(&np("Journal/Day 1.md"), "").is_err());
     assert!(v.move_note(&np("Renamed.md"), "Journal").is_err());

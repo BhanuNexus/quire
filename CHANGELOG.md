@@ -8,7 +8,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Locked folders:** locking a folder now also encrypts the old versions of a deleted note whose first version came from an import or an agent. They stayed as plain text on this computer.
 
 ### Changed
-- **Version history** takes much less room: versions over a day old are packed into one file per note, and none is lost. A simulated year of edits to 300 notes went from 21 MB to 3.5 MB. Quire 0.15 doesn't show packed versions.
+- **Version history** takes about a sixth of the room, as versions over a day old are packed into one file per note and none is lost. Quire 0.15 doesn't show packed versions.
 - **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
 
 ### Fixed

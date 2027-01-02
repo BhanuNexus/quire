@@ -34,9 +34,10 @@ enum KeptIn {
 }
 
 impl Snapshot {
-    pub const fn file(&self) -> &NotePath {
+    pub const fn own_file(&self) -> Option<&NotePath> {
         match &self.kept_in {
-            KeptIn::OwnFile { file, .. } | KeptIn::Pack { file, .. } => file,
+            KeptIn::OwnFile { file, .. } => Some(file),
+            KeptIn::Pack { .. } => None,
         }
     }
 
@@ -186,7 +187,7 @@ impl Vault {
             };
             all.extend(pack.times().map(in_pack));
         }
-        let packed_then_plain_then_sealed = |s: &Snapshot| (!s.is_packed(), s.file().as_str().ends_with(SEALED_EXT));
+        let packed_then_plain_then_sealed = |s: &Snapshot| s.own_file().map(|f| f.as_str().ends_with(SEALED_EXT));
         all.sort_by_key(|s| (std::cmp::Reverse(s.at_ms), packed_then_plain_then_sealed(s)));
         all.dedup_by_key(|s| s.at_ms);
         all
@@ -344,32 +345,52 @@ impl Vault {
     }
 
     fn unpack_sealed(&self, from: &NotePath, to: &NotePath) -> Result<usize> {
-        let Some(pack) = self.pack_of(from)? else { return Ok(0) };
-        let versions = pack.versions().map_err(|reason| unreadable(&pack_file(from), reason))?;
-        self.log_path_before_the_first_file(to)?;
-        for version in &versions {
-            if let Some(provenance) = &version.provenance {
-                let file = NotePath::join(&folder_for(to), &format!("{}{PROV_EXT}", version.at_ms));
-                self.storage().write_bytes_atomic(&file, provenance)?;
+        let mut unpacked = HashSet::new();
+        while let Some(pack) = self.pack_of(from)? {
+            for version in pack.versions().map_err(|reason| unreadable(&pack_file(from), reason))? {
+                self.put_back_in_own_files(to, &version)?;
+                unpacked.insert(version.at_ms);
             }
-            let written = self.put_snapshot(to, version.at_ms, &gzip(&version.text))?;
-            if gunzip(&self.snapshot_gz(&written)?).ok().as_ref() != Some(&version.text) {
-                return Err(VaultError::Damaged { path: written.to_string(), reason: "the copy didn't read back the same".into() });
-            }
+            self.remove_unless_changed(&pack_file(from), pack.as_bytes())?;
         }
-        self.storage().remove(&pack_file(from))?;
-        Ok(versions.len())
+        Ok(unpacked.len())
+    }
+
+    fn put_back_in_own_files(&self, note: &NotePath, version: &PackedVersion) -> Result<()> {
+        self.log_path_before_the_first_file(note)?;
+        if let Some(provenance) = &version.provenance {
+            let file = NotePath::join(&folder_for(note), &format!("{}{PROV_EXT}", version.at_ms));
+            self.storage().write_bytes_atomic(&file, provenance)?;
+        }
+        let written = self.put_snapshot(note, version.at_ms, &gzip(&version.text))?;
+        if gunzip(&self.snapshot_gz(&written)?).ok().as_ref() != Some(&version.text) {
+            return Err(VaultError::Damaged { path: written.to_string(), reason: "the copy didn't read back the same".into() });
+        }
+        Ok(())
+    }
+
+    fn remove_unless_changed(&self, file: &NotePath, as_read: &[u8]) -> Result<bool> {
+        match self.storage().read_bytes(file) {
+            Ok(now) if now != as_read => Ok(false),
+            Ok(_) => self.storage().remove(file).map(|()| true),
+            Err(VaultError::NotFound(_)) => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     fn move_history_file(&self, from: &NotePath, to: &NotePath) -> Result<()> {
-        let bytes = match self.storage().read_bytes(from) {
-            Ok(b) => b,
-            Err(VaultError::NotFound(_)) => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let bytes = if from.file_name() == PACK_NAME { self.with_versions_already_at(to, bytes)? } else { bytes };
-        self.storage().write_bytes_atomic(to, &bytes)?;
-        self.storage().remove(from)
+        loop {
+            let bytes = match self.storage().read_bytes(from) {
+                Ok(b) => b,
+                Err(VaultError::NotFound(_)) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            let moved = if from.file_name() == PACK_NAME { self.with_versions_already_at(to, bytes.clone())? } else { bytes.clone() };
+            self.storage().write_bytes_atomic(to, &moved)?;
+            if self.remove_unless_changed(from, &bytes)? {
+                return Ok(());
+            }
+        }
     }
 
     fn with_versions_already_at(&self, to: &NotePath, moving: Vec<u8>) -> Result<Vec<u8>> {
@@ -425,9 +446,9 @@ impl Vault {
                 return Ok(false);
             }
             let age = now_ms - newest.at_ms;
-            let replaces_the_newest = !force && prov.is_none() && !newest.has_provenance() && (0..TYPING_BURST).contains(&age);
-            if replaces_the_newest && hist.len() > 1 {
-                self.storage().remove(newest.file())?;
+            let may_be_replaced = !force && prov.is_none() && !newest.has_provenance() && (0..TYPING_BURST).contains(&age);
+            if let Some(file) = newest.own_file().filter(|_| may_be_replaced && hist.len() > 1) {
+                self.storage().remove(file)?;
             }
         }
         let at = hist.first().map_or(now_ms, |n| now_ms.max(n.at_ms + 1));
@@ -507,8 +528,8 @@ impl Vault {
         let already_packed = pack.map_or(Ok(Vec::new()), Pack::versions).map_err(|reason| unreadable(&file, reason))?;
         let mut older: BTreeMap<i64, PackedVersion> = to_add.into_iter().chain(already_packed).map(|v| (v.at_ms, v)).collect();
         older.retain(|at, _| keep.contains(at));
-        if older.is_empty() {
-            return if pack.is_some() { self.storage().remove(&file) } else { Ok(()) };
+        if older.is_empty() && pack.is_none() {
+            return Ok(());
         }
         let bytes = history_pack::encode(older.values().cloned().collect()).map_err(crate::io_err(file.to_string()))?;
         let as_it_was_read = |now: Option<&[u8]>| now == pack.map(Pack::as_bytes);
@@ -517,7 +538,7 @@ impl Vault {
         }
         let written = self.pack_of(note)?.map_or(Ok(Vec::new()), |p| p.versions()).map_err(|reason| unreadable(&file, reason))?;
         if self.locked_folder(note).is_some() {
-            return self.storage().remove(&file);
+            return self.leave_the_pack_for_the_locking_to_encrypt(note, &written);
         }
         for s in &loose {
             let KeptIn::OwnFile { file, provenance } = &s.kept_in else { continue };
@@ -530,6 +551,14 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    fn leave_the_pack_for_the_locking_to_encrypt(&self, note: &NotePath, packed: &[PackedVersion]) -> Result<()> {
+        let files = self.storage().list_under(&folder_for(note))?;
+        let sealed: HashSet<i64> =
+            files.iter().filter_map(|f| parse_snapshot_name(f.file_name())).filter(|s| s.sealed).map(|s| s.at_ms).collect();
+        let locking_was_done_already = packed.iter().all(|v| sealed.contains(&v.at_ms));
+        if locking_was_done_already { self.storage().remove(&pack_file(note)) } else { Ok(()) }
     }
 
     fn version_in_own_file(&self, s: &Snapshot) -> Option<PackedVersion> {
@@ -847,10 +876,81 @@ mod tests {
         let v = Vault::in_memory(&[("A.md", "x")]);
         let a = NotePath::new("A.md");
         save_every_other_by_an_agent(&v, &a, 4);
-        let damaged = v.history(&a)[0].file().clone();
+        let damaged = v.history(&a)[0].own_file().unwrap().clone();
         v.storage().write_bytes_atomic(&damaged, b"not gzip").unwrap();
         v.pack_history(&a, SAVED_MS + 2 * DAY).unwrap();
         assert_eq!(files_of(&v, &a), [damaged.file_name(), PACK_NAME]);
+    }
+
+    struct AFolderIsLockedWhileItsPackIsWritten(crate::MemFs, std::sync::atomic::AtomicBool);
+
+    impl crate::Storage for AFolderIsLockedWhileItsPackIsWritten {
+        fn list(&self) -> Result<Vec<NotePath>> {
+            self.0.list()
+        }
+        fn read_bytes(&self, p: &NotePath) -> Result<Vec<u8>> {
+            self.0.read_bytes(p)
+        }
+        fn write_bytes_atomic(&self, p: &NotePath, b: &[u8]) -> Result<()> {
+            self.0.write_bytes_atomic(p, b)
+        }
+        fn write_bytes_if(&self, p: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool, b: &[u8]) -> Result<bool> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) && p.file_name() == PACK_NAME {
+                self.0.write_bytes_atomic(&NotePath::new("Journal/quire-lock.json"), b"{}")?;
+            }
+            self.0.write_bytes_if(p, still, b)
+        }
+        fn rename(&self, a: &NotePath, b: &NotePath) -> Result<()> {
+            self.0.rename(a, b)
+        }
+        fn trash(&self, p: &NotePath) -> Result<()> {
+            self.0.trash(p)
+        }
+        fn exists(&self, p: &NotePath) -> bool {
+            self.0.exists(p)
+        }
+        fn modified(&self, p: &NotePath) -> Result<std::time::SystemTime> {
+            self.0.modified(p)
+        }
+        fn absolute(&self, _: &NotePath) -> Option<std::path::PathBuf> {
+            None
+        }
+        fn list_under(&self, f: &str) -> Result<Vec<NotePath>> {
+            self.0.list_under(f)
+        }
+        fn remove(&self, p: &NotePath) -> Result<()> {
+            self.0.remove(p)
+        }
+    }
+
+    #[test]
+    fn locking_a_folder_while_a_note_in_it_is_packed_loses_no_version() {
+        let storage = Arc::new(AFolderIsLockedWhileItsPackIsWritten(crate::MemFs::new(), false.into()));
+        let v = Vault::new(Arc::<AFolderIsLockedWhileItsPackIsWritten>::clone(&storage));
+        let a = NotePath::new("Journal/A.md");
+        save_every_other_by_an_agent(&v, &a, 10);
+        v.pack_history(&a, SAVED_MS + 2 * DAY).unwrap();
+        for i in 0..3 {
+            v.snapshot(&a, &format!("later {i}"), SAVED_MS + 2 * DAY + i * HOUR, true).unwrap();
+        }
+        let before = everything_kept(&v, &a);
+        storage.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        v.pack_history(&a, SAVED_MS + 5 * DAY).unwrap();
+        assert!(v.locked_folder(&a).is_some());
+        assert_eq!(everything_kept(&v, &a), before);
+    }
+
+    #[test]
+    fn a_save_after_the_clock_was_set_back_replaces_no_packed_version() {
+        let v = Vault::in_memory(&[("A.md", "x")]);
+        let a = NotePath::new("A.md");
+        for i in 0..10 {
+            v.snapshot(&a, &format!("version {i}"), SAVED_MS + i * HOUR, true).unwrap();
+        }
+        let newest = SAVED_MS + 9 * HOUR;
+        v.pack_history(&a, newest + 2 * DAY).unwrap();
+        v.snapshot(&a, "after the clock was put right", newest + MINUTE, false).unwrap();
+        assert_eq!(v.history(&a).len(), 11);
     }
 
     struct NoRemove(crate::MemFs);
