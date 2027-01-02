@@ -4,6 +4,14 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
+
+### Changed
+
+- **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
+
 ## [0.15.0] - 2027-01-02
 
 Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.

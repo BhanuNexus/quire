@@ -21,7 +21,7 @@ Edition: full only. Lite builds without this crate.
   fallback fonts in `world.rs`, the same the desktop app uses). [review only]
 
 ## Failures
-- Release builds use `panic = "abort"`, where `catch_unwind` can't help: no input may make a dependency panic at all.
+- Release builds unwind, so `catch_unwind` turns a panic in a dependency into one missing picture. It can't catch a stack overflow.
   [test] the `panics_so_far` tests in `tests/typeset.rs`
 - Each formula, diagram and image is checked on its own first. A bad one is shown as its source and the rest of the PDF is
   made. If Typst can't read the bibliography, the citations are written as text. [test] `missing_and_broken_images_still_compile`

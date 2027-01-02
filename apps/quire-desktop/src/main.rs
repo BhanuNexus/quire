@@ -123,6 +123,7 @@ fn open_the_app() -> eframe::Result {
         println!("Quire {}{}", env!("CARGO_PKG_VERSION"), if cfg!(feature = "typeset") { "" } else { " (Lite)" });
         return Ok(());
     }
+    quire_app::crash_log::keep_crashes();
     let start_with = app_links_ui::StartWith::from_argument(std::env::args_os().nth(1));
     if start_with.was_taken_by_running_quire() {
         return Ok(());

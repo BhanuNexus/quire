@@ -7,7 +7,7 @@ use egui::{Color32, Pos2, RichText, Sense, Stroke, Vec2};
 use quire_app::Workspace;
 use quire_app::drawings::{self, Saved};
 use quire_app::vault::{NotePath, Vault};
-use quire_app::workspace::NoticeLevel;
+use quire_app::workspace::{NotSaved, NoticeLevel};
 use quire_canvas::ink::{self, Item, Point, Shape, ShapeKind, Sketch, Stroke as InkStroke, Tool};
 
 use crate::design::access::{Access, swatch};
@@ -370,6 +370,7 @@ impl SketchSurface {
                 self.disk_text = text;
                 self.dirty = false;
                 self.save_failed = false;
+                ws.saved_after_all(&NotSaved::File(self.path.clone()));
                 if let (Some(ctx), Some(abs)) = (&self.ctx, vault.storage().absolute(&self.path)) {
                     super::loader::forget(ctx, &abs);
                 }
@@ -390,7 +391,7 @@ impl SketchSurface {
         self.dirty = true;
         self.last_edit = Instant::now();
         if !self.save_failed {
-            ws.notify(NoticeLevel::Error, format!("Couldn't save {name}: {failure}. Your changes are still here and Quire tries again; closing the tab or quitting asks you first."));
+            ws.notify_not_saved(NotSaved::File(self.path.clone()), format!("Couldn't save {name}: {failure}. Your changes are still here and Quire tries again; closing the tab or quitting asks you first."));
         }
         self.save_failed = true;
     }
