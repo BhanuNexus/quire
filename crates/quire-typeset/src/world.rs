@@ -30,16 +30,19 @@ struct Shared {
     mitex_lib: Source,
 }
 
-const FALLBACK_FONTS: &[&[&str]] = &[
+const MAX_FALLBACK_FONT_BYTES: usize = 24 * 1024 * 1024;
+const COMPILES_A_MEMOIZED_RESULT_OUTLIVES: usize = 30;
+
+const FIRST_FOUND_OF_EACH_SCRIPT: &[&[&str]] = &[
     &["/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "C:\\Windows\\Fonts\\Nirmala.ttf"],
     &["/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "/System/Library/Fonts/PingFang.ttc"],
 ];
 
 fn system_fallbacks() -> Vec<Bytes> {
-    FALLBACK_FONTS
+    FIRST_FOUND_OF_EACH_SCRIPT
         .iter()
         .filter_map(|group| group.iter().find_map(|path| std::fs::read(path).ok()))
-        .filter(|data| data.len() < 24 * 1024 * 1024)
+        .filter(|data| data.len() < MAX_FALLBACK_FONT_BYTES)
         .map(Bytes::new)
         .collect()
 }
@@ -81,7 +84,7 @@ impl TypesetWorld {
 
     pub(crate) fn compile(&self) -> Result<PagedDocument, TypesetError> {
         let result = catch_unwind(AssertUnwindSafe(|| typst::compile::<PagedDocument>(self).output));
-        typst::comemo::evict(30);
+        typst::comemo::evict(COMPILES_A_MEMOIZED_RESULT_OUTLIVES);
         match result {
             Ok(Ok(doc)) => Ok(doc),
             Ok(Err(errors)) => Err(TypesetError::Typst(describe(&errors))),
@@ -174,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_font_families() {
+    fn the_families_named_in_the_typ_files_are_embedded() {
         let book = &shared().book;
         for family in ["Inter", "JetBrains Mono NL", MATH_FONT] {
             assert!(book.contains_family(&family.to_lowercase()), "missing font family {family}");

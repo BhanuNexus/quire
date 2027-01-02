@@ -62,17 +62,20 @@ pub struct Bibliography {
 
 pub const BIB_STYLES: [&str; 3] = ["apa", "chicago-author-date", "ieee"];
 
+const PLACEHOLDER_START: char = '\u{e000}';
+const PLACEHOLDER_END: char = '\u{e001}';
+
 pub fn cite_placeholder(i: usize) -> String {
-    format!("\u{e000}{i}\u{e001}")
+    format!("{PLACEHOLDER_START}{i}{PLACEHOLDER_END}")
 }
 
 fn place_citations(source: &str, bib: &Bibliography, with_typst: bool) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(open) = rest.find('\u{e000}') {
+    while let Some(open) = rest.find(PLACEHOLDER_START) {
         out.push_str(&rest[..open]);
-        let after = &rest[open + '\u{e000}'.len_utf8()..];
-        let Some(close) = after.find('\u{e001}') else {
+        let after = &rest[open + PLACEHOLDER_START.len_utf8()..];
+        let Some(close) = after.find(PLACEHOLDER_END) else {
             rest = after;
             continue;
         };
@@ -102,7 +105,7 @@ fn place_citations(source: &str, bib: &Bibliography, with_typst: bool) -> String
             Some((_, fallback)) => out.push_str(&escaped(fallback)),
             None => {}
         }
-        rest = &after[close + '\u{e001}'.len_utf8()..];
+        rest = &after[close + PLACEHOLDER_END.len_utf8()..];
     }
     out.push_str(rest);
     out
@@ -129,7 +132,8 @@ pub fn markdown_pdf(markdown: &str, opts: &PdfOptions<'_>) -> Result<Vec<u8>, Ty
             if let Ok(p) = world.compile() {
                 p
             } else {
-                let mut world = TypesetWorld::new(place_citations(&doc.source, bib, false));
+                let with_citations_as_text = place_citations(&doc.source, bib, false);
+                let mut world = TypesetWorld::new(with_citations_as_text);
                 for (path, data) in doc.files {
                     world.add_file(&path, data);
                 }
@@ -167,7 +171,7 @@ fn parser_options() -> Options {
         | Options::ENABLE_WIKILINKS
 }
 
-const BLOCK_MARK: &str = "<a id=\"^";
+const PARAGRAPH_ID_ANCHOR: &str = "<a id=\"^";
 
 fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
     if !markdown.contains('^') && !markdown.contains("[[") {
@@ -241,7 +245,7 @@ fn tidy_links<'m>(markdown: &'m str, name: &str) -> std::borrow::Cow<'m, str> {
         }
         out.push_str(rest);
         if let Some(id) = anchor {
-            let _ = write!(out, "{BLOCK_MARK}{id}\"></a>");
+            let _ = write!(out, "{PARAGRAPH_ID_ANCHOR}{id}\"></a>");
         }
         out.push_str(eol);
     }
@@ -360,9 +364,9 @@ struct Renderer<'r, 'a> {
     footnote_defs: HashMap<String, Range<usize>>,
     footnote_ids: HashMap<String, usize>,
     rendering_footnotes: HashSet<String>,
-    skip_until: Option<usize>,
+    callout_header_until: Option<usize>,
     anchors: Anchors,
-    at: usize,
+    event_index: usize,
     placed: HashSet<usize>,
 }
 
@@ -383,7 +387,7 @@ struct Anchors {
     headings: HashMap<String, usize>,
     texts: HashMap<String, usize>,
     blocks: HashMap<String, usize>,
-    at: HashMap<usize, usize>,
+    label_at_event: HashMap<usize, usize>,
 }
 
 impl Anchors {
@@ -409,16 +413,16 @@ impl Anchors {
                         *n += 1;
                         a.headings.insert(slug, next);
                         a.texts.entry(text.to_lowercase()).or_insert(next);
-                        a.at.insert(start, next);
+                        a.label_at_event.insert(start, next);
                         next += 1;
                     }
                 }
                 Event::Html(h) | Event::InlineHtml(h) => {
-                    if let Some(id) = block_mark(h)
+                    if let Some(id) = paragraph_id_of_anchor(h)
                         && !a.blocks.contains_key(id)
                     {
                         a.blocks.insert(id.to_string(), next);
-                        a.at.insert(i, next);
+                        a.label_at_event.insert(i, next);
                         next += 1;
                     }
                 }
@@ -439,8 +443,8 @@ impl Anchors {
     }
 }
 
-fn block_mark(html: &str) -> Option<&str> {
-    let rest = html.trim().strip_prefix(BLOCK_MARK)?;
+fn paragraph_id_of_anchor(html: &str) -> Option<&str> {
+    let rest = html.trim().strip_prefix(PARAGRAPH_ID_ANCHOR)?;
     rest.split('"').next().filter(|id| !id.is_empty())
 }
 
@@ -468,9 +472,9 @@ impl<'r, 'a> Renderer<'r, 'a> {
             footnote_defs,
             footnote_ids: HashMap::new(),
             rendering_footnotes: HashSet::new(),
-            skip_until: None,
+            callout_header_until: None,
             anchors: Anchors::scan(events),
-            at: 0,
+            event_index: 0,
             placed: HashSet::new(),
         }
     }
@@ -497,7 +501,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
         let mut i = range.start;
         while i < range.end {
             let (event, span) = &self.events[i];
-            self.at = i;
+            self.event_index = i;
             match event {
                 Event::Start(Tag::FootnoteDefinition(_) | Tag::MetadataBlock(_)) => {
                     i = matching_end(self.events, i);
@@ -530,7 +534,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
     }
 
     fn skip_inline(&self, inline: bool, span: &Range<usize>) -> bool {
-        inline && self.skip_until.is_some_and(|until| span.start <= until)
+        inline && self.callout_header_until.is_some_and(|until| span.start <= until)
     }
 
     fn start(&mut self, tag: &Tag<'_>, span: &Range<usize>) {
@@ -542,7 +546,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
             Tag::Paragraph | Tag::HtmlBlock => Open::Close("\n\n"),
             Tag::Heading { level, .. } => {
                 let _ = write!(self.w(), "\n#heading(level: {})[", *level as usize);
-                Open::Heading(self.anchors.at.get(&self.at).copied().filter(|n| self.placed.insert(*n)))
+                Open::Heading(self.anchors.label_at_event.get(&self.event_index).copied().filter(|n| self.placed.insert(*n)))
             }
             Tag::BlockQuote(_) => self.quote(span),
             Tag::CodeBlock(kind) => {
@@ -689,7 +693,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
             }
             Open::Quote { skip_until } => {
                 if skip_until.is_some() {
-                    self.skip_until = None;
+                    self.callout_header_until = None;
                 }
                 self.w().push_str("]\n");
             }
@@ -718,8 +722,8 @@ impl<'r, 'a> Renderer<'r, 'a> {
             }
             Event::InlineMath(t) => self.math(t, false),
             Event::DisplayMath(t) => self.math(t, true),
-            Event::Html(html) | Event::InlineHtml(html) if block_mark(html).is_some() => {
-                if let Some(n) = self.anchors.at.get(&self.at).copied().filter(|n| self.placed.insert(*n)) {
+            Event::Html(html) | Event::InlineHtml(html) if paragraph_id_of_anchor(html).is_some() => {
+                if let Some(n) = self.anchors.label_at_event.get(&self.event_index).copied().filter(|n| self.placed.insert(*n)) {
                     let _ = write!(self.w(), "#metadata(none) <qa-{n}>");
                 }
             }
@@ -746,7 +750,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
         let line = &self.src[start..line_end];
         if let Some((kind, title)) = parse_callout(line) {
             let _ = write!(self.w(), "\n#callout({}, {})[", typst_string(&kind), typst_string(&title));
-            self.skip_until = Some(line_end);
+            self.callout_header_until = Some(line_end);
             Open::Quote { skip_until: Some(line_end) }
         } else {
             self.w().push_str("\n#md-quote[");
@@ -880,7 +884,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
         let id = self.footnote_ids.len();
         self.footnote_ids.insert(label.to_owned(), id);
         let saved_open = std::mem::take(&mut self.open);
-        let saved_skip = self.skip_until.take();
+        let saved_skip = self.callout_header_until.take();
         self.out.push(String::new());
         self.render_range(range);
         while let Some(open) = self.open.pop() {
@@ -888,7 +892,7 @@ impl<'r, 'a> Renderer<'r, 'a> {
         }
         let content = self.out.pop().unwrap_or_default();
         self.open = saved_open;
-        self.skip_until = saved_skip;
+        self.callout_header_until = saved_skip;
         self.rendering_footnotes.remove(label);
         let _ = write!(self.w(), "#footnote[{}]<quire-fn-{id}>", content.trim());
     }
@@ -1078,13 +1082,13 @@ mod tests {
     }
 
     #[test]
-    fn links_inside_the_note_work_in_the_pdf() {
+    fn links_inside_the_note_work_in_the_pdf_and_links_to_other_notes_are_text() {
         let md = "# Intro\n\nSee [[#Details]], [[Me#Details|the details]], [text](#details), [[#^para]], [[Me#^para]] and [up](#intro).\n\n\
                   An outside [site](https://example.com), a [[Other Note]], [[Other Note#Part|part]], [[#No such heading]] and [x](#nowhere).\n\n\
                   ## Details\n\nA paragraph. ^para\n\n## Details\n\n[[#Details-1]]\n";
         let (urls, internal) = links(md, "Me");
         assert_eq!(urls, ["https://example.com"]);
-        assert_eq!(internal, [true; 7]);
+        assert_eq!(internal, [true; 7], "the target of each link inside the note is in the document");
         let t = to_typst(md, &PdfOptions { title: "Me".into(), ..PdfOptions::default() }).source;
         assert!(t.contains("No such heading") && t.contains("Other Note"), "{t}");
         assert_eq!(t.matches("#link(<qa-").count(), 7, "{t}");
@@ -1125,12 +1129,12 @@ mod tests {
         assert!(!t.contains(" ^para1") && t.contains("<a id=\"^para1\"></a>") && t.contains("code ^keep"), "{t}");
         let m = tidy_links("$$\nx = y ^2\n$$\nafter ^id\n", "Me");
         assert!(m.contains("y ^2") && !m.contains(" ^id"), "{m}");
-        let t = tidy_links("[[#Part two]] [[me#Part two|go]] [[Me#^abc]] [[Other#Part two]] [[#^x|here]]", "Me");
-        assert_eq!(t, "[[#Part two|Part two]] [[#Part two|go]] [[#^abc|¶]] [[Other|Other › Part two]] [[#^x|here]]");
+        let links_into_this_note = tidy_links("[[#Part two]] [[me#Part two|go]] [[Me#^abc]] [[Other#Part two]] [[#^x|here]]", "Me");
+        assert_eq!(links_into_this_note, "[[#Part two|Part two]] [[#Part two|go]] [[#^abc|¶]] [[Other|Other › Part two]] [[#^x|here]]");
     }
 
     #[test]
-    fn escaped_text_comes_out_literally() {
+    fn escaped_text_comes_out_literally_and_runs_nothing() {
         let nasty = [
             r#"# $ * _ @ < > [ ] ` \ ~ / = - + . ' " ^ { } ( ) ; : | ! ? % &"#,
             r"\\ \ \n #let x = 1 #import \u{1F600} \u{",
@@ -1185,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn escaping_covers_markup_syntax() {
+    fn every_punctuation_character_is_escaped() {
         let nasty = r#"# $x$ *b* _i_ @ref <lbl> [a] `c` \ ~ // /* = - + 1. "q" 'q' ... -- -? ^ { } ( ) ; : https://x.y"#;
         let out = escaped(nasty);
         let mut chars = out.chars();

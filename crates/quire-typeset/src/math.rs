@@ -78,7 +78,10 @@ fn find_baseline(frame: &Frame, top: f64) -> Option<f64> {
                     return Some(found);
                 }
             }
-            FrameItem::Text(_) => return Some(top + pos.y.to_pt()),
+            FrameItem::Text(_) => {
+                let baseline = pos.y.to_pt();
+                return Some(top + baseline);
+            }
             _ => {}
         }
     }
@@ -110,8 +113,9 @@ fn tidy_mitex_error(message: &str) -> String {
     }
 }
 
-const REJECTED_COMMANDS: &[&str] = &["includegraphics", "caption", "iftypst", "item", "input", "include"];
-const REJECTED_ENVS: &[&str] = &["figure", "table", "tabular", "itemize", "enumerate", "quote", "abstract"];
+const CLOSEST_TO_MATHSCR_IN_MITEX: &str = "mathcal";
+const COMMANDS_WITH_NO_PLACE_IN_MATH: &[&str] = &["includegraphics", "caption", "iftypst", "item", "input", "include"];
+const ENVIRONMENTS_WITH_NO_PLACE_IN_MATH: &[&str] = &["figure", "table", "tabular", "itemize", "enumerate", "quote", "abstract"];
 
 fn sanitize(latex: &str) -> Result<String, TypesetError> {
     let mut out = String::with_capacity(latex.len());
@@ -120,7 +124,8 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
         let name_len = after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len());
-        if name_len == 0 {
+        let is_control_symbol = name_len == 0;
+        if is_control_symbol {
             let next = after.chars().next().map_or(0, char::len_utf8);
             out.push_str(&rest[i..i + 1 + next]);
             rest = &after[next..];
@@ -136,7 +141,7 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
             continue;
         }
         if name.starts_with('x')
-            && X_ARROWS.contains(&name)
+            && ARROWS_WITH_AN_OPTIONAL_LABEL_BELOW.contains(&name)
             && let Some((below, above, consumed)) = optional_then_braced(tail)
         {
             let below = sanitize(below)?;
@@ -145,28 +150,28 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
             rest = &tail[consumed..];
             continue;
         }
-        if REJECTED_COMMANDS.contains(&name) {
+        if COMMANDS_WITH_NO_PLACE_IN_MATH.contains(&name) {
             return Err(TypesetError::Latex(format!("\\{name} is not supported in math")));
         }
         if name == "begin" {
             let env = braced_group_len(tail).map(|len| tail[..len].trim().trim_start_matches('{').trim_end_matches('}').trim());
             match env {
                 None | Some("") => return Err(TypesetError::Latex("\\begin needs an environment name".into())),
-                Some(env) if REJECTED_ENVS.contains(&env.trim_end_matches('*')) => {
+                Some(env) if ENVIRONMENTS_WITH_NO_PLACE_IN_MATH.contains(&env.trim_end_matches('*')) => {
                     return Err(TypesetError::Latex(format!("the {env} environment is not supported in math")));
                 }
                 Some(_) => {}
             }
         }
         out.push('\\');
-        out.push_str(if name == "mathscr" { "mathcal" } else { name });
+        out.push_str(if name == "mathscr" { CLOSEST_TO_MATHSCR_IN_MITEX } else { name });
         rest = tail;
     }
     out.push_str(rest);
     Ok(out)
 }
 
-const X_ARROWS: &[&str] = &[
+const ARROWS_WITH_AN_OPTIONAL_LABEL_BELOW: &[&str] = &[
     "xleftarrow",
     "xrightarrow",
     "xLeftarrow",
@@ -226,7 +231,7 @@ fn braced_group_len(s: &str) -> Option<usize> {
     None
 }
 
-const RENAMES: &[(&str, &str)] = &[
+const MITEX_TO_TYPST_NAMES_LONGEST_FIRST: &[(&str, &str)] = &[
     ("dot.circle", "dot.o"),
     ("plus.circle", "plus.o"),
     ("minus.circle", "minus.o"),
@@ -247,7 +252,7 @@ const RENAMES: &[(&str, &str)] = &[
 ];
 
 fn renamed(ident: &str) -> Option<String> {
-    RENAMES.iter().find_map(|(from, to)| {
+    MITEX_TO_TYPST_NAMES_LONGEST_FIRST.iter().find_map(|(from, to)| {
         let rest = ident.strip_prefix(from)?;
         (rest.is_empty() || rest.starts_with('.')).then(|| format!("{to}{rest}"))
     })

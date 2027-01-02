@@ -95,9 +95,9 @@ fn math_size_and_baseline_are_sane() {
     let small = math_svg("x", false, &MathStyle { size_pt: 10.0, color: [0, 0, 0, 255] }).unwrap();
     let big = math_svg("x", false, &MathStyle { size_pt: 40.0, color: [0, 0, 0, 255] }).unwrap();
     assert!((big.width_pt / small.width_pt - 4.0).abs() < 0.3, "{} vs {}", big.width_pt, small.width_pt);
-    assert!(small.height_pt - small.baseline_pt < 1.0, "{small:?}");
+    assert!(small.height_pt - small.baseline_pt < 1.0, "an x has no descender: {small:?}");
     let frac = math_svg(r"\frac{1}{2}", false, &style()).unwrap();
-    assert!(frac.height_pt - frac.baseline_pt > 3.0, "{frac:?}");
+    assert!(frac.height_pt - frac.baseline_pt > 3.0, "a fraction reaches below the baseline: {frac:?}");
     assert!(frac.baseline_pt > 3.0);
     let red = math_svg("y", false, &MathStyle { size_pt: 12.0, color: [255, 0, 0, 255] }).unwrap();
     assert!(red.svg.contains("#ff0000"), "{}", red.svg);
@@ -221,9 +221,9 @@ fn mermaid_flowchart_and_sequence() {
     let svg = diagram_svg(sequence, false).unwrap();
     assert!(svg.contains("<svg") && svg.contains("Alice"));
 
-    let again = Instant::now();
+    let cached = Instant::now();
     let _ = diagram_svg(sequence, false).unwrap();
-    assert!(again.elapsed() < Duration::from_millis(5));
+    assert!(cached.elapsed() < Duration::from_millis(5));
 }
 
 #[test]

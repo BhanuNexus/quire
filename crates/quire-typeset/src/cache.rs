@@ -78,7 +78,7 @@ mod tests {
         for i in 0..CAPACITY as u32 {
             cache.insert(u64::from(i), i, i * 10);
         }
-        assert_eq!(cache.get(0, |k| *k == 0), Some(0));
+        assert_eq!(cache.get(0, |k| *k == 0), Some(0), "0 is used again, so 1 is now the oldest");
         cache.insert(9999, 9999, 1);
         assert_eq!(cache.len(), CAPACITY);
         assert_eq!(cache.get(0, |k| *k == 0), Some(0));
