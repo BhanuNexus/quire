@@ -158,6 +158,16 @@ pub struct DiffLine {
     pub text: String,
 }
 
+/// Keep `text`, already written to `path`, as a version. The write stands
+/// either way, so a failure is told once with the history notices.
+pub(crate) fn keep_or_tell(vault: &Vault, path: &NotePath, text: &str, at: i64, prov: Option<&serde_json::Value>) {
+    if let Err(e) = vault.snapshot_with(path, text, at, true, prov) {
+        vault.tell_once(path, || {
+            format!("“{}” was saved, but this version and who changed it couldn't be kept in its history: {e}.", path.stem())
+        });
+    }
+}
+
 /// Tell the person, once, that version history couldn't be written, and
 /// about folders of the vault that can't be opened (storage notices).
 pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {

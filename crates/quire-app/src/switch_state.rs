@@ -341,17 +341,20 @@ pub fn lint_options(vault: &Vault) -> Options {
 ///
 /// History before and after
 /// (the new version with provenance), and only over the text the change was
-/// made from. `Ok(false)` when the note changed meanwhile and nothing was written.
+/// made from. `Ok(false)` when the note changed meanwhile and nothing was
+/// written. Without the version from before, nothing is written either.
 pub fn write_tidied(vault: &Vault, path: &NotePath, before: &str, after: &str, device: &str, now_ms: i64) -> Result<bool, String> {
     if !is_utf8_note(vault, path) {
         return Err(format!("{} isn't UTF-8 text; it was left alone", path.stem()));
     }
     let prov = quire_agent::Provenance::new(quire_agent::Actor::human(device), quire_agent::Op::Write, after, now_ms).to_json();
-    let _ = vault.snapshot(path, before, now_ms - 1, true);
+    vault
+        .snapshot(path, before, now_ms - 1, true)
+        .map_err(|e| format!("{} was left alone: its version from before couldn't be kept ({e})", path.stem()))?;
     if !vault.write_if(path, Some(before), after).map_err(|e| format!("couldn't write {}: {e}", path.stem()))? {
         return Ok(false);
     }
-    let _ = vault.snapshot_with(path, after, now_ms, true, Some(&prov));
+    crate::history_ops::keep_or_tell(vault, path, after, now_ms, Some(&prov));
     Ok(true)
 }
 
@@ -949,6 +952,27 @@ mod tests {
         assert_eq!(vault.storage().read_bytes(&bad).expect("bytes"), bytes);
         // A plain UTF-8 note, with a BOM, still goes through.
         assert!(plan.files.iter().any(|f| f.path == NotePath::new("A.md")));
+    }
+
+    #[test]
+    fn nothing_is_tidied_without_the_version_from_before() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (note, history) = (dir.path().join("A.md"), dir.path().join(".quire/history"));
+        std::fs::write(&note, "a   \n").expect("write");
+        std::fs::create_dir_all(dir.path().join(".quire")).expect("folder");
+        // A file stands where the history folder goes.
+        std::fs::write(&history, "x").expect("write");
+        let vault = Vault::open_local(dir.path()).expect("vault");
+        let path = NotePath::new("A.md");
+        let err = write_tidied(&vault, &path, "a   \n", "a\n", "dev", 5).expect_err("refused");
+        assert!(err.contains("version from before couldn't be kept"), "{err}");
+        assert_eq!(std::fs::read_to_string(&note).expect("read"), "a   \n");
+        // A version that can't be kept after a write is told, once.
+        crate::history_ops::keep_or_tell(&vault, &path, "a\n", 5, None);
+        assert!(vault.take_history_trouble().is_some_and(|t| t.contains("couldn't be kept in its history")));
+        std::fs::remove_file(&history).expect("remove");
+        assert_eq!(write_tidied(&vault, &path, "a   \n", "a\n", "dev", 5), Ok(true));
+        assert_eq!(std::fs::read_to_string(&note).expect("read"), "a\n");
     }
 
     #[test]
