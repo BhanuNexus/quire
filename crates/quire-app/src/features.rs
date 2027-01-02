@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The feature hub: where the workspace hands per-feature work to features.
-//!
-//! `workspace.rs` calls the functions here (`tick`, `command_available`,
-//! `decorations`, `status_items`) instead of each feature directly. Each
-//! feature has one entry module (`agent_state`, `mcp_state`, `trust_jobs`,
-//! `assistant_state`, `tasks_state`, `nav`, `canvas_state`, ...) with the same
-//! set of functions, and keeps its state in a field of [`Features`].
-//! To add a feature: write its entry module, add a field to [`Features`], and
-//! call the module from the functions below. `workspace.rs` and this file are
-//! among the most-edited files in the repository; they are not frozen. Keep
-//! each edit small and merge often.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,58 +13,34 @@ use crate::document::DocId;
 use crate::workspace::{UiRequest, Workspace};
 use crate::{agent_state, assistant_state, canvas_state, links_state, mcp_state, nav, secure_state, switch_state, tasks_state, trust_jobs};
 
-/// Decorations cached for (document, revision, generation).
 type DecorCache = RefCell<Option<((DocId, u64, u64), Rc<Vec<Decoration>>)>>;
 
-/// Every feature's state. One field per module; the comment names the feature area.
 #[derive(Default)]
 pub struct Features {
-    /// Agent: inbox, review, activity (`agent_state.rs`).
     pub agent: agent_state::AgentState,
-    /// MCP: HTTP MCP, tokens, capture (`mcp_state.rs`).
     pub mcp: mcp_state::McpState,
-    /// Trust: trust jobs and timeline (`trust_jobs.rs`).
     pub trust: trust_jobs::TrustState,
-    /// AI: agent panel and ACP (`assistant_state.rs`).
     pub assistant: assistant_state::AssistantState,
-    /// AI: on-device AI (`ai.rs`).
     pub ai: crate::ai::LocalAiState,
-    /// AI: first-run AI choice (`onboarding.rs`).
     pub onboarding: crate::onboarding::OnboardingState,
-    /// Planning: tasks, agenda, reminders (`tasks_state.rs`).
     pub tasks: tasks_state::TasksState,
-    /// Planning: periodic notes and calendar (`periodic.rs`).
     pub periodic: crate::periodic::PeriodicState,
-    /// Planning: flashcards (`srs_state.rs`).
     pub srs: crate::srs_state::SrsState,
-    /// Planning: tag and property refactors (`meta_refactor.rs`).
     pub meta: crate::meta_refactor::MetaState,
-    /// Editor: navigation, tab modes, Vim (`nav.rs`).
     pub nav: nav::NavState,
-    /// Editor: git (`git.rs`).
     pub git: crate::git::GitState,
-    /// Editor: themes and icons (`themes.rs`).
     pub themes: crate::themes::ThemesState,
-    /// Spatial: canvas (`canvas_state.rs`).
     pub canvas: canvas_state::CanvasState,
-    /// Spatial: PDF (`pdf_state.rs`).
     pub pdf: crate::pdf_state::PdfState,
-    /// Spatial: citations (`citations.rs`).
     pub citations: crate::citations::CitationsState,
-    /// 0.11 security: locked folders, connections (`secure_state.rs`).
     pub secure: secure_state::SecureState,
-    /// 0.12: typed links and hierarchy (`links_state.rs`).
     pub links: links_state::LinksState,
-    /// 0.12: tidy (the linter), Home, import undo (`switch_state.rs`).
     pub switch: switch_state::SwitchState,
-    /// Bump to make every document's decorations be asked for again.
     pub decor_generation: u64,
     decor_cache: DecorCache,
 }
 
-/// Per-frame work for every feature. Returns true to repaint.
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
-    // Non-short-circuiting: every feature ticks every frame.
     agent_state::tick(ws, now)
         | mcp_state::tick(ws, now)
         | trust_jobs::tick(ws, now)
@@ -89,7 +54,6 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         | switch_state::tick(ws, now)
 }
 
-/// The earliest instant any feature has time-driven work.
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     [
         agent_state::next_deadline(ws),
@@ -108,7 +72,6 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     .min()
 }
 
-/// Run a 0.9 command in the module that owns it.
 pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     match cmd.owner() {
         Owner::Agent => agent_state::run(ws, cmd),
@@ -125,7 +88,6 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
     }
 }
 
-/// Whether a command is offered (0.8 commands always are).
 pub(crate) fn available(ws: &Workspace, cmd: Command) -> bool {
     match cmd.owner() {
         Owner::Core => true,
@@ -142,7 +104,6 @@ pub(crate) fn available(ws: &Workspace, cmd: Command) -> bool {
     }
 }
 
-/// Every vault event goes to every feature, after the workspace's own handling.
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     agent_state::vault_event(ws, ev);
     mcp_state::vault_event(ws, ev);
@@ -156,7 +117,6 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     switch_state::vault_event(ws, ev);
 }
 
-/// A vault was opened (or attached): features start their jobs.
 pub(crate) fn vault_opened(ws: &mut Workspace) {
     agent_state::vault_opened(ws);
     mcp_state::vault_opened(ws);
@@ -171,12 +131,10 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
 }
 
 impl Workspace {
-    /// Whether to offer `cmd` in menus, the palette and the keyboard.
     pub fn command_available(&self, cmd: Command) -> bool {
         available(self, cmd)
     }
 
-    /// What features draw on `doc`, cached per revision. Cheap to call every frame.
     pub fn decorations(&self, doc: DocId) -> Rc<Vec<Decoration>> {
         let Some(d) = self.doc(doc) else { return Rc::default() };
         let key = (doc, d.revision(), self.features.decor_generation);
@@ -200,7 +158,6 @@ impl Workspace {
         out
     }
 
-    /// A decoration's action was clicked: the owner handles it.
     pub fn decoration_event(&mut self, ev: &DecorationEvent) {
         match ev.action.owner {
             Owner::Agent => agent_state::decoration_event(self, ev),
@@ -217,7 +174,6 @@ impl Workspace {
         self.features.decor_generation += 1;
     }
 
-    /// Status-bar items from every feature, in feature-area order.
     pub fn status_items(&self) -> Vec<StatusItem> {
         let mut out = Vec::new();
         agent_state::status(self, &mut out);

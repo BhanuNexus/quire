@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Background work with budgets (`docs/design/0.9.md` §9).
-//!
-//! A [`Job`] does its work in small [`Job::step`]s (at most ~20 ms each,
-//! holding the index lock for at most ~2 ms). One worker thread, started
-//! the first time a job is added, runs the steps one at a time. Jobs pause
-//! while the person types or a dialog is open, a `Needs::Idle` job waits
-//! for a minute of quiet, and each job's CPU use per minute is capped by its
-//! [`Budget`]. Statuses are shown in Settings → AI → Background work.
-//!
-//! The worker runs at normal priority: lowering it needs platform calls
-//! that aren't possible without `unsafe`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
@@ -22,22 +11,17 @@ use quire_index::Index;
 use quire_intel::chat::{CancelFlag, ChatModel};
 use quire_vault::Vault;
 
-/// How long without activity counts as idle for `Needs::Idle` jobs.
 pub const IDLE_AFTER: Duration = Duration::from_mins(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
-    /// Runs whenever nobody is typing.
     Any,
-    /// Runs only after a minute without typing (expensive work: claims, OCR).
     Idle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
-    /// CPU time per minute the runner allows this job.
     pub cpu_ms_per_min: u32,
-    /// Model or network calls per day; jobs count them with [`DailyCap`].
     pub max_calls_per_day: u32,
     pub needs: Needs,
 }
@@ -48,39 +32,29 @@ impl Default for Budget {
     }
 }
 
-/// What a step asks for next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// More to do now.
     Continue,
-    /// Nothing to do for a while.
     Idle(Duration),
-    /// Finished; the job is dropped.
     Done,
 }
 
-/// What a job may use. Cloned for each step.
 #[derive(Clone)]
 pub struct JobCx {
     pub vault: Vault,
     pub index: Arc<RwLock<Index>>,
     pub agent: AgentStore,
-    /// The configured chat model, when there is one.
     pub chat: Option<Arc<dyn ChatModel>>,
-    /// True while the person types (jobs that loop inside a step check it).
     pub user_active: Arc<AtomicBool>,
-    /// Set when the vault closes or the app quits.
     pub cancel: CancelFlag,
 }
 
 pub trait Job: Send {
-    /// Stable id: `lint`, `pdf-text`, `claims`.
     fn id(&self) -> &'static str;
     fn budget(&self) -> Budget;
     fn step(&mut self, cx: &JobCx) -> Step;
 }
 
-/// A per-day call counter for jobs with `max_calls_per_day`.
 #[derive(Debug, Clone, Default)]
 pub struct DailyCap {
     day: i64,
@@ -88,7 +62,6 @@ pub struct DailyCap {
 }
 
 impl DailyCap {
-    /// Take one call if today's cap allows it. `cap == 0` means no limit.
     pub fn try_take(&mut self, cap: u32, now_ms: i64) -> bool {
         let day = now_ms.div_euclid(86_400_000);
         if day != self.day {
@@ -107,7 +80,6 @@ impl DailyCap {
 pub enum JobState {
     Waiting,
     Running,
-    /// Why it isn't running: "you're typing", "waiting for idle", "over budget".
     Paused(&'static str),
     Done,
 }
@@ -149,7 +121,6 @@ impl Shared {
     }
 }
 
-/// Runs jobs on one background thread.
 pub struct JobRunner {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
@@ -173,8 +144,6 @@ impl JobRunner {
         Self { shared: Arc::new(shared), worker: None }
     }
 
-    /// What jobs work with; `None` while no vault is open (jobs wait). The
-    /// previous context is cancelled.
     pub fn set_context(&self, cx: Option<JobCx>) {
         let mut st = self.shared.lock();
         if let Some(old) = st.cx.take() {
@@ -185,7 +154,6 @@ impl JobRunner {
         self.shared.wake.notify_all();
     }
 
-    /// Add a job; the worker thread starts with the first one.
     pub fn add(&mut self, job: Box<dyn Job>) {
         let now = Instant::now();
         let budget = job.budget();
@@ -196,7 +164,6 @@ impl JobRunner {
             self.worker = std::thread::Builder::new()
                 .name("quire-jobs".into())
                 .spawn(move || {
-                    // 0.11: jobs give way to typing.
                     quire_index::background::lower_priority();
                     work(&shared);
                 })
@@ -205,7 +172,6 @@ impl JobRunner {
         self.shared.wake.notify_all();
     }
 
-    /// The person is typing (fed from `Workspace::tick`).
     pub fn set_user_active(&self, active: bool) {
         let was = self.shared.typing.swap(active, Ordering::AcqRel);
         if was && !active {
@@ -214,7 +180,6 @@ impl JobRunner {
         }
     }
 
-    /// A dialog is open: jobs wait, like while typing.
     pub fn set_modal_open(&self, open: bool) {
         if self.shared.modal.swap(open, Ordering::AcqRel) && !open {
             self.shared.lock().idle_since = Instant::now();
@@ -222,7 +187,6 @@ impl JobRunner {
         }
     }
 
-    /// The flag jobs see in [`JobCx::user_active`].
     pub fn user_active_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.shared.typing)
     }
@@ -243,7 +207,6 @@ impl Drop for JobRunner {
     }
 }
 
-/// Why `e` can't run now, if it can't.
 fn blocked(e: &Entry, now: Instant, active: Option<&'static str>, idle_long: bool) -> Option<&'static str> {
     if let Some(why) = active {
         return Some(why);

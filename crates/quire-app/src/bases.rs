@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian Bases with formulas and summaries: one view of a `.base` file
-//! worked out against the index (`docs/design/0.9.md` §E.5, 0.10).
-//!
-//! The view's `quire-view` spec picks and sorts the notes; then each note
-//! is checked against the base's filter expression (when the spec can't
-//! say it), its formula columns are worked out, and the summaries are
-//! taken over the rows. Errors stay in the cell they belong to.
 
 use std::collections::BTreeMap;
 
@@ -19,16 +12,11 @@ use quire_vault::NotePath;
 
 use crate::workspace::Workspace;
 
-/// One cell of a base table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cell {
-    /// The note's name: a link.
     Name(String),
-    /// A property: the table edits it in place.
     Property { field: String, value: String },
-    /// Worked out (a formula, `file.size`).
     Computed(String),
-    /// A formula that can't be worked out, and why.
     Error(String),
 }
 
@@ -36,33 +24,24 @@ pub enum Cell {
 pub struct TableRow {
     pub path: NotePath,
     pub cells: Vec<Cell>,
-    /// The `groupBy` value ("" when missing or not grouped).
     pub group: String,
 }
 
-/// A base view, worked out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Table {
-    /// Column headings.
     pub headings: Vec<String>,
     pub rows: Vec<TableRow>,
-    /// Matches before the limit.
     pub total: usize,
-    /// Per column: the summary's name and value (or why it failed).
     pub summaries: Vec<Option<(String, Result<String, String>)>>,
-    /// The filter can't be used (a syntax error): nothing is shown.
     pub error: Option<String>,
-    /// `groupBy`: the groups in order (rows are sorted into them).
     pub groups: Vec<String>,
 }
 
-/// A note as an expression sees it.
 struct RecordRow<'a> {
     r: &'a NoteRecord,
     modified: Option<i64>,
 }
 
-/// A front-matter value as an expression value (`3` is a number, `2026-11-05` a date).
 pub fn value(v: &Value) -> Val {
     match v {
         Value::Str(s) => expr::infer(s),
@@ -78,7 +57,6 @@ fn local(ms: i64) -> Option<DateTime> {
 impl Row for RecordRow<'_> {
     fn property(&self, name: &str) -> Option<Val> {
         quire_index::views::property(self.r, name).map(value).or_else(|| {
-            // 0.12: an inline field holding links (`up:: [[X]]`) is a property too.
             let v = quire_index::views::typed_targets(self.r, name);
             (!v.is_empty()).then(|| Val::List(v.into_iter().map(|t| Val::Str(format!("[[{t}]]"))).collect()))
         })
@@ -92,7 +70,6 @@ impl Row for RecordRow<'_> {
             "folder" => Val::Str(p.folder().to_string()),
             "ext" => Val::Str(p.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_string())),
             "size" => Val::Num(self.r.stats.chars as f64),
-            // No creation time is kept: both are the last change.
             "ctime" | "mtime" => Val::Date(local(self.modified?)?, true),
             "tags" => Val::List(self.r.tags.iter().map(|t| Val::Str(format!("#{t}"))).collect()),
             "links" => Val::List(self.r.links.iter().filter(|l| l.is_internal()).map(|l| Val::Str(l.target.clone())).collect()),
@@ -110,7 +87,6 @@ impl Row for RecordRow<'_> {
     }
 }
 
-/// A row with nothing in it (custom summaries have no note).
 struct NoRow;
 
 impl Row for NoRow {
@@ -128,7 +104,6 @@ impl Row for NoRow {
     }
 }
 
-/// The value a column has for a note.
 fn column_value(ev: &Eval<'_>, column: &str, row: &RecordRow<'_>) -> Result<Val, String> {
     if let Some(f) = column.strip_prefix("formula.") {
         return ev.formula(f, row);
@@ -137,7 +112,6 @@ fn column_value(ev: &Eval<'_>, column: &str, row: &RecordRow<'_>) -> Result<Val,
     ev.eval(&e, row)
 }
 
-/// Work out view `view` of `base` against the vault's index, at `now`.
 pub fn table(ws: &Workspace, base: &Base, view: usize, now: DateTime) -> Table {
     let Some(v) = base.views.get(view) else { return Table::default() };
     let formulas: BTreeMap<String, Result<Expr, String>> =
@@ -153,7 +127,6 @@ pub fn table(ws: &Workspace, base: &Base, view: usize, now: DateTime) -> Table {
         return Table { error: result.as_ref().as_ref().err().cloned(), ..Table::default() };
     };
     let group_of: std::collections::HashMap<NotePath, String> = found.rows.iter().map(|r| (r.path.clone(), r.group.clone())).collect();
-    // 0.12: notes of unlocked folders are rows too (memory only).
     ws.with_notes(|ix| {
         let mut rows: Vec<(&NoteRecord, Option<i64>)> =
             found.rows.iter().filter_map(|r| ix.get(&r.path).map(|rec| (rec, ix.modified(&r.path)))).collect();
@@ -203,7 +176,6 @@ pub fn table(ws: &Workspace, base: &Base, view: usize, now: DateTime) -> Table {
                 TableRow { path: r.path.clone(), cells, group }
             })
             .collect();
-        // `groupBy`: rows by group (in the view's order of groups), keeping their order within.
         let mut out_rows = out_rows;
         let mut groups = Vec::new();
         if let Some((_, desc)) = &v.group {

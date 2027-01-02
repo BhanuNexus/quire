@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Text in images and scanned PDF pages (`docs/design/0.9.md` §D.3).
-//!
-//! A background job that runs only when "Read text in images and scanned PDFs" is on and its
-//! model is installed, and only while the person is idle. Results go to the
-//! index as attachment text (source `Ocr`) and are cached in
-//! `.quire/cache/ocr/<sha256>.json`, so each file is read once.
-//!
-//! PDFs: the PDF text job lists the pages that are only a picture
-//! (`pdf_state::take_ocr_requests`); this job reads them and hands the text
-//! back (`pdf_state::ocr_result`), which caches it with the PDF's text and
-//! sends the whole PDF to the index again. Pages with text stay as they are.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -28,7 +17,6 @@ use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 use crate::pdf_state::OcrRequest;
 use crate::workspace::Workspace;
 
-/// Something to read: an image, or one page of a PDF.
 enum Item {
     Image(NotePath),
     Page(OcrRequest),
@@ -38,10 +26,8 @@ type Queue = Arc<Mutex<VecDeque<Item>>>;
 
 pub(crate) struct OcrState {
     queue: Queue,
-    /// Recognized PDF pages, for `pdf_state::ocr_result` on the UI thread.
     pages_tx: Sender<(OcrRequest, String)>,
     pages_rx: Receiver<(OcrRequest, String)>,
-    /// The job was added for this vault.
     running: bool,
     scanned: bool,
 }
@@ -53,7 +39,6 @@ impl Default for OcrState {
     }
 }
 
-/// PDF pages handed to the job at a time (more wait in `pdf_state`).
 const PAGES_AHEAD: usize = 4;
 
 fn wants(p: &NotePath) -> bool {
@@ -69,7 +54,6 @@ fn enabled(ws: &Workspace) -> bool {
         && ws.vault_root().is_some()
 }
 
-/// Start the job and queue the vault's images once OCR is on and installed.
 pub(crate) fn tick(ws: &mut Workspace) {
     if !enabled(ws) {
         return;
@@ -78,10 +62,8 @@ pub(crate) fn tick(ws: &mut Workspace) {
         ws.features.ai.ocr.scanned = true;
         let files: Vec<Item> = ws.other_files().into_iter().filter(wants).map(Item::Image).collect();
         lock(&ws.features.ai.ocr.queue).extend(files);
-        // Scanned pages of PDFs read before OCR was on.
         crate::pdf_state::queue_ocr(ws);
     }
-    // Text read from PDF pages goes back to the PDF's text.
     let done: Vec<(OcrRequest, String)> = ws.features.ai.ocr.pages_rx.try_iter().collect();
     for (req, text) in done {
         crate::pdf_state::ocr_result(ws, &req, &text);
@@ -114,8 +96,6 @@ pub(crate) fn tick(ws: &mut Workspace) {
     }
 }
 
-/// New and changed images are read again (changed PDFs come back through
-/// `pdf_state` once their text is read).
 pub(crate) fn vault_event(ws: &Workspace, ev: &VaultEvent) {
     if let VaultEvent::AttachmentChanged(p) = ev
         && wants(p)
@@ -125,7 +105,6 @@ pub(crate) fn vault_event(ws: &Workspace, ev: &VaultEvent) {
     }
 }
 
-/// A new vault: start over (the job of the old one stops with its context).
 pub(crate) fn reset(ws: &mut Workspace) {
     ws.features.ai.ocr = OcrState::default();
 }
@@ -142,7 +121,6 @@ struct OcrJob {
     root: PathBuf,
     _setup: LocalSetup,
     failures: u32,
-    /// (path, hash) already handled while this vault is open.
     seen: HashSet<(NotePath, String)>,
 }
 
@@ -173,7 +151,6 @@ impl Job for OcrJob {
                     }
                     Err(quire_ai::engine::EngineError::NotInstalled) => Step::Done,
                     Err(_) => {
-                        // Try the page again later.
                         lock(&self.queue).push_back(Item::Page(req));
                         self.failed()
                     }
@@ -207,8 +184,6 @@ impl Job for OcrJob {
 }
 
 impl OcrJob {
-    /// After three failures in a row, wait ten minutes (a broken model or
-    /// engine shouldn't spin).
     fn failed(&mut self) -> Step {
         self.failures += 1;
         if self.failures >= 3 {

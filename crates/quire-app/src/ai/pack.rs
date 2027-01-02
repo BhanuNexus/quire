@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The on-device AI pack (`docs/design/0.14-local-ai.md` §3.8): what the
-//! "Turn on on-device AI…" dialog offers, what it costs in disk, and turning
-//! it on and off.
-//!
-//! The pack is the writing model (Qwen 3.5 4B or 9B) and OCR, nothing else.
-//! Its rows come from [`PACK_ROWS`], so a row can be removed in one line; a
-//! row whose files this build hasn't pinned is not offered at all (if Qwen 3.5
-//! fails its checks, only OCR is). Nothing downloads until the person presses
-//! "Download and turn on", and then only pinned files.
 
 use std::path::Path;
 
@@ -17,16 +8,12 @@ use quire_ai::catalog::{Catalog, ENGINE_ID};
 use crate::settings::PackPick;
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// What a row of the dialog turns on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackKind {
-    /// The writing and agent model (one of these rows, a choice).
     Writing,
-    /// Text in images and scanned PDFs (a tick box).
     Ocr,
 }
 
-/// One row of the pack dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackRow {
     pub id: &'static str,
@@ -34,47 +21,33 @@ pub struct PackRow {
     pub label: &'static str,
 }
 
-/// The pack's rows, in the dialog's order. 4B is the default everywhere.
 pub const PACK_ROWS: &[PackRow] = &[
     PackRow { id: "qwen3.5-4b-q4km", kind: PackKind::Writing, label: "Writing and the agent: Qwen 3.5 4B" },
     PackRow { id: "qwen3.5-9b-q4km", kind: PackKind::Writing, label: "Writing and the agent: Qwen 3.5 9B" },
     PackRow { id: "ocrs", kind: PackKind::Ocr, label: "Text in images and scanned PDFs (Latin script)" },
 ];
 
-/// A row as offered on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offered {
     pub row: PackRow,
-    /// Bytes to download (the pinned sizes of its files).
     pub size: u64,
-    /// Why it can't be chosen here (greyed out with this text), if so.
     pub blocked: Option<String>,
-    /// The model's memory in MB while writing (`ram_mb`).
     pub ram_mb: u32,
 }
 
-/// What the dialog offers on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackOffer {
     pub rows: Vec<Offered>,
-    /// The writing model ticked at first: 4B when it can be chosen.
     pub default_llm: Option<&'static str>,
-    /// The engine's size when it must be downloaded too (Quire Lite).
     pub engine_size: Option<u64>,
 }
 
-/// What the person ticked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackChoice {
     pub llm: Option<String>,
     pub ocr: bool,
 }
 
-/// The offer for a computer with `memory_gb` of memory (`None`: unknown).
-///
-/// With or without the engine installed. Rows this build hasn't pinned are
-/// left out; writing needs 8 GB, and a row its own `min_ram_gb`. With the
-/// memory unknown only the 4B row is offered ("4B when in doubt").
 pub fn offer(catalog: &Catalog, memory_gb: Option<u64>, engine_installed: bool) -> PackOffer {
     let mut rows = Vec::new();
     for row in PACK_ROWS {
@@ -93,7 +66,6 @@ pub fn offer(catalog: &Catalog, memory_gb: Option<u64>, engine_installed: bool) 
 }
 
 impl PackOffer {
-    /// The first choice: the default writing model and OCR, when offered.
     pub fn default_choice(&self) -> PackChoice {
         PackChoice {
             llm: self.default_llm.map(str::to_string),
@@ -101,7 +73,6 @@ impl PackOffer {
         }
     }
 
-    /// Bytes `choice` downloads: the ticked rows and, in Lite, the engine.
     pub fn download_bytes(&self, choice: &PackChoice) -> u64 {
         let rows: u64 = self
             .rows
@@ -117,7 +88,6 @@ impl PackOffer {
         rows + if any { self.engine_size.unwrap_or(0) } else { 0 }
     }
 
-    /// The memory line under the rows, for the chosen writing model.
     pub fn memory_line(&self, choice: &PackChoice, macos: bool) -> Option<String> {
         let o = self.rows.iter().find(|o| choice.llm.as_deref() == Some(o.row.id))?;
         let gb = quire_ai::memory::gb(u64::from(o.ram_mb) * 1_000_000);
@@ -129,8 +99,6 @@ impl PackOffer {
     }
 }
 
-/// What Settings → AI says while the pack is off, from what this build and
-/// this computer offer, and whether "Turn on on-device AI…" is offered.
 pub fn off_text(offer: &PackOffer) -> (String, bool) {
     const WAIT: &str = " Nothing is downloaded until you turn it on.";
     let writing = offer.rows.iter().any(|o| o.row.kind == PackKind::Writing && o.blocked.is_none());
@@ -149,15 +117,10 @@ pub fn off_text(offer: &PackOffer) -> (String, bool) {
     }
 }
 
-/// Free disk wanted for a download of `bytes`: the files, 10% and 500 MB.
 pub const fn space_needed(bytes: u64) -> u64 {
     bytes + bytes / 10 + 500 * 1_000_000
 }
 
-/// `Err` with the message for the dialog when `free` is short of a download.
-///
-/// A download of `bytes` needs [`space_needed`]. An unknown `free` passes: the download starts,
-/// and a full disk ends it with its message and the part deleted.
 pub fn check_space(bytes: u64, free: Option<u64>) -> Result<(), String> {
     let need = space_needed(bytes);
     match free {
@@ -168,9 +131,6 @@ pub fn check_space(bytes: u64, free: Option<u64>) -> Result<(), String> {
     }
 }
 
-/// Free bytes on the disk that holds `dir` (or its nearest existing parent):
-/// `df -Pk` on Linux and macOS, PowerShell's `Get-PSDrive` on Windows.
-/// `None` when it can't be read.
 pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let dir = dir.ancestors().find(|d| d.exists())?;
     if cfg!(windows) {
@@ -196,7 +156,6 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `df -Pk`'s second line, fourth column (available KB), in bytes.
 fn parse_df(out: &str) -> Option<u64> {
     let kb: u64 = out.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
     kb.checked_mul(1024)
@@ -206,9 +165,6 @@ fn parse_number(out: &str) -> Option<u64> {
     out.lines().map(str::trim).find(|l| !l.is_empty())?.parse().ok()
 }
 
-/// Folders under the models folder that no pinned row of this build names
-/// (a test build's files, an older model), with their size in bytes. Never
-/// deleted without the person's click (Settings → AI).
 pub fn stray_folders(models: &Path, catalog: &Catalog) -> Vec<(String, u64)> {
     let Ok(entries) = std::fs::read_dir(models) else { return Vec::new() };
     let mut out: Vec<(String, u64)> = entries
@@ -239,10 +195,6 @@ fn dir_bytes(dir: &Path) -> u64 {
 }
 
 impl Workspace {
-    /// "Download and turn on": writes `pack` and the ticked capabilities
-    /// (one atomic settings write), then queues the downloads one at a time.
-    /// If the settings can't be saved nothing downloads. Crash after the
-    /// write: the pack is on and Settings shows each model as not downloaded.
     pub fn pack_turn_on(&mut self, choice: &PackChoice) {
         let offer = offer(crate::ai::catalog(), crate::onboarding::memory_gb(), crate::ai::engine_installed());
         let allowed = |id: &str| offer.rows.iter().any(|o| o.row.id == id && o.blocked.is_none());
@@ -253,7 +205,6 @@ impl Workspace {
             picks.push(PackPick::Ocr);
         }
         self.settings.ai_local.turn_pack_on(&picks);
-        // Meaning search on this computer was reset with the rest: the built-in index takes over.
         if !self.settings.ai_local.embeddings_on() && self.settings.embeddings == "local" {
             self.settings.embeddings = "lsa".into();
         }
@@ -267,8 +218,6 @@ impl Workspace {
         self.apply_ai_settings();
     }
 
-    /// Turning the pack off: nothing on this computer runs any more; the
-    /// files stay until "Delete downloaded models".
     pub fn pack_turn_off(&mut self) {
         self.settings.ai_local.pack = false;
         if let Err(e) = self.settings.save() {
@@ -278,7 +227,6 @@ impl Workspace {
         self.apply_ai_settings();
     }
 
-    /// Deletes one of [`stray_folders`] (only a folder that list names).
     pub fn delete_stray_models(&mut self, name: &str) {
         let Some(dir) = crate::ai::models_dir() else { return };
         if !stray_folders(&dir, crate::ai::catalog()).iter().any(|(n, _)| n == name) {
@@ -294,8 +242,6 @@ impl Workspace {
 mod tests {
     use super::*;
 
-    /// The built-in catalog with the pack's rows pinned (as a release will
-    /// have them) and the engine's size known.
     fn pinned() -> Catalog {
         let mut c = Catalog::builtin();
         for m in &mut c.models {
@@ -332,8 +278,6 @@ mod tests {
         assert_eq!((o.rows[0].blocked.clone(), o.rows[1].blocked.as_deref()), (None, Some("needs 16 GB")), "4B when in doubt");
     }
 
-    /// Rows this build hasn't pinned are not offered: with Qwen 3.5 unpinned
-    /// the pack is OCR only; with nothing pinned it offers nothing.
     #[test]
     fn unpinned_rows_are_not_offered() {
         let mut c = pinned();
@@ -355,10 +299,8 @@ mod tests {
         assert_eq!(o.download_bytes(&both), files("qwen3.5-4b-q4km") + files("ocrs"));
         assert_eq!(o.download_bytes(&PackChoice { llm: None, ocr: true }), files("ocrs"));
         assert_eq!(o.download_bytes(&PackChoice::default()), 0);
-        // A blocked row adds nothing.
         let small = offer(&c, Some(8), true);
         assert_eq!(small.download_bytes(&PackChoice { llm: Some("qwen3.5-9b-q4km".into()), ocr: false }), 0);
-        // Lite: the engine comes with the first download.
         let lite = offer(&c, Some(16), false);
         assert_eq!(lite.engine_size, Some(c.size_of(ENGINE_ID)));
         assert_eq!(lite.download_bytes(&both), o.download_bytes(&both) + c.size_of(ENGINE_ID));
@@ -369,7 +311,6 @@ mod tests {
 
     #[test]
     fn free_space_is_checked_with_a_margin() {
-        // 2.76 GB + 10% + 0.5 GB = 3.5 GB.
         assert_eq!(space_needed(2_760_000_000), 3_536_000_000);
         assert!(check_space(2_760_000_000, Some(3_600_000_000)).is_ok());
         assert_eq!(check_space(2_760_000_000, Some(2_100_000_000)).unwrap_err(), "Not enough free space: needs 3.5 GB, 2.1 GB free.");
@@ -378,14 +319,11 @@ mod tests {
         assert_eq!(parse_df(df), Some(16_000_000 * 1024));
         assert_eq!(parse_df("garbage"), None);
         assert_eq!(parse_number("\r\n 41000000000 \r\n"), Some(41_000_000_000));
-        // This machine's own disk can be read (Linux and macOS have df).
         if cfg!(unix) {
             assert!(free_disk_bytes(&std::env::temp_dir().join("no-such-folder/deeper")).is_some());
         }
     }
 
-    /// The dialog from a 0.13 settings file (llm, embeddings and an old
-    /// model ticked, experimental off): with OCR ticked only, nothing old wakes.
     #[test]
     fn the_dialog_wakes_nothing_ticked_before_the_pack() {
         if std::env::var_os(crate::settings::EXPERIMENTAL_ENV).is_some() {
@@ -406,8 +344,6 @@ mod tests {
         assert_eq!(a.llm_model, "");
     }
 
-    /// Settings → AI promises only what can be offered (fails on the old
-    /// fixed sentence, which always promised Qwen 3.5).
     #[test]
     fn the_off_text_follows_the_offer() {
         let c = pinned();
@@ -438,7 +374,6 @@ mod tests {
         }
         std::fs::write(dir.path().join("installed.toml"), "format = 1\n").unwrap();
         let mut c = pinned();
-        // An unpinned row's folder is stray too; a pinned one's is not.
         c.models.retain(|m| m.id != "qwen3-1.7b-q4km");
         std::fs::create_dir_all(dir.path().join("ocrs")).unwrap();
         assert_eq!(stray_folders(dir.path(), &c), [("old-test-model".to_string(), 20), ("qwen3-1.7b-q4km".to_string(), 1100)]);

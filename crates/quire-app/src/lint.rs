@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The vault lint job (`docs/design/0.9.md` §A.8, §9).
-//!
-//! It runs 30 seconds after the notes stop changing (or at once for "Check
-//! the vault"), reads the notes from the index a few at a time, and keeps
-//! the inbox's Checks in step: new findings are added, fixed ones removed.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,22 +12,16 @@ use quire_vault::NotePath;
 
 use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 
-/// Quiet time after a change before checking.
 pub const DEBOUNCE: Duration = Duration::from_secs(30);
-/// Notes read and parsed per step (each step stays well under 20 ms).
 const CHUNK: usize = 40;
 
-/// Shared between the job and the app.
 #[derive(Default)]
 pub struct LintShared {
-    /// Bumped by every change to the notes.
     pub changes: AtomicU64,
-    /// Check now, without waiting.
     pub now: AtomicBool,
     pub last: Mutex<Option<LintRun>>,
 }
 
-/// What the last run found.
 #[derive(Debug, Clone)]
 pub struct LintRun {
     pub at: Instant,
@@ -55,7 +44,6 @@ pub struct LintJob {
 
 impl LintJob {
     pub fn new(shared: Arc<LintShared>) -> Self {
-        // The first check runs after the usual quiet time, not during startup.
         Self { shared, seen: 0, changed_at: Some(Instant::now()), phase: Phase::Waiting }
     }
 }
@@ -91,7 +79,6 @@ impl Job for LintJob {
             Phase::Reading { paths, notes, started } => {
                 if !paths.is_empty() {
                     let take: Vec<NotePath> = paths.drain(..paths.len().min(CHUNK)).collect();
-                    // Copy the text under the lock; parse outside it.
                     let sources: Vec<(NotePath, String)> = cx
                         .index
                         .read()
@@ -113,20 +100,16 @@ impl Job for LintJob {
     }
 }
 
-/// The vault's `[lint]` preferences.
 pub fn prefs(vault: &quire_vault::Vault) -> LintPrefs {
     quire_vault::VaultPrefs::load(vault).section::<LintPrefs>("lint")
 }
 
-/// Run the checks over `notes` (the CLI and the job share this).
 pub fn run_checks(cx: &JobCx, notes: &[LintNote]) -> Vec<Finding> {
     check_vault(&cx.vault, &cx.agent, notes)
 }
 
 pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, notes: &[LintNote]) -> Vec<Finding> {
     let mut files: Vec<NotePath> = vault.storage().list().unwrap_or_default().into_iter().filter(|p| !p.is_markdown()).collect();
-    // 0.12: a link to a note of a locked folder isn't broken. Only its name
-    // is used (names aren't secret); the lint never reads it.
     let locked: Vec<NotePath> = files
         .iter()
         .filter_map(quire_vault::lock::plain_name)
@@ -148,7 +131,6 @@ pub fn check_vault(vault: &quire_vault::Vault, agent: &quire_agent::AgentStore, 
     })
 }
 
-/// Add new findings to the inbox and remove the ones that are fixed.
 fn sync_inbox(cx: &JobCx, findings: &[Finding]) {
     let inbox = cx.agent.inbox();
     let mut live = HashSet::new();
@@ -198,7 +180,6 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert!(matches!(&stored[0].item, InboxItem::Lint { path, .. } if path.as_str() == "A.md"));
         assert_eq!(shared.last.lock().unwrap().as_ref().unwrap().findings, 1);
-        // Fixed: the finding goes away on the next run.
         if let Ok(mut ix) = cx.index.write() {
             ix.upsert("A.md".into(), "# A\n[[B]]\n");
         }

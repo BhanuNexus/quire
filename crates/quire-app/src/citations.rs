@@ -1,19 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The bibliography library (`docs/design/0.9.md` §G.3). Kept in
-//! `ws.features.citations`.
-//!
-//! * The library is one or more BibTeX files in the vault, named in
-//!   `.quire/shared/vault.toml` under `[citations] library` (default
-//!   `references.bib` when it exists). They are read off the UI thread when
-//!   the vault opens and again when one changes.
-//! * Import takes a `.bib` file or CSL-JSON (Zotero's export) and merges it
-//!   into the first library file by key, after a dry run. A file outside
-//!   the vault (`[citations] watch`, e.g. a Better BibTeX auto-export) is
-//!   checked every few seconds and merged when it changes.
-//! * `[@key]` citations render author-date in preview, HTML export and
-//!   publish ([`render_source`]); the PDF export gives the library to
-//!   Typst's `bibliography()` with an embedded style.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -30,7 +16,6 @@ use serde_json::Value as Json;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// A person's name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Name {
     pub family: String,
@@ -38,29 +23,23 @@ pub struct Name {
 }
 
 impl Name {
-    /// `Lovelace, Ada` (`Lovelace` without a given name).
     pub fn inverted(&self) -> String {
         if self.given.is_empty() { self.family.clone() } else { format!("{}, {}", self.family, self.given) }
     }
 
-    /// `Ada Lovelace`.
     pub fn natural(&self) -> String {
         if self.given.is_empty() { self.family.clone() } else { format!("{} {}", self.given, self.family) }
     }
 }
 
-/// One work in the library.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Reference {
     pub key: String,
-    /// BibTeX entry type (`article`, `book`, …).
     pub kind: String,
     pub authors: Vec<Name>,
     pub editors: Vec<Name>,
     pub title: String,
-    /// Journal, book or proceedings it appeared in.
     pub container: String,
-    /// `1843`, or empty.
     pub year: String,
     pub volume: String,
     pub issue: String,
@@ -68,19 +47,15 @@ pub struct Reference {
     pub publisher: String,
     pub doi: String,
     pub url: String,
-    /// The `file` field (Zotero, Better BibTeX): a path to the work's PDF.
     pub file: String,
-    /// Which library file it came from.
     pub source: Option<NotePath>,
 }
 
 impl Reference {
-    /// The names to cite by: authors, else editors.
     fn names(&self) -> &[Name] {
         if self.authors.is_empty() { &self.editors } else { &self.authors }
     }
 
-    /// `Lovelace`, `Lovelace and Babbage`, `Lovelace et al.` (the title when nobody is named).
     pub fn short_authors(&self) -> String {
         match self.names() {
             [] => self.title.chars().take(40).collect(),
@@ -90,8 +65,6 @@ impl Reference {
         }
     }
 
-    /// The file name of the work's PDF, from `file` (Zotero writes
-    /// `title:path/to/paper.pdf:application/pdf`).
     pub fn pdf_name(&self) -> Option<String> {
         self.file
             .split([';', ':'])
@@ -101,21 +74,17 @@ impl Reference {
     }
 }
 
-/// The library: every reference, by key, and the year labels that tell
-/// works of the same author and year apart (1843a, 1843b).
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     pub refs: Vec<Reference>,
     by_key: HashMap<String, usize>,
     year_labels: HashMap<String, String>,
-    /// Files it was read from, and problems reading them.
     pub files: Vec<NotePath>,
     pub problems: Vec<String>,
 }
 
 impl Library {
     pub fn new(mut refs: Vec<Reference>, files: Vec<NotePath>, problems: Vec<String>) -> Self {
-        // A key defined twice: the first file wins.
         let mut seen = std::collections::HashSet::new();
         refs.retain(|r| seen.insert(r.key.clone()));
         let by_key = refs.iter().enumerate().map(|(i, r)| (r.key.clone(), i)).collect();
@@ -144,7 +113,6 @@ impl Library {
         self.refs.is_empty()
     }
 
-    /// References matching `query` (key, authors, title, year), best first.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&Reference> {
         let q: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut hits: Vec<(usize, &Reference)> = self
@@ -177,7 +145,6 @@ fn md_escape(s: &str) -> String {
     out
 }
 
-/// Join names: `A`, `A and B`, `A, B, and C`.
 fn join_names(names: &[String]) -> String {
     match names {
         [] => String::new(),
@@ -206,7 +173,6 @@ impl Formatter for Library {
         }
     }
 
-    /// Chicago author-date, in Markdown: `Lovelace, Ada. 1843. *Notes*. …`.
     fn reference(&self, key: &str) -> String {
         let Some(r) = self.get(key) else { return String::new() };
         let mut names: Vec<String> = r.names().iter().enumerate().map(|(i, n)| if i == 0 { n.inverted() } else { n.natural() }).collect();
@@ -263,23 +229,14 @@ impl Formatter for Library {
     }
 }
 
-// ---------------------------------------------------------------- parsing
-
 fn person(p: &biblatex::Person) -> Name {
     let family = if p.prefix.is_empty() { p.name.clone() } else { format!("{} {}", p.prefix, p.name) };
     let family = if p.suffix.is_empty() { family } else { format!("{family}, {}", p.suffix) };
     Name { family, given: p.given_name.clone() }
 }
 
-/// The deepest `{…}` nesting handed to the BibTeX reader.
 const MAX_BRACE_DEPTH: usize = 128;
 
-/// Whether `{` nests deeper than [`MAX_BRACE_DEPTH`] anywhere in `text`.
-///
-/// The `biblatex` reader recurses once per brace level, and a stack overflow
-/// can't be caught: a `.bib` file with 100,000 `{` aborted the app. This
-/// counts at least as deep as the reader does (every `{` opens, a `}` closes
-/// unless a backslash escapes it), in one pass with no recursion.
 fn too_deeply_braced(text: &str) -> bool {
     let (mut depth, mut prev) = (0usize, '\0');
     for c in text.chars() {
@@ -298,7 +255,6 @@ fn too_deeply_braced(text: &str) -> bool {
     false
 }
 
-/// The references in BibTeX (or BibLaTeX) text.
 pub fn parse_bibtex(text: &str) -> Result<Vec<Reference>, String> {
     use biblatex::ChunksExt as _;
     if too_deeply_braced(text) {
@@ -364,7 +320,6 @@ fn csl_names(v: Option<&Json>) -> Vec<Name> {
     })
 }
 
-/// The references in CSL-JSON (an array, as Zotero exports it).
 pub fn parse_csl_json(text: &str) -> Result<Vec<Reference>, String> {
     let v: Json = serde_json::from_str(text).map_err(|e| format!("not CSL-JSON: {e}"))?;
     let items = match &v {
@@ -428,15 +383,12 @@ pub fn parse_csl_json(text: &str) -> Result<Vec<Reference>, String> {
     Ok(out)
 }
 
-/// Read a file to import by its look: CSL-JSON starts with `[` or `{`.
 pub fn parse_any(text: &str) -> Result<Vec<Reference>, String> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
     if t.starts_with('[') || t.starts_with('{') { parse_csl_json(t) } else { parse_bibtex(t) }
 }
 
 fn bib_value(s: &str) -> String {
-    // Braces must balance inside `{…}`: kept when they do (`{DNA}` keeps
-    // its case), all dropped when they don't.
     let mut depth = 0_i32;
     for c in s.chars() {
         match c {
@@ -449,9 +401,6 @@ fn bib_value(s: &str) -> String {
     if depth == 0 { s.to_string() } else { s.replace(['{', '}'], "") }
 }
 
-/// Names for an `author` or `editor` field. A name without a given name
-/// that has spaces in it (`World Health Organization`) is braced, or
-/// BibTeX would read it as given names and a family name.
 fn bib_names(v: &[Name]) -> String {
     v.iter()
         .map(|n| if n.given.is_empty() && n.family.contains(char::is_whitespace) { format!("{{{}}}", n.family) } else { n.inverted() })
@@ -459,7 +408,6 @@ fn bib_names(v: &[Name]) -> String {
         .join(" and ")
 }
 
-/// One BibTeX entry for `r`.
 pub fn to_bibtex(r: &Reference) -> String {
     let names = bib_names;
     let journal = r.kind == "article";
@@ -488,8 +436,6 @@ pub fn to_bibtex(r: &Reference) -> String {
     s
 }
 
-/// Where each entry of a BibTeX file is: key and byte range (from `@` to
-/// the closing brace's line end). `@string`, `@comment` and `@preamble` are skipped.
 pub fn bib_spans(text: &str) -> Vec<(String, Range<usize>)> {
     let mut out = Vec::new();
     let b = text.as_bytes();
@@ -522,17 +468,11 @@ pub fn bib_spans(text: &str) -> Vec<(String, Range<usize>)> {
     out
 }
 
-/// What an import would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportPlan {
-    /// New keys, in the order they came.
     pub added: Vec<Reference>,
-    /// Keys already in the library whose details differ (they are replaced).
     pub updated: Vec<Reference>,
-    /// Keys already in the library, unchanged.
     pub unchanged: usize,
-    /// Fields Quire doesn't read (abstract, keywords, isbn, …) of the
-    /// incoming BibTeX entries, by key, written into the library as they are.
     pub extras: HashMap<String, Vec<(String, String)>>,
 }
 
@@ -541,13 +481,11 @@ impl ImportPlan {
         self.added.is_empty() && self.updated.is_empty()
     }
 
-    /// "12 new, 2 updated, 30 already there".
     pub fn summary(&self) -> String {
         format!("{} new, {} updated, {} already there", self.added.len(), self.updated.len(), self.unchanged)
     }
 }
 
-/// Compare what is being imported with the library file's text.
 pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
     let existing: HashMap<String, Reference> =
         parse_bibtex(library_text).unwrap_or_default().into_iter().map(|r| (r.key.clone(), r)).collect();
@@ -578,8 +516,6 @@ fn same(a: &Reference, b: &Reference) -> bool {
     *a == b2
 }
 
-/// `new` with what it leaves empty taken from `old`: an export without a
-/// DOI or the `file` link doesn't remove the library's.
 fn fill_from(mut new: Reference, old: &Reference) -> Reference {
     for (n, o) in [
         (&mut new.kind, &old.kind),
@@ -607,7 +543,6 @@ fn fill_from(mut new: Reference, old: &Reference) -> Reference {
     new
 }
 
-/// BibTeX fields Quire reads; the others are kept as written.
 const READ_FIELDS: [&str; 20] = [
     "author",
     "editor",
@@ -631,8 +566,6 @@ const READ_FIELDS: [&str; 20] = [
     "url",
 ];
 
-/// For each entry of a BibTeX text, the fields Quire doesn't read, as
-/// BibTeX (`{…}` values), in file order. Empty when the text isn't BibTeX.
 pub fn other_fields(text: &str) -> HashMap<String, Vec<(String, String)>> {
     use biblatex::ChunksExt as _;
     let t = text.trim_start_matches('\u{feff}').trim_start();
@@ -660,7 +593,6 @@ pub fn other_fields(text: &str) -> HashMap<String, Vec<(String, String)>> {
         .collect()
 }
 
-/// [`to_bibtex`] with `extra` fields (already BibTeX values) before the end.
 fn to_bibtex_with(r: &Reference, extra: &[(String, String)]) -> String {
     let mut s = to_bibtex(r);
     if extra.is_empty() {
@@ -674,17 +606,12 @@ fn to_bibtex_with(r: &Reference, extra: &[(String, String)]) -> String {
     s
 }
 
-/// One `name = value` of an entry's text.
 #[derive(Debug)]
 struct RawField {
-    /// Lower case.
     name: String,
-    /// The value as written (`{…}`, `"…"`, a number or macros joined with `#`).
     value: Range<usize>,
 }
 
-/// The parts of one entry's text: where its type is, its fields, and
-/// where the last field ends. `None` when it doesn't look like an entry.
 fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
     let b = t.as_bytes();
     let at = t.find('@')?;
@@ -776,12 +703,6 @@ fn raw_entry(t: &str) -> Option<(Range<usize>, Vec<RawField>, usize)> {
     Some((kind, fields, last_end))
 }
 
-/// `entry` (one entry's text, as in the library) with what differs between
-/// `old` and `new` written into it, and `extras` (BibTeX values) set.
-/// Fields that didn't change keep their text exactly, including the
-/// fields Quire reads more coarsely than BibTeX has them (`series`, a full
-/// `date`, `school`, braces that protect case). `None` when the entry
-/// can't be read field by field.
 fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String, String)]) -> Option<String> {
     let (kind, fields, last_end) = raw_entry(entry)?;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
@@ -817,7 +738,6 @@ fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String,
     if old.year != new.year && !new.year.is_empty() {
         match (find(&["year"]), find(&["date"])) {
             (Some(f), _) => edits.push((f.value.clone(), braced(&new.year))),
-            // A full date keeps its month and day.
             (None, Some(f)) if !old.year.is_empty() && entry[f.value.clone()].contains(&old.year) => {
                 edits.push((f.value.clone(), entry[f.value.clone()].replacen(&old.year, &new.year, 1)));
             }
@@ -849,15 +769,10 @@ fn patch_entry(entry: &str, old: &Reference, new: &Reference, extras: &[(String,
     Some(out)
 }
 
-/// The library file's text after an import: updated entries patched in
-/// place (only the fields that changed are rewritten), new ones appended.
-/// Everything else stays as written.
 pub fn apply_import(library_text: &str, plan: &ImportPlan) -> String {
     let spans = bib_spans(library_text);
     let before: HashMap<String, Reference> =
         parse_bibtex(library_text).unwrap_or_default().into_iter().map(|r| (r.key.clone(), r)).collect();
-    // Read the whole file once (an entry alone may use the file's @string macros).
-    // Fields Quire doesn't read stay: the library's, then the import's over them.
     let kept = other_fields(library_text);
     let extra_for = |key: &str| {
         let mut v: Vec<(String, String)> = kept.get(key).cloned().unwrap_or_default();
@@ -899,18 +814,11 @@ pub fn apply_import(library_text: &str, plan: &ImportPlan) -> String {
     out
 }
 
-// ---------------------------------------------------------------- vault prefs
-
-/// `[citations]` in `.quire/shared/vault.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CitationPrefs {
-    /// Library files, vault paths (`references.bib`); a string or a list.
     pub library: Files,
-    /// The PDF export's style: `apa`, `chicago-author-date` or `ieee`.
     pub style: String,
-    /// A BibTeX or CSL-JSON file outside the vault to merge in when it
-    /// changes (`~` is the home folder).
     pub watch: String,
     #[serde(flatten)]
     pub other: toml::Table,
@@ -935,10 +843,8 @@ impl Files {
     }
 }
 
-/// The styles the PDF export knows (Typst's built-in CSL styles), with labels.
 pub const STYLES: [(&str, &str); 3] = [("apa", "APA"), ("chicago-author-date", "Chicago (author-date)"), ("ieee", "IEEE")];
 
-/// The default library file.
 pub const DEFAULT_LIBRARY: &str = "references.bib";
 
 impl CitationPrefs {
@@ -946,14 +852,12 @@ impl CitationPrefs {
         VaultPrefs::load(vault).section("citations")
     }
 
-    /// The library files that exist (the default one when none is named).
     pub fn library_files(&self, vault: &Vault) -> Vec<NotePath> {
         let named = self.library.list();
         let names = if named.is_empty() { vec![DEFAULT_LIBRARY.to_string()] } else { named };
         names.iter().map(|n| NotePath::new(n.trim().trim_start_matches("./"))).filter(|p| vault.exists(p)).collect()
     }
 
-    /// Where imports go: the first named library file (or the default).
     pub fn import_target(&self) -> NotePath {
         NotePath::new(self.library.list().first().map_or(DEFAULT_LIBRARY, String::as_str).trim().trim_start_matches("./"))
     }
@@ -962,7 +866,6 @@ impl CitationPrefs {
         STYLES.iter().find(|(id, _)| *id == self.style).map_or("apa", |(id, _)| id)
     }
 
-    /// The watched file as a path on this computer.
     pub fn watch_path(&self) -> Option<PathBuf> {
         let w = self.watch.trim();
         if w.is_empty() {
@@ -975,7 +878,6 @@ impl CitationPrefs {
     }
 }
 
-/// Change `[citations]` (style, library, watch) in the vault's prefs.
 pub fn save_prefs(ws: &mut Workspace, f: impl FnOnce(&mut CitationPrefs)) -> Result<(), String> {
     let vault = ws.vault.clone().ok_or("No vault is open")?;
     let mut prefs = VaultPrefs::load(&vault);
@@ -991,23 +893,16 @@ pub fn save_prefs(ws: &mut Workspace, f: impl FnOnce(&mut CitationPrefs)) -> Res
     Ok(())
 }
 
-// ---------------------------------------------------------------- state
-
-/// The library being read off the UI thread.
 type Loading = Receiver<Library>;
 
-/// State for this feature.
 #[derive(Default)]
 pub struct CitationsState {
     pub library: Arc<Library>,
     pub prefs: CitationPrefs,
     loading: Option<Loading>,
-    /// The watched file's last modification time we merged.
     watched: Option<SystemTime>,
     next_watch_check: Option<Instant>,
-    /// A pending import (dry run done, waiting for the person).
     pub import: Option<PendingImport>,
-    /// Read the library on the next tick (the vault is set after `vault_opened`).
     needs_load: bool,
 }
 
@@ -1017,16 +912,13 @@ impl std::fmt::Debug for CitationsState {
     }
 }
 
-/// An import waiting for confirmation.
 #[derive(Debug, Clone)]
 pub struct PendingImport {
-    /// What was chosen (a file name, for the dialog).
     pub from: String,
     pub target: NotePath,
     pub plan: ImportPlan,
 }
 
-/// How often the watched file is checked.
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 
 fn read_library(vault: &Vault, prefs: &CitationPrefs) -> Library {
@@ -1045,7 +937,6 @@ fn read_library(vault: &Vault, prefs: &CitationPrefs) -> Library {
     Library::new(refs, files, problems)
 }
 
-/// Read the library again (off the UI thread).
 pub fn reload(ws: &mut Workspace) {
     let Some(vault) = ws.vault.clone() else { return };
     let prefs = CitationPrefs::load(&vault);
@@ -1065,7 +956,6 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
     ws.features.citations.next_watch_check = Some(Instant::now() + WATCH_EVERY);
 }
 
-/// A file changed: re-read the library when it is one of its files (or the prefs).
 pub(crate) fn file_changed(ws: &mut Workspace, path: &NotePath) {
     let st = &ws.features.citations;
     let ours = st.library.files.contains(path)
@@ -1082,7 +972,6 @@ impl CitationPrefs {
     }
 }
 
-/// Per-frame work: a finished load, the watched file.
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     if std::mem::take(&mut ws.features.citations.needs_load) {
         reload(ws);
@@ -1107,13 +996,11 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     if ws.features.citations.prefs.watch.trim().is_empty() { None } else { ws.features.citations.next_watch_check }
 }
 
-/// Merge the watched file into the library when it changed since last time.
 fn check_watched(ws: &mut Workspace) -> bool {
     let Some(path) = ws.features.citations.prefs.watch_path() else { return false };
     let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return false };
     let last = ws.features.citations.watched;
     ws.features.citations.watched = Some(modified);
-    // The first look only records the time, unless the library is empty.
     if last == Some(modified) || (last.is_none() && !ws.features.citations.library.is_empty()) {
         return false;
     }
@@ -1136,8 +1023,6 @@ fn check_watched(ws: &mut Workspace) -> bool {
     true
 }
 
-/// Merge `incoming` into `target` now. Returns what was done.
-/// `extras` are the incoming entries' other fields ([`other_fields`]).
 pub(crate) fn import_now(
     ws: &mut Workspace,
     target: &NotePath,
@@ -1157,7 +1042,6 @@ pub(crate) fn import_now(
     Ok(plan)
 }
 
-/// Read a file to import and work out the dry run (the dialog shows it).
 pub fn prepare_import(ws: &mut Workspace, path: &std::path::Path) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
     let incoming = parse_any(&text)?;
@@ -1174,13 +1058,11 @@ pub fn prepare_import(ws: &mut Workspace, path: &std::path::Path) -> Result<(), 
     Ok(())
 }
 
-/// Do the pending import.
 pub fn confirm_import(ws: &mut Workspace) -> Result<String, String> {
     let p = ws.features.citations.import.take().ok_or("Nothing to import")?;
     let mut incoming = p.plan.added.clone();
     incoming.extend(p.plan.updated.iter().cloned());
     let mut done = import_now(ws, &p.target, incoming, p.plan.extras)?;
-    // Only the new and changed works were merged; count the rest as the dry run did.
     done.unchanged += p.plan.unchanged;
     if ws.features.citations.prefs.library.list().is_empty() && p.target.as_str() != DEFAULT_LIBRARY {
         let t = p.target.as_str().to_string();
@@ -1189,10 +1071,6 @@ pub fn confirm_import(ws: &mut Workspace) -> Result<String, String> {
     Ok(format!("Imported into {}: {}", p.target, done.summary()))
 }
 
-// ---------------------------------------------------------------- rendering
-
-/// `src` with known `[@key]` citations rendered author-date and a reference
-/// list, for preview, HTML export and publish. Unchanged without a library.
 pub fn render_source(ws: &Workspace, src: &str) -> String {
     let lib = &ws.features.citations.library;
     if lib.is_empty() || !src.contains('@') {
@@ -1201,17 +1079,14 @@ pub fn render_source(ws: &Workspace, src: &str) -> String {
     cite::render(src, lib.as_ref())
 }
 
-/// The library of a vault (read now; for publish and exports).
 pub fn vault_library(vault: &Vault) -> Library {
     read_library(vault, &CitationPrefs::load(vault))
 }
 
-/// `src` rendered with `lib` (see [`render_source`]).
 pub fn render_with<'a>(lib: &Library, src: &'a str) -> std::borrow::Cow<'a, str> {
     if lib.is_empty() || !src.contains('@') { std::borrow::Cow::Borrowed(src) } else { std::borrow::Cow::Owned(cite::render(src, lib)) }
 }
 
-/// The same for a vault without a workspace (CLI export, publish jobs).
 pub fn render_with_vault(vault: &Vault, src: &str) -> String {
     if !src.contains('@') {
         return src.to_string();
@@ -1220,9 +1095,6 @@ pub fn render_with_vault(vault: &Vault, src: &str) -> String {
     if lib.is_empty() { src.to_string() } else { cite::render(src, &lib) }
 }
 
-/// The note's Markdown for the PDF export, with each known citation
-/// replaced by a placeholder, and the bibliography Typst gets (only the
-/// works cited, the style from `[citations] style`).
 #[cfg(feature = "typeset")]
 pub fn for_pdf(vault: &Vault, src: &str) -> (String, Option<quire_typeset::Bibliography>) {
     use quire_typeset::{BibCite, CiteForm};
@@ -1276,14 +1148,10 @@ pub fn for_pdf(vault: &Vault, src: &str) -> (String, Option<quire_typeset::Bibli
     (out, Some(quire_typeset::Bibliography { bibtex, style: prefs.style().to_string(), cites }))
 }
 
-// ---------------------------------------------------------------- in the editor
-
-/// The citation under the caret of the active note, and the reference.
 pub fn at_caret(ws: &Workspace) -> Option<(cite::Citation, Option<Reference>)> {
     let doc = ws.active_doc()?;
     let byte = doc.buffer().char_to_byte(doc.selection().head);
     let text = doc.text();
-    // Look only at the caret's line (fast on big notes).
     let start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
     let end = text[byte..].find('\n').map_or(text.len(), |i| byte + i);
     let c = cite::at(&text[start..end], byte - start)?;
@@ -1292,9 +1160,6 @@ pub fn at_caret(ws: &Workspace) -> Option<(cite::Citation, Option<Reference>)> {
     Some((c, r))
 }
 
-/// The full references of the citation at `byte` of `line` (a line of a
-/// note), one per line, for a hover tooltip. `None` when there is no
-/// citation there or none of its works is in the library.
 pub fn hover_text(ws: &Workspace, line: &str, byte: usize) -> Option<String> {
     let c = cite::at(line, byte)?;
     let lib = &ws.features.citations.library;
@@ -1303,16 +1168,12 @@ pub fn hover_text(ws: &Workspace, line: &str, byte: usize) -> Option<String> {
     (!refs.is_empty()).then(|| refs.join("\n"))
 }
 
-/// Open what a citation points at: the work's PDF in the vault when its
-/// `file` field names one, else its entry in the library file. Returns
-/// false when there is no known citation at the caret.
 pub fn follow_at_caret(ws: &mut Workspace) -> bool {
     let Some((_, Some(r))) = at_caret(ws) else { return false };
     open_reference(ws, &r);
     true
 }
 
-/// Open a reference's PDF or library entry.
 pub fn open_reference(ws: &mut Workspace, r: &Reference) {
     if let Some(name) = r.pdf_name()
         && let Some(p) = ws.vault.as_ref().and_then(|v| v.resolve_file(&name))
@@ -1333,13 +1194,11 @@ pub fn open_reference(ws: &mut Workspace, r: &Reference) {
     }
 }
 
-/// `[@` completion: references matching what's typed after `@`.
 pub fn suggestions(ws: &Workspace, before: &str) -> Option<(usize, String, Vec<crate::suggest::SuggestItem>)> {
     let lib = &ws.features.citations.library;
     if lib.is_empty() {
         return None;
     }
-    // The `@` that starts the key being typed, inside `[` … (no `]` yet).
     let open = before.rfind('[')?;
     let inside = &before[open + 1..];
     if inside.contains(']') || inside.contains("[[") {
@@ -1455,7 +1314,6 @@ mod tests {
         assert!(out.contains("@book{knuth1,\n  author = {Donald E. Knuth}"), "untouched entries keep their text");
         assert!(out.contains("  abstract = {On the {Engine}.},\n}"), "fields Quire doesn't read stay: {out}");
         assert_eq!(ada.volume, "3", "what the import leaves out stays");
-        // BibTeX brings its other fields along.
         let bib = "@book{new2, author = {Liskov, Barbara}, title = {Abstraction}, year = {1986}, isbn = {0-262-12112-3}}";
         let mut plan = plan_import(&out, parse_any(bib).unwrap());
         plan.extras = other_fields(bib);
@@ -1496,8 +1354,6 @@ mod tests {
         assert!(out.contains("  pages = {1-9}"), "{out}");
         let back = parse_bibtex(&out).unwrap();
         assert_eq!(back[0].authors, [Name { family: "World Health Organization".into(), given: String::new() }]);
-        // A new year changes only the year of a full date; a changed author
-        // without a given name stays one name; added entries too.
         let mut newer = back[0].clone();
         newer.year = "2021".into();
         newer.authors = vec![Name { family: "United Nations".into(), given: String::new() }];
@@ -1508,7 +1364,6 @@ mod tests {
         newer.key = "k2".into();
         let added = to_bibtex(&newer);
         assert!(added.contains("author = {{United Nations}}"), "{added}");
-        // Case-protecting braces survive a regenerated value.
         assert_eq!(bib_value("The {DNA}"), "The {DNA}");
         assert_eq!(bib_value("odd } brace"), "odd  brace");
     }
@@ -1551,15 +1406,12 @@ mod tests {
         assert!(text.contains("References"), "{text}");
         assert!(text.contains("Lovelace") && text.contains("1843"), "{text}");
         assert!(text.contains("Literate Programming"), "{text}");
-        // A bibliography Typst can't read still gives a PDF, with the citations as text.
         std::fs::write(dir.path().join("references.bib"), "@article{ada, title = {Notes}, author = {Lovelace, Ada}, year = {18x3}}\n")
             .unwrap();
         let path = crate::export_pdf::export_pdf(&v, "Engines", "Cited [@ada].", &out).unwrap();
         assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
     }
 
-    /// A `.bib` file with braces nested 100,000 deep is an error or a result,
-    /// never a stack overflow (the thread has an ordinary 2 MiB stack).
     #[test]
     fn bibtex_nested_100000_deep_does_not_overflow_the_stack() {
         let n = 100_000;
@@ -1575,7 +1427,6 @@ mod tests {
                     assert!(parse_bibtex(&t).is_err());
                     assert!(other_fields(&t).is_empty());
                 }
-                // Ordinary nesting is unchanged.
                 assert!(parse_bibtex("@article{k, title = {A {B {C}} d}, author = {Xx, Y}}").is_ok());
             })
             .unwrap()

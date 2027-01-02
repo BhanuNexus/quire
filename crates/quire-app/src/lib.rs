@@ -1,9 +1,6 @@
 #![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Application layer. Frontends render [`Workspace`] state and send it
-//! [`Command`]s; nothing here knows which UI toolkit is in use.
-
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
 pub mod agent_state;
@@ -32,7 +29,6 @@ mod dropped;
 pub mod export_pdf;
 pub mod features;
 pub mod find;
-// 0.11 editor: formatting commands on every cursor, and the shortcuts in effect.
 mod find_state;
 pub mod format_cmds;
 pub mod geo;
@@ -41,11 +37,9 @@ pub mod git_trust;
 pub mod graph;
 pub mod handoff;
 pub mod history_ops;
-// 0.12 switching tools: imports with a record, and the Markdown linter's app side.
 pub mod import_run;
 pub mod jobs;
 pub mod keymap;
-// 0.12: typed links and hierarchy.
 pub mod known_vaults;
 pub mod link_preview;
 pub mod links_state;
@@ -92,7 +86,6 @@ pub use session::Session;
 pub use settings::{Settings, Theme};
 pub use workspace::{Notice, NoticeLevel, Workspace};
 
-// Re-export the layers below so frontends need one dependency.
 pub use quire_agent as agent;
 pub use quire_index as index;
 pub use quire_intel as intel;
@@ -101,7 +94,6 @@ pub use quire_plan as plan;
 pub use quire_text as text;
 pub use quire_vault as vault;
 
-/// Local, human-readable time for a Unix-millisecond timestamp.
 pub fn local_time_fmt(ms: i64) -> String {
     quire_base::dates::fmt_local_ms(ms, "%Y-%m-%d %H:%M").unwrap_or_default()
 }

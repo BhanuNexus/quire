@@ -1,28 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The shortcuts in effect (0.11): each command's defaults from
-//! [`COMMANDS`], replaced where Settings → Commands says so, plus macros.
-//!
-//! Conflicts are checked for every platform, because settings are often
-//! copied between computers: the same keys can be taken by another
-//! command, kept by the system (⌘Q on macOS, Alt+F4 on Windows), or typed
-//! as a character (Ctrl+Alt is `AltGr` on Windows, Option types characters
-//! on macOS).
 
 use crate::commands::{COMMANDS, Command, KeyCombo};
 use crate::settings::commands::{CommandSettings, macro_id};
 
-/// What a shortcut, a toolbar button or a pinned palette entry runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Action {
     Command(Command),
-    /// A macro, by name.
     Macro(String),
 }
 
 impl Action {
-    /// From a settings id: `"Bold"` or `"macro:Tidy"`. `None` for ids this
-    /// version doesn't know.
     pub fn from_id(id: &str) -> Option<Self> {
         match id.strip_prefix("macro:") {
             Some(name) => Some(Self::Macro(name.to_string())),
@@ -37,7 +25,6 @@ impl Action {
         }
     }
 
-    /// What people see: the command's title or "Macro: name".
     pub fn title(&self) -> String {
         match self {
             Self::Command(c) => c.info().title.to_string(),
@@ -46,7 +33,6 @@ impl Action {
     }
 }
 
-/// The platforms whose shortcuts are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Windows,
@@ -76,23 +62,15 @@ impl Platform {
     }
 }
 
-/// Why a shortcut may not work as hoped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
-    /// Another command or macro has the same keys (on every platform).
     Taken(Action),
-    /// The system or the text field keeps these keys on this platform.
     Reserved { platform: Platform, why: &'static str },
-    /// Ctrl+Alt is `AltGr` on Windows: on keyboards where `AltGr` with this key
-    /// types a character, typing wins.
     AltGr,
-    /// Option with a letter, digit or sign types a character on macOS;
-    /// the shortcut still runs, and the character is dropped.
     MacOption,
 }
 
 impl Conflict {
-    /// One sentence for Settings.
     pub fn describe(&self) -> String {
         match self {
             Self::Taken(a) => format!("Also the shortcut of “{}”", a.title().trim_end_matches('…')),
@@ -102,13 +80,11 @@ impl Conflict {
         }
     }
 
-    /// Whether the shortcut can't work at all (as opposed to a warning).
     pub const fn blocks(&self) -> bool {
         matches!(self, Self::Taken(_) | Self::Reserved { .. })
     }
 }
 
-/// Keys the system or every text field keeps, per platform.
 fn reserved(k: &KeyCombo, p: Platform) -> Option<&'static str> {
     let plain_cmd = k.cmd && !k.alt && !k.shift;
     match (p, k.key) {
@@ -133,7 +109,6 @@ fn reserved(k: &KeyCombo, p: Platform) -> Option<&'static str> {
     }
 }
 
-/// Keys that type a character with Option (macOS) or `AltGr` (Windows).
 fn types_with_alt(key: &str) -> bool {
     key.len() == 1
         || matches!(
@@ -154,9 +129,6 @@ fn types_with_alt(key: &str) -> bool {
         )
 }
 
-/// Defaults that differ on one platform, because the old key can't fire there
-/// (the system keeps it) and the new one can. `old` is what every other
-/// platform still has. Quire 0.14.
 struct Moved {
     command: Command,
     platform: Platform,
@@ -169,10 +141,6 @@ const fn combo(cmd: bool, shift: bool, alt: bool, key: &'static str) -> KeyCombo
 }
 
 const MOVED: &[Moved] = &[
-    // ⌘Tab and ⌘` switch apps and windows. ⌘⌥→ and ⌘⌥← are next and previous
-    // tab in Safari and Chrome. The real Control key (Ctrl+Tab, as browsers
-    // use it on macOS) can't be written: a `KeyCombo` has one modifier for
-    // Ctrl and ⌘, and ⌘⇧[ is taken by folding.
     Moved {
         command: Command::NextTab,
         platform: Platform::Mac,
@@ -185,21 +153,18 @@ const MOVED: &[Moved] = &[
         old: combo(true, true, false, "Tab"),
         new: combo(true, false, true, "ArrowLeft"),
     },
-    // ⇧⌘C: C for code (⌘⇧` also switches windows).
     Moved {
         command: Command::InlineCode,
         platform: Platform::Mac,
         old: combo(true, false, false, "Backtick"),
         new: combo(true, true, false, "C"),
     },
-    // ⌘H hides the app. ⌘R pairs with ⌘⇧R, replace in all notes, as ⌘F does with ⌘⇧F.
     Moved {
         command: Command::FindReplace,
         platform: Platform::Mac,
         old: combo(true, false, false, "H"),
         new: combo(true, false, false, "R"),
     },
-    // Ctrl+Alt+arrows switch workspaces on GNOME, KDE and others.
     Moved {
         command: Command::AddCursorAbove,
         platform: Platform::Linux,
@@ -214,13 +179,10 @@ const MOVED: &[Moved] = &[
     },
 ];
 
-/// `k` as `command` has it on `platform`: the platform's own default where
-/// `k` is the old one that can't fire there.
 fn on_platform(command: Command, k: KeyCombo, platform: Platform) -> KeyCombo {
     MOVED.iter().find(|m| m.command == command && m.platform == platform && same_keys(&m.old, &k)).map_or(k, |m| m.new)
 }
 
-/// Every shortcut in effect.
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     bindings: Vec<(KeyCombo, Action)>,
@@ -231,12 +193,6 @@ impl Keymap {
         Self::for_platform(settings, Platform::current())
     }
 
-    /// The shortcuts in effect on `platform`. A stored list (settings.toml
-    /// keeps only what a person changed, but Settings also writes a command's
-    /// own defaults into it when they add a key beside them or another
-    /// command takes one) that has the old default of a `MOVED` row gets the
-    /// platform's default in its place: that key never fired there. Keys a
-    /// person chose themselves are used as they are.
     pub fn for_platform(settings: &CommandSettings, platform: Platform) -> Self {
         let mut bindings = Vec::new();
         for info in COMMANDS {
@@ -265,7 +221,6 @@ impl Keymap {
         &self.bindings
     }
 
-    /// The keys of `action`, first is the one to show.
     pub fn keys(&self, action: &Action) -> Vec<KeyCombo> {
         self.bindings.iter().filter(|(_, a)| a == action).map(|(k, _)| *k).collect()
     }
@@ -274,12 +229,10 @@ impl Keymap {
         self.keys(&Action::Command(cmd))
     }
 
-    /// The first shortcut of `cmd` as the platform writes it, or "".
     pub fn label(&self, cmd: Command, mac: bool) -> String {
         self.keys_of(cmd).first().map_or_default(|k| k.label(mac))
     }
 
-    /// What may stop `combo` from working for `action`.
     pub fn conflicts(&self, combo: &KeyCombo, action: &Action) -> Vec<Conflict> {
         let mut out: Vec<Conflict> =
             self.bindings.iter().filter(|(k, a)| a != action && same_keys(k, combo)).map(|(_, a)| Conflict::Taken(a.clone())).collect();
@@ -298,7 +251,6 @@ impl Keymap {
         out
     }
 
-    /// Every shortcut that is taken twice: (keys, the actions).
     pub fn duplicates(&self) -> Vec<(KeyCombo, Vec<Action>)> {
         let mut out: Vec<(KeyCombo, Vec<Action>)> = Vec::new();
         for (k, a) in &self.bindings {
@@ -313,13 +265,10 @@ impl Keymap {
     }
 }
 
-/// Keys equal on every platform (Ctrl is ⌘ on macOS for both).
 fn same_keys(a: &KeyCombo, b: &KeyCombo) -> bool {
     a.cmd == b.cmd && a.alt == b.alt && a.shift == b.shift && a.key == b.key
 }
 
-/// Set the shortcuts of `action` (replacing its defaults). `None` puts the
-/// defaults back.
 pub fn set_keys(settings: &mut CommandSettings, action: &Action, keys: Option<&[KeyCombo]>) {
     let id = action.id();
     match keys {
@@ -332,7 +281,6 @@ pub fn set_keys(settings: &mut CommandSettings, action: &Action, keys: Option<&[
     }
 }
 
-/// Whether `action`'s shortcuts differ from the defaults.
 pub fn is_customized(settings: &CommandSettings, action: &Action) -> bool {
     settings.keys.contains_key(&action.id())
 }
@@ -362,7 +310,6 @@ mod tests {
         set_keys(&mut s, &Action::Command(Command::Bold), None);
         assert_eq!(Keymap::new(&s).label(Command::Bold, true), "⌘B", "reset");
         assert!(!is_customized(&s, &Action::Command(Command::Bold)));
-        // Unknown and unreadable entries are skipped, not fatal.
         s.keys.insert("FutureCommand".into(), vec!["F8".into()]);
         s.keys.insert("Save".into(), vec!["Ctrl+Nope".into(), "Ctrl+Alt+S".into()]);
         assert_eq!(Keymap::new(&s).keys_of(Command::Save), vec![k("Ctrl+Alt+S")]);
@@ -384,24 +331,9 @@ mod tests {
         assert!(km.duplicates().is_empty(), "the defaults have no duplicates");
     }
 
-    /// Every built-in default shortcut, checked by the same checker Settings
-    /// uses for a person's own keys, for all three platforms at once.
-    ///
-    /// No default may be blocked on the platform that has it (taken by another
-    /// command or kept by the system): where a key can't fire on one platform,
-    /// that platform gets its own default (`MOVED`). The warnings below were
-    /// already flagged when this test was written (0.14): each is listed with
-    /// what the checker says. Any other default must have no conflict at all,
-    /// so a new command's default key fails here unless it works everywhere.
-    /// A listed default that no longer has that conflict fails too: take its
-    /// row out.
     #[test]
     fn every_default_shortcut_passes_the_conflict_checker() {
         use Command as C;
-        // (command, keys, what the checker says).
-        // Warnings: the shortcut works, but where AltGr (Windows) or Option
-        // (macOS) with the key types a character, the app lets typing win
-        // (`altgr_typed`) or drops the character.
         let warned: &[(Command, &str, &str)] = &[
             (C::DailyNote, "Alt+D", "Option"),
             (C::Scratchpad, "Alt+S", "Option"),
@@ -436,9 +368,6 @@ mod tests {
             assert!(km.bindings().len() >= 80, "every default of COMMANDS is bound on {at}: {}", km.bindings().len());
             for (combo, action) in km.bindings() {
                 let Action::Command(cmd) = action else { panic!("the defaults bind no macro") };
-                // The checker also reports the keys other platforms keep, for
-                // settings copied between computers; a default only has to work
-                // on the platform that has it.
                 let mut conflicts = km.conflicts(combo, action);
                 conflicts.retain(|c| !matches!(c, Conflict::Reserved { platform: p, .. } if *p != platform));
                 let got: Vec<String> = conflicts.iter().map(said).collect();
@@ -486,18 +415,15 @@ mod tests {
     #[test]
     fn a_stored_old_default_moves_but_a_persons_own_keys_stay() {
         let mut s = CommandSettings::default();
-        // Settings wrote the default beside a key the person added.
         s.keys.insert("FindReplace".into(), vec!["Ctrl+H".into(), "F6".into()]);
         assert_eq!(on(&s, Platform::Mac, Command::FindReplace), vec!["Ctrl+R", "F6"]);
         assert_eq!(on(&s, Platform::Windows, Command::FindReplace), vec!["Ctrl+H", "F6"], "other platforms are untouched");
-        // Rebound, unbound, or bound to something else: as chosen.
         s.keys.insert("FindReplace".into(), vec!["Ctrl+Alt+F".into()]);
         assert_eq!(on(&s, Platform::Mac, Command::FindReplace), vec!["Ctrl+Alt+F"]);
         s.keys.insert("FindReplace".into(), vec![]);
         assert!(on(&s, Platform::Mac, Command::FindReplace).is_empty(), "unbound stays unbound");
         s.keys.insert("AddCursorAbove".into(), vec!["Ctrl+Alt+ArrowUp".into(), "Alt+Shift+ArrowUp".into()]);
         assert_eq!(on(&s, Platform::Linux, Command::AddCursorAbove), vec!["Alt+Shift+ArrowUp"], "no key twice");
-        // A key the person gave another command is theirs.
         let mut t = CommandSettings::default();
         t.keys.insert("Bold".into(), vec!["Ctrl+H".into()]);
         assert_eq!(on(&t, Platform::Mac, Command::Bold), vec!["Ctrl+H"]);

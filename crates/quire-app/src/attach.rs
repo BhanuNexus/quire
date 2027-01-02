@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Attachments: pasted images, dropped files, and resolving embeds to files.
 
 use quire_base::dates;
 use std::cell::RefCell;
@@ -12,19 +11,9 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// Name → path cache for non-note files.
-///
-/// 0.12: the vault is listed on a thread of its own, never on the UI
-/// thread, and not at all before the first frame (the app opens its
-/// startup vault deferred): with 10,000 notes the listing was one of the
-/// two walks of the vault before the first frame. Until the first list
-/// arrives, embeds don't resolve and the Files tab shows only notes.
 #[derive(Default)]
 pub struct FileCache(RefCell<FileList>);
 
-/// The vault's files that aren't notes: by lowercase name and path, as
-/// stored (`Journal/photo.jpg.qenc` too, which the sidebar lists); and the
-/// files of locked folders by their plain names, for embeds (0.12).
 #[derive(Default)]
 struct FileMap {
     files: HashMap<String, NotePath>,
@@ -33,33 +22,23 @@ struct FileMap {
 
 #[derive(Default)]
 struct FileList {
-    /// The list and when it was read.
     map: Option<(Instant, std::rc::Rc<FileMap>)>,
-    /// A file came or went: read the list again (the old one stays until then).
     stale: bool,
-    /// A listing on its way.
     pending: Option<crossbeam_channel::Receiver<FileMap>>,
 }
 
 impl FileCache {
-    /// Read the list again (a file was just added or removed).
     pub(crate) fn clear(&self) {
         self.0.borrow_mut().stale = true;
     }
 }
 
-/// Where an embed's file is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachmentSource {
-    /// A plain file on disk.
     File(PathBuf),
-    /// A file of a locked folder (stored encrypted, `X.qenc`): its bytes come
-    /// only from memory, through [`Workspace::read_locked_attachment`],
-    /// while the folder is unlocked (0.12).
     Locked(NotePath),
 }
 
-/// List the vault's files that aren't notes ([`FileMap`]).
 fn list_files(vault: &quire_vault::Vault) -> FileMap {
     let mut map = FileMap::default();
     for p in vault.storage().list().unwrap_or_default() {
@@ -83,7 +62,6 @@ pub fn is_image(name: &str) -> bool {
         || quire_canvas::excalidraw::is_drawing(name)
 }
 
-/// Encode straight RGBA8 pixels as PNG.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
@@ -96,7 +74,6 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// The embed target if `line` is just an image embed (`![[x.png]]` or `![](x.png)`).
 pub fn image_embed(line: &str) -> Option<&str> {
     let t = line.trim();
     let target = match t.strip_prefix("![[").and_then(|r| r.strip_suffix("]]")) {
@@ -116,11 +93,6 @@ impl Workspace {
         self.insert_text(&t);
     }
 
-    /// Where a picture or file for the active note goes: `Ok(None)` the
-    /// vault's attachments folder; `Ok(Some(folder))` (0.12) the note is in
-    /// locked folder `folder`, unlocked, so it goes into that folder's own
-    /// attachments subfolder, encrypted; `Err(())` the folder is locked
-    /// (refused, with the reason): it would be stored unencrypted.
     fn attachment_folder(&mut self) -> Result<Option<String>, ()> {
         let Some(path) = self.active_doc().and_then(|d| d.path.clone()) else { return Ok(None) };
         let Some(f) = self.vault.as_ref().and_then(|v| v.locked_folder(&path)) else { return Ok(None) };
@@ -131,7 +103,6 @@ impl Workspace {
         Err(())
     }
 
-    /// Store an attachment for the active note ([`Self::attachment_folder`]).
     fn store_attachment(&self, folder: Option<&str>, name: &str, bytes: &[u8]) -> quire_vault::Result<NotePath> {
         let vault = self.vault.as_ref().ok_or_else(|| quire_vault::VaultError::NotFound("no vault is open".into()))?;
         match folder {
@@ -140,7 +111,6 @@ impl Workspace {
         }
     }
 
-    /// Save a pasted image (straight RGBA8) and embed it at the caret.
     pub fn paste_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> Option<NotePath> {
         self.vault.as_ref()?;
         self.active_doc()?;
@@ -167,7 +137,6 @@ impl Workspace {
         }
     }
 
-    /// Bring dropped files into the vault and link them at the caret.
     pub fn import_files(&mut self, files: &[PathBuf]) -> usize {
         let Some(vault) = self.vault.clone() else { return 0 };
         let Ok(folder) = self.attachment_folder() else { return 0 };
@@ -184,7 +153,6 @@ impl Workspace {
                 None => match std::fs::read(f) {
                     Ok(bytes) if is_md => {
                         let title = name.trim_end_matches(".md");
-                        // Into the locked folder of a locked note (encrypted there).
                         match vault.create_note(folder.as_deref().unwrap_or(""), title, &String::from_utf8_lossy(&bytes)) {
                             Ok(p) => {
                                 self.index.upsert(p.clone(), String::from_utf8_lossy(&bytes).into_owned());
@@ -223,9 +191,6 @@ impl Workspace {
         n
     }
 
-    /// List the vault's files that aren't notes again (on another thread)
-    /// when a file came or went, or the list is older than a minute (5 s
-    /// without a watcher). Never before the deferred start of a vault.
     pub(crate) fn refresh_file_cache(&self) {
         let Some(vault) = self.vault.as_ref() else { return };
         let mut c = self.file_cache.0.borrow_mut();
@@ -241,7 +206,6 @@ impl Workspace {
             return;
         }
         c.stale = false;
-        // Unit tests read the list at once; the app never waits for it.
         if cfg!(test) {
             c.map = Some((Instant::now(), std::rc::Rc::new(list_files(vault))));
             return;
@@ -257,19 +221,15 @@ impl Workspace {
         }
     }
 
-    /// Whether a listing of the vault's files is on its way (the app repaints).
     pub(crate) fn file_list_pending(&self) -> bool {
         self.file_cache.0.borrow().pending.is_some()
     }
 
-    /// The list of the vault's files that aren't notes, as last read.
     fn file_map(&self) -> Option<std::rc::Rc<FileMap>> {
         self.refresh_file_cache();
         self.file_cache.0.borrow().map.as_ref().map(|(_, m)| std::rc::Rc::clone(m))
     }
 
-    /// The vault's files that aren't notes (attachments, `.base`, `.canvas`,
-    /// `.pdf`), sorted; listed again every few seconds.
     pub fn other_files(&self) -> Vec<NotePath> {
         let mut v: Vec<NotePath> = self.file_map().map_or_default(|m| m.files.values().cloned().collect());
         v.sort();
@@ -277,14 +237,12 @@ impl Workspace {
         v
     }
 
-    /// The file an embed points to (`photo.jpg`, `attachments/photo.jpg`).
     fn embed_target(&self, target: &str) -> Option<NotePath> {
         let map = self.file_map();
         let key = quire_markdown::extract::internal_target(target).0.to_lowercase();
         let key = if key.is_empty() { target.to_lowercase() } else { key };
         let get = |m: &HashMap<String, NotePath>| m.get(&key).or_else(|| m.get(&target.to_lowercase())).cloned();
         let found = map.as_ref().and_then(|m| get(&m.files).or_else(|| get(&m.locked)));
-        // `![[Plan.excalidraw]]` is the note `Plan.excalidraw.md`.
         match found {
             Some(f) => Some(f),
             None if quire_canvas::excalidraw::is_drawing(target) => self.index.read().resolve(target.trim_end_matches(".md"), None),
@@ -292,9 +250,6 @@ impl Workspace {
         }
     }
 
-    /// Absolute path of the file an embed points to, for image display.
-    /// `None` for a file of a locked folder: it is never read from disk as
-    /// it is ([`Self::attachment_source`]).
     pub fn attachment_path(&self, target: &str) -> Option<PathBuf> {
         match self.attachment_source(target)? {
             AttachmentSource::File(p) => Some(p),
@@ -302,8 +257,6 @@ impl Workspace {
         }
     }
 
-    /// Where the file an embed points to is: on disk, or encrypted in a
-    /// locked folder (0.12).
     pub fn attachment_source(&self, target: &str) -> Option<AttachmentSource> {
         let vault = self.vault.as_ref()?;
         let found = self.embed_target(target)?;
@@ -313,8 +266,6 @@ impl Workspace {
         vault.storage().absolute(&found).map(AttachmentSource::File)
     }
 
-    /// The decrypted bytes of a file of a locked folder, while the folder is
-    /// unlocked (memory only; `None` while it is locked).
     pub fn read_locked_attachment(&self, p: &NotePath) -> Option<Vec<u8>> {
         if !self.in_unlocked_folder(p) {
             return None;

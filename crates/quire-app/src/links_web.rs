@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Typed links as HTML (0.13): the breadcrumbs trail, "Links by type" and
-//! a hierarchy tree, for the web app of `quire-cli serve` and for
-//! published sites. Server-rendered, no script, every text escaped.
-//!
-//! One rule above all: **the reader sees only what `href` gives a URL**. A
-//! note `href` answers `None` for (a hidden folder, a locked folder, an
-//! unpublished note) appears nowhere: not as a link, not as a title, not in
-//! a trail (which stops below it), not as a group or a count. The list of
-//! types in a group comes only from visible notes too.
 
 use std::fmt::Write as _;
 
@@ -18,13 +9,8 @@ use quire_vault::NotePath;
 
 use crate::links_state::{RelGroup, relations_where};
 
-/// A note's URL for this reader; `None` when they may not see the note.
 pub type Href<'a> = &'a dyn Fn(&NotePath) -> Option<String>;
 
-/// Whether some note the reader may see has a hierarchy edge to another.
-///
-/// Asked only of the notes `href` accepts, so hidden notes
-/// can't turn anything on (not even a link to the Hierarchy page).
 pub fn has_visible_hierarchy(ix: &Index, href: Href<'_>) -> bool {
     let rel = ix.relations();
     if !rel.has_hierarchy() {
@@ -34,9 +20,6 @@ pub fn has_visible_hierarchy(ix: &Index, href: Href<'_>) -> bool {
     ix.records().any(|r| keep(&r.path) && rel.of(&r.path).iter().any(|e| e.hier.is_some() && e.visible(&keep)))
 }
 
-/// Whether to show the trail and typed links when nothing says otherwise:
-/// the vault's `[links] trail` (`auto` means when a note the reader may see
-/// has a hierarchy edge).
 pub fn auto_on(ix: &Index, href: Href<'_>) -> bool {
     match ix.link_config().trail {
         TrailMode::On => true,
@@ -49,8 +32,6 @@ fn link(href: &str, title: &str) -> String {
     format!("<a href=\"{}\">{}</a>", escape_html(href), escape_html(title))
 }
 
-/// "Maths › Calculus › Limits", one line per path (at most four), through
-/// visible notes only. Empty when the note has no visible parent.
 pub fn trail_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
     let keep = |q: &NotePath| href(q).is_some();
     let rel = relations_where(&Joined::main_only(ix), p, &keep);
@@ -77,13 +58,10 @@ pub fn trail_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
     out
 }
 
-/// A group's heading for the page: "Parents", "Supports".
 fn heading(g: &RelGroup) -> String {
     g.hier.map_or_else(|| g.label.clone(), |h| h.label().to_string())
 }
 
-/// "Links by type": the note's typed links, grouped (Parents, Children,
-/// Siblings, Previous, Next, then free-form types), to visible notes only.
 pub fn typed_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
     let keep = |q: &NotePath| href(q).is_some();
     let rel = relations_where(&Joined::main_only(ix), p, &keep);
@@ -116,7 +94,6 @@ pub fn typed_html(ix: &Index, p: &NotePath, href: Href<'_>) -> String {
     format!("<section class=\"typed\"><h2>Links by type</h2><dl>{out}</dl></section>")
 }
 
-/// Most notes one hierarchy page lists.
 const TREE_CAP: usize = 3000;
 
 fn walk(
@@ -146,11 +123,6 @@ fn walk(
     out.push_str("</li>");
 }
 
-/// The hierarchy as nested lists.
-///
-/// Top notes are visible notes with visible children and no visible parent.
-/// A note already above it in its branch is shown once more without its
-/// children ("again").
 pub fn hierarchy_html(ix: &Index, href: Href<'_>) -> String {
     let rel = ix.relations();
     let keep = |q: &NotePath| href(q).is_some();
@@ -160,7 +132,6 @@ pub fn hierarchy_html(ix: &Index, href: Href<'_>) -> String {
         v.sort_by_cached_key(|k| (title(k).to_lowercase(), k.clone()));
         v
     };
-    // Whether a note has a visible edge of a kind, without collecting and sorting them.
     let any = |q: &NotePath, h: Hier| rel.of(q).iter().any(|e| e.hier == Some(h) && e.visible(&keep));
     let mut roots: Vec<NotePath> =
         ix.records().map(|r| &r.path).filter(|q| any(q, Hier::Down) && !any(q, Hier::Up) && keep(q)).cloned().collect();
@@ -207,8 +178,6 @@ mod tests {
         format!("Title zz{n}zz")
     }
 
-    /// Notes with random typed links (properties, so they aren't text in a page), tag notes,
-    /// folder notes and list notes. `publish:` is random. Returns files and which are published.
     fn random_vault(seed: u64, n: usize) -> (Vec<(String, String)>, Vec<bool>) {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut published = Vec::new();
@@ -267,8 +236,6 @@ mod tests {
             .collect()
     }
 
-    /// Whatever the links, a published site names no unpublished note, in its trails or its typed links or
-    /// anywhere else, and a trail never passes through one.
     #[test]
     fn published_sites_never_name_unpublished_notes() {
         let mut shown_links = 0;
@@ -301,7 +268,6 @@ mod tests {
         assert!(shown_links > 50, "the test must actually show typed links ({shown_links})");
     }
 
-    /// A hidden list note's neighbour field and the order of its items stay off visible pages.
     #[test]
     fn a_hidden_list_notes_neighbour_edges_are_not_shown() {
         let files = [
@@ -341,8 +307,6 @@ mod tests {
         assert!(!hierarchy_html(&ix, &seen).contains("Mid"));
     }
 
-    /// Cost of the Hierarchy page on 10,000 notes in a tree (fan-out 10). Run by hand:
-    /// `cargo test -p quire-app --lib links_web::tests::hierarchy_timing -- --ignored --nocapture`.
     #[test]
     #[ignore = "timing, run by hand"]
     fn hierarchy_timing() {

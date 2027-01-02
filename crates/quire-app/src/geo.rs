@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The map view's world (0.11): an offline land outline and the pins.
-//!
-//! The outline is Natural Earth's 1:110m land polygons (public domain),
-//! bundled as 21 KB (`assets/README.md`). Nothing is fetched: no tiles, no
-//! network. Pins come from notes' `lat`/`lng` or `location: [lat, lng]`.
 
 use std::sync::OnceLock;
 
@@ -12,7 +7,6 @@ use quire_vault::NotePath;
 
 const LAND: &[u8] = include_bytes!("../assets/ne_110m_land.bin");
 
-/// Land rings as (longitude, latitude) in degrees.
 pub fn land() -> &'static [Vec<(f32, f32)>] {
     static RINGS: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
     RINGS.get_or_init(|| decode(LAND).unwrap_or_default())
@@ -41,12 +35,8 @@ fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
     (at == b.len()).then_some(out)
 }
 
-/// Points and triangle indices.
 pub type Mesh = (Vec<(f32, f32)>, Vec<u32>);
 
-/// The land as triangles (worked out once): points as (longitude,
-/// latitude) and indices, three per triangle. The map's projection is
-/// linear in each, so the triangles stay right on screen.
 pub fn land_mesh() -> &'static Mesh {
     static MESH: OnceLock<Mesh> = OnceLock::new();
     MESH.get_or_init(|| {
@@ -71,7 +61,6 @@ fn cross(o: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
 }
 
-/// Ear clipping of a simple polygon: triangles as indices into `poly`.
 pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
     let n = poly.len();
     if n < 3 {
@@ -105,7 +94,6 @@ pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
             break;
         }
         if !clipped {
-            // Not simple here (a pinch point): fan out what's left.
             guard += 1;
             let first = v[0];
             for w in v[1..].windows(2) {
@@ -120,7 +108,6 @@ pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
     out
 }
 
-/// A note on the map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pin {
     pub path: NotePath,
@@ -129,9 +116,7 @@ pub struct Pin {
     pub lng: f64,
 }
 
-/// The pins of a view's rows (notes without a place are left out).
 pub fn pins(ws: &crate::Workspace, rows: &[quire_index::views::ViewRow]) -> Vec<Pin> {
-    // 0.12: a row may be a note of an unlocked folder.
     let mut out: Vec<Pin> = ws.with_notes(|ix| {
         rows.iter()
             .filter_map(|r| {
@@ -145,8 +130,6 @@ pub fn pins(ws: &crate::Workspace, rows: &[quire_index::views::ViewRow]) -> Vec<
     out
 }
 
-/// The view that shows every pin with a margin: (west, south, east, north)
-/// in degrees; the whole world without pins.
 pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
     if pins.is_empty() {
         return (-180.0, -60.0, 180.0, 85.0);
@@ -158,7 +141,6 @@ pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
         s = s.min(p.lat);
         n = n.max(p.lat);
     }
-    // At least 20° across, and a fifth more on each side.
     let (cx, cy) = (f64::midpoint(w, e), f64::midpoint(s, n));
     let half_w = ((e - w) / 2.0 * 1.4).max(10.0);
     let half_h = ((n - s) / 2.0 * 1.4).max(6.0);
@@ -188,7 +170,6 @@ mod tests {
         let tri: f64 = idx.chunks(3).map(|t| area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]])).sum();
         let rings: f64 = land().iter().map(|r| area(&r[..r.len() - 1])).sum();
         assert!((tri - rings).abs() / rings < 0.01, "{tri} vs {rings}");
-        // A concave L.
         let l = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
         let t = triangulate(&l);
         assert_eq!(t.len(), 4);

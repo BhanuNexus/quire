@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Find & replace state and workspace operations.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -18,20 +17,17 @@ type MatchKey = (DocId, u64, String, FindOptions);
 type MatchCache = RefCell<Option<(MatchKey, Rc<Vec<Range<usize>>>, Option<String>)>>;
 
 pub struct FindState {
-    /// In-note bar.
     pub open: bool,
     pub replace_mode: bool,
     pub query: String,
     pub replacement: String,
     pub opts: FindOptions,
     cache: MatchCache,
-    /// Vault-wide dialog.
     pub vault_open: bool,
     pub vault_query: String,
     pub vault_replacement: String,
     pub vault_opts: FindOptions,
     pub vault_results: Vec<FileMatches>,
-    /// Notes the user un-ticked in the preview.
     pub vault_excluded: BTreeSet<NotePath>,
     pub vault_error: Option<String>,
 }
@@ -43,7 +39,6 @@ impl Default for FindState {
             replace_mode: false,
             query: String::new(),
             replacement: String::new(),
-            // Accents are optional in the find bar (`docs/design/0.9.md` §C.2, "Match accents" off).
             opts: FindOptions::find_bar(),
             cache: MatchCache::default(),
             vault_open: false,
@@ -58,8 +53,6 @@ impl Default for FindState {
 }
 
 impl Workspace {
-    /// Matches (char ranges) of the find query in the active note, plus a
-    /// pattern error if the query is an invalid regex. Cached per revision.
     pub fn find_matches(&self) -> (Rc<Vec<Range<usize>>>, Option<String>) {
         let Some(doc) = self.active_doc() else { return (Rc::default(), None) };
         if !self.find.open || self.find.query.is_empty() {
@@ -80,14 +73,12 @@ impl Workspace {
         (m, e)
     }
 
-    /// Index of the match the selection is on, if any.
     pub fn find_current(&self) -> Option<usize> {
         let sel = self.active_doc()?.selection();
         let (m, _) = self.find_matches();
         m.iter().position(|r| r.start == sel.start() && r.end == sel.end())
     }
 
-    /// Select the next (or previous) match after the caret, wrapping. False if none.
     pub fn find_step(&mut self, backwards: bool) -> bool {
         let (m, _) = self.find_matches();
         let Some(doc) = self.active_doc_mut() else { return false };
@@ -106,7 +97,6 @@ impl Workspace {
         true
     }
 
-    /// Replace the selected match, then move to the next one.
     pub fn replace_current(&mut self) {
         let Some(i) = self.find_current() else {
             self.find_step(false);
@@ -125,7 +115,6 @@ impl Workspace {
         self.find_step(false);
     }
 
-    /// Replace every match in the note as one undoable step.
     pub fn replace_all_in_note(&mut self) -> usize {
         let Ok(re) = compile(&self.find.query, self.find.opts) else { return 0 };
         let (opts, replacement) = (self.find.opts, self.find.replacement.clone());
@@ -139,7 +128,6 @@ impl Workspace {
         n
     }
 
-    /// Current text of every note: open documents win over what's on disk.
     fn note_texts(&self) -> Vec<(NotePath, String)> {
         let ix = self.index.read();
         let mut out: Vec<(NotePath, String)> = ix
@@ -155,7 +143,6 @@ impl Workspace {
         out
     }
 
-    /// Refresh the vault-wide preview.
     pub fn vault_find(&mut self) {
         self.find.vault_results.clear();
         self.find.vault_error = None;
@@ -171,7 +158,6 @@ impl Workspace {
         }
     }
 
-    /// Apply the vault-wide replacement to every ticked note. Returns (notes, matches).
     pub fn vault_replace(&mut self) -> (usize, usize) {
         let Ok(re) = compile(&self.find.vault_query, self.find.vault_opts) else { return (0, 0) };
         let (opts, rep) = (self.find.vault_opts, self.find.vault_replacement.clone());
@@ -180,7 +166,6 @@ impl Workspace {
         let (mut files, mut total) = (0, 0);
         for path in targets {
             if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&path)) {
-                // Open notes get an undoable edit, then save.
                 let doc = &mut self.docs[i];
                 let text = doc.text();
                 let (tx, n) = replace_all(doc.buffer(), &text, &re, &rep, opts);
@@ -196,7 +181,6 @@ impl Workspace {
             {
                 let (out, n) = replace_in_string(&src, &re, &rep, opts);
                 if n > 0 {
-                    // Closed notes get history too, so a vault-wide replace is reversible.
                     let now = crate::history_ops::now_ms();
                     self.history.keep(&vault, &path, &src, now - 1, true);
                     match vault.write(&path, &out) {

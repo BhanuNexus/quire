@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! This device's identity: `<config>/device.toml` (`format`, `id`, `name`).
-//!
-//! The id is random, made once, and never leaves this computer except
-//! inside provenance and ledger records ("Claude Code · Asha's laptop").
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -29,7 +25,6 @@ const fn one() -> u32 {
     1
 }
 
-/// A name for this computer when there is no better one.
 fn default_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .iter()
@@ -37,8 +32,6 @@ fn default_name() -> String {
         .unwrap_or_else(|| "This computer".into())
 }
 
-/// The device in `dir`, created there on first use. An unreadable file is
-/// kept aside and replaced; a file from a newer Quire is used, not rewritten.
 pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
     let path = dir.join(DEVICE_FILE);
     match std::fs::read_to_string(&path).map(|text| toml::from_str::<DeviceFile>(&text)) {
@@ -61,7 +54,6 @@ pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
     d
 }
 
-/// This device. Unit tests get a fresh one that is never written.
 pub fn this_device() -> DeviceInfo {
     static DEVICE: OnceLock<DeviceInfo> = OnceLock::new();
     DEVICE
@@ -84,11 +76,9 @@ mod tests {
         assert_eq!(a, b);
         let text = std::fs::read_to_string(dir.path().join(DEVICE_FILE)).unwrap();
         assert!(text.contains("format = 1") && text.contains(&a.id), "{text}");
-        // A newer file with extra keys is read as it is.
         std::fs::write(dir.path().join(DEVICE_FILE), "format = 2\nid = \"d_X\"\nname = \"Phone\"\nlabel = \"blue\"\n").unwrap();
         assert_eq!(load_or_create_in(dir.path()), DeviceInfo { id: "d_X".into(), name: "Phone".into() });
         assert!(std::fs::read_to_string(dir.path().join(DEVICE_FILE)).unwrap().contains("label"));
-        // A broken one is kept aside.
         std::fs::write(dir.path().join(DEVICE_FILE), "id = [").unwrap();
         let c = load_or_create_in(dir.path());
         assert_ne!(c.id, "d_X");

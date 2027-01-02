@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Every user-visible action. Menus, the command palette and keyboard
-//! shortcuts are all generated from [`COMMANDS`], so nothing can drift.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(clippy::enum_variant_names, reason = "`CommandPalette` is the feature's name")]
 pub enum Command {
-    // Notes
     NewNote,
     NewFromTemplate,
     DailyNote,
@@ -31,7 +28,6 @@ pub enum Command {
     ImportNotes,
     PublishSite,
     OpenSettings,
-    // Search & navigation
     CommandPalette,
     ShowShortcuts,
     TakeTour,
@@ -41,7 +37,6 @@ pub enum Command {
     SearchVault,
     ShowGraph,
     ShowTasks,
-    // Formatting
     Bold,
     Italic,
     InlineCode,
@@ -77,7 +72,6 @@ pub enum Command {
     FindNext,
     FindPrev,
     VaultReplace,
-    // View
     TogglePreview,
     ToggleSidebar,
     ToggleInsights,
@@ -86,14 +80,10 @@ pub enum Command {
     ToggleClassicEditor,
     ZoomIn,
     ZoomOut,
-    // Intelligence
     Summarize,
     AskVault,
     EvaluateLine,
     LinkAllSuggestions,
-    // ---- 0.9. Every variant below dispatches to `features::run`; the
-    // feature area that owns it is noted. Handlers live in the owner's module.
-    // Agent store, review, inbox
     OpenInbox,
     NextHunk,
     PrevHunk,
@@ -106,23 +96,17 @@ pub enum Command {
     CreateAgentInstructions,
     LintVault,
     AgentSettings,
-    // MCP and capture
     CaptureWebPage,
     ConnectAgent,
-    // Trust tools
     CheckCitations,
     ThinkingTimeline,
     MarkReviewed,
-    // On-device AI, agent panel
     ToggleAgentPanel,
     IngestIntoWiki,
     AiSetup,
-    /// 0.14: the on-device AI pack's dialog.
     AiPack,
     ConnectExternalAgent,
-    // 0.10 AI: voice notes
     RecordVoiceNote,
-    // Planning and metadata
     ShowAgenda,
     ShowCalendar,
     OpenWeeklyNote,
@@ -137,14 +121,12 @@ pub enum Command {
     RenameProperty,
     ConvertTaskToNote,
     ConvertToView,
-    // 0.11 tasks: task notes and time tracking
     ConvertNoteToTask,
     NewTask,
     StartStopTimer,
     StartPomodoro,
     StopTimer,
     TimeReport,
-    // Editor and UI
     ToggleVim,
     ChooseTheme,
     GitCommitNow,
@@ -153,12 +135,10 @@ pub enum Command {
     GitTrust,
     ToggleTwoPaneBrowser,
     OpenHomepage,
-    // Canvas, PDF, citations
     NewCanvas,
     InsertSketch,
     InsertCitation,
     ImportBibliography,
-    // 0.11 security: locked folders, agent connections
     LockFolder,
     UnlockFolder,
     LockNow,
@@ -166,8 +146,6 @@ pub enum Command {
     StopLockingFolder,
     AgentConnections,
     ShowRecoveryKey,
-    // 0.11 editor: the formatting toolbar and command customisation
-    // (`format_cmds.rs`, `keymap.rs`).
     Heading4,
     Heading5,
     Heading6,
@@ -185,27 +163,22 @@ pub enum Command {
     ToggleToolbar,
     FocusToolbar,
     CustomizeCommands,
-    // 0.12 typed links and hierarchy (`links_state.rs`)
     AddTypedLink,
     GoToParent,
     GoToNextSibling,
     GoToPrevSibling,
     ShowHierarchy,
-    // 0.12 switching tools (`switch_state.rs`)
     LintNote,
     LintFolder,
     OpenHome,
     PinToHome,
     UndoImport,
-    // 0.13 Excalidraw editing (`drawings.rs`, dispatched with the canvas commands)
     NewDrawing,
     EmbedNewDrawing,
 }
 
-/// Which feature area's module handles a 0.9 command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Owner {
-    /// A 0.8 command, handled in `Workspace::run`.
     Core,
     Agent,
     Mcp,
@@ -214,16 +187,12 @@ pub enum Owner {
     Plan,
     Editor,
     Spatial,
-    /// 0.11 security (`secure_state.rs`).
     Secure,
-    /// 0.12 typed links and hierarchy (`links_state.rs`).
     Links,
-    /// 0.12 switching tools (`switch_state.rs`).
     Switch,
 }
 
 impl Command {
-    /// The module that handles this command. 0.8 commands are `Core`.
     pub const fn owner(self) -> Owner {
         match self {
             Self::OpenInbox
@@ -240,9 +209,12 @@ impl Command {
             | Self::AgentSettings => Owner::Agent,
             Self::CaptureWebPage | Self::ConnectAgent => Owner::Mcp,
             Self::CheckCitations | Self::ThinkingTimeline | Self::MarkReviewed => Owner::Trust,
-            Self::ToggleAgentPanel | Self::IngestIntoWiki | Self::AiSetup | Self::AiPack | Self::ConnectExternalAgent | Self::RecordVoiceNote => {
-                Owner::Assistant
-            }
+            Self::ToggleAgentPanel
+            | Self::IngestIntoWiki
+            | Self::AiSetup
+            | Self::AiPack
+            | Self::ConnectExternalAgent
+            | Self::RecordVoiceNote => Owner::Assistant,
             Self::ShowAgenda
             | Self::ShowCalendar
             | Self::OpenWeeklyNote
@@ -271,7 +243,6 @@ impl Command {
             | Self::GitTrust
             | Self::ToggleTwoPaneBrowser
             | Self::OpenHomepage
-            // 0.11 editor
             | Self::Heading4
             | Self::Heading5
             | Self::Heading6
@@ -309,13 +280,11 @@ impl Command {
     }
 }
 
-/// Platform-neutral shortcut. `cmd` means Ctrl on Windows/Linux and ⌘ on macOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyCombo {
     pub cmd: bool,
     pub shift: bool,
     pub alt: bool,
-    /// Key name understood by the frontend (`"N"`, `"Enter"`, `"F2"`, `"1"`…).
     pub key: &'static str,
 }
 
@@ -377,12 +346,10 @@ impl KeyCombo {
 #[derive(Debug, Clone, Copy)]
 pub struct CommandInfo {
     pub command: Command,
-    /// Stable name for settings (`"Bold"`): the variant's name.
     pub id: &'static str,
     pub title: &'static str,
     pub category: &'static str,
     pub keys: &'static [KeyCombo],
-    /// Requires an open document.
     pub needs_doc: bool,
 }
 
@@ -475,10 +442,6 @@ commands! {
     AskVault,         "Assist", "Ask your notes…",                [cmd_shift("A")], false;
     EvaluateLine,     "Assist", "Evaluate math on this line",     [cmd("Enter")], true;
     LinkAllSuggestions,"Assist","Link all suggested mentions",    [], true;
-    // ---- 0.9: keys are final (`docs/design/0.9.md` §7.3; changes recorded in §6.1).
-    // Ctrl+Alt is AltGr on Windows: the desktop drops a Ctrl+Alt shortcut in
-    // a frame where text was typed, so AltGr+C still types ć on a Polish
-    // layout instead of making a canvas.
     OpenInbox,        "Agent",  "Inbox",                          [alt("I")], false;
     NextHunk,         "Review", "Next suggested change",          [alt("CloseBracket")], true;
     PrevHunk,         "Review", "Previous suggested change",      [alt("OpenBracket")], true;
@@ -534,7 +497,6 @@ commands! {
     InsertSketch,     "Format", "Insert sketch",                  [], true;
     InsertCitation,   "Format", "Insert citation…",               [], true;
     ImportBibliography,"Note",  "Import bibliography…",           [], false;
-    // ---- 0.11 security
     LockFolder,       "Security","Lock a folder (encrypt it)…",   [], false;
     UnlockFolder,     "Security","Unlock a locked folder…",       [], false;
     LockNow,          "Security","Lock locked folders now",       [cmd_shift("B")], false;
@@ -542,7 +504,6 @@ commands! {
     StopLockingFolder,"Security","Stop locking a folder (decrypt it)…", [], false;
     AgentConnections, "Agent",  "Agent connections…",             [], false;
     ShowRecoveryKey,  "Security","Show a locked folder's recovery key…", [], false;
-    // ---- 0.11 editor: new commands have no default keys (Settings → Commands binds them).
     Heading4,         "Format", "Heading 4",                      [], true;
     Heading5,         "Format", "Heading 5",                      [], true;
     Heading6,         "Format", "Heading 6",                      [], true;
@@ -560,19 +521,16 @@ commands! {
     ToggleToolbar,    "View",   "Formatting toolbar",             [], false;
     FocusToolbar,     "View",   "Move focus to the formatting toolbar", [bare("F10")], true;
     CustomizeCommands,"App",    "Customize commands and shortcuts…", [], false;
-    // ---- 0.12 typed links: no default keys (Settings → Commands binds them).
     AddTypedLink,     "Note",   "Add typed link…",                [], true;
     GoToParent,       "Go",     "Go to parent",                   [], false;
     GoToNextSibling,  "Go",     "Go to next sibling",             [], false;
     GoToPrevSibling,  "Go",     "Go to previous sibling",         [], false;
     ShowHierarchy,    "View",   "Show hierarchy",                 [], false;
-    // ---- 0.12 switching tools: no default keys (Settings → Commands binds them).
     LintNote,         "Note",   "Tidy this note (lint)",          [], true;
     LintFolder,       "Note",   "Tidy notes in a folder…",        [], false;
     OpenHome,         "Go",     "Home",                           [], false;
     PinToHome,        "Note",   "Bookmark this note (or remove)",         [], true;
     UndoImport,       "Note",   "Undo the last import",           [], false;
-    // ---- 0.13 Excalidraw: no default keys (Settings → Commands binds them).
     NewDrawing,       "Note",   "New drawing (Excalidraw)",       [], false;
     EmbedNewDrawing,  "Format", "Embed a new drawing in this note", [], true;
 }
@@ -582,19 +540,15 @@ impl Command {
         COMMANDS.iter().find(|c| c.command == self).expect("every command is registered")
     }
 
-    /// The stable name settings use for this command (`"Bold"`).
     pub fn id(self) -> &'static str {
         self.info().id
     }
 
-    /// The command named `id` in settings, if this version has it.
     pub fn from_id(id: &str) -> Option<Self> {
         COMMANDS.iter().find(|c| c.id == id).map(|c| c.command)
     }
 }
 
-/// Key names a shortcut can use, as the frontend names them, with other
-/// spellings people type (`"="`, `"Up"`).
 const KEY_NAMES: &[(&str, &[&str])] = &[
     ("ArrowUp", &["Up", "⏶"]),
     ("ArrowDown", &["Down", "⏷"]),
@@ -683,8 +637,6 @@ const KEY_NAMES: &[(&str, &[&str])] = &[
 ];
 
 impl KeyCombo {
-    /// A key name in the spelling shortcuts use, or `None` for a key that
-    /// can't be part of one.
     pub fn key_name(name: &str) -> Option<&'static str> {
         KEY_NAMES
             .iter()
@@ -692,13 +644,9 @@ impl KeyCombo {
             .map(|(k, _)| *k)
     }
 
-    /// Read a shortcut as settings write it: `"Ctrl+Shift+B"`. `Ctrl`,
-    /// `Cmd`, `⌘` and `Mod` all mean Ctrl (⌘ on macOS); `Alt` and `Option`
-    /// are the same key.
     pub fn parse(spec: &str) -> Option<Self> {
         let mut k = Self { cmd: false, shift: false, alt: false, key: "" };
         let spec = spec.trim();
-        // "Ctrl++" is Ctrl and the plus key.
         let (mods, key) = match spec.strip_suffix("++") {
             Some(m) => (m, "+"),
             None => spec.rsplit_once('+').unwrap_or(("", spec)),
@@ -715,7 +663,6 @@ impl KeyCombo {
         Some(k)
     }
 
-    /// The shortcut as settings store it (`parse` reads it back).
     pub fn spec(&self) -> String {
         let mut s = String::new();
         if self.cmd {
@@ -760,13 +707,11 @@ mod tests {
             (Command::ToggleAgentPanel, "Ctrl+Shift+J"),
             (Command::NewCanvas, "Ctrl+Alt+C"),
             (Command::StartReview, "Ctrl+Alt+R"),
-            // Ctrl+Shift+I (insights) and Ctrl+Shift+D (insert date) were taken in 0.8.
             (Command::OpenInbox, "Alt+I"),
             (Command::ShowAgenda, "Alt+A"),
         ] {
             assert_eq!(label(c), keys, "{c:?}");
         }
-        // 0.8 bindings are unchanged.
         assert_eq!(label(Command::ToggleInsights), "Ctrl+Shift+I");
         assert_eq!(label(Command::InsertDate), "Ctrl+Shift+D");
     }

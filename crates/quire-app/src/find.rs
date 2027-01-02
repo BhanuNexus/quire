@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Find & replace, in one note or across the vault.
 
 use std::ops::Range;
 
@@ -13,12 +12,9 @@ pub struct FindOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub regex: bool,
-    /// Accents must match ("cafe" doesn't find "café"). Off by default in
-    /// the find bar; regular expressions always match as written.
     pub match_accents: bool,
 }
 
-/// Exact matching, as in 0.8 (the CLI, MCP, Vim and vault-wide replace).
 impl Default for FindOptions {
     fn default() -> Self {
         Self { case_sensitive: false, whole_word: false, regex: false, match_accents: true }
@@ -26,13 +22,11 @@ impl Default for FindOptions {
 }
 
 impl FindOptions {
-    /// The in-note find bar's start: accents optional.
     pub fn find_bar() -> Self {
         Self { match_accents: false, ..Self::default() }
     }
 }
 
-/// Compile a pattern with options. Plain text is escaped; empty patterns are an error.
 pub fn compile(pattern: &str, opts: FindOptions) -> Result<Regex, String> {
     if pattern.is_empty() {
         return Err("empty pattern".into());
@@ -48,7 +42,6 @@ pub fn compile(pattern: &str, opts: FindOptions) -> Result<Regex, String> {
     RegexBuilder::new(&pat).case_insensitive(!opts.case_sensitive).multi_line(true).build().map_err(|e| e.to_string())
 }
 
-/// Every char that folds to `f` (one ASCII or base letter), by folded letter.
 fn variants() -> &'static std::collections::HashMap<char, Vec<char>> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<char, Vec<char>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -68,13 +61,8 @@ fn variants() -> &'static std::collections::HashMap<char, Vec<char>> {
     })
 }
 
-/// Combining accents a decomposed letter may carry.
 const MARKS: &str = r"[\x{0300}-\x{036F}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}]*";
 
-/// A pattern that matches `text` with or without accents, on the original
-/// text: every letter becomes the class of letters that fold to it ("e" →
-/// `[eéèêë…]`), followed by optional combining accents; "ss", "ae" and "oe"
-/// also match "ß", "æ" and "œ".
 fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
     use std::fmt::Write as _;
     let units: Vec<(char, bool)> = text
@@ -129,17 +117,14 @@ fn accent_insensitive(text: &str, case_sensitive: bool) -> String {
     out
 }
 
-/// Non-empty matches as byte ranges.
 pub fn find_bytes(text: &str, re: &Regex) -> Vec<Range<usize>> {
     re.find_iter(text).filter(|m| !m.is_empty()).map(|m| m.range()).collect()
 }
 
-/// Matches as char ranges in `buf` (`text` must be `buf`'s contents).
 pub fn find_chars(buf: &Buffer, text: &str, re: &Regex) -> Vec<Range<usize>> {
     find_bytes(text, re).into_iter().map(|r| buf.byte_to_char(r.start)..buf.byte_to_char(r.end)).collect()
 }
 
-/// The text a single match is replaced with (`$1` expands in regex mode).
 pub fn expand(re: &Regex, text: &str, m: &Range<usize>, replacement: &str, opts: FindOptions) -> String {
     if !opts.regex {
         return replacement.to_string();
@@ -154,7 +139,6 @@ pub fn expand(re: &Regex, text: &str, m: &Range<usize>, replacement: &str, opts:
     }
 }
 
-/// One transaction replacing every match (char ranges in `buf`).
 pub fn replace_all(buf: &Buffer, text: &str, re: &Regex, replacement: &str, opts: FindOptions) -> (Transaction, usize) {
     let ms = find_bytes(text, re);
     let changes: Vec<Change> = ms
@@ -165,7 +149,6 @@ pub fn replace_all(buf: &Buffer, text: &str, re: &Regex, replacement: &str, opts
     (Transaction::new(changes).expect("regex matches never overlap"), n)
 }
 
-/// Replace all matches in a plain string (for notes that aren't open).
 pub fn replace_in_string(text: &str, re: &Regex, replacement: &str, opts: FindOptions) -> (String, usize) {
     let ms = find_bytes(text, re);
     let mut out = String::with_capacity(text.len());
@@ -181,11 +164,8 @@ pub fn replace_in_string(text: &str, re: &Regex, replacement: &str, opts: FindOp
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineMatch {
-    /// 1-based line number.
     pub line: usize,
-    /// The full line, trimmed.
     pub context: String,
-    /// Byte offset of the match in the note.
     pub offset: usize,
 }
 
@@ -193,11 +173,9 @@ pub struct LineMatch {
 pub struct FileMatches {
     pub path: NotePath,
     pub count: usize,
-    /// Up to a handful of example lines.
     pub lines: Vec<LineMatch>,
 }
 
-/// Matches across many notes. `notes` yields (path, current text).
 pub fn find_in_notes<'a>(notes: impl Iterator<Item = (NotePath, &'a str)>, re: &Regex, max_lines: usize) -> Vec<FileMatches> {
     let mut out = Vec::new();
     for (path, text) in notes {

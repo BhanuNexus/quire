@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tag and property refactors with preview (`docs/design/0.9.md` §E.1).
-//!
-//! [`plan`] works out every note's new text for a [`MetaOp`] (pure, also
-//! used by the CLI). The workspace previews it off the UI thread, applies
-//! the ticked notes as one batch (open notes get an undoable edit, closed
-//! notes an atomic write with history before and after), records the batch
-//! in the ledger (actor: you), and can undo it: a note still as the batch
-//! left it gets its old text back; a note edited since gets a three-way
-//! merge that keeps the later edits, or is left alone if they conflict.
-//!
-//! Kept in `ws.features.meta`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -22,27 +11,18 @@ use quire_vault::{ContentHash, NotePath};
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// One refactor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetaOp {
-    /// `#a` → `#b`, nested tags too (`#a/x` → `#b/x`).
     RenameTag { from: String, to: String },
-    /// Several tags (and their nested tags) become one.
     MergeTags { from: Vec<String>, into: String },
-    /// Remove `#tag` from text and front matter (`#tag/x` stays).
     DeleteTag { tag: String },
-    /// A property key (dotted for nested ones). An existing target is merged.
     RenameKey { from: String, to: String },
-    /// Several keys become one; their values are combined.
     MergeKeys { from: Vec<String>, into: String },
-    /// One value of a key (in lists too).
     RenameValue { key: String, from: String, to: String },
-    /// A property key, with its value.
     DeleteKey { key: String },
 }
 
 impl MetaOp {
-    /// "Rename tag #a to #b", for the preview, the ledger and undo.
     pub fn title(&self) -> String {
         match self {
             Self::RenameTag { from, to } => format!("Rename tag #{from} to #{to}"),
@@ -61,7 +41,6 @@ impl MetaOp {
         matches!(self, Self::RenameTag { .. } | Self::MergeTags { .. } | Self::DeleteTag { .. })
     }
 
-    /// Why it can't run, if it can't.
     pub fn problem(&self) -> Option<String> {
         let tag_ok = |t: &str| {
             !t.is_empty()
@@ -94,13 +73,11 @@ fn norm_tag(t: &str) -> String {
     t.trim().trim_start_matches('#').to_lowercase()
 }
 
-/// `tag` is `t` or nested under it.
 fn tag_matches(tag: &str, t: &str) -> bool {
     let (tag, t) = (norm_tag(tag), norm_tag(t));
     tag == t || tag.strip_prefix(&t).is_some_and(|r| r.starts_with('/'))
 }
 
-/// What `op` does to one tag.
 enum Retag {
     Keep,
     To(String),
@@ -126,18 +103,15 @@ fn retag(tag: &str, op: &MetaOp) -> Retag {
     }
 }
 
-/// A note's new text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEdit {
     pub path: NotePath,
     pub before: String,
     pub after: String,
-    /// How many places changed.
     pub changes: usize,
 }
 
 impl FileEdit {
-    /// Changed lines, for the preview: (removed, added) pairs per hunk.
     pub fn diff(&self, max: usize) -> Vec<(Vec<String>, Vec<String>)> {
         use similar::{ChangeTag, TextDiff};
         let d = TextDiff::from_lines(&self.before, &self.after);
@@ -163,7 +137,6 @@ impl FileEdit {
     }
 }
 
-/// Apply front-matter edits one at a time (each re-parses, so ranges stay right).
 fn apply_fm(text: &mut String, edit: Option<frontmatter::Edit>, n: &mut usize) {
     if let Some(e) = edit {
         *text = e.apply(text);
@@ -171,17 +144,13 @@ fn apply_fm(text: &mut String, edit: Option<frontmatter::Edit>, n: &mut usize) {
     }
 }
 
-/// Like [`apply_fm`] for a path edit. A refusal (the path runs through text
-/// kept as written) stops the note's whole operation, so no half of it lands.
 fn apply_fm_path(text: &mut String, edit: Result<Option<frontmatter::Edit>, Refused>, n: &mut usize) -> Result<(), Refused> {
     apply_fm(text, edit?, n);
     Ok(())
 }
 
-/// A tag op on one note.
 fn retag_note(src: &str, op: &MetaOp) -> (String, usize) {
     let mut n = 0;
-    // Inline tags, from the end so ranges stay valid.
     let mut out = src.to_string();
     let tags: Vec<(std::ops::Range<usize>, String)> = scan_inlines(src)
         .into_iter()
@@ -195,7 +164,6 @@ fn retag_note(src: &str, op: &MetaOp) -> (String, usize) {
             Retag::Keep => continue,
             Retag::To(new) => out.replace_range(range, &format!("#{new}")),
             Retag::Remove => {
-                // Take one neighbouring space so no double space is left.
                 let (mut a, mut b) = (range.start, range.end);
                 if out[..a].ends_with(' ') && (out[b..].starts_with([' ', '\n', '\r']) || b == out.len()) {
                     a -= 1;
@@ -207,8 +175,6 @@ fn retag_note(src: &str, op: &MetaOp) -> (String, usize) {
         }
         n += 1;
     }
-    // Front matter `tags:` / `tag:` lists. A tag renamed onto one already
-    // listed is dropped, so the list doesn't repeat it.
     let target = norm_tag(target_tag(op));
     for key in ["tags", "tag"] {
         let mut seen: HashSet<String> = HashSet::new();
@@ -247,7 +213,6 @@ fn target_tag(op: &MetaOp) -> &str {
     }
 }
 
-/// The key path in a note matching `dotted` (case-insensitive), as written.
 fn find_key(src: &str, dotted: &str) -> Option<Vec<String>> {
     let want: Vec<String> = dotted.split('.').map(|p| p.trim().to_lowercase()).collect();
     frontmatter::key_paths(src).into_iter().find(|p| p.len() == want.len() && p.iter().zip(&want).all(|(a, b)| a.to_lowercase() == *b))
@@ -260,7 +225,6 @@ fn get_value(src: &str, path: &[String]) -> Option<Value> {
     fm.get(head)?.at_path(&refs).cloned()
 }
 
-/// Values combined: equal ones once, otherwise a list.
 fn combine(values: &[Value]) -> Value {
     let mut items: Vec<String> = Vec::new();
     let mut all_scalar = true;
@@ -285,7 +249,6 @@ fn combine(values: &[Value]) -> Value {
     if all_scalar && items.len() <= 1 { Value::Str(items.pop().unwrap_or_default()) } else { Value::List(items) }
 }
 
-/// A property op on one note.
 fn reprop_note(src: &str, op: &MetaOp) -> Result<(String, usize), Refused> {
     let mut out = src.to_string();
     let mut n = 0;
@@ -296,7 +259,6 @@ fn reprop_note(src: &str, op: &MetaOp) -> Result<(String, usize), Refused> {
             let same_parent =
                 path.len() == target.len() && path[..path.len() - 1].iter().zip(&target).all(|(a, b)| a.eq_ignore_ascii_case(b));
             if find_key(&out, to).is_some() || !same_parent {
-                // Onto an existing key, or into another map: merge.
                 return reprop_note(src, &MetaOp::MergeKeys { from: vec![from.clone()], into: to.clone() });
             }
             let p: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -350,23 +312,15 @@ fn reprop_note(src: &str, op: &MetaOp) -> Result<(String, usize), Refused> {
     Ok((out, n))
 }
 
-/// One note under `op`; `Ok(None)` when nothing changes.
-///
-/// `Err` when the
-/// change would have to go through text the property editor keeps as
-/// written (maps nested too deeply, a list of maps): that note is not changed.
 pub fn try_apply_to(path: &NotePath, src: &str, op: &MetaOp) -> Result<Option<FileEdit>, Refused> {
     let (after, changes) = if op.is_tag_op() { retag_note(src, op) } else { reprop_note(src, op)? };
     Ok((after != src).then(|| FileEdit { path: path.clone(), before: src.to_string(), after, changes: changes.max(1) }))
 }
 
-/// One note under `op`; `None` when nothing changes or the change is refused.
 pub fn apply_to(path: &NotePath, src: &str, op: &MetaOp) -> Option<FileEdit> {
     try_apply_to(path, src, op).ok().flatten()
 }
 
-/// Every note's edit under `op`, in path order, and the notes it had to
-/// leave alone (see [`try_apply_to`]).
 pub fn plan_with_refusals<'a>(notes: impl IntoIterator<Item = (&'a NotePath, &'a str)>, op: &MetaOp) -> (Vec<FileEdit>, Vec<NotePath>) {
     let (mut v, mut refused) = (Vec::new(), Vec::new());
     for (p, src) in notes {
@@ -381,56 +335,42 @@ pub fn plan_with_refusals<'a>(notes: impl IntoIterator<Item = (&'a NotePath, &'a
     (v, refused)
 }
 
-/// Every note's edit under `op`, in path order.
 pub fn plan<'a>(notes: impl IntoIterator<Item = (&'a NotePath, &'a str)>, op: &MetaOp) -> Vec<FileEdit> {
     plan_with_refusals(notes, op).0
 }
 
-// ------------------------------------------------------------------ app state
-
-/// A preview being worked out, or ready.
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub op: MetaOp,
-    /// `None` while it's being worked out.
     pub edits: Option<Arc<Vec<FileEdit>>>,
-    /// Milliseconds the plan took (shown when slow).
     pub ms: u128,
-    /// Notes left out because the change would go through text kept as written.
     pub refused: Vec<NotePath>,
 }
 
-/// A batch that was applied, for undo.
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub id: String,
     pub title: String,
     pub at_ms: i64,
-    /// (path, text before, text after).
     pub files: Vec<(NotePath, String, String)>,
 }
 
-/// What undo did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UndoReport {
     pub restored: usize,
-    /// Notes edited since in ways that can't be merged: left as they are.
     pub conflicts: Vec<NotePath>,
 }
 
 type PlanSlot = Arc<Mutex<Option<(Vec<FileEdit>, u128, Vec<NotePath>)>>>;
 
-/// State for this feature.
 #[derive(Debug, Default)]
 pub struct MetaState {
     pub preview: Option<Preview>,
     slot: Option<PlanSlot>,
-    /// Batches applied this session, newest last.
     pub batches: Vec<Batch>,
 }
 
 impl MetaState {
-    /// Work the plan out yet? Called every tick; true when it just arrived.
     pub(crate) fn poll(&mut self) -> bool {
         let Some(slot) = &self.slot else { return false };
         let Some((edits, ms, refused)) = slot.lock().ok().and_then(|mut s| s.take()) else { return false };
@@ -449,14 +389,12 @@ impl MetaState {
 }
 
 impl Workspace {
-    /// Every tag with how many notes use it, nested tags included, by name.
     pub fn all_tags(&self) -> Vec<(String, usize)> {
         let mut v = self.index.read().tags();
         v.sort_by_key(|a| a.0.to_lowercase());
         v
     }
 
-    /// Every front-matter key (dotted for nested ones) with how many notes have it.
     pub fn all_property_keys(&self) -> Vec<(String, usize)> {
         let ix = self.index.read();
         let mut counts: HashMap<String, (String, usize)> = HashMap::new();
@@ -478,7 +416,6 @@ impl Workspace {
         v
     }
 
-    /// Values of a key across notes, with counts (for "rename value").
     pub fn property_values(&self, key: &str) -> Vec<(String, usize)> {
         let ix = self.index.read();
         let mut counts: HashMap<String, (String, usize)> = HashMap::new();
@@ -499,8 +436,6 @@ impl Workspace {
         v
     }
 
-    /// Current text of a note: the open document's, else the file's (not
-    /// the index's copy, which can lag behind a change made elsewhere).
     pub(crate) fn note_text(&self, p: &NotePath) -> Option<String> {
         if let Some(d) = self.docs.iter().find(|d| d.path.as_ref() == Some(p)) {
             return Some(d.text().to_string());
@@ -508,13 +443,11 @@ impl Workspace {
         self.vault.as_ref()?.read(p).ok()
     }
 
-    /// Start working out what `op` would change (off the UI thread).
     pub fn meta_preview(&mut self, op: MetaOp) {
         if let Some(why) = op.problem() {
             self.notify(NoticeLevel::Warn, why);
             return;
         }
-        // Copy only the notes that can be affected, under a short lock.
         let texts: Vec<(NotePath, String)> = {
             let ix = self.index.read();
             let wanted: Vec<(NotePath, String)> = ix
@@ -531,7 +464,6 @@ impl Workspace {
                 .collect();
             wanted
         };
-        // Open notes may have unsaved edits: use those.
         let texts: Vec<(NotePath, String)> = texts
             .into_iter()
             .map(|(p, t)| (p.clone(), self.docs.iter().find(|d| d.path.as_ref() == Some(&p)).map_or(t, |d| d.text().to_string())))
@@ -554,7 +486,6 @@ impl Workspace {
         self.features.meta.slot = Some(slot);
     }
 
-    /// Wait for the preview (tests and the CLI).
     pub fn meta_preview_wait(&mut self) -> Option<Arc<Vec<FileEdit>>> {
         for _ in 0..2000 {
             self.features.meta.poll();
@@ -566,9 +497,6 @@ impl Workspace {
         None
     }
 
-    /// Write `text` to a note: an undoable edit if it's open, else an
-    /// atomic write with history before and after. Returns the snapshot
-    /// times (before, after) for closed notes.
     pub(crate) fn write_note_with_history(
         &mut self,
         path: &NotePath,
@@ -577,8 +505,6 @@ impl Workspace {
         now: i64,
     ) -> Result<Option<(i64, i64)>, String> {
         let vault = self.vault.clone().ok_or("No vault is open")?;
-        // Both versions go to history, the new one with provenance (a batch
-        // the person ran), so the batch can be undone later from the ledger.
         let device = self.device().id.clone();
         let prov = |text: &str| quire_agent::Provenance::new(quire_agent::Actor::human(&device), quire_agent::Op::Write, text, now);
         self.history.keep(&vault, path, before, now - 1, true);
@@ -592,7 +518,6 @@ impl Workspace {
             }
             return Ok(None);
         }
-        // Only over the text the change was worked out from (0.11 review L8).
         if !vault.write_if(path, Some(before), text).map_err(|e| format!("Couldn't write {}: {e}", path.stem()))? {
             return Err(format!("{} changed just now; nothing was written to it", path.stem()));
         }
@@ -601,8 +526,6 @@ impl Workspace {
         Ok(Some((now - 1, now)))
     }
 
-    /// Apply the previewed refactor to every note not in `skip`. Notes that
-    /// changed since the preview are worked out again from their current text.
     pub fn meta_apply(&mut self, skip: &HashSet<NotePath>) -> Option<Batch> {
         let preview = self.features.meta.preview.take()?;
         let edits = preview.edits?;
@@ -666,7 +589,6 @@ impl Workspace {
         store.record(&e);
     }
 
-    /// Undo a batch applied this session.
     pub fn meta_undo(&mut self, id: &str) -> UndoReport {
         let Some(pos) = self.features.meta.batches.iter().position(|b| b.id == id) else { return UndoReport::default() };
         let batch = self.features.meta.batches.remove(pos);
@@ -679,7 +601,6 @@ impl Workspace {
             let target = if current == *after {
                 before.clone()
             } else {
-                // Keep what was written since: undo only the batch's change.
                 let m = quire_text::merge::merge3(after, &current, before);
                 if m.conflicts > 0 {
                     report.conflicts.push(path.clone());
@@ -708,7 +629,6 @@ impl Workspace {
     }
 }
 
-/// `a`, `a.b`, `a.b.c` for `a.b.c`.
 fn prefixes(dotted: &str) -> Vec<String> {
     let parts: Vec<&str> = dotted.split('.').collect();
     (1..=parts.len()).map(|n| parts[..n].join(".")).collect()
@@ -792,9 +712,7 @@ mod tests {
         let v = w.vault().unwrap().clone();
         assert_eq!(v.read(&"B.md".into()).unwrap(), "---\ntags: [new]\n---\nB\n");
         assert_eq!(v.read(&"C.md".into()).unwrap(), "#old/x here\n", "unticked");
-        // The open note is still undoable in the editor.
         assert!(w.active_doc().unwrap().can_undo());
-        // An edit after the batch survives undo.
         v.write(&"B.md".into(), "---\ntags: [new]\n---\nB\nmore\n").unwrap();
         w.index().upsert("B.md".into(), "---\ntags: [new]\n---\nB\nmore\n".into());
         w.index().flush();
@@ -802,7 +720,6 @@ mod tests {
         assert_eq!(r, UndoReport { restored: 2, conflicts: vec![] });
         assert_eq!(v.read(&"B.md".into()).unwrap(), "---\ntags: [old]\n---\nB\nmore\n");
         assert_eq!(&*w.active_doc().unwrap().text(), "# A #old\n");
-        // The ledger has both batches.
         let log = w.agent_store().unwrap().log(&quire_agent::ledger::LedgerQuery::default());
         assert_eq!(log.iter().filter(|e| e.batch.is_some()).count(), 4);
     }
@@ -812,7 +729,6 @@ mod tests {
         let mut w = ws(&[("B.md", "---\ntags: [old]\n---\nB\n")]);
         w.meta_preview(MetaOp::RenameTag { from: "old".into(), to: "new".into() });
         w.meta_preview_wait().unwrap();
-        // Changed on disk (a sync, an editor elsewhere); not indexed yet.
         let v = w.vault().unwrap().clone();
         v.write(&"B.md".into(), "---\ntags: [old]\n---\nB\nadded elsewhere\n").unwrap();
         w.meta_apply(&HashSet::new()).unwrap();
@@ -827,7 +743,6 @@ mod tests {
         w.meta_preview_wait().unwrap();
         let batch = w.meta_apply(&HashSet::new()).unwrap();
         w.history.flush();
-        // A restart: the session's batches are gone; the ledger has it.
         w.features.meta.batches.clear();
         w.save_all();
         let store = w.agent_store().unwrap().clone();
@@ -860,8 +775,6 @@ mod tests {
         assert!((0..1000).all(|i| v.read(&NotePath::new(format!("N{i}.md"))).unwrap() == files[i].1), "undo restores every byte");
     }
 
-    /// Merging into a path through text kept as written leaves the note as
-    /// it was, and the plan reports it instead of dropping the deep text.
     #[test]
     fn property_ops_through_text_kept_as_written_leave_the_note_alone() {
         let maps: String = (0..100).map(|d| " ".repeat(d * 2) + "k" + &d.to_string() + ":\n").collect();
@@ -874,7 +787,6 @@ mod tests {
         let (edits, refused) = plan_with_refusals([(&path, src.as_str())], &op);
         assert!(edits.is_empty(), "{edits:?}");
         assert_eq!(refused, vec![path]);
-        // The same op on a note without the deep entry works.
         let plain = "---\nz: 1\n---\n";
         let plain_op = MetaOp::MergeKeys { from: vec!["z".into()], into: "a.b".into() };
         assert!(try_apply_to(&"N.md".into(), plain, &plain_op).unwrap().is_some());
