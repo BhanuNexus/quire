@@ -34,5 +34,6 @@ Review the diff against these questions. For each one that applies, look in the 
 - User-visible change: one `CHANGELOG.md` bullet under `[Unreleased]`, at most two sentences, about what a person sees; details go in the design note (CI warns on a source change without a `CHANGELOG.md` change unless the pull request is labelled `no-changelog`).
 - Does a design note or format doc the change touches still say what is true, and does the note have its `Status:` block (`packaging/check-design-notes.sh`)?
 - Are comments free of workstream labels (`WS-A`) and of "frozen" claims?
+- Does `cargo xtask comments` pass with no number raised in `tools/xtask/comment-budget.toml`? If the change removes a comment that gave a reason, where does the reason live now?
 
 Report findings by severity with the file and line, and say which you ran and which you only read.
