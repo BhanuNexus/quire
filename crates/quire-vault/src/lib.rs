@@ -16,6 +16,7 @@ pub mod prefs;
 mod refactor;
 mod storage;
 pub mod templates;
+mod trash;
 mod vault;
 mod watch;
 
@@ -29,6 +30,7 @@ pub use quire_base::fs::replace_file;
 pub use refactor::{LinkRewrite, rewrite_links};
 pub use storage::{FileStat, LocalFs, MemFs, SingleFile, Storage};
 pub use templates::{TemplateVars, expand_template};
+pub use trash::{EmptiedTrash, TrashContents};
 pub use vault::{RenameReport, Vault, VaultConfig};
 pub use watch::{VaultEvent, VaultWatcher};
 

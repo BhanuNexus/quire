@@ -19,7 +19,7 @@ use crate::{NotePath, Result, VaultError, io_err};
 
 #[cfg(unix)]
 const NEW_NOTE_MODE: u32 = 0o644;
-const TRASH: &str = ".trash";
+pub(crate) const TRASH: &str = ".trash";
 const MOST_NAMES_TRIED_IN_THE_TRASH: usize = 10_000;
 const LONGEST_FILE_NAME: usize = 255;
 const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
