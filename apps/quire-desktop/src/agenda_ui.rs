@@ -608,7 +608,7 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, 
             .on_hover_text("Reminders always show in Quire; as notifications while Quire runs, or always with the setting below.")
             .changed();
         if changed {
-            let _ = ws.settings.save();
+            ws.save_settings();
         }
         // 0.10: reminders while Quire is closed.
         ui.add_space(space::TIGHT);

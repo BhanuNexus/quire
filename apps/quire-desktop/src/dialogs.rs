@@ -366,7 +366,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
         ws.apply_ai_settings();
     }
     if ws.settings != before {
-        let _ = ws.settings.save();
+        ws.save_settings();
     }
     (close, run)
 }
@@ -1857,7 +1857,7 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
         if *step == last {
             ui.add_space(space::BASE);
             if ui.checkbox(&mut ws.settings.check_updates, "Tell me when a new version is out (checks GitHub once a day)").changed() {
-                let _ = ws.settings.save();
+                ws.save_settings();
             }
         }
         ui.add_space(space::ROOMY);

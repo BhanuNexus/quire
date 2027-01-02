@@ -292,7 +292,7 @@ fn body(
         _ => {}
     }
     if changed {
-        let _ = ws.settings.save();
+        ws.save_settings();
     }
 
     section(ui, pal, "Apps and tokens");
