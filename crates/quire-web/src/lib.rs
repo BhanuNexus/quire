@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The web app of `quire-cli serve` (`docs/design/0.10-serve.md` §2): read and lightly
-//! edit a vault in a browser, on the same port as MCP over HTTP.
-//!
-//! Server-rendered pages with a little plain JavaScript, everything embedded
-//! in the binary. The note view is the publish pipeline's
-//! ([`quire_app::publish::render_note`]); search is the vault index (BM25,
-//! accents and case ignored).
-//!
-//! * [`auth`]: the passphrase, sessions, CSRF, the limit on wrong guesses.
-//! * [`paths`]: what may be shown (hidden folders, symlinks, `..`).
-//! * `pages`: the pages; `edit`: saving with conflict checks.
-//!
-//! Every response says not to be cached (notes are private), not to be
-//! framed, and carries a Content-Security-Policy that allows only this
-//! server's own scripts, styles and images: HTML inside a note (which can
-//! come from captured web pages or agents) can't run scripts or load
-//! anything from elsewhere.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 
@@ -40,29 +23,19 @@ use quire_mcp::http::{Mount, Urls};
 
 use crate::auth::{LoginStore, SessionLimits};
 
-/// The largest form accepted (a note being saved), from a signed-in browser.
 pub const MAX_FORM: usize = 8 * 1024 * 1024;
-/// The largest sign-in form. Before signing in, nobody can make the server
-/// hold more than this for a request (a post without a session isn't read).
 pub const MAX_LOGIN_FORM: usize = 16 * 1024;
 
-/// Milliseconds since the Unix epoch, injectable for tests.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// How the web app runs.
 #[derive(Clone)]
 pub struct WebConfig {
-    /// The MCP server sharing the port: its vault and index serve the web too.
     pub server: quire_mcp::Server,
-    /// No editing and no new notes.
     pub read_only: bool,
-    /// Folders hidden from the web (`--hide`), on top of `[web] hide`.
     pub hide: Vec<String>,
     pub login: LoginStore,
-    /// Where MCP connection requests wait (shared with `quire-cli mcp approve`).
     pub consent: ConsentStore,
     pub limits: SessionLimits,
-    /// Recorded with web edits (`You · via web · <device>`).
     pub device: DeviceInfo,
     pub clock: Clock,
 }
@@ -74,8 +47,6 @@ impl std::fmt::Debug for WebConfig {
 }
 
 impl WebConfig {
-    /// The defaults for a server: the config folder's login and consent
-    /// stores, this device, the system clock.
     pub fn new(server: quire_mcp::Server) -> Result<Self, String> {
         Ok(Self {
             server,
@@ -94,30 +65,20 @@ pub(crate) struct Web {
     pub(crate) cfg: WebConfig,
     pub(crate) guard: paths::Guard,
     pub(crate) urls: Urls,
-    /// Origins a form may come from: the public URL's, and this server's own addresses.
     origins: Vec<String>,
-    /// Cookies get `Secure` and the `__Host-` prefix (the public URL is https).
     pub(crate) secure: bool,
     pub(crate) sessions: Mutex<auth::Sessions>,
     pub(crate) limiter: Mutex<auth::Limiter>,
-    /// One web save at a time, so the version check and the write go together.
     pub(crate) writing: Mutex<()>,
-    /// The files the web may list, and when they were read.
     pub(crate) files: Mutex<Option<(i64, Arc<Vec<quire_app::vault::NotePath>>)>>,
-    /// Whether the reader may see a hierarchy edge, and when it was worked out.
     pub(crate) hierarchy: Mutex<Option<(i64, bool)>>,
-    /// The Hierarchy page's tree, for the index version and hidden folders
-    /// it was made for (0.13.1: it was made again for every request).
     pub(crate) hierarchy_page: Mutex<Option<HierarchyPage>>,
 }
 
-/// The Hierarchy page's tree: (index version, hidden folders, HTML).
 pub(crate) type HierarchyPage = (u64, Vec<String>, Arc<String>);
 
-/// A request, as the pages see it.
 pub(crate) struct Req {
     pub(crate) method: Method,
-    /// Percent-decoded path.
     pub(crate) path: String,
     pub(crate) query: HashMap<String, String>,
     pub(crate) form: HashMap<String, String>,
@@ -145,7 +106,6 @@ impl Req {
     }
 }
 
-/// A response before it becomes an HTTP one.
 pub(crate) struct Res {
     pub(crate) status: StatusCode,
     pub(crate) headers: Vec<(header::HeaderName, String)>,
@@ -161,7 +121,6 @@ impl Res {
         Self { status, headers: vec![(header::CONTENT_TYPE, "application/json".into())], body: v.to_string().into_bytes() }
     }
 
-    /// `303 See Other`, so a reload never posts again.
     pub(crate) fn redirect(to: &str) -> Self {
         Self { status: StatusCode::SEE_OTHER, headers: vec![(header::LOCATION, to.to_string())], body: Vec::new() }
     }
@@ -172,11 +131,9 @@ impl Res {
     }
 }
 
-/// The policy for pages: only this server's scripts, styles and images.
 const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; \
 form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'self'; frame-src 'self'";
 
-/// Routes for [`quire_mcp::http::HttpServer::start_with`].
 pub fn mount(cfg: WebConfig, urls: &Urls) -> Mount {
     let vault = cfg.server.vault().clone();
     let store = AgentStore::open(&vault, cfg.device.clone(), Arc::new(SystemClock));
@@ -201,9 +158,6 @@ pub fn mount(cfg: WebConfig, urls: &Urls) -> Mount {
 }
 
 impl Web {
-    /// Whether a request that changes something comes from one of this
-    /// server's own pages (an `Origin` other than ours is refused; one is
-    /// required, as every current browser sends it on a form post).
     pub(crate) fn same_origin(&self, h: &HeaderMap) -> bool {
         h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).is_some_and(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o)))
     }
@@ -212,7 +166,6 @@ impl Web {
         (self.cfg.clock)()
     }
 
-    /// Whether the request carries a session cookie that is still good.
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         let req = Req { method: Method::GET, path: String::new(), query: HashMap::new(), form: HashMap::new(), headers: headers.clone() };
         req.cookie(self.session_cookie()).is_some_and(|token| {
@@ -238,17 +191,12 @@ impl Web {
 async fn dispatch(State(web): State<Arc<Web>>, request: axum::extract::Request) -> Response {
     let (parts, body) = request.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
-    // The DNS-rebinding defence MCP has: `Host` must be this server's.
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_lowercase();
     if !web.urls.hosts.contains(&host) {
         return finish(Res::html(StatusCode::FORBIDDEN, html::error_page("This address isn't one Quire answers on.")));
     }
-    // A post without a session is answered without reading it (the pages
-    // say the session ended), so before signing in nobody can make the
-    // server hold more than the small sign-in form.
     let limit = if uri.path() == "/login" { MAX_LOGIN_FORM } else { MAX_FORM };
     let form = if method == Method::POST && (uri.path() == "/login" || web.signed_in(&headers)) {
-        // A length over the limit is refused before waiting for the body.
         let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
         let fits = declared.is_none_or(|n| usize::try_from(n).is_ok_and(|n| n <= limit));
         let body = if fits { axum::body::to_bytes(body, limit).await.ok() } else { None };
@@ -285,7 +233,6 @@ fn finish(res: Res) -> Response {
         h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PAGE_CSP));
     }
     if !has_cache {
-        // Private notes stay out of browser and proxy caches.
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -294,10 +241,8 @@ fn finish(res: Res) -> Response {
     r
 }
 
-/// `%XX` decoded as UTF-8; `None` for bad escapes or bytes.
 pub(crate) use quire_base::enc::percent_decode_strict as percent_decode;
 
-/// `a=1&b=x+y` (form or query string).
 pub(crate) fn parse_query(s: &str) -> HashMap<String, String> {
     s.split('&')
         .filter(|kv| !kv.is_empty())
@@ -308,12 +253,10 @@ pub(crate) fn parse_query(s: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// A vault path in a URL: each segment percent-encoded.
 pub(crate) fn url_path(p: &str) -> String {
     p.split('/').map(quire_app::markdown::render::encode_url).collect::<Vec<_>>().join("/")
 }
 
-/// For URL query values.
 pub(crate) fn encode_query(s: &str) -> String {
     quire_base::enc::percent_encode(s, b"/")
 }

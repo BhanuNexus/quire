@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Signing in to the web app: one passphrase, sessions, CSRF tokens and a
-//! limit on wrong guesses.
-//!
-//! * The passphrase is set with `quire-cli serve passwd` and kept as an
-//!   Argon2id hash (PHC string) in `<config>/serve/login.toml`, readable
-//!   only by its owner. Changing it signs every session out.
-//! * A session is a 256-bit random token in an `HttpOnly`, `SameSite=Strict`
-//!   cookie (`Secure`, and named `__Host-…`, when the public URL is https).
-//!   The server keeps only its SHA-256, in memory: restarting signs out.
-//!   Sessions end after an idle time and after an absolute time.
-//! * Every form that changes something carries the session's CSRF token,
-//!   compared in constant time. The sign-in form uses a double-submit
-//!   cookie instead (there is no session yet).
-//! * After 5 wrong passphrases, each further try waits (1 s, doubling, at
-//!   most 15 minutes) for everyone: behind a reverse proxy every visitor
-//!   has the proxy's address, so the limit can't be per address. A correct
-//!   passphrase clears it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,10 +10,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The shortest passphrase `serve passwd` accepts.
 pub const MIN_PASSPHRASE: usize = 10;
 
-/// `<config>/serve/login.toml`.
 #[derive(Debug, Clone)]
 pub struct LoginStore {
     path: PathBuf,
@@ -39,9 +20,7 @@ pub struct LoginStore {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct LoginFile {
     format: u32,
-    /// Argon2id, PHC string format.
     hash: String,
-    /// Unix ms of the last change; sessions from before it end.
     changed: i64,
     #[serde(flatten)]
     other: toml::Table,
@@ -52,7 +31,6 @@ impl LoginStore {
         Self { path: path.into() }
     }
 
-    /// `<config>/serve/login.toml`.
     pub fn default_store() -> Option<Self> {
         Some(Self::at(quire_app::settings::config_dir()?.join("serve").join("login.toml")))
     }
@@ -71,12 +49,10 @@ impl LoginStore {
         self.load().is_some()
     }
 
-    /// When the passphrase last changed (Unix ms), if one is set.
     pub fn changed(&self) -> Option<i64> {
         self.load().map(|f| f.changed)
     }
 
-    /// Set the passphrase (stored hashed, file readable only by its owner).
     pub fn set(&self, passphrase: &str, now_ms: i64) -> Result<(), String> {
         if passphrase.chars().count() < MIN_PASSPHRASE {
             return Err(format!("Use a passphrase of at least {MIN_PASSPHRASE} characters."));
@@ -94,18 +70,14 @@ impl LoginStore {
         quire_app::atomic::write(&self.path, text.as_bytes(), true).map_err(|e| e.to_string())
     }
 
-    /// Whether `passphrase` is the one set (slow on purpose: Argon2id).
     pub fn verify(&self, passphrase: &str) -> bool {
         self.load().is_some_and(|f| argon2::Argon2::default().verify_password(passphrase.as_bytes(), f.hash.as_str()).is_ok())
     }
 }
 
-/// How long sessions last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLimits {
-    /// Ends after this long without a request (ms).
     pub idle_ms: i64,
-    /// Ends this long after signing in, whatever happens (ms).
     pub max_ms: i64,
 }
 
@@ -115,7 +87,6 @@ impl Default for SessionLimits {
     }
 }
 
-/// At most this many sessions; signing in again drops the oldest.
 pub const MAX_SESSIONS: usize = 32;
 
 #[derive(Debug, Clone)]
@@ -125,7 +96,6 @@ pub struct Session {
     pub csrf: String,
 }
 
-/// A random token: 32 bytes, base64url.
 pub fn random_token() -> Option<String> {
     let b: [u8; 32] = quire_base::rand::bytes().ok()?;
     Some(URL_SAFE_NO_PAD.encode(b))
@@ -135,20 +105,17 @@ pub fn hash(token: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
 }
 
-/// Equal strings, compared without stopping early.
 pub fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Sessions by the hash of their token.
 #[derive(Debug, Default)]
 pub struct Sessions {
     by_hash: HashMap<String, Session>,
 }
 
 impl Sessions {
-    /// Start a session; returns its token (for the cookie) and CSRF token.
     pub fn create(&mut self, now: i64) -> Option<(String, String)> {
         let (token, csrf) = (random_token()?, random_token()?);
         if self.by_hash.len() >= MAX_SESSIONS
@@ -160,7 +127,6 @@ impl Sessions {
         Some((token, csrf))
     }
 
-    /// The session for a cookie's token, if it is still good; marks it used.
     pub fn check(&mut self, token: &str, now: i64, limits: SessionLimits, login_changed: Option<i64>) -> Option<Session> {
         let key = hash(token);
         let s = self.by_hash.get_mut(&key)?;
@@ -189,24 +155,12 @@ impl Sessions {
     }
 }
 
-/// Wrong passphrases before tries start to wait.
 pub const FREE_TRIES: u32 = 5;
-/// The longest wait between tries.
 pub const MAX_WAIT_MS: i64 = 15 * 60_000;
 
-/// Passphrase checks running at once. Each takes Argon2's 19 MiB, so a
-/// burst of sign-ins can't grow memory past this (0.10.1 security review #5).
 pub const MAX_VERIFYING: u32 = 2;
-/// How long to ask a sign-in to wait while others are being checked.
 pub const BUSY_WAIT_MS: i64 = 1000;
 
-/// The limit on wrong passphrases (for everyone, see the module docs).
-///
-/// A try is checked and counted in one step under the lock ([`Self::begin`]):
-/// it counts as wrong until it turns out right ([`Self::end`]), so
-/// parallel guesses each use up a try instead of all passing the check
-/// before the first one is counted. At most [`MAX_VERIFYING`] are checked
-/// at once; the others are asked to wait.
 #[derive(Debug, Default)]
 pub struct Limiter {
     failures: u32,
@@ -215,7 +169,6 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// `Err(ms)` to wait before the next try is looked at.
     pub fn check(&mut self, now: i64) -> Result<(), i64> {
         if now - self.last_failure > MAX_WAIT_MS * 2 {
             self.failures = 0;
@@ -228,9 +181,6 @@ impl Limiter {
         if now < until { Err(until - now) } else { Ok(()) }
     }
 
-    /// Start a try: `Err(ms)` to wait, or the try is counted (as wrong,
-    /// until [`Self::end`] says otherwise) and may be checked now. Every
-    /// `Ok` must be followed by one [`Self::end`].
     pub fn begin(&mut self, now: i64) -> Result<(), i64> {
         self.check(now)?;
         if self.verifying >= MAX_VERIFYING {
@@ -241,8 +191,6 @@ impl Limiter {
         Ok(())
     }
 
-    /// A try begun with [`Self::begin`] is done; `right` when the
-    /// passphrase was right. A wrong one's wait counts from now.
     pub fn end(&mut self, now: i64, right: bool) {
         self.verifying = self.verifying.saturating_sub(1);
         if right {
@@ -252,7 +200,6 @@ impl Limiter {
         }
     }
 
-    /// Tries being checked right now.
     pub const fn verifying(&self) -> u32 {
         self.verifying
     }
@@ -271,8 +218,6 @@ impl Limiter {
 mod tests {
     use super::*;
 
-    /// 0.10.1 security review #5: a parallel burst of guesses gets no more
-    /// tries than one at a time, and only a few are checked at once.
     #[test]
     fn a_parallel_burst_of_guesses_is_counted_and_capped() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -294,7 +239,7 @@ mod tests {
                     };
                     if began.is_ok() {
                         checked.fetch_add(1, Ordering::SeqCst);
-                        std::thread::sleep(std::time::Duration::from_millis(30)); // the slow verify
+                        std::thread::sleep(std::time::Duration::from_millis(30));
                         limiter.lock().unwrap().end(1_030, false);
                     }
                 })
@@ -307,7 +252,6 @@ mod tests {
         assert!(most.load(Ordering::SeqCst) <= MAX_VERIFYING);
         let mut l = limiter.lock().unwrap();
         assert_eq!(l.verifying(), 0);
-        // Keep going one at a time: the free tries run out, then the wait applies.
         while l.begin(1_100).is_ok() {
             l.end(1_100, false);
         }

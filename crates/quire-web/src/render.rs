@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A note as the web app shows it: the publish pipeline's HTML with links
-//! pointing into the app, notes and files the reader may not see left as
-//! plain text, and (full edition) math and Mermaid diagrams as SVG images.
 
 use quire_app::index::Index;
 use quire_app::publish::{Links, render_note};
@@ -19,7 +16,6 @@ pub(crate) fn file_href(p: &NotePath) -> String {
     format!("/f/{}", url_path(p.as_str()))
 }
 
-/// The note at `path` (text `src`) as an HTML fragment.
 pub(crate) fn note(web: &Web, ix: &Index, hidden: &[String], path: &NotePath, src: &str) -> String {
     let vault = web.guard.vault();
     let library = quire_app::citations::vault_library(vault);
@@ -31,9 +27,6 @@ pub(crate) fn note(web: &Web, ix: &Index, hidden: &[String], path: &NotePath, sr
     typeset(&html)
 }
 
-/// `<img src="pics/a.png">` and `<a href="Other.md">` (plain Markdown
-/// links and images) resolved against the note's folder, so they reach
-/// the file through the app; links to other sites stay as they are.
 fn relative_links(hidden: &[String], from: &NotePath, html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -49,7 +42,6 @@ fn relative_links(hidden: &[String], from: &NotePath, html: &str) -> String {
     out
 }
 
-/// The next ` src="` or ` href="`: (where it starts, its length).
 fn next_attr(s: &str) -> Option<(usize, usize)> {
     let a = s.find(" src=\"").map(|i| (i, 6));
     let b = s.find(" href=\"").map(|i| (i, 7));
@@ -93,8 +85,6 @@ fn rewrite(hidden: &[String], from: &NotePath, value: &str) -> String {
     if frag.is_empty() { crate::html::esc(&href) } else { crate::html::esc(&format!("{href}#{frag}")) }
 }
 
-/// Math and Mermaid diagrams as SVG images (full edition); Quire Lite
-/// shows them as their source.
 fn typeset(html: &str) -> String {
     if cfg!(feature = "typeset") { quire_app::publish::typeset(html) } else { html.to_string() }
 }
