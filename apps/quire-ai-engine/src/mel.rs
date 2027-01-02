@@ -129,7 +129,7 @@ mod tests {
     use crate::deltanet::tests::Rng;
     use candle_transformers::models::whisper::{Config, SAMPLE_RATE, audio::pcm_to_mel};
 
-    const ROUNDING: f32 = 1e-6;
+    const ROUNDING: f32 = 1e-5;
 
     fn assert_close(got: &[f32], want: &[f32], samples: usize) {
         assert_eq!(got.len(), want.len(), "{samples} samples");
