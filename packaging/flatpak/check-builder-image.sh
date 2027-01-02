@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# Resolves the Flatpak builder image's digest and fails unless it is the one
-# recorded in packaging/flatpak/builder-image.digest. The image is named in
-# packaging/flatpak/builder-image.ref (a mutable tag: it is only how the digest
-# is found; the release builds the digest). Used by the Release workflow's
-# `flatpak-image` job (dry runs and tag releases alike) and by the Tag release
-# workflow, so a moved tag is found before a tag exists.
-#   packaging/flatpak/check-builder-image.sh [github-output-file]
-# Prints "Resolved:" and "Recorded:" lines; with an output file, appends `digest=<resolved>`.
-# Needs `docker buildx` (on GitHub's runners).
 set -euo pipefail
+if [ "${1:-}" = --help ]; then
+  echo "usage: check-builder-image.sh [github-output-file]   fails unless builder-image.ref still resolves to the digest in"
+  echo "builder-image.digest; appends digest=<resolved> to the file. Needs docker buildx."
+  exit 0
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 image="$(tr -d '[:space:]' < "$here/builder-image.ref")"
 want="$(tr -d '[:space:]' < "$here/builder-image.digest")"

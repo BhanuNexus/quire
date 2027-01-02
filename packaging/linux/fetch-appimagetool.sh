@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Download the AppImage tools at pinned versions and check their SHA-256,
-# then print the environment package.sh needs:
-#
-#   eval "$(packaging/linux/fetch-appimagetool.sh <dir> [x86_64|aarch64])"
-#
-# The architecture defaults to this machine's: the tool runs here, so it
-# has to be this machine's. Bump a version by updating its URLs and the
-# checksums of every architecture (the x86_64 pair is what 0.10 shipped;
-# the aarch64 pair is the same release's).
 set -euo pipefail
+if [[ "${1:-}" == --help ]]; then
+  cat <<'EOF'
+usage: eval "$(packaging/linux/fetch-appimagetool.sh <dir> [x86_64|aarch64])"
+
+Downloads the pinned AppImage tools into <dir> and prints the environment package.sh needs.
+The architecture is this machine's unless given: the tool runs here.
+EOF
+  exit 0
+fi
 dir="${1:?usage: fetch-appimagetool.sh <dir> [x86_64|aarch64]}"
 arch="${2:-$(uname -m)}"
 [[ "$arch" == arm64 ]] && arch=aarch64
@@ -23,9 +23,10 @@ case "$arch" in
 esac
 mkdir -p "$dir"
 
-fetch() { # url sha256 file
-  curl -sSfL --retry 3 -o "$dir/$3" "$1"
-  echo "$2  $dir/$3" | sha256sum -c --quiet - >&2
+fetch() {
+  local url="$1" sha256="$2" file="$3"
+  curl -sSfL --retry 3 -o "$dir/$file" "$url"
+  echo "$sha256  $dir/$file" | sha256sum -c --quiet - >&2
 }
 
 fetch "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" "$tool_sha" appimagetool

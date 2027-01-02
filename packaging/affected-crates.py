@@ -1,40 +1,17 @@
 #!/usr/bin/env python3
 """Which workspace crates does a change affect? Builds nothing.
 
-CI runs this on pull requests to decide what to test. It prints the crates whose
-files changed, plus every workspace crate that depends on them (normal, build and
-dev dependencies, so a change that breaks a dependent's tests is caught).
+Prints the crates whose files changed and every workspace crate that depends on
+them. Give --base and --head, or --files.
 
-Rules:
-  * A change under a crate's `tests/`, `benches/` or `examples/` counts for that
-    crate alone: nothing depends on those files.
-  * A file a crate reads from outside its own folder counts for that crate, found
-    by scanning the sources: `include_str!`/`include_bytes!`/`include!` (the crate
-    and its dependents) and string literals with `..` on a line that names
-    `CARGO_MANIFEST_DIR` (the crate alone: those are test fixtures).
-  * A Markdown file inside a crate (for example a nested `AGENTS.md`) affects
-    nothing, unless a source file includes it or it is a test fixture (under
-    `tests/`, `testdata/` or `fixtures/`).
-  * The root `Cargo.toml`, `Cargo.lock`, `rust-toolchain`/`rust-toolchain.toml`,
-    `.cargo/`, `.config/` (nextest) and the workflow files (`.github/workflows/`) mean everything.
-  * Everything else (docs, packaging, `.claude/`, ...) affects no crate.
-
-Usage:
-  affected-crates.py [--base REV --head REV | --files FILE] [--metadata FILE]
-                     [--format lines|github]
-
-  --base/--head  diff of `git diff --name-only BASE...HEAD` (merge-base form: what
-                 the pull request changes)
-  --files FILE   a list of changed paths, one per line ("-" for stdin)
-  --metadata     a saved `cargo metadata --no-deps` JSON file; default: run cargo
-  --format       `lines` (default): the crate names, one per line;
-                 `github`: key=value lines for $GITHUB_OUTPUT (see below)
-
-`github` outputs: everything, crates (space-separated names; empty for none),
-rust (true when a crate is affected or the lint configuration changed, so the
-lint and perf jobs have work), packaging (true when packaging/ or a workflow
-changed), lite (quire-desktop or quire-cli affected), pdf (quire-pdf affected),
-eval (quire-cli affected).
+With --format github it prints key=value lines for $GITHUB_OUTPUT:
+  everything  a file that every crate depends on changed
+  crates      the names, separated by spaces
+  rust        the lint and perf jobs have work
+  packaging   packaging/ or a workflow changed
+  lite        quire-desktop or quire-cli is affected
+  pdf         quire-pdf is affected
+  eval        quire-cli is affected
 """
 
 import argparse
@@ -43,15 +20,28 @@ import os
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 EVERYTHING_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 EVERYTHING_PREFIXES = (".cargo/", ".config/", ".github/workflows/")
-# Change the lint and perf jobs' result without changing any crate.
-LINT_CONFIG = {"clippy.toml", "rustfmt.toml", "packaging/perf-check.py"}
-LOCAL_DIRS = ("tests", "benches", "examples")
+LINT_AND_PERF_INPUTS_OUTSIDE_CRATES = {"clippy.toml", "rustfmt.toml", "packaging/perf-check.py"}
+DIRS_NO_OTHER_CRATE_USES = ("tests", "benches", "examples")
 
 INCLUDE_RE = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\n]+)"')
 LITERAL_RE = re.compile(r'"([^"\n]*\.\.[^"\n]*)"')
+
+
+class FilesReadBySources(NamedTuple):
+    included_from_outside: dict
+    found_through_manifest_dir: dict
+    included_anywhere: set
+
+
+class Affected(NamedTuple):
+    crates: list
+    everything: bool
+    lint_config: bool
+    packaging: bool
 
 
 def die(message, code=2):
@@ -67,12 +57,8 @@ def crate_dirs(meta):
     }
 
 
-def external_inputs(root, dirs):
-    """Returns ({path: crate} for includes, {path: crate} for manifest-dir reads,
-    {path} of files included from inside their own crate).
-
-    The first two keep only paths outside the reading crate's own folder."""
-    includes, reads, internal = {}, {}, set()
+def files_read_by_sources(root, dirs):
+    read = FilesReadBySources({}, {}, set())
     for crate, d in dirs.items():
         base = os.path.join(root, d)
         for folder, _subdirs, files in os.walk(base):
@@ -90,16 +76,16 @@ def external_inputs(root, dirs):
                 for line in lines:
                     for lit in INCLUDE_RE.findall(line):
                         target = os.path.normpath(os.path.join(folder, lit))
-                        internal.add(os.path.relpath(target, root).replace(os.sep, "/"))
-                        add(includes, root, d, target, crate)
+                        read.included_anywhere.add(os.path.relpath(target, root).replace(os.sep, "/"))
+                        add_if_outside_crate(read.included_from_outside, root, d, target, crate)
                     if "CARGO_MANIFEST_DIR" in line:
                         for lit in LITERAL_RE.findall(line):
                             target = os.path.normpath(os.path.join(base, lit.lstrip("/")))
-                            add(reads, root, d, target, crate)
-    return includes, reads, internal
+                            add_if_outside_crate(read.found_through_manifest_dir, root, d, target, crate)
+    return read
 
 
-def add(table, root, crate_dir, target, crate):
+def add_if_outside_crate(table, root, crate_dir, target, crate):
     rel = os.path.relpath(target, root).replace(os.sep, "/")
     if rel.startswith("..") or rel == crate_dir or rel.startswith(crate_dir + "/"):
         return
@@ -111,7 +97,6 @@ def under(path, prefix):
 
 
 def affected(meta, changed, root=None):
-    """Returns (crates, everything, lint_config, packaging)."""
     root = root or meta["workspace_root"]
     dirs = crate_dirs(meta)
     members = set(dirs)
@@ -121,13 +106,13 @@ def affected(meta, changed, root=None):
     }
     changed = sorted({c.strip().strip('"') for c in changed if c.strip()})
     everything = any(c in EVERYTHING_FILES or c.startswith(EVERYTHING_PREFIXES) for c in changed)
-    lint_config = any(c in LINT_CONFIG for c in changed)
+    lint_config = any(c in LINT_AND_PERF_INPUTS_OUTSIDE_CRATES for c in changed)
     packaging = any(c.startswith("packaging/") or c.startswith(".github/workflows/") for c in changed)
     if everything:
-        return sorted(members), True, True, True
+        return Affected(sorted(members), everything=True, lint_config=True, packaging=True)
 
-    includes, reads, internal = external_inputs(root, dirs)
-    hit, local = set(), set()
+    read = files_read_by_sources(root, dirs)
+    hit, hit_without_dependents = set(), set()
     for c in changed:
         owner = None
         for crate, d in dirs.items():
@@ -137,19 +122,19 @@ def affected(meta, changed, root=None):
             parts = c[len(dirs[owner]) + 1 :].split("/")
             doc_only = (
                 c.endswith(".md")
-                and c not in internal
-                and parts[0] not in LOCAL_DIRS
+                and c not in read.included_anywhere
+                and parts[0] not in DIRS_NO_OTHER_CRATE_USES
                 and "testdata" not in parts
                 and "fixtures" not in parts
             )
             if not doc_only:
-                (local if parts[0] in LOCAL_DIRS else hit).add(owner)
-        for prefix, crates in includes.items():
+                (hit_without_dependents if parts[0] in DIRS_NO_OTHER_CRATE_USES else hit).add(owner)
+        for prefix, crates in read.included_from_outside.items():
             if under(c, prefix):
                 hit |= crates
-        for prefix, crates in reads.items():
+        for prefix, crates in read.found_through_manifest_dir.items():
             if under(c, prefix):
-                local |= crates
+                hit_without_dependents |= crates
     grow = True
     while grow:
         grow = False
@@ -157,15 +142,15 @@ def affected(meta, changed, root=None):
             if deps[name] & hit:
                 hit.add(name)
                 grow = True
-    return sorted(hit | local), False, lint_config, packaging
+    return Affected(sorted(hit | hit_without_dependents), everything, lint_config, packaging)
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--base")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", help="with --head: the changes since the merge base, as a pull request shows them")
     ap.add_argument("--head")
-    ap.add_argument("--files")
-    ap.add_argument("--metadata")
+    ap.add_argument("--files", help="a file with one changed path per line (- for stdin)")
+    ap.add_argument("--metadata", help="a saved `cargo metadata --no-deps` JSON file (default: run cargo)")
     ap.add_argument("--format", choices=["lines", "github"], default="lines")
     args = ap.parse_args(argv)
 

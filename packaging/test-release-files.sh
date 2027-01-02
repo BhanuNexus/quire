@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests of packaging/release-files.sh with stand-in files (CI's `packaging` job):
-# a correct release passes, and each way a release set can go wrong fails.
-# Also checks the engine rows of release-files.txt against release.yml's matrix.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tool="$here/release-files.sh"
@@ -83,7 +80,6 @@ expect_fail "no SHA256SUMS" "$tool" verify "$work/dist" "$v"
 fresh
 expect_fail "a bad version" "$tool" write "$work/dist" "not-a-version"
 
-# The engine rows are the engine job's targets.
 want="$(grep -o 'target: [A-Za-z0-9_-]*' "$here/../.github/workflows/release.yml" | sed 's/target: //' | sort -u)"
 have="$("$tool" list "$v" 'quire-ai-engine-*.gz' | sed 's/^quire-ai-engine-//; s/\.gz$//' | sort -u)"
 if [ "$want" != "$have" ]; then

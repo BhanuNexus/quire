@@ -1,26 +1,19 @@
 #!/usr/bin/env bash
-# Build Quire.app (universal: Apple Silicon + Intel) and a .dmg. Runs on macOS.
-#
-#   packaging/macos/package.sh             the full edition
-#   EDITION=lite packaging/macos/package.sh  Quire Lite (Quire-Lite-<v>-macos-universal.dmg)
-#
-# Both editions are Quire.app with the same bundle id, so dragging either
-# into Applications replaces the other and keeps all settings.
-#
-# Signing and notarization are optional and driven by environment variables:
-#   MACOS_SIGNING_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
-#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   (app-specific password) for notarytool
-# Without them the app is ad-hoc signed: it runs on the machine that built it,
-# and elsewhere after right-click → Open (Gatekeeper warns about unsigned apps).
-#
-# ENGINE_BIN=<universal quire-ai-engine> (both arm64 and x86_64, made with
-# lipo) puts the on-device AI engine in the full edition's
-# Quire.app/Contents/MacOS/, next to `quire`. It is signed first and the
-# app is then built with the SHA-256 of that signed universal file
-# (crates/quire-ai/engine.bundled.sha256), which the app checks before every
-# start (design §D.3): signing changes the bytes, so the per-target download
-# pins can't be used for it. Quire Lite never includes it.
 set -euo pipefail
+
+if [[ "${1:-}" == --help ]]; then
+  cat <<'EOF'
+usage: packaging/macos/package.sh                 the full edition
+       EDITION=lite packaging/macos/package.sh    Quire Lite
+
+Builds dist/Quire-<version>-macos-universal.dmg (Apple Silicon and Intel). Runs on macOS.
+
+ENGINE_BIN=<quire-ai-engine>      bundle this universal (lipo) AI engine (the full edition only)
+MACOS_SIGNING_IDENTITY            e.g. "Developer ID Application: Your Name (TEAMID)"; ad-hoc signed without it
+APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD    notarize too (an app-specific password)
+EOF
+  exit 0
+fi
 cd "$(dirname "$0")/../.."
 
 [[ "$(uname)" == "Darwin" ]] || { echo "macOS packaging needs macOS (lipo, codesign, hdiutil)"; exit 1; }
@@ -42,7 +35,6 @@ identity="${MACOS_SIGNING_IDENTITY:--}"
 sign_flags=(--force --timestamp --options runtime --sign "$identity")
 [[ "$identity" == "-" ]] && sign_flags=(--force --sign -)
 
-# ---------------------------------------------------------------- engine
 engine="${ENGINE_BIN:-}"
 engine_pin="crates/quire-ai/engine.bundled.sha256"
 signed_engine="$out/quire-ai-engine.signed"
@@ -56,10 +48,8 @@ if [[ -n "$engine" ]]; then
   lipo "$engine" -verify_arch arm64 x86_64 || { echo "ENGINE_BIN must be universal (arm64 and x86_64)" >&2; exit 1; }
   cp "$engine" "$signed_engine"
   chmod 755 "$signed_engine"
-  # Signed before it is hashed: the app pins the file exactly as shipped.
   codesign "${sign_flags[@]}" --identifier dev.quire.ai-engine "$signed_engine"
   shasum -a 256 "$signed_engine" | cut -d' ' -f1 > "$engine_pin"
-  # Only these builds embed it; a later development build must not.
   trap 'rm -f "$engine_pin" "$signed_engine"' EXIT
   echo "Bundling the engine $engine ($(cat "$engine_pin"))"
 fi
@@ -78,11 +68,8 @@ cp LICENSE "$app/Contents/Resources/LICENSE"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"
-# Already signed, and never signed again (that would change its hash).
 [[ -n "$engine" ]] && cp -p "$signed_engine" "$app/Contents/MacOS/quire-ai-engine"
 
-# Inner executables first, then the bundle (without --deep, which would
-# re-sign the engine).
 codesign "${sign_flags[@]}" "$app/Contents/MacOS/quire-cli"
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -96,8 +83,6 @@ staging="$(mktemp -d)"
 cp -R "$app" "$staging/"
 ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
-# hdiutil sometimes fails with "Resource busy" on CI runners while Spotlight
-# or XProtect still holds the staging folder. A retry after a pause succeeds.
 made=""
 for attempt in 1 2 3 4 5; do
   if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format UDZO "$dmg"; then

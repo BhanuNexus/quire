@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for affected-crates.py on a made-up workspace in a temporary folder.
-
-Run: python3 -I packaging/test-affected-crates.py
-"""
 
 import importlib.util
 import os
@@ -14,8 +10,6 @@ spec = importlib.util.spec_from_file_location("affected_crates", os.path.join(HE
 ac = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ac)
 
-# text <- markdown <- vault <- app <- cli (bin); pdf <- app (dev-dep of cli too);
-# typeset (reads a font from the cli's folder), canvas (own testdata, used by app tests)
 CRATES = {
     "quire-text": ("crates/quire-text", []),
     "quire-markdown": ("crates/quire-markdown", ["quire-text"]),
@@ -27,6 +21,8 @@ CRATES = {
     "quire-cli": ("apps/quire-cli", ["quire-app"]),
     "quire-desktop": ("apps/quire-desktop", ["quire-app", "quire-typeset"]),
 }
+
+OUTSIDE_THE_WORKSPACE = {"name": "serde", "kind": None}
 
 FILES = {
     "crates/quire-typeset/src/fonts.rs": 'static F: &[u8] = include_bytes!("../../../apps/quire-desktop/fonts/Inter.ttf");\n',
@@ -46,11 +42,10 @@ def make_meta(root):
             "manifest_path": f"{root}/{folder}/Cargo.toml",
             "dependencies": [{"name": d, "kind": None} for d in deps],
         })
-    # a dev-dependency edge: quire-cli's tests use quire-pdf
     for p in pkgs:
         if p["name"] == "quire-cli":
             p["dependencies"].append({"name": "quire-pdf", "kind": "dev"})
-        p["dependencies"].append({"name": "serde", "kind": None})  # not a workspace crate
+        p["dependencies"].append(OUTSIDE_THE_WORKSPACE)
     return {"workspace_root": root, "packages": pkgs}
 
 
@@ -90,8 +85,7 @@ class Affected(unittest.TestCase):
             ["quire-app", "quire-cli", "quire-desktop", "quire-markdown", "quire-pdf", "quire-vault"],
         )
 
-    def test_dev_dependency_edges_count(self):
-        # quire-cli dev-depends on quire-pdf and also depends on it through quire-app
+    def test_dependents_through_a_dev_dependency_follow_too(self):
         self.assertIn("quire-cli", self.crates("crates/quire-pdf/src/lib.rs"))
 
     def test_tests_dir_counts_for_the_crate_alone(self):
@@ -118,13 +112,14 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.crates("crates/quire-app/testdata/own.txt"), ["quire-app", "quire-cli", "quire-desktop"])
 
     def test_markdown_inside_a_crate_is_docs_unless_included_or_a_fixture(self):
+        included_by_a_source_file = "crates/quire-text/README.md"
         self.assertEqual(self.crates("crates/quire-vault/AGENTS.md"), [])
         self.assertEqual(self.crates("apps/quire-desktop/AGENTS.md", "crates/quire-vault/docs/x.md"), [])
-        self.assertIn("quire-text", self.crates("crates/quire-text/README.md"))  # included by lib.rs
+        self.assertIn("quire-text", self.crates(included_by_a_source_file))
         self.assertEqual(self.crates("crates/quire-vault/tests/fixtures/a.md"), ["quire-vault"])
         self.assertEqual(self.crates("crates/quire-canvas/testdata/x.md"), ["quire-app", "quire-canvas", "quire-cli", "quire-desktop"])
 
-    def test_everything_triggers(self):
+    def test_files_every_crate_depends_on_mean_everything(self):
         for f in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/config.toml", ".config/nextest.toml", ".github/workflows/ci.yml", ".github/workflows/release.yml"):
             crates, everything, _, _ = self.run_affected(f)
             self.assertTrue(everything, f)
@@ -136,7 +131,7 @@ class Affected(unittest.TestCase):
         self.assertIn("quire-text", crates)
         self.assertNotIn("quire-canvas", crates)
 
-    def test_packaging_and_lint_config(self):
+    def test_lint_and_perf_inputs_and_packaging_affect_no_crate(self):
         crates, everything, lint, packaging = self.run_affected("packaging/check-layering.py")
         self.assertEqual((crates, everything, lint, packaging), ([], False, False, True))
         self.assertTrue(self.run_affected("clippy.toml")[2])

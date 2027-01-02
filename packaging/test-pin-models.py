@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The Quire contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of pin-models.py's reference-check rule (no network).
-
-    python3 -I packaging/test-pin-models.py
-
-A pinned third-party language model passes `--check` only with a record in
-packaging/model-checks/<id>.toml of the same sha256 and engine compute version whose
-numbers meet the thresholds; Qwen's own repositories and unpinned rows need
-none. Each case runs a copy of the script in a temporary tree.
-"""
 
 import json
 import os
@@ -82,7 +73,6 @@ def main():
         ("a passing record", dict(rec=GOOD), 0, ""),
         ("no record", dict(), 1, "no reference check"),
         ("Qwen's own repository needs none", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL), 0, ""),
-        # The owner in the URL counts, not only `repo`.
         ("a Qwen repo name with another owner's URL needs one", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL.replace("/Qwen/", "/unsloth/")), 1, "no reference check"),
         ("a Qwen repo name with a URL on another host needs one", dict(repo="Qwen/Qwen3.5-4B"), 1, "no reference check"),
         ("…and passes with a record", dict(repo="Qwen/Qwen3.5-4B", url=QWEN_URL.replace("/Qwen/", "/unsloth/"), rec=GOOD), 0, ""),
@@ -138,9 +128,7 @@ RESOLVE = {
 }
 
 
-def pin_run(rec, *argv, pin_args=()):
-    """Pins a two-row catalog (Qwen 3.5 4B and OCR) with the URLs resolved by
-    RESOLVE instead of Hugging Face; returns (exit, catalog after, stderr)."""
+def pin_two_rows_offline(rec, *argv, pin_args=()):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "packaging" / "model-checks").mkdir(parents=True)
@@ -174,23 +162,21 @@ def pinning():
         print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ': ' + detail}")
         failures += not ok
 
-    # No passing record for Qwen 3.5: OCR is pinned, Qwen 3.5 (every file) is not.
-    code, after, err, checks = pin_run(None, [], ["--allow-unpinned", "qwen3.5-4b-q4km"], ["--allow-unpinned=other"])
+    no_passing_record = None
+    code, after, err, checks = pin_two_rows_offline(no_passing_record, [], ["--allow-unpinned", "qwen3.5-4b-q4km"], ["--allow-unpinned=other"])
     expect("a model without a reference check is left unpinned, the others are pinned", code == 0 and 'sha256 = "' + "f" * 64 + '"' in after, err)
     expect("…all of its files", after.count("sha256") == 1 and "resolve/main/Qwen3.5-4B-Q4_K_M.gguf" in after and "resolve/main/tokenizer.json" in after, after)
     expect("…with the reason printed", "not pinned: qwen3.5-4b-q4km: no reference check" in err and "left unpinned" in err, err)
     expect("--check fails while it is unpinned", checks[0] == 1)
     expect("--check --allow-unpinned names it: passes (OCR only)", checks[1] == 0)
     expect("--allow-unpinned for another row doesn't cover it", checks[2] == 1)
-    # --only: just the named rows (the local record script pins OCR and what passed).
-    code, after, err, _ = pin_run(GOOD, [], pin_args=["--only", "ocrs"])
+    code, after, err, _ = pin_two_rows_offline(GOOD, [], pin_args=["--only", "ocrs"])
     expect("--only pins the named rows alone", code == 0 and after.count("sha256") == 1 and 'sha256 = "' + "f" * 64 + '"' in after, err + after)
-    code, after, err, _ = pin_run(GOOD, [], pin_args=["--only=nothing-like-it"])
+    code, after, err, _ = pin_two_rows_offline(GOOD, [], pin_args=["--only=nothing-like-it"])
     expect("--only with an unknown row fails", code != 0 and "no row called" in err and "sha256" not in after, err)
-    code, after, err, _ = pin_run(GOOD, [], pin_args=["--check", "--only", "ocrs"])
+    code, after, err, _ = pin_two_rows_offline(GOOD, [], pin_args=["--check", "--only", "ocrs"])
     expect("--only with --check is refused", code != 0 and "can't be used with --check" in err and "sha256" not in after, err)
-    # A passing record of the resolved file: both are pinned, URLs at their commits.
-    code, after, err, checks = pin_run(GOOD, [])
+    code, after, err, checks = pin_two_rows_offline(GOOD, [])
     expect("with a passing record both are pinned", code == 0 and after.count("sha256") == 3 and "resolve/" + "c" * 40 in after, err + after)
     expect("…and --check passes", checks[0] == 0)
     return failures

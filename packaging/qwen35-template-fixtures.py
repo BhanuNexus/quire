@@ -34,7 +34,6 @@ def text_of(m):
 
 
 def to_template_form(conv):
-    """Quire's (system, messages, tools, json) as transformers' messages and tools."""
     sys_parts = [conv.get("system", "").strip()] + [text_of(m) for m in conv["messages"] if m["role"] == "system"]
     system = "\n\n".join(p for p in sys_parts if p)
     if conv.get("json"):
@@ -87,6 +86,9 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
+    if "--help" in args:
+        print(__doc__)
+        return
     if args[0] == "--transformers":
         from transformers import AutoTokenizer
 

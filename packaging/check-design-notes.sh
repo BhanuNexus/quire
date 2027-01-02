@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# Checks the design notes in docs/design/ (CI's `packaging` job; blocking).
-#
-#   check-design-notes.sh [REPO_ROOT]
-#
-# Every note (docs/design/*.md and docs/design/handoff/*.md, except README.md):
-#   - has `Status: current`, `Status: proposed …`, `Status: record` or
-#     `Status: superseded by <file>`,
-#     and an `Area:` line, in its first 12 lines;
-#   - a `current` or `proposed` note also has a `Code:` line (a proposed
-#     note is a design awaiting the owner's approval); a `record` note says
-#     "A record of a pass; not a description of today's code.";
-#   - a `superseded` note names a file that exists;
-#   - is listed in docs/design/README.md by its path;
-#   - has no Markdown link to a missing file or to a file outside the repository,
-#     and no path of this machine or of the scan folders (`/home/`, `opt-scan/`,
-#     `hard-scan/`, `review-0...`), which an agent cannot open.
-# README.md itself is checked for links only.
 set -u
+
+if [ "${1:-}" = --help ]; then
+  echo "usage: check-design-notes.sh [REPO_ROOT]   checks the headers, the listing and the links of the notes in docs/design/"
+  exit 0
+fi
 
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 design="$root/docs/design"
@@ -32,13 +20,11 @@ fail() {
 root_real="$(realpath -m "$root")"
 
 check_links() {
-  # $1 = file. Looks at inline links [text](target).
-  local f="$1" rel dir target path links
+  local f="$1" rel dir target path inline_links_outside_code_spans
   rel="${f#"$root"/}"
   dir="$(dirname "$f")"
-  # Links outside code spans (the backticks are literal for sed).
   # shellcheck disable=SC2016
-  links="$(sed 's/`[^`]*`//g' "$f" | grep -o '\]([^)]*)' | sed 's/^](//; s/)$//')"
+  inline_links_outside_code_spans="$(sed 's/`[^`]*`//g' "$f" | grep -o '\]([^)]*)' | sed 's/^](//; s/)$//')"
   while IFS= read -r target; do
     case "$target" in
       http://* | https://* | mailto:* | '#'* | '') continue ;;
@@ -53,11 +39,10 @@ check_links() {
       *) fail "$rel links to $target, which is outside the repository"; continue ;;
     esac
     [ -e "$resolved" ] || fail "$rel links to $target, which does not exist"
-  done <<< "$links"
+  done <<< "$inline_links_outside_code_spans"
 }
 
 # shellcheck disable=SC2016
-# A wildcard in backticks on the README (for example `0.14-health-*.md`) lists a group of notes.
 listed_by_glob() {
   local pat
   while IFS= read -r pat; do

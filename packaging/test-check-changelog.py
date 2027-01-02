@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for check-changelog.py: the verdict on made-up path lists, and the script
-against a throwaway git repository (no network).
-
-Run: python3 -I packaging/test-check-changelog.py
-"""
 
 import importlib.util
 import json
@@ -62,12 +57,14 @@ class Verdict(unittest.TestCase):
     def test_source(self):
         for p in [
             "crates/quire-sync/src/lib.rs",
-            "crates/quire-sync/src/tests.rs",  # a file, not a tests/ folder
             "crates/quire-sync/build.rs",
             "apps/quire-desktop/Cargo.toml",
             "apps/quire-desktop/assets/icon.png",
         ]:
             self.assertTrue(cc.is_source(p), p)
+
+    def test_a_file_called_tests_is_source_unlike_a_tests_folder(self):
+        self.assertTrue(cc.is_source("crates/quire-sync/src/tests.rs"))
 
     def test_no_files(self):
         self.assertTrue(self.ok([]))
@@ -120,7 +117,8 @@ class Script(unittest.TestCase):
             self.git("add", "-A")
             self.git("commit", "-q", "-m", "test only")
             self.assertEqual(self.run_check(src_only, self.sha()), 0)
-            self.assertEqual(self.run_check("0" * 40, self.sha()), 2)
+            commit_the_clone_lacks = "0" * 40
+            self.assertEqual(self.run_check(commit_the_clone_lacks, self.sha()), 2)
 
     def test_bad_labels(self):
         r = subprocess.run(

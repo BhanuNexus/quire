@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016  # backticks in the printf fixtures are literal
-# Tests for check-design-notes.sh on made-up trees (no repository files needed).
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/check-design-notes.sh"
@@ -22,13 +21,13 @@ R
   printf '# H\n\nStatus: record\nArea: x\n\nA record of a pass; not a description of today'"'"'s code.\n' > "$tmp/t/docs/design/handoff/h.md"
 }
 
-expect() { # name, expected exit (0 or 1), grep pattern for output (optional)
-  local name="$1" want="$2" pat="${3:-}" out rc
+expect() {
+  local name="$1" want_exit="$2" want_output="${3:-}" out rc
   out="$("$script" "$tmp/t" 2>&1)"
   rc=$?
-  if [ "$want" = 0 ] && [ "$rc" != 0 ]; then echo "FAIL $name: expected ok, got: $out"; failures=$((failures + 1)); return; fi
-  if [ "$want" = 1 ] && [ "$rc" = 0 ]; then echo "FAIL $name: expected failure, passed"; failures=$((failures + 1)); return; fi
-  if [ -n "$pat" ] && ! printf '%s\n' "$out" | grep -qE "$pat"; then echo "FAIL $name: output lacks /$pat/: $out"; failures=$((failures + 1)); return; fi
+  if [ "$want_exit" = 0 ] && [ "$rc" != 0 ]; then echo "FAIL $name: expected ok, got: $out"; failures=$((failures + 1)); return; fi
+  if [ "$want_exit" = 1 ] && [ "$rc" = 0 ]; then echo "FAIL $name: expected failure, passed"; failures=$((failures + 1)); return; fi
+  if [ -n "$want_output" ] && ! printf '%s\n' "$out" | grep -qE "$want_output"; then echo "FAIL $name: output lacks /$want_output/: $out"; failures=$((failures + 1)); return; fi
   echo "ok   $name"
 }
 
