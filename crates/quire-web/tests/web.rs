@@ -305,22 +305,22 @@ fn signing_in_sets_a_strict_session_cookie() {
     let mut other = Browser::new(&env);
     let token = other.get("/login").field("_login");
     other.origin = "https://evil.example".into();
-    assert_eq!(other.post("/login", &[("passphrase", PASS), ("_login", &token)]).status, 403);
+    assert_eq!(other.post("/login", &[("passphrase", PASS), ("_login", &token)]).status, 403, "a form posted from another site");
     let mut bare = Browser::new(&env);
-    assert_eq!(bare.post("/login", &[("passphrase", PASS), ("_login", "made-up")]).status, 403);
+    assert_eq!(bare.post("/login", &[("passphrase", PASS), ("_login", "made-up")]).status, 403, "a form without its cookie");
     let mut c = Browser::new(&env);
     let token = c.get("/login").field("_login");
     let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", "//evil.example/x")]);
-    assert_eq!(r.header("location"), Some("/"));
-    for next in ["/\t/evil.example/x", "/\n/evil.example", "/ /evil.example"] {
+    assert_eq!(r.header("location"), Some("/"), "only local redirects");
+    for next_a_browser_reads_as_another_host in ["/\t/evil.example/x", "/\n/evil.example", "/ /evil.example"] {
         let mut c = Browser::new(&env);
         let token = c.get("/login").field("_login");
-        let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", next)]);
-        assert_eq!(r.header("location"), Some("/"), "{next:?}");
+        let r = c.post("/login", &[("passphrase", PASS), ("_login", &token), ("next", next_a_browser_reads_as_another_host)]);
+        assert_eq!(r.header("location"), Some("/"), "{next_a_browser_reads_as_another_host:?}");
     }
     let csrf = b.csrf();
     assert_eq!(b.post("/logout", &[("_csrf", &csrf)]).status, 303);
-    assert_eq!(b.get("/").status, 303);
+    assert_eq!(b.get("/").status, 303, "signing out ends the session");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn a_parallel_burst_of_guesses_gets_no_extra_tries() {
     assert!(codes.iter().all(|c| *c == 401 || *c == 429), "{codes:?}");
     let mut b = Browser::new(&env);
     if checked == 5 {
-        assert_eq!(b.login(PASS).status, 429);
+        assert_eq!(b.login(PASS).status, 429, "the right passphrase waits too");
     }
     env.clock.fetch_add(1_500, Ordering::SeqCst);
     assert_eq!(b.login(PASS).status, 303);
@@ -414,7 +414,8 @@ fn forms_need_the_csrf_token_and_this_origin() {
 }
 
 fn post_unfinished(env: &Env, path: &str, len: usize) -> String {
-    let origin = if path.starts_with("/mcp") || path.starts_with("/oauth") { String::new() } else { format!("Origin: {}\r\n", env.base) };
+    let sent_by_a_program = path.starts_with("/mcp") || path.starts_with("/oauth");
+    let origin = if sent_by_a_program { String::new() } else { format!("Origin: {}\r\n", env.base) };
     let addr = env.http.addr();
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -445,7 +446,7 @@ fn bodies_are_not_read_before_sign_in() {
     let big = format!("grant_type=refresh_token&refresh_token={}", "x".repeat(100_000));
     let r =
         agent().post(&format!("{}/oauth/token", env.base)).header("Content-Type", "application/x-www-form-urlencoded").send(big).unwrap();
-    assert_eq!(r.status().as_u16(), 413);
+    assert_eq!(r.status().as_u16(), 413, "OAuth forms are open to anyone, so they are small");
     let mut b = Browser::signed_in(&env);
     let csrf = b.csrf();
     let page = b.get("/edit/Welcome.md");
@@ -453,7 +454,7 @@ fn bodies_are_not_read_before_sign_in() {
     let (base, orig) = (page.field("base"), page.field("orig"));
     let r = b.post("/edit/Welcome.md", &[("_csrf", &csrf), ("base", &base), ("orig", &orig), ("text", &big), ("action", "save")]);
     assert_eq!(r.status, 303, "{}", &r.body[..r.body.len().min(300)]);
-    assert!(std::fs::read_to_string(env.root.join("Welcome.md")).unwrap().contains(&big));
+    assert!(std::fs::read_to_string(env.root.join("Welcome.md")).unwrap().contains(&big), "signed in, a large save goes through");
 }
 
 #[test]
@@ -527,7 +528,10 @@ fn hidden_folders_dotfiles_symlinks_and_dotdot_dont_exist_for_the_web() {
     assert!(welcome.body.contains("href=\"/n/Projects/Plan.md\""));
     let svg = b.get("/f/evil.svg");
     assert_eq!(svg.status, 200);
-    assert!(svg.header("content-security-policy").unwrap().starts_with("sandbox"));
+    assert!(
+        svg.header("content-security-policy").unwrap().starts_with("sandbox"),
+        "an SVG from the vault never runs as one of this site's pages"
+    );
 }
 
 #[test]
@@ -555,7 +559,7 @@ fn private_zones_stay_hidden_from_agents_on_the_shared_port() {
     let r = call("search", json!({"query": "cafe"}));
     assert!(!r.body.contains("Projects/Plan"), "{}", r.body);
     let mut b = Browser::signed_in(&env);
-    assert!(b.get("/n/Projects/Plan.md").body.contains("spring"));
+    assert!(b.get("/n/Projects/Plan.md").body.contains("spring"), "zones limit agents, not the person");
 }
 
 #[test]
@@ -649,7 +653,11 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(std::fs::read_to_string(env.root.join("Crlf.md")).unwrap(), "# Crlf\r\nline\r\nmore\r\n");
+    assert_eq!(
+        std::fs::read_to_string(env.root.join("Crlf.md")).unwrap(),
+        "# Crlf\r\nline\r\nmore\r\n",
+        "a note keeps its Windows line endings"
+    );
     let vault = Vault::open_local(&env.root).unwrap();
     let hist = vault.history(&NotePath::new("Crlf.md"));
     assert_eq!(hist.len(), 2, "the version before and the web's");
@@ -661,10 +669,10 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
     assert_eq!(vault.read_snapshot(&hist[1]).unwrap(), "# Crlf\r\nline\r\n");
     let stray: Vec<_> =
         std::fs::read_dir(&env.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".tmp")).collect();
-    assert!(stray.is_empty());
+    assert!(stray.is_empty(), "no temporary files left behind");
     let r = b.post("/new", &[("_csrf", &csrf), ("title", "Plan"), ("folder", "Projects")]);
     assert_eq!(r.status, 303);
-    assert_eq!(r.header("location"), Some("/edit/Projects/Plan%201.md"));
+    assert_eq!(r.header("location"), Some("/edit/Projects/Plan%201.md"), "a new note never replaces an existing one");
     assert!(std::fs::read_to_string(env.root.join("Projects/Plan.md")).unwrap().contains("spring"));
     for (title, folder) in [("../x", ""), ("x", "Journal"), ("x", ".quire"), ("x", "../up"), (".hidden", "")] {
         assert_eq!(
@@ -851,7 +859,7 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
     assert_eq!(wait, format!("/oauth/authorize/wait?request={}", req.id));
     let r = other.get(&wait);
     assert_eq!(r.status, 403, "only the browser that started it");
-    assert!(!r.body.contains("code="));
+    assert!(!r.body.contains("code="), "another browser can approve but never gets the code");
     let r = b.get(&wait);
     assert_eq!(r.status, 303);
     let loc = r.header("location").unwrap().to_string();
@@ -890,7 +898,7 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("Welcome.md"), "{}", r.body);
     let r = into_resp(agent().get(&format!("{}/", env.base)).header("Authorization", &format!("Bearer {access}")).call().unwrap());
-    assert_eq!(r.status, 303);
+    assert_eq!(r.status, 303, "an MCP token is not a web session");
     let r = into_resp(
         agent()
             .post(&format!("{}/mcp", env.base))
@@ -899,7 +907,7 @@ fn mcp_shares_the_port_and_oauth_is_approved_in_the_web_app() {
             .send("{}")
             .unwrap(),
     );
-    assert_eq!(r.status, 401);
+    assert_eq!(r.status, 401, "a web session is not an MCP token");
 }
 
 #[test]
@@ -968,10 +976,10 @@ fn a_hostile_note_cannot_run_scripts_in_the_web_app() {
     let r = b.post("/api/preview", &[("_csrf", &token), ("path", "Evil.md"), ("text", evil)]);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_inert_markup("preview", &r.body, false);
-    assert!(b.get("/n/Evil.md").body.contains("dv.pages()"));
+    assert!(b.get("/n/Evil.md").body.contains("dv.pages()"), "the words are still there, as text");
 }
 
-fn assert_inert_markup(what: &str, html: &str, app: bool) {
+fn assert_inert_markup(what: &str, html: &str, is_whole_page: bool) {
     let mut scripts = 0;
     let mut rest = html;
     while let Some(i) = rest.find('<') {
@@ -982,7 +990,7 @@ fn assert_inert_markup(what: &str, html: &str, app: bool) {
         match name.as_str() {
             "script" if !lower.starts_with("</") => {
                 scripts += 1;
-                assert!(app && lower.contains("src=\"/assets/app.js"), "{what}: {tag}");
+                assert!(is_whole_page && lower.contains("src=\"/assets/app.js"), "{what}: {tag}");
             }
             "iframe" | "frame" | "math" | "object" | "embed" | "base" => panic!("{what}: <{name}> in the page: {tag}"),
             "meta" | "form" | "style" | "button" => {
@@ -997,7 +1005,7 @@ fn assert_inert_markup(what: &str, html: &str, app: bool) {
         assert!(!lower.contains("javascript:"), "{what}: {tag}");
         rest = &rest[i + len + 1..];
     }
-    assert_eq!(scripts, usize::from(app), "{what}: scripts on the page");
+    assert_eq!(scripts, usize::from(is_whole_page), "{what}: scripts on the page");
 }
 
 #[test]
@@ -1095,7 +1103,7 @@ fn note_pages_show_the_trail_and_typed_links() {
     assert!(h.body.contains("Maths") && h.body.contains("Limits") && !h.body.contains("Secret"), "{}", h.body);
     assert!(b.get("/").body.contains("href=\"/hierarchy\""));
     let mut out = Browser::new(&env);
-    assert_eq!(out.get("/hierarchy").status, 303);
+    assert_eq!(out.get("/hierarchy").status, 303, "signed out, none of it");
 }
 
 #[test]
@@ -1115,7 +1123,7 @@ fn hidden_hierarchy_and_trail_off_leave_no_trace() {
     let env = start_with(files, false, |_| {});
     let mut b = Browser::signed_in(&env);
     let r = b.get("/n/Limits.md");
-    assert!(!r.body.contains("class=\"trail\"") && !r.body.contains("Links by type"), "{}", r.body);
+    assert!(!r.body.contains("class=\"trail\"") && !r.body.contains("Links by type"), "off turns off both: {}", r.body);
     let files: &[(&str, &str)] = &[
         ("Maths.md", "# Maths\n"),
         ("Limits.md", "---\nup: \"[[Maths]]\"\n---\n# Limits\n"),

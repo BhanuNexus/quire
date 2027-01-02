@@ -26,7 +26,7 @@ use crate::auth::{LoginStore, SessionLimits};
 pub const MAX_FORM: usize = 8 * 1024 * 1024;
 pub const MAX_LOGIN_FORM: usize = 16 * 1024;
 
-pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub type UnixMsClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Clone)]
 pub struct WebConfig {
@@ -37,7 +37,7 @@ pub struct WebConfig {
     pub consent: ConsentStore,
     pub limits: SessionLimits,
     pub device: DeviceInfo,
-    pub clock: Clock,
+    pub clock: UnixMsClock,
 }
 
 impl std::fmt::Debug for WebConfig {
@@ -75,7 +75,11 @@ pub(crate) struct Web {
     pub(crate) hierarchy_page: Mutex<Option<HierarchyPage>>,
 }
 
-pub(crate) type HierarchyPage = (u64, Vec<String>, Arc<String>);
+pub(crate) struct HierarchyPage {
+    pub(crate) index_version: u64,
+    pub(crate) hidden: Vec<String>,
+    pub(crate) html: Arc<String>,
+}
 
 pub(crate) struct Req {
     pub(crate) method: Method,
@@ -121,7 +125,7 @@ impl Res {
         Self { status, headers: vec![(header::CONTENT_TYPE, "application/json".into())], body: v.to_string().into_bytes() }
     }
 
-    pub(crate) fn redirect(to: &str) -> Self {
+    pub(crate) fn see_other(to: &str) -> Self {
         Self { status: StatusCode::SEE_OTHER, headers: vec![(header::LOCATION, to.to_string())], body: Vec::new() }
     }
 
@@ -131,7 +135,7 @@ impl Res {
     }
 }
 
-const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; \
+const OWN_CONTENT_ONLY_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; \
 form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'self'; frame-src 'self'";
 
 pub fn mount(cfg: WebConfig, urls: &Urls) -> Mount {
@@ -158,7 +162,7 @@ pub fn mount(cfg: WebConfig, urls: &Urls) -> Mount {
 }
 
 impl Web {
-    pub(crate) fn same_origin(&self, h: &HeaderMap) -> bool {
+    pub(crate) fn has_our_origin(&self, h: &HeaderMap) -> bool {
         h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).is_some_and(|o| self.origins.iter().any(|a| a.eq_ignore_ascii_case(o)))
     }
 
@@ -192,14 +196,16 @@ async fn dispatch(State(web): State<Arc<Web>>, request: axum::extract::Request) 
     let (parts, body) = request.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_lowercase();
-    if !web.urls.hosts.contains(&host) {
+    let host_is_ours = web.urls.hosts.contains(&host);
+    if !host_is_ours {
         return finish(Res::html(StatusCode::FORBIDDEN, html::error_page("This address isn't one Quire answers on.")));
     }
     let limit = if uri.path() == "/login" { MAX_LOGIN_FORM } else { MAX_FORM };
-    let form = if method == Method::POST && (uri.path() == "/login" || web.signed_in(&headers)) {
-        let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-        let fits = declared.is_none_or(|n| usize::try_from(n).is_ok_and(|n| n <= limit));
-        let body = if fits { axum::body::to_bytes(body, limit).await.ok() } else { None };
+    let may_send_a_body = uri.path() == "/login" || web.signed_in(&headers);
+    let form = if method == Method::POST && may_send_a_body {
+        let declared_length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let may_fit = declared_length.is_none_or(|n| usize::try_from(n).is_ok_and(|n| n <= limit));
+        let body = if may_fit { axum::body::to_bytes(body, limit).await.ok() } else { None };
         let Some(body) = body else {
             return finish(Res::html(StatusCode::PAYLOAD_TOO_LARGE, html::error_page("That's too much to send at once.")));
         };
@@ -230,7 +236,7 @@ fn finish(res: Res) -> Response {
         }
     }
     if !has_csp {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PAGE_CSP));
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(OWN_CONTENT_ONLY_CSP));
     }
     if !has_cache {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

@@ -34,6 +34,8 @@ pub fn hidden_in_vault(vault: &Vault) -> Vec<String> {
     normalize_hidden(&list)
 }
 
+const LOCKED_FOLDERS_REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     Invalid,
@@ -64,7 +66,7 @@ impl Guard {
         all.extend(c.1.iter().cloned());
         drop(c);
         let mut l = self.locked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if l.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+        if l.as_ref().is_none_or(|(at, _)| at.elapsed() > LOCKED_FOLDERS_REREAD_AFTER) {
             let folders: Vec<String> = self.vault.locked_folders().into_iter().map(|f| f.folder.path).collect();
             *l = Some((std::time::Instant::now(), normalize_hidden(&folders)));
         }
@@ -104,8 +106,8 @@ impl Guard {
         if t.is_empty() {
             return Ok(String::new());
         }
-        let p = self.check(&format!("{t}/x"))?;
-        Ok(p.as_str().trim_end_matches("/x").to_string())
+        let file_inside = self.check(&format!("{t}/x"))?;
+        Ok(file_inside.as_str().trim_end_matches("/x").to_string())
     }
 
     pub fn vault(&self) -> &Vault {

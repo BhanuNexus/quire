@@ -26,8 +26,9 @@ fn write(web: &Web, path: &NotePath, before: Option<&str>, text: &str, op: Op) -
     if !vault.write_if(path, before, text).map_err(|e| e.to_string())? {
         return Ok(false);
     }
-    if let Some(b) = before {
-        let _ = vault.snapshot(path, b, now - 1, true);
+    if let Some(replaced) = before {
+        let just_before = now - 1;
+        let _ = vault.snapshot(path, replaced, just_before, true);
     }
     let prov = Provenance::new(actor(web), op, text, now);
     vault.snapshot_with(path, text, now, true, Some(&prov.to_json())).map_err(|e| e.to_string())?;
@@ -35,6 +36,7 @@ fn write(web: &Web, path: &NotePath, before: Option<&str>, text: &str, op: Op) -
 }
 
 const ATTEMPTS: usize = 3;
+const NAMES_TRIED: usize = 100;
 
 fn read(vault: &Vault, path: &NotePath) -> Result<Option<String>, String> {
     match vault.read(path) {
@@ -47,7 +49,7 @@ fn read(vault: &Vault, path: &NotePath) -> Result<Option<String>, String> {
 pub(crate) fn save(web: &Web, path: &NotePath, base: &str, orig: &str, mine: &str) -> Result<Saved, String> {
     let _one_at_a_time = web.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for _ in 1..ATTEMPTS {
-        if let Some(saved) = save_once(web, path, base, orig, mine)? {
+        if let Some(saved) = save_unless_changed_meanwhile(web, path, base, orig, mine)? {
             return Ok(saved);
         }
     }
@@ -55,10 +57,11 @@ pub(crate) fn save(web: &Web, path: &NotePath, base: &str, orig: &str, mine: &st
     Ok(Saved::Conflict { current, merged: None })
 }
 
-fn save_once(web: &Web, path: &NotePath, base: &str, orig: &str, mine: &str) -> Result<Option<Saved>, String> {
+fn save_unless_changed_meanwhile(web: &Web, path: &NotePath, base: &str, orig: &str, mine: &str) -> Result<Option<Saved>, String> {
     let current = read(web.guard.vault(), path)?;
     let Some(current) = current else {
-        if base.is_empty() {
+        let started_as_a_new_note = base.is_empty();
+        if started_as_a_new_note {
             return Ok(write(web, path, None, mine, Op::Create)?.then_some(Saved::Written));
         }
         return Ok(Some(Saved::Conflict { current: String::new(), merged: None }));
@@ -68,12 +71,12 @@ fn save_once(web: &Web, path: &NotePath, base: &str, orig: &str, mine: &str) -> 
     if now_lf == mine {
         return Ok(Some(Saved::Unchanged));
     }
-    let base_ok = ContentHash::of(orig).as_str() == base;
-    if base_ok && ContentHash::of(&now_lf).as_str() == base {
+    let orig_is_the_base = ContentHash::of(orig).as_str() == base;
+    if orig_is_the_base && ContentHash::of(&now_lf).as_str() == base {
         let text = if crlf { mine.replace('\n', "\r\n") } else { mine.to_string() };
         return Ok(write(web, path, Some(&current), &text, Op::Write)?.then_some(Saved::Written));
     }
-    let merged = base_ok
+    let merged = orig_is_the_base
         .then(|| quire_app::text::merge::merge3(orig, &now_lf, mine))
         .filter(quire_app::text::merge::MergeResult::is_clean)
         .map(|m| m.text);
@@ -84,7 +87,7 @@ pub(crate) fn save_copy(web: &Web, path: &NotePath, today: &str, text: &str) -> 
     let _one_at_a_time = web.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let vault = web.guard.vault();
     let stem = path.stem().to_string();
-    for _ in 0..100 {
+    for _ in 0..NAMES_TRIED {
         let p = vault.unique_path(path.folder(), &format!("{stem} (copy from the web {today})")).map_err(|e| e.to_string())?;
         if write(web, &p, None, text, Op::Create)? {
             return Ok(p);
@@ -100,7 +103,7 @@ pub(crate) fn create(web: &Web, folder: &str, title: &str) -> Result<NotePath, S
     if title.is_empty() {
         return Err("Give the note a name.".into());
     }
-    for _ in 0..100 {
+    for _ in 0..NAMES_TRIED {
         let p = vault.unique_path(folder, title).map_err(|e| e.to_string())?;
         if write(web, &p, None, &format!("# {title}\n\n"), Op::Create)? {
             return Ok(p);

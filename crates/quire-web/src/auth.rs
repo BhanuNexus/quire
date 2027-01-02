@@ -101,41 +101,40 @@ pub fn random_token() -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(b))
 }
 
-pub fn hash(token: &str) -> String {
+pub fn token_hash(token: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
 }
 
-pub fn same(a: &str, b: &str) -> bool {
+pub fn same_in_constant_time(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[derive(Debug, Default)]
 pub struct Sessions {
-    by_hash: HashMap<String, Session>,
+    by_token_hash: HashMap<String, Session>,
 }
 
 impl Sessions {
     pub fn create(&mut self, now: i64) -> Option<(String, String)> {
         let (token, csrf) = (random_token()?, random_token()?);
-        if self.by_hash.len() >= MAX_SESSIONS
-            && let Some(oldest) = self.by_hash.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone())
+        if self.by_token_hash.len() >= MAX_SESSIONS
+            && let Some(oldest) = self.by_token_hash.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone())
         {
-            self.by_hash.remove(&oldest);
+            self.by_token_hash.remove(&oldest);
         }
-        self.by_hash.insert(hash(&token), Session { created: now, last_seen: now, csrf: csrf.clone() });
+        self.by_token_hash.insert(token_hash(&token), Session { created: now, last_seen: now, csrf: csrf.clone() });
         Some((token, csrf))
     }
 
     pub fn check(&mut self, token: &str, now: i64, limits: SessionLimits, login_changed: Option<i64>) -> Option<Session> {
-        let key = hash(token);
-        let s = self.by_hash.get_mut(&key)?;
-        let expired = now - s.last_seen > limits.idle_ms
-            || now - s.created > limits.max_ms
-            || login_changed.is_none_or(|c| c > s.created)
-            || now < s.created;
-        if expired {
-            self.by_hash.remove(&key);
+        let key = token_hash(token);
+        let s = self.by_token_hash.get_mut(&key)?;
+        let passphrase_changed_since = login_changed.is_none_or(|c| c > s.created);
+        let clock_went_back = now < s.created;
+        let expired = now - s.last_seen > limits.idle_ms || now - s.created > limits.max_ms;
+        if expired || passphrase_changed_since || clock_went_back {
+            self.by_token_hash.remove(&key);
             return None;
         }
         s.last_seen = now;
@@ -143,20 +142,23 @@ impl Sessions {
     }
 
     pub fn end(&mut self, token: &str) {
-        self.by_hash.remove(&hash(token));
+        self.by_token_hash.remove(&token_hash(token));
     }
 
     pub fn len(&self) -> usize {
-        self.by_hash.len()
+        self.by_token_hash.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_hash.is_empty()
+        self.by_token_hash.is_empty()
     }
 }
 
 pub const FREE_TRIES: u32 = 5;
+pub const FIRST_WAIT_MS: i64 = 1000;
 pub const MAX_WAIT_MS: i64 = 15 * 60_000;
+pub const FORGET_GUESSES_AFTER_MS: i64 = MAX_WAIT_MS * 2;
+const MAX_DOUBLINGS: u32 = 20;
 
 pub const MAX_VERIFYING: u32 = 2;
 pub const BUSY_WAIT_MS: i64 = 1000;
@@ -170,13 +172,13 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn check(&mut self, now: i64) -> Result<(), i64> {
-        if now - self.last_failure > MAX_WAIT_MS * 2 {
+        if now - self.last_failure > FORGET_GUESSES_AFTER_MS {
             self.failures = 0;
         }
         if self.failures < FREE_TRIES {
             return Ok(());
         }
-        let wait = (1000_i64 << (self.failures - FREE_TRIES).min(20)).min(MAX_WAIT_MS);
+        let wait = (FIRST_WAIT_MS << (self.failures - FREE_TRIES).min(MAX_DOUBLINGS)).min(MAX_WAIT_MS);
         let until = self.last_failure + wait;
         if now < until { Err(until - now) } else { Ok(()) }
     }
@@ -255,7 +257,7 @@ mod tests {
         while l.begin(1_100).is_ok() {
             l.end(1_100, false);
         }
-        assert!(l.begin(1_100).is_err());
+        assert!(l.begin(1_100).is_err(), "the free tries are used up");
         let wait = l.begin(1_100).unwrap_err();
         assert!(l.begin(1_100 + wait).is_ok(), "after the wait, one more try");
         l.end(1_100 + wait, true);
@@ -322,6 +324,7 @@ mod tests {
         assert_eq!(l.check(1005), Err(1999));
         l.succeeded();
         assert!(l.check(1006).is_ok());
-        assert!(same("abc", "abc") && !same("abc", "abx") && !same("abc", "ab"));
+        assert!(same_in_constant_time("abc", "abc"));
+        assert!(!same_in_constant_time("abc", "abx") && !same_in_constant_time("abc", "ab"));
     }
 }

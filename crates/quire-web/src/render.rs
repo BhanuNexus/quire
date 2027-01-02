@@ -30,19 +30,19 @@ pub(crate) fn note(web: &Web, ix: &Index, hidden: &[String], path: &NotePath, sr
 fn relative_links(hidden: &[String], from: &NotePath, html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some((start, attr_len)) = next_attr(rest) {
+    while let Some((start, attr_len)) = next_src_or_href(rest) {
         let value_start = start + attr_len;
         let Some(end) = rest[value_start..].find('"') else { break };
         let value = &rest[value_start..value_start + end];
         out.push_str(&rest[..value_start]);
-        out.push_str(&rewrite(hidden, from, value));
+        out.push_str(&resolve_in_the_app(hidden, from, value));
         rest = &rest[value_start + end..];
     }
     out.push_str(rest);
     out
 }
 
-fn next_attr(s: &str) -> Option<(usize, usize)> {
+fn next_src_or_href(s: &str) -> Option<(usize, usize)> {
     let a = s.find(" src=\"").map(|i| (i, 6));
     let b = s.find(" href=\"").map(|i| (i, 7));
     match (a, b) {
@@ -51,7 +51,7 @@ fn next_attr(s: &str) -> Option<(usize, usize)> {
     }
 }
 
-fn rewrite(hidden: &[String], from: &NotePath, value: &str) -> String {
+fn resolve_in_the_app(hidden: &[String], from: &NotePath, value: &str) -> String {
     let raw = value.replace("&amp;", "&");
     let is_relative = !raw.is_empty()
         && !raw.starts_with('/')

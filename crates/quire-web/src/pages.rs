@@ -14,9 +14,11 @@ use crate::edit::{self, Saved};
 use crate::html::{self, Frame, csrf_field, esc};
 use crate::paths::Guard;
 use crate::render::{self, file_href, note_href};
-use crate::{Req, Res, Web, encode_query, url_path};
+use crate::{HierarchyPage, Req, Res, Web, encode_query, url_path};
 
 const LOGIN_COOKIE: &str = "quire_login";
+const LIST_CACHE_MS: i64 = 3000;
+const MAX_SEARCH_RESULTS: usize = 50;
 
 pub(crate) fn handle(web: &Web, req: &Req) -> Res {
     let path = req.path.as_str();
@@ -49,15 +51,14 @@ pub(crate) fn handle(web: &Web, req: &Req) -> Res {
             let q: Vec<String> = req.query.iter().map(|(k, v)| format!("{}={}", encode_query(k), encode_query(v))).collect();
             format!("{path}?{}", q.join("&"))
         };
-        return Res::redirect(&format!("/login?next={}", encode_query(&next)));
+        return Res::see_other(&format!("/login?next={}", encode_query(&next)));
     };
-    if req.method == Method::POST {
-        if !web.same_origin(&req.headers) || !auth::same(req.f("_csrf"), &session.csrf) {
-            return Res::html(
-                StatusCode::FORBIDDEN,
-                html::error_page("This form expired or came from another site. Reload the page and try again."),
-            );
-        }
+    let from_our_page_in_this_session = web.has_our_origin(&req.headers) && auth::same_in_constant_time(req.f("_csrf"), &session.csrf);
+    if req.method == Method::POST && !from_our_page_in_this_session {
+        return Res::html(
+            StatusCode::FORBIDDEN,
+            html::error_page("This form expired or came from another site. Reload the page and try again."),
+        );
     }
     let cx = Cx { web, req, session: &session };
     match (req.method == Method::POST, path) {
@@ -95,8 +96,8 @@ fn session(web: &Web, req: &Req) -> Option<Session> {
 }
 
 fn safe_next(next: &str) -> &str {
-    let plain = !next.chars().any(|c| c.is_control() || c.is_whitespace());
-    if plain && next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') && !next.starts_with("/login") {
+    let nothing_a_browser_drops = !next.chars().any(|c| c.is_control() || c.is_whitespace());
+    if nothing_a_browser_drops && next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') && !next.starts_with("/login") {
         next
     } else {
         "/"
@@ -131,17 +132,20 @@ fn login_page(web: &Web, req: &Req, status: StatusCode, message: &str) -> Res {
     Res::html(status, html::plain("Sign in", &body)).with(header::SET_COOKIE, web.cookie(LOGIN_COOKIE, &token, 3600))
 }
 
-struct Try<'a>(&'a Web, bool);
+struct Try<'a> {
+    web: &'a Web,
+    right: bool,
+}
 
 impl Drop for Try<'_> {
     fn drop(&mut self) {
-        self.0.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(self.0.now(), self.1);
+        self.web.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(self.web.now(), self.right);
     }
 }
 
 fn login(web: &Web, req: &Req) -> Res {
     let cookie = req.cookie(LOGIN_COOKIE).unwrap_or_default();
-    if !web.same_origin(&req.headers) || cookie.is_empty() || !auth::same(&cookie, req.f("_login")) {
+    if !web.has_our_origin(&req.headers) || cookie.is_empty() || !auth::same_in_constant_time(&cookie, req.f("_login")) {
         return login_page(web, req, StatusCode::FORBIDDEN, "The sign-in form expired. Try again.");
     }
     let began = web.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin(web.now());
@@ -150,9 +154,9 @@ fn login(web: &Web, req: &Req) -> Res {
         return login_page(web, req, StatusCode::TOO_MANY_REQUESTS, &format!("Too many wrong tries. Wait {secs} s and try again."))
             .with(header::RETRY_AFTER, secs.to_string());
     }
-    let mut attempt = Try(web, false);
-    attempt.1 = web.cfg.login.verify(req.f("passphrase"));
-    let right = attempt.1;
+    let mut attempt = Try { web, right: false };
+    attempt.right = web.cfg.login.verify(req.f("passphrase"));
+    let right = attempt.right;
     drop(attempt);
     if !right {
         return login_page(web, req, StatusCode::UNAUTHORIZED, "That passphrase isn't right.");
@@ -160,7 +164,7 @@ fn login(web: &Web, req: &Req) -> Res {
     let Some((token, _)) = web.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).create(web.now()) else {
         return Res::html(StatusCode::INTERNAL_SERVER_ERROR, html::error_page("No randomness available."));
     };
-    Res::redirect(safe_next(req.f("next")))
+    Res::see_other(safe_next(req.f("next")))
         .with(header::SET_COOKIE, web.cookie(web.session_cookie(), &token, web.cfg.limits.max_ms / 1000))
         .with(header::SET_COOKIE, web.cookie(LOGIN_COOKIE, "", 0))
 }
@@ -169,7 +173,7 @@ fn logout(web: &Web, req: &Req) -> Res {
     if let Some(t) = req.cookie(web.session_cookie()) {
         web.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(&t);
     }
-    Res::redirect("/login").with(header::SET_COOKIE, web.cookie(web.session_cookie(), "", 0))
+    Res::see_other("/login").with(header::SET_COOKIE, web.cookie(web.session_cookie(), "", 0))
 }
 
 struct Cx<'a> {
@@ -203,7 +207,7 @@ impl Cx<'_> {
     fn files(&self) -> std::sync::Arc<Vec<NotePath>> {
         let now = self.web.now();
         let mut c = self.web.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fresh = c.as_ref().is_some_and(|(at, _)| now >= *at && now - at <= 3000);
+        let fresh = c.as_ref().is_some_and(|(at, _)| now >= *at && now - at <= LIST_CACHE_MS);
         if !fresh {
             let hidden = self.hidden();
             let list: Vec<NotePath> =
@@ -232,7 +236,7 @@ impl Cx<'_> {
         let mut c = self.web.hierarchy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, v)) = *c
             && now >= at
-            && now - at <= 3000
+            && now - at <= LIST_CACHE_MS
         {
             return v;
         }
@@ -500,16 +504,16 @@ impl Cx<'_> {
         let version = index.version();
         let cached = {
             let c = self.web.hierarchy_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            c.as_ref().filter(|(v, h, _)| *v == version && *h == hidden).map(|(_, _, t)| std::sync::Arc::clone(t))
+            c.as_ref().filter(|p| p.index_version == version && p.hidden == hidden).map(|p| std::sync::Arc::clone(&p.html))
         };
         let tree = cached.unwrap_or_else(|| {
             let listed = |q: &NotePath| Guard::listed(&hidden, q).then(|| note_href(q));
             let ix = index.read();
-            let version = index.version();
+            let version_being_read = index.version();
             let tree = std::sync::Arc::new(quire_app::links_web::hierarchy_html(&ix, &listed));
             drop(ix);
             *self.web.hierarchy_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((version, hidden.clone(), std::sync::Arc::clone(&tree)));
+                Some(HierarchyPage { index_version: version_being_read, hidden: hidden.clone(), html: std::sync::Arc::clone(&tree) });
             tree
         });
         let body = if tree.is_empty() {
@@ -524,7 +528,7 @@ impl Cx<'_> {
     fn file(&self, raw: &str) -> Res {
         let Ok(path) = self.web.guard.check(raw) else { return self.not_found() };
         if path.is_markdown() && self.req.q("download").is_empty() {
-            return Res::redirect(&note_href(&path));
+            return Res::see_other(&note_href(&path));
         }
         let Ok(bytes) = self.web.guard.vault().storage().read_bytes(&path) else { return self.not_found() };
         let lower = path.as_str().to_lowercase();
@@ -563,7 +567,8 @@ impl Cx<'_> {
             ],
             body: bytes,
         };
-        if ext != "pdf" {
+        let browsers_viewer_needs_no_sandbox = ext == "pdf";
+        if !browsers_viewer_needs_no_sandbox {
             r = r.with(
                 header::CONTENT_SECURITY_POLICY,
                 "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'",
@@ -584,7 +589,7 @@ impl Cx<'_> {
         }
         let hidden = self.hidden();
         let shown = |p: &NotePath| Guard::listed(&hidden, p) && self.web.guard.check(p.as_str()).is_ok();
-        let hits = self.web.cfg.server.index().read().search_where(&q, 50, &shown);
+        let hits = self.web.cfg.server.index().read().search_where(&q, MAX_SEARCH_RESULTS, &shown);
         let _ = write!(
             main,
             "<p class=\"muted\" role=\"status\">{}</p><ol class=\"results\">",
@@ -643,7 +648,7 @@ impl Cx<'_> {
         let ix = self.web.cfg.server.index().read();
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for r in ix.records().filter(|r| Guard::listed(&hidden, &r.path)) {
-            let mut mine = BTreeSet::new();
+            let mut with_parent_tags = BTreeSet::new();
             for t in &r.tags {
                 let mut acc = String::new();
                 for part in t.split('/') {
@@ -651,10 +656,10 @@ impl Cx<'_> {
                         acc.push('/');
                     }
                     acc.push_str(part);
-                    mine.insert(acc.clone());
+                    with_parent_tags.insert(acc.clone());
                 }
             }
-            for t in mine {
+            for t in with_parent_tags {
                 counts.entry(t.to_lowercase()).or_insert_with(|| (t.clone(), 0)).1 += 1;
             }
         }
@@ -779,20 +784,20 @@ impl Cx<'_> {
         match self.req.f("action") {
             "preview" => {
                 let pv = self.preview_html(&path, &text);
-                let main = self.editor_keeping_base(&path, &text, &orig, Some(&pv));
+                let main = self.editor_keeping_the_start_version(&path, &text, &orig, Some(&pv));
                 return self.page(&title, path.folder(), Some(&path), &main);
             }
             "copy" => {
                 let today = quire_base::dates::today_ymd();
                 return match edit::save_copy(self.web, &path, &today, &text) {
-                    Ok(copy) => Res::redirect(&note_href(&copy)),
+                    Ok(copy) => Res::see_other(&note_href(&copy)),
                     Err(e) => self.failed(&e),
                 };
             }
             _ => {}
         }
         match edit::save(self.web, &path, self.req.f("base"), &orig, &text) {
-            Ok(Saved::Written | Saved::Unchanged) => Res::redirect(&note_href(&path)),
+            Ok(Saved::Written | Saved::Unchanged) => Res::see_other(&note_href(&path)),
             Ok(Saved::Conflict { current, merged }) => {
                 let main = self.conflict(&path, &text, &current, merged.as_deref());
                 let mut r = self.page(&title, path.folder(), Some(&path), &main);
@@ -803,7 +808,7 @@ impl Cx<'_> {
         }
     }
 
-    fn editor_keeping_base(&self, path: &NotePath, text: &str, orig: &str, preview: Option<&str>) -> String {
+    fn editor_keeping_the_start_version(&self, path: &NotePath, text: &str, orig: &str, preview: Option<&str>) -> String {
         self.editor(path, text, orig, "", preview)
     }
 
@@ -920,7 +925,7 @@ Your changes and the other ones don't overlap, so both are combined below. Nothi
             return self.new_form("That name can't be used here.");
         }
         match edit::create(self.web, &folder, title) {
-            Ok(p) => Res::redirect(&format!("/edit/{}", url_path(p.as_str()))),
+            Ok(p) => Res::see_other(&format!("/edit/{}", url_path(p.as_str()))),
             Err(e) => self.new_form(&e),
         }
     }
@@ -987,6 +992,6 @@ Your changes and the other ones don't overlap, so both are combined below. Nothi
         if let Err(e) = store.decide(&r.id, approve, quire_app::history_ops::now_ms()) {
             return self.page("Connect an app", "", None, &format!("<h1>Connect an app</h1><p>{}</p>", esc(&e)));
         }
-        Res::redirect(&format!("/oauth/authorize/wait?request={}", encode_query(&r.id)))
+        Res::see_other(&format!("/oauth/authorize/wait?request={}", encode_query(&r.id)))
     }
 }
