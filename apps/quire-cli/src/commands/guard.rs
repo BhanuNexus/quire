@@ -49,7 +49,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "why" => {
             let guarded = Guarded::from_args(args)?;
-            let (note, line) = note_and_line(arg(args, 2)?)?;
+            let (note, line) = note_and_line(arg(args, 2)?, "guard why")?;
             why(&guarded.store, &guarded.note(note)?, line)?
         }
         other => return Err(super::unknown_subcommand(args, "command", other)),
@@ -63,13 +63,13 @@ fn open(folder: &Path) -> Result<AgentStore, String> {
     Ok(AgentStore::open(&vault, quire_app::device::this_device(), std::sync::Arc::new(SystemClock)))
 }
 
-struct Guarded {
-    store: AgentStore,
+pub(super) struct Guarded {
+    pub(super) store: AgentStore,
     root: PathBuf,
 }
 
 impl Guarded {
-    fn from_args(args: &[String]) -> Result<Self, String> {
+    pub(super) fn from_args(args: &[String]) -> Result<Self, String> {
         let here = match super::flag_value(args, "--in") {
             Some(folder) => PathBuf::from(folder),
             None => std::env::current_dir().map_err(|e| e.to_string())?,
@@ -90,7 +90,7 @@ impl Guarded {
         chosen.ok_or_else(|| "no session is recorded in this folder yet".to_string())
     }
 
-    fn note(&self, named: &str) -> Result<NotePath, String> {
+    pub(super) fn note(&self, named: &str) -> Result<NotePath, String> {
         let from_here = std::env::current_dir().ok().map(|d| d.join(named)).and_then(|p| note_in(&self.root, &p));
         let note = from_here.filter(|n| self.store.vault().exists(n)).unwrap_or_else(|| NotePath::new(named));
         quire_agent::canonical_path(&note).map_err(|e| format!("{named}: {e}"))
@@ -118,9 +118,9 @@ fn named_notes(args: &[String]) -> Vec<&str> {
     named
 }
 
-fn note_and_line(place: &str) -> Result<(&str, usize), String> {
+pub(super) fn note_and_line<'a>(place: &'a str, command: &str) -> Result<(&'a str, usize), String> {
     let parsed = place.rsplit_once(':').and_then(|(note, line)| Some((note, line.parse().ok().filter(|l| *l > 0)?)));
-    parsed.ok_or_else(|| format!("say which line, as in: quire-cli guard why {}:12", place.trim_end_matches(':')))
+    parsed.ok_or_else(|| format!("say which line, as in: quire-cli {command} {}:12", place.trim_end_matches(':')))
 }
 
 fn turn_on(folder: &Path) -> Result<String, String> {
@@ -207,7 +207,7 @@ fn sentences(n: usize) -> String {
     format!("{n} sentence{}", if n == 1 { "" } else { "s" })
 }
 
-fn shortened(sentence: &str) -> String {
+pub(super) fn shortened(sentence: &str) -> String {
     let one_line = printable(&sentence.split_whitespace().collect::<Vec<_>>().join(" "));
     if one_line.chars().count() <= SENTENCE_CHARS_SHOWN {
         return one_line;

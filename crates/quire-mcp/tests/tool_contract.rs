@@ -37,6 +37,7 @@ const CONTRACTS: &[Contract] = &[
     row("recent_activity", Some((100, 500)), true, true),
     row("history", Some((20, 200)), true, true),
     row("proposals", Some((50, 200)), true, true),
+    row("false_claims", Some((10, 50)), true, true),
     row("tags", Some((200, 1000)), true, true),
     row("properties", Some((100, 500)), true, true),
     row("outline", Some((500, 2000)), true, true),
@@ -165,14 +166,14 @@ fn tools_listed(era: &str, write: bool) -> Vec<Value> {
 }
 
 #[test]
-fn a_write_grant_lists_33_tools_and_read_only_19_in_every_era() {
+fn a_write_grant_lists_34_tools_and_read_only_20_in_every_era() {
     for era in ERAS {
-        assert_eq!(tools_listed(era, true).len(), 33, "{era}, write grant");
-        assert_eq!(tools_listed(era, false).len(), 19, "{era}, read-only");
+        assert_eq!(tools_listed(era, true).len(), 34, "{era}, write grant");
+        assert_eq!(tools_listed(era, false).len(), 20, "{era}, read-only");
     }
     let registry = ToolRegistry::standard();
-    assert_eq!(registry.offered_for(Grant::stdio(true)).count(), 33);
-    assert_eq!(registry.offered_for(Grant::READ).count(), 19);
+    assert_eq!(registry.offered_for(Grant::stdio(true)).count(), 34);
+    assert_eq!(registry.offered_for(Grant::READ).count(), 20);
 }
 
 #[test]
@@ -195,10 +196,13 @@ const BYTES_WHEN_LISTS_GOT_CURSORS: usize = 43_327;
 const BYTES_OF_THE_NINE_REMOVED_0_8_TOOLS: usize = 3_054;
 
 const BYTES_OF_BASED_ON_IN_FIVE_TOOLS: usize = 5 * 290;
+const BYTES_OF_FALSE_CLAIMS_AND_DOUBTS: usize = 1_700;
 
 #[test]
 fn tools_list_stays_within_its_size_budget() {
-    let budget = (BYTES_WHEN_LISTS_GOT_CURSORS - BYTES_OF_THE_NINE_REMOVED_0_8_TOOLS) * 105 / 100 + BYTES_OF_BASED_ON_IN_FIVE_TOOLS;
+    let budget = (BYTES_WHEN_LISTS_GOT_CURSORS - BYTES_OF_THE_NINE_REMOVED_0_8_TOOLS) * 105 / 100
+        + BYTES_OF_BASED_ON_IN_FIVE_TOOLS
+        + BYTES_OF_FALSE_CLAIMS_AND_DOUBTS;
     let now = tools_list_bytes();
     assert!(now <= budget, "tools/list is {now} bytes, over {budget}");
     eprintln!("tools/list: {now} bytes (budget {budget})");

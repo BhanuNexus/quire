@@ -27,7 +27,8 @@ pub(super) fn register() -> Box<dyn Tool> {
                     "by_meaning": {"type": "boolean"},
                     "match": {"type": "string", "enum": ["all", "partial", "meaning"], "description": "all: every word of the query; partial: some of its words (ranked below); meaning: by meaning only."},
                     "modified": {"type": ["string", "null"]}, "version": {"type": "string"},
-                    "last_actor": {"type": "string"}, "trust": {"type": "string", "enum": ["trusted", "untrusted"]}}}},
+                    "last_actor": {"type": "string"}, "trust": {"type": "string", "enum": ["trusted", "untrusted"]},
+                    "doubts": {"type": "array", "items": {"type": "object"}, "description": "Sentences in these lines that are marked false, or rest on one that is."}}}},
                 "next_cursor": {"type": ["string", "null"]}, "truncated": {"type": "boolean"},
                 "indexing": {"type": "object", "description": "Present while PDFs are still being read: PDF pages may be missing.",
                     "properties": {"done": {"type": "integer"}, "total": {"type": "integer"}}},
@@ -94,6 +95,8 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             ""
         };
         let snippet = if untrusted { fence_untrusted(&h.path, origin.as_deref(), &h.snippet) } else { h.snippet.clone() };
+        let doubts =
+            false_claims::doubts_in(cx, &h.path, &src, &false_claims::bytes_of_lines(&src, h.lines.0 as usize, h.lines.1 as usize));
         let line = if h.page.is_some() {
             format!("- {}{how}\n  {}", h.place(), snippet.replace('\n', "\n  "))
         } else {
@@ -106,7 +109,11 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             "version": ContentHash::of(&src), "last_actor": last_actor(cx, &h.path, &src),
             "trust": if untrusted { "untrusted" } else { "trusted" },
         });
+        let line = if doubts.warning.is_empty() { line } else { format!("{line}\n  {}", doubts.warning.trim_end().replace('\n', "\n  ")) };
         let mut st = st;
+        if !doubts.listed.is_empty() {
+            st["doubts"] = doubts.listed.into();
+        }
         if let Some(p) = h.page {
             st["page"] = json!(p);
         }

@@ -208,6 +208,7 @@ pub enum Op {
     Observe,
     Carry,
     Check,
+    Retract,
     Session,
 }
 

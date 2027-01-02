@@ -19,7 +19,8 @@ pub(super) fn register() -> Box<dyn Tool> {
         schema!({"type": "object", "properties": {
                 "path": {"type": "string"}, "version": {"type": "string"}, "lines": {"type": "array", "items": {"type": "integer"}},
                 "total_lines": {"type": "integer"}, "truncated": {"type": "boolean"}, "next_cursor": {"type": ["string", "null"]},
-                "title": {"type": "string"}, "properties": {"type": "object"}, "trust": {"type": "string"}, "modified": {"type": ["string", "null"]},
+                "title": {"type": "string"}, "properties": {"type": "object"}, "trust": {"type": "string"},
+                "doubts": {"type": "array", "description": "Sentences shown that are marked false (status false) or rest on one that is (rests_on_false).", "items": {"type": "object"}}, "modified": {"type": ["string", "null"]},
                 "last_actor": {"type": "string"}, "pending_proposals": {"type": "array"}}, "required": ["path", "version", "lines", "total_lines"]}),
         r,
         Access::Read,
@@ -43,6 +44,8 @@ fn view(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let (untrusted, origin) = trust_of_read(cx, &path, &text);
     let header = format!("# File: {path} (lines {}–{} of {}, version {version})\n", w.first, w.shown_to, w.total);
     let mut out = header;
+    let doubts = false_claims::doubts_in(cx, &path, &text, &false_claims::bytes_of_lines(&text, w.first, w.shown_to));
+    out.push_str(&doubts.warning);
     if untrusted {
         out.push_str(&fence_untrusted(&path, origin.as_deref(), &w.body));
         out.push('\n');
@@ -62,5 +65,9 @@ fn view(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         "modified": modified(cx, &path), "last_actor": last_actor(cx, &path, &text),
         "pending_proposals": pending.iter().map(|p| json!({"id": p.id, "title": p.title, "actor": p.actor.id})).collect::<Vec<_>>(),
     });
+    let mut st = st;
+    if !doubts.listed.is_empty() {
+        st["doubts"] = doubts.listed.into();
+    }
     ToolOutput::ok(out, st).with_links(vec![note_link(&path)])
 }

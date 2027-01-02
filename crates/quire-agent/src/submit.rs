@@ -71,6 +71,11 @@ impl AgentStore {
                 }
             }
         }
+        for p in &planned {
+            if let (Change::Create { path, .. } | Change::Edit { path, .. }, Some(after)) = (&p.change, &p.after) {
+                self.refuse_false_claims(actor, path, p.before.as_deref(), after)?;
+            }
+        }
         self.check_contracts(actor, &planned)?;
         let writer = cs.accepted_from.as_ref().unwrap_or(actor);
         cs.sources = self.sources_of_change(writer, &cs.sources);

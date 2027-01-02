@@ -27,6 +27,7 @@ Status here follows what a note *is* (the design of a shipped feature, a record 
 | Links | [0.12-links.md](0.12-links.md), [0.13-links.md](0.13-links.md) |
 | Import | [0.12-switch.md](0.12-switch.md) |
 | Guard: what an agent did to a folder, from its own hooks | [0.15-guard.md](0.15-guard.md) |
+| Take it back: a sentence found false, and what rests on it | [0.15-take-it-back.md](0.15-take-it-back.md) |
 | Clipper, links from other apps | [0.15-clipper.md](0.15-clipper.md) |
 | Drawings | [0.13-excalidraw.md](0.13-excalidraw.md) |
 | Packaging | [0.13-pack.md](0.13-pack.md); the release pipeline since 0.13.2 is in [0.13.2-pipe.md](0.13.2-pipe.md) and [../../RELEASING.md](../../RELEASING.md) |

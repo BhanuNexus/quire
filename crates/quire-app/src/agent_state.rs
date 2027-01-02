@@ -123,7 +123,7 @@ pub mod activity {
 
     pub fn runs_on(entries: Vec<LedgerEntry>, here: &str, names: &std::collections::BTreeMap<String, String>) -> Vec<Run> {
         let mut out: Vec<Run> = Vec::new();
-        for e in entries.into_iter().filter(|e| !matches!(e.op, Op::Batch | Op::Carry | Op::Check)) {
+        for e in entries.into_iter().filter(|e| !matches!(e.op, Op::Batch | Op::Carry | Op::Check | Op::Retract)) {
             let device = if e.actor.device == here { String::new() } else { e.actor.device.clone() };
             let same = out.iter_mut().rev().find(|r| {
                 r.actor_id == e.actor.id

@@ -8,6 +8,7 @@ pub mod actor;
 pub mod approval;
 pub mod change;
 pub mod contract;
+mod false_claims;
 pub mod fence;
 pub mod ids;
 pub mod inbox;
@@ -36,12 +37,13 @@ pub mod watch;
 
 pub use actor::{Actor, ActorKind, ClientInfo, Clock, DeviceInfo, FixedClock, Op, Provenance, SourceRef, SystemClock, Trust, Via};
 pub use change::{Change, ChangeSet, SubmitOutcome, Violation, WriteError};
+pub use false_claims::{Doubt, FalseClaim, Resting};
 pub use ids::{BatchId, ProposalId, RunId};
 pub use inbox::{InboxItem, InboxStore};
 pub use ledger::{LedgerEntry, LedgerQuery};
 pub use ops::{DecideError, EXPIRE_AFTER_MS, PURGE_AFTER_MS, ResolveReport};
 pub use origin::{How, Link, Made, OriginRecord, has_a_statement_with};
-pub use origin_index::{CheckReceipt, Dependent, KnownSource, StatementOrigin, StatementTrust};
+pub use origin_index::{CheckReceipt, Dependent, KnownSource, RestsBy, StatementOrigin, StatementTrust};
 pub use policy::{Mode, OpKind, Policy};
 pub use proposal::{
     ChangeOp, ChangeState, Decided, Hunk, HunkAction, HunkDecision, Proposal, ProposalFilter, ProposalStatus, ProposalSummary, Review,

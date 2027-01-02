@@ -136,7 +136,7 @@ pub fn gather(store: &AgentStore, tokens: &[TokenInfo], now_ms: i64) -> Vec<Conn
                 Op::Read => c.reads += 1,
                 Op::Propose => c.suggested += 1,
                 Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert => c.writes += 1,
-                Op::Accept | Op::Reject | Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Session => {}
+                Op::Accept | Op::Reject | Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Retract | Op::Session => {}
             }
             if !e.actor.device.is_empty() && e.actor.device != this_device && !c.devices.contains(&e.actor.device) {
                 c.devices.push(e.actor.device.clone());
@@ -241,7 +241,7 @@ impl ActivityKind {
             Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert => Some(Self::Writes),
             Op::Propose => Some(Self::Suggestions),
             Op::Accept | Op::Reject => Some(Self::Decisions),
-            Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Session => None,
+            Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Retract | Op::Session => None,
         }
     }
 }
@@ -280,6 +280,7 @@ pub fn describe(e: &LedgerEntry) -> String {
         Op::Observe => format!("{path} changed outside Quire"),
         Op::Carry => format!("Untrusted text in {path} kept its mark"),
         Op::Check => format!("You checked statements in {path}"),
+        Op::Retract => format!("A sentence in {path} was marked false, or the mark taken back"),
         Op::Session => "Worked in the vault's folder".into(),
     }
 }

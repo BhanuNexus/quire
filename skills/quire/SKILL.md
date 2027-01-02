@@ -69,12 +69,15 @@ new ones. Don't retry a proposed write as if it failed.
 * Errors have stable codes (`permission_denied`, `raw_is_immutable`,
   `version_conflict`, `not_unique`, `no_match`, `already_exists`,
   `rate_limited`, `contract_violation`…). Read the message: it says what to do.
+* A line that starts with `!` in `view` or `search` says that a sentence is
+  marked false, or rests on one that is. Don't repeat it; `false_claims` lists
+  them, with what to repair. `false_claim` refuses a write that adds one.
 
 ## Tools
 
 Read: `vault_info`, `search`, `view`, `outline`, `list`, `neighbors`,
 `recent_activity`, `ask`, `history`, `read_version`, `diff`, `tags`,
-`properties`, `query_view`, `tasks`, `proposals`, `canvas_read`, `links`,
+`properties`, `query_view`, `tasks`, `proposals`, `false_claims`, `canvas_read`, `links`,
 `hierarchy`.
 Write: `begin_run`, `create`, `str_replace`, `insert`, `edit_section`,
 `append`, `set_properties`, `rename`, `delete`, `canvas_apply`,

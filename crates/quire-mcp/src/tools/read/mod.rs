@@ -24,6 +24,7 @@ use crate::instructions;
 
 mod ask;
 mod diff;
+mod false_claims;
 mod history;
 mod list;
 mod neighbors;
@@ -62,5 +63,6 @@ pub fn tools_before_canvas() -> Vec<Box<dyn Tool>> {
         query_view::register(),
         tasks::register(),
         proposals::register(),
+        false_claims::register(),
     ]
 }

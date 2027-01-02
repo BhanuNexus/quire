@@ -83,7 +83,8 @@ never get in-client approval: their writes become suggestions.
 
 Read: `vault_info`, `search`, `view`, `outline`, `list`, `neighbors`,
 `recent_activity`, `ask`, `history`, `read_version`, `diff`, `tags`,
-`properties`, `query_view`, `tasks`, `proposals` (and `canvas_read`), and
+`properties`, `query_view`, `tasks`, `proposals`, `false_claims` (and
+`canvas_read`), and
 for typed links (0.12) `links` and `hierarchy`.
 
 Write: `begin_run`, `create`, `str_replace`, `insert`, `edit_section`,
@@ -480,6 +481,32 @@ quire-cli agent session end ~/notes S
 
 A session that is never ended is forgotten after 24 hours; what was logged
 stays.
+
+### When a sentence turns out to be false
+
+What agents wrote from a wrong sentence stays wrong after you correct it. Mark
+the sentence, and Quire lists what rests on it:
+
+```
+quire-cli claims false Refunds.md:12 --instead "Refunds take five days."
+quire-cli claims list                   the sentences marked false, numbered
+quire-cli claims show 1                 what rests on the first one
+quire-cli claims correct 1              suggest the correction wherever the same sentence stands
+quire-cli claims restore 1              take the mark back
+```
+
+They work in a folder with a `.quire` folder in it: one Quire has opened, or one
+with Guard on. When a line has several sentences, `--sentence 2` names the second.
+
+* The list says how each sentence is known to rest on it: the same words, a
+  rewording, or a source the agent named. What an agent wrote after only reading
+  it is listed apart, as a maybe.
+* Agents connected through Quire see the mark in what `view`, `search` and `ask`
+  give them, and a write that adds the false sentence is refused. `false_claims`
+  lists the marks and what rests on them, so you can ask an agent: "Repair what
+  rests on the false claims." Claude Code's own tools don't see the marks.
+* Only what was written while Quire or Guard was recording can be followed. The
+  same words are found in every note.
 
 ## Measuring retrieval
 

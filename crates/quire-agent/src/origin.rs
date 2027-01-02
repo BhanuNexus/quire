@@ -263,7 +263,7 @@ fn alike(new: &Statement, old: &[&Statement]) -> Vec<StatementId> {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "word counts of one sentence")]
-fn are_alike(a: &[String], b: &[String]) -> bool {
+pub(crate) fn are_alike(a: &[String], b: &[String]) -> bool {
     let mut left: HashMap<&str, usize> = HashMap::new();
     for w in a {
         *left.entry(w).or_default() += 1;
