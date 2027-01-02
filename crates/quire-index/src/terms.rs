@@ -18,6 +18,8 @@ impl TermId {
     }
 }
 
+const CHEAPER_TO_INSERT_THAN_TO_SORT: usize = 256;
+
 #[derive(Debug, Default)]
 pub(crate) struct Terms {
     names: Names,
@@ -129,9 +131,16 @@ impl Terms {
             return;
         }
         let names = &self.names;
-        self.sorted.reserve_exact(self.fresh.len());
-        self.sorted.append(&mut self.fresh);
-        self.sorted.sort_by(|a, b| names.get(*a).cmp(names.get(*b)));
+        self.sorted.reserve(self.fresh.len());
+        if self.fresh.len() <= CHEAPER_TO_INSERT_THAN_TO_SORT {
+            for id in self.fresh.drain(..) {
+                let at = self.sorted.partition_point(|other| names.get(*other) < names.get(id));
+                self.sorted.insert(at, id);
+            }
+        } else {
+            self.sorted.append(&mut self.fresh);
+            self.sorted.sort_by(|a, b| names.get(*a).cmp(names.get(*b)));
+        }
     }
 
     pub(crate) fn get(&self, term: &str) -> Option<TermId> {
@@ -179,6 +188,21 @@ mod tests {
         assert_eq!(TermSet::of(counts.map(|(id, _)| id).to_vec()).iter().collect::<Vec<_>>(), sorted.map(|(id, _)| id));
         assert_eq!([0, 7, 8, u32::MAX].map(|id| packed.count_of(TermId(id))), [u32::MAX, 300, 0, 1]);
         assert_eq!(TermSet::default().iter().next(), None);
+    }
+
+    #[test]
+    fn words_settle_in_order_in_small_and_large_batches() {
+        let mut terms = Terms::default();
+        let mut want = std::collections::BTreeSet::new();
+        for batch in [1, CHEAPER_TO_INSERT_THAN_TO_SORT + 1, CHEAPER_TO_INSERT_THAN_TO_SORT, 3] {
+            for i in 0..batch {
+                let word = format!("{}-{batch}", i * 7919 % 1000);
+                terms.intern(&word);
+                want.insert(word);
+            }
+            terms.settle();
+            assert!(terms.with_prefix("").map(|(word, _)| word).eq(want.iter().map(String::as_str)), "after {batch} words");
+        }
     }
 
     #[test]

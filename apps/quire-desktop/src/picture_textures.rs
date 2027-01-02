@@ -47,6 +47,10 @@ fn is_drawn_again_at_each_size(uri: &str) -> bool {
     uri.to_ascii_lowercase().ends_with(".svg")
 }
 
+fn is_costly_to_show_again(uri: &str) -> bool {
+    quire_canvas::excalidraw::is_drawing(uri)
+}
+
 fn without_frame_number(uri: &str) -> &str {
     egui::decode_animated_image_uri(uri).map_or(uri, |(whole, _frame)| whole)
 }
@@ -135,8 +139,12 @@ impl TextureLoader for PictureTextures {
         if bytes <= self.most_bytes {
             return;
         }
-        let mut not_shown: Vec<&mut Picture> =
-            state.pictures.values_mut().filter(|p| p.texture.is_some() && p.last_used + 1 < pass).collect();
+        let mut not_shown: Vec<&mut Picture> = state
+            .pictures
+            .iter_mut()
+            .filter(|(key, p)| p.texture.is_some() && p.last_used + 1 < pass && !is_costly_to_show_again(&key.uri))
+            .map(|(_, p)| p)
+            .collect();
         not_shown.sort_unstable_by_key(|p| p.last_used);
         for picture in not_shown {
             if bytes <= self.most_bytes {
@@ -211,6 +219,22 @@ mod tests {
         let gone = pictures.load(&ctx, &uris[0], TextureOptions::LINEAR, SizeHint::default()).unwrap();
         assert_eq!(gone.size(), Some(Vec2::splat(SIDE as f32)), "its size is known while it loads again");
         ready(&pictures, &ctx, &uris[0]);
+    }
+
+    #[test]
+    fn a_drawing_stays_because_it_is_drawn_on_the_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Plan.excalidraw");
+        std::fs::write(&path, r#"{"type":"excalidraw","version":2,"elements":[]}"#).unwrap();
+        let (ctx, uris) = context_with_pictures(image::ImageFormat::Png, "png", 1);
+        crate::drawing_ui::install(&ctx);
+        let pictures = PictureTextures::holding(1);
+        let drawing = ready(&pictures, &ctx, &format!("file://{}", path.display()));
+        ready(&pictures, &ctx, &uris[0]);
+        let bytes_of_the_drawing = pictures.byte_size() - BYTES_OF_ONE;
+        pictures.end_pass(5);
+        assert_eq!(pictures.byte_size(), bytes_of_the_drawing, "only the photo made room");
+        assert_eq!(ready(&pictures, &ctx, &format!("file://{}", path.display())), drawing);
     }
 
     #[test]

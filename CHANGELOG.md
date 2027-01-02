@@ -18,7 +18,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
 - **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
 - **Memory:** the app and the server for AI agents use about a quarter less memory for your notes, and the app lets go of photos and long lists that are off screen.
-- **On-device AI:** reading text in pictures and scans, and transcribing recordings, take less than half the memory at their peak. The size shown before you turn on text reading is now what it really needs.
+- **On-device AI:** reading text in pictures and scans, and transcribing recordings, take less than half the memory at their peak. The size shown before you turn on text reading is now close to what it needs.
 - **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 
 ### Fixed
