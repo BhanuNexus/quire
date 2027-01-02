@@ -35,6 +35,8 @@ pub(crate) enum Icon {
     Quote,
     Scratch,
     Search,
+    Shield,
+    ShieldCheck,
     Sidebar,
     Spark,
     Sync,
@@ -56,6 +58,7 @@ enum Mark {
 
 use Mark::{Dot, Frame, Loop, Path, Ring, Solid};
 
+const SHIELD: &[(f32, f32)] = &[(8.0, 1.8), (13.2, 3.8), (13.2, 8.0), (11.4, 11.8), (8.0, 14.2), (4.6, 11.8), (2.8, 8.0), (2.8, 3.8)];
 const RIBBON: &[(f32, f32)] = &[(4.0, 2.2), (12.0, 2.2), (12.0, 13.8), (8.0, 10.8), (4.0, 13.8)];
 
 impl Icon {
@@ -162,6 +165,8 @@ impl Icon {
             ],
             Self::Scratch => &[Loop(&[(2.4, 13.6), (3.2, 10.4), (11.0, 2.6), (13.4, 5.0), (5.6, 12.8)]), Path(&[(9.4, 4.2), (11.8, 6.6)])],
             Self::Search => &[Ring(7.0, 7.0, 4.6), Path(&[(10.4, 10.4), (14.0, 14.0)])],
+            Self::Shield => &[Loop(SHIELD), Path(&[(8.0, 4.8), (8.0, 8.6)]), Dot(8.0, 10.8, 0.9)],
+            Self::ShieldCheck => &[Loop(SHIELD), Path(&[(5.4, 7.8), (7.3, 9.7), (10.8, 6.0)])],
             Self::Sidebar => &[Frame(1.8, 2.8, 14.2, 13.2), Path(&[(6.0, 2.8), (6.0, 13.2)])],
             Self::Spark => &[Solid(&[(9.4, 1.4), (3.4, 9.0), (7.6, 9.0)]), Solid(&[(6.6, 14.6), (12.6, 7.0), (8.4, 7.0)])],
             Self::Sync => &[

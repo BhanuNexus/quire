@@ -1737,6 +1737,12 @@ impl Workspace {
             | C::CheckCitations
             | C::ThinkingTimeline
             | C::MarkReviewed
+            | C::CheckSentence
+            | C::CheckWholeNote
+            | C::UndoCheck
+            | C::NextUncheckedSentence
+            | C::ShowSentenceOrigin
+            | C::ShowReadLog
             | C::ToggleAgentPanel
             | C::IngestIntoWiki
             | C::AiSetup
