@@ -134,11 +134,10 @@ mod tests {
 
     #[test]
     fn a_link_waits_for_an_open_dialog_then_shows_the_note() {
-        let dir = std::env::temp_dir().join(format!("quire-app-links-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Plan.md"), "# Plan\n\n## Next\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Plan.md"), "# Plan\n\n## Next\n").unwrap();
         let mut ws = Workspace::new(quire_app::Settings::default());
-        ws.open_vault(&dir).unwrap();
+        ws.open_vault(dir.path()).unwrap();
         let mut surfaces = Surfaces::default();
         let mut links = AppLinks::starting_with(Some("quire://note/Plan.md#Next".into()));
         assert!(links.follow_unless_dialog_open(&mut ws, &mut surfaces, true).is_none());
@@ -148,8 +147,7 @@ mod tests {
         );
         assert!(links.follow_unless_dialog_open(&mut ws, &mut surfaces, false).is_none(), "once");
         assert!(follow(&mut ws, &mut surfaces, "quire://note/Gone.md").is_err());
-        assert!(!dir.join("Gone.md").exists());
+        assert!(!dir.path().join("Gone.md").exists());
         assert!(follow(&mut ws, &mut surfaces, "quire://note/Plan.md?vault=no-such-vault-here").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

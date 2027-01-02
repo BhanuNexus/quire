@@ -6001,6 +6001,7 @@ dependencies = [
  "resvg",
  "rfd",
  "skrifa 0.49.0",
+ "tempfile",
  "vello_cpu 0.4.0",
  "winresource",
 ]
