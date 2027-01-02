@@ -11,7 +11,7 @@ pub(super) fn register() -> Box<dyn Tool> {
     tool(
         "recent_activity",
         "Recent changes",
-        "What changed in the vault since a time: agent writes, suggestions and decisions from Quire's ledger, and notes the person edited. Example: {\"since\": \"24h\"} or {\"since\": \"2026-11-01\", \"actor\": \"mcp:claude-code\"}.",
+        "What changed in the vault since a time: agent writes, suggestions and decisions from Quire's ledger, and other edits (unknown). Example: {\"since\": \"24h\"} or {\"since\": \"2026-11-01\", \"actor\": \"mcp:claude-code\"}.",
         schema!({"type": "object", "properties": {
                 "since": {"type": "string", "description": "RFC 3339, YYYY-MM-DD (a UTC day), or a time back from now: 30m, 24h, 7d, 2w"}, "until": {"type": "string", "description": "As since; a date takes in that whole UTC day"},
                 "actor": {"type": "string", "description": "An actor id, or \"me\" (you)."},
@@ -65,14 +65,18 @@ fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput
             (e.at, v)
         })
         .collect();
-    if actor.as_deref().is_none_or(|x| x == "human") {
+    // Changes no record says who made: typed in Quire, or written by another program.
+    if actor.as_deref().is_none_or(|x| x == "human" || x == UNKNOWN_ACTOR) {
         let ix = cx.index.read();
         let vis = cx.visibility_in(&ix);
         // The index knows each note's time: no file is read for a note older than `since`.
         for r in ix.records() {
             let Some(ms) = modified_ms(cx, ix.modified(&r.path), &r.path) else { continue };
-            if ms >= since && vis.allows_with_tags(&r.path, &r.tags) && last_actor(cx, &r.path) == "human" {
-                events.push((ms, json!({"at": iso(ms), "actor": "human", "op": "edit", "path": r.path})));
+            if ms >= since
+                && vis.allows_with_tags(&r.path, &r.tags)
+                && last_actor(cx, &r.path, ix.source(&r.path).unwrap_or_default()) == UNKNOWN_ACTOR
+            {
+                events.push((ms, json!({"at": iso(ms), "actor": UNKNOWN_ACTOR, "op": "edit", "path": r.path})));
             }
         }
     }

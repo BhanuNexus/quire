@@ -114,7 +114,7 @@ fn search(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             "uri": note_uri(&h.path), "path": h.path, "title": title, "heading": h.heading, "lines": [h.lines.0, h.lines.1],
             "snippet": h.snippet, "score": h.score, "by_meaning": h.by_meaning,
             "match": if h.by_meaning { "meaning" } else if h.partial { "partial" } else { "all" }, "modified": modified_ms(cx, ix.modified(&h.path), &h.path).map(iso),
-            "version": ContentHash::of(&src), "last_actor": last_actor(cx, &h.path),
+            "version": ContentHash::of(&src), "last_actor": last_actor(cx, &h.path, &src),
             "trust": if untrusted { "untrusted" } else { "trusted" },
         });
         let mut st = st;

@@ -42,11 +42,7 @@ fn history(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         let Ok(t) = cx.vault.read_snapshot(snap) else { return Value::Null };
         let prev = snaps.get(i + 1).and_then(|s| cx.vault.read_snapshot(s).ok()).unwrap_or_default();
         let (added, removed) = quire_app::history_ops::diff_stats(&prev, &t);
-        let actor = cx
-            .vault
-            .read_provenance(snap)
-            .and_then(|p| p.get("actor").and_then(|a| a.get("id")).and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| "human".into());
+        let actor = actor_of(cx.vault, snap);
         json!({"id": snap.at_ms.to_string(), "at": iso(snap.at_ms), "actor": actor, "version": ContentHash::of(&t), "added": added, "removed": removed})
     };
     let fingerprint = bounds::fingerprint("h", a);

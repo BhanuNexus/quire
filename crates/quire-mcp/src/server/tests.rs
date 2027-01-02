@@ -435,7 +435,7 @@ fn modern_clients_discover_list_and_call() {
         (s["lines"].clone(), s["total_lines"].clone(), s["truncated"].clone(), s["trust"].clone()),
         (json!([1, 3]), json!(3), json!(false), json!("trusted"))
     );
-    assert_eq!(s["last_actor"], "human");
+    assert_eq!(s["last_actor"], "unknown", "no record says who wrote it");
 }
 
 #[test]
