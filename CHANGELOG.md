@@ -14,6 +14,10 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
 
 ### Changed
+- **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
+- **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
+- **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
+- **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
 ### Fixed
