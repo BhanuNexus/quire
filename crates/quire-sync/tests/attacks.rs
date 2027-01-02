@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What a removed device that still has the old key and write access to the
-//! storage can try (`docs/design/0.13-sync.md` §2, "What a removed device can
-//! still do"), and that each attempt now fails: lowering the vault's level,
-//! making up a device to win a key change, writing into another device's
-//! lane, and planting a snapshot.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -80,7 +75,6 @@ impl Vault {
         self.root.join(&self.space.0).join("devices").join(&d.0)
     }
 
-    /// Every revision in the folder that the first key opens, as text.
     fn readable_with_first_key(&self) -> Vec<String> {
         let k0 = KeySet::new(&self.key);
         let mut out = Vec::new();
@@ -101,15 +95,11 @@ impl Vault {
 }
 
 impl Dev {
-    /// The start of an app pass: publish this device's record, take key
-    /// changes, and hand removals and rules to the transport.
     fn pass(&mut self, space: &SpaceId) -> Option<KeyError> {
         self.pass_trusting(space, &BTreeMap::new())
     }
 
     fn pass_trusting(&mut self, space: &SpaceId, trust: &BTreeMap<u32, DeviceId>) -> Option<KeyError> {
-        // As the app: a record that can't be published (another computer
-        // writes as this one) is left for the next pass.
         let _ = admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys, &BTreeMap::new());
         let before = self.keys.current();
         let r = admin::refresh_keys_trusting(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins, trust).unwrap();
@@ -135,7 +125,6 @@ impl Dev {
         self.store.read(path)
     }
 
-    /// Remove `target`, as Settings → Sync → Devices does.
     fn remove(&mut self, space: &SpaceId, target: &DeviceId) -> VaultKey {
         let ends = self.t.lane_ends().unwrap();
         let removal = Removal {
@@ -155,7 +144,6 @@ impl Dev {
     }
 }
 
-/// A device of an S3 or WebDAV vault.
 struct RemoteDev {
     id: DeviceId,
     secret: DeviceSecret,
@@ -181,8 +169,6 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A revision written as `device`, sealed the 0.12 way with the first key
-/// (what a removed device can still make).
 fn forged(space: &SpaceId, key: &VaultKey, device: &DeviceId, path: &str, text: &str) -> Revision {
     let (file, rev) = (FileId::random().unwrap(), RevId::random().unwrap());
     let c = Content { path: path.into(), deleted: false, text: text.into(), from: "rogue".into(), at: 1, actor: None };
@@ -190,8 +176,6 @@ fn forged(space: &SpaceId, key: &VaultKey, device: &DeviceId, path: &str, text: 
     Revision { file, rev, parents: vec![], seq: 0, device: device.clone(), sealed, chain: vec![] }
 }
 
-/// Three devices that have synced and know each other; A has removed R
-/// and both A and B took the new key.
 fn removed_r() -> (Vault, Dev, Dev, Dev, VaultKey) {
     let v = Vault::new();
     let (mut a, mut b, mut r) = (v.device("a"), v.device("b"), v.device("r"));
@@ -212,8 +196,6 @@ fn removed_r() -> (Vault, Dev, Dev, Dev, VaultKey) {
     (v, a, b, r, k1)
 }
 
-/// Security review H1: the removed device lowers `space.json`; nothing new
-/// is sealed with the first key, and sync says why it stopped.
 #[test]
 fn a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key() {
     let (v, _a, mut b, _r, _) = removed_r();
@@ -222,12 +204,10 @@ fn a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key() {
     json["min_reader"] = 1.into();
     json["format"] = 1.into();
     fs::write(&sj, serde_json::to_vec(&json).unwrap()).unwrap();
-    // The app keeps the highest level it saw: the pass stops, saying why.
     b.t.set_floor(folder::LEVEL_HARDENED);
     b.write("Secret.md", "written after the removal\n");
     let e = b.engine.sync(&mut b.store, &b.t, TODAY).unwrap_err().to_string();
     assert!(e.contains("lowered"), "{e}");
-    // Even without that floor, nothing is sealed the old way once the key changed.
     let state = v.dir.path().join("state-b2");
     fs::create_dir_all(&state).unwrap();
     let plain = FolderTransport::new(&v.root, &v.space, b.id.clone(), Some(&state)).with_keys(b.keys.clone());
@@ -236,9 +216,6 @@ fn a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key() {
     assert!(!v.readable_with_first_key().iter().any(|t| t.contains("after the removal")));
 }
 
-/// Security review H2: the removed device makes up a device M, publishes a
-/// record for it under the first key and makes M remove A. B, offline
-/// until now, takes A's key, not the removed device's.
 #[test]
 fn a_made_up_device_cant_win_a_key_change() {
     let v = Vault::new();
@@ -250,7 +227,6 @@ fn a_made_up_device_cant_win_a_key_change() {
         assert!(d.pass(&v.space).is_none());
     }
     let k1 = a.remove(&v.space, &r.id);
-    // The removed device, with the first key and folder access.
     let k0 = KeySet::new(&v.key);
     let (m, sm) = (DeviceId::random().unwrap(), DeviceSecret::generate().unwrap());
     let mt = FolderTransport::new(&v.root, &v.space, m.clone(), None);
@@ -273,9 +249,6 @@ fn a_made_up_device_cant_win_a_key_change() {
     assert!(b.pins.get(&m).is_none(), "no device is pinned from an old-key record once a key change is waiting");
 }
 
-/// Security review H2, without a made-up device: the removed device removes
-/// the device that removed it. Nobody takes either key until the person
-/// chooses; then the chosen one.
 #[test]
 fn two_devices_removing_each_other_wait_for_the_person() {
     let v = Vault::new();
@@ -307,11 +280,6 @@ fn two_devices_removing_each_other_wait_for_the_person() {
     assert_eq!(b.keys.raw(1).unwrap().as_bytes(), k1.as_bytes());
 }
 
-/// Security review H3: after its removal, R appends a line sealed with the
-/// first key to B's lane, as B. Nobody takes it, and B notices. A device
-/// that was offline during the removal still gets what it wrote then
-/// taken, once it vouches for it; one whose lane R wrote into meanwhile
-/// notices and doesn't vouch.
 #[test]
 fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
     let v = Vault::new();
@@ -328,7 +296,6 @@ fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
     a.remove(&v.space, &r.id);
     assert!(a.pass(&v.space).is_none());
     assert!(b.pass(&v.space).is_none());
-    // C and D are offline: they write under the old key, as they always did.
     c.write("FromC.md", "written while offline\n");
     c.sync();
     d.write("FromD.md", "written while offline\n");
@@ -341,7 +308,6 @@ fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
         text.push('\n');
         fs::write(&seg, text).unwrap();
     };
-    // R writes as B (which took the new key) and as C (which hasn't).
     append(&b.id, "Injected.md");
     append(&c.id, "AlsoInjected.md");
     assert!(a.pass(&v.space).is_none());
@@ -350,20 +316,15 @@ fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
     assert!(a.text("AlsoInjected.md").is_none());
     assert!(a.text("FromD.md").is_none(), "waits until D vouches for it");
     assert!(a.t.waiting().is_some_and(|w| w.contains("old key")));
-    // B sees a line in its lane it never wrote, even after a restart.
     let state = v.dir.path().join("state-b");
     b.t = FolderTransport::new(&v.root, &v.space, b.id.clone(), Some(&state)).with_keys(b.keys.clone()).with_settle(0);
     let _ = b.engine.sync(&mut b.store, &b.t, TODAY);
     assert!(b.t.problem().is_some());
     assert!(b.text("Injected.md").is_none());
-    // D comes back, takes the new key and vouches for its lane: A takes
-    // what D wrote offline.
     assert!(d.pass(&v.space).is_none());
     assert!(a.pass(&v.space).is_none());
     a.sync();
     assert_eq!(a.text("FromD.md").unwrap(), "written while offline\n");
-    // C comes back to a line in its lane it never wrote: it says so, and
-    // vouches for nothing, so neither its offline note nor R's line is taken.
     let state = v.dir.path().join("state-c");
     c.t = FolderTransport::new(&v.root, &v.space, c.id.clone(), Some(&state)).with_keys(c.keys.clone()).with_settle(0);
     let _ = c.engine.sync(&mut c.store, &c.t, TODAY);
@@ -374,15 +335,11 @@ fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
     assert!(a.pass(&v.space).is_none());
     a.sync();
     assert!(a.text("AlsoInjected.md").is_none() && a.text("FromC.md").is_none());
-    // From now on, D's lane takes only lines under the new key.
     append(&d.id, "Later.md");
     a.sync();
     assert!(a.text("Later.md").is_none());
 }
 
-/// Security review H4: R plants a snapshot authenticated with the first
-/// key, with one forged revision and a cut past every lane. Nobody takes
-/// it, nobody's log is deleted, and sync goes on.
 #[test]
 fn a_planted_snapshot_is_never_taken() {
     let (v, mut a, mut b, r, _) = removed_r();
@@ -422,8 +379,6 @@ fn a_planted_snapshot_is_never_taken() {
     assert!(a.t.generation().is_none());
     assert_eq!(a.t.tidy(), 0);
     assert_eq!(walk(&v.lane(&a.id)), a_files);
-    // Even under the current key (a device with it gone wrong), a cut past
-    // what's in the folder isn't taken.
     plant(&a.keys, 999_998);
     a.sync();
     assert!(a.t.generation().is_none() && a.text("Planted.md").is_none());
@@ -433,8 +388,6 @@ fn a_planted_snapshot_is_never_taken() {
     assert_eq!(a.text("After.md").unwrap(), "still syncing\n");
 }
 
-/// Security review H3 on S3 and WebDAV: an object uploaded as B with the
-/// first key after the removal (and B's tip moved on to name it) isn't taken.
 #[test]
 fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
     let store = Arc::new(MemoryObjects::new());
@@ -507,7 +460,6 @@ fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     pass(&mut a);
     pass(&mut b);
-    // R uploads object n+1 as B and moves B's tip on to it.
     let tip_key = format!("quire-sync/{space}/tips/{}", b.id);
     let mut tip: serde_json::Value = serde_json::from_slice(&store.get(&tip_key, 1 << 20).unwrap().unwrap()).unwrap();
     let n = tip["n"].as_u64().unwrap() + 1;

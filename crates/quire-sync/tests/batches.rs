@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Batches and chunked passes (`docs/design/0.14-sync-speed.md` §3.4, §3.6):
-//! a first sync goes in batches and in passes of a chunk each, deletes are
-//! never split across passes, the cursor skips this device's own
-//! positions only where the server numbers every revision, and a batch
-//! whose reply is lost is sent again without duplicates.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -46,7 +41,6 @@ fn sync(d: &mut Device, server: &dyn Transport) -> quire_sync::Report {
     d.engine.sync(&mut d.store, server, TODAY).unwrap()
 }
 
-/// Passes until one leaves nothing for the next.
 fn sync_all(d: &mut Device, server: &dyn Transport) -> usize {
     let mut passes = 0;
     loop {
@@ -91,7 +85,6 @@ fn a_batch_holds_at_most_a_thousand_revisions() {
 
 #[test]
 fn a_server_without_batches_takes_one_revision_a_request() {
-    // A server before 0.14, through a transport that can't batch.
     let (server, mut devs) = devices(2, 5000);
     server.set_batches(false);
     for i in 0..30 {
@@ -103,7 +96,6 @@ fn a_server_without_batches_takes_one_revision_a_request() {
     assert_eq!(devs[1].store, devs[0].store);
 }
 
-/// Forty synced notes on two devices.
 fn forty(chunk: usize) -> (MemoryServer, Vec<Device>) {
     let (server, mut devs) = devices(2, chunk);
     for i in 0..40 {
@@ -157,7 +149,6 @@ fn the_cursor_passes_this_devices_own_positions_on_a_server() {
     }
     sync(&mut devs[0], &server);
     assert_eq!(devs[0].engine.state.cursor, 10, "its own revisions aren't fetched again");
-    // Another device's revision in between: the cursor stops before it.
     devs[1].store.write("B.md", "b\n").unwrap();
     sync(&mut devs[1], &server);
     devs[0].store.write("A.md", "a\n").unwrap();
@@ -185,8 +176,6 @@ fn a_sync_folder_never_moves_the_cursor_past_a_pull() {
     assert!(!t.pull(cursor).unwrap().is_empty(), "its own lines come back once, past the cursor");
 }
 
-/// A transport whose next batch reply is lost: the batch is stored, the
-/// device hears nothing back (a cut connection).
 struct LosesReply<'a> {
     inner: &'a MemoryServer,
     lose: AtomicBool,
@@ -231,8 +220,6 @@ fn a_batch_whose_reply_was_lost_leaves_no_duplicate() {
     assert_eq!(devs[0].store.0.len(), 50, "no note twice");
 }
 
-// ------------------------------------------------------------------ random
-
 struct Rng(u64);
 
 impl Rng {
@@ -251,9 +238,6 @@ fn seeds() -> std::ops::RangeInclusive<u64> {
     1..=std::env::var("SYNC_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(150)
 }
 
-/// Three devices editing, creating and deleting, with passes in between
-/// that send in small chunks and batches: every device ends with the same
-/// notes and every revision is applied everywhere.
 fn simulate(seed: u64, server: &dyn Transport, devs: &mut [Device]) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for step in 0..80 {
@@ -261,7 +245,6 @@ fn simulate(seed: u64, server: &dyn Transport, devs: &mut [Device]) {
         match rng.below(4) {
             0 => {
                 let d = &mut devs[i];
-                // A pass may stop between batches or chunks: what it sent stands.
                 let _ = d.engine.sync(&mut d.store, server, TODAY);
             }
             1 if !devs[i].store.0.is_empty() && rng.below(4) == 0 => {
@@ -303,7 +286,6 @@ fn three_devices_pushing_in_chunks_and_batches_converge() {
     }
 }
 
-/// A vault whose files under `Broken/` are listed but can't be read.
 struct Unreadable(MemoryStore);
 
 impl LocalStore for Unreadable {
@@ -339,7 +321,6 @@ fn new_files_that_cant_be_read_take_no_room_and_start_no_pass() {
     assert_eq!(r.pushed, 0);
     assert!(!r.more_to_send(), "a pass that sent nothing starts no other at once");
     assert_eq!(server.len(), 3);
-    // Left work but sent nothing: the app and `sync once` wait for the poll.
     let stuck = quire_sync::Report { left: 5000, ..quire_sync::Report::default() };
     assert!(!stuck.more_to_send());
 }
@@ -361,8 +342,6 @@ fn a_resend_is_the_same_revision_only() {
     assert_eq!(server.len(), 1);
 }
 
-/// A transport whose sealing changes once the first batch went (the vault
-/// upgraded meanwhile), and that can answer short.
 struct Switching<'a> {
     inner: &'a MemoryServer,
     sent: AtomicBool,
@@ -393,8 +372,6 @@ impl Transport for Switching<'_> {
 fn a_revision_left_for_the_next_batch_is_sealed_as_that_batch() {
     let (server, mut devs) = devices(1, 50);
     let t = Switching { inner: &server, sent: AtomicBool::new(false), short: false };
-    // About 3 MiB of request each: one a batch, the next one built and
-    // left waiting.
     for i in 0..3 {
         devs[0].store.write(&format!("Big {i}.md"), &format!("{i}{}", "x".repeat(1536 * 1024))).unwrap();
     }
@@ -431,7 +408,6 @@ fn edits_to_more_notes_than_a_chunk_go_a_chunk_a_pass() {
     }
     let r = sync(&mut devs[0], &server);
     assert_eq!((r.pushed, r.left), (3, 7));
-    // Edited again before its pass: the text read then is the one sent.
     devs[0].store.write("N9.md", "three\n").unwrap();
     assert_eq!(sync_all(&mut devs[0], &server), 3);
     sync_all(&mut devs[1], &server);

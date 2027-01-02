@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Stamps and base prints (`docs/design/0.14-sync-speed.md` §3.1, §3.2): a
-//! pass with nothing to do reads no note, one changed note is read once, a
-//! change that kept its stamp is found by a verify pass, and a merge whose
-//! base text is gone keeps both versions.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -20,11 +16,6 @@ use sha2::{Digest as _, Sha256};
 
 const TODAY: &str = "2026-11-01";
 
-/// A folder whose stamps work like the vault manifest's rows: a file the
-/// engine wrote or read has the stamp of those bytes; a new file is hashed.
-/// An edit made by the person updates the row too, unless `fixed`: then it
-/// keeps the old row, as an edit that kept its size and time does until a
-/// verify pass.
 #[derive(Default)]
 struct Store {
     files: BTreeMap<String, String>,
@@ -38,7 +29,6 @@ fn stamp_of(text: &str) -> Stamp {
 }
 
 impl Store {
-    /// The person edits (or makes) a note.
     fn edit(&mut self, path: &str, text: &str) {
         self.files.insert(path.to_string(), text.to_string());
         if !self.fixed || !self.rows.borrow().contains_key(path) {
@@ -46,7 +36,6 @@ impl Store {
         }
     }
 
-    /// Rehash every file (the manifest's verify pass).
     fn verify(&self) {
         *self.rows.borrow_mut() = self.files.iter().map(|(p, t)| (p.clone(), stamp_of(t))).collect();
     }
@@ -67,7 +56,6 @@ impl LocalStore for Store {
     }
     fn read_stamped(&self, path: &str) -> Option<(String, Option<Stamp>)> {
         let t = self.read(path)?;
-        // A read that finds other bytes than the row corrects the row.
         let s = stamp_of(&t);
         self.rows.borrow_mut().insert(path.to_string(), s);
         Some((t, Some(s)))
@@ -145,7 +133,6 @@ fn an_idle_pass_reads_no_note_and_one_change_reads_one() {
     let r = sync(&mut devs[0], &server);
     assert_eq!(r.pushed, 1);
     assert_eq!(devs[0].store.take_reads(), 1, "the changed note is read once");
-    // The other device writes it, and knows it by its stamp from then on.
     sync(&mut devs[1], &server);
     assert_eq!(devs[1].store.files["Note 7.md"], "note 7, changed\n");
     devs[1].store.take_reads();
@@ -156,7 +143,6 @@ fn an_idle_pass_reads_no_note_and_one_change_reads_one() {
 
 #[test]
 fn a_fresh_state_reads_each_note_once_then_nothing() {
-    // As after a migration from 0.13: no stamp is known yet.
     let (server, mut devs) = devices(1, false);
     for i in 0..20 {
         devs[0].store.edit(&format!("{i}.md"), "x\n");
@@ -189,8 +175,6 @@ fn an_edit_that_kept_its_stamp_is_found_by_a_verify_pass() {
 
 #[test]
 fn an_edit_that_kept_its_stamp_merges_with_an_incoming_change() {
-    // The incoming revision is merged with what is on disk, read in full:
-    // a stale stamp never makes the engine overwrite an edit.
     let (server, mut devs) = devices(2, true);
     devs[0].store.fixed = false;
     devs[0].store.edit("Plan.md", "a\nb\nc\n");
@@ -210,7 +194,6 @@ fn a_missing_base_keeps_both_versions() {
     let (server, mut devs) = devices(2, false);
     devs[0].store.edit("Plan.md", "a\nb\nc\n");
     settle(&mut devs, &server);
-    // The base's text is gone on device 1 (a damaged pack).
     let _ = devs[1].engine.take_bases();
     devs[0].store.edit("Plan.md", "A\nb\nc\n");
     devs[1].store.edit("Plan.md", "a\nb\nC\n");
@@ -226,7 +209,6 @@ fn a_missing_base_keeps_both_versions() {
 
 #[test]
 fn an_unchanged_note_takes_an_incoming_version_without_its_base() {
-    // Only a merge needs the base's text; "changed here?" compares prints.
     let (server, mut devs) = devices(2, false);
     devs[0].store.edit("Plan.md", "a\n");
     settle(&mut devs, &server);
@@ -243,8 +225,6 @@ fn an_unchanged_note_takes_an_incoming_version_without_its_base() {
     assert_eq!(devs[1].store.files["Plan.md"], "a\nb\n");
     assert_eq!(devs[1].store.files.len(), 1);
 }
-
-// ------------------------------------------------------------------ random
 
 struct Rng(u64);
 
@@ -264,9 +244,6 @@ fn seeds() -> std::ops::RangeInclusive<u64> {
     1..=std::env::var("SYNC_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(150)
 }
 
-/// Random appends on three devices with random passes in between; with
-/// `fixed` stamps, every edit keeps its stamp until a verify pass at the
-/// end. Every device ends with the same notes and no word is lost.
 fn simulate(seed: u64, fixed: bool) {
     let (server, mut devs) = devices(3, fixed);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -314,7 +291,6 @@ fn random_edits_whose_stamps_stay_put_converge_after_a_verify() {
     }
 }
 
-/// Bases that can be made unreadable for a while (a disk error).
 struct Flaky {
     inner: Box<dyn quire_sync::Bases>,
     down: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -355,7 +331,6 @@ fn bases_that_cant_be_read_now_fail_the_pass_and_lose_nothing() {
     assert_eq!(devs[0].store.files, devs[1].store.files);
 }
 
-/// Bases that refuse every put (a full disk).
 struct Full;
 
 impl quire_sync::Bases for Full {

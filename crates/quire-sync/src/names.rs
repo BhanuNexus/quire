@@ -1,28 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Whether a note's name can be a file on this computer (0.13.2).
-//!
-//! Another device can sync a note whose name this one's disk refuses: one
-//! made on Linux or macOS with `:` or `?` in it reaching Windows, or two
-//! notes whose names differ only in capital letters reaching a disk that
-//! doesn't tell them apart (Windows, and macOS by default). The engine
-//! skips such a note on this device, keeps syncing the rest, and says so
-//! once ([`crate::LocalStore::unstorable`]). These are the rules, as pure
-//! functions, so they can be tested on any system.
 
-/// Characters Windows refuses in a file or folder name (besides `/`, which
-/// separates folders everywhere, and control characters).
 const WINDOWS_REFUSES: &[char] = &['<', '>', ':', '"', '\\', '|', '?', '*'];
 
-/// Names Windows keeps for devices, with or without an extension.
 const WINDOWS_DEVICES: &[&str] = &["con", "prn", "aux", "nul", "conin$", "conout$"];
 
-/// The longest name of one file or folder, as most disks count it (bytes
-/// on Linux and macOS, UTF-16 units on Windows).
 const MAX_NAME: usize = 255;
 
-/// Why `path` (vault-relative, `/` between folders) can't be a file on
-/// Windows, in words; `None` when it can.
 pub fn windows_problem(path: &str) -> Option<String> {
     for part in path.split('/') {
         if let Some(c) = part.chars().find(|c| WINDOWS_REFUSES.contains(c) || c.is_control()) {
@@ -32,7 +16,6 @@ pub fn windows_problem(path: &str) -> Option<String> {
         if part.ends_with('.') || part.ends_with(' ') {
             return Some("Windows doesn't allow a name that ends with a dot or a space".into());
         }
-        // The part before the first dot, as Windows compares it.
         let stem = part.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_lowercase();
         let device = WINDOWS_DEVICES.contains(&stem.as_str())
             || ((stem.starts_with("com") || stem.starts_with("lpt"))
@@ -48,7 +31,6 @@ pub fn windows_problem(path: &str) -> Option<String> {
     None
 }
 
-/// Why `path` can't be a file on Linux or macOS; `None` when it can.
 pub fn unix_problem(path: &str) -> Option<String> {
     for part in path.split('/') {
         if part.contains('\0') {
@@ -61,13 +43,10 @@ pub fn unix_problem(path: &str) -> Option<String> {
     None
 }
 
-/// Why `path` can't be a file on the system this runs on.
 pub fn problem_here(path: &str) -> Option<String> {
     if cfg!(windows) { windows_problem(path) } else { unix_problem(path) }
 }
 
-/// `path` as a disk that ignores capital letters compares it: each
-/// character lower-cased where that gives one character.
 pub fn fold_case(path: &str) -> String {
     path.chars()
         .map(|c| {
@@ -80,7 +59,6 @@ pub fn fold_case(path: &str) -> String {
         .collect()
 }
 
-/// Whether two paths name the same file on a disk that ignores capital letters.
 pub fn same_ignoring_case(a: &str, b: &str) -> bool {
     a == b || fold_case(a) == fold_case(b)
 }
@@ -141,7 +119,6 @@ mod tests {
         let ascii = format!("{}.md", "a".repeat(252));
         assert_eq!(windows_problem(&ascii), None);
         assert_eq!(unix_problem(&ascii), None);
-        // 100 characters of three bytes each: fine in UTF-16, too long in bytes.
         let wide = format!("{}.md", "語".repeat(100));
         assert_eq!(windows_problem(&wide), None);
         assert!(unix_problem(&wide).is_some());
@@ -166,7 +143,6 @@ mod tests {
             assert!(std::fs::write(dir.path().join(bad), "x").is_err(), "{bad} was written");
         }
         assert!(problem_here("a:b.md").is_some());
-        // Names that differ only in capitals are one file here.
         std::fs::write(dir.path().join("Plan.md"), "one").unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("plan.md")).unwrap(), "one");
     }

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! S3-compatible object storage: AWS S3, Cloudflare R2, Backblaze B2,
-//! MinIO, Wasabi and others that speak the S3 API with SigV4.
 
 use std::time::Duration;
 
@@ -11,39 +9,26 @@ use super::net::{Http, Reply, check_scheme, skew_message, skew_secs};
 use super::sigv4::{Signer, canonical_query, encode_path, sha256_hex};
 use super::{Entry, ObjectStore, Put, StoreError, xml};
 
-/// Where the bucket is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct S3Config {
-    /// `https://s3.eu-central-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com`,
-    /// `https://s3.us-west-004.backblazeb2.com`, `http://127.0.0.1:9000`…
     pub endpoint: String,
-    /// `us-east-1`; R2 takes `auto`.
     pub region: String,
     pub bucket: String,
-    /// A folder in the bucket for Quire (`notes`), or empty.
     pub prefix: String,
-    /// `bucket.host/key` (virtual-hosted) instead of `host/bucket/key`.
-    /// AWS prefers it; most others take either.
     pub virtual_hosted: bool,
-    /// Allow `http://` to a host on the network (not just this computer).
     pub allow_http: bool,
 }
 
 impl S3Config {
-    /// AWS endpoints use virtual-hosted URLs (except for buckets with dots,
-    /// which don't match the certificate); others use paths.
     pub fn default_virtual_hosted(endpoint: &str, bucket: &str) -> bool {
         super::net::host_of(endpoint).is_some_and(|h| h.ends_with(".amazonaws.com")) && !bucket.contains('.')
     }
 }
 
-/// An access key. The secret is wiped from memory when dropped and never
-/// printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct S3Credentials {
     pub access_key: String,
     pub secret_key: Zeroizing<String>,
-    /// For temporary credentials (STS).
     pub session_token: Option<Zeroizing<String>>,
 }
 
@@ -53,11 +38,8 @@ impl std::fmt::Debug for S3Credentials {
     }
 }
 
-/// Replies other than object bodies (errors, listings) are small.
 const SMALL: u64 = 8 * 1024 * 1024;
-/// Entries in one folder listing, at most.
 const MAX_ENTRIES: usize = 100_000;
-/// Pages of one listing, at most (a server that never says it's done).
 const MAX_PAGES: usize = 150;
 
 #[derive(Debug, Clone)]
@@ -65,16 +47,12 @@ pub struct S3Store {
     cfg: S3Config,
     creds: S3Credentials,
     http: Http,
-    /// `https://host:port`
     origin: String,
-    /// `host` or `host:port`, as signed.
     host: String,
-    /// `/bucket` for path-style URLs, else empty.
     bucket_path: String,
 }
 
 impl S3Store {
-    /// The HTTP client (to check how it's set up).
     pub const fn http(&self) -> &Http {
         &self.http
     }
@@ -117,7 +95,6 @@ impl S3Store {
         })
     }
 
-    /// Faster retries (tests).
     #[must_use]
     pub const fn with_retry(mut self, retry: super::net::Retry) -> Self {
         self.http.retry = retry;
@@ -132,7 +109,6 @@ impl S3Store {
         encode_path(&format!("{}/{object_key}", self.bucket_path))
     }
 
-    /// Sign and send, retrying when worth it.
     fn request(
         &self,
         method: &str,
@@ -166,7 +142,6 @@ impl S3Store {
         self.http.send(method, &url, &build, body, limit)
     }
 
-    /// An error reply in words.
     fn error(&self, reply: &Reply) -> StoreError {
         let (code, message) = xml::s3_error(&reply.body).unwrap_or_default();
         let skew = reply.header("date").and_then(skew_secs).filter(|s| s.abs() > 5 * 60);
@@ -223,7 +198,6 @@ impl ObjectStore for S3Store {
             extra.push(("if-none-match".to_string(), "*".to_string()));
         }
         let path = self.path(&self.object_key(key));
-        // AWS answers 409 when two conditional writes race; the next try gets 412.
         for _ in 0..3 {
             let r = self.request("PUT", &path, &[], &extra, body, SMALL)?;
             return match r.status {
@@ -281,7 +255,6 @@ impl ObjectStore for S3Store {
         }
     }
 
-    /// An S3 `ETag` is the MD5 of the object (Quire never uploads in parts).
     fn etag_tracks_content(&self) -> bool {
         true
     }

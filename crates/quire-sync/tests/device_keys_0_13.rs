@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Device keys and sealed boxes made by Quire 0.13 (x25519-dalek 2) still
-//! give the same public keys and shared secrets, and still open: a change of
-//! the X25519 library must never lock a device out of its vault
-//! (`docs/design/0.13-sync.md` §2). Every vector below was computed with
-//! x25519-dalek 2.0.1 before the move to 3, and `fixtures/epoch-record-0.13.json`
-//! is a key change (device C removed) written by 0.13's `EpochRecord::make`.
 #![allow(
     clippy::unwrap_used,
     clippy::tests_outside_test_module,
@@ -23,7 +17,6 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-/// Device secrets as the keychain holds them (hex), and their 0.13 public keys.
 const SECRET_A: &str = "a8abababababababababababababababababababababababababababababab6b";
 const SECRET_B: &str = "c8cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd4d";
 const SECRET_C: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
@@ -37,7 +30,6 @@ fn device(secret: &str) -> DeviceSecret {
 
 #[test]
 fn rfc_7748_vector() {
-    // RFC 7748 §6.1.
     let alice = x25519_dalek::StaticSecret::from(unhex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"));
     let bob = x25519_dalek::StaticSecret::from(unhex32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"));
     let (alice_pub, bob_pub) = (x25519_dalek::PublicKey::from(&alice), x25519_dalek::PublicKey::from(&bob));
@@ -54,15 +46,10 @@ fn rfc_7748_vector_through_device_secrets() {
     let bob = device("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
     assert_eq!(alice.public(), unhex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
     assert_eq!(bob.public(), unhex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
-    // Both agreements of a box between them: it opens only if each side
-    // derives the RFC's shared secret the same way.
     let (eph, sealed) = keyring::seal_to(&alice, &bob.public(), b"rfc", b"ctx").unwrap();
     assert_eq!(keyring::open_from(&bob, &alice.public(), &eph, &sealed, b"ctx").unwrap(), b"rfc");
 }
 
-/// Secrets whose bits clamping changes (all ones; the low three bits and
-/// the top bit set): the public keys 0.13 derived, so clamping still happens
-/// where it did (also checked against Python's `cryptography`).
 #[test]
 fn unclamped_secrets_give_the_0_13_public_keys() {
     for (hex, public) in [
@@ -82,14 +69,11 @@ fn a_0_13_device_secret_has_the_same_public_key() {
     assert_eq!(device(SECRET_A).public(), unhex32(PUBLIC_A));
     assert_eq!(device(SECRET_B).public(), unhex32(PUBLIC_B));
     assert_eq!(device(SECRET_C).public(), unhex32(PUBLIC_C));
-    // The keychain form round-trips.
     assert_eq!(device(SECRET_A).to_hex().as_str(), SECRET_A);
 }
 
 #[test]
 fn the_shared_secret_is_the_one_0_13_derived() {
-    // A secret that needs clamping (every bit pattern of a stored key must
-    // still mean the same scalar).
     let s = x25519_dalek::StaticSecret::from([0xab; 32]);
     let ss = s.diffie_hellman(&x25519_dalek::PublicKey::from(unhex32(PUBLIC_B)));
     assert!(ss.was_contributory());
@@ -103,22 +87,16 @@ const BOX_SEALED: &str =
 
 #[test]
 fn a_box_sealed_by_0_13_opens() {
-    // Sealed by A for B with 0.13's `seal_to`: opening it needs both
-    // agreements (ephemeral and static) to give 0.13's shared secrets.
     let (b, eph, sealed) = (device(SECRET_B), unhex32(BOX_EPH), unhex(BOX_SEALED));
     let plain = keyring::open_from(&b, &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).unwrap();
     assert_eq!(plain, b"quire 0.13 device box");
-    // Nobody else opens it.
     assert!(keyring::open_from(&device(SECRET_C), &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).is_err());
 }
 
 #[test]
 fn low_order_points_are_still_refused() {
-    // Agreements with these give a non-contributory (all-zero) secret.
     let b = device(SECRET_B);
     let (eph, sealed) = (unhex32(BOX_EPH), unhex(BOX_SEALED));
-    // The small-order points of Curve25519 and their non-canonical forms
-    // (as listed by libsodium and in Bernstein's curve25519 notes).
     for point in [
         "0000000000000000000000000000000000000000000000000000000000000000",
         "0100000000000000000000000000000000000000000000000000000000000000",
@@ -165,10 +143,8 @@ fn a_0_13_key_change_is_taken_by_the_devices_that_stay() {
         assert_eq!(r.keys.raw(1).unwrap().as_bytes(), &k1);
         assert_eq!(r.keys.raw(0).unwrap().as_bytes(), k0.as_bytes());
     }
-    // The removed device can't.
     let r = keyring::resolve(&keys, std::slice::from_ref(&rec), &c, Some(&device(SECRET_C)), &pins);
     assert_eq!(r.keys.current(), 0);
     assert_eq!(r.stuck.unwrap().1, KeyError::Removed);
-    // The passphrase still opens it too.
     assert_eq!(rec.open_with_passphrase("compat pass").unwrap().as_bytes(), &k1);
 }

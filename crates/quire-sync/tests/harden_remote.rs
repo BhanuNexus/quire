@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.13 sync hardening through S3-compatible storage and WebDAV (in-memory
-//! storage; the transport is the same for both): compaction, removing a
-//! device, and vaults recorded by Quire 0.12. A key change is also checked
-//! over HTTP to the mock S3 and WebDAV servers.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -122,22 +118,17 @@ fn compaction_in_storage_frees_old_objects_and_an_offline_device_catches_up() {
     let Compacted::Done(m) = a.t.compact(ALL, true).unwrap() else { panic!("no snapshot") };
     assert!(m.stats.dropped >= 30, "{:?}", m.stats);
     assert!(store.keys().iter().any(|k| k.ends_with(&format!("snapshots/{}/manifest", m.name()))));
-    // B notices it through A's tip, and once settled each device deletes
-    // its own old objects (a new session: once per session).
     b.sync();
     assert_eq!(b.t.generation().unwrap().0.name(), m.name());
-    // A new session of A (the old one ends first).
     a.t = RemoteTransport::new(Arc::clone(&store) as Arc<dyn ObjectStore>, &space, a.id.clone(), Some(a.state.path()))
         .unwrap()
         .with_keys(keys.clone())
         .with_settle(0);
     a.sync();
     assert!(objects_of(&store, &space, &a.id) < before, "old objects deleted");
-    // C, offline all along, catches up and keeps its line.
     c.sync();
     assert_eq!(c.local.read("Shared.md").unwrap(), "top 19\n\nmiddle\n\nbottom\nfrom c, offline\n");
     assert_eq!(c.local.read("B.md").unwrap(), "b 19\n");
-    // A newcomer gets everything from the snapshot and what came after.
     let mut d = Dev::new(&store, &space, &keys, "d");
     d.sync();
     a.sync();
@@ -161,8 +152,6 @@ fn concurrent_compaction_in_storage_leaves_one_winner() {
     }
     a.sync();
     b.sync();
-    // Both compact before either sees the other's snapshot (A's is held
-    // back, and its tip shows the old state, as on a slow storage).
     let tip_key = format!("quire-sync/{space}/tips/{}", a.id);
     let old_tip = store.get(&tip_key, 1 << 20).unwrap();
     let Compacted::Done(ma) = a.t.compact(ALL, true).unwrap() else { panic!() };
@@ -188,7 +177,6 @@ fn concurrent_compaction_in_storage_leaves_one_winner() {
     for d in [&a, &b, &c] {
         assert_eq!((d.local.read("A.md").unwrap(), d.local.read("B.md").unwrap()), ("4\n".to_string(), "4\n".to_string()));
     }
-    // Changes after the race still flow both ways.
     a.write("A.md", "after\n");
     a.sync();
     b.write("B.md", "after\n");
@@ -196,7 +184,6 @@ fn concurrent_compaction_in_storage_leaves_one_winner() {
     a.sync();
     c.sync();
     assert_eq!((c.local.read("A.md").unwrap(), c.local.read("B.md").unwrap()), ("after\n".to_string(), "after\n".to_string()));
-    // A third device trying now waits for the race to settle.
     assert!(matches!(c.t.compact(ALL, true).unwrap(), Compacted::Settling { .. } | Compacted::Done(_)));
 }
 
@@ -233,7 +220,6 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
     assert!(a.refresh(&space).is_none());
     a.write("New.md", "secret after removal\n");
     a.sync();
-    // B hears of the key change through A's tip.
     b.sync();
     assert!(b.t.take_key_news());
     assert!(b.refresh(&space).is_none());
@@ -243,7 +229,6 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
     let _ = r.engine.sync(&mut r.local, &r.t, TODAY);
     assert!(r.local.read("New.md").is_none(), "the removed device can't open what came after");
     assert_eq!(r.local.read("Old.md").unwrap(), "before\n");
-    // What it uploads now is ignored.
     r.write("Planted.md", "planted\n");
     let _ = r.engine.sync(&mut r.local, &r.t, TODAY);
     let _ = r.t.flush();
@@ -252,9 +237,6 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
     assert!(a.local.read("Planted.md").is_none() && b.local.read("Planted.md").is_none());
 }
 
-/// A device whose session started before the vault was upgraded hears
-/// of a key change: it seals the new way from then on, over real HTTP to
-/// the mock S3 and WebDAV servers.
 #[test]
 fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
     let s3 = MockServer::start(Kind::S3 {
@@ -293,7 +275,6 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
             assert!(d.refresh(&space).is_none());
             d.sync();
         }
-        // B's session read the level before the upgrade.
         assert_eq!(b.t.sealing(), Sealing::Bound);
         admin::upgrade(&a.t).unwrap();
         let ends = a.t.lane_ends().unwrap();
@@ -328,7 +309,6 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
     }
 }
 
-/// Objects as Quire 0.12 uploaded them (bound `v2` headers), recorded.
 #[test]
 fn a_recorded_012_storage_is_read_by_013_and_upgraded() {
     let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/remote-0.12.json");
@@ -347,7 +327,6 @@ fn a_recorded_012_storage_is_read_by_013_and_upgraded() {
     assert_eq!(d.local.read("Remote.md").unwrap(), "remote one\nremote two\n");
     assert!(d.t.level() < remote::LEVEL_HARDENED);
     admin::upgrade(&d.t).unwrap();
-    // What 0.12 checks: min_reader at most 3.
     let sj: serde_json::Value =
         serde_json::from_slice(&store.get(&format!("quire-sync/{space}/space.json"), 1 << 20).unwrap().unwrap()).unwrap();
     assert!(sj["min_reader"].as_u64().unwrap() > 3);

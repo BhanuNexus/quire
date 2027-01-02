@@ -1,62 +1,39 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! AWS Signature Version 4 for S3 requests.
-//!
-//! About 100 lines over `hmac` and `sha2` (already used for sync's own
-//! crypto), instead of the AWS SDK's signer and its dependency tree. Tested
-//! against AWS's published examples and against `botocore`'s signer.
-//!
-//! S3 flavour: the path is encoded once and never normalised (a key may
-//! contain `//` or `.`), and the payload's SHA-256 goes in
-//! `x-amz-content-sha256`, which is signed.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::crypto::hex;
 
-/// The algorithm name in the `Authorization` header.
 pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 
-/// What a request is signed with.
 #[derive(Clone)]
 pub struct Signer<'a> {
     pub access_key: &'a str,
     pub secret_key: &'a str,
-    /// `us-east-1`; `auto` for Cloudflare R2.
     pub region: &'a str,
-    /// `s3`.
     pub service: &'a str,
 }
 
-/// One request, as it will be sent.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
     pub method: &'a str,
-    /// The path as sent: already encoded (see [`encode_path`]).
     pub path: &'a str,
-    /// Query parameters, not encoded.
     pub query: &'a [(String, String)],
-    /// Headers to sign (`host` included). Names in any case.
     pub headers: &'a [(String, String)],
-    /// Hex SHA-256 of the body, or `UNSIGNED-PAYLOAD`.
     pub payload_hash: &'a str,
-    /// `20150830T123600Z`.
     pub amz_date: &'a str,
 }
 
-/// Percent-encode as SigV4 wants: everything but `A-Z a-z 0-9 - _ . ~`,
-/// and `/` too unless `keep_slash`.
 pub fn uri_encode(s: &str, keep_slash: bool) -> String {
     quire_base::enc::percent_encode(s, if keep_slash { b"/" } else { b"" })
 }
 
-/// An object key as a URL path (`/bucket/a b` → `/bucket/a%20b`).
 pub fn encode_path(path: &str) -> String {
     uri_encode(path, true)
 }
 
-/// The query string, sorted and encoded, as both the URL and the signature use it.
 pub fn canonical_query(query: &[(String, String)]) -> String {
     let mut pairs: Vec<(String, String)> = query.iter().map(|(k, v)| (uri_encode(k, false), uri_encode(v, false))).collect();
     pairs.sort();
@@ -71,14 +48,10 @@ fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-/// Headers as signed: lower-case names, values with outer spaces trimmed
-/// and inner runs of spaces collapsed, sorted by name. Returns the
-/// canonical block and the `SignedHeaders` list.
 fn canonical_headers(headers: &[(String, String)]) -> (String, String) {
     let mut hs: Vec<(String, String)> =
         headers.iter().map(|(k, v)| (k.trim().to_ascii_lowercase(), v.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
     hs.sort();
-    // Repeated names are joined with commas, in the order given.
     let mut merged: Vec<(String, String)> = Vec::new();
     for (k, v) in hs {
         match merged.last_mut() {
@@ -99,7 +72,6 @@ fn canonical_headers(headers: &[(String, String)]) -> (String, String) {
 }
 
 impl Signer<'_> {
-    /// The canonical request (step 1), for tests and debugging.
     pub fn canonical_request(req: &Request<'_>) -> String {
         let (headers, signed) = canonical_headers(req.headers);
         format!("{}\n{}\n{}\n{headers}\n{signed}\n{}", req.method, req.path, canonical_query(req.query), req.payload_hash)
@@ -109,7 +81,6 @@ impl Signer<'_> {
         format!("{date}/{}/{}/aws4_request", self.region, self.service)
     }
 
-    /// The hex signature of `req`.
     pub fn signature(&self, req: &Request<'_>) -> String {
         let date = req.amz_date.get(..8).unwrap_or_default();
         let to_sign =
@@ -121,7 +92,6 @@ impl Signer<'_> {
         hex(&hmac(&k_signing, to_sign.as_bytes()))
     }
 
-    /// The `Authorization` header's value.
     pub fn authorization(&self, req: &Request<'_>) -> String {
         let (_, signed) = canonical_headers(req.headers);
         let date = req.amz_date.get(..8).unwrap_or_default();
@@ -144,7 +114,6 @@ mod tests {
 
     const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    /// The `aws-sig-v4-test-suite` credentials (`get-vanilla` and friends).
     fn suite() -> Signer<'static> {
         Signer {
             access_key: "AKIDEXAMPLE",
@@ -175,14 +144,11 @@ mod tests {
         let headers = h(&[("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")]);
         let post = Request { method: "POST", path: "/", query: &[], headers: &headers, payload_hash: EMPTY, amz_date: "20150830T123600Z" };
         assert_eq!(suite().signature(&post), "5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b");
-        // get-vanilla-query-order-key-case: `?Param2=value2&Param1=value1`.
         let q = vec![("Param2".to_string(), "value2".to_string()), ("Param1".to_string(), "value1".to_string())];
         let get = Request { method: "GET", path: "/", query: &q, headers: &headers, payload_hash: EMPTY, amz_date: "20150830T123600Z" };
         assert_eq!(suite().signature(&get), "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500");
     }
 
-    /// The worked examples in the S3 API reference ("Signature Calculations
-    /// for the Authorization Header: Transferring Payload in a Single Chunk").
     fn s3_example() -> Signer<'static> {
         Signer {
             access_key: "AKIAIOSFODNN7EXAMPLE",
@@ -239,10 +205,6 @@ mod tests {
         assert_eq!(s3_example().signature(&req), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
     }
 
-    /// What Quire sends to MinIO-style storage: a path-style URL with a
-    /// port, a key with a space, `ü` and `+`, a conditional create and a
-    /// session token. The expected signature is botocore's (1.43,
-    /// `S3SigV4Auth`) for the same request.
     #[test]
     fn botocore_agrees_on_a_conditional_put_with_a_session_token() {
         let body_hash = sha256_hex(b"hello");
@@ -272,7 +234,6 @@ mod tests {
         assert_eq!(encode_path("/bucket/quire-sync/ü"), "/bucket/quire-sync/%C3%BC");
         let q = vec![("prefix".to_string(), "a/b".to_string()), ("delimiter".to_string(), "/".to_string())];
         assert_eq!(canonical_query(&q), "delimiter=%2F&prefix=a%2Fb");
-        // Header values are trimmed and inner spaces collapsed.
         let (block, names) = canonical_headers(&h(&[("My-Header1", "  a   b   c "), ("Host", "x")]));
         assert_eq!((block.as_str(), names.as_str()), ("host:x\nmy-header1:a b c\n", "host;my-header1"));
     }

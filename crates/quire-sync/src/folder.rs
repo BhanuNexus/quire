@@ -1,40 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sync through a folder that something else already syncs: Dropbox, iCloud
-//! Drive, Google Drive, `OneDrive`, Syncthing, a NAS or a USB stick.
-//!
-//! There's no server to put revisions in order, so each device only ever
-//! appends to **its own** log files and never touches anyone else's. File
-//! sync tools make "conflicted copy" files when two computers change one file,
-//! and this layout never gives them the chance:
-//!
-//! ```text
-//! <chosen folder>/Quire Sync/<space>/
-//!   space.json                          the wrapped vault key (written once)
-//!   devices/<device>/000001.jsonl       one sealed revision per line, append-only
-//!   shared/devices/<device>/000001.jsonl  vault settings (0.9), the same way
-//! ```
-//!
-//! `shared/` is a **lane** of its own ([`FolderTransport::lane`]): vault
-//! settings and review history sync there, with their own revisions and
-//! state. Quire 0.8 reads only `devices/`, so it never sees those files and
-//! can never pass on a delete of them, even when it already joined the
-//! vault before a 0.9 device turned settings sync on.
-//!
-//! Each device reads everyone's logs and works out, for every note, the same
-//! **current revision**: start at the note's first revision and keep following
-//! its child, picking the child with the smallest id when two devices built on
-//! the same revision before seeing each other's. That rule doesn't depend on
-//! the order files arrive in, so every device agrees once it has the same files.
-//!
-//! A device whose revision loses that tie hears about it later than it would
-//! from a server (when the other device's file arrives), and then merges its
-//! change again on top of the winner, three-way from the revision both share
-//! ([`Transport::fork_base`]). Nothing is overwritten and no text is dropped.
-//!
-//! Lines are only read once they end in a newline, so a log that is still
-//! downloading (or was cut short by a crash) is read up to its last whole line.
-//! Revisions whose earlier revision hasn't arrived yet wait for it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -53,70 +18,42 @@ use crate::keyring::{DeviceRecord, EpochRecord, KeySet, LaneRules};
 use crate::protocol::{Content, DeviceId, FileId, LanePos, PushOutcome, RevId, Revision, Sealing, SpaceId};
 use crate::transport::{BatchOutcome, BatchReply, Fork, Transport, TransportError};
 
-/// The folder Quire keeps inside the one the user picks.
 pub const FOLDER_NAME: &str = "Quire Sync";
-/// A device starts a new log file past this size, so tools that upload whole
-/// files on every change don't re-send a growing log.
 pub(crate) const SEGMENT_LIMIT: u64 = 1 << 20;
-/// The lane vault settings sync in (`<space>/shared/`), which 0.8 never reads.
 pub const SHARED_LANE: &str = "shared";
-/// The format new spaces are written in; 0.8 reads it.
 const FORMAT: u32 = 1;
-/// The newest format this build understands (0.9: `min_reader` exists;
-/// 0.13: [`LEVEL_HARDENED`]).
 pub const READER_FORMAT: u32 = 4;
-/// The minimum reader of a 0.13 vault.
-///
-/// Revisions bind their whole header and key epoch, keys can change, and old revisions can be compacted
-/// (`docs/design/0.13-sync.md`). Quire 0.9–0.12 refuse it with "made by a
-/// newer Quire", 0.8 refuses its `format`.
 pub const LEVEL_HARDENED: u32 = 4;
-/// Words for a vault whose level went down in the storage.
 pub const LOWERED: &str = "The vault's sync format was lowered in the sync storage (Quire never does that; a removed device or someone else with access to the storage may have). Sync stopped on this device so nothing is sealed the old way.";
-/// Passes at least 10 minutes apart a snapshot must also be seen
-/// for before it settles, so a clock set forward doesn't settle it early.
 pub const SETTLE_TICKS: u32 = 72;
-/// See [`SETTLE_TICKS`].
 const TICK: i64 = 600;
 
-/// When a snapshot was first seen here, and how many passes since.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Seen {
-    /// Unix seconds: the clock when first seen, or the snapshot's own time if later.
     at: i64,
     ticks: u32,
     last: i64,
 }
 
-/// `space.json`. From 0.9 on a reader refuses a space only when
-/// `min_reader` is above what it reads, and otherwise ignores a newer
-/// `format`; 0.8 refuses any `format` above 1.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SpaceFile {
     format: u32,
     space: SpaceId,
-    /// Unix seconds.
     created: i64,
     wrapped_key: WrappedKey,
-    /// The oldest reader that may use this space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     min_reader: Option<u32>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A vault found in a sync folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSpaceInfo {
     pub space: SpaceId,
-    /// Unix seconds.
     pub created: i64,
-    /// Devices that have written to it.
     pub devices: usize,
 }
 
-/// Where Quire's files go for a folder the user picked: a `Quire Sync`
-/// folder inside it, unless they picked that folder itself.
 pub fn sync_root(chosen: &Path) -> PathBuf {
     if chosen.file_name().is_some_and(|n| n == FOLDER_NAME) { chosen.to_path_buf() } else { chosen.join(FOLDER_NAME) }
 }
@@ -133,19 +70,12 @@ pub(crate) fn is_segment_name(name: &str) -> bool {
     name.len() == 12 && name.is_char_boundary(6) && &name[6..] == ".jsonl" && name[..6].bytes().all(|b| b.is_ascii_digit())
 }
 
-// Small files are written so readers see the old version or the new one,
-// never half, even after a power cut; in the shared folder too, where
-// another device may write the same file at the same time (0.13.2).
 use quire_base::fs::{Options, sweep_leftovers, write_atomic};
 
-/// Make a new vault in `root` (see [`sync_root`]) that every Quire since
-/// 0.8 reads.
 pub fn create_space(root: &Path, space: &SpaceId, key: &WrappedKey) -> Result<(), TransportError> {
     create_space_at(root, space, key, 1)
 }
 
-/// Make a new vault whose minimum reader is `level` (0.13 makes new
-/// vaults at [`LEVEL_HARDENED`]).
 pub fn create_space_at(root: &Path, space: &SpaceId, key: &WrappedKey, level: u32) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
     fs::create_dir_all(dir.join("devices")).map_err(|e| io_err("can't create the sync folder", &e))?;
@@ -171,25 +101,19 @@ fn read_space(dir: &Path) -> Result<SpaceFile, TransportError> {
     Ok(f)
 }
 
-/// Start the lane `lane` of a space (other 0.9 devices then join it).
 pub fn open_lane(root: &Path, space: &SpaceId, lane: &str) -> Result<(), TransportError> {
     fs::create_dir_all(root.join(&space.0).join(lane).join("devices")).map_err(|e| io_err("can't write to the sync folder", &e))
 }
 
-/// Whether some device started the lane `lane` of a space.
 pub fn lane_exists(root: &Path, space: &SpaceId, lane: &str) -> bool {
     root.join(&space.0).join(lane).join("devices").is_dir()
 }
 
-/// The oldest Quire format that may read this space (1 unless raised).
 pub fn min_reader(root: &Path, space: &SpaceId) -> Result<u32, TransportError> {
     let f = read_space(&root.join(&space.0))?;
     Ok(f.min_reader.unwrap_or(1))
 }
 
-/// Keep readers older than `min` out of this space: `format` and
-/// `min_reader` become `min`, so Quire 0.8 refuses it. Other
-/// fields are kept. It never lowers either.
 pub fn raise_min_reader(root: &Path, space: &SpaceId, min: u32) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
     let mut f = read_space(&dir)?;
@@ -199,7 +123,6 @@ pub fn raise_min_reader(root: &Path, space: &SpaceId, min: u32) -> Result<(), Tr
     write_atomic(&dir.join("space.json"), &json, Options::EXISTING_FOLDER).map_err(|e| io_err("can't write to the sync folder", &e))
 }
 
-/// The vaults in `root`, oldest first.
 pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> {
     if !root.is_dir() {
         return Ok(Vec::new());
@@ -218,12 +141,10 @@ pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> 
     Ok(out)
 }
 
-/// A vault's wrapped key, to join it from a new device.
 pub fn wrapped_key(root: &Path, space: &SpaceId) -> Result<WrappedKey, TransportError> {
     Ok(read_space(&root.join(&space.0))?.wrapped_key)
 }
 
-/// Where a revision's line is.
 #[derive(Debug, Clone)]
 struct Loc {
     path: Arc<PathBuf>,
@@ -239,95 +160,54 @@ struct Meta {
     loc: Loc,
 }
 
-/// The snapshot in use (0.13 compaction).
 #[derive(Debug, Clone)]
 struct Gen {
     manifest: Manifest,
 }
 
-/// What this device knows about the folder. Only ids and positions are kept
-/// in memory; sealed bytes are read back from the files when needed.
 #[derive(Debug, Default)]
 struct Index {
     revs: HashMap<RevId, Meta>,
-    /// Revisions by their first parent (also those only known from a
-    /// later revision's chain, see `bridges`).
     children: HashMap<RevId, Vec<RevId>>,
-    /// Each note's first revision(s).
     roots: HashMap<FileId, Vec<RevId>>,
-    /// How far each log file has been read (always just after a newline),
-    /// and how many whole lines that is.
     read_to: HashMap<PathBuf, (u64, u64)>,
-    /// The revision handed to the engine for each note, and when.
     delivered: HashMap<FileId, (RevId, u64)>,
     seq: u64,
-    /// Revisions this process wrote, to notice another computer writing as us.
     mine: HashSet<RevId>,
     scanned_once: bool,
     problem: Option<String>,
     waiting_for_download: usize,
-    /// 0.13: the snapshot taken, if any.
     snap: Option<Gen>,
-    /// Snapshots whose parts were checked against their manifest.
     checked: HashSet<String>,
-    /// Revisions never received, by the first parent a later revision's
-    /// chain says they have.
     bridges: HashMap<RevId, RevId>,
-    /// Ancestors reached through revisions a snapshot dropped.
     links: HashMap<RevId, Vec<RevId>>,
-    /// Where each note's current revision is found from, after a snapshot.
     starts: HashMap<FileId, RevId>,
-    /// The furthest line read in each device's lane.
     lane_end: HashMap<DeviceId, LanePos>,
-    /// Lines sealed under a key epoch this device doesn't have yet.
     waiting_key: bool,
-    /// Devices whose lane has a line the rules refuse (for now): nothing
-    /// after it is read ([`LaneRules::allows`]).
     held: BTreeSet<DeviceId>,
-    /// Notes whose first revision never arrived: the oldest revisions their
-    /// later ones name, to start from.
     dangling: HashMap<FileId, BTreeSet<RevId>>,
 }
 
-/// A space in a synced folder, seen from one device.
 #[derive(Debug)]
 pub struct FolderTransport {
-    /// The space's folder (`space.json`).
     dir: PathBuf,
-    /// The folder holding `devices/`: the space's, or a lane's inside it.
     logs: PathBuf,
     space: SpaceId,
-    /// `""` for notes, else the lane's name.
     lane_name: String,
     device: DeviceId,
-    /// Remembers the last order number handed out, across restarts.
     seq_file: Option<PathBuf>,
-    /// When each snapshot was first seen here (Unix seconds), across restarts.
     seen_file: Option<PathBuf>,
-    /// How long this device's own log files are, as it wrote them: more
-    /// there is another computer (or a removed device) writing as this one.
     own_file: Option<PathBuf>,
     index: Mutex<Index>,
-    /// The vault's keys: lines are checked before they're used, and
-    /// snapshots are authenticated with them (0.13).
     keys: Mutex<Option<KeySet>>,
-    /// Devices removed from the vault, and the last line still taken from each.
     removed: Mutex<BTreeMap<DeviceId, LanePos>>,
-    /// The space's minimum reader, as last read.
     level: AtomicU32,
-    /// The highest level this device knows the space had: lower in
-    /// `space.json` stops sync ([`LOWERED`]).
     floor: AtomicU32,
-    /// What other devices' lines and snapshots must be (`docs/design/0.13-sync.md` §2).
     rules: Mutex<LaneRules>,
-    /// How long a snapshot settles (tests shorten it).
     settle: i64,
-    /// Check other devices' lines with the keys (off for a mirror whose
-    /// lines were checked when fetched).
     check_lines: bool,
 }
 
-/// Whether `s` can be a device id (a folder name under `devices/`).
 pub fn is_device_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -339,12 +219,8 @@ fn segment_number(path: &Path) -> u32 {
 use crate::compact::sha256_hex;
 
 impl FolderTransport {
-    /// `root` is from [`sync_root`]. `state_dir` is a private folder on this
-    /// device (the vault's `.quire/sync`) for one small counter.
     pub fn new(root: &Path, space: &SpaceId, device: DeviceId, state_dir: Option<&Path>) -> Self {
         let seq_file = state_dir.map(|d| d.join("folder-seq"));
-        // Order numbers only ever grow on this device, even across restarts,
-        // or the engine would ignore a note's new current revision.
         let saved = seq_file.as_ref().and_then(|f| fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u64>().ok());
         let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
         let seq = saved.unwrap_or(clock);
@@ -370,13 +246,9 @@ impl FolderTransport {
         }
     }
 
-    /// A lane of the space (`<space>/<lane>/devices/…`): the same layout and
-    /// rules, in a folder older readers don't look at. `state_dir` keeps its
-    /// own counter (`folder-seq-<lane>`).
     pub fn lane(root: &Path, space: &SpaceId, device: DeviceId, state_dir: Option<&Path>, lane: &str) -> Self {
         let dir = state_dir.map(|d| d.join(format!("lane-{lane}")));
         if let Some(d) = &dir {
-            // Without it, the lane's counters aren't kept (see `next_seq`); nothing else is stored there.
             #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
             let _ = fs::create_dir_all(d);
         }
@@ -386,20 +258,16 @@ impl FolderTransport {
         t
     }
 
-    /// Check every line with the vault's keys before using it, and take
-    /// snapshots authenticated with them (0.13). The app always does.
     #[must_use]
     pub fn with_keys(self, keys: impl Into<KeySet>) -> Self {
         *self.keys.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys.into());
         self
     }
 
-    /// The vault's key changed (a device was removed): use these from now on.
     pub fn set_keys(&self, keys: KeySet) {
         let had_waiting = self.lock().waiting_key;
         *self.keys.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
         if had_waiting {
-            // Lines skipped for want of the key are read again.
             self.reset();
         }
     }
@@ -408,9 +276,6 @@ impl FolderTransport {
         self.keys.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Devices removed from the vault, and the last of each one's lines in
-    /// this lane still taken (`docs/design/0.13-sync.md` §2). Lines after it
-    /// are ignored.
     pub fn set_removed(&self, removed: BTreeMap<DeviceId, LanePos>) {
         let changed = {
             let mut r = self.removed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -423,9 +288,6 @@ impl FolderTransport {
         }
     }
 
-    /// What other devices' lines and snapshots must be to be taken, now
-    /// that the vault's key changed (`docs/design/0.13-sync.md` §2). Lines
-    /// refused for now are read again when the rules change.
     pub fn set_rules(&self, rules: LaneRules) {
         let changed = {
             let mut r = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
@@ -442,9 +304,6 @@ impl FolderTransport {
         self.rules.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// The highest level this device has seen the space at (kept by the
-    /// caller): a lower one in the storage stops sync instead of sealing
-    /// the old way.
     pub fn set_floor(&self, level: u32) {
         self.floor.fetch_max(level, Ordering::Relaxed);
     }
@@ -454,18 +313,14 @@ impl FolderTransport {
         self.floor.load(Ordering::Relaxed)
     }
 
-    /// How long a snapshot settles here, in seconds.
     pub const fn settle(&self) -> i64 {
         self.settle
     }
 
-    /// Read everything again at the next scan (the remote transport
-    /// rewrote its mirror).
     pub fn reload(&self) {
         self.reset();
     }
 
-    /// For tests: snapshots settle after `secs` instead of a week.
     #[doc(hidden)]
     #[must_use]
     pub const fn with_settle(mut self, secs: i64) -> Self {
@@ -478,14 +333,10 @@ impl FolderTransport {
         self.settle = secs;
     }
 
-    /// Whether other devices' lines are checked with the vault's keys
-    /// before they're used (on unless the lines were checked already).
     pub const fn set_check_lines(&mut self, on: bool) {
         self.check_lines = on;
     }
 
-    /// Forget what was read; the next scan reads everything again (what
-    /// was handed to the engine is kept, so nothing is handed out twice).
     fn reset(&self) {
         let mut ix = self.lock();
         let keep = Index {
@@ -519,14 +370,10 @@ impl FolderTransport {
         }
     }
 
-    /// Another computer is writing as this device; sync stops until the user
-    /// sets it up again on one of them.
     pub fn problem(&self) -> Option<String> {
         self.lock().problem.clone()
     }
 
-    /// Log files the sync app hasn't downloaded yet (iCloud evicts files to
-    /// save space), as a note for the user.
     pub fn waiting(&self) -> Option<String> {
         let ix = self.lock();
         let n = ix.waiting_for_download;
@@ -549,7 +396,6 @@ impl FolderTransport {
         (!out.is_empty()).then(|| out.join(" "))
     }
 
-    /// Changes whenever any device's log changes; cheap enough to poll.
     pub fn fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sub in ["devices", "snapshots"] {
@@ -576,25 +422,20 @@ impl FolderTransport {
         h.finish()
     }
 
-    /// The space's minimum reader (1 unless raised; 4 for a 0.13 vault).
     pub fn level(&self) -> u32 {
         self.level.load(Ordering::Relaxed)
     }
 
-    /// Say what the space's minimum reader is (an S3 or WebDAV mirror has
-    /// no `space.json` of its own).
     pub fn set_level(&self, level: u32) {
         self.level.store(level, Ordering::Relaxed);
     }
 
-    /// [`Self::level`], read from `space.json` now.
     pub fn read_level(&self) -> Result<u32, TransportError> {
         let l = read_space(&self.dir)?.min_reader.unwrap_or(1);
         self.store_level(l)?;
         Ok(l)
     }
 
-    /// Keep the level read from `space.json`, unless it's below the floor.
     fn store_level(&self, l: u32) -> Result<(), TransportError> {
         if l < self.floor.load(Ordering::Relaxed) {
             return Err(TransportError::Refused(LOWERED.into()));
@@ -603,7 +444,6 @@ impl FolderTransport {
         Ok(())
     }
 
-    /// Raise the space's minimum reader (see [`raise_min_reader`]).
     pub fn raise_level(&self, level: u32) -> Result<(), TransportError> {
         let root = self.dir.parent().ok_or_else(|| TransportError::Refused("no sync folder".into()))?;
         raise_min_reader(root, &self.space, level)?;
@@ -615,11 +455,6 @@ impl FolderTransport {
         self.logs.join("snapshots")
     }
 
-    /// Complete, authentic snapshots in the folder.
-    ///
-    /// Authentic: under the current key (a removed device doesn't have it),
-    /// or one the newest key change names. Its cut never goes past what is
-    /// in the folder (a synced folder; a mirror's cut was checked when fetched).
     fn snapshots(&self, ix: &mut Index) -> Vec<Manifest> {
         let Some(keys) = self.keyset() else { return Vec::new() };
         let Ok(rd) = fs::read_dir(self.snapshots_dir()) else { return Vec::new() };
@@ -640,7 +475,6 @@ impl FolderTransport {
             if self.check_lines && !ix.checked.contains(&name) && !self.cut_is_here(&m) {
                 continue;
             }
-            // Every part there, whole, and as the manifest says.
             let ok = ix.checked.contains(&name)
                 || m.parts.iter().all(|p| {
                     crate::compact::parse_part(&p.name)
@@ -655,24 +489,18 @@ impl FolderTransport {
         out
     }
 
-    /// Whether snapshot `m` (its manifest's bytes) may be taken: under the
-    /// current key, or the newest key change names it; and not made by a
-    /// removed device (unless named).
     fn takes(rules: &LaneRules, removed: &BTreeMap<DeviceId, LanePos>, keys: &KeySet, m: &Manifest, bytes: &[u8]) -> bool {
         let (name, sha) = (m.name(), sha256_hex(bytes));
         let pinned = rules.snapshots.iter().any(|(n, h)| *n == name && *h == sha);
         rules.takes_snapshot(keys.current(), m.epoch, &name, &sha) && (pinned || !removed.contains_key(&m.maker))
     }
 
-    /// [`Self::takes`], with this transport's rules.
     #[cfg(feature = "remote")]
     pub(crate) fn takes_snapshot(&self, keys: &KeySet, m: &Manifest, bytes: &[u8]) -> bool {
         let removed = self.removed.lock().unwrap_or_else(PoisonError::into_inner).clone();
         Self::takes(&self.rules(), &removed, keys, m, bytes)
     }
 
-    /// Whether every lane position `m`'s cut names is in the folder: its
-    /// segment there, with at least that many lines.
     fn cut_is_here(&self, m: &Manifest) -> bool {
         m.cut.iter().all(|(d, c)| {
             if c.is_empty() {
@@ -703,16 +531,12 @@ impl FolderTransport {
         let Some(b) = self.seen_file.as_ref().and_then(|f| fs::read(f).ok()) else { return BTreeMap::new() };
         serde_json::from_slice(&b)
             .or_else(|_| {
-                // Before 0.13.1: only when.
                 serde_json::from_slice::<BTreeMap<String, i64>>(&b)
                     .map(|m| m.into_iter().map(|(k, at)| (k, Seen { at, ticks: 0, last: at })).collect())
             })
             .unwrap_or_default()
     }
 
-    /// Note that snapshot `m` is in use: when it was first seen here (not
-    /// before it was made, whatever the clock said), and one more pass if
-    /// the last was a while ago.
     fn mark_seen(&self, m: &Manifest) -> Seen {
         let mut seen = self.load_seen();
         let now = unix_now();
@@ -726,27 +550,21 @@ impl FolderTransport {
         };
         let out = *e;
         if changed && let Some(f) = &self.seen_file {
-            // Not kept: the snapshot counts as seen later, so it settles (and
-            // old logs go) later, never sooner.
             #[expect(clippy::let_underscore_must_use, reason = "losing it only delays tidying, see above")]
             let _ = write_atomic(f, &serde_json::to_vec(&seen).unwrap_or_default(), Options::EXISTING_FOLDER.lazy());
         }
         out
     }
 
-    /// Whether a snapshot seen as `s` has settled: a week since, and
-    /// [`SETTLE_TICKS`] passes (not needed when tests shorten the week).
     const fn settled(&self, s: &Seen, now: i64) -> bool {
         now - s.at >= self.settle && (self.settle == 0 || s.ticks >= SETTLE_TICKS)
     }
 
-    /// Read whatever is new in every device's logs.
     fn scan(&self, ix: &mut Index) -> Result<(), TransportError> {
         self.check_folder()?;
         if let Ok(f) = read_space(&self.dir) {
             self.store_level(f.min_reader.unwrap_or(1))?;
         }
-        // The snapshot to use: when it changes, everything is read again.
         let snaps = self.snapshots(ix);
         let win = crate::compact::winner(&snaps).cloned();
         if win.as_ref().map(Manifest::name) != ix.snap.as_ref().map(|g| g.manifest.name()) {
@@ -787,7 +605,6 @@ impl FolderTransport {
             for f in files.flatten() {
                 let fname = f.file_name().to_string_lossy().into_owned();
                 if fname.ends_with(".icloud") {
-                    // iCloud evicted it to save space; it downloads on demand.
                     ix.waiting_for_download += 1;
                 } else if Path::new(&fname).extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl")) {
                     if own && (!is_segment_name(&fname) || self.grew_elsewhere(&fname, f.metadata().map_or(0, |m| m.len()))) {
@@ -797,7 +614,6 @@ impl FolderTransport {
                 }
             }
         }
-        // A stable order, so a revision's parent tends to be read first.
         logs.sort();
         let keys = self.keyset();
         let removed = self.removed.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -816,8 +632,6 @@ impl FolderTransport {
         "Another computer is syncing as this one (a copy of this vault's .quire folder?). Turn sync off and on again on one of them.".into()
     }
 
-    /// A snapshot's part: its revisions, each checked with the vault's
-    /// keys like a lane line (one that doesn't open isn't used).
     fn read_part(&self, ix: &mut Index, path: &Path, keys: Option<&KeySet>) {
         let Ok(buf) = fs::read(path) else { return };
         let shared = Arc::new(path.to_path_buf());
@@ -847,7 +661,6 @@ impl FolderTransport {
         let len = f.metadata().map_or(0, |m| m.len());
         let (mut from, mut lines) = ix.read_to.get(path).copied().unwrap_or((0, 0));
         if len < from {
-            // Replaced by a shorter file; read it again (known lines are skipped).
             (from, lines) = (0, 0);
         }
         if len == from || f.seek(SeekFrom::Start(from)).is_err() {
@@ -858,7 +671,6 @@ impl FolderTransport {
             return;
         }
         let seg = segment_number(path);
-        // This device's own log: only as far as it wrote it.
         let noted = if own { self.own_len(path) } else { None };
         let cut = ix.snap.as_ref().and_then(|g| g.manifest.cut.get(dev)).copied();
         let shared = Arc::new(path.to_path_buf());
@@ -868,21 +680,14 @@ impl FolderTransport {
             let parsed = serde_json::from_slice::<Revision>(line).ok();
             let n = parsed.as_ref().map_or(0, |r| r.seq);
             let pos_line = lines + 1;
-            // Folded into the snapshot, or written after this device was removed.
             let covered = cut.is_some_and(|c| c.covers(seg, pos_line, n));
             let after_removal = cutoff.is_some_and(|c| !c.covers(seg, pos_line, n));
             let foreign = noted.is_some_and(|l| from + start as u64 >= l);
             if let Some(r) = parsed.filter(|_| !covered && !after_removal && !foreign) {
-                // Sealed under a key older than this lane may use here
-                // (a removed device writing into it): nothing more is read
-                // from this lane until its device vouches for the line.
                 if !own && !rules.allows(dev, seg, pos_line, n, &r.sealed) {
                     ix.held.insert(dev.clone());
                     break;
                 }
-                // Checked with the vault's keys (not our own lines): a line
-                // that doesn't open is damaged and skipped; one sealed under
-                // a key this device doesn't have yet waits for it.
                 let check = if own || !self.check_lines {
                     Ok(())
                 } else {
@@ -900,7 +705,6 @@ impl FolderTransport {
                     Self::insert(ix, &r, loc);
                 }
             }
-            // A line that doesn't parse is damaged; it's skipped for good.
             let end = ix.lane_end.entry(dev.clone()).or_default();
             if n > 0 {
                 end.n = end.n.max(n);
@@ -917,7 +721,6 @@ impl FolderTransport {
         if ix.revs.contains_key(&r.rev) {
             return;
         }
-        // Known now: no longer only from a chain.
         if let Some(p) = ix.bridges.remove(&r.rev)
             && let Some(c) = ix.children.get_mut(&p)
         {
@@ -932,7 +735,6 @@ impl FolderTransport {
             }
             None => ix.roots.entry(r.file.clone()).or_default().push(r.rev.clone()),
         }
-        // What its chain says about revisions this device never got.
         let up: Vec<&RevId> = r.parents.first().into_iter().chain(r.chain.iter()).take(crate::protocol::CHAIN + 1).collect();
         for w in up.windows(2) {
             let (x, px) = (w[0], w[1]);
@@ -944,8 +746,6 @@ impl FolderTransport {
                 }
             }
         }
-        // The oldest revision it names, if it's not here: where the note
-        // starts if its first revision never arrives.
         if let Some(top) = up.last().filter(|t| !ix.revs.contains_key(*t)) {
             let top = (*top).clone();
             ix.dangling.entry(r.file.clone()).or_default().insert(top);
@@ -956,7 +756,6 @@ impl FolderTransport {
         ix.revs.insert(r.rev.clone(), Meta { file: r.file.clone(), parents: r.parents.clone(), device: r.device.clone(), loc });
     }
 
-    /// Every note something is known of.
     fn files(ix: &Index) -> Vec<FileId> {
         let mut files: Vec<FileId> = ix.roots.keys().chain(ix.starts.keys()).chain(ix.dangling.keys()).cloned().collect();
         files.sort();
@@ -964,11 +763,6 @@ impl FolderTransport {
         files
     }
 
-    /// A note's current revision: from its first revision (or where a
-    /// snapshot says to start), keep following the child with the smallest
-    /// id. A revision known only from a later one's chain is passed through.
-    /// When the first revision never arrived, from the oldest one later
-    /// revisions name (the same on every device with the same files).
     fn head(ix: &Index, file: &FileId) -> Option<RevId> {
         let mut cur = match ix.starts.get(file).filter(|s| ix.revs.contains_key(*s)) {
             Some(s) => s,
@@ -996,28 +790,20 @@ impl FolderTransport {
             .map_err(|e| TransportError::Refused(format!("a log file in the sync folder changed unexpectedly ({e})")))
     }
 
-    /// The next order number (kept by [`Self::save_seq`]).
     const fn next_seq(ix: &mut Index) -> u64 {
         ix.seq += 1;
         ix.seq
     }
 
-    /// Keep the counter in `folder-seq`: once per pull or batch, not per
-    /// revision (`docs/design/0.14-sync-speed.md` §3.4).
     fn save_seq(&self, ix: &Index) {
         #[cfg(test)]
         COUNTS.with(|c| c.set((c.get().0, c.get().1 + 1)));
         if let Some(f) = &self.seq_file {
-            // Not kept: after a restart the counter starts lower, and `pull`
-            // (which the engine runs before every push) raises it past the
-            // engine's cursor again (`ix.seq.max(after)`).
             #[expect(clippy::let_underscore_must_use, reason = "the next pull makes up for it, see above")]
             let _ = write_atomic(f, ix.seq.to_string().as_bytes(), Options::EXISTING_FOLDER.lazy());
         }
     }
 
-    /// The revisions `r` builds on directly: parents, snapshot links, or
-    /// what a chain says.
     fn ups(ix: &Index, r: &RevId) -> Vec<RevId> {
         let mut out: Vec<RevId> = match ix.revs.get(r) {
             Some(m) => m.parents.clone(),
@@ -1027,7 +813,6 @@ impl FolderTransport {
         out
     }
 
-    /// Every revision `rev` builds on, and itself.
     fn ancestry(ix: &Index, rev: &RevId) -> HashSet<RevId> {
         let mut seen = HashSet::new();
         let mut todo = vec![rev.clone()];
@@ -1039,7 +824,6 @@ impl FolderTransport {
         seen
     }
 
-    /// The log file this device appends to now.
     fn current_segment(&self) -> Result<PathBuf, TransportError> {
         let dir = self.own_dir();
         fs::create_dir_all(&dir).map_err(|e| io_err("can't write to the sync folder", &e))?;
@@ -1056,10 +840,6 @@ impl FolderTransport {
         })
     }
 
-    /// Append the lines of `items` (each revision with its number) to this
-    /// device's log, per segment: one note of the length and one flush for
-    /// all the lines that go into a segment. Returns how many were written
-    /// (a prefix of `items`), and the error that stopped it, if one did.
     fn append_many(&self, ix: &mut Index, items: &[(&Revision, u64)]) -> (usize, Option<TransportError>) {
         let werr = |e: std::io::Error| io_err("can't write to the sync folder", &e);
         let mut done = 0;
@@ -1070,7 +850,6 @@ impl FolderTransport {
                 let before = f.metadata().map_err(werr)?.len();
                 let mut buf = Vec::new();
                 if before > 0 {
-                    // A crash can leave half a line; start on a fresh one.
                     let mut last = [0u8];
                     f.seek(SeekFrom::Start(before - 1)).map_err(werr)?;
                     f.read_exact(&mut last).map_err(werr)?;
@@ -1078,8 +857,6 @@ impl FolderTransport {
                         buf.push(b'\n');
                     }
                 }
-                // Lines go into this segment until it reaches its limit, as
-                // one line at a time would.
                 let mut locs = Vec::new();
                 let mut i = done;
                 while i < items.len() && (i == done || before + (buf.len() as u64) < SEGMENT_LIMIT) {
@@ -1090,10 +867,6 @@ impl FolderTransport {
                     buf.push(b'\n');
                     i += 1;
                 }
-                // Noted before writing: a crash in between leaves the file
-                // shorter than noted, never longer. Not noted, not written:
-                // a line this device wrote but didn't note would read as
-                // another computer writing as this one.
                 self.note_own(&path, before + buf.len() as u64).map_err(werr)?;
                 f.write_all(&buf).map_err(werr)?;
                 f.sync_data().map_err(werr)?;
@@ -1121,7 +894,6 @@ impl FolderTransport {
         }
     }
 
-    /// Note that this device's log file `path` is `len` bytes long.
     fn note_own(&self, path: &Path, len: u64) -> std::io::Result<()> {
         let (Some(f), Some(name)) = (&self.own_file, path.file_name().and_then(|n| n.to_str())) else { return Ok(()) };
         let mut own: BTreeMap<String, u64> = fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -1129,8 +901,6 @@ impl FolderTransport {
         write_atomic(f, &serde_json::to_vec(&own).unwrap_or_default(), Options::EXISTING_FOLDER)
     }
 
-    /// How long this device wrote its log file `path`, if it noted it (a
-    /// synced folder; a mirror's own lines are written by its transport).
     fn own_len(&self, path: &Path) -> Option<u64> {
         if !self.check_lines {
             return None;
@@ -1140,13 +910,10 @@ impl FolderTransport {
         own.get(name).copied()
     }
 
-    /// Whether this device's log file `name` is longer than it wrote it.
     fn grew_elsewhere(&self, name: &str, len: u64) -> bool {
         self.own_len(&self.own_dir().join(name)).is_some_and(|l| len > l)
     }
 
-    /// [`Transport::push`], with the line numbered `n` (the object number of
-    /// an S3 or WebDAV mirror; 0 in a synced folder).
     pub fn push_numbered(&self, rev: &Revision, n: u64) -> Result<PushOutcome, TransportError> {
         let mut ix = self.lock();
         self.check_folder()?;
@@ -1170,12 +937,6 @@ impl FolderTransport {
         Ok(PushOutcome::Accepted { seq })
     }
 
-    /// [`Transport::push_batch`]: every head checked under one lock, then
-    /// the lines written per log segment (one note of its length, one
-    /// flush). The accepted lines are numbered from `first` in order (the
-    /// object numbers of an S3 or WebDAV mirror); in a synced folder
-    /// (`first` 0) every line is 0. The lines are the ones a single push
-    /// writes: readers since 0.8 see no difference.
     pub fn push_batch_numbered(&self, revs: &[Revision], first: u64) -> BatchReply {
         let fail = |e: TransportError| BatchReply { outcomes: Vec::new(), error: Some(e) };
         let mut ix = self.lock();
@@ -1185,8 +946,6 @@ impl FolderTransport {
         if let Some(p) = &ix.problem {
             return fail(TransportError::Refused(p.clone()));
         }
-        // Every outcome first; a later revision of the same note in the
-        // batch builds on the earlier one.
         let mut heads: HashMap<FileId, RevId> = HashMap::new();
         let mut outcomes = Vec::with_capacity(revs.len());
         let mut take: Vec<(&Revision, u64)> = Vec::new();
@@ -1221,18 +980,15 @@ impl FolderTransport {
             self.save_seq(&ix);
         }
         if error.is_some() {
-            // Handled: everything before the first line that wasn't written.
             outcomes.truncate(at.get(written).copied().unwrap_or(outcomes.len()));
         }
         BatchReply { outcomes, error }
     }
 
-    /// The furthest line read in each device's lane (after a scan).
     pub fn lane_ends(&self) -> Result<BTreeMap<DeviceId, LanePos>, TransportError> {
         let mut ix = self.lock();
         self.scan(&mut ix)?;
         let mut out: BTreeMap<DeviceId, LanePos> = ix.lane_end.iter().map(|(d, p)| (d.clone(), *p)).collect();
-        // Past the snapshot's cut, a lane may have nothing more.
         if let Some(g) = &ix.snap {
             for (d, c) in &g.manifest.cut {
                 let e = out.entry(d.clone()).or_default();
@@ -1244,13 +1000,10 @@ impl FolderTransport {
         Ok(out)
     }
 
-    /// Where this device's own lane stands, as read here.
     pub fn own_end(&self) -> Result<LanePos, TransportError> {
         Ok(self.lane_ends()?.get(&self.device).copied().unwrap_or_default())
     }
 
-    /// Every complete snapshot taken here: its name and the SHA-256 of its
-    /// manifest (a key change names them, see [`LaneRules::snapshots`]).
     pub fn snapshots_taken(&self) -> Vec<(String, String)> {
         let mut ix = self.lock();
         let ms = self.snapshots(&mut ix);
@@ -1263,7 +1016,6 @@ impl FolderTransport {
             .collect()
     }
 
-    /// Devices with a lane here (they wrote revisions).
     pub fn writers(&self) -> Vec<DeviceId> {
         let mut out: Vec<DeviceId> = fs::read_dir(self.logs.join("devices")).map_or_default(|rd| {
             rd.flatten().filter_map(|e| e.file_name().to_str().filter(|n| is_device_name(n)).map(|n| DeviceId(n.to_string()))).collect()
@@ -1272,16 +1024,12 @@ impl FolderTransport {
         out
     }
 
-    /// The snapshot in use: its name and when it was first seen here.
     pub fn generation(&self) -> Option<(Manifest, i64)> {
         self.generation_settled().map(|(m, s, _)| (m, s))
     }
 
-    /// [`Self::generation`], and whether it has settled here.
     pub fn generation_settled(&self) -> Option<(Manifest, i64, bool)> {
         let mut ix = self.lock();
-        // A folder that couldn't be read now gives the snapshot known from
-        // before, never as settled: tidying deletes nothing on a failed read.
         let read = self.scan(&mut ix).is_ok();
         let m = ix.snap.as_ref()?.manifest.clone();
         let now = unix_now();
@@ -1289,9 +1037,6 @@ impl FolderTransport {
         Some((m, seen.at, read && self.settled(&seen, now)))
     }
 
-    /// Whether every lane was read without a gap up to where it was read
-    /// (a sync tool may deliver a later log file before an earlier one),
-    /// and nothing waits for a download. Compaction cuts only such lanes.
     fn lanes_whole(&self, ix: &Index) -> bool {
         if ix.waiting_for_download > 0 {
             return false;
@@ -1305,16 +1050,11 @@ impl FolderTransport {
             (base..end.seg).all(|s| {
                 let p = dir.join(format!("{s:06}.jsonl"));
                 let len = fs::metadata(&p).map_or(None, |m| Some(m.len()));
-                // Read to its end (it can't grow: a newer segment exists).
                 len.is_some_and(|l| ix.read_to.get(&p).is_some_and(|(r, _)| *r == l))
             })
         })
     }
 
-    /// Fold old revisions into a snapshot (`docs/design/0.13-sync.md` §1).
-    /// `cut` replaces the lanes' ends as read here (an S3 or WebDAV mirror
-    /// passes its object numbers). With `force`, even when little would
-    /// go (but never when nothing would). Returns the snapshot written, or why not.
     pub fn compact(&self, policy: Policy, cut: Option<BTreeMap<DeviceId, LanePos>>, force: bool) -> Result<Compacted, TransportError> {
         let keys = self.keyset().ok_or_else(|| TransportError::Refused("compaction needs the vault's keys".into()))?;
         let mut ix = self.lock();
@@ -1339,13 +1079,11 @@ impl FolderTransport {
             }
             None => 1,
         };
-        // Someone already made this generation: let it settle.
         if fs::read_dir(self.snapshots_dir()).is_ok_and(|rd| {
             rd.flatten().any(|e| e.file_name().to_str().and_then(crate::compact::parse_name).is_some_and(|(g, _)| g >= generation))
         }) {
             return Ok(Compacted::Busy("another device is compacting".into()));
         }
-        // One revision at a time: only ids, times and sizes stay in memory.
         let mut nodes = HashMap::new();
         let ids: Vec<RevId> = ix.revs.keys().cloned().collect();
         for id in ids {
@@ -1359,14 +1097,12 @@ impl FolderTransport {
         }
         let files = Self::files(&ix);
         let heads: BTreeMap<FileId, RevId> = files.iter().filter_map(|f| Some((f.clone(), Self::head(&ix, f)?))).collect();
-        // A note with revisions but no current one: something's missing.
         if ix.revs.values().any(|m| !heads.contains_key(&m.file)) {
             return Ok(Compacted::Busy("some sync files haven't arrived yet".into()));
         }
         let links: HashMap<RevId, Vec<RevId>> = ix.links.clone();
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let plan = crate::compact::plan(&nodes, &heads, &links, policy, now_ms);
-        // Nothing would go, or (unless asked) too little.
         if plan.stats.dropped == 0 || (!force && !crate::compact::worth_it(&plan.stats)) {
             return Ok(Compacted::NotWorthIt(plan.stats));
         }
@@ -1383,7 +1119,6 @@ impl FolderTransport {
         #[expect(clippy::let_underscore_must_use, reason = "a crash's leftover; a stray file in it isn't in the manifest")]
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).map_err(werr)?;
-        // Kept revisions in log order of their files, so parents come first.
         let mut kept: Vec<(&RevId, &Meta)> = ix.revs.iter().filter(|(id, _)| plan.keep.contains(*id)).collect();
         kept.sort_by(|a, b| (&*a.1.loc.path, a.1.loc.offset).cmp(&(&*b.1.loc.path, b.1.loc.offset)));
         let mut parts = Vec::new();
@@ -1426,7 +1161,6 @@ impl FolderTransport {
             mac: String::new(),
         };
         m.seal(&keys);
-        // The manifest goes last: until it's there, the snapshot isn't used.
         write_atomic(&tmp.join("manifest.json"), &serde_json::to_vec_pretty(&m).unwrap_or_default(), Options::EXISTING_FOLDER)
             .map_err(werr)?;
         #[expect(clippy::disallowed_methods, reason = "a finished snapshot folder takes its name in one step (a folder, not a file)")]
@@ -1436,13 +1170,7 @@ impl FolderTransport {
         Ok(Compacted::Done(Box::new(m)))
     }
 
-    /// Delete what a settled snapshot made unnecessary: this device's own
-    /// log files before its cut, and older snapshots. Also the logs of
-    /// removed devices before the cut, and temporary files a crash left
-    /// (0.13.2). Returns how many files went.
     pub fn tidy(&self) -> usize {
-        // Temporary files a crash left in the shared folder (0.13.2): a day
-        // old is long past any write in progress.
         let day = std::time::Duration::from_hours(24);
         let mut swept = sweep_leftovers(&self.dir, day) + sweep_leftovers(&self.dir.join("keys"), day);
         if let Ok(rd) = fs::read_dir(self.dir.join("devices")) {
@@ -1462,7 +1190,6 @@ impl FolderTransport {
             for e in rd.flatten() {
                 let p = e.path();
                 let s = segment_number(&p);
-                // Whole segments before the cut's (the cut's own may go on).
                 if s > 0 && s < c.seg && fs::remove_file(&p).is_ok() {
                     gone += 1;
                 }
@@ -1480,7 +1207,6 @@ impl FolderTransport {
         gone + swept
     }
 
-    /// The vault's key records (0.13: a device was removed).
     pub fn key_records(&self) -> Vec<EpochRecord> {
         let Ok(rd) = fs::read_dir(self.dir.join("keys")) else { return Vec::new() };
         let mut out: Vec<EpochRecord> = rd
@@ -1494,7 +1220,6 @@ impl FolderTransport {
         out
     }
 
-    /// Write a key record (by the device that makes it; never changed).
     pub fn put_key_record(&self, r: &EpochRecord) -> Result<(), TransportError> {
         let dir = self.dir.join("keys");
         let werr = |e: std::io::Error| io_err("can't write to the sync folder", &e);
@@ -1503,7 +1228,6 @@ impl FolderTransport {
         write_atomic(&path, &serde_json::to_vec_pretty(r).unwrap_or_default(), Options::EXISTING_FOLDER).map_err(werr)
     }
 
-    /// Every device's record (0.13 devices publish one).
     pub fn device_records(&self) -> Vec<DeviceRecord> {
         let Ok(rd) = fs::read_dir(self.dir.join("devices")) else { return Vec::new() };
         rd.flatten()
@@ -1515,7 +1239,6 @@ impl FolderTransport {
             .collect()
     }
 
-    /// Publish this device's record (in its own folder).
     pub fn put_device_record(&self, r: &DeviceRecord) -> Result<(), TransportError> {
         let dir = self.dir.join("devices").join(&self.device.0);
         let werr = |e: std::io::Error| io_err("can't write to the sync folder", &e);
@@ -1524,24 +1247,16 @@ impl FolderTransport {
     }
 }
 
-/// What [`FolderTransport::compact`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Compacted {
     Done(Box<Manifest>),
-    /// Too little would go.
     NotWorthIt(Stats),
-    /// The last snapshot is still settling, until then (Unix seconds).
-    Settling {
-        until: i64,
-    },
-    /// The vault isn't upgraded to 0.13 sync yet.
+    Settling { until: i64 },
     NotUpgraded,
     Busy(String),
 }
 
 impl Transport for FolderTransport {
-    /// The current revision of every note that changed since it was last
-    /// handed out, each with a new order number past `after`.
     fn pull(&self, after: u64) -> Result<Vec<Revision>, TransportError> {
         let mut ix = self.lock();
         self.scan(&mut ix)?;
@@ -1597,9 +1312,6 @@ impl Transport for FolderTransport {
         if theirs_has.contains(ours) {
             return Fork::Builds;
         }
-        // Walk back from ours to the nearest revision theirs also has, noting
-        // whether anything on the way was written here, and whether the way
-        // runs into revisions no longer here (folded into a snapshot).
         let (mut written_here, mut base, mut gap) = (false, None, false);
         let mut todo = VecDeque::from([ours.clone()]);
         let mut seen = HashSet::new();
@@ -1637,7 +1349,6 @@ impl Transport for FolderTransport {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: log flushes (`sync_data`) and `folder-seq` writes on this thread.
     static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -1646,7 +1357,6 @@ mod tests {
     use super::*;
     use crate::crypto::{KdfParams, VaultKey};
 
-    /// Log flushes and `folder-seq` writes since the last call.
     fn counts() -> (usize, usize) {
         COUNTS.with(|c| c.replace((0, 0)))
     }
@@ -1662,25 +1372,20 @@ mod tests {
         fs::create_dir_all(&state).unwrap();
         let d = DeviceId::random().unwrap();
         let t = FolderTransport::new(&root, &space, d.clone(), Some(&state));
-        // 300 small revisions: one segment.
         let small: Vec<Revision> = (0..300).map(|_| rev(&FileId::random().unwrap(), &[], &d)).collect();
         counts();
         let reply = t.push_batch(&small);
         assert!(reply.error.is_none() && reply.outcomes.iter().all(|o| matches!(o, BatchOutcome::Accepted { .. })));
         assert_eq!(counts(), (1, 1), "one flush, one counter write");
-        // 3 MB of revisions: one flush per segment written.
         let big: Vec<Revision> = (0..300).map(|_| Revision { sealed: vec![7; 5000], ..rev(&FileId::random().unwrap(), &[], &d) }).collect();
         t.push_batch(&big);
         let segments = fs::read_dir(t.own_dir()).unwrap().flatten().filter(|e| is_segment_name(&e.file_name().to_string_lossy())).count();
         let (flushes, seqs) = counts();
         assert!(segments >= 3 && flushes <= segments, "{flushes} flushes for {segments} segments");
         assert_eq!(seqs, 1);
-        // Another device reads every line, in order, as single pushes leave them.
         let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
         let got = other.pull(0).unwrap();
         assert_eq!(got.len(), 600);
-        // Heads in a batch: a conflict, a lost parent and a revision built
-        // on one earlier in the same batch.
         let f = FileId::random().unwrap();
         let a = rev(&f, &[], &d);
         let b = rev(&f, &[&a.rev], &d);
@@ -1724,7 +1429,6 @@ mod tests {
         }
     }
 
-    /// Quire 0.8's check of `space.json`, as shipped.
     fn readable_by_0_8(dir: &Path) -> bool {
         let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("space.json")).unwrap()).unwrap();
         v["format"].as_u64().unwrap() <= 1
@@ -1746,7 +1450,6 @@ mod tests {
         assert!(matches!(lane.push(&r).unwrap(), PushOutcome::Accepted { .. }));
         assert!(lane_exists(&root, &space, SHARED_LANE));
         assert!(root.join(&space.0).join("shared/devices").join(&d.0).join("000001.jsonl").is_file());
-        // The main logs (all that 0.8 reads) don't have it.
         let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
         assert_eq!(other.pull(0).unwrap(), []);
         assert_eq!(main.pull(0).unwrap(), []);
@@ -1767,7 +1470,6 @@ mod tests {
         let sdir = root.join(&space.0);
         assert!(readable_by_0_8(&sdir), "0.9 keeps writing format 1");
         assert_eq!(min_reader(&root, &space).unwrap(), 1);
-        // Unknown fields from a newer Quire survive a rewrite.
         let mut v: serde_json::Value = serde_json::from_slice(&fs::read(sdir.join("space.json")).unwrap()).unwrap();
         v["future"] = serde_json::json!({"x": 1});
         fs::write(sdir.join("space.json"), serde_json::to_vec(&v).unwrap()).unwrap();
@@ -1779,7 +1481,6 @@ mod tests {
         assert!(wrapped_key(&root, &space).is_ok());
         raise_min_reader(&root, &space, 1).unwrap();
         assert_eq!(min_reader(&root, &space).unwrap(), 2, "never lowered");
-        // A future format that 0.9 may still read, and one it may not.
         let mut v = v;
         v["format"] = 3.into();
         fs::write(sdir.join("space.json"), serde_json::to_vec(&v).unwrap()).unwrap();
@@ -1818,7 +1519,6 @@ mod tests {
         let file = FileId::random().unwrap();
         let root = rev(&file, &[], &da);
         assert!(matches!(a.push(&root).unwrap(), PushOutcome::Accepted { .. }));
-        // Both build on the root before seeing each other's.
         assert_eq!(b.pull(0).unwrap().len(), 1);
         let ra = rev(&file, &[&root.rev], &da);
         let rb = rev(&file, &[&root.rev], &db);
@@ -1828,13 +1528,11 @@ mod tests {
         let ha = a.pull(0).unwrap().into_iter().find(|r| r.file == file).unwrap();
         let hb = b.pull(0).unwrap().into_iter().find(|r| r.file == file).unwrap();
         assert_eq!((&ha.rev, &hb.rev), (&winner, &winner));
-        // Only the device that lost the tie is asked to merge again, from the root.
         let (loser, loser_rev) = if winner == ra.rev { (&b, &rb.rev) } else { (&a, &ra.rev) };
         let winner_t = if winner == ra.rev { &a } else { &b };
         assert_eq!(loser.fork_base(&file, loser_rev, &ha).map(|r| r.rev), Some(root.rev));
         assert_eq!(winner_t.fork_base(&file, &winner, &ha), None);
 
-        // Half a line (a download in progress) isn't read until it's whole.
         let seg = dir.path().join(&space.0).join("devices").join(&da.0).join("000001.jsonl");
         let late = rev(&file, &[&winner], &da);
         let line = serde_json::to_vec(&late).unwrap();

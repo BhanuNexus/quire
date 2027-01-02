@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sync through S3-compatible storage and WebDAV, over real HTTP to the
-//! in-process servers of `quire_sync::remote::mock`: two devices syncing at
-//! the same moment, conflicts, cut uploads, wrong secrets, and hostile
-//! servers. No network needed.
-//!
-//! `real_servers` runs the same two-device check against moto (S3) and
-//! `WsgiDAV` (WebDAV) when `QUIRE_SYNC_REAL_SERVERS` names a Python that has
-//! them (see `docs/design/0.12-sync.md`). With `CI` set and the variable
-//! missing it fails; `QUIRE_SYNC_REAL_SERVERS=skip` is the explicit opt-out.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -80,7 +71,6 @@ struct Dev {
 }
 
 impl Dev {
-    /// One pass and its upload, as the app runs them. Busy rounds retry.
     fn pass(&mut self) -> Result<quire_sync::Report, SyncError> {
         let r = self.engine.sync(&mut self.local, &self.t, TODAY);
         let f = self.t.flush();
@@ -108,20 +98,15 @@ fn devices(store: &Arc<dyn ObjectStore>, n: usize) -> (SpaceId, Vec<Dev>) {
     (space, devs)
 }
 
-/// Every line in every note and conflict copy on a device.
 fn lines(d: &Dev) -> BTreeSet<String> {
     d.local.0.values().flat_map(|t| t.lines().map(str::to_string)).collect()
 }
 
-/// Two devices edit notes and sync at the very same moment, round after
-/// round, then settle. Both end up with the same files, and every line
-/// either of them wrote is in a note or a conflict copy.
 fn concurrent_rounds(store: &Arc<dyn ObjectStore>, rounds: usize) -> Vec<Dev> {
     let (_, mut devs) = devices(store, 2);
     let mut written = BTreeSet::new();
     for round in 0..rounds {
         for (i, d) in devs.iter_mut().enumerate() {
-            // A note of its own, and a shared one both append to.
             let own = format!("{}/r{round}.md", d.name);
             let line = format!("{} round {round} own", d.name);
             d.local.0.insert(own, format!("{line}\n"));
@@ -141,7 +126,6 @@ fn concurrent_rounds(store: &Arc<dyn ObjectStore>, rounds: usize) -> Vec<Dev> {
             }
         });
     }
-    // Settle: a few quiet passes each.
     for _ in 0..4 {
         for d in &mut devs {
             d.pass().unwrap();
@@ -154,7 +138,6 @@ fn concurrent_rounds(store: &Arc<dyn ObjectStore>, rounds: usize) -> Vec<Dev> {
     devs
 }
 
-/// What the storage holds: only ids, numbers and ciphertext.
 fn assert_opaque(objects: &std::collections::BTreeMap<String, Vec<u8>>) {
     for (k, v) in objects {
         assert!(!k.contains("round") && !k.contains("shared") && !k.contains(".md"), "{k}");
@@ -166,7 +149,7 @@ fn assert_opaque(objects: &std::collections::BTreeMap<String, Vec<u8>>) {
 #[test]
 fn s3_two_devices_at_once_lose_nothing() {
     let srv = s3_server();
-    srv.state.page_size.store(3, Ordering::Relaxed); // listings take several pages
+    srv.state.page_size.store(3, Ordering::Relaxed);
     let store = s3(&srv);
     concurrent_rounds(&store, 12);
     let objects = srv.objects();
@@ -182,8 +165,6 @@ fn webdav_two_devices_at_once_lose_nothing() {
     assert_opaque(&srv.objects());
 }
 
-/// Backblaze B2 answers `501 NotImplemented` to `If-None-Match: *`; WebDAV
-/// servers without it ignore the header. Neither changes the outcome.
 #[test]
 fn storage_without_conditional_writes_loses_nothing() {
     for (srv, is_s3) in [(s3_server(), true), (dav_server(), false)] {
@@ -204,7 +185,6 @@ fn overlapping_edits_make_the_usual_conflict_copy() {
     devs[0].pass().unwrap();
     devs[1].pass().unwrap();
     assert_eq!(devs[1].local.0["Plan.md"], "# Plan\nship friday\n");
-    // Both change the same line before seeing each other's change.
     devs[0].local.0.insert("Plan.md".into(), "# Plan\nship monday\n".into());
     devs[1].local.0.insert("Plan.md".into(), "# Plan\nship tuesday\n".into());
     devs[0].pass().unwrap();
@@ -226,7 +206,6 @@ fn an_upload_cut_short_resumes_on_the_next_pass() {
     let srv = dav_server();
     let store = dav(&srv);
     let (_, mut devs) = devices(&store, 2);
-    // The folders exist after a first note.
     devs[0].local.0.insert("first.md".into(), "first\n".into());
     devs[0].pass().unwrap();
     for i in 0..20 {
@@ -234,13 +213,11 @@ fn an_upload_cut_short_resumes_on_the_next_pass() {
     }
     let d = &mut devs[0];
     d.engine.sync(&mut d.local, &d.t, TODAY).unwrap();
-    // The connection drops after 7 uploads, and keeps dropping.
     srv.state.puts_left.store(7, Ordering::Relaxed);
     assert!(matches!(devs[0].t.flush(), Err(TransportError::Offline(_))));
     assert!(devs[0].t.pending().is_some_and(|p| p.contains("not uploaded yet")));
     let uploaded = srv.objects().keys().filter(|k| std::path::Path::new(k).extension().is_some_and(|e| e == "rev")).count();
     assert_eq!(uploaded, 1 + 7);
-    // A pass while it's down: offline, nothing lost, nothing uploaded twice.
     assert!(devs[0].pass().is_err());
     srv.state.puts_left.store(u64::MAX, Ordering::Relaxed);
     devs[0].pass().unwrap();
@@ -249,7 +226,6 @@ fn an_upload_cut_short_resumes_on_the_next_pass() {
     devs[1].pass().unwrap();
     assert_eq!(devs[1].local.0.len(), 21);
     assert_eq!(devs[0].local.0, devs[1].local.0);
-    // Busy servers (503) are retried with backoff, invisibly.
     srv.fail_next(&[503, 500]);
     devs[1].local.0.insert("late.md".into(), "late\n".into());
     devs[1].pass().unwrap();
@@ -269,7 +245,6 @@ fn a_wrong_passphrase_is_refused_and_the_recovery_key_works() {
     let wrapped = remote::wrapped_key(&*store, &space).unwrap();
     assert!(wrapped.unwrap("battery staple").is_err());
     assert_eq!(wrapped.unwrap("correct horse").unwrap().recovery_key().to_string(), key.recovery_key().to_string());
-    // A device with the wrong key can't read anything (and says so).
     let (_, mut devs) = devices(&store, 1);
     devs[0].local.0.insert("a.md".into(), "a\n".into());
     devs[0].pass().unwrap();
@@ -305,7 +280,6 @@ fn credentials_clock_and_region_errors_say_what_to_fix() {
     srv.state.skew_secs.store(40 * 60, Ordering::Relaxed);
     assert!(matches!(remote::probe(&*good), Err(StoreError::ClockSkew(m)) if m.contains("40 minute(s) behind")));
     srv.state.skew_secs.store(0, Ordering::Relaxed);
-    // Expired credentials in the middle of syncing: the pass stops, nothing lost.
     let (_, mut devs) = devices(&good, 1);
     devs[0].local.0.insert("a.md".into(), "a\n".into());
     srv.state.expired.store(true, Ordering::Relaxed);
@@ -317,11 +291,9 @@ fn credentials_clock_and_region_errors_say_what_to_fix() {
     let dsrv = dav_server();
     assert!(remote::probe(&*dav(&dsrv)).is_ok());
     assert!(matches!(remote::probe(&dav_with(&dsrv, "nope")), Err(StoreError::Auth(m)) if m.contains("user name or password")));
-    // Plain http:// to another computer needs saying so.
     let cfg = WebDavConfig { url: "http://nas.example/dav".into(), allow_http: false };
     let creds = WebDavCredentials { user: "a".into(), password: Zeroizing::new("SECRETPW".into()) };
     assert!(matches!(WebDavStore::new(&cfg, &creds), Err(StoreError::Config(_))));
-    // Secrets never show in debug output.
     assert!(!format!("{creds:?}").contains("SECRETPW"));
     let s3c = S3Credentials {
         access_key: "AK".into(),
@@ -341,7 +313,6 @@ fn hostile_servers_are_refused_without_harm() {
         let kinds: &[Hostile] = if is_s3 {
             &[Hostile::BadXml, Hostile::EntityBomb, Hostile::HugeListing, Hostile::Redirect, Hostile::EndlessListing]
         } else {
-            // PROPFIND has no pages.
             &[Hostile::BadXml, Hostile::EntityBomb, Hostile::HugeListing, Hostile::Redirect]
         };
         for &h in kinds {
@@ -354,14 +325,12 @@ fn hostile_servers_are_refused_without_harm() {
             }
             assert!(devs[1].local.0.is_empty(), "{h:?}");
         }
-        // Names with `..`, absolute paths and other hosts are skipped.
         srv.set_hostile(Some(Hostile::DotDot));
         devs[1].pass().unwrap();
         assert_eq!(devs[1].local.0.get("a.md").map(String::as_str), Some("a\n"));
         let listed = store.list(&format!("quire-sync/{space}/")).unwrap();
         assert!(listed.iter().any(|e| e.name == ".."), "the store reports it…");
         assert!(remote::fingerprint(&*store, &space, &DeviceId::random().unwrap()).is_ok(), "…and sync ignores it");
-        // A body far over the limit is cut off, not read.
         srv.set_hostile(Some(Hostile::HugeBody));
         let e = store.get(&format!("quire-sync/{space}/space.json"), 1024 * 1024).unwrap_err();
         assert!(e.to_string().contains("over 1 MB"), "{e}");
@@ -369,12 +338,6 @@ fn hostile_servers_are_refused_without_harm() {
     }
 }
 
-/// What `QUIRE_SYNC_REAL_SERVERS` asks of `real_servers`: `Some(python)` runs the
-/// test, `None` skips it, `Err` fails it. A run with `CI` set must say whether it
-/// is meant to skip (`QUIRE_SYNC_REAL_SERVERS=skip`, as the regular CI jobs do)
-/// or to run (the weekly `real-servers` workflow); a missing variable there is a
-/// misconfigured job, and a silent pass would hide that the test never ran. On a
-/// developer machine (no `CI`) a missing variable still skips.
 fn real_servers_setting(var: Option<std::ffi::OsString>, ci: bool) -> Result<Option<std::ffi::OsString>, String> {
     match var {
         Some(v) if v == "skip" => Ok(None),
@@ -400,10 +363,6 @@ fn the_real_server_setting_fails_a_misconfigured_ci_job() {
     assert!(real_servers_setting(None, true).unwrap_err().contains("QUIRE_SYNC_REAL_SERVERS"));
 }
 
-/// Against real servers: moto's S3 (`moto_server`, which checks SigV4 and
-/// conditional writes) and `WsgiDAV`. Runs only when `QUIRE_SYNC_REAL_SERVERS`
-/// is a Python with `moto[server]` and `wsgidav` + `cheroot` installed (the
-/// weekly `real-servers` workflow); skips when it is `skip`, or unset outside CI.
 #[test]
 fn real_servers() {
     let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty());
@@ -415,9 +374,6 @@ fn real_servers() {
         }
         Err(e) => panic!("{e}"),
     };
-    // Ports the system hands out (not a number derived from the process id,
-    // which two runs or another program can share). Both are held until just
-    // before their server starts, so they differ.
     let reserve = || {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         (l.local_addr().unwrap().port(), l)
@@ -425,7 +381,6 @@ fn real_servers() {
     let (dav_port, dav_hold) = reserve();
     let (s3_port, s3_hold) = reserve();
     let dir = tempfile::tempdir().unwrap();
-    // WsgiDAV with Basic auth over a temporary folder.
     let conf = dir.path().join("wsgidav.yaml");
     std::fs::create_dir_all(dir.path().join("share")).unwrap();
     std::fs::write(
@@ -469,15 +424,12 @@ fn real_servers() {
         let p = remote::probe(&*dav_store).unwrap();
         eprintln!("WsgiDAV: {}", p.summary());
         concurrent_rounds(&dav_store, 6);
-        // moto: make an IAM user and key (the three unauthenticated calls); after that moto checks every signature.
         let (s3_store, outside) = real_moto_store(&python, s3_port);
-        // moto enforces the policy: the same key can't touch the rest of the bucket.
         assert!(matches!(remote::probe(&outside), Err(StoreError::Auth(_))), "{:?}", remote::probe(&outside));
         let p = remote::probe(&*s3_store).unwrap();
         eprintln!("moto: {}", p.summary());
         assert!(p.conditional_writes);
         concurrent_rounds(&s3_store, 6);
-        // The documented policy lets the key delete only the probe, not a revision.
         let rev = remote::list_spaces(&*s3_store).unwrap()[0].space.clone();
         let devices = s3_store.list(&format!("{}/{rev}/devices/", remote::ROOT)).unwrap();
         let first = format!("{}/{rev}/devices/{}/000000000001.rev", remote::ROOT, devices[0].name);
@@ -494,8 +446,6 @@ fn real_servers() {
 }
 
 fn real_moto_store(python: &std::ffi::OsStr, port: u16) -> (Arc<dyn ObjectStore>, S3Store) {
-    // boto3 makes the bucket, and a user with the minimal policy of
-    // docs/sync-backends.md; Quire then signs its own requests.
     let policy = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::notes","Condition":{"StringLike":{"s3:prefix":["vault/quire-sync/*"]}}},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::notes/vault/quire-sync/*"},{"Effect":"Allow","Action":"s3:DeleteObject","Resource":"arn:aws:s3:::notes/vault/quire-sync/.probe-*"}]}"#;
     let script = format!(
         "import boto3\nkw=dict(endpoint_url='http://127.0.0.1:{port}', region_name='eu-central-1', aws_access_key_id='x', aws_secret_access_key='x')\n\
@@ -524,10 +474,6 @@ print(k['AccessKeyId']); print(k['SecretAccessKey'])\n"
     (Arc::new(S3Store::new(cfg, creds).unwrap()), outside)
 }
 
-/// A first sync of N notes to S3 or WebDAV: the mirror takes them as
-/// batches (one log write), the storage one object per revision, so at
-/// most N + 10 `PUT`s; and the cursor never moves past what a pull
-/// handed out (`docs/design/0.14-sync-speed.md` §3.4).
 #[test]
 fn a_first_sync_puts_one_object_per_note_and_keeps_its_cursor() {
     for (srv, webdav) in [(s3_server(), false), (dav_server(), true)] {

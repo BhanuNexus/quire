@@ -1,21 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! An in-process S3 and WebDAV server for tests (feature `mock-server`).
-//!
-//! Plain `std::net`, one thread per connection, `Connection: close`. It
-//! implements what Quire uses, the way the real servers answer it:
-//!
-//! * **S3** (path-style): `GET`/`HEAD`/`PUT`/`DELETE` of objects,
-//!   `ListObjectsV2` with `prefix`, `delimiter`, pages and continuation
-//!   tokens, `If-None-Match: *` (412, or 501 `NotImplemented` like B2 when
-//!   turned off), and SigV4 checks: the access key, the signature over the
-//!   headers as received, the payload hash, and the time (15 minutes).
-//! * **WebDAV**: Basic auth, `PROPFIND` depth 1 (207), `MKCOL` (201, 405,
-//!   409 without a parent), `PUT` (409 without a parent, `If-None-Match`),
-//!   `GET`, `HEAD`, `DELETE`.
-//!
-//! Faults on demand: failed requests, a cut connection, expired
-//! credentials, a skewed clock, and hostile replies.
 
 #![expect(
     clippy::let_underscore_must_use,
@@ -32,58 +16,38 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::sigv4::{Signer, sha256_hex};
 use super::xml::percent_decode;
 
-/// What the server speaks.
 #[derive(Debug, Clone)]
 pub enum Kind {
     S3 { bucket: String, access_key: String, secret_key: String, region: String },
     WebDav { user: String, password: String },
 }
 
-/// A hostile reply, for the next requests of a kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hostile {
-    /// Listings never end (each page is truncated, with a new token).
     EndlessListing,
-    /// Listings far over the size limit.
     HugeListing,
-    /// Listings that aren't XML.
     BadXml,
-    /// An entity-expansion bomb in a listing.
     EntityBomb,
-    /// Every request is redirected to another host.
     Redirect,
-    /// Listings name `..`, `../x` and absolute paths elsewhere.
     DotDot,
-    /// Object bodies far over any limit.
     HugeBody,
 }
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// S3: object keys. WebDAV: paths below `/dav/` (no leading `/`).
     pub objects: Mutex<BTreeMap<String, Vec<u8>>>,
-    /// WebDAV collections (ending in `/`), `""` being `/dav/` itself.
     pub dirs: Mutex<BTreeSet<String>>,
-    /// Honour `If-None-Match: *` (else: S3 answers 501, WebDAV ignores it).
     pub conditional: AtomicBool,
-    /// Statuses to answer the next requests with (503, 500…); 0 = drop the connection.
     pub fail_next: Mutex<VecDeque<u16>>,
     pub hostile: Mutex<Option<Hostile>>,
-    /// The credentials have expired.
     pub expired: AtomicBool,
-    /// The server's clock is this far ahead of this computer's.
     pub skew_secs: AtomicI64,
-    /// S3 keys per listing page.
     pub page_size: AtomicUsize,
     pub requests: AtomicU64,
-    /// `PUT`s that still succeed before every further one drops its
-    /// connection (`u64::MAX`: no limit).
     pub puts_left: AtomicU64,
-    /// Requests by method, for cost checks.
     pub methods: Mutex<BTreeMap<String, u64>>,
 }
 
-/// A running server; stops when dropped.
 #[derive(Debug)]
 pub struct MockServer {
     pub port: u16,
@@ -93,7 +57,6 @@ pub struct MockServer {
 
 struct Req {
     method: String,
-    /// As received (encoded), without the query.
     raw_path: String,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
@@ -156,12 +119,10 @@ impl MockServer {
         Self { port, state, stop }
     }
 
-    /// `http://127.0.0.1:port`
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// The WebDAV folder URL.
     pub fn dav_url(&self) -> String {
         format!("{}/dav/", self.origin())
     }
@@ -242,7 +203,7 @@ fn serve(mut conn: TcpStream, st: &State, kind: &Kind, port: u16) {
     }
     let fail = st.fail_next.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
     let res = match fail {
-        Some(0) => return, // the connection drops
+        Some(0) => return,
         Some(s) => resp(s, "busy"),
         None => {
             let hostile = *st.hostile.lock().unwrap_or_else(PoisonError::into_inner);
@@ -277,7 +238,6 @@ fn serve(mut conn: TcpStream, st: &State, kind: &Kind, port: u16) {
     let _ = conn.flush();
 }
 
-/// Check a SigV4 request as S3 would.
 fn s3_auth(st: &State, req: &Req, access: &str, secret: &str, region: &str, port: u16) -> Result<(), Resp> {
     let auth = req.header("authorization").ok_or_else(|| s3_error(403, "AccessDenied", "no signature"))?;
     let cred = auth.split("Credential=").nth(1).and_then(|s| s.split(',').next()).unwrap_or_default();

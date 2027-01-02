@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! WebDAV: Nextcloud, ownCloud, Fastmail Files, Synology, Apache
-//! `mod_dav`, `rclone serve webdav` and the like.
-//!
-//! Plain HTTP methods only (`GET`, `HEAD`, `PUT`, `DELETE`, `MKCOL`,
-//! `PROPFIND`), with Basic authentication over HTTPS. No `LOCK`: each
-//! device writes only its own files (see the module above), so there's
-//! nothing to lock.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
@@ -21,17 +14,13 @@ use super::{Entry, ObjectStore, Put, StoreError, xml};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WebDavConfig {
-    /// The folder Quire works in, e.g.
-    /// `https://cloud.example.com/remote.php/dav/files/asha/Notes`.
     pub url: String,
-    /// Allow `http://` to a host on the network (not just this computer).
     pub allow_http: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WebDavCredentials {
     pub user: String,
-    /// An app password, ideally.
     pub password: Zeroizing<String>,
 }
 
@@ -49,18 +38,14 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 #[derive(Debug)]
 pub struct WebDavStore {
     http: Http,
-    /// `https://host:port`
     origin: String,
     host: String,
-    /// The base folder's path, decoded, ending in `/`.
     base_path: String,
     auth: Zeroizing<String>,
-    /// Folders known to exist (made or seen), so `MKCOL` is sent once.
     made: Mutex<HashSet<String>>,
 }
 
 impl WebDavStore {
-    /// The HTTP client (to check how it's set up).
     pub const fn http(&self) -> &Http {
         &self.http
     }
@@ -84,7 +69,6 @@ impl WebDavStore {
         let basic = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", creds.user, creds.password.as_str()));
         let scheme = uri.scheme_str().unwrap_or("https");
         let host = uri.host().unwrap_or_default().to_string();
-        // `check_scheme` refused any `user@` part.
         let authority = uri.authority().map_or_else(|| host.clone(), |a| a.as_str().to_string());
         Ok(Self {
             http: Http::new(Duration::from_mins(2), scheme == "http"),
@@ -96,7 +80,6 @@ impl WebDavStore {
         })
     }
 
-    /// Faster retries (tests).
     #[must_use]
     pub const fn with_retry(mut self, retry: super::net::Retry) -> Self {
         self.http.retry = retry;
@@ -130,7 +113,6 @@ impl WebDavStore {
         }
     }
 
-    /// Make the folders above `key`, top down.
     fn make_parents(&self, key: &str) -> Result<(), StoreError> {
         let parts: Vec<&str> = key.split('/').collect();
         for i in 1..parts.len() {
@@ -140,7 +122,6 @@ impl WebDavStore {
             }
             let r = self.request("MKCOL", &dir, &[], &[], SMALL)?;
             match r.status {
-                // Made, or already there.
                 200 | 201 | 204 | 405 => {}
                 _ => return Err(Self::error(&r)),
             }
@@ -180,12 +161,10 @@ impl ObjectStore for WebDavStore {
             match r.status {
                 200 | 201 | 204 => return Ok(Put::Done),
                 412 if create_only => return Ok(Put::Exists),
-                // The folder isn't there yet.
                 404 | 409 if !made => {
                     self.make_parents(key)?;
                     made = true;
                 }
-                // Locked by another client for a moment.
                 423 => return Err(StoreError::Offline("the file is locked on the WebDAV server; trying again later".into())),
                 _ => return Err(Self::error(&r)),
             }

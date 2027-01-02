@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! End-to-end encrypted sync for Quire vaults.
-//!
-//! * [`crypto`]: vault keys, sealing, passphrase wrapping, recovery keys
-//! * [`protocol`]: revisions and what's inside them
-//! * [`transport`]: how the engine reaches a server, and an in-memory one
-//! * [`engine`]: pull, merge three-way, push; never drops text
-//! * [`bases`]: base prints, stamps, and where merge bases live (0.14)
-//! * [`keyring`]: key epochs and device keys, for removing a device (0.13)
-//! * [`compact`]: snapshots that fold old revisions away (0.13)
-//! * [`folder`]: sync through a folder Dropbox, iCloud Drive or similar already syncs
-//! * [`names`]: which note names this computer can store (0.13.2)
-//! * `http` (feature `http`): a transport for `quire-sync-server`
-//! * `remote` (feature `remote`): S3-compatible storage and WebDAV, the
-//!   folder transport's rules over object storage
-//!
-//! The wire format is `docs/formats/sync-protocol.md`; the current design is in
-//! `docs/design/0.12-sync.md` and `docs/design/0.13-sync.md`.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 #![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]
