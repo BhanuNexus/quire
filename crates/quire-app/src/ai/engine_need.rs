@@ -61,7 +61,7 @@ impl EngineNeed {
     fn words_for_size(&self, bytes: u64) -> String {
         let why = match self.readiness {
             EngineReadiness::FromAnotherVersion => "The one on this computer came with another version.",
-            _ => "It is a separate download.",
+            _ => "It is a separate download, made anew for each version.",
         };
         let waiting: Vec<&str> = self.waiting.iter().map(|f| f.without_the_engine()).collect();
         let waiting = match waiting.as_slice() {
