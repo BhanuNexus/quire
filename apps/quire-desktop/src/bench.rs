@@ -33,8 +33,14 @@ pub(crate) struct Run {
 
 const LONGEST_INDEXING_WAIT: std::time::Duration = std::time::Duration::from_mins(1);
 
+#[expect(clippy::print_stdout, reason = "the CI perf job reads the measurements from stdout")]
 pub(crate) fn print(suite: &str, metric: &str, value: f64) {
     println!("{{\"suite\": \"{suite}\", \"metric\": \"{metric}\", \"value\": {value:.3}}}");
+}
+
+#[expect(clippy::disallowed_methods, clippy::exit, reason = "a timing run ends once it has measured, with nothing open to save")]
+fn end_run() -> ! {
+    std::process::exit(0)
 }
 
 pub(crate) fn percentile(v: &[f64], p: usize) -> f64 {
@@ -77,7 +83,7 @@ impl Run {
             Kind::Startup if self.frames == 2 => {
                 let ms = STARTED.get().map_or(f64::NAN, |t| t.elapsed().as_secs_f64() * 1000.0);
                 print("startup", "first_frame_ms", ms);
-                std::process::exit(0);
+                end_run();
             }
             Kind::Typing if self.frames > WARMUP_FRAMES => {
                 let n = self.frames - WARMUP_FRAMES;
@@ -107,7 +113,7 @@ impl Run {
             print("typing", "p50_ms", percentile(&v, 50));
             print("typing", "p95_ms", percentile(&v, 95));
             print("typing", "p99_ms", percentile(&v, 99));
-            std::process::exit(0);
+            end_run();
         }
     }
 }
