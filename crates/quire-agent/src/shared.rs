@@ -208,15 +208,10 @@ fn line_to_share(line: &str) -> Option<String> {
     }
 }
 
-fn is_from_before_small_parts(first_part: &[u8]) -> bool {
-    let holds_more_than_one_line = first_part.strip_suffix(b"\n").is_some_and(|lines| lines.contains(&b'\n'));
-    first_part.len() > LOG_PART && holds_more_than_one_line
-}
-
-fn parts_of_about(part_size: usize, lines: &[String]) -> Vec<String> {
+fn in_parts(lines: &[String]) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     for line in lines.iter().filter(|l| l.len() < MAX_FILE) {
-        match parts.last_mut().filter(|p| p.len() + line.len() < part_size) {
+        match parts.last_mut().filter(|p| p.len() + line.len() < LOG_PART) {
             Some(part) => part.push_str(line),
             None => parts.push(line.clone()),
         }
@@ -424,7 +419,7 @@ impl AgentStore {
         let mut n = 0;
         for file in st.list_under(&format!("{LEDGER_DIR}/{me}")).unwrap_or_default() {
             let Some(month) = file.file_name().strip_suffix(".jsonl") else { continue };
-            match self.ledger_parts(&file, &NotePath::new(format!("{folder}/{}", month_file_name(month, 1)))) {
+            match self.ledger_parts(&file) {
                 Ok(parts) => {
                     for (i, part) in parts.into_iter().enumerate() {
                         let name = month_file_name(month, i + 1);
@@ -442,15 +437,9 @@ impl AgentStore {
         n
     }
 
-    fn ledger_parts(&self, file: &NotePath, first_shared_part: &NotePath) -> Result<Vec<String>, VaultError> {
-        let st = self.vault().storage();
-        let lines: Vec<String> = st.read(file)?.lines().filter_map(line_to_share).collect();
-        let part_size = match st.read_bytes(first_shared_part) {
-            Ok(first) if is_from_before_small_parts(&first) => MAX_FILE,
-            Ok(_) | Err(VaultError::NotFound(_)) => LOG_PART,
-            Err(e) => return Err(e),
-        };
-        Ok(parts_of_about(part_size, &lines))
+    fn ledger_parts(&self, file: &NotePath) -> Result<Vec<String>, VaultError> {
+        let lines: Vec<String> = self.vault().storage().read(file)?.lines().filter_map(line_to_share).collect();
+        Ok(in_parts(&lines))
     }
 
     fn shared_parts(&self, folder: &str, month: &str) -> Vec<(usize, NotePath)> {

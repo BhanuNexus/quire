@@ -583,7 +583,7 @@ fn shared_parts_of(d: &Dev, dir: &str) -> std::collections::BTreeMap<String, Str
     files.iter().map(|f| (f.file_name().to_string(), st.read(f).unwrap())).collect()
 }
 
-fn lines_read_by_0_15_0(parts: &std::collections::BTreeMap<String, String>) -> Vec<LedgerEntry> {
+fn lines_in_all_parts(parts: &std::collections::BTreeMap<String, String>) -> Vec<LedgerEntry> {
     let in_file_name_order = parts.iter().filter(|(name, _)| name.strip_suffix(".jsonl").is_some_and(|m| m >= "2026-10"));
     let mut entries: Vec<LedgerEntry> =
         in_file_name_order.flat_map(|(_, text)| text.lines().map(|l| serde_json::from_str(l).unwrap())).collect();
@@ -610,7 +610,7 @@ fn a_growing_ledger_month_changes_only_its_last_small_part_and_is_read_in_order(
         before = now;
     }
     assert!(before.len() > 11, "parts numbered 10 and above: {}", before.len());
-    assert_eq!(lines_read_by_0_15_0(&before).len(), all.len());
+    assert_eq!(lines_in_all_parts(&before).len(), all.len());
     sync_shared_files_of(&s, &d);
     assert_eq!(d.store.log(&LedgerQuery { since: Some(T0), ..LedgerQuery::default() }).len(), all.len());
     let read: Vec<LedgerEntry> = ledger::Ledger::read_folder(&d.vault, &format!("{SHARED_LEDGER_DIR}/d_server"), &LedgerQuery::default());
@@ -627,27 +627,6 @@ fn entries_of_one_moment_keep_their_order_across_ten_parts() {
     let read = ledger::Ledger::read_folder(&d.vault, &format!("{SHARED_LEDGER_DIR}/d_server"), &LedgerQuery::default());
     assert!(shared_parts_of(&d, SHARED_LEDGER_DIR).len() > 10);
     assert_eq!(read, all);
-}
-
-#[test]
-fn a_month_shared_in_large_parts_goes_on_in_large_parts() {
-    let s = server();
-    let mut all: Vec<LedgerEntry> = (0..300).map(|i| write_entry(T0 + i, &i.to_string(), 10_000)).collect();
-    add_to_own_ledger(&s, &all);
-    let own = s.vault.storage().read(&NotePath::new(format!("{}/d_server/2026-10.jsonl", ledger::LEDGER_DIR))).unwrap();
-    let first = NotePath::new(format!("{SHARED_LEDGER_DIR}/d_server/2026-10.jsonl"));
-    s.vault.storage().write_atomic(&first, &own).unwrap();
-    s.store.export_shared();
-    assert_eq!(shared_parts_of(&s, SHARED_LEDGER_DIR), [("2026-10.jsonl".to_string(), own.clone())].into(), "nothing to upload again");
-
-    let added: Vec<LedgerEntry> = (300..500).map(|i| write_entry(T0 + i, &i.to_string(), 10_000)).collect();
-    add_to_own_ledger(&s, &added);
-    all.extend(added);
-    s.store.export_shared();
-    let parts = shared_parts_of(&s, SHARED_LEDGER_DIR);
-    assert_eq!(parts.keys().collect::<Vec<_>>(), ["2026-10.2.jsonl", "2026-10.jsonl"]);
-    assert!(parts["2026-10.jsonl"].starts_with(&own) && parts["2026-10.jsonl"].len() <= shared::MAX_FILE);
-    assert_eq!(lines_read_by_0_15_0(&parts), all);
 }
 
 #[test]
@@ -789,22 +768,4 @@ fn shared_texts_grow_in_small_parts_and_every_text_is_found() {
     sync_shared_files_of(&s, &d);
     assert!(hashes.iter().all(|h| d.store.shared_text(h).is_some()));
     assert_eq!(s.store.export_shared(), 0, "nothing new, nothing written");
-}
-
-#[test]
-fn a_large_texts_file_is_left_as_it_is_and_goes_on_in_a_small_part() {
-    let s = server();
-    let first: Vec<ContentHash> = (0..12).map(|seed| create_note(&s, seed)).collect();
-    let parts = shared_parts_of(&s, TEXTS_DIR);
-    let large: String = (1..=parts.len()).map(|n| parts[&ledger::month_file_name("2026-10", n)].as_str()).collect();
-    let st = s.vault.storage();
-    for f in st.list_under(&format!("{TEXTS_DIR}/d_server")).unwrap() {
-        st.remove(&f).unwrap();
-    }
-    st.write_atomic(&NotePath::new(format!("{TEXTS_DIR}/d_server/2026-10.jsonl")), &large).unwrap();
-    let added = create_note(&s, 12);
-    let parts = shared_parts_of(&s, TEXTS_DIR);
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts["2026-10.jsonl"], large);
-    assert!(first.iter().chain([&added]).all(|h| s.store.shared_text(h).is_some()));
 }

@@ -156,14 +156,7 @@ only the last one.
 * Lines are never split, and a part that is full never changes. A line
   longer than 256 KiB gets a part of its own; a ledger line of 4 MB or more
   isn't shared.
-* A ledger month whose shared first part is above 256 KiB and holds more
-  than one line was split at 4 MB by an earlier version. It goes on with
-  4 MB parts, so nothing already shared is uploaded again.
-* A `texts` file above 256 KiB stays as it is, and the month goes on in the
-  next part.
 * A reader takes every `.jsonl` file in the folder, ordered by month, then
   by part number (`.10` after `.9`), then sorts ledger entries by `at`.
-  Versions that order parts by file name read the same lines; only entries
-  of the same millisecond in different parts can change places.
 * A month that can't be read keeps the parts already shared, and the person
   is told.
