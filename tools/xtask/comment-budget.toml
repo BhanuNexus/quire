@@ -4,11 +4,11 @@
 ".github" = 338
 "apps/quire-ai-engine" = 749
 "apps/quire-cli" = 543
-"apps/quire-desktop" = 2826
+"apps/quire-desktop" = 2824
 "apps/quire-sync-server" = 289
 "crates/quire-agent" = 1630
 "crates/quire-ai" = 578
-"crates/quire-app" = 5942
+"crates/quire-app" = 5941
 "crates/quire-assistant" = 385
 "crates/quire-base" = 618
 "crates/quire-canvas" = 555

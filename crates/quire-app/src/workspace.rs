@@ -177,6 +177,7 @@ pub struct Workspace {
     pub(crate) pdf_job: crate::export_pdf::PdfJob,
     /// Version history, written off the UI thread.
     pub(crate) history: crate::history_ops::HistoryWriter,
+    pub(crate) origins: crate::origins::OriginsShown,
     pub find: crate::find_state::FindState,
     pub ask: crate::ask_state::AskState,
     pub(crate) file_cache: crate::attach::FileCache,
@@ -229,6 +230,7 @@ impl Workspace {
             #[cfg(feature = "typeset")]
             pdf_job: None,
             history: crate::history_ops::HistoryWriter::spawn(),
+            origins: crate::origins::OriginsShown::default(),
             find: crate::find_state::FindState::default(),
             ask: crate::ask_state::AskState::default(),
             file_cache: crate::attach::FileCache::default(),
