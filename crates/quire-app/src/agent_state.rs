@@ -139,7 +139,7 @@ pub mod activity {
     /// [`runs`], with runs from devices other than `here` named from `names`.
     pub fn runs_on(entries: Vec<LedgerEntry>, here: &str, names: &std::collections::BTreeMap<String, String>) -> Vec<Run> {
         let mut out: Vec<Run> = Vec::new();
-        for e in entries.into_iter().filter(|e| e.op != Op::Batch) {
+        for e in entries.into_iter().filter(|e| !matches!(e.op, Op::Batch | Op::Carry | Op::Check)) {
             let device = if e.actor.device == here { String::new() } else { e.actor.device.clone() };
             let same = out.iter_mut().rev().find(|r| {
                 r.actor_id == e.actor.id
@@ -567,8 +567,10 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
 /// The workspace renamed or moved a note (the one rename hook in
 /// `workspace.rs`): waiting proposals follow it.
 pub(crate) fn path_changed(ws: &mut Workspace, from: &NotePath, to: &NotePath) {
-    if let Some(store) = ws.agent_store() {
+    if let Some(store) = ws.agent_store().cloned() {
         store.rename_hook(from, to);
+        let (old, new) = (from.clone(), to.clone());
+        ws.history.then_log(to, move || store.log_rename_by_person(&old, &new));
     }
     if let Some(r) = ws.features.agent.review.as_mut()
         && r.path.as_ref() == Some(from)

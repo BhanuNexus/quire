@@ -31,15 +31,16 @@ pub(super) fn register() -> Box<dyn Tool> {
 
 fn op_kind(op: Op) -> &'static str {
     match op {
-        Op::Write => "edit",
         Op::Create => "create",
         Op::Rename => "rename",
         Op::Delete => "delete",
         Op::Propose => "proposal",
-        Op::Accept | Op::Reject => "decision",
+        Op::Accept | Op::Reject | Op::Check => "decision",
         Op::Revert => "revert",
         Op::Read => "read",
         Op::Batch => "batch",
+        Op::Write | Op::Observe | Op::Carry => "edit",
+        Op::Session => "session",
     }
 }
 
@@ -57,7 +58,7 @@ fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput
         .agent
         .log(&LedgerQuery { since: Some(since), actor: actor.clone(), run: None })
         .into_iter()
-        .filter(|e| !matches!(e.op, Op::Read | Op::Batch))
+        .filter(|e| !matches!(e.op, Op::Read | Op::Batch | Op::Carry | Op::Session))
         // Both paths of an event: a rename into a hidden place names it in `to`.
         .filter(|e| e.path.as_ref().is_none_or(|p| visible(cx, p)) && e.to.as_ref().is_none_or(|p| visible(cx, p)))
         .map(|e| {

@@ -55,6 +55,7 @@ pub mod mcp_state;
 pub mod meta_refactor;
 pub mod nav;
 pub mod onboarding;
+pub mod origins;
 pub mod outside_links;
 pub mod pdf_state;
 pub mod periodic;

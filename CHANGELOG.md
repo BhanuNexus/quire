@@ -10,9 +10,12 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
+- **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
+- **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
 
 ### Security
+- **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.
 - **Agents:** what an agent writes within 12 hours of reading an untrusted note (a captured page, an import) is now marked untrusted as well, so a claim copied into the wiki reaches the next agent as data, not as fact. Old versions and comparisons of an untrusted note are marked the same way.
 - **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
@@ -24,6 +27,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **First steps:** the start screen and the tour show which button comes next, and titles are bold across the app.
 - **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
 - **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
+- **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
 ### Fixed

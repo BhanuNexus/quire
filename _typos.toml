@@ -12,6 +12,7 @@ extend-exclude = [
   "fuzz/artifacts/",
   # The reference check's chat text: German, Japanese and Hindi on purpose.
   "packaging/model-checks/reference-chat.json",
+  "crates/quire-agent/tests/fixtures/",
 ]
 
 [default.extend-words]

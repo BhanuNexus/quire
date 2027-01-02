@@ -165,7 +165,7 @@ pub fn gather(store: &AgentStore, tokens: &[TokenInfo], now_ms: i64) -> Vec<Conn
                 Op::Read => c.reads += 1,
                 Op::Propose => c.suggested += 1,
                 Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert => c.writes += 1,
-                Op::Accept | Op::Reject | Op::Batch => {}
+                Op::Accept | Op::Reject | Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Session => {}
             }
             if !e.actor.device.is_empty() && e.actor.device != here && !c.devices.contains(&e.actor.device) {
                 c.devices.push(e.actor.device.clone());
@@ -274,7 +274,7 @@ impl ActivityKind {
             Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert => Some(Self::Writes),
             Op::Propose => Some(Self::Suggestions),
             Op::Accept | Op::Reject => Some(Self::Decisions),
-            Op::Batch => None,
+            Op::Batch | Op::Observe | Op::Carry | Op::Check | Op::Session => None,
         }
     }
 }
@@ -314,6 +314,10 @@ pub fn describe(e: &LedgerEntry) -> String {
         Op::Accept => format!("You accepted its suggestion for {path}"),
         Op::Reject => format!("You rejected its suggestion for {path}"),
         Op::Batch => "Batch".into(),
+        Op::Observe => format!("{path} changed outside Quire"),
+        Op::Carry => format!("Untrusted text in {path} kept its mark"),
+        Op::Check => format!("You checked statements in {path}"),
+        Op::Session => "Worked in the vault's folder".into(),
     }
 }
 
@@ -374,16 +378,15 @@ mod tests {
     #[test]
     fn gathers_ledger_suggestions_tokens_and_policy_entries() {
         let s = store();
-        s.update_device_state(|d| d.log_reads = true).unwrap();
         let claude = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_here");
-        s.record_read(&claude, &NotePath::new("Plan.md"));
-        s.record_read(&claude, &NotePath::new("wiki/Ropes.md"));
+        s.gave(&claude, &NotePath::new("Plan.md"), "text\n");
+        s.gave(&claude, &NotePath::new("wiki/Ropes.md"), "text\n");
         let out =
             s.submit(&claude, ChangeSet::one(Change::Edit { path: "Plan.md".into(), new_text: "# Plan\n#work\nmore\n".into() })).unwrap();
         assert!(matches!(out, SubmitOutcome::Proposed { .. }), "a suggestion outside wiki/");
         s.submit(&claude, ChangeSet::one(Change::Edit { path: "wiki/Ropes.md".into(), new_text: "# Ropes\nfast\n".into() })).unwrap();
         let cursor = Actor::unverified_agent("mcp:cursor", "Cursor", Via::McpStdio, "d_here");
-        s.record_read(&cursor, &NotePath::new("Plan.md"));
+        s.gave(&cursor, &NotePath::new("Plan.md"), "text\n");
         let tokens = vec![TokenInfo {
             actor: "token:laptop".into(),
             label: "laptop".into(),
@@ -416,6 +419,7 @@ mod tests {
     #[test]
     fn revoke_denies_everything_restore_gives_it_back() {
         let s = store();
+        s.update_device_state(|d| d.read_log = false).unwrap();
         let claude = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_here");
         let c = Connection::new("mcp:claude-code", "Claude Code");
         revoke(&s, &c).unwrap();

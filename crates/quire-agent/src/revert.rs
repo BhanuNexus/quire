@@ -32,6 +32,7 @@ use crate::ids::{BatchId, ProposalId, RunId};
 use crate::ledger::{LedgerEntry, LedgerQuery};
 use crate::policy::{OpKind, Route};
 use crate::proposal::{Proposal, ProposalChange, ProposalStatus, ProposalStore};
+use crate::sessions::happened_during;
 use crate::store::AgentStore;
 
 /// Which events to undo; empty fields match everything (except the person's
@@ -52,6 +53,7 @@ pub struct RevertSelector {
     /// A run's suggestions: the person's acceptances of them are undone
     /// too, whenever they happened (after `until`, typically).
     pub proposals: Option<Vec<ProposalId>>,
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +130,11 @@ const fn is_write(op: Op) -> bool {
 /// Whether `e` brought the note into being: a create, or the acceptance of
 /// a suggested new note (an `accept` with only an "after").
 fn creates(e: &LedgerEntry) -> bool {
-    e.op == Op::Create || (e.op == Op::Accept && e.before.is_none() && e.snap_before.is_none())
+    e.op == Op::Create || (matches!(e.op, Op::Accept | Op::Observe) && e.before.is_none() && e.snap_before.is_none())
+}
+
+fn deletes(e: &LedgerEntry) -> bool {
+    e.op == Op::Delete || (e.op == Op::Observe && e.after.is_none())
 }
 
 /// The kind of write a ledger op was, for policy.
@@ -222,6 +228,7 @@ impl AgentStore {
         // The person's own writes are undone only as a whole batch they ran.
         let by = |e: &LedgerEntry| -> Option<String> {
             match e.op {
+                _ if sel.session.is_some() => sel.session.as_ref().filter(|s| happened_during(e, s)).map(|_| e.actor.id.clone()),
                 Op::Accept => e.from.clone(),
                 op if is_write(op) && (e.actor.kind != ActorKind::Human || sel.batch.is_some()) => Some(e.actor.id.clone()),
                 _ => None,
@@ -250,7 +257,7 @@ impl AgentStore {
     fn plan_note(&self, where_: &[&NotePath], evs: &[&LedgerEntry], current: Option<String>) -> Result<Option<RevertAction>, String> {
         let (Some(first), Some(last)) = (evs.first(), evs.last()) else { return Ok(None) };
         let created = creates(first);
-        let deleted = last.op == Op::Delete && evs.len() > usize::from(created);
+        let deleted = deletes(last) && evs.len() > usize::from(created);
         if created && current.is_none() {
             return Ok(None);
         }
@@ -438,6 +445,7 @@ impl AgentStore {
                     RevertAction::Restore { text, from } => {
                         let cur = vault.read(&s.path)?;
                         // Edited since the dry run: merge the undo into the new text.
+                        let restored = text;
                         let text = if cur == *from {
                             text.clone()
                         } else {
@@ -460,6 +468,7 @@ impl AgentStore {
                         self.keep_version(&s.path, text, now, Some(&prov(text)));
                         e.snap_after = self.newest_snapshot(&s.path);
                         e.after = Some(ContentHash::of(text));
+                        e.origin = self.record_of_return(&s.path, Some(&cur), text, restored);
                     }
                     RevertAction::Trash { was } => {
                         let cur = vault.read(&s.path)?;
@@ -491,6 +500,7 @@ impl AgentStore {
                         e.op = Op::Create;
                         e.snap_after = self.newest_snapshot(&s.path);
                         e.after = Some(ContentHash::of(text));
+                        e.origin = self.record_of_return(&s.path, None, text, text);
                     }
                     RevertAction::Propose { base, text } => {
                         proposed.push(ProposalChange::edit(&s.path, base, text));

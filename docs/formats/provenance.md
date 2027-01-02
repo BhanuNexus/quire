@@ -24,7 +24,8 @@ typing in Quire, another program writing the file, or a version from before
 ```
 
 * `hash` is the content hash of the snapshot's text.
-* `actor.kind`: `human`, `agent`, `job`, `import`. `actor.id` is assigned by
+* `actor.kind`: `human`, `agent`, `job`, `import`, and from 0.15 `unknown` (a
+  change Quire noticed but didn't make). `actor.id` is assigned by
   Quire (`human`, `human?`, `mcp:<key>`, `oauth:<client>`, `panel:<provider>`,
   `acp:<name>`, `job:<name>`, `import:<source>`), never taken from what a
   client says about itself; that goes in `client` with `self_reported`.
@@ -43,13 +44,15 @@ typing in Quire, another program writing the file, or a version from before
   `actor` is the person, `op` is `accept`, and `proposal`, `run` and
   `sources` come from the proposal. A revert by `job:revert` has `op:
   revert` and its `batch` id in `batch`.
-* A source with `read: true` is an untrusted note Quire gave this agent in the
-  12 hours before the write (at most the 16 newest). Quire adds it; an agent
+* A source with `read: true` is a note Quire gave this agent in the 12 hours
+  before the write (at most the 16 newest): every untrusted one, and the trusted
+  ones since its last change. `version` is the text it was given. Quire adds it; an agent
   can't leave it out.
 * `trust` is `untrusted` for imports and for content derived from untrusted
-  sources (design §A.3), those with `read: true` too. It stays
-  with the note through later edits, whoever makes them; undoing the change
-  that brought it in removes it. Sync does not carry it to other devices yet. Optional fields are left out when empty.
+  sources, those with `read: true` too, and for a version that still holds
+  untrusted statements. Since 0.15 the ledger says which statements those are
+  ([ledger.md](ledger.md)), and this field decides only for a note it has no
+  record of. Sync carries it to other devices. Optional fields are left out when empty.
 
 **History rules that depend on it** (`quire_vault::history`): a typing save
 replaces the newest snapshot only when that snapshot was also a typing save

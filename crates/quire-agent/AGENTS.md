@@ -31,8 +31,15 @@ quire-assistant, quire-cli. Edition: both (P5).
   `mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in` (`shared_tests.rs`)
 - No write or delete here replaces a text it has not seen: each goes through `AgentStore::write_over` or `trash_over`, which
   compare and write under the vault's lock. [test] `a_save_that_lands_just_before_an_agents_write_is_kept` (`honest_tests.rs`)
-- What an agent writes after Quire gave it untrusted text is untrusted: a caller that hands a note's text to an agent reports
-  untrusted text with `AgentStore::gave_untrusted`. [test] `what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next`
+- What an agent writes after Quire gave it untrusted text is untrusted: a caller that hands a note's text to an agent calls
+  `AgentStore::gave`, which returns its trust. [test] `what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next`,
+  `reading_many_trusted_notes_does_not_wash_out_an_untrusted_read` (`origin_tests.rs`)
+- An untrusted statement stays so when reworded, merged, moved or retyped. Only the person in the app lifts the mark, for those words
+  and those reasons. [test] `a_reworded_untrusted_statement_stays_untrusted_whoever_rewords_it`, `only_the_person_in_the_app_can_check`,
+  `a_new_reason_for_doubt_is_not_covered_by_an_old_check`
+- The splitting rules of `s1` never change: names made by them are in people's ledgers. [test] `statement.rs`, against
+  `tests/fixtures/statements-s1.json`
+- Nothing is logged for a locked note: a statement's name is a hash of its words.
 - `human` means the person in the app. A decision from a command is `human?` (`decided_from_command_line`), and a version with no
   provenance is by nobody known. [test] `a_suggestion_accepted_by_a_command_is_not_recorded_as_the_person`
 - An agent delete, rename or edit of a note, and an undo of one, writes only when the "before" version was saved to history (`?`, not `let _ =`).
@@ -62,4 +69,4 @@ quire-assistant, quire-cli. Edition: both (P5).
 
 ## Read first (only when changing that area)
 - `docs/design/0.9.md` §A.2 to §A.4 (zones, trust, proposals; current), `docs/design/0.10-agentsync.md` and `docs/formats/shared-review.md` (shared review),
-  `docs/design/0.11-secure.md` (connections, locked folders).
+  `docs/design/0.11-secure.md` (connections, locked folders), `docs/design/0.15-origins.md` (statements, trust, checks, sessions).

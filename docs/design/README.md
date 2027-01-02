@@ -19,6 +19,7 @@ Status here follows what a note *is* (the design of a shipped feature, a record 
 |---|---|
 | Sync | [0.12-sync.md](0.12-sync.md) (S3 and WebDAV), [0.13-sync.md](0.13-sync.md) (compaction, device tokens, removing a device); the wire format is [../formats/sync-protocol.md](../formats/sync-protocol.md) |
 | Agents, review, connections | [0.10-agentsync.md](0.10-agentsync.md), [0.11-secure.md](0.11-secure.md) (locked folders, connections); formats in `../formats/` |
+| Where statements come from, trust, checks, sessions | [0.15-origins.md](0.15-origins.md) |
 | Headless and web | [0.10-serve.md](0.10-serve.md) (`quire-cli sync`, `quire-cli serve`) |
 | AI | [0.10-ai.md](0.10-ai.md) (on-device AI, Ask, tool calls, voice notes) |
 | Editor, commands, tasks | [0.11-editor.md](0.11-editor.md), [0.11-tasks.md](0.11-tasks.md), [0.10-human.md](0.10-human.md) (Vim, reminders, canvas cards, Bases) |

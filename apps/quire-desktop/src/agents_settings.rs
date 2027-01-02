@@ -282,11 +282,11 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
         instructions(ui, ws, pal, &mut after);
 
         heading(ui, pal, "Activity log");
-        let mut reads = store.device_state().log_reads;
+        let mut reads = store.device_state().read_log;
         let changed = ui.checkbox(&mut reads, "Log which notes agents read").changed();
         ui.label(RichText::new("Kept for 30 days, on this computer only.").size(font::SMALL).color(pal.muted));
         if changed {
-            let r = store.update_device_state(|s| s.log_reads = reads);
+            let r = store.update_device_state(|s| s.read_log = reads);
             if let Err(e) = r {
                 st.error = Some(format!("Couldn't save: {e}"));
             }
