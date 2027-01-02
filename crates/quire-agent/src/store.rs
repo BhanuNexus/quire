@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! [`AgentStore`]: the one write path for everything that isn't the person
-//! typing (`docs/design/0.9.md` §2.5). MCP, the agent panel, ACP, the CLI and Quire's
-//! jobs all call [`AgentStore::submit`], so policy is enforced in one place.
-//!
-//! A change set is applied when every change in it may be applied directly
-//! (agent zones, new files in `raw/`); otherwise the whole set becomes one
-//! proposal and no file is touched. A write by an agent to a path it already
-//! has a pending proposal for amends that proposal instead of adding one.
-//! Applied changes keep a history snapshot before and after (the after one
-//! with provenance) and a ledger entry.
-//!
-//! Reviewing and deciding proposals is in `ops.rs`; undoing in `revert.rs`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -34,7 +22,6 @@ use crate::origin_store::{Given, OriginCache, Recorded};
 use crate::policy::{Mode, OpKind, POLICY_PATH, Policy, Route, Widening, ZoneRole, hard_rule, rank, stricter_limits, strictest, widenings};
 use crate::proposal::{Proposal, ProposalChange, ProposalFilter, ProposalStatus, ProposalStore, ProposalSummary};
 
-/// Where device approvals live: a folder, or memory (in-memory vaults, tests).
 enum StateStore {
     Dir(StateDir),
     Memory(RwLock<(DeviceState, HashMap<String, String>)>),
@@ -83,24 +70,14 @@ impl StateStore {
     }
 }
 
-/// The vault's agent policy as this device sees it.
 #[derive(Debug, Clone)]
 pub struct PolicyState {
-    /// The policy file's text, if there is one.
     pub file_text: Option<String>,
-    /// The file parsed, or why it can't be (`None` without a file).
     pub file: Option<Result<Policy, String>>,
-    /// This device approved exactly this file (or there is no file and
-    /// nothing was ever approved: the defaults).
     pub approved: bool,
-    /// What agents get when the file isn't approved: the last approved
-    /// policy, or the defaults.
     pub baseline: Policy,
-    /// The baseline as text (the approved file, or the default file).
     pub baseline_text: String,
-    /// How the file gives agents more than the baseline (empty when approved).
     pub widenings: Vec<Widening>,
-    /// Contracts in the file that can't be read.
     pub contract_errors: Vec<String>,
 }
 
@@ -109,12 +86,10 @@ impl PolicyState {
         self.file_text.as_deref().map(ContentHash::of)
     }
 
-    /// The file as parsed, if it can be.
     pub fn file_policy(&self) -> Option<&Policy> {
         self.file.as_ref().and_then(|r| r.as_ref().ok())
     }
 
-    /// The policies that all limit agents (the most restrictive answer wins).
     pub fn active(&self) -> Vec<&Policy> {
         match (self.file_policy(), self.approved) {
             (Some(f), true) => vec![f],
@@ -123,13 +98,10 @@ impl PolicyState {
         }
     }
 
-    /// The person should look at the file: it widens what was approved.
     pub fn needs_review(&self) -> bool {
         !self.approved && !self.widenings.is_empty()
     }
 
-    /// The policy whose limits and contracts apply: the stricter limits and
-    /// every contract of the active policies.
     pub fn in_force(&self) -> Policy {
         let active = self.active();
         let mut p = active[0].clone();
@@ -145,7 +117,6 @@ impl PolicyState {
     }
 }
 
-/// Tags per note, with the file's modification time when read.
 type TagCache = HashMap<NotePath, (Option<std::time::SystemTime>, Vec<String>)>;
 
 type CachedPolicy = Option<((Option<ContentHash>, Option<std::time::SystemTime>, u64), Arc<PolicyState>)>;
@@ -155,46 +126,32 @@ struct Inner {
     device: DeviceInfo,
     clock: Arc<dyn Clock>,
     policy: RwLock<CachedPolicy>,
-    /// Bumped when approvals change in this process (the cache key for memory state).
     approvals_gen: std::sync::atomic::AtomicU64,
-    /// Grant caps per actor id (stdio without `--allow-write` is `Read`).
     caps: RwLock<HashMap<String, Mode>>,
     state: RwLock<Arc<StateStore>>,
-    /// Held while a rate counter file is read and rewritten.
     rate: Mutex<()>,
-    /// Tags per note for allow lists, by modification time (0.11).
     tags: Mutex<TagCache>,
-    /// The cached part of each actor's visibility, by actor id.
     rules: Mutex<HashMap<String, Arc<Rules>>>,
     given: Mutex<HashMap<String, Vec<Given>>>,
     origins: Mutex<OriginCache>,
-    /// Who decides on suggestions through this store: the person in the app, unless
-    /// [`AgentStore::decided_from_command_line`] said otherwise.
     decider: RwLock<Option<Actor>>,
 }
 
-/// Agent state of one vault on this device. Cheap to clone.
 #[derive(Clone)]
 pub struct AgentStore {
     inner: Arc<Inner>,
 }
 
-/// Properties set and removed by a `SetProperties` change.
 pub(crate) type PropertyOps = (Vec<(String, quire_markdown::Value)>, Vec<String>);
 
-/// A change with its paths checked and its resulting text worked out.
 pub(crate) struct Planned {
     pub change: Change,
     pub route: Route,
-    /// Text before (edits, deletes, renames).
     pub before: Option<String>,
-    /// Text after (creates and edits).
     pub after: Option<String>,
-    /// For property changes: what was set and removed (to amend precisely).
     pub props: Option<PropertyOps>,
 }
 
-/// Whether a file's bytes `now` (`None`: no file) are the text `before`, read as `Storage::read` reads it.
 fn holds(now: Option<&[u8]>, before: Option<&str>) -> bool {
     match (now, before) {
         (None, None) => true,
@@ -203,19 +160,12 @@ fn holds(now: Option<&[u8]>, before: Option<&str>) -> bool {
     }
 }
 
-/// Where a path an agent named really leads ([`AgentStore::resolve`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
-    /// The path as named, in canonical form.
     pub path: NotePath,
-    /// The file it reaches with links followed, as a vault path (the same
-    /// as `path` when nothing on the way is a link).
     pub real: NotePath,
 }
 
-/// A vault path an agent may name: NFC, then
-/// [`quire_base::path::Rule::NoteFile`] (relative, no `..`, no hidden
-/// segments except `.quire`, which policy then denies, no control characters).
 pub fn canonical_path(p: &NotePath) -> Result<NotePath, WriteError> {
     let s: String = p.as_str().nfc().collect();
     match quire_base::path::Rule::NoteFile.check(&s) {
@@ -224,11 +174,6 @@ pub fn canonical_path(p: &NotePath) -> Result<NotePath, WriteError> {
     }
 }
 
-/// Where `path` really leads, for any caller with a vault.
-///
-/// The body of [`AgentStore::resolve`]: canonical ([`canonical_path`]),
-/// with links on the way followed; the file they reach must be inside the
-/// vault and outside hidden folders. A link that leads nowhere is refused.
 pub fn resolve_in(vault: &Vault, path: &NotePath) -> Result<Resolved, WriteError> {
     match vault.storage().absolute(&NotePath::new("")) {
         Some(root) => resolve_at(&root, path),
@@ -236,13 +181,11 @@ pub fn resolve_in(vault: &Vault, path: &NotePath) -> Result<Resolved, WriteError
     }
 }
 
-/// [`resolve_in`] for a vault folder on disk.
 pub fn resolve_at(root: &std::path::Path, path: &NotePath) -> Result<Resolved, WriteError> {
     let path = canonical_path(path)?;
     let abs = root.join(path.as_str());
     let outside = |why: &str| WriteError::InvalidPath { reason: format!("{path}: {why}") };
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    // The deepest part that exists, with links followed; the rest as named.
     let mut probe = abs.as_path();
     let mut tail: Vec<String> = Vec::new();
     let found = loop {
@@ -263,23 +206,15 @@ pub fn resolve_at(root: &std::path::Path, path: &NotePath) -> Result<Resolved, W
         segs.push(c.as_os_str().to_str().ok_or_else(|| outside("leads to a file name Quire can't read"))?.to_string());
     }
     segs.extend(tail.into_iter().rev());
-    // The path as named passed `canonical_path` above; where it leads fails it
-    // only through a link, and nearly always into a hidden folder.
     #[expect(clippy::map_err_ignore, reason = "see above: the reason names the path given, not the link's target")]
     let real = canonical_path(&NotePath::new(segs.join("/"))).map_err(|_| outside("leads into a hidden folder"))?;
     Ok(Resolved { path, real })
 }
 
-/// A file someone else named that Quire is about to read, show or write.
-///
-/// A picture a drawing embeds, a path in another device's shared review
-/// file: [`resolve_in`], and neither the path as named nor the file it
-/// reaches may be in any hidden folder, `.quire` included.
 pub fn vault_file(vault: &Vault, path: &NotePath) -> Result<Resolved, WriteError> {
     not_hidden(resolve_in(vault, path)?)
 }
 
-/// [`vault_file`] for a vault folder on disk.
 pub fn vault_file_at(root: &std::path::Path, path: &NotePath) -> Result<Resolved, WriteError> {
     not_hidden(resolve_at(root, path)?)
 }
@@ -292,26 +227,12 @@ fn not_hidden(r: Resolved) -> Result<Resolved, WriteError> {
     Ok(r)
 }
 
-/// Everything a read or write answer depends on besides the actor and the
-/// path, taken once ([`AgentStore::rules`]).
 pub(crate) struct Rules {
     pub(crate) policy: Arc<PolicyState>,
-    /// The vault's templates folder (a hard rule: suggestions only).
     pub(crate) templates: String,
-    /// The actor's grant, if it has one.
     pub(crate) cap: Option<Mode>,
 }
 
-/// The one rule set: the modes that limit `actor` on `path` (canonical, and
-/// already resolved through links when it came from an agent). The most
-/// restrictive one for the operation applies ([`strictest`]).
-///
-/// `locked`: the path's folder, or one above it, holds a key file. `tags`:
-/// the note's tags, asked for only when the client has an allow list. `out`
-/// gets each mode and a function naming where it comes from (called only by
-/// a caller that reports it). [`AgentStore::effective`] and
-/// [`crate::Visibility`] both call this, so the two cannot disagree about a
-/// rule.
 pub(crate) fn decide(
     rules: &Rules,
     actor: &Actor,
@@ -320,15 +241,12 @@ pub(crate) fn decide(
     tags: &dyn Fn() -> Vec<String>,
     out: &mut dyn FnMut(Mode, &dyn Fn() -> String),
 ) {
-    // 0.11: locked folders are invisible to everyone but the person,
-    // locked or not, and so are encrypted files and key files anywhere.
     if locked || quire_vault::lock::is_encrypted_name(p) || quire_vault::lock::is_key_file(p) {
         out(Mode::Deny, &|| "locked folder".into());
     }
     if actor.kind == ActorKind::Agent {
         for pol in rules.policy.active() {
             pol.modes_for_each(Some(actor.policy_key()), actor.unverified, p, out);
-            // 0.11: AI off, revoked clients, allow lists.
             if pol.ai_off() {
                 out(Mode::Deny, &|| "AI is off for this vault".into());
             }
@@ -352,15 +270,12 @@ pub(crate) fn decide(
     }
 }
 
-/// [`decide`] with every mode and where it comes from, for [`strictest`].
 pub(crate) fn decide_all(rules: &Rules, actor: &Actor, p: &str, locked: bool, tags: &dyn Fn() -> Vec<String>) -> Vec<(Mode, String)> {
     let mut all = Vec::new();
     decide(rules, actor, p, locked, tags, &mut |m, why| all.push((m, why())));
     all
 }
 
-/// [`decide`]'s answer for `op` without the reasons: the mode
-/// [`strictest`] would pick, built without a string.
 pub(crate) fn decide_mode(rules: &Rules, actor: &Actor, p: &str, locked: bool, tags: &dyn Fn() -> Vec<String>, op: OpKind) -> Mode {
     let mut best: Option<Mode> = None;
     decide(rules, actor, p, locked, tags, &mut |m, _| {
@@ -368,7 +283,6 @@ pub(crate) fn decide_mode(rules: &Rules, actor: &Actor, p: &str, locked: bool, t
             best = Some(m);
         }
     });
-    // No mode at all is a denial, as `strictest` says.
     best.unwrap_or(Mode::Deny)
 }
 
@@ -382,7 +296,6 @@ impl AgentStore {
         let state = dir.map_or_else(|| StateStore::Memory(RwLock::default()), |d| StateStore::Dir(StateDir::new(d)));
         Self {
             inner: Arc::new(Inner {
-                // No keys: agents never read a locked folder, even an unlocked one (0.11).
                 vault: vault.without_keys(),
                 device,
                 clock,
@@ -416,9 +329,6 @@ impl AgentStore {
         Arc::clone(&self.inner.clock)
     }
 
-    /// Keep this device's approvals in `dir` (`<config>/vaults/<key>/`), or
-    /// in memory with `None`. `open` picks Quire's config folder for vaults
-    /// on disk; tests point it elsewhere.
     pub fn set_state_dir(&self, dir: Option<PathBuf>) {
         let st = dir.map_or_else(|| StateStore::Memory(RwLock::default()), |d| StateStore::Dir(StateDir::new(d)));
         *self.inner.state.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(st);
@@ -434,36 +344,28 @@ impl AgentStore {
         *self.inner.policy.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    /// This vault's state on this device (approvals, read logging, snoozes).
     pub fn device_state(&self) -> DeviceState {
         self.state().load()
     }
 
-    /// Change this vault's device state.
     pub fn update_device_state(&self, f: impl FnOnce(&mut DeviceState)) -> Result<(), String> {
         self.state().update(f)?;
         self.approvals_changed();
         Ok(())
     }
 
-    /// Limit what `actor_id` may do whatever the zones say (a client's grant).
     pub fn set_cap(&self, actor_id: &str, cap: Mode) {
         self.inner.caps.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(actor_id.to_string(), cap);
     }
 
-    // ------------------------------------------------------------ policy
-
-    /// The policy file as it is on disk, if it can be read.
     pub fn file_policy(&self) -> Option<Policy> {
         self.policy_state().file_policy().cloned()
     }
 
-    /// The policy in force: limits and contracts of every active policy.
     pub fn policy(&self) -> Policy {
         self.policy_state().in_force()
     }
 
-    /// The policy file, its approval on this device and what it widens.
     pub fn policy_state(&self) -> Arc<PolicyState> {
         let text = self.inner.vault.storage().read(&NotePath::new(POLICY_PATH)).ok();
         let state = self.state();
@@ -482,7 +384,6 @@ impl AgentStore {
         let (baseline, baseline_text) = approved_copy.unwrap_or_else(|| (Policy::default(), crate::policy_edit::STARTER.to_string()));
         let (file, approved) = match &text {
             Some(t) => (Some(Policy::parse(t)), dev.approved_policy.as_ref() == Some(&ContentHash::of(t))),
-            // No file: the defaults, approved unless something else was approved before.
             None => (dev.approved_policy.is_some().then(|| Ok(Policy::default())), dev.approved_policy.is_none()),
         };
         let wid = match file.as_ref().and_then(|f| f.as_ref().ok()) {
@@ -495,9 +396,6 @@ impl AgentStore {
         st
     }
 
-    /// Approve the policy file the person was shown (`shown`: its hash, or
-    /// `None` for no file, which goes back to the defaults). Refused when
-    /// the file changed since, so nothing is approved unseen (P7).
     pub fn approve_policy(&self, shown: Option<&ContentHash>) -> Result<(), String> {
         let text = self.inner.vault.storage().read(&NotePath::new(POLICY_PATH)).ok();
         if text.as_deref().map(ContentHash::of).as_ref() != shown {
@@ -515,8 +413,6 @@ impl AgentStore {
         Ok(())
     }
 
-    /// Write a new policy file (Settings → Agents) and approve it here.
-    /// The person made it on this device, so it takes effect at once.
     pub fn write_policy(&self, text: &str) -> Result<(), String> {
         let p = Policy::parse(text).map_err(|e| format!("That policy can't be read: {e}"))?;
         if self.policy_state().file_policy().is_some_and(Policy::is_newer) || p.is_newer() {
@@ -526,16 +422,10 @@ impl AgentStore {
         self.approve_policy(Some(&ContentHash::of(text)))
     }
 
-    /// What `actor` may do to `path` for `op`. People are never limited.
-    /// For anyone else the most restrictive of these applies: the zones of
-    /// every active policy (with the client's entry), the hard rules, and
-    /// the actor's grant, for the path as named and for the file it really
-    /// reaches ([`Self::resolve`]). A path that can't be resolved is denied.
     pub fn effective_mode(&self, actor: &Actor, path: &NotePath, op: OpKind) -> Mode {
         self.effective(actor, path, op).0
     }
 
-    /// The mode and the zone (folder prefix, or `default`) it came from.
     pub fn effective(&self, actor: &Actor, path: &NotePath, op: OpKind) -> (Mode, String) {
         if actor.is_human() {
             return (Mode::Direct, String::new());
@@ -544,7 +434,6 @@ impl AgentStore {
         self.effective_resolved(actor, &r, op)
     }
 
-    /// [`Self::effective`] for a path already resolved (the guard resolves once).
     fn effective_resolved(&self, actor: &Actor, r: &Resolved, op: OpKind) -> (Mode, String) {
         let mut candidates = self.candidates(actor, &r.path);
         if r.real != r.path {
@@ -553,27 +442,17 @@ impl AgentStore {
         strictest(candidates, op)
     }
 
-    /// The modes that limit `actor` on one (resolved) path: [`decide`], with
-    /// the locked-folder check and the note's tags read from the disk.
     fn candidates(&self, actor: &Actor, path: &NotePath) -> Vec<(Mode, String)> {
         let p = path.as_str();
         let locked = quire_vault::lock::folder_of(self.inner.vault.storage().as_ref(), p).is_some();
         decide_all(&self.rules(actor), actor, p, locked, &|| self.tags_of(path))
     }
 
-    /// Which indexed notes `actor` may read, for one call: the cached rules,
-    /// and the locked and symlinked folders checked now for each of
-    /// `folders` (the folders that hold indexed notes; any other folder is
-    /// checked when first asked about). See [`crate::Visibility`].
     pub fn visibility<'a>(&self, actor: &Actor, folders: impl IntoIterator<Item = &'a str>) -> crate::Visibility {
         let rules = (!actor.is_human()).then(|| self.rules(actor));
         crate::Visibility::new(actor, rules, Arc::clone(self.inner.vault.storage()), folders)
     }
 
-    /// What a visibility answer for `actor` depends on besides the path (the
-    /// cached part of [`crate::Visibility`]): the policy state, the templates
-    /// folder and the actor's grant. Rebuilt only when the policy state or a
-    /// grant changes.
     pub(crate) fn rules(&self, actor: &Actor) -> Arc<Rules> {
         let policy = self.policy_state();
         let cap = self.inner.caps.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&actor.id).copied();
@@ -592,19 +471,10 @@ impl AgentStore {
         r
     }
 
-    /// Where `path` really leads. The path must be
-    /// canonical ([`canonical_path`]: NFC, relative, no `..`, no hidden
-    /// folders); links on the way are followed, and the file they reach must
-    /// be inside the vault and outside hidden folders too. A link that leads
-    /// nowhere is refused.
     pub fn resolve(&self, path: &NotePath) -> Result<Resolved, WriteError> {
         resolve_in(&self.inner.vault, path)
     }
 
-    /// The one path check for everything an agent names: MCP tools and
-    /// resources, ACP file requests, captured images. The path is resolved
-    /// ([`Self::resolve`]) and `actor` must not be denied `op` on it or on
-    /// the file it reaches. Returns the canonical path.
     pub fn guard(&self, actor: &Actor, path: &NotePath, op: OpKind) -> Result<NotePath, WriteError> {
         let r = self.resolve(path)?;
         let (mode, zone) = if actor.is_human() { (Mode::Direct, String::new()) } else { self.effective_resolved(actor, &r, op) };
@@ -614,28 +484,18 @@ impl AgentStore {
         Ok(r.path)
     }
 
-    /// The contracts that apply to an agent's write.
     pub fn contracts(&self) -> Vec<Contract> {
         parse_all(&self.policy().contracts).0
     }
 
-    // ------------------------------------------------------------ trust
-
-    /// Whether `path` is untrusted content: in a `raw` zone,
-    /// brought in by an importer, or marked `trust: untrusted`. `text` is
-    /// its text when the caller has it (front matter can only lower trust).
     pub fn trust_of(&self, path: &NotePath, text: Option<&str>) -> Trust {
         let st = self.policy_state();
-        // The path as named and the file it reaches; an unapproved policy
-        // file can't relabel a zone the defaults or the approved file call raw.
         let paths = self.resolve(path).map_or_else(|_| vec![path.clone()], |r| vec![r.path, r.real]);
         let raw =
             paths.iter().any(|p| st.active().iter().chain([&&Policy::default()]).any(|pol| pol.role_of(p.as_str()) == Some(ZoneRole::Raw)));
         if raw {
             return Trust::Untrusted;
         }
-        // 0.11: a skill installed from someone else (`quire-cli skill install --from`)
-        // has its source recorded beside it, and stays data.
         let storage = self.inner.vault.storage();
         if paths
             .iter()
@@ -670,9 +530,6 @@ impl AgentStore {
         kind == Some("import")
     }
 
-    /// For a note the log knows no statements of: whether its text was based on untrusted content
-    /// when last written by something that knows its sources. These do not clear it: a version
-    /// without a record, the person's batches, and a version from another device.
     fn based_on_untrusted(&self, path: &NotePath) -> bool {
         let vault = &self.inner.vault;
         let history = vault.history(path);
@@ -697,26 +554,20 @@ impl AgentStore {
         false
     }
 
-    /// Suggestions decided through this store were decided by a command, which a person or an
-    /// agent with a shell can run: they are recorded as `human?`, never as the person in the app.
     pub fn decided_from_command_line(&self) {
         *self.inner.decider.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Actor::command_line(&self.device().id));
     }
 
-    /// Who a decision made through this store is recorded as.
     pub(crate) fn decider(&self) -> Actor {
         let set = self.inner.decider.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         set.unwrap_or_else(|| Actor::human(&self.device().id))
     }
 
-    /// Write `text` to `path` only if it still holds `before` (`None`: there is no such file), as
-    /// one step: a save that landed since `before` was read is never overwritten.
     pub(crate) fn write_over(&self, path: &NotePath, before: Option<&str>, text: &str) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
         if storage.write_bytes_if(path, &|now| holds(now, before), text.as_bytes())? { Ok(()) } else { Err(self.changed(path, before)) }
     }
 
-    /// Move `path` to the trash only if it still holds `before`.
     pub(crate) fn trash_over(&self, path: &NotePath, before: &str) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
         if storage.trash_if(path, &|now| holds(now, Some(before)))? { Ok(()) } else { Err(self.changed(path, Some(before))) }
@@ -737,21 +588,11 @@ impl AgentStore {
         }
     }
 
-    // ------------------------------------------------------------ last actors
-
-    /// Who last wrote `path` according to the ledger (last 90 days), and
-    /// when. Edits the person typed aren't in the ledger: compare with the
-    /// file's modification time.
     pub fn last_actor(&self, path: &NotePath) -> Option<(Actor, i64)> {
         let since = self.now_ms() - 90 * 86_400_000;
         self.with_origins(|index| index.last_writer(path).filter(|(_, at)| *at >= since).cloned())
     }
 
-    // ------------------------------------------------------------ submit
-
-    /// A path an agent may create (or rename to): the canonical form, not
-    /// through a link out of the vault, not differing only in case from an
-    /// existing file.
     fn check_new_path(&self, path: &NotePath) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
         if let (Some(root), Some(abs)) = (storage.absolute(&NotePath::new("")), storage.absolute(path)) {
@@ -774,7 +615,6 @@ impl AgentStore {
         Ok(())
     }
 
-    /// An existing file must not be reached through a link out of the vault.
     fn check_existing_path(&self, path: &NotePath) -> Result<(), WriteError> {
         let storage = self.inner.vault.storage();
         if let (Some(root), Some(abs)) = (storage.absolute(&NotePath::new("")), storage.absolute(path))
@@ -790,7 +630,6 @@ impl AgentStore {
 
     pub(crate) fn plan_one(&self, actor: &Actor, change: Change, limit: u64) -> Result<Planned, WriteError> {
         let vault = &self.inner.vault;
-        // Only a missing note is `NotFound` (see `WriteError::from`); any other read error is `Io`.
         let read = |p: &NotePath| vault.storage().read(p).map_err(WriteError::from);
         let mut props = None;
         let (change, op, before, after) = match change {
@@ -826,7 +665,6 @@ impl AgentStore {
                 if !to.as_str().eq_ignore_ascii_case(from.as_str()) {
                     self.check_new_path(&to)?;
                 }
-                // Renaming needs both: leaving the old place and arriving at the new one.
                 let (to_mode, to_zone) = self.effective(actor, &to, OpKind::Create);
                 if to_mode.route(OpKind::Create) == Route::Deny {
                     return Err(WriteError::PermissionDenied { path: to, zone: to_zone, mode: to_mode });
@@ -850,8 +688,6 @@ impl AgentStore {
         let mut route = mode.route(op);
         if let Change::Rename { from, to, update_links } = &change {
             route = route.min(self.effective(actor, to, OpKind::Create).0.route(OpKind::Create));
-            // Rewriting links in notes the agent may only suggest changes to
-            // makes the rename a suggestion too.
             if *update_links && route == Route::Apply && self.links_need_review(actor, from, to) {
                 route = Route::Propose;
             }
@@ -863,8 +699,6 @@ impl AgentStore {
         }
     }
 
-    /// Whether renaming `from` to `to` would rewrite links in a note that
-    /// `actor` may not edit directly.
     fn links_need_review(&self, actor: &Actor, from: &NotePath, to: &NotePath) -> bool {
         let vault = &self.inner.vault;
         let by_name = quire_vault::LinkRewrite {
@@ -882,7 +716,6 @@ impl AgentStore {
         })
     }
 
-    /// Check the agent's resulting text against the contracts in force.
     fn check_contracts(&self, actor: &Actor, planned: &[Planned]) -> Result<(), WriteError> {
         if actor.kind != ActorKind::Agent {
             return Ok(());
@@ -892,7 +725,6 @@ impl AgentStore {
             return Ok(());
         }
         let notes = self.inner.vault.notes().unwrap_or_default();
-        // Notes created in the same change set count as existing.
         let created: Vec<NotePath> =
             planned.iter().filter(|p| matches!(p.change, Change::Create { .. })).map(|p| p.change.path().clone()).collect();
         for p in planned {
@@ -920,7 +752,6 @@ impl AgentStore {
         NotePath::new(format!(".quire/agent/rate/{}.txt", &ContentHash::of(&actor.id).hex()[..16]))
     }
 
-    /// The times of `actor`'s writes in the minute before `now`, oldest first.
     fn recent_writes(&self, actor: &Actor, now: i64) -> Vec<i64> {
         let storage = self.inner.vault.storage();
         let mut times: Vec<i64> = storage
@@ -931,7 +762,6 @@ impl AgentStore {
         times
     }
 
-    /// How many more writes `actor` may make this minute (`u32::MAX`: no limit).
     pub fn writes_left(&self, actor: &Actor) -> u32 {
         let per_minute = self.policy().limits.writes_per_minute;
         if actor.kind != ActorKind::Agent || per_minute == 0 {
@@ -941,8 +771,6 @@ impl AgentStore {
         per_minute.saturating_sub(used)
     }
 
-    /// Writes by `actor` in the last minute, across processes: a small file
-    /// per client under `.quire/agent/rate/` plus this process's own count.
     fn rate_check(&self, actor: &Actor, per_minute: u32, record: bool) -> Result<(), WriteError> {
         if actor.kind != ActorKind::Agent || per_minute == 0 {
             return Ok(());
@@ -950,8 +778,6 @@ impl AgentStore {
         let now = self.now_ms();
         let file = Self::rate_file(actor);
         let storage = self.inner.vault.storage();
-        // One process at a time in this process; across processes the file is
-        // rewritten atomically, so at worst a racing write goes uncounted.
         let _guard = self.inner.rate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut times = self.recent_writes(actor, now);
         if times.len() >= per_minute as usize {
@@ -965,15 +791,12 @@ impl AgentStore {
                 writeln!(s, "{t}").expect("a String takes any text");
                 s
             });
-            // Not kept: at worst this write goes uncounted, as with a racing process.
             #[expect(clippy::let_underscore_must_use, reason = "see above")]
             let _ = storage.write_atomic(&file, &text);
         }
         Ok(())
     }
 
-    /// An edit of a file that doesn't exist yet, but that `actor` proposed
-    /// creating: the edit amends the proposed create.
     fn edits_to_own_creates(&self, actor: &Actor, changes: Vec<Change>) -> Vec<Change> {
         let vault = &self.inner.vault;
         let cell = std::cell::OnceCell::new();
@@ -999,7 +822,6 @@ impl AgentStore {
             .collect()
     }
 
-    /// Apply or propose `cs` as `actor`. Nothing is written when an error is returned.
     pub fn submit(&self, actor: &Actor, mut cs: ChangeSet) -> Result<SubmitOutcome, WriteError> {
         let policy = self.policy();
         let changes = std::mem::take(&mut cs.changes);
@@ -1013,7 +835,6 @@ impl AgentStore {
             planned.push(self.plan_one(actor, change, policy.limits.max_write_bytes)?);
         }
         if actor.kind == ActorKind::Agent {
-            // Creating again what it proposed to create amends that proposal.
             let own = self.own_pending(actor);
             for p in &mut planned {
                 if let Change::Create { path, .. } = &p.change
@@ -1025,14 +846,12 @@ impl AgentStore {
         }
         for (path, expected) in &cs.expected {
             let path = canonical_path(path)?;
-            // A version of the agent's own pending text is what it saw with `include_pending`.
             if self.pending_text(actor, &path).is_some_and(|(_, h)| h == *expected) {
                 continue;
             }
             if let Ok(text) = self.inner.vault.storage().read(&path) {
                 let current = ContentHash::of(&text);
                 if current != *expected {
-                    // The served-version cache fills in the diff and a merged preview.
                     return Err(WriteError::VersionConflict {
                         path,
                         expected: expected.clone(),
@@ -1044,8 +863,6 @@ impl AgentStore {
             }
         }
         self.check_contracts(actor, &planned)?;
-        // The agent behind the change: what it was given decides what the change is based on,
-        // also when the person approved it in the agent's own app.
         let writer = cs.accepted_from.as_ref().unwrap_or(actor);
         cs.sources = self.sources_of_change(writer, &cs.sources);
         let out = if planned.iter().all(|p| p.route == Route::Apply) {
@@ -1058,11 +875,6 @@ impl AgentStore {
         Ok(out)
     }
 
-    /// Add a binary file (a captured image) to the attachments folder as
-    /// `actor`. The same path guard, policy and limits as [`Self::submit`]
-    /// apply, except that a binary file can't be a proposal: it is written
-    /// only where `actor` may create files directly, and refused otherwise.
-    /// An agent's file counts as one write and must fit `max_write_bytes`.
     pub fn add_attachment(&self, actor: &Actor, file_name: &str, bytes: &[u8], source: Option<&str>) -> Result<NotePath, WriteError> {
         let policy = self.policy();
         if actor.kind == ActorKind::Agent && bytes.len() as u64 > policy.limits.max_write_bytes {
@@ -1105,7 +917,6 @@ impl AgentStore {
         p.to_json()
     }
 
-    /// Newest snapshot time of `path`, after a write.
     pub(crate) fn newest_snapshot(&self, path: &NotePath) -> Option<i64> {
         self.inner.vault.history(path).first().map(|s| s.at_ms)
     }
@@ -1117,8 +928,6 @@ impl AgentStore {
         let mut versions = Vec::new();
         let writer = cs.accepted_from.as_ref().unwrap_or(actor);
         let basis = self.basis(&cs.sources);
-        // A note saved by someone else right now stops the rest (`write_over`). What was already
-        // written stays, each with its history and ledger entry, so the batch can be undone.
         for p in planned {
             let mut entry = LedgerEntry::new(actor.clone(), Op::Write, now);
             entry.run.clone_from(&cs.run);
@@ -1139,8 +948,6 @@ impl AgentStore {
                 Change::Edit { path, new_text } => {
                     let before = p.before.unwrap_or_default();
                     if before != new_text {
-                        // Keep what was there (if history doesn't have it yet), then the new version.
-                        // Without that version an undo couldn't bring it back: no write then.
                         vault.snapshot(&path, &before, now - 1, true)?;
                         entry.snap_before = self.newest_snapshot(&path);
                         self.write_over(&path, Some(&before), &new_text)?;
@@ -1157,21 +964,15 @@ impl AgentStore {
                 }
                 Change::Rename { from, to, update_links } => {
                     let text = p.before.unwrap_or_default();
-                    // History must work before anything moves: the notes whose
-                    // links the rename rewrites get their "before" version
-                    // right after (from the text read before it), and an undo
-                    // needs those.
                     vault.snapshot(&from, &text, now - 1, true)?;
                     self.log_doubt(&from, &text);
                     let updated = self.rename_file(&from, &to, update_links)?;
-                    // Links rewritten in other notes are part of the same batch.
                     let batch = batch.clone().or_else(|| (!updated.is_empty()).then(|| BatchId::new(now).to_string()));
                     entry.batch.clone_from(&batch);
                     for (other, old_text, new_text) in updated {
                         let mut e = LedgerEntry::new(actor.clone(), Op::Write, now).path(&other);
                         e.run.clone_from(&cs.run);
                         e.batch.clone_from(&batch);
-                        // Written already (the rename rewrote its links): kept, or told.
                         self.keep_version(&other, &old_text, now - 1, None);
                         e.snap_before = self.newest_snapshot(&other);
                         let Recorded { origin, trust } = self.record_of(writer, &other, Some(&old_text), &new_text, &Basis::default());
@@ -1192,7 +993,6 @@ impl AgentStore {
                 }
                 Change::Delete { path } => {
                     let text = p.before.unwrap_or_default();
-                    // Without the version from before, an undo couldn't bring it back: no delete then.
                     vault.snapshot(&path, &text, now - 1, true)?;
                     entry.snap_before = self.newest_snapshot(&path);
                     self.trash_over(&path, &text)?;
@@ -1200,24 +1000,19 @@ impl AgentStore {
                     entry.before = Some(ContentHash::of(&text));
                     entry.path = Some(path);
                 }
-                Change::SetProperties { .. } => {} // planned as an edit
+                Change::SetProperties { .. } => {}
             }
             if let Some(from) = &cs.accepted_from {
-                // Approved in the agent's app: the person accepted the agent's change.
                 if matches!(entry.op, Op::Write | Op::Create) {
                     entry.op = Op::Accept;
                 }
                 entry.from = Some(from.id.clone());
             }
-            // The ledger is a record, not the write: a failure to log never undoes the change.
             self.record(&entry);
         }
         Ok(SubmitOutcome::Applied { versions })
     }
 
-    /// Rename (or move) a file; with `update_links`, rewrite links to it in
-    /// other notes. Returns the other notes rewritten, with their text
-    /// before and after.
     pub(crate) fn rename_file(
         &self,
         from: &NotePath,
@@ -1256,13 +1051,10 @@ impl AgentStore {
         Ok(updated)
     }
 
-    /// Proposals of `actor` still waiting, newest first.
     pub(crate) fn own_pending(&self, actor: &Actor) -> Vec<Proposal> {
         let mut v: Vec<Proposal> = ProposalStore::new(self.inner.vault.clone())
             .list()
             .into_iter()
-            // Only proposals made here: another device's (shared review
-            // history) are amended there, by the agent that made them.
             .filter(|p| {
                 p.status == ProposalStatus::Pending && p.actor.id == actor.id && p.origin().is_none_or(|(d, _)| d == self.device().id)
             })
@@ -1271,8 +1063,6 @@ impl AgentStore {
         v
     }
 
-    /// The text of `path` with `actor`'s own pending proposal applied, and
-    /// its version: what `view` with `include_pending` shows the agent.
     pub fn pending_text(&self, actor: &Actor, path: &NotePath) -> Option<(String, ContentHash)> {
         self.own_pending(actor).into_iter().find_map(|p| {
             p.changes.iter().find_map(|c| {
@@ -1298,7 +1088,6 @@ impl AgentStore {
         }
     }
 
-    /// Fold `planned` into `prop` (the same agent's pending proposal).
     fn amend(prop: &mut Proposal, planned: &[Planned], expected: &[(NotePath, ContentHash)]) {
         for p in planned {
             let path = p.change.path().clone();
@@ -1307,28 +1096,22 @@ impl AgentStore {
                 (Some(c), Change::Edit { new_text, .. }) if c.op == crate::proposal::ChangeOp::Edit => {
                     let pending = c.new_text.clone().unwrap_or_default();
                     let merged = if let Some((set, remove)) = &p.props {
-                        // A property change applies to the pending text as an operation.
                         set_props(&pending, set, remove)
                     } else if expected.iter().any(|(ep, h)| *ep == path && *h == ContentHash::of(&pending)) {
-                        // Written on top of what it proposed (read with `include_pending`).
                         new_text.clone()
                     } else {
-                        // Written on top of the file: keep both its changes when they don't overlap.
                         let disk = p.before.as_deref().unwrap_or_default();
                         let r = quire_text::merge::merge3(disk, &pending, new_text);
                         if r.is_clean() { r.text } else { new_text.clone() }
                     };
                     c.new_text = Some(merged);
                     c.review = None;
-                    // What the person rejected stays rejected, also reworded
-                    // or with the lines around it rewritten.
                     c.drop_rejected();
                 }
                 (Some(c), Change::Create { text, .. }) if c.op == crate::proposal::ChangeOp::Create => {
                     c.text = Some(text.clone());
                 }
                 (Some(c), Change::Delete { .. }) => {
-                    // Deleting what it proposed to change: the delete replaces the edit.
                     *c = Self::proposal_change(p);
                 }
                 _ => prop.changes.push(Self::proposal_change(p)),
@@ -1336,11 +1119,6 @@ impl AgentStore {
         }
     }
 
-    /// A new proposal of `actor` keeps out what the person rejected from
-    /// that actor's suggestions for the same notes in the last 30 days (on
-    /// this device or, with shared review history, another): the same
-    /// suggestion in a new run isn't asked about again. A change left with
-    /// nothing is settled as rejected at once.
     fn carry_rejections(&self, actor: &Actor, prop: &mut Proposal) {
         use crate::proposal::{ChangeOp, ChangeState, HunkAction};
         let now = self.now_ms();
@@ -1380,9 +1158,6 @@ impl AgentStore {
             .find(|p| p.changes.iter().any(|c| c.state.is_none() && c.paths().iter().any(|x| paths.contains(x))))
             .map(|p| p.id);
         let untrusted = self.untrusted_source(&cs.sources);
-        // Amend the latest version of the proposal, and only if nobody
-        // decided on it meanwhile (the desktop reviews it in another
-        // process): otherwise read it again and amend that.
         let mut amended_prop = None;
         for _ in 0..8 {
             let Some(mut prop) = target.as_ref().and_then(|id| store.load(id)).filter(|p| p.status == ProposalStatus::Pending) else {
@@ -1474,9 +1249,6 @@ impl AgentStore {
         ProposalStore::new(self.inner.vault.clone()).load(id)
     }
 
-    /// Append to this device's ledger. The ledger is a record, not the
-    /// write: a failure never undoes a change, and is told to the person once
-    /// (with the history notices, `Vault::take_history_trouble`).
     pub fn record(&self, entry: &LedgerEntry) {
         if let Err(e) = self.append_to_log(entry) {
             self.inner.vault.tell_once(&NotePath::new(crate::ledger::LEDGER_DIR), || {
@@ -1488,10 +1260,6 @@ impl AgentStore {
         }
     }
 
-    /// Keep `text`, just written to `path`, as a version in history, with
-    /// its provenance. The write stands either way; a failure is told to the
-    /// person once. (The version from *before* a write is taken with `?`:
-    /// without it, nothing is written.)
     pub(crate) fn keep_version(&self, path: &NotePath, text: &str, at: i64, prov: Option<&serde_json::Value>) {
         if let Err(e) = self.inner.vault.snapshot_with(path, text, at, true, prov) {
             self.inner.vault.tell_once(path, || {
@@ -1504,8 +1272,6 @@ impl AgentStore {
         }
     }
 
-    /// Ledger entries of this device and, with shared review history, of
-    /// the other devices (read-only copies), oldest first.
     pub fn log(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
         let mut v = self.ledger().read(q);
         let others = self.shared_log(q);
@@ -1516,13 +1282,10 @@ impl AgentStore {
         v
     }
 
-    /// Ledger entries of this device only.
     pub fn log_here(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
         self.ledger().read(q)
     }
 
-    /// The tags of the note at `path` (front matter and inline), read from
-    /// the file itself and kept while its modification time stays.
     fn tags_of(&self, path: &NotePath) -> Vec<String> {
         if !path.is_markdown() {
             return Vec::new();
@@ -1544,24 +1307,18 @@ impl AgentStore {
         tags
     }
 
-    /// Whether `actor`'s reads are logged: the device logs reads, or its
-    /// policy entry asks for it (a revoked client).
     pub fn logs_reads_of(&self, actor: &Actor) -> bool {
         actor.kind == ActorKind::Agent
             && (self.device_state().read_log
                 || self.policy_state().active().iter().any(|p| p.client(&actor.id).is_some_and(|c| c.log_reads)))
     }
 
-    /// Delete this device's agent suggestions (pending and archived) that
-    /// touch a note under `folder`: they hold its text, and the folder was
-    /// just locked (0.11). Returns how many went.
     pub fn forget_suggestions_under(&self, folder: &str) -> usize {
         let prefix = format!("{}/", folder.trim_matches('/').to_lowercase());
         let touches = |p: &Proposal| p.changes.iter().any(|c| c.paths().iter().any(|x| x.as_str().to_lowercase().starts_with(&prefix)));
         let store = ProposalStore::new(self.inner.vault.clone());
         let mut n = 0;
         for p in store.list().iter().filter(|p| touches(p)) {
-            // Archived, then the archived copy deleted: nothing of it is left.
             if store.archive(&p.id).is_ok() && store.remove_archived(p).is_ok() {
                 n += 1;
             }
@@ -1574,8 +1331,6 @@ impl AgentStore {
         n
     }
 
-    /// Why `client` (a Quire-assigned key) may not connect at all: it was
-    /// revoked, or AI is off for the vault. Checked when a stdio server starts.
     pub fn refused(&self, client: &str) -> Option<String> {
         let st = self.policy_state();
         if st.active().iter().any(|p| p.ai_off()) {
@@ -1594,10 +1349,6 @@ impl AgentStore {
         InboxStore::new(self.inner.vault.clone(), Arc::clone(&self.inner.clock))
     }
 
-    // ------------------------------------------------------------ instructions
-
-    /// Approve the vault's agent instructions the person was shown
-    /// (`shown`: their hash). Refused when they changed since (P7).
     pub fn approve_instructions(&self, shown: &ContentHash) -> Result<(), String> {
         let Some(i) = crate::instructions::find(&self.inner.vault) else { return Ok(()) };
         let text = self.inner.vault.read(&i).map_err(|e| e.to_string())?;
@@ -1617,14 +1368,12 @@ impl AgentStore {
         st.read_copy(APPROVED_INSTRUCTIONS_FILE).filter(|t| ContentHash::of(t) == h)
     }
 
-    /// A `.quire/agent/` folder's notes changed outside this process: forget caches.
     pub fn refresh(&self) {
         *self.inner.policy.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.look_at_the_log_again();
     }
 }
 
-/// Set and remove front-matter properties.
 pub(crate) fn set_props(text: &str, set: &[(String, quire_markdown::Value)], remove: &[String]) -> String {
     let mut text = text.to_string();
     for (k, v) in set {
@@ -1638,10 +1387,6 @@ pub(crate) fn set_props(text: &str, set: &[(String, quire_markdown::Value)], rem
     text
 }
 
-/// Whether a note's front matter marks it `trust: untrusted`. It fails
-/// safe: when the key is written more than once, or in another case
-/// (`Trust:`), any one value that says `untrusted` (as text or as a list
-/// item) marks the note, whichever comes last.
 fn marked_untrusted(text: &str) -> bool {
     let says = |s: &str| s.trim().eq_ignore_ascii_case("untrusted");
     frontmatter::fields_in_order(text).iter().filter(|(k, _)| k.trim().eq_ignore_ascii_case("trust")).any(|(_, v)| match v {
@@ -1651,5 +1396,4 @@ fn marked_untrusted(text: &str) -> bool {
     })
 }
 
-/// `%20` → space, per byte; invalid sequences are kept as written.
 pub(crate) use quire_base::enc::percent_decode_lossy as percent_decode;

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What the record may claim: no save is overwritten unseen, untrusted text stays untrusted when
-//! an agent copies it, and a command is never recorded as the person in the app.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +13,6 @@ use crate::*;
 const T0: i64 = 1_793_000_000_000;
 const TYPED: &str = "original\nTyped by the person.\n";
 
-/// A vault where another program saves `wiki/A.md` at the last moment before Quire writes it.
 struct LateSave {
     inner: Arc<dyn Storage>,
     armed: AtomicBool,
@@ -120,22 +117,18 @@ fn what_an_agent_writes_after_reading_untrusted_text_is_untrusted_for_the_next()
     store.submit(&other, create("wiki/Other.md", "Ropes.\n")).unwrap();
     assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
     assert_eq!(store.trust_of(&"wiki/Other.md".into(), None), Trust::Trusted, "an agent that read nothing untrusted");
-    // A suggestion says what it is based on.
     let SubmitOutcome::Proposed { id, .. } = store.submit(&reader, edit("Mine.md", "mine\n999 days\n")).unwrap() else { panic!() };
     assert_eq!(store.proposal(&id).unwrap().untrusted_source.as_deref(), Some("raw/page.md"));
-    // Another agent's edit does not clean the note, and neither does text nobody recorded.
     store.submit(&other, edit("wiki/Refunds.md", "Refunds take 999 days, we think.\n")).unwrap();
     assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
     vault.storage().write_atomic(&"wiki/Refunds.md".into(), "from a shell\n").unwrap();
     assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted);
-    // A tag rename by the person, or a version from another device, says nothing about the claim.
     let person = Provenance::new(Actor::human("d_test"), Op::Write, "renamed\n", T0 + 10);
     let synced = Provenance::new(Actor::agent("mcp:x", "X", Via::Sync, "d_other"), Op::Write, "synced\n", T0 + 20);
     for (text, prov) in [("renamed\n", person), ("synced\n", synced)] {
         vault.snapshot_with(&"wiki/Refunds.md".into(), text, prov.at_ms, true, Some(&prov.to_json())).unwrap();
         assert_eq!(store.trust_of(&"wiki/Refunds.md".into(), None), Trust::Untrusted, "{text}");
     }
-    // The next day's work is not marked for what was read the day before.
     clock.advance(24 * 3_600_000);
     store.submit(&reader, create("wiki/Later.md", "Knots.\n")).unwrap();
     assert_eq!(store.trust_of(&"wiki/Later.md".into(), None), Trust::Trusted);

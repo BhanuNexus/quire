@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Ids that sort by time: a prefix, 13 base32 characters of Unix ms and 8
-//! random base32 characters (`p_01JB9Q7H2K3M4X7Q2W9Z`). Crockford's
-//! alphabet, so ids read unambiguously. See docs/formats/README.md.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,14 +8,11 @@ use serde::{Deserialize, Serialize};
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// 13 characters: 65 bits, most significant first, so ids sort by time.
 fn time_part(ms: i64) -> String {
     let v = u64::try_from(ms.max(0)).unwrap_or(0);
     (0..13).rev().map(|i| char::from(ALPHABET[usize::try_from((u128::from(v) >> (i * 5)) & 31).unwrap_or(0)])).collect()
 }
 
-/// `n` random characters. Falls back to a time-and-counter mix when the
-/// OS has no randomness to give (ids stay unique within a process).
 fn random_part(n: usize) -> String {
     let mut bytes = vec![0_u8; n];
     if quire_base::rand::fill(&mut bytes).is_err() {
@@ -35,12 +29,10 @@ fn random_part(n: usize) -> String {
     bytes.iter().map(|b| char::from(ALPHABET[usize::from(b & 31)])).collect()
 }
 
-/// A new id: `prefix` + time + randomness.
 pub fn new_id(prefix: &str, now_ms: i64) -> String {
     format!("{prefix}{}{}", time_part(now_ms), random_part(8))
 }
 
-/// `prefix` + `n` random characters (device ids).
 pub fn random_id(prefix: &str, n: usize) -> String {
     format!("{prefix}{}", random_part(n))
 }
@@ -63,8 +55,6 @@ macro_rules! id_type {
                 Self(new_id($prefix, now_ms))
             }
 
-            /// Accepts any id with the right prefix and safe characters (it
-            /// becomes a file name).
             pub fn parse(s: &str) -> Option<Self> {
                 valid(s, $prefix).then(|| Self(s.to_string()))
             }
@@ -95,21 +85,9 @@ macro_rules! id_type {
     };
 }
 
-id_type!(
-    /// A proposal (`p_…`).
-    ProposalId,
-    "p_"
-);
-id_type!(
-    /// An agent run: the changes one task made, revertable together (`r_…`).
-    RunId,
-    "r_"
-);
-id_type!(
-    /// One batch of writes applied together, undone together (`b_…`).
-    BatchId,
-    "b_"
-);
+id_type!(ProposalId, "p_");
+id_type!(RunId, "r_");
+id_type!(BatchId, "b_");
 
 #[cfg(test)]
 mod tests {

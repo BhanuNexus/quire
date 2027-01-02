@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The ledger: one JSON line per agent event.
-//!
-//! Per device and month, at `.quire/agent/ledger/<device-id>/<yyyy-mm>.jsonl`
-//! (`docs/design/0.9.md` §A.1, docs/formats/ledger.md). Appends lock the file; readers
-//! skip lines they can't parse or that have a newer `v`. With shared review
-//! history on, other devices' ledgers arrive read-only under
-//! `.quire/shared/agent/ledger/` ([`crate::shared`]).
 
 use quire_vault::{ContentHash, NotePath, Vault};
 use serde::{Deserialize, Serialize};
@@ -21,20 +14,17 @@ pub const LEDGER_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerEntry {
     pub v: u32,
-    /// Unix ms.
     pub at: i64,
     pub actor: Actor,
     pub op: Op,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<NotePath>,
-    /// New path of a rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<NotePath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<ContentHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<ContentHash>,
-    /// History snapshot times (Unix ms) holding the before and after text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snap_before: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,10 +35,8 @@ pub struct LedgerEntry {
     pub run: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
-    /// Shared by every entry of one batch (undone together).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
-    /// For `accept` and `reject`: the actor id of the agent whose suggestion it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(flatten)]
@@ -87,19 +75,15 @@ impl LedgerEntry {
     }
 }
 
-/// Which entries to read.
 #[derive(Debug, Clone, Default)]
 pub struct LedgerQuery {
-    /// Unix ms; entries at or after it.
     pub since: Option<i64>,
-    /// Actor id (`mcp:claude-code`).
     pub actor: Option<String>,
     pub run: Option<RunId>,
 }
 
 const READS_DIR: &str = ".quire/agent/reads";
 
-/// The ledger of one device.
 #[derive(Clone)]
 pub struct Ledger {
     vault: Vault,
@@ -129,7 +113,6 @@ impl Ledger {
         format!("{READS_DIR}/{}", self.device)
     }
 
-    /// Append one entry (one locked write of one line).
     pub fn append(&self, entry: &LedgerEntry) -> Result<(), String> {
         let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
         let folder = if entry.op == Op::Read { self.reads_folder() } else { self.folder() };
@@ -137,10 +120,6 @@ impl Ledger {
         self.vault.storage().append_line(&file, &line).map_err(|e| e.to_string())
     }
 
-    /// Drop `read` events older than `before` (Unix ms) from the months
-    /// before the current one (nothing appends to those any more). Other
-    /// lines, including ones this version can't read, are kept as they are.
-    /// Returns how many lines were dropped.
     pub fn prune_reads(&self, before: i64, now_ms: i64) -> usize {
         self.drop_reads(&self.folder(), before, &month_of(now_ms)) + self.drop_reads(&self.reads_folder(), before, &month_of(now_ms))
     }
@@ -194,16 +173,12 @@ impl Ledger {
         Some((rest.lines().filter_map(parse_line).collect(), end))
     }
 
-    /// The ledger files and when they last changed (to notice new entries
-    /// from other processes).
     pub(crate) fn stamp(&self) -> LogStamp {
         let mut files = self.vault.storage().list_under(&self.folder()).unwrap_or_default();
         files.sort();
         files.into_iter().map(|f| (f.clone(), self.vault.storage().modified(&f).ok())).collect()
     }
 
-    /// Matching entries, oldest first. Unreadable lines and lines from a
-    /// newer version are skipped (and stay in the file).
     pub fn read(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
         let mut all = Self::read_folder(&self.vault, &self.folder(), q);
         all.extend(self.read_reads(q));
@@ -215,8 +190,6 @@ impl Ledger {
         Self::read_folder(&self.vault, &self.reads_folder(), q)
     }
 
-    /// Matching entries of the month files in `folder` (one device's
-    /// ledger, here or a shared copy), oldest first.
     pub(crate) fn read_folder(vault: &Vault, folder: &str, q: &LedgerQuery) -> Vec<LedgerEntry> {
         let since_month = q.since.map(month_of);
         let mut files = vault.storage().list_under(folder).unwrap_or_default();
@@ -244,13 +217,12 @@ mod tests {
         let v = Vault::in_memory(&[]);
         let l = Ledger::new(v.clone(), "d_1");
         let agent = Actor::agent("mcp:claude-code", "Claude Code", crate::Via::McpStdio, "d_1");
-        let oct = 1_793_000_000_000; // 2026-10-26
+        let oct = 1_793_000_000_000;
         let nov = oct + 10 * 86_400_000;
         let mut e = LedgerEntry::new(agent, Op::Write, oct).path(&"A.md".into());
         e.after = Some(ContentHash::of("x"));
         l.append(&e).unwrap();
         l.append(&LedgerEntry::new(Actor::human("d_1"), Op::Accept, nov)).unwrap();
-        // A newer version's line and a torn line are skipped, not fatal.
         let file = NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(nov)));
         v.storage().append_line(&file, r#"{"v":2,"at":1,"op":"teleport"}"#).unwrap();
         v.storage().append_line(&file, r#"{"v":1,"at":"#).unwrap();
@@ -262,7 +234,6 @@ mod tests {
         assert_eq!(v.storage().list_under(&format!("{LEDGER_DIR}/d_1")).unwrap().len(), 2, "one file per month");
         let line = v.storage().read(&NotePath::new(format!("{LEDGER_DIR}/d_1/{}.jsonl", month_of(oct)))).unwrap();
         assert!(line.starts_with(r#"{"v":1,"at":1793000000000,"actor":{"kind":"agent""#), "{line}");
-        // Reads older than 30 days go; everything else stays.
         let agent = Actor::agent("mcp:x", "X", crate::Via::McpStdio, "d_1");
         l.append(&LedgerEntry::new(agent, Op::Read, oct + 1).path(&"A.md".into())).unwrap();
         assert_eq!(l.prune_reads(oct + 2, nov + 40 * 86_400_000), 1);

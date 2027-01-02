@@ -1,58 +1,33 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Zones and modes: what an agent may do where (`docs/design/0.9.md` §A.2,
-//! docs/formats/policy.md).
-//!
-//! `.quire/shared/agent-policy.toml` maps folders to roles and modes. The
-//! most specific zone wins, then hard rules cap it (`.quire/**` is denied;
-//! agent instructions, skills and templates are suggestions only), then the
-//! client's grant (stdio without `--allow-write` reads only).
-//!
-//! A client's entry in `[clients]` can cap its mode (`default`) and give it
-//! its own zones; a client that only reported its name (no Quire-assigned
-//! key) can be narrowed by its entry but never widened. A policy file changed
-//! outside Quire on this device only narrows what was approved before
-//! (`AgentStore` and [`crate::approval`]).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-/// Where the vault's agent policy lives.
 pub const POLICY_PATH: &str = ".quire/shared/agent-policy.toml";
 pub const POLICY_FORMAT: u32 = 1;
 
-/// What an agent may do in a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
-    /// Not even listed or read.
     Deny,
     Read,
-    /// Writes become proposals for the person to review.
     Propose,
-    /// New files are written directly; changes to existing ones are refused.
     CreateOnly,
-    /// Writes apply directly (and can be undone).
     Direct,
 }
 
-/// What a zone is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ZoneRole {
-    /// Agent-owned (`wiki/`).
     Agent,
-    /// Sources kept as captured (`raw/`); untrusted.
     Raw,
-    /// The person's notes.
     Human,
-    /// Hidden from agents.
     Private,
 }
 
-/// The kind of operation a mode is checked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpKind {
     Read,
@@ -69,21 +44,17 @@ impl OpKind {
     }
 }
 
-/// What happens to an operation, from most to least restrictive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Route {
     Deny,
-    /// A change to an existing file in a create-only zone.
     Immutable,
     Propose,
     Apply,
 }
 
 impl Mode {
-    /// Every mode, from most to least restrictive.
     pub const ALL: [Self; 5] = [Self::Deny, Self::Read, Self::Propose, Self::CreateOnly, Self::Direct];
 
-    /// The word used in the policy file.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Deny => "deny",
@@ -98,7 +69,6 @@ impl Mode {
         Self::ALL.into_iter().find(|m| m.as_str() == s)
     }
 
-    /// Plain words for the UI: "suggest changes".
     pub const fn describe(self) -> &'static str {
         match self {
             Self::Deny => "not see it",
@@ -132,7 +102,6 @@ impl ZoneRole {
         }
     }
 
-    /// The UI's name for the role (Settings → Agents).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Agent => "Agent-owned",
@@ -142,7 +111,6 @@ impl ZoneRole {
         }
     }
 
-    /// The mode a zone of this role gets unless the file says otherwise.
     pub const fn default_mode(self) -> Mode {
         match self {
             Self::Agent => Mode::Direct,
@@ -155,7 +123,6 @@ impl ZoneRole {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
-    /// A folder prefix (`wiki/`), a file, or a glob with `*` and `**`.
     pub path: String,
     pub role: ZoneRole,
     pub mode: Mode,
@@ -186,26 +153,18 @@ impl Default for Limits {
     }
 }
 
-/// Per-client settings, keyed by the Quire-assigned client key.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientPolicy {
     pub default: Option<Mode>,
     pub zones: BTreeMap<String, Mode>,
     pub approve_in_client: bool,
-    /// Revoked in Settings → Agents → Connections (0.11): denied every path,
-    /// and a stdio server for this key refuses to start.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub revoked: bool,
-    /// Record this client's reads in the ledger even when the device
-    /// doesn't log reads (set on revoke, so a comeback is visible).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub log_reads: bool,
-    /// Only notes carrying one of these tags (0.11, Bear-style). Absent: no
-    /// tag limit. With `allow_folders`, a note in either passes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_tags: Option<Vec<String>>,
-    /// Only notes under one of these folders (0.11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_folders: Option<Vec<String>>,
     #[serde(flatten)]
@@ -213,13 +172,10 @@ pub struct ClientPolicy {
 }
 
 impl ClientPolicy {
-    /// Whether this client is limited to chosen tags or folders.
     pub const fn limited(&self) -> bool {
         self.allow_tags.is_some() || self.allow_folders.is_some()
     }
 
-    /// Whether a note at `path` with `tags` is inside this client's allow
-    /// lists (always, when it has none). `#work/q4` counts as `work`.
     pub fn allows(&self, path: &str, tags: &[String]) -> bool {
         if !self.limited() {
             return true;
@@ -248,8 +204,6 @@ impl ClientPolicy {
     }
 }
 
-/// The vault's AI switch (0.11): `ai = "off"` blocks every agent and every
-/// AI provider for this vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AiSwitch {
@@ -267,10 +221,8 @@ pub struct Policy {
     pub zones: Vec<Zone>,
     pub limits: Limits,
     pub clients: BTreeMap<String, ClientPolicy>,
-    /// Write contracts, kept as written until they are typed.
     #[serde(rename = "contract")]
     pub contracts: Vec<toml::Table>,
-    /// "AI off" for this vault (0.11).
     #[serde(skip_serializing_if = "is_on")]
     pub ai: AiSwitch,
     #[serde(flatten)]
@@ -278,8 +230,6 @@ pub struct Policy {
 }
 
 impl Default for Policy {
-    /// The policy of a vault without a policy file: agents write directly in
-    /// `wiki/`, may add files to `raw/`, and suggest changes everywhere else.
     fn default() -> Self {
         let zone = |path: &str, role, mode| Zone { path: path.into(), role, mode, other: toml::Table::new() };
         Self {
@@ -300,17 +250,13 @@ fn is_on(a: &AiSwitch) -> bool {
     *a == AiSwitch::On
 }
 
-/// A hard rule that applies whatever the policy says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardRule {
-    /// `.quire/**`: never readable or writable by agents.
     AppData,
-    /// Agent instructions, skills and templates: suggestions only.
     Instructions,
 }
 
 impl HardRule {
-    /// The most an agent may do under this rule.
     pub const fn cap(self) -> Mode {
         match self {
             Self::AppData => Mode::Deny,
@@ -319,10 +265,7 @@ impl HardRule {
     }
 }
 
-/// The hard rule for a (canonical) vault path, if any. `templates` is the
-/// vault's templates folder.
 pub fn hard_rule(path: &str, templates: &str) -> Option<HardRule> {
-    // ASCII text lower-cases the same either way, without a copy: the common case, asked about every note.
     if path.is_ascii() && templates.is_ascii() {
         let starts =
             |s: &str, prefix: &str| s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes());
@@ -360,60 +303,40 @@ impl Policy {
         toml::from_str(text).map_err(|e| e.to_string())
     }
 
-    /// Made by a newer Quire: read what we can, never rewrite.
     pub const fn is_newer(&self) -> bool {
         self.format > POLICY_FORMAT
     }
 
-    /// Whether AI is off for this vault.
     pub fn ai_off(&self) -> bool {
         self.ai == AiSwitch::Off
     }
 
-    /// The `[clients]` entry that governs `key`: its own, or for an
-    /// unverified client (`mcp:name?`) the entry of the name it reported.
     pub fn client(&self, key: &str) -> Option<&ClientPolicy> {
         self.clients.get(key).or_else(|| self.clients.get(key.strip_suffix('?')?))
     }
 
-    /// Whether `key` was revoked (unverified keys by the name they report).
     pub fn revoked(&self, key: &str) -> bool {
         self.client(key).is_some_and(|c| c.revoked)
     }
 
-    /// The zone that governs `path`: the longest literal prefix wins, and
-    /// at equal length a literal beats a glob.
     pub fn zone_for(&self, path: &str) -> Option<&Zone> {
         self.zones.iter().filter(|z| zone_matches(&z.path, path)).max_by_key(|z| specificity(&z.path))
     }
 
-    /// The mode the zones give `path` (no hard rules or grants).
     pub fn zone_mode(&self, path: &str) -> Mode {
         self.zone_for(path).map_or(self.default, |z| z.mode)
     }
 
-    /// The zone role of `path` (`None`: the vault default, the person's notes).
     pub fn role_of(&self, path: &str) -> Option<ZoneRole> {
         self.zone_for(path).map(|z| z.role)
     }
 
-    /// The modes that limit `client` on `path`, with where each comes from
-    /// (a zone's path, `default`, or `<key> (client)`). The most restrictive
-    /// one for the operation applies.
-    ///
-    /// A client entry's own zone wins over the vault's zone when it is at
-    /// least as specific; otherwise the vault's zone applies, capped by the
-    /// entry's `default`. For an `unverified` client (it only reported its
-    /// name) the entry can narrow but never widen.
     pub fn modes_for(&self, client: Option<&str>, unverified: bool, path: &str) -> Vec<(Mode, String)> {
         let mut out = Vec::new();
         self.modes_for_each(client, unverified, path, &mut |m, why| out.push((m, why())));
         out
     }
 
-    /// [`Self::modes_for`] without building the labels: `out` gets each mode
-    /// and a function that names where it comes from, called only by a
-    /// caller that reports it (a listing asks about every note and never does).
     pub fn modes_for_each(&self, client: Option<&str>, unverified: bool, path: &str, out: &mut dyn FnMut(Mode, &dyn Fn() -> String)) {
         let vault_zone = self.zone_for(path);
         let vault = |out: &mut dyn FnMut(Mode, &dyn Fn() -> String)| match vault_zone {
@@ -439,8 +362,6 @@ impl Policy {
         }
     }
 
-    /// One sentence for Settings → Agents: "Agents can write directly in
-    /// wiki/ and add new notes in raw/; elsewhere they can suggest changes."
     pub fn sentence(&self) -> String {
         let mut by_mode: Vec<(Mode, Vec<String>)> = Vec::new();
         for z in &self.zones {
@@ -489,7 +410,6 @@ impl Policy {
     }
 }
 
-/// Restrictiveness order of modes, least first.
 pub const fn rank(m: Mode) -> u8 {
     match m {
         Mode::Deny => 0,
@@ -500,19 +420,15 @@ pub const fn rank(m: Mode) -> u8 {
     }
 }
 
-/// The most restrictive of `modes` for `op`; at equal outcome the narrower
-/// mode is reported (a read-only grant reads as `read`).
 pub fn strictest(modes: impl IntoIterator<Item = (Mode, String)>, op: OpKind) -> (Mode, String) {
     modes.into_iter().min_by_key(|(m, _)| (m.route(op), rank(*m))).unwrap_or((Mode::Deny, String::new()))
 }
 
-/// A way `new` gives agents more than `old`, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Widening {
     pub what: String,
 }
 
-/// A path inside what `pattern` covers, for comparing policies.
 fn probe_path(pattern: &str) -> String {
     let p = pattern.trim_start_matches("./");
     let p = p.replace("**", "a").replace(['*', '?'], "x");
@@ -526,8 +442,6 @@ fn probe_path(pattern: &str) -> String {
     }
 }
 
-/// Every way `new` lets an agent (any client) do more than `old`: modes per
-/// zone and operation, limits, and approval in the agent's app.
 pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
     let mut paths: Vec<String> = vec!["Note.md".into()];
     for z in old.zones.iter().chain(&new.zones) {
@@ -561,8 +475,6 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
             }
         }
     }
-    // Roles decide trust labels: a zone that marks sources untrusted (raw)
-    // or hides notes (private) losing that role gives agents more (P7, P8).
     for path in &paths {
         let (was, now) = (old.role_of(path), new.role_of(path));
         if let Some(r @ (ZoneRole::Raw | ZoneRole::Private)) = was
@@ -593,7 +505,6 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
             out.push(Widening { what: format!("Agent {k} could apply changes after approval in its own app") });
         }
     }
-    // 0.11: AI off, revoked clients, allow lists.
     if old.ai_off() && !new.ai_off() {
         out.push(Widening { what: "AI would be turned back on for this vault".into() });
     }
@@ -614,7 +525,6 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
                 (norm(&c.allow_tags), norm(&c.allow_folders))
             };
             let ((old_tags, old_folders), (new_tags, new_folders)) = (lists(o), lists(n));
-            // Wider: a limit dropped, or a list gained an entry.
             let gained = |a: &Option<std::collections::BTreeSet<String>>, b: &Option<std::collections::BTreeSet<String>>| match (a, b) {
                 (Some(a), Some(b)) => !b.is_subset(a),
                 (None, Some(b)) => !b.is_empty(),
@@ -628,7 +538,6 @@ pub fn widenings(old: &Policy, new: &Policy) -> Vec<Widening> {
     out
 }
 
-/// The stricter of two policies' limits.
 pub fn stricter_limits(a: &Limits, b: &Limits) -> Limits {
     Limits {
         writes_per_minute: a.writes_per_minute.min(b.writes_per_minute),
@@ -639,7 +548,6 @@ pub fn stricter_limits(a: &Limits, b: &Limits) -> Limits {
     }
 }
 
-/// Whether `path` is inside the zone (or contract folder) `pattern`.
 pub fn path_in_zone(pattern: &str, path: &str) -> bool {
     zone_matches(pattern, path)
 }
@@ -648,36 +556,27 @@ const fn is_glob(c: char) -> bool {
     matches!(c, '*' | '?' | '[')
 }
 
-/// (literal prefix length, is a literal).
 fn specificity(pattern: &str) -> (usize, bool) {
     let literal = pattern.find(is_glob).unwrap_or(pattern.len());
     (literal, literal == pattern.len())
 }
 
-/// Case-insensitive: a zone written `Wiki/` also covers `wiki/` on
-/// case-insensitive file systems, the safe direction for deny zones.
 fn zone_matches(pattern: &str, path: &str) -> bool {
-    // ASCII text is already NFC and lower-cases the same either way: compare without a copy (a
-    // listing asks about every note).
     let pattern_lit = pattern.trim_start_matches("./");
     if pattern_lit.is_ascii() && path.is_ascii() && !pattern_lit.contains(is_glob) {
         let (p, path) = (pattern_lit.as_bytes(), path.as_bytes());
         let starts = path.len() >= p.len() && path[..p.len()].eq_ignore_ascii_case(p);
         return if p.ends_with(b"/") { starts } else { starts && (path.len() == p.len() || path[p.len()] == b'/') };
     }
-    // NFC as well: a zone written in one Unicode form covers paths in the other.
     let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
     let (p, path) = (fold(pattern.trim_start_matches("./")), fold(path));
     if !p.contains(is_glob) {
         return if p.ends_with('/') { path.starts_with(&p) } else { path == p || path.starts_with(&format!("{p}/")) };
     }
-    // A glob ending in `/` covers everything below what it matches.
     let p = if p.ends_with('/') { format!("{p}**") } else { p };
     glob_match(&p.split('/').collect::<Vec<_>>(), &path.split('/').collect::<Vec<_>>())
 }
 
-/// Segment-wise glob: `**` matches any number of segments, `*` and `?`
-/// match within a segment.
 fn glob_match(pat: &[&str], segs: &[&str]) -> bool {
     match pat.split_first() {
         None => segs.is_empty(),
@@ -861,8 +760,6 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
         assert_eq!(hard_rule("wiki/x.md", "Templates"), None);
     }
 
-    /// TOML nested 100,000 deep: arrays, inline tables, and a mix.
-    /// The ASCII shortcuts of `hard_rule` and `zone_matches` answer as the Unicode path does.
     #[test]
     fn ascii_shortcuts_agree_with_the_unicode_path() {
         let slow_rule = |path: &str, templates: &str| {
@@ -925,7 +822,6 @@ zones = { "wiki/" = "direct", "notes/" = "direct" }
         ]
     }
 
-    /// A policy file nested 100,000 deep is an error, not a stack overflow.
     #[test]
     fn policy_toml_nested_100000_deep_is_refused_without_overflowing_the_stack() {
         std::thread::Builder::new()

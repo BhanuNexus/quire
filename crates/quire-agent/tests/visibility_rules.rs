@@ -1,29 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Which notes an agent may read, as one list of rules, checked against `AgentStore::effective_mode`
-//! (`docs/design/0.14-agent-tools.md` §6, the first risk: a note that `Visibility` shows and
-//! `effective` hides is a leak). Written before the step that adds the type (the first build step).
-//!
-//! It checks a small reference of the rules written here, in the test, against `effective_mode`
-//! over generated vaults and policies. That makes the reference the executable statement of the
-//! rules, and it proves the rules below are the whole of what `effective_mode` does for a read, for
-//! the inputs the generator covers. `quire_agent::Visibility` is a second implementation of
-//! [`ReadRules`], and the same cases run through it: against the reference and against
-//! `effective_mode` directly, with the locked folders given up front and found lazily.
-//!
-//! What the generator covers: hidden folders; encrypted files and key files; a locked folder
-//! (a key file in the folder or above it); `deny`, `read` and `direct` zones as folder prefixes
-//! and one glob, most specific wins (a file with no zones keeps the default `wiki/` and `raw/`);
-//! the policy default (including `deny`); `ai = "off"`; a revoked client; a client's folder and
-//! tag allow list (front matter tags, with `work/q4` counting as `work`); a client's own zones and
-//! `default`; the client verified (`--client`) or unverified (a reported name: its own zones can
-//! narrow but never widen); and a policy file the person has not approved on top of the one they
-//! did (both apply, the stricter wins). What it does not cover: links (they need a real folder;
-//! `a_note_below_a_symlinked_folder_is_hidden` checks `Visibility` on one), a grant cap (it
-//! narrows writes, never reads), and notes whose tags changed on disk but are not indexed yet.
-//!
-//! [`equal_fingerprints_give_equal_answers`]: over random policies, two callers whose
-//! `Visibility::fingerprint` is equal get the same answer for every path.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -38,7 +14,6 @@ use std::fmt::Write as _;
 use quire_agent::{Actor, AgentStore, DeviceInfo, FixedClock, Mode, OpKind, Via, Visibility};
 use quire_vault::{NotePath, Vault};
 
-/// A deterministic generator: the same cases on every run.
 struct Rng(u64);
 
 impl Rng {
@@ -80,34 +55,23 @@ const FOLDERS: &[&str] = &[
 ];
 const TAGS: &[&str] = &["work", "work/q4", "home", "plan", "Work"];
 const MODES: &[&str] = &["deny", "read", "propose", "direct"];
-/// Zone patterns the generator draws from: folder prefixes and one glob each of two shapes.
 const PATTERNS: &[&str] = &["Private/", "Work/", "Work/Public/", "Projects/", "Journal/", "Arch/", "**/secret-*.md", "Notes/*.log"];
 const ALLOW_FOLDERS: &[&str] = &["Work/", "Projects", "wiki/", "Notes/"];
 
-/// A generated vault, its policy and what the rules say about each of its paths.
 struct Case {
-    /// Every path the case asks about, with its tags (front matter).
     paths: Vec<(String, Vec<String>)>,
-    /// The vault's files, with their text.
     files: Vec<(String, String)>,
-    /// The policy files: the first is approved on this device, a second (if any) is written after
-    /// it without approval.
     policies: Vec<String>,
     rules: Rules,
 }
 
-/// The reference: every way a read can be denied, written out once.
 struct Rules {
-    /// The policies in force: an unapproved file and the approved one both apply.
     policies: Vec<PolicyRules>,
-    /// Folders that hold a key file, as the vault's files say.
     key_folders: Vec<String>,
 }
 
-/// A client's own `default` and zones.
 type Entry = (Option<Mode>, Vec<(String, Mode)>);
 
-/// What one policy file says about reads.
 #[derive(Clone)]
 struct PolicyRules {
     ai_off: bool,
@@ -116,11 +80,9 @@ struct PolicyRules {
     zones: Vec<(String, Mode)>,
     allow_folders: Option<Vec<String>>,
     allow_tags: Option<Vec<String>>,
-    /// The client's own entry: its `default` and its zones (sorted by pattern, as TOML keeps them).
     entry: Option<Entry>,
 }
 
-/// What a set of rules says about a path: the reference ([`Rules`]) and `Visibility`.
 trait ReadRules {
     fn allows(&self, path: &str, tags: &[String]) -> bool;
 }
@@ -141,14 +103,11 @@ fn mode(name: &str) -> Mode {
     }
 }
 
-/// The lowercase literal part of a zone pattern (up to its first glob character) and whether the
-/// whole pattern is literal: the order in which zones compete.
 fn specificity(pattern: &str) -> (usize, bool) {
     let literal = pattern.find(['*', '?', '[']).unwrap_or(pattern.len());
     (literal, literal == pattern.len())
 }
 
-/// Segment-wise glob over lowercase text: `**` matches any number of segments, `*` any part of one.
 fn glob(pat: &[&str], segs: &[&str]) -> bool {
     fn seg(p: &[u8], s: &[u8]) -> bool {
         match p.split_first() {
@@ -181,15 +140,11 @@ fn has_tag(tags: &[String], want: &str) -> bool {
     })
 }
 
-/// The zone among `zones` that governs `path`: the longest literal prefix, a literal before a glob,
-/// the later one at a tie (`max_by_key`).
 fn governing<'a>(zones: &'a [(String, Mode)], path: &str) -> Option<&'a (String, Mode)> {
     zones.iter().filter(|(p, _)| zone_matches(p, path)).max_by_key(|(p, _)| specificity(&p.to_lowercase()))
 }
 
 impl PolicyRules {
-    /// Whether this policy lets the client read `path`; `unverified`: the client only reported its
-    /// name, so its own zones can narrow but never widen.
     fn allows(&self, path: &str, tags: &[String], unverified: bool) -> bool {
         if self.ai_off || self.revoked {
             return false;
@@ -206,7 +161,6 @@ impl PolicyRules {
         let modes: Vec<Mode> = match &self.entry {
             None => vec![vault_mode],
             Some((default, own)) => match governing(own, path) {
-                // A verified client's own zone wins when it is at least as specific.
                 Some((p, m))
                     if !unverified && vault.is_none_or(|(v, _)| specificity(&p.to_lowercase()) >= specificity(&v.to_lowercase())) =>
                 {
@@ -228,15 +182,12 @@ impl Rules {
     fn allows_as(&self, path: &str, tags: &[String], unverified: bool) -> bool {
         let segs: Vec<&str> = path.split('/').collect();
         let (name, folders) = segs.split_last().map(|(n, f)| (*n, f)).unwrap();
-        // Hidden folders, and `.quire` with them.
         if folders.iter().any(|s| s.starts_with('.')) {
             return false;
         }
-        // Encrypted files and key files, anywhere.
         if name.to_lowercase().ends_with(".qenc") || name == "quire-lock.json" || name == "quire-lock.unlocking.json" {
             return false;
         }
-        // A locked folder: a key file in the file's folder or in one above it.
         let mut prefix = String::new();
         for seg in folders {
             prefix.push_str(seg);
@@ -249,7 +200,6 @@ impl Rules {
     }
 }
 
-/// The reference for one client: verified or not.
 struct As<'a>(&'a Rules, bool);
 
 impl ReadRules for As<'_> {
@@ -258,7 +208,6 @@ impl ReadRules for As<'_> {
     }
 }
 
-/// One generated policy file and what it says.
 fn generate_policy(rng: &mut Rng) -> (String, PolicyRules) {
     let default = *rng.pick(&["read", "read", "propose", "direct", "deny"]);
     let mut zones: Vec<(String, Mode)> = Vec::new();
@@ -278,7 +227,6 @@ fn generate_policy(rng: &mut Rng) -> (String, PolicyRules) {
         write!(policy, "[[zone]]\npath = \"{pattern}\"\nrole = \"agent\"\nmode = \"{m}\"\n").expect("a String takes any text");
         zones.push((pattern.to_string(), mode(m)));
     }
-    // A policy file without `[[zone]]` tables keeps the default zones (`Policy::default`).
     if zones.is_empty() {
         zones = vec![("wiki/".into(), Mode::Direct), ("raw/".into(), Mode::CreateOnly)];
     }
@@ -286,7 +234,6 @@ fn generate_policy(rng: &mut Rng) -> (String, PolicyRules) {
     let allow_folders: Option<Vec<String>> =
         rng.chance(35).then(|| (0..=rng.below(2)).map(|_| (*rng.pick(ALLOW_FOLDERS)).to_string()).collect());
     let allow_tags: Option<Vec<String>> = rng.chance(35).then(|| vec![(*rng.pick(&["work", "plan", "#home"])).to_string()]);
-    // The client's own default and zones.
     let own_default = rng.chance(20).then(|| *rng.pick(MODES));
     let mut own_zones: BTreeMap<String, &str> = BTreeMap::new();
     if rng.chance(40) {
@@ -329,7 +276,6 @@ fn generate(rng: &mut Rng) -> Case {
         let folder = *rng.pick(FOLDERS);
         let at = |name: String| if folder.is_empty() { name } else { format!("{folder}/{name}") };
         match rng.below(10) {
-            // A key file: the folder is locked (a folder inside a hidden one is not a locked folder).
             0 if !folder.is_empty() && !key_folders.iter().any(|k| k == folder) => {
                 let name = if rng.chance(30) { "quire-lock.unlocking.json" } else { "quire-lock.json" };
                 files.push((at(name.to_string()), "{}".into()));
@@ -350,13 +296,11 @@ fn generate(rng: &mut Rng) -> Case {
             }
         }
     }
-    // A note that does not exist, to be asked about as well.
     paths.push(("Work/missing.md".into(), Vec::new()));
     paths.extend(files.iter().filter(|(p, _)| p.contains("quire-lock")).map(|(p, _)| (p.clone(), Vec::new())));
 
     let (first, first_rules) = generate_policy(rng);
     let (mut policies, mut rules) = (vec![first], vec![first_rules]);
-    // A policy file changed outside Quire and not approved here: it and the approved one both apply.
     if rng.chance(25) {
         let (second, second_rules) = generate_policy(rng);
         policies.push(second);
@@ -365,16 +309,11 @@ fn generate(rng: &mut Rng) -> Case {
     Case { paths, files, policies, rules: Rules { policies: rules, key_folders } }
 }
 
-/// The policies as the case has them (the first approved, a second written after it without
-/// approval), on a store over the generated vault.
 fn store(case: &Case, state: &std::path::Path) -> AgentStore {
     store_with(case, &case.policies, state)
 }
 
-/// [`store`] with other policy files.
 fn store_with(case: &Case, policies: &[String], state: &std::path::Path) -> AgentStore {
-    // Key files last, the deepest first: the in-memory storage refuses plain writes into a folder
-    // once it is locked.
     let mut files: Vec<(&str, &str)> = case.files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     files.sort_by_key(|(p, _)| {
         let key = p.rsplit('/').next().is_some_and(|n| n.starts_with("quire-lock"));
@@ -391,8 +330,6 @@ fn store_with(case: &Case, policies: &[String], state: &std::path::Path) -> Agen
 }
 
 #[cfg(unix)]
-/// [`store_with`] for a vault on disk in `dir`, with `linked` (a folder of the case) made a
-/// symlink to a copy of itself: its notes are reached only through the link.
 fn store_on_disk(case: &Case, policy: &str, dir: &std::path::Path, linked: Option<&str>) -> AgentStore {
     let root = dir.join("vault");
     for (p, t) in &case.files {
@@ -411,7 +348,6 @@ fn store_on_disk(case: &Case, policy: &str, dir: &std::path::Path, linked: Optio
     store
 }
 
-/// Every folder the generator can use: what a listing would hand `AgentStore::visibility`.
 fn all_folders() -> impl Iterator<Item = &'static str> {
     FOLDERS.iter().copied()
 }
@@ -424,7 +360,6 @@ fn the_read_rules_are_what_effective_mode_does() {
     for case_no in 0..200 {
         let case = generate(&mut rng);
         let store = store(&case, state.path());
-        // Verified (`--client probe`) or unverified (it reported the name "probe").
         let unverified = rng.chance(50);
         let actor = if unverified {
             Actor::unverified_agent("mcp:probe", "probe", Via::McpStdio, "d_rules")
@@ -435,7 +370,6 @@ fn the_read_rules_are_what_effective_mode_does() {
         unverified_cases += usize::from(unverified);
         let reference = As(&case.rules, unverified);
         let policy = case.policies.join("--- (not approved above, approved below)\n");
-        // The locked folders checked up front, and found as paths are asked about.
         let eager = store.visibility(&actor, all_folders());
         let lazy = store.visibility(&actor, []);
         for (path, tags) in &case.paths {
@@ -468,13 +402,10 @@ fn the_read_rules_are_what_effective_mode_does() {
             hidden += usize::from(!got);
         }
     }
-    // The generator must reach both answers often, and each kind of case, or the test proves nothing.
     assert!(shown > checked / 10 && hidden > checked / 10, "{checked} paths: {shown} readable, {hidden} hidden");
     assert!(unapproved > 20 && unverified_cases > 50, "{unapproved} cases with an unapproved policy, {unverified_cases} unverified");
 }
 
-/// The same policy with every mode that does not hide a note changed for another one that does
-/// not: the read answers stay, so the fingerprint must too.
 fn other_writes(policy: &str) -> String {
     policy
         .lines()
@@ -494,10 +425,6 @@ fn other_writes(policy: &str) -> String {
         + "\n"
 }
 
-/// `docs/design/0.14-agent-tools.md` §6, the first risk: two callers with equal fingerprints get
-/// equal answers for every path. Over random policies, variants that change only write modes, two
-/// clients (one with an entry in the policy, verified and unverified, one without), policies not
-/// approved on top of approved ones, and the vaults' locked folders.
 #[test]
 fn equal_fingerprints_give_equal_answers() {
     let state = tempfile::tempdir().unwrap();
@@ -508,7 +435,6 @@ fn equal_fingerprints_give_equal_answers() {
         Actor::agent("mcp:other", "other", Via::McpStdio, "d_rules"),
     ];
     let cases: Vec<Case> = (0..80).map(|_| generate(&mut rng)).collect();
-    // Every path any case asks about, with its tags: each fingerprint group answers all of them.
     let mut probes: Vec<(String, Vec<String>)> = cases.iter().flat_map(|c| c.paths.iter().cloned()).collect();
     probes.sort();
     probes.dedup();
@@ -537,16 +463,10 @@ fn equal_fingerprints_give_equal_answers() {
             }
         }
     }
-    // Write-only variants and clients without an entry must share fingerprints often, and
-    // different read rules must not all collapse into one.
     assert!(shared > 100, "only {shared} callers shared a fingerprint");
     assert!(groups.len() > 60, "only {} fingerprints", groups.len());
 }
 
-/// Review B1 (`docs/design/0.14-agent-tools.md` §3.5): a folder another handle on the vault locks
-/// (another process: only its key file appears) is hidden from this store's next `Visibility` at
-/// once, the folders inside it too, with no event and nothing rebuilt; the value made before keeps
-/// its answers for the rest of its call; unlocking shows the notes again.
 #[test]
 fn a_folder_locked_by_another_handle_hides_from_the_next_visibility() {
     let dir = tempfile::tempdir().unwrap();
@@ -570,15 +490,12 @@ fn a_folder_locked_by_another_handle_hides_from_the_next_visibility() {
     assert_ne!(before.fingerprint(), after.fingerprint(), "a lock changes the fingerprint");
     let lazy = store.visibility(&actor, []);
     assert_eq!(shown(&lazy), 1, "a folder not named up front is checked when a path in it is asked about");
-    // Being unlocked for good (the unlocking file) still hides it; gone, it shows again.
     std::fs::rename(root.join("Work/quire-lock.json"), root.join("Work/quire-lock.unlocking.json")).unwrap();
     assert_eq!(shown(&store.visibility(&actor, ["Work"])), 1);
     std::fs::remove_file(root.join("Work/quire-lock.unlocking.json")).unwrap();
     assert_eq!(shown(&store.visibility(&actor, ["Work"])), 3, "unlocked, they show again");
 }
 
-/// A note below a folder that is a symlink is hidden, wherever the link leads: the vault listing
-/// never yields one, so a path like it reached the index some other way.
 #[cfg(unix)]
 #[test]
 fn a_note_below_a_symlinked_folder_is_hidden() {
@@ -597,8 +514,6 @@ fn a_note_below_a_symlinked_folder_is_hidden() {
     }
 }
 
-/// A policy file that says exactly what `r` says (the default zones written out when it has no
-/// others).
 fn render(r: &PolicyRules) -> String {
     let mut t = format!("format = 1\ndefault = \"{}\"\n", r.default.as_str());
     if r.ai_off {
@@ -632,9 +547,6 @@ fn render(r: &PolicyRules) -> String {
     t
 }
 
-/// Variants of a policy that each change one rule `Visibility` must see: the allow lists, a
-/// revoke, "AI off", whether the default or the entry's default denies, whether a zone denies,
-/// which folder a zone covers, and the client's own zones.
 fn one_rule_changed(r: &PolicyRules) -> Vec<(&'static str, PolicyRules)> {
     let with = |f: &dyn Fn(&mut PolicyRules)| {
         let mut v = r.clone();
@@ -680,7 +592,6 @@ fn one_rule_changed(r: &PolicyRules) -> Vec<(&'static str, PolicyRules)> {
         (
             "a zone's path",
             with(&|v| {
-                // The same mode on another folder.
                 if let Some((p, _)) = v.zones.first_mut() {
                     *p = if p.as_str() == "Projects/" { "Journal/".into() } else { "Projects/".into() };
                 }
@@ -699,7 +610,6 @@ fn one_rule_changed(r: &PolicyRules) -> Vec<(&'static str, PolicyRules)> {
             with(&|v| {
                 entry(v);
                 if let Some((_, zones)) = &mut v.entry {
-                    // Add one, or flip whether the first denies (the pattern stays: only the mode differs).
                     match zones.first_mut() {
                         None => zones.push(("Work/".into(), Mode::Deny)),
                         Some((_, m)) => *m = if *m == Mode::Deny { Mode::Read } else { Mode::Deny },
@@ -710,10 +620,6 @@ fn one_rule_changed(r: &PolicyRules) -> Vec<(&'static str, PolicyRules)> {
     ]
 }
 
-/// The converse that matters for views keyed by the fingerprint: a change to any one rule that
-/// changes an answer changes the fingerprint (a rule left out of the fingerprint would let two
-/// callers who see different notes share a view). Each generated policy, each variant of it that
-/// changes one rule, and a folder locked meanwhile.
 #[cfg(unix)]
 #[test]
 fn a_rule_that_changes_an_answer_changes_the_fingerprint() {
@@ -730,11 +636,9 @@ fn a_rule_that_changes_an_answer_changes_the_fingerprint() {
             .into_iter()
             .map(|(what, r)| (what, store_with(&case, &[render(&r)], state.path()).visibility(&actor, all_folders())))
             .collect();
-        // A folder locked after the value was made: another `Visibility` sees it.
         let locked = store_with(&case, &[render(base_rules)], state.path());
         locked.vault().storage().write_atomic(&NotePath::new("Work/quire-lock.json"), "{}").unwrap();
         variants.push(("a locked folder", locked.visibility(&actor, all_folders())));
-        // A folder that is a symlink, against the same vault on disk without it.
         let (plain_dir, linked_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let on_disk = store_on_disk(&case, &render(base_rules), plain_dir.path(), None).visibility(&actor, all_folders());
         let linked = store_on_disk(&case, &render(base_rules), linked_dir.path(), Some("Projects")).visibility(&actor, all_folders());
@@ -758,7 +662,6 @@ fn a_rule_that_changes_an_answer_changes_the_fingerprint() {
             }
         }
     }
-    // Every kind of change must have changed answers in some case, or it was not tested.
     for what in [
         "allow_folders",
         "allow_tags",

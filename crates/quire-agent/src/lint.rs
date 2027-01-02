@@ -1,27 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Vault lint: deterministic checks over every note (`docs/design/0.9.md` §A.8).
-//!
-//! | Check | Finds | Quick fix |
-//! |---|---|---|
-//! | `broken-link` | links and embeds that don't resolve (case and accents ignored) | point at the closest name, or create the note |
-//! | `broken-block` | `[[Note#^id]]` where the block is missing | — |
-//! | `orphan` | notes with no links in or out (not daily notes, templates, sources) | — |
-//! | `missing-concept` | a missing note linked from 3 or more notes | create it |
-//! | `missing-property` | a note breaking a write contract's `required` | add the property |
-//! | `duplicate-title` | two or more notes with the same title | — |
-//! | `empty-note` | no words besides front matter | move to the trash |
-//! | `stale-index` | a zone's `index.md` lists missing pages or misses some | update the index |
-//!
-//! Each check is `on` (inbox and CLI), `warn` (CLI and the inbox's Checks
-//! list, not the badge) or `off`, in `vault.toml`'s `[lint]` table, which
-//! also takes folders to skip:
-//!
-//! ```toml
-//! [lint]
-//! exclude = ["Archive/"]
-//! orphan = "off"
-//! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -37,7 +15,6 @@ use crate::inbox::{InboxItem, LintCheck};
 use crate::policy::{Policy, ZoneRole};
 
 impl LintCheck {
-    /// The name used in `vault.toml` and the CLI.
     pub const fn name(self) -> &'static str {
         match self {
             Self::BrokenLink => "broken-link",
@@ -51,7 +28,6 @@ impl LintCheck {
         }
     }
 
-    /// A heading for a group of findings.
     pub const fn title(self) -> &'static str {
         match self {
             Self::BrokenLink => "Broken links",
@@ -81,13 +57,10 @@ pub enum Level {
     Off,
 }
 
-/// `vault.toml` `[lint]`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LintPrefs {
-    /// Folders (or globs) not checked.
     pub exclude: Vec<String>,
-    /// Check name → level.
     #[serde(flatten)]
     pub levels: BTreeMap<String, toml::Value>,
 }
@@ -111,7 +84,6 @@ impl LintPrefs {
     }
 }
 
-/// Lower case, accents dropped, `ß` → `ss`: how link targets are compared.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.nfkd() {
@@ -132,17 +104,14 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// A link as lint sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintLink {
     pub target: String,
     pub heading: Option<String>,
     pub embed: bool,
-    /// As written in the note (`[[Target]]`, `![[x.png]]`).
     pub source: String,
 }
 
-/// What lint needs from one note.
 #[derive(Debug, Clone)]
 pub struct LintNote {
     pub path: NotePath,
@@ -150,7 +119,6 @@ pub struct LintNote {
     pub aliases: Vec<String>,
     pub links: Vec<LintLink>,
     pub words: usize,
-    /// Block ids (`^id` at the end of a paragraph).
     pub blocks: HashSet<String>,
     pub properties: BTreeMap<String, Value>,
     pub text: String,
@@ -185,10 +153,8 @@ impl LintNote {
     }
 }
 
-/// Everything one lint run looks at.
 pub struct LintInput<'a> {
     pub notes: &'a [LintNote],
-    /// Files that aren't notes (images, PDFs), for embeds.
     pub files: &'a [NotePath],
     pub policy: &'a Policy,
     pub contracts: &'a [Contract],
@@ -197,7 +163,6 @@ pub struct LintInput<'a> {
     pub templates_folder: &'a str,
 }
 
-/// One problem found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub check: LintCheck,
@@ -212,7 +177,6 @@ impl Finding {
         InboxItem::Lint { check: self.check, path: self.path.clone(), detail: self.detail.clone(), fix: self.fix.clone() }
     }
 
-    /// Plain words for what the quick fix does.
     pub fn fix_label(&self) -> Option<&'static str> {
         self.fix.as_ref()?;
         Some(match self.check {
@@ -226,10 +190,8 @@ impl Finding {
     }
 }
 
-/// What a link points at.
 enum Target {
     Note(usize),
-    /// A file that isn't a note (an image, a PDF).
     File,
     Missing,
 }
@@ -257,7 +219,6 @@ impl Resolver {
         Self { by_path, by_name, files, file_names }
     }
 
-    /// What a link target names.
     fn resolve(&self, target: &str, from: usize) -> Target {
         let t = fold(target.trim().trim_end_matches(".md"));
         if t.is_empty() {
@@ -285,7 +246,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
-/// Run every check that isn't off.
 pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
     let LintInput { notes, files, policy, contracts, prefs, daily_folder, templates_folder } = *input;
     let res = Resolver::new(notes, files);
@@ -304,7 +264,6 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
 
     let mut in_links = vec![0_usize; notes.len()];
     let mut out_links = vec![0_usize; notes.len()];
-    // Missing targets → the notes that link to them.
     let mut missing: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
     for (i, n) in notes.iter().enumerate() {
         let mut broken: Vec<&LintLink> = Vec::new();
@@ -509,8 +468,6 @@ pub fn lint(input: &LintInput<'_>) -> Vec<Finding> {
     out
 }
 
-/// Findings as pretty JSON: `{"notes": n, "findings": [{check, level,
-/// path, detail, fix}]}` (`quire-cli lint --json`).
 pub fn to_json(findings: &[Finding], notes: usize) -> String {
     let list: Vec<serde_json::Value> = findings
         .iter()
@@ -527,7 +484,6 @@ pub fn to_json(findings: &[Finding], notes: usize) -> String {
     serde_json::to_string_pretty(&serde_json::json!({ "notes": notes, "findings": list })).unwrap_or_default()
 }
 
-/// The closest note name to a missing target (similarity ≥ 0.85).
 fn suggest(target: &str, names: &[(String, usize)], notes: &[LintNote]) -> Option<String> {
     let t = target.rsplit('/').next().unwrap_or(target);
     names
@@ -567,7 +523,6 @@ mod tests {
         f.iter().map(|f| format!("{} {}", f.check.name(), f.path)).collect()
     }
 
-    /// The fixture vault: each check fires exactly where expected.
     const VAULT: &[(&str, &str)] = &[
         ("Ropes.md", "# Ropes\nSee [[Rope Notes]] and [[Café]] and ![[pic.png]] and [[Rope Note]].\n"),
         ("Rope Notes.md", "# Rope Notes\nLinks to [[Ropes#^undo]] and [[Ropes]]. [[Gap]]\nUndo ^cheap\n"),
