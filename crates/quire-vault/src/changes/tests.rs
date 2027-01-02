@@ -15,8 +15,6 @@ fn np(s: &str) -> NotePath {
 
 const SEC: u64 = 1_000_000_000;
 
-/// A storage whose file times come from a clock the test moves (P10): each
-/// write takes the clock's time, as a disk does.
 #[derive(Default)]
 struct Fake {
     files: Mutex<BTreeMap<NotePath, (Vec<u8>, u64)>>,
@@ -39,16 +37,11 @@ impl Fake {
         self.now.fetch_add(ns, Ordering::SeqCst);
     }
 
-    /// A write, at the clock's time plus a nanosecond: two writes never
-    /// share a time, as on a disk with a fine clock. (On a coarse one, a
-    /// rename over a deleted file of the same size and time is found only
-    /// by verify; `docs/formats/manifest.md` says so.)
     fn put(&self, p: &str, bytes: &[u8]) {
         let t = self.now.fetch_add(1, Ordering::SeqCst) + 1;
         self.files.lock().unwrap().insert(np(p), (bytes.to_vec(), t));
     }
 
-    /// New bytes, the old time kept (a tool that restores times).
     fn put_keeping_time(&self, p: &str, bytes: &[u8]) {
         let mut files = self.files.lock().unwrap();
         let t = files.get(&np(p)).map_or(0, |(_, t)| *t);
@@ -110,19 +103,14 @@ impl Storage for Fake {
     }
 }
 
-/// What a [`Probe`] waits on: reads of `path` stop until `open` is set.
 type Gate = (NotePath, Arc<AtomicBool>, Arc<AtomicBool>);
 
-/// Another storage, with its reads counted (the "files opened" budget) and
-/// faults on demand: a failing listing, a failing read, a read that waits.
 struct Probe {
     inner: Arc<dyn Storage>,
     reads: AtomicUsize,
     fail_list: AtomicBool,
     fail_read: Mutex<Option<NotePath>>,
-    /// (path, reached, open): a read of `path` sets `reached` and waits for `open`.
     gate: Mutex<Option<Gate>>,
-    /// (reached, open): a listing, once made, sets `reached` and waits for `open`.
     list_gate: Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
 }
 
@@ -138,7 +126,6 @@ impl Probe {
         })
     }
 
-    /// Reads since the last call.
     fn reads(&self) -> usize {
         self.reads.swap(0, Ordering::SeqCst)
     }
@@ -208,19 +195,16 @@ fn vault_of(s: &Arc<impl Storage + 'static>) -> Vault {
     Vault::new(Arc::clone(s) as Arc<dyn Storage>)
 }
 
-/// Path → (size, hash) of the files there now.
 fn summary(m: &Manifest) -> BTreeMap<NotePath, (u64, FileHash)> {
     m.rows().into_iter().map(|r| (r.path, (r.size, r.hash))).collect()
 }
 
-/// What a manifest built from nothing over the same storage says.
 fn cold(storage: Arc<dyn Storage>) -> BTreeMap<NotePath, (u64, FileHash)> {
     let m = Manifest::open(&Vault::new(storage));
     m.verify().unwrap();
     summary(&m)
 }
 
-/// Far ahead of every file time, so nothing on a real disk counts as racy.
 fn later() -> Clock {
     Arc::new(|| SystemTime::now() + Duration::from_hours(1))
 }
@@ -241,12 +225,10 @@ fn a_scan_reads_only_what_changed() {
     assert_eq!(probe.reads(), 2);
     assert_eq!(m.get(&np("a.md")).unwrap().hash, FileHash::of(b"alpha"));
     assert!(!m.has(&np(".quire/hidden.json")), "hidden files are not in the manifest");
-    // Nothing changed: no file is opened.
     let g = m.generation();
     assert!(m.scan().unwrap().is_empty());
     assert_eq!(probe.reads(), 0);
     assert_eq!(m.generation(), g);
-    // An edit, a new file and a delete.
     fs.put("a.md", b"alpha two");
     fs.put("c.md", b"gamma");
     fs.del(&np("Projects/b.md"));
@@ -262,7 +244,6 @@ fn a_scan_reads_only_what_changed() {
     assert_eq!(since.len(), 3);
     assert!(since.iter().find(|r| r.path.as_str() == "Projects/b.md").unwrap().gone);
     assert_eq!(m.since(m.generation()).unwrap(), []);
-    // A file touched but not changed is read once, and is no change.
     fs.put("c.md", b"gamma");
     fs.tick(10 * SEC);
     assert!(m.scan().unwrap().is_empty());
@@ -277,14 +258,12 @@ fn an_edit_in_the_same_tick_is_found_by_the_next_scan_and_verify_finds_one_that_
     let probe = Probe::new(Arc::clone(&fs) as Arc<dyn Storage>);
     let m = Manifest::open_with_clock(&vault_of(&probe), fs.clock());
     fs.put("a.md", b"aaaa");
-    // Scanned in the tick it was written: racy.
     assert_eq!(m.scan().unwrap().changed.len(), 1);
     assert!(m.get(&np("a.md")).unwrap().is_racy());
     fs.put_keeping_time("a.md", b"bbbb");
     let d = m.scan().unwrap();
     assert_eq!(d.changed.len(), 1, "same size, same time, found because the row was racy");
     assert_eq!(d.changed[0].hash, FileHash::of(b"bbbb"));
-    // Within the window it stays racy; past it the row is trusted.
     fs.tick(SEC);
     assert!(m.scan().unwrap().is_empty());
     assert!(m.get(&np("a.md")).unwrap().is_racy());
@@ -292,11 +271,9 @@ fn an_edit_in_the_same_tick_is_found_by_the_next_scan_and_verify_finds_one_that_
     assert!(m.scan().unwrap().is_empty());
     assert!(!m.get(&np("a.md")).unwrap().is_racy());
     probe.reads();
-    // Now an edit that keeps size and time is not seen by a scan...
     fs.put_keeping_time("a.md", b"cccc");
     assert!(m.scan().unwrap().is_empty());
     assert_eq!(probe.reads(), 0);
-    // ...but by verify, which reads every file.
     fs.put("other.md", b"x");
     fs.tick(10 * SEC);
     let d = m.verify().unwrap();
@@ -348,7 +325,6 @@ fn one_unreadable_file_among_many_keeps_its_row_and_the_others_update() {
     let old = m.get(&np("n3.md")).unwrap();
     let changed = |d: &Delta| d.changed.iter().map(|r| r.path.to_string()).collect::<Vec<_>>();
     let fail = |p: Option<&str>| *probe.fail_read.lock().unwrap() = p.map(np);
-    // Every note changes, and n3.md can't be read (a share lock, `chmod 000`).
     for i in 0..10 {
         fs.put(&format!("n{i}.md"), b"two!");
     }
@@ -365,8 +341,6 @@ fn one_unreadable_file_among_many_keeps_its_row_and_the_others_update() {
     let kept = m.get(&np("n3.md")).unwrap();
     assert_eq!((kept.hash, kept.generation), (old.hash, old.generation), "the old row stays");
     assert!(kept.is_racy(), "tried again by the next scan");
-    // Readable again: found by the next scan. A new file that can't be
-    // read has no row yet.
     fs.put("later.md", b"later");
     fs.tick(10 * SEC);
     fail(Some("later.md"));
@@ -375,7 +349,6 @@ fn one_unreadable_file_among_many_keeps_its_row_and_the_others_update() {
     assert_eq!(d.unread.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["later.md"]);
     assert!(!m.has(&np("later.md")) && d.removed.is_empty());
     assert_eq!(*rx.try_recv().unwrap(), d);
-    // A scan whose only news is an unreadable file sends nothing.
     fail(Some("later.md"));
     let d = m.scan().unwrap();
     assert!(d.is_empty() && d.unread.len() == 1);
@@ -403,7 +376,6 @@ fn subscribers_get_each_scans_delta_and_a_dropped_one_is_forgotten() {
     let d = m.scan().unwrap();
     assert_eq!(*one.recv().unwrap(), d);
     assert_eq!(lock(&m.shared.subscribers).len(), 1);
-    // A clone shares the table and the subscribers.
     let c = m.clone();
     fs.put("c.md", b"c");
     fs.tick(10 * SEC);
@@ -427,7 +399,6 @@ fn own_writes_update_the_row_at_once_and_count_as_racy() {
     assert!(m.has(&np("new.md")), "listed before anyone else hears of it");
     let row = m.get(&np("new.md")).unwrap();
     assert!(row.is_racy() && row.generation == g + 1 && row.size == 3);
-    // The same bytes again: no new generation.
     m.note_written(&np("new.md"), b"new");
     assert_eq!(m.generation(), g + 1);
     fs.del(&np("a.md"));
@@ -436,7 +407,6 @@ fn own_writes_update_the_row_at_once_and_count_as_racy() {
     assert_eq!(m.generation(), g + 2);
     m.note_removed(&np("never-there.md"));
     assert_eq!(m.generation(), g + 2);
-    // The next scan reads the written file again and finds nothing new.
     fs.tick(10 * SEC);
     probe.reads();
     assert!(m.scan().unwrap().is_empty());
@@ -456,7 +426,6 @@ fn an_observed_change_reaches_subscribers_and_an_own_write_does_not() {
     m.scan().unwrap();
     let rx = m.subscribe();
     let g = m.generation();
-    // Another program changed a.md; sync reads it before any scan.
     fs.put("a.md", b"a, edited elsewhere");
     assert_eq!(m.observed(&np("a.md"), b"a, edited elsewhere"), FileHash::of(b"a, edited elsewhere"));
     let d = rx.try_recv().expect("an observed change is sent");
@@ -465,23 +434,19 @@ fn an_observed_change_reaches_subscribers_and_an_own_write_does_not() {
     assert!(d.removed.is_empty() && d.unread.is_empty());
     assert_eq!(m.get(&np("a.md")).unwrap().hash, FileHash::of(b"a, edited elsewhere"));
     assert_eq!(m.generation(), g + 1);
-    // The same bytes again, or bytes the row already has: nothing.
     m.observed(&np("a.md"), b"a, edited elsewhere");
     m.observed(&np("b.md"), b"b");
     assert!(rx.try_recv().is_err());
     assert_eq!(m.generation(), g + 1);
     assert!(!m.get(&np("b.md")).unwrap().is_racy(), "an observed match leaves the row alone");
-    // Our own write is not sent.
     fs.put("b.md", b"b, saved by us");
     m.note_written(&np("b.md"), b"b, saved by us");
     assert!(rx.try_recv().is_err(), "own writes are not sent");
-    // The next scan reads both again and sends nothing: no duplicate.
     fs.tick(10 * SEC);
     probe.reads();
     assert!(m.scan().unwrap().is_empty());
     assert_eq!(probe.reads(), 2);
     assert!(rx.try_recv().is_err(), "no duplicate");
-    // Observed while the table is held: queued, sent once applied.
     fs.put("c.md", b"c");
     {
         let _held = m.shared.table.read().unwrap();
@@ -505,7 +470,6 @@ fn own_writes_never_wait_for_the_table() {
     let m = Manifest::open_with_clock(&vault_of(&fs), fs.clock());
     let g = m.generation();
     {
-        // Something holds the table (as a flush encoding it would).
         let held = m.shared.table.read().unwrap();
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -514,7 +478,6 @@ fn own_writes_never_wait_for_the_table() {
                 m.note_written(&np("b.md"), b"b");
                 m.note_removed(&np("b.md"));
                 assert!(t.elapsed() < Duration::from_secs(1));
-                // Answered from the queue.
                 assert_eq!(m.get(&np("a.md")).unwrap().hash, FileHash::of(b"a"));
                 assert!(!m.has(&np("b.md")));
             })
@@ -524,7 +487,6 @@ fn own_writes_never_wait_for_the_table() {
         assert_eq!(held.generation, g, "nothing applied while held");
         assert_eq!(lock(&m.shared.pending).len(), 3);
     }
-    // Applied in order as soon as the table is free.
     assert_eq!(m.generation(), g + 3);
     assert!(lock(&m.shared.pending).is_empty());
     assert!(m.has(&np("a.md")) && !m.has(&np("b.md")));
@@ -550,7 +512,6 @@ fn an_own_write_during_a_scan_wins_until_the_next_scan() {
         while !reached.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        // The scan is reading a.md; our save of it and of a new note land now.
         let t = Instant::now();
         fs.put("a.md", b"saved");
         m.note_written(&np("a.md"), b"saved");
@@ -585,7 +546,6 @@ fn a_note_saved_while_the_scan_lists_is_not_taken_for_removed() {
         while !reached.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        // The listing is made without it; then it is saved, and a.md removed.
         fs.put("new.md", b"new");
         m.note_written(&np("new.md"), b"new");
         fs.del(&np("a.md"));
@@ -603,7 +563,6 @@ fn a_note_saved_while_the_scan_lists_is_not_taken_for_removed() {
     assert_eq!(summary(&m), cold(Arc::clone(&fs) as Arc<dyn Storage>));
 }
 
-/// xorshift64*: a seeded generator, so a failure names its seed (P10).
 struct Rng(u64);
 
 impl Rng {
@@ -619,12 +578,6 @@ impl Rng {
     }
 }
 
-/// Incremental equals rebuilt (`docs/design/0.14-architecture.md` §7 rule 4):
-/// after random creates, edits (some in the same tick as a scan, some
-/// keeping the size), renames, deletes, own writes, observed reads and
-/// scans, a scan gives the rows a manifest built from nothing gives, hash
-/// by hash; and the deltas subscribers got, with our own writes, add up to
-/// the same.
 #[test]
 fn after_random_changes_a_scan_equals_a_manifest_built_from_nothing() {
     let cases: u64 = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(200);
@@ -637,11 +590,9 @@ fn after_random_changes_a_scan_equals_a_manifest_built_from_nothing() {
         let names = ["a.md", "b.md", "c.md", "d/e.md", "d/f.md", "g/h/i.md", "pic.png", "Journal/x.md.qenc"];
         for _ in 0..60 {
             let p = np(names[rng.below(names.len() as u64) as usize]);
-            // Same size or not: one or two letters.
             let content = vec![b'a' + rng.below(3) as u8; 1 + rng.below(2) as usize];
             match rng.below(10) {
                 0..=1 => fs.put(p.as_str(), &content),
-                // Found by reading: its delta, not this call, tells `seen`.
                 2 => {
                     fs.put(p.as_str(), &content);
                     m.observed(&p, &content);
@@ -690,7 +641,6 @@ fn after_random_changes_a_scan_equals_a_manifest_built_from_nothing() {
         let want = cold(Arc::clone(&fs) as Arc<dyn Storage>);
         assert_eq!(summary(&m), want, "seed {seed}");
         assert_eq!(seen, want.iter().map(|(p, (_, h))| (p.clone(), *h)).collect(), "seed {seed}: deltas and own writes");
-        // Every row's time is the listing's after that scan, except racy ones.
         for r in m.rows() {
             assert!(r.is_racy() || r.mtime_ns != 0, "seed {seed}: {r:?}");
         }
@@ -750,8 +700,6 @@ fn on_disk_a_scan_with_nothing_changed_opens_no_file_and_the_table_survives_a_re
     assert!(!m.is_dirty());
     assert!(dir.path().join(CACHE_PATH).is_file());
     let (epoch, generation) = (m.epoch(), m.generation());
-    // The next start: loaded, nothing read, the same rows and generation,
-    // and a new epoch.
     let again = Manifest::open_with_clock(&vault_of(&probe), later());
     assert_eq!(again.generation(), generation);
     assert_ne!(again.epoch(), epoch);
@@ -786,14 +734,11 @@ fn every_open_has_a_new_epoch() {
     let a = Manifest::open_with_clock(&vault_of(&local), later());
     a.scan().unwrap();
     a.flush().unwrap();
-    // Two opens of the same file, as after a crash or in two processes:
-    // the same rows, never the same epoch.
     let (b, c) = (Manifest::open_with_clock(&vault_of(&local), later()), Manifest::open_with_clock(&vault_of(&local), later()));
     assert_eq!((b.generation(), c.generation()), (a.generation(), a.generation()));
     assert_eq!(b.rows(), a.rows());
     let epochs: HashSet<[u8; 16]> = [a.epoch(), b.epoch(), c.epoch()].into_iter().collect();
     assert_eq!(epochs.len(), 3);
-    // Built from nothing (no place on disk) too.
     let fs = Fake::new();
     assert_ne!(Manifest::open(&vault_of(&fs)).epoch(), Manifest::open(&vault_of(&fs)).epoch());
 }
@@ -807,7 +752,6 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
     }
     let probe = Probe::new(Arc::clone(&local) as Arc<dyn Storage>);
     let open = || Manifest::open_with_clock(&vault_of(&probe), later());
-    // Two processes on one vault, each with its own table.
     let a = open();
     a.scan().unwrap();
     a.flush().unwrap();
@@ -820,7 +764,7 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
     local.write_atomic(&np("n2.md"), "note 2 changed in a").unwrap();
     a.scan().unwrap();
     assert_eq!(probe.reads(), 2, "a reads what b changed and its own change, nothing else");
-    a.flush().unwrap(); // replaces b's file
+    a.flush().unwrap();
     let c = open();
     assert!(c.scan().unwrap().is_empty());
     assert_eq!(probe.reads(), 0);
@@ -831,7 +775,6 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
     probe.reads();
     let file = dir.path().join(CACHE_PATH);
     let good = std::fs::read(&file).unwrap();
-    // One flipped byte, a truncated file, no file: a cold build, the same rows.
     for damage in [0, 1, 2] {
         let mut bytes = good.clone();
         match damage {
@@ -851,7 +794,6 @@ fn a_second_process_replacing_the_file_costs_only_a_rescan() {
         assert_eq!(probe.reads(), 10);
         assert_eq!(summary(&d), truth);
     }
-    // Another vault's copy is not used.
     std::fs::write(&file, &good).unwrap();
     let other = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(other.path().join(".quire/cache")).unwrap();
@@ -925,7 +867,6 @@ fn the_body_round_trips_and_any_doubt_is_no_table() {
     let mut long = body.clone();
     long.push(0);
     assert!(decode(&long, &origin).is_none(), "bytes left over");
-    // The first row is `a.md`, a tombstone: its flags follow its path.
     let flags_at = 32 + 24 + 1 + "a.md".len();
     assert_eq!(body[flags_at], GONE);
     let mut flags = body.clone();
@@ -943,7 +884,6 @@ fn the_body_round_trips_and_any_doubt_is_no_table() {
             Row { path: np(path), size: 0, mtime_ns: 0, hash: FileHash([0; 32]), generation: 0, gone: false, racy: false },
         );
         let mut enc = encode(&b, &origin);
-        // Put the raw path back as written, bypassing NotePath's clean-up.
         let at = 32 + 24 + 1;
         enc.splice(at..at + np(path).as_str().len(), path.bytes());
         enc[at - 1] = path.len() as u8;
@@ -969,8 +909,6 @@ fn a_removed_notes_hash_leaves_no_trace_in_the_cache_file() {
     let holds = |h: FileHash| std::fs::read(&file).unwrap().windows(32).any(|w| w == h.0);
     let hashes = [FileHash::of(day.as_bytes()), FileHash::of(plan.as_bytes())];
     assert!(hashes.iter().all(|h| holds(*h)), "the live rows are there");
-    // One goes as a locking would take it (gone from the listing), one by
-    // our own removal.
     local.remove(&np("Journal/Day.md")).unwrap();
     local.remove(&np("Plan.md")).unwrap();
     m.note_removed(&np("Plan.md"));
@@ -983,15 +921,10 @@ fn a_removed_notes_hash_leaves_no_trace_in_the_cache_file() {
         assert!(!holds(h), "{h:?} is still in the cache file");
     }
     assert!(holds(FileHash::of(b"kept")));
-    // The tombstones themselves survive a restart.
     let again = Manifest::open_with_clock(&vault_of(&local), later());
     assert_eq!(again.since(0).unwrap().iter().filter(|r| r.gone).count(), 2);
 }
 
-/// Budgets (`docs/design/0.14-build-plan.md`, A2; report only): a warm scan
-/// with nothing changed opens no file; 10k files in 60 ms or less, 50k in
-/// 300 ms (`a_warm_scan_of_50k_files`, ignored: run by hand); the file is at
-/// most 120 bytes a row.
 #[test]
 fn a_warm_scan_of_10k_files() {
     budget(10_000);
@@ -1035,9 +968,6 @@ fn budget(n: usize) {
     );
 }
 
-/// A reader of `len` seeded bytes that are never all in memory: it makes
-/// each piece when asked, hashes what it gave, and remembers the biggest
-/// piece it was asked for.
 struct Endless {
     left: u64,
     rng: Rng,
@@ -1049,7 +979,6 @@ impl std::io::Read for Endless {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.biggest = self.biggest.max(buf.len());
         let n = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
-        // Uneven pieces, as a disk gives them.
         let n = n.min(1 + self.rng.below(HASH_BUFFER as u64 + 7) as usize);
         for b in &mut buf[..n] {
             *b = self.rng.next() as u8;
@@ -1102,7 +1031,6 @@ fn verify_where_reads_only_the_files_it_is_given() {
     fs.tick(10 * SEC);
     m.scan().unwrap();
     probe.reads();
-    // Both change, keeping size and time: only verify can see it.
     fs.put_keeping_time("a.md", b"bbbb");
     fs.put_keeping_time("video.mp4", b"wwww");
     let notes = |p: &NotePath| p.as_str() == "a.md";
@@ -1110,8 +1038,6 @@ fn verify_where_reads_only_the_files_it_is_given() {
     assert!(d.verified);
     assert_eq!(probe.reads(), 1, "the video is not read");
     assert_eq!(d.changed.iter().map(|r| (r.path.as_str(), r.hash)).collect::<Vec<_>>(), [("a.md", FileHash::of(b"bbbb"))]);
-    // A file the predicate turns down still follows the scan rules: a
-    // changed size is read.
     fs.put("video.mp4", b"a longer video");
     fs.tick(10 * SEC);
     let d = m.verify_where(&notes).unwrap();

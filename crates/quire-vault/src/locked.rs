@@ -1,19 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! [`Vault`] and locked folders: reading and writing notes by their plain
-//! names, unlocking and locking (see [`crate::lock`]).
 
 use crate::lock::{self, FolderKey, KeyFile, KeyRing, Kind, LockError, LockedFolder};
 use crate::{NotePath, RenameReport, Result, Vault, VaultError};
 
-/// A locked folder and whether this process holds its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedFolderState {
     pub folder: LockedFolder,
     pub unlocked: bool,
-    /// Remembered as locked, but its key file is gone (or renamed to the
-    /// `unlocking` name, which this process didn't do): plain writes are
-    /// refused until it is restored or rebuilt with the recovery key.
     pub key_missing: bool,
 }
 
@@ -22,23 +16,15 @@ pub(crate) fn damaged(path: &NotePath, e: &LockError) -> VaultError {
 }
 
 impl Vault {
-    /// The keys of the folders this process unlocked.
     pub const fn keys(&self) -> &KeyRing {
         &self.keys
     }
 
-    /// The same vault with no keys: what to hand to agents and anything that
-    /// must never read a locked note, even an unlocked one.
     #[must_use]
     pub fn without_keys(&self) -> Self {
         Self { keys: KeyRing::new(), ..self.clone() }
     }
 
-    /// The locked folder `p` is in, if any: one with a key file, or one
-    /// this device remembers as locked ([`lock::Known`]) whose key file is
-    /// missing. A key file under the `unlocking` name counts as unlocking
-    /// only while this process runs that conversion, or for a folder this
-    /// device never knew as locked.
     pub fn locked_folder(&self, p: &NotePath) -> Option<LockedFolder> {
         match lock::folder_of(self.storage.as_ref(), p.as_str()) {
             Some(f) if f.unlocking && self.known.contains(&f.path) && !self.known.is_converting(&f.path) => {
@@ -49,14 +35,10 @@ impl Vault {
         }
     }
 
-    /// Every locked folder of the vault and whether it is unlocked here,
-    /// remembered ones whose key file is missing included.
     pub fn locked_folders(&self) -> Vec<LockedFolderState> {
         self.locked_folders_in(&self.storage.list().unwrap_or_default())
     }
 
-    /// [`Self::locked_folders`] over a listing of the vault the caller
-    /// already has.
     pub fn locked_folders_in(&self, listing: &[NotePath]) -> Vec<LockedFolderState> {
         let on_disk = lock::folders_in(listing);
         let mut out: Vec<LockedFolderState> = on_disk
@@ -77,10 +59,6 @@ impl Vault {
         out
     }
 
-    /// The files of a locked folder by their plain names (`Journal/Day.md`
-    /// for `Journal/Day.md.qenc`, and plain files a conversion hasn't
-    /// reached yet), without the key file. Names aren't secret: this works
-    /// while the folder is locked.
     pub fn locked_files(&self, folder: &str) -> Vec<NotePath> {
         let f = LockedFolder { path: folder.trim_matches('/').to_string(), unlocking: false };
         let mut v: Vec<NotePath> = self
@@ -96,12 +74,10 @@ impl Vault {
         v
     }
 
-    /// The notes (`.md`) of a locked folder by their plain names.
     pub fn locked_notes(&self, folder: &str) -> Vec<NotePath> {
         self.locked_files(folder).into_iter().filter(NotePath::is_markdown).collect()
     }
 
-    /// A file's bytes, decrypted when it is in a locked folder.
     pub fn read_file(&self, p: &NotePath) -> Result<Vec<u8>> {
         match self.locked_folder(p) {
             Some(f) => self.read_locked(&f, p),
@@ -109,7 +85,6 @@ impl Vault {
         }
     }
 
-    /// Write a file's bytes, encrypted when it is in a locked folder.
     pub fn write_file(&self, p: &NotePath, bytes: &[u8]) -> Result<()> {
         match self.locked_folder(p) {
             Some(f) => self.write_locked(&f, p, bytes),
@@ -117,7 +92,6 @@ impl Vault {
         }
     }
 
-    /// The key file of `folder` (either name).
     pub fn key_file(&self, folder: &str) -> Result<(LockedFolder, KeyFile)> {
         let folder = folder.trim_matches('/');
         for (name, unlocking) in [(lock::KEY_FILE, false), (lock::UNLOCKING_FILE, true)] {
@@ -134,8 +108,6 @@ impl Vault {
         Err(VaultError::NotFound(format!("{folder}/{}", lock::KEY_FILE)))
     }
 
-    /// Unlock `folder` with its passphrase. The key stays in this process's
-    /// memory until [`Self::lock_folder_now`].
     pub fn unlock(&self, folder: &str, passphrase: &str) -> Result<FolderKey> {
         let (f, kf) = self.key_file(folder)?;
         let key = kf.unwrap_key(passphrase).map_err(|e| match e {
@@ -149,8 +121,6 @@ impl Vault {
         Ok(key)
     }
 
-    /// Open a `.qenc` file of `folder` with its key, or, for a file not
-    /// encrypted again yet after a key change, its previous key.
     pub(crate) fn open_sealed(
         &self,
         folder: &str,
@@ -169,9 +139,6 @@ impl Vault {
         }
     }
 
-    /// Unlock `folder` with its key (a recovery key, the OS keychain). When
-    /// the key file is missing, the key must open the folder's encrypted
-    /// files (or match the check value this device remembered).
     pub fn unlock_with_key(&self, folder: &str, key: FolderKey) -> Result<()> {
         let folder = folder.trim_matches('/');
         match self.key_file(folder) {
@@ -191,18 +158,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Forget `folder`'s key. Returns whether it was unlocked. (The caller
-    /// closes open notes first.)
     pub fn lock_folder_now(&self, folder: &str) -> bool {
         self.keys.remove(folder.trim_matches('/'))
     }
 
-    /// Give `folder` a new passphrase. Needs the folder unlocked (or `key`).
-    /// Only the key file changes. A lost key file is rebuilt from the
-    /// recovery key, which must first prove to be this folder's: it must
-    /// open one of the folder's encrypted files, or, in a folder with none,
-    /// match the check value this device remembered. Otherwise nothing is
-    /// written.
     pub fn change_passphrase(&self, folder: &str, key: Option<FolderKey>, passphrase: &str, now_ms: i64) -> Result<()> {
         let folder = folder.trim_matches('/');
         let key = key.or_else(|| self.keys.get(folder).map(|(_, k)| k)).ok_or_else(|| VaultError::Locked(folder.to_string()))?;
@@ -227,9 +186,6 @@ impl Vault {
         Ok(())
     }
 
-    /// The folder id `key` is good for, when `folder`'s key file is lost:
-    /// the key must open one of its encrypted files, or, with none there,
-    /// match the check value remembered for the folder.
     fn check_key_without_key_file(&self, folder: &str, key: &FolderKey) -> Result<lock::FolderId> {
         let inside = LockedFolder { path: folder.to_string(), unlocking: false };
         let encrypted: Vec<NotePath> = self
@@ -266,13 +222,6 @@ impl Vault {
         }
     }
 
-    /// The bytes of a file in a locked folder.
-    ///
-    /// Locked: the encrypted copy (`X.qenc`) is the file. A plain `X` next to
-    /// it is not read: anyone who can write the folder could have put it
-    /// there ([`lock::plain_left`] reports it as a conflict). A plain `X`
-    /// with no encrypted copy is a file a conversion hasn't reached yet.
-    /// Being unlocked for good: the plain copy is the file.
     pub(crate) fn read_locked(&self, f: &LockedFolder, p: &NotePath) -> Result<Vec<u8>> {
         if !f.unlocking && !self.keys.is_unlocked(&f.path) {
             return Err(VaultError::Locked(f.path.clone()));
@@ -295,16 +244,6 @@ impl Vault {
         self.open_sealed(&f.path, Kind::File, id, &key, &data).map_err(|e| damaged(&stored, &e))
     }
 
-    /// The key to encrypt with in `folder`: the one this process holds, but
-    /// only while the folder's key file still holds it.
-    ///
-    /// Another process (the CLI, another device through sync) may have
-    /// changed the folder's key since this one unlocked it; a file sealed
-    /// with the old key could then end up under a key no key file keeps.
-    /// The key file is read (it is small) and parsed again only when it
-    /// changed since the key was last found current in it. A key file
-    /// that is missing leaves the key as it is (the folder stays locked,
-    /// see [`lock::Known`]). A stale key is refused: unlock the folder again.
     pub(crate) fn key_for_writing(&self, folder: &str) -> Result<(lock::FolderId, FolderKey)> {
         let (id, key) = self.keys.get(folder).ok_or_else(|| VaultError::Locked(folder.to_string()))?;
         let path = NotePath::join(folder, lock::KEY_FILE);
@@ -327,10 +266,6 @@ impl Vault {
         Ok((id, key))
     }
 
-    /// Store a file of a locked folder, encrypted (plain while the folder
-    /// is being unlocked for good). A plain leftover with no encrypted copy
-    /// is replaced; a plain file next to an encrypted copy is left alone (a
-    /// conflict for the person to look at, never written over).
     pub(crate) fn write_locked(&self, f: &LockedFolder, p: &NotePath, bytes: &[u8]) -> Result<()> {
         if f.unlocking {
             return self.storage.write_bytes_atomic(p, bytes);
@@ -341,17 +276,13 @@ impl Vault {
         let sealed = key.seal(Kind::File, id, bytes).map_err(|e| damaged(&stored, &e))?;
         self.storage.write_bytes_atomic(&stored, &sealed)?;
         if !had_encrypted && self.storage.exists(p) {
-            // The plain copy an interrupted conversion left; the note is the encrypted file now.
             self.storage.remove(p)?;
         }
         Ok(())
     }
 
-    /// [`Self::write_if`] in a locked folder: compared with the decrypted
-    /// text, written as one step against the encrypted file as it was read.
     pub(crate) fn write_locked_if(&self, f: &LockedFolder, p: &NotePath, expected: Option<&str>, content: &str) -> Result<bool> {
         if f.unlocking {
-            // Plain (being unlocked for good): compare and write.
             let now = match self.read_locked(f, p) {
                 Ok(b) => Some(crate::storage::decode(&b).into_owned()),
                 Err(VaultError::NotFound(_)) => None,
@@ -370,7 +301,6 @@ impl Vault {
             Err(VaultError::NotFound(_)) => None,
             Err(e) => return Err(e),
         };
-        // No encrypted copy yet: the note is a plain leftover (or new).
         let plain = if raw.is_none() {
             match self.storage.read_bytes(p) {
                 Ok(b) => Some(b),
@@ -396,23 +326,17 @@ impl Vault {
         if let Some(b) = plain
             && self.storage.read_bytes(p).is_ok_and(|now| now == b)
         {
-            // The leftover is in the encrypted file now.
             self.storage.remove(p)?;
         }
         Ok(true)
     }
 
-    /// Rename or move a note into, out of or within a locked folder. Both
-    /// ends must be readable (unlocked) and writable. Links to it aren't
-    /// rewritten in locked notes (they aren't in [`Self::notes`]); links in
-    /// plain notes follow as with any rename.
     pub(crate) fn move_locked(&self, from: &NotePath, to: &NotePath) -> Result<RenameReport> {
         let (src, dst) = (self.locked_folder(from), self.locked_folder(to));
         if let (Some(a), Some(b)) = (&src, &dst)
             && a.path == b.path
             && !self.storage.exists(from)
         {
-            // Within one folder: the encrypted file moves as it is (names aren't bound).
             self.storage.rename(&lock::stored(from), &lock::stored(to))?;
             self.move_history_or_tell(from, to);
             return Ok(RenameReport { old_path: from.clone(), new_path: to.clone(), updated: vec![] });
@@ -425,13 +349,9 @@ impl Vault {
         if self.read_file(to)? != bytes {
             return Err(VaultError::Damaged { path: to.to_string(), reason: "the copy didn't read back the same".into() });
         }
-        // History follows the note, encrypted or decrypted to match where it is now.
         self.rehome_history(from, to)?;
         match &src {
-            // The encrypted file goes to the trash (ciphertext).
             Some(_) => self.trash(from)?,
-            // A plain note moved into a locked folder: the plain original is
-            // removed, not trashed (a plain copy is what locking removes).
             None => self.storage.remove(from)?,
         }
         Ok(RenameReport { old_path: from.clone(), new_path: to.clone(), updated: vec![] })

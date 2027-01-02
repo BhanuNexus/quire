@@ -1,17 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Content hashes: the version id of a note's text.
-//!
-//! `sha256:` followed by the first 32 hex characters (128 bits) of the
-//! SHA-256 of the UTF-8 bytes, after stripping a byte-order mark. Used for
-//! versions, anchors, proposals and caches (docs/formats/README.md).
 
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-/// A note version: `sha256:` + 32 lowercase hex characters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(String);
 
@@ -19,12 +13,10 @@ const PREFIX: &str = "sha256:";
 const HEX_LEN: usize = 32;
 
 impl ContentHash {
-    /// Hash of a note's text (a leading BOM is ignored).
     pub fn of(text: &str) -> Self {
         Self::of_bytes(text.as_bytes())
     }
 
-    /// Hash of raw bytes; a leading UTF-8 BOM is ignored, as when reading notes.
     pub fn of_bytes(bytes: &[u8]) -> Self {
         let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
         let digest = Sha256::digest(bytes);
@@ -37,7 +29,6 @@ impl ContentHash {
         Self(s)
     }
 
-    /// Accepts only the canonical form.
     pub fn parse(s: &str) -> Option<Self> {
         let hex = s.strip_prefix(PREFIX)?;
         (hex.len() == HEX_LEN && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| Self(s.to_string()))
@@ -47,7 +38,6 @@ impl ContentHash {
         &self.0
     }
 
-    /// The hex part (for file names).
     pub fn hex(&self) -> &str {
         self.0.strip_prefix(PREFIX).unwrap_or(&self.0)
     }

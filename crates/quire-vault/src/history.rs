@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Version history: compressed snapshots of every saved version of a note.
-//!
-//! Layout: `.quire/history/<hash of path>/<unix-ms>.md.gz`. The newest
-//! snapshot is the latest saved content. While typing, saves within two
-//! minutes replace the newest snapshot instead of adding one, so history
-//! keeps one version per pause rather than one per autosave.
-//!
-//! A snapshot written by someone other than the person typing (an agent, an
-//! accepted suggestion, a background job) has a provenance file next to it,
-//! `<unix-ms>.prov.json` (docs/formats/provenance.md). A snapshot with
-//! provenance is never replaced by a later typing save, so an agent's
-//! version always survives in history.
 
 use std::io::{Read, Write};
 
@@ -24,21 +12,15 @@ const DAY: i64 = 24 * HOUR;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
-    /// Storage path of the snapshot file.
     pub file: NotePath,
-    /// Unix time in milliseconds.
     pub at_ms: i64,
-    /// Storage path of its provenance file, if it has one (absent: the
-    /// person typed it, another program wrote it, or it is from before 0.9).
     pub prov_file: Option<NotePath>,
 }
 
 const SNAPSHOT_EXT: &str = ".md.gz";
-/// A snapshot of a note in a locked folder (0.11): the gzip, encrypted.
 const SEALED_EXT: &str = ".md.gz.qenc";
 const PROV_EXT: &str = ".prov.json";
 
-/// The time of a snapshot file, and whether it is encrypted.
 fn snapshot_time(name: &str) -> Option<(i64, bool)> {
     if let Some(t) = name.strip_suffix(SEALED_EXT) {
         return Some((t.parse().ok()?, true));
@@ -46,14 +28,9 @@ fn snapshot_time(name: &str) -> Option<(i64, bool)> {
     Some((name.strip_suffix(SNAPSHOT_EXT)?.parse().ok()?, false))
 }
 
-/// Which note each history folder is for (`{"dir":…,"path":…}` per line,
-/// appended when a folder gets its first snapshot): the folder names are
-/// hashes, so without it the history of a note that was deleted or renamed
-/// can't be found by its old path (locking a folder encrypts that too).
 const PATHS_LOG: &str = ".quire/history/paths.jsonl";
 
 fn folder_for(note: &NotePath) -> String {
-    // FNV-1a: stable across Rust versions (unlike DefaultHasher).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in note.as_str().to_lowercase().bytes() {
         h ^= u64::from(b);
@@ -64,7 +41,6 @@ fn folder_for(note: &NotePath) -> String {
 
 fn gzip(s: &str) -> Vec<u8> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    // Into memory: these cannot fail, and an empty snapshot would lose the version.
     e.write_all(s.as_bytes()).expect("compressing into memory cannot fail");
     e.finish().expect("compressing into memory cannot fail")
 }
@@ -75,8 +51,6 @@ fn gunzip(b: &[u8]) -> std::io::Result<String> {
     Ok(out)
 }
 
-/// Which snapshots to keep: everything from the last hour, then the newest per
-/// hour (≤1 day), per day (≤30 days) and per week, capped at 200.
 pub fn retained(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     times.sort_unstable_by(|a, b| b.cmp(a));
     let mut keep = Vec::new();
@@ -100,14 +74,8 @@ pub fn retained(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     keep
 }
 
-/// How long the versions around an agent's change stay, whatever the
-/// thinning: the snapshot with provenance and the one just before it, which
-/// the agent ledger points at and undoing the change needs.
 pub(crate) const PINNED_FOR_MS: i64 = 90 * DAY;
 
-/// [`retained`], plus the versions an undo may need: every snapshot with
-/// provenance (`true`) younger than [`PINNED_FOR_MS`], and the snapshot just
-/// before each of them.
 pub(crate) fn retained_pinned(mut snaps: Vec<(i64, bool)>, now: i64) -> Vec<i64> {
     snaps.sort_unstable_by_key(|(t, _)| *t);
     let mut keep = retained(snaps.iter().map(|(t, _)| *t).collect(), now);
@@ -125,13 +93,10 @@ pub(crate) fn retained_pinned(mut snaps: Vec<(i64, bool)>, now: i64) -> Vec<i64>
 }
 
 impl Vault {
-    /// Snapshots of a note, newest first.
     pub fn history(&self, note: &NotePath) -> Vec<Snapshot> {
         let files = self.storage().list_under(&folder_for(note)).unwrap_or_default();
         let provs: std::collections::HashMap<i64, NotePath> =
             files.iter().filter_map(|f| Some((f.file_name().strip_suffix(PROV_EXT)?.parse().ok()?, f.clone()))).collect();
-        // A conversion interrupted between writing one form and removing the
-        // other leaves both: the plain one is shown (same text).
         let mut v: Vec<(Snapshot, bool)> = files
             .into_iter()
             .filter_map(|f| {
@@ -144,20 +109,16 @@ impl Vault {
         v.into_iter().map(|(s, _)| s).collect()
     }
 
-    /// Who made a snapshot, as written by [`Vault::snapshot_with`]; `None`
-    /// for typing saves, older versions or an unreadable file.
     pub fn read_provenance(&self, s: &Snapshot) -> Option<serde_json::Value> {
         let bytes = self.storage().read_bytes(s.prov_file.as_ref()?).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// A snapshot's text. One of a locked note needs its folder unlocked.
     pub fn read_snapshot(&self, s: &Snapshot) -> Result<String> {
         let bytes = self.snapshot_gz(&s.file)?;
         gunzip(&bytes).map_err(|e| VaultError::Io { path: s.file.to_string(), source: e })
     }
 
-    /// The gzip of a snapshot file, decrypted if it is encrypted.
     fn snapshot_gz(&self, file: &NotePath) -> Result<Vec<u8>> {
         let bytes = self.storage().read_bytes(file)?;
         if !file.as_str().ends_with(SEALED_EXT) {
@@ -171,8 +132,6 @@ impl Vault {
             .map_err(|e| crate::locked::damaged(file, &e))
     }
 
-    /// Encrypt `note`'s snapshots that are still under `old` (a folder's
-    /// key before a key change) with `new`. Returns how many changed.
     pub(crate) fn reseal_history(
         &self,
         note: &NotePath,
@@ -185,7 +144,6 @@ impl Vault {
         for f in self.storage().list_under(&folder_for(note))?.into_iter().filter(|f| f.as_str().ends_with(SEALED_EXT)) {
             let data = match self.storage().read_bytes(&f) {
                 Ok(d) => d,
-                // Pruned by a save meanwhile.
                 Err(VaultError::NotFound(_)) => continue,
                 Err(e) => return Err(e),
             };
@@ -204,8 +162,6 @@ impl Vault {
         Ok(n)
     }
 
-    /// Where `note`'s snapshots are written: plain, or encrypted with its
-    /// locked folder's key (`Err(Locked)` while that folder is locked).
     fn snapshot_form(&self, note: &NotePath) -> Result<Option<(crate::lock::FolderId, crate::lock::FolderKey)>> {
         match self.locked_folder(note) {
             Some(f) if !f.unlocking => self.key_for_writing(&f.path).map(Some),
@@ -213,8 +169,6 @@ impl Vault {
         }
     }
 
-    /// Write one snapshot file for `note` at `at` from its gzip bytes, in
-    /// the form `note` needs. Returns the file written.
     fn put_snapshot(&self, note: &NotePath, at: i64, gz: &[u8]) -> Result<NotePath> {
         let folder = folder_for(note);
         if self.storage().list_under(&folder).is_ok_and(|v| v.is_empty()) {
@@ -232,11 +186,6 @@ impl Vault {
         Ok(file)
     }
 
-    /// Bring `from`'s history to `to` (the same note after a move, or the
-    /// same path after its folder was locked or unlocked), encrypting or
-    /// decrypting each snapshot to match where `to` is. Each file is
-    /// written and read back before its old form is removed, so an
-    /// interruption leaves a readable copy. Returns how many changed.
     pub fn rehome_history(&self, from: &NotePath, to: &NotePath) -> Result<usize> {
         let (a, b) = (folder_for(from), folder_for(to));
         let want_sealed = self.snapshot_form(to)?.is_some();
@@ -249,7 +198,6 @@ impl Vault {
                 }
                 let gz = match self.snapshot_gz(&f) {
                     Ok(gz) => gz,
-                    // Pruned by a save meanwhile.
                     Err(VaultError::NotFound(_)) => continue,
                     Err(e) => return Err(e),
                 };
@@ -262,8 +210,6 @@ impl Vault {
                 }
                 changed += 1;
             } else if a != b {
-                // A temporary file is another write still in flight (it is
-                // renamed into place or removed in a moment): not ours to move.
                 if name.starts_with(".tmp") {
                     continue;
                 }
@@ -279,10 +225,6 @@ impl Vault {
         Ok(changed)
     }
 
-    /// Notes under `folder` that have (or had) history here, as the path log
-    /// recorded them: notes since deleted or renamed included. A log that
-    /// can't be read is an error, not an empty list (locking relies on it
-    /// to find every snapshot to encrypt).
     pub fn history_paths_under(&self, folder: &str) -> Result<Vec<NotePath>> {
         let inside = crate::lock::LockedFolder { path: folder.trim_matches('/').to_string(), unlocking: false };
         let text = match self.storage().read(&NotePath::new(PATHS_LOG)) {
@@ -301,19 +243,10 @@ impl Vault {
         Ok(out)
     }
 
-    /// Record `content` as the latest version. Returns true if a snapshot was
-    /// written. `force` skips throttling (external edits, restores, AI writes).
     pub fn snapshot(&self, note: &NotePath, content: &str, now_ms: i64, force: bool) -> Result<bool> {
         self.snapshot_with(note, content, now_ms, force, None)
     }
 
-    /// [`Vault::snapshot`] with provenance: `prov` (a JSON object, see
-    /// docs/formats/provenance.md) is written next to the snapshot.
-    ///
-    /// A typing save (`force == false`, no `prov`) replaces the newest
-    /// snapshot only if that one was also a typing save less than two minutes
-    /// ago. A snapshot with provenance is never replaced, so a human save right
-    /// after an agent's change can't erase the agent's version.
     pub fn snapshot_with(
         &self,
         note: &NotePath,
@@ -327,9 +260,6 @@ impl Vault {
             if self.read_snapshot(newest).is_ok_and(|c| c == content) {
                 return Ok(false);
             }
-            // Within one person's typing burst: the newest snapshot is superseded.
-            // A newest snapshot from the future (a clock that was ahead, a
-            // `.quire` from such a machine) is no burst: it stays.
             let age = now_ms - newest.at_ms;
             let same_burst = !force && prov.is_none() && newest.prov_file.is_none() && (0..THROTTLE_MS).contains(&age);
             if same_burst && hist.len() > 1 {
@@ -339,40 +269,26 @@ impl Vault {
         let at = hist.first().map_or(now_ms, |n| now_ms.max(n.at_ms + 1));
         let folder = folder_for(note);
         let file = NotePath::new(format!("{folder}/{at}{SNAPSHOT_EXT}"));
-        // A locked note's provenance isn't written: it holds a hash of the text.
         let prov = if self.locked_folder(note).is_some() { None } else { prov };
         if let Some(p) = prov {
-            // Provenance first: a snapshot is never visible without the record of who made it.
             let bytes = serde_json::to_vec(p).map_err(|e| VaultError::Io { path: file.to_string(), source: std::io::Error::other(e) })?;
             self.storage().write_bytes_atomic(&NotePath::new(format!("{folder}/{at}{PROV_EXT}")), &bytes)?;
         }
         self.put_snapshot(note, at, &gzip(content))?;
-        // The version is kept: old ones that can't be thinned out (a file
-        // held open, made read-only) don't make this a failure; the person
-        // is told once ([`Vault::take_history_trouble`]).
         if let Err(e) = self.prune_history(note, now_ms) {
             self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(note, &e);
         }
         Ok(true)
     }
 
-    /// What went wrong thinning out version history, once per note, for
-    /// the person; `None` when nothing new.
     pub fn take_history_trouble(&self) -> Option<String> {
         self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).untold.take()
     }
 
-    /// Tell the person once, with the history notices ([`Self::take_history_trouble`]),
-    /// that something kept beside `about` (a version, a record of who changed
-    /// it) couldn't be written, when the change itself stands. For callers
-    /// above the vault, such as the agent store; once per `about`.
     pub fn tell_once(&self, about: &NotePath, text: impl FnOnce() -> String) {
         self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tell(about, text);
     }
 
-    /// Thin out old snapshots, removing provenance with its snapshot, and
-    /// delete provenance files whose snapshot is gone (Quire 0.8 prunes
-    /// snapshots without knowing about them).
     fn prune_history(&self, note: &NotePath, now_ms: i64) -> Result<()> {
         let hist = self.history(note);
         let keep: std::collections::HashSet<i64> =
@@ -393,15 +309,12 @@ impl Vault {
         Ok(())
     }
 
-    /// Move a note's history after the note itself was renamed. The rename
-    /// stands either way; a failure is told once ([`Vault::take_history_trouble`]).
     pub(crate) fn move_history_or_tell(&self, from: &NotePath, to: &NotePath) {
         if let Err(e) = self.move_history(from, to) {
             self.pruning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).moving(from, to, &e);
         }
     }
 
-    /// Move a note's history when it is renamed.
     pub fn move_history(&self, from: &NotePath, to: &NotePath) -> Result<()> {
         let (a, b) = (folder_for(from), folder_for(to));
         if a == b {
@@ -413,7 +326,6 @@ impl Vault {
             self.storage().append_line(&NotePath::new(PATHS_LOG), &line.to_string())?;
         }
         for f in files {
-            // A temporary file is a write still in flight; one gone meanwhile was pruned.
             if f.file_name().starts_with(".tmp") {
                 continue;
             }
@@ -429,12 +341,6 @@ impl Vault {
     }
 }
 
-/// Notes whose old versions couldn't be thinned out or moved with a rename
-/// ([`Vault::take_history_trouble`]).
-///
-/// One message waits at a time. A note counts as told only when its message
-/// is the one waiting, so trouble that arrives while another message waits is
-/// told later, not dropped.
 #[derive(Debug, Default)]
 pub(crate) struct PruneTrouble {
     told: std::collections::HashSet<NotePath>,
@@ -484,16 +390,13 @@ mod tests {
         assert!(v.snapshot(&a, "v1", t0, false).unwrap());
         assert!(!v.snapshot(&a, "v1", t0 + MIN, false).unwrap(), "identical content is skipped");
         assert!(v.snapshot(&a, "v2", t0 + MIN, false).unwrap());
-        // A third save inside the burst replaces "v2" instead of adding.
         assert!(v.snapshot(&a, "v3", t0 + 2 * MIN, false).unwrap());
         let h = v.history(&a);
         assert_eq!(h.len(), 2);
         assert_eq!(v.read_snapshot(&h[0]).unwrap(), "v3");
         assert_eq!(v.read_snapshot(&h[1]).unwrap(), "v1");
-        // After a pause, a new version is added.
         assert!(v.snapshot(&a, "v4", t0 + 10 * MIN, false).unwrap());
         assert_eq!(v.history(&a).len(), 3);
-        // Forced snapshots (external edits) never replace.
         assert!(v.snapshot(&a, "v5", t0 + 10 * MIN + 1, true).unwrap());
         assert_eq!(v.history(&a).len(), 4);
         assert!(v.notes().unwrap().iter().all(|p| !p.as_str().starts_with(".quire")));
@@ -508,7 +411,6 @@ mod tests {
         assert!(v.snapshot(&a, "v1", t0, false).unwrap());
         assert!(v.snapshot(&a, "human edit", t0 + MIN, false).unwrap());
         assert!(v.snapshot_with(&a, "agent edit", t0 + MIN + 10, true, Some(&prov)).unwrap());
-        // The person keeps typing within the two-minute window.
         assert!(v.snapshot(&a, "human again", t0 + MIN + 20, false).unwrap());
         assert!(v.snapshot(&a, "human again, more", t0 + MIN + 30, false).unwrap());
         let h = v.history(&a);
@@ -516,7 +418,6 @@ mod tests {
         assert_eq!(texts, ["human again, more", "agent edit", "human edit", "v1"]);
         assert_eq!(v.read_provenance(&h[1]), Some(prov.clone()));
         assert!(h[0].prov_file.is_none() && h[2].prov_file.is_none());
-        // Even a non-forced write with provenance never replaces a typing save.
         assert!(v.snapshot_with(&a, "job edit", t0 + MIN + 40, false, Some(&prov)).unwrap());
         assert_eq!(v.history(&a).len(), 5);
     }
@@ -527,12 +428,9 @@ mod tests {
         let a = NotePath::new("A.md");
         let now = 1_800_000_000_000;
         let prov = serde_json::json!({"format": 1});
-        // Two versions in the same old week, past the time agent versions
-        // are pinned: retention keeps only the newer.
         let old = (now - 100 * DAY) / (7 * DAY) * (7 * DAY) + DAY;
         v.snapshot_with(&a, "old 1", old, true, Some(&prov)).unwrap();
         v.snapshot_with(&a, "old 2", old + HOUR, true, Some(&prov)).unwrap();
-        // A 0.8 build left a provenance file without its snapshot.
         let folder = folder_for(&a);
         v.storage().write_bytes_atomic(&NotePath::new(format!("{folder}/123.prov.json")), b"{}").unwrap();
         v.snapshot(&a, "new", now, true).unwrap();
@@ -559,7 +457,6 @@ mod tests {
     #[test]
     fn retention_thins_old_versions() {
         let now = 1_800_000_000_000;
-        // One snapshot every 10 minutes for 60 days.
         let times: Vec<i64> = (0..60 * 24 * 6).map(|i| now - i * 10 * MIN).collect();
         let kept = retained(times, now);
         assert!(kept.len() <= MAX_SNAPSHOTS);
@@ -573,25 +470,20 @@ mod tests {
         let a = NotePath::new("A.md");
         let day = 1_800_000_000_000 / DAY * DAY;
         let prov = serde_json::json!({"format": 1, "actor": {"kind": "agent", "id": "mcp:claude-code"}});
-        // 14:04:59 the version before the agent's write, 14:05 the agent's, 14:30 the person's.
         let (before, agent, human) = (day + 14 * HOUR + 4 * MIN + 59_000, day + 14 * HOUR + 5 * MIN, day + 14 * HOUR + 30 * MIN);
         v.snapshot(&a, "before", before, true).unwrap();
         v.snapshot_with(&a, "agent", agent, true, Some(&prov)).unwrap();
         v.snapshot(&a, "human", human, true).unwrap();
-        // The next day, and a month later, thinning runs again.
         for later in [day + DAY + 10 * HOUR, day + 40 * DAY] {
             v.snapshot(&a, &format!("later {later}"), later, true).unwrap();
             let kept: Vec<i64> = v.history(&a).iter().map(|s| s.at_ms).collect();
             assert!(kept.contains(&before) && kept.contains(&agent), "{kept:?}");
         }
-        // Past the pinning time, thinning applies as before.
         v.snapshot(&a, "much later", day + 200 * DAY, true).unwrap();
         let kept: Vec<i64> = v.history(&a).iter().map(|s| s.at_ms).collect();
         assert!(!kept.contains(&before), "{kept:?}");
     }
 
-    /// Reliability scan item 10: one snapshot dated in the future (a clock
-    /// that was ahead) doesn't make every typing save replace the last.
     #[test]
     fn a_snapshot_from_the_future_is_never_replaced() {
         let v = Vault::in_memory(&[("A.md", "x")]);
@@ -607,8 +499,6 @@ mod tests {
         assert!(texts.contains(&"one".to_string()) && texts.contains(&"three".to_string()), "{texts:?}");
     }
 
-    /// A storage whose removals fail (an old snapshot held open, or made
-    /// read-only by a restore).
     struct NoRemove(crate::MemFs);
 
     impl crate::Storage for NoRemove {
@@ -644,9 +534,6 @@ mod tests {
         }
     }
 
-    /// Review D-L6: an old version that can't be removed doesn't make
-    /// keeping a new one fail (agents refuse to write without it); it is
-    /// told once.
     #[test]
     fn old_versions_that_cant_be_removed_dont_fail_a_snapshot() {
         let v = Vault::new(std::sync::Arc::new(NoRemove(crate::MemFs::new())));
@@ -663,10 +550,6 @@ mod tests {
         assert!(v.take_history_trouble().is_none(), "once");
     }
 
-    /// A rename whose history can't follow is still a rename, and the
-    /// person is told once instead of the error being dropped.
-    /// Trouble that arrives while another message waits is told after it,
-    /// not dropped; each is told once.
     #[test]
     fn a_second_trouble_waits_its_turn() {
         let mut t = PruneTrouble::default();

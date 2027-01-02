@@ -17,55 +17,33 @@ use quire_base::path::Rule;
 use crate::changes::FileHash;
 use crate::{NotePath, Result, VaultError, io_err};
 
-/// Folders never shown as notes (VCS, app metadata, trash).
 pub(crate) fn is_hidden(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules")
 }
 
-/// A file's size and modification time, as a listing gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStat {
-    /// Bytes on disk.
     pub size: u64,
-    /// Nanoseconds since the Unix epoch; 0 if the platform gives none (or a
-    /// time before 1970).
     pub mtime_ns: u64,
 }
 
 impl FileStat {
-    /// Nanoseconds since the Unix epoch of `t`, 0 before 1970.
     pub fn nanos(t: SystemTime) -> u64 {
         t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
     }
 }
 
-/// Storage port. Paths are vault-relative.
 pub trait Storage: Send + Sync {
-    /// Every visible file (not just Markdown), sorted.
     fn list(&self) -> Result<Vec<NotePath>>;
-    /// [`Self::list`] with each file's size and time, taken from the
-    /// listing itself where the adapter can (no read, at most one `stat`
-    /// per file; `docs/design/0.14-architecture.md` §2). `None` when it
-    /// can't: the vault manifest then reads and hashes that file on every
-    /// scan, which is correct and only slower. Fails exactly when
-    /// [`Self::list`] would.
     fn list_stat(&self) -> Result<Vec<(NotePath, Option<FileStat>)>> {
         Ok(self.list()?.into_iter().map(|p| (p, None)).collect())
     }
     fn read_bytes(&self, path: &NotePath) -> Result<Vec<u8>>;
-    /// The SHA-256 of a file's bytes as stored, and how many bytes that was
-    /// (what the vault manifest records). Fails as [`Self::read_bytes`]
-    /// fails. The default reads the file whole; [`LocalFs`] reads it in
-    /// pieces of [`crate::changes::HASH_BUFFER`] bytes, so a 2 GB video is
-    /// never one 2 GB allocation. An adapter that wraps another forwards
-    /// this method, or loses the streaming.
     fn hash_file(&self, path: &NotePath) -> Result<(FileHash, u64)> {
         let bytes = self.read_bytes(path)?;
         Ok((FileHash::of(&bytes), bytes.len() as u64))
     }
-    /// Crash-safe write: readers see the old or the new content, never half.
     fn write_bytes_atomic(&self, path: &NotePath, bytes: &[u8]) -> Result<()>;
-    /// Text read: strips a UTF-8 BOM and decodes lossily so one stray byte never blocks opening a note.
     fn read(&self, path: &NotePath) -> Result<String> {
         let bytes = self.read_bytes(path)?;
         let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
@@ -75,27 +53,15 @@ pub trait Storage: Send + Sync {
         self.write_bytes_atomic(path, contents.as_bytes())
     }
     fn rename(&self, from: &NotePath, to: &NotePath) -> Result<()>;
-    /// Soft delete into `.trash/`.
     fn trash(&self, path: &NotePath) -> Result<()>;
     fn exists(&self, path: &NotePath) -> bool;
     fn modified(&self, path: &NotePath) -> Result<SystemTime>;
-    /// Absolute location on disk, for adapters that have one.
     fn absolute(&self, path: &NotePath) -> Option<PathBuf>;
-    /// Whether `path` itself (a file or a folder) is a symbolic link, the
-    /// link not followed: one `symlink_metadata`. False for an adapter with
-    /// no folder on disk, which has no links. A wrapper that counts storage
-    /// calls sees it as a call to `absolute`.
     fn is_symlink(&self, path: &NotePath) -> bool {
         self.absolute(path).is_some_and(|abs| std::fs::symlink_metadata(abs).is_ok_and(|m| m.file_type().is_symlink()))
     }
-    /// Files under a folder, including hidden app folders like `.quire/`.
     fn list_under(&self, folder: &str) -> Result<Vec<NotePath>>;
-    /// Permanently delete (used for app data such as pruned history, never notes).
     fn remove(&self, path: &NotePath) -> Result<()>;
-    /// Append one line (a `\n` is added) to an app-data log such as a
-    /// `.jsonl` file, creating it. `line` must not contain a newline.
-    /// [`LocalFs`] locks the file around a single write, so lines written by
-    /// several processes never interleave.
     fn append_line(&self, path: &NotePath, line: &str) -> Result<()> {
         let mut bytes = match self.read_bytes(path) {
             Ok(b) => b,
@@ -109,12 +75,6 @@ pub trait Storage: Send + Sync {
         bytes.push(b'\n');
         self.write_bytes_atomic(path, &bytes)
     }
-    /// Write `bytes` only if the file is still what `still` accepts (its
-    /// bytes now; `None` when it doesn't exist): a compare-and-swap. Returns
-    /// whether it wrote. [`LocalFs`] checks and writes as one step against
-    /// every other write through this process's storage (sync, the web app,
-    /// agents, the editor); other programs can't be held off. `still` must
-    /// not write to storage itself.
     fn write_bytes_if(&self, path: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool, bytes: &[u8]) -> Result<bool> {
         if !still(read_if_exists(self, path)?.as_deref()) {
             return Ok(false);
@@ -122,19 +82,10 @@ pub trait Storage: Send + Sync {
         self.write_bytes_atomic(path, bytes)?;
         Ok(true)
     }
-    /// A notice about the listing, once: folders inside the vault that can
-    /// never be opened (on Windows a folder whose name ends in a space or a
-    /// dot; an automount point whose target is missing) and are left out.
     fn take_listing_notice(&self) -> Option<String> {
         None
     }
-    /// The locked folders the vault remembers apart from their key files
-    /// ([`crate::lock::Known`]): plain writes there stay refused even while
-    /// a key file is missing. Adapters that refuse plain writes into locked
-    /// folders keep the list; the default ignores it.
     fn set_locked_folders(&self, _folders: &[String]) {}
-    /// [`Self::trash`] only if the file is still what `still` accepts, as
-    /// one step like [`Self::write_bytes_if`]. Returns whether it did.
     fn trash_if(&self, path: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool) -> Result<bool> {
         if !still(read_if_exists(self, path)?.as_deref()) {
             return Ok(false);
@@ -144,7 +95,6 @@ pub trait Storage: Send + Sync {
     }
 }
 
-/// A file's bytes, `None` when it doesn't exist.
 fn read_if_exists(s: &(impl Storage + ?Sized), path: &NotePath) -> Result<Option<Vec<u8>>> {
     match s.read_bytes(path) {
         Ok(b) => Ok(Some(b)),
@@ -153,30 +103,20 @@ fn read_if_exists(s: &(impl Storage + ?Sized), path: &NotePath) -> Result<Option
     }
 }
 
-/// Text as [`Storage::read`] gives it: a UTF-8 BOM dropped, decoded lossily.
 pub(crate) fn decode(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
 }
 
-/// One write to vault files at a time in this process, so a write that
-/// checks the file first ([`Storage::write_bytes_if`]) can't be overtaken
-/// between its check and its write. Held only for the check and the
-/// rename: the bytes are written and flushed to a temporary file before.
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn one_write_at_a_time() -> MutexGuard<'static, ()> {
     WRITES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// ---------------------------------------------------------------- LocalFs
-
 #[derive(Debug, Clone)]
 pub struct LocalFs {
     root: PathBuf,
-    /// [`Storage::set_locked_folders`].
     locked: std::sync::Arc<RwLock<Vec<String>>>,
-    /// Folders left out of listings because they can never be opened:
-    /// (told already, the notice not yet taken).
     unopenable: std::sync::Arc<Mutex<(std::collections::HashSet<String>, Option<String>)>>,
 }
 
@@ -193,18 +133,12 @@ impl LocalFs {
     }
 
     fn abs(&self, p: &NotePath) -> Result<PathBuf> {
-        // The last guard before the root is joined: no `..`, nothing absolute.
         if !Rule::InsideRoot.accepts(p.as_str()) {
             return Err(VaultError::InvalidName(p.to_string()));
         }
         Ok(self.root.join(p.as_str()))
     }
 
-    /// Every file under `dir`. A folder below the root that was listed but
-    /// then can't be found is added to `vanished` (vault-relative): renamed
-    /// or deleted meanwhile, the listing is then not a true picture of the
-    /// vault (a renamed folder would look like deleted notes), and
-    /// [`Storage::list`] lists again. The root itself must be readable.
     fn walk(&self, dir: &Path, out: &mut Vec<NotePath>, vanished: &mut Vec<String>) -> Result<()> {
         let mut found = Vec::new();
         self.walk_stat(dir, false, &mut found, vanished)?;
@@ -212,8 +146,6 @@ impl LocalFs {
         Ok(())
     }
 
-    /// [`Self::walk`], with each file's size and time when `stat` is set
-    /// (on Unix one `lstat` per file; on Windows the folder listing has them).
     fn walk_stat(&self, dir: &Path, stat: bool, out: &mut Vec<(NotePath, Option<FileStat>)>, vanished: &mut Vec<String>) -> Result<()> {
         let rel_of = |p: &Path| p.strip_prefix(&self.root).map_or_default(|r| r.to_string_lossy().replace('\\', "/"));
         let entries = match std::fs::read_dir(dir) {
@@ -251,7 +183,6 @@ impl LocalFs {
                 let st = if stat {
                     match entry.metadata() {
                         Ok(m) => Some(FileStat { size: m.len(), mtime_ns: m.modified().map_or(0, FileStat::nanos) }),
-                        // Gone since the folder was read: as a vanished entry above.
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             vanished.push(rel);
                             continue;
@@ -267,10 +198,6 @@ impl LocalFs {
         Ok(())
     }
 
-    /// The bytes of `path` in a flushed temporary file beside it, ready to
-    /// be put in place with [`Self::place`]. Done without
-    /// [`one_write_at_a_time`] held, so a slow disk's flush doesn't hold
-    /// up every other write.
     fn prepare(&self, path: &NotePath, contents: &[u8]) -> Result<(PathBuf, Prepared)> {
         let abs = self.abs(path)?;
         self.no_plain_into_locked(path)?;
@@ -279,8 +206,6 @@ impl LocalFs {
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io_err(path.to_string()))?;
         tmp.write_all(contents).map_err(io_err(path.to_string()))?;
         tmp.as_file().sync_data().map_err(io_err(path.to_string()))?;
-        // Temp files are created 0600; keep the original file's mode, or use a
-        // normal 0644 for new files, so saving never changes who can read a note.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -291,14 +216,9 @@ impl LocalFs {
             )]
             let _ = tmp.as_file().set_permissions(std::fs::Permissions::from_mode(mode));
         }
-        // `tempfile`'s `.tmp…` name: history skips those as writes in flight.
         Ok((abs, Prepared::adopt(tmp).map_err(io_err(path.to_string()))?))
     }
 
-    /// Put a [`Self::prepare`]d file in place, if `still` (when given)
-    /// accepts the file as it is now: the check and the rename are one step
-    /// under [`one_write_at_a_time`]. The locked-folder check runs again
-    /// there (a key file may have arrived since). Returns whether it wrote.
     fn place(&self, path: &NotePath, abs: &Path, mut pending: Prepared, still: Option<&Still<'_>>) -> Result<bool> {
         retry_unlocked(|| {
             if let Some(still) = still {
@@ -321,8 +241,6 @@ impl LocalFs {
         })
     }
 
-    /// Keep a notice about folders a listing could never open, naming each
-    /// folder once ([`Storage::take_listing_notice`]).
     fn tell_unopenable(&self, folders: &[String]) {
         let mut st = self.unopenable.lock().unwrap_or_else(PoisonError::into_inner);
         let new: Vec<&String> = folders.iter().filter(|f| !st.0.contains(*f)).collect();
@@ -336,8 +254,6 @@ impl LocalFs {
         }
     }
 
-    /// Refuse a plain file in a locked folder (0.11): whoever writes, the
-    /// bytes of a note there are only ever stored encrypted.
     fn no_plain_into_locked(&self, path: &NotePath) -> Result<()> {
         let known = self.locked.read().unwrap_or_else(PoisonError::into_inner);
         match crate::lock::refuses_plain(path.as_str(), |p| self.root.join(p).exists(), &known) {
@@ -346,8 +262,6 @@ impl LocalFs {
         }
     }
 
-    /// Move `path` to the trash (call with [`one_write_at_a_time`] held):
-    /// one try, a busy file reported as [`Step::Busy`].
     fn move_to_trash(&self, path: &NotePath) -> Result<Step<()>> {
         let stamp = quire_base::dates::now_fmt("%Y%m%d-%H%M%S");
         match self.move_to_trash_stamped(path, &stamp) {
@@ -357,11 +271,6 @@ impl LocalFs {
         }
     }
 
-    /// Move `path` to `.trash/<stamp> <file name>`, or, when that name is
-    /// taken (the same name trashed in the same second, from another
-    /// folder or another process), `<stamp> <name> (2).<ext>` and so on.
-    /// The name is claimed by creating it new first, so nothing already in
-    /// the trash is ever replaced.
     fn move_to_trash_stamped(&self, path: &NotePath, stamp: &str) -> std::io::Result<()> {
         let src = self.abs(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
         let dir = self.root.join(".trash");
@@ -375,7 +284,6 @@ impl LocalFs {
                 Err(e) => return Err(e),
             }
         };
-        // Over the empty file just made, which only this call knows of.
         let r = std::fs::rename(&src, &dest);
         if r.is_err() {
             #[expect(clippy::let_underscore_must_use, reason = "cleanup after a failed rename; the rename's error is returned")]
@@ -384,9 +292,6 @@ impl LocalFs {
         r
     }
 
-    /// Whether `to` names the same file as `from` only in another case, on
-    /// a disk that ignores case (macOS, Windows): `to` "exists", but no
-    /// entry of its folder has exactly its name.
     fn case_only_rename(from: &Path, to: &Path) -> bool {
         let (Some(fd), Some(td), Some(fname), Some(tname)) = (from.parent(), to.parent(), from.file_name(), to.file_name()) else {
             return false;
@@ -401,21 +306,8 @@ impl LocalFs {
     }
 }
 
-/// How many times [`LocalFs`] lists the vault when a folder vanished
-/// during a listing, before it gives up with an error.
 const LIST_TRIES: usize = 3;
 
-/// The listing `walk` makes, again while a folder vanished during it, up
-/// to [`LIST_TRIES`] times.
-///
-/// Two kinds of "vanished" are told apart. A folder renamed or deleted
-/// during the walk gives a different result the next time (the new name
-/// appears, or the old one is no longer listed): listed again, and if the
-/// vault keeps changing, an error naming the folder, never a short
-/// listing. A folder that is listed but can never be opened gives the very
-/// same result on the next walk, with nothing else changed: that listing
-/// is used without it (as before 0.13.2), and `unopenable` gets each such
-/// folder once, to be told.
 fn stable_listing<T: Listed>(
     mut walk: impl FnMut(&mut Vec<String>) -> Result<Vec<T>>,
     mut unopenable: impl FnMut(&[String]),
@@ -443,7 +335,6 @@ fn stable_listing<T: Listed>(
     })
 }
 
-/// An entry of a listing: a path, with or without its [`FileStat`].
 trait Listed {
     fn path(&self) -> &NotePath;
 }
@@ -460,23 +351,16 @@ impl Listed for (NotePath, Option<FileStat>) {
     }
 }
 
-/// Whether two listings name the same files (a file's time may differ:
-/// it was being written, which is no reason to list again).
 fn same_paths<T: Listed>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.path() == y.path())
 }
 
-/// The name of the `n`th file trashed as `name` at `stamp`.
 fn trash_name(stamp: &str, name: &str, n: usize) -> String {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
         _ => (name, String::new()),
     };
     let suffix = if n <= 1 { String::new() } else { format!(" ({n})") };
-    // A name has at most 255 bytes on most disks (255 UTF-16 units on
-    // Windows, never fewer than the bytes): a long note name is shortened,
-    // on a character boundary, to leave room for the date (0.13.2). The
-    // extension stays; ` (n)` keeps two shortened names apart.
     let room = TRASH_NAME_MAX.saturating_sub(stamp.len() + 1 + suffix.len() + ext.len());
     let mut cut = stem.len().min(room);
     while !stem.is_char_boundary(cut) {
@@ -485,23 +369,15 @@ fn trash_name(stamp: &str, name: &str, n: usize) -> String {
     format!("{stamp} {}{suffix}{ext}", &stem[..cut])
 }
 
-/// The longest name [`trash_name`] makes, in bytes.
 const TRASH_NAME_MAX: usize = 255;
 
-/// The check of a compare-and-swap ([`Storage::write_bytes_if`]).
 type Still<'a> = dyn Fn(Option<&[u8]>) -> bool + 'a;
 
-/// One try of a write under [`one_write_at_a_time`]: done, or blocked by
-/// another program for now (with the error to give if it stays so).
 enum Step<T> {
     Done(T),
     Busy(VaultError),
 }
 
-/// Run `op` with [`one_write_at_a_time`] held, again after a short wait
-/// while it reports [`Step::Busy`], within [`REPLACE_PATIENCE`] in all.
-/// The lock is not held while waiting, so other writes go on meanwhile;
-/// `op` makes its checks again on each try.
 fn retry_unlocked<T>(mut op: impl FnMut() -> Result<Step<T>>) -> Result<T> {
     let start = Instant::now();
     let mut wait = Duration::from_millis(5);
@@ -526,9 +402,6 @@ impl Storage for LocalFs {
         *self.locked.write().unwrap_or_else(PoisonError::into_inner) = folders.to_vec();
     }
 
-    /// Lists again when a folder vanished while it was being listed (a
-    /// folder renamed meanwhile), up to three times, then fails:
-    /// a listing missing a folder must not be taken for deleted notes.
     fn list(&self) -> Result<Vec<NotePath>> {
         stable_listing(
             |vanished| {
@@ -559,7 +432,6 @@ impl Storage for LocalFs {
 
     fn read_bytes(&self, path: &NotePath) -> Result<Vec<u8>> {
         let abs = self.abs(path)?;
-        // Windows: a log being appended to is locked for that moment.
         retry_busy(|| std::fs::read(&abs), REPLACE_PATIENCE, is_read_busy).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { VaultError::NotFound(path.to_string()) } else { io_err(path.to_string())(e) }
         })
@@ -567,8 +439,6 @@ impl Storage for LocalFs {
 
     fn hash_file(&self, path: &NotePath) -> Result<(FileHash, u64)> {
         let abs = self.abs(path)?;
-        // As `read_bytes`: a file being written by another program is
-        // retried for a moment on Windows. A retry starts the hash again.
         retry_busy(|| std::fs::File::open(&abs).and_then(FileHash::of_reader), REPLACE_PATIENCE, is_read_busy).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { VaultError::NotFound(path.to_string()) } else { io_err(path.to_string())(e) }
         })
@@ -580,7 +450,6 @@ impl Storage for LocalFs {
     }
 
     fn write_bytes_if(&self, path: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool, bytes: &[u8]) -> Result<bool> {
-        // Written to a temporary file first; dropped (removed) if the check fails.
         let (abs, pending) = self.prepare(path, bytes)?;
         self.place(path, &abs, pending, Some(still))
     }
@@ -608,8 +477,6 @@ impl Storage for LocalFs {
         let (a, b) = (self.abs(from)?, self.abs(to)?);
         retry_unlocked(|| {
             self.no_plain_into_locked(to)?;
-            // `meeting.md` → `Meeting.md` on a disk that ignores case: the
-            // target "exists" because it is this very file.
             if b.exists() && !Self::case_only_rename(&a, &b) {
                 return Err(VaultError::Exists(to.to_string()));
             }
@@ -668,9 +535,6 @@ impl Storage for LocalFs {
         if let Some(dir) = abs.parent() {
             std::fs::create_dir_all(dir).map_err(io_err(path.to_string()))?;
         }
-        // Read access too: on Windows an append-only handle can't take a
-        // file lock (LockFileEx needs read or write access, and append is
-        // neither), so every append would fail there.
         let mut f = std::fs::OpenOptions::new().create(true).append(true).read(true).open(&abs).map_err(io_err(path.to_string()))?;
         f.lock().map_err(io_err(path.to_string()))?;
         let mut buf = String::with_capacity(line.len() + 1);
@@ -683,26 +547,14 @@ impl Storage for LocalFs {
     }
 }
 
-// ---------------------------------------------------------------- SingleFile
-
-/// One Markdown file that is not in a vault (0.12 "single-file mode").
-///
-/// `quire notes.md`, a file association and a dropped file open the file
-/// without making its folder a vault: the folder is not scanned, and no
-/// `.quire/` is made in it. Only this file is ever written (when you save).
-/// The app's own data (history, the agent ledger, indexes) stays in memory
-/// and goes when Quire closes. Other files in the folder can be read, so
-/// `![[picture.png]]` next to the note still shows; none can be made.
 #[derive(Debug)]
 pub struct SingleFile {
     local: LocalFs,
     name: NotePath,
-    /// App data under `.quire/`: kept in memory.
     side: MemFs,
 }
 
 impl SingleFile {
-    /// `file` must exist and be a regular file.
     pub fn open(file: &Path) -> Result<Self> {
         let file = file.canonicalize().map_err(io_err(file.display().to_string()))?;
         if !file.is_file() {
@@ -714,12 +566,10 @@ impl SingleFile {
         Ok(Self { local: LocalFs::new(dir)?, name: NotePath::new(name.to_string_lossy()), side: MemFs::new() })
     }
 
-    /// The note's path in this storage (its file name).
     pub fn note(&self) -> NotePath {
         self.name.clone()
     }
 
-    /// The folder the file is in.
     pub fn folder(&self) -> &Path {
         self.local.root()
     }
@@ -732,7 +582,6 @@ impl SingleFile {
         p.as_str().starts_with('.')
     }
 
-    /// Read from the folder: the file, and other files that aren't app data.
     fn on_disk(&self, p: &NotePath) -> bool {
         self.is_main(p) || !Self::is_app(p)
     }
@@ -825,9 +674,6 @@ impl Storage for SingleFile {
     }
 }
 
-// ---------------------------------------------------------------- MemFs
-
-/// In-memory storage for tests, demos and the scratchpad.
 #[derive(Debug, Default)]
 pub struct MemFs {
     files: RwLock<BTreeMap<NotePath, (Vec<u8>, SystemTime)>>,
@@ -848,7 +694,6 @@ impl MemFs {
         fs
     }
 
-    /// Every file, hidden ones (`.quire/`) included.
     pub fn list_all(&self) -> Vec<NotePath> {
         self.files.read().expect("lock").keys().cloned().collect()
     }
@@ -858,7 +703,6 @@ impl MemFs {
     }
 }
 
-/// [`LocalFs`]'s refusal of plain files in a locked folder, for [`MemFs`].
 fn mem_no_plain_into_locked(files: &BTreeMap<NotePath, (Vec<u8>, SystemTime)>, known: &[String], path: &NotePath) -> Result<()> {
     match crate::lock::refuses_plain(path.as_str(), |p| files.contains_key(&NotePath::new(p)), known) {
         Some(f) => Err(VaultError::Locked(f.path)),
@@ -979,7 +823,6 @@ mod tests {
             assert!(fs.absolute(&NotePath::new(p)).is_none(), "{p}");
             assert!(fs.write_atomic(&NotePath::new(p), "x").is_err(), "{p}");
         }
-        // A UNC or rooted path is read as a path inside the vault.
         for p in ["\\\\server\\share\\x.md", "/etc/x.md"] {
             assert!(fs.absolute(&NotePath::new(p)).unwrap().starts_with(fs.root()), "{p}");
         }
@@ -1032,7 +875,6 @@ mod tests {
         for fs in [&local as &dyn Storage, &mem] {
             let p = NotePath::new("Plan.md");
             let is = |want: &'static str| move |now: Option<&[u8]>| now == Some(want.as_bytes());
-            // Must not exist yet.
             assert!(fs.write_bytes_if(&p, &|now| now.is_none(), b"one").unwrap());
             assert!(!fs.write_bytes_if(&p, &|now| now.is_none(), b"two").unwrap());
             assert!(fs.write_bytes_if(&p, &is("one"), b"two").unwrap());
@@ -1046,8 +888,6 @@ mod tests {
 
     #[test]
     fn a_check_and_its_write_are_one_step_against_other_writes() {
-        // Many threads add one line each through a read-check-write loop:
-        // with the check and the write as one step, no line is lost.
         let dir = tempfile::tempdir().unwrap();
         let fs = std::sync::Arc::new(LocalFs::new(dir.path()).unwrap());
         let p = NotePath::new("Log.md");
@@ -1065,7 +905,6 @@ mod tests {
                                 break;
                             }
                         }
-                        // Plain writes elsewhere go on meanwhile.
                         fs.write_atomic(&NotePath::new(format!("other {i}.md").as_str()), "x").unwrap();
                     }
                 })
@@ -1077,7 +916,6 @@ mod tests {
         assert_eq!(fs.read(&p).unwrap().lines().count(), 80);
     }
 
-    /// Every file under `dir` (hidden ones too), with its text.
     fn trash_of(root: &Path) -> Vec<(String, String)> {
         let mut v: Vec<(String, String)> = std::fs::read_dir(root.join(".trash"))
             .unwrap()
@@ -1088,8 +926,6 @@ mod tests {
         v
     }
 
-    /// Reliability scan item 2: two files of the same name trashed in the
-    /// same second both stay in the trash.
     #[test]
     fn the_trash_never_replaces_a_file_trashed_in_the_same_second() {
         let dir = tempfile::tempdir().unwrap();
@@ -1105,7 +941,6 @@ mod tests {
                 ("20261116-120000 notes.md".to_string(), "from A".to_string())
             ]
         );
-        // Many in a loop, through the real clock: none lost.
         for i in 0..40 {
             let p = NotePath::new(format!("F{i}/README").as_str());
             fs.write_atomic(&p, &format!("readme {i}")).unwrap();
@@ -1116,16 +951,12 @@ mod tests {
         for i in 0..40 {
             assert!(all.iter().any(|(_, t)| *t == format!("readme {i}")), "readme {i}: {all:?}");
         }
-        // Nothing to trash: no empty file is left behind.
         assert!(fs.trash(&NotePath::new("missing.md")).is_err());
         assert_eq!(trash_of(fs.root()).len(), 42);
         assert_eq!(trash_name("s", "README", 3), "s README (3)");
         assert_eq!(trash_name("s", ".env", 2), "s .env (2)");
     }
 
-    /// Review D-L4 (0.13.2): a note whose name leaves no room for the date
-    /// still goes to the trash, under a shortened name that keeps its
-    /// extension, and two such notes don't take each other's place.
     #[test]
     fn a_note_with_a_very_long_name_still_goes_to_the_trash() {
         let dir = tempfile::tempdir().unwrap();
@@ -1146,7 +977,6 @@ mod tests {
     #[test]
     fn the_trash_is_safe_from_several_writers_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        // Two storages on one folder stand for two processes.
         let (a, b) = (LocalFs::new(dir.path()).unwrap(), LocalFs::new(dir.path()).unwrap());
         for i in 0..20 {
             a.write_atomic(&NotePath::new(format!("a{i}/x.md").as_str()), &format!("a{i}")).unwrap();
@@ -1171,9 +1001,6 @@ mod tests {
         assert_eq!(texts.len(), 40);
     }
 
-    /// Review D-L5: a write blocked by another program waits without the
-    /// process-wide write lock (other writes go on meanwhile), and gives up
-    /// within one bound for the whole write.
     #[test]
     fn a_blocked_write_waits_without_the_write_lock_and_within_one_bound() {
         let free_while_waiting = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1191,7 +1018,6 @@ mod tests {
         };
         let start = Instant::now();
         let r: Result<()> = retry_unlocked(|| {
-            // Held here: the lock is taken for each try.
             assert!(WRITES.try_lock().is_err());
             Ok(Step::Busy(VaultError::NotFound("blocked".into())))
         });
@@ -1199,12 +1025,8 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         t.join().unwrap();
         assert!(r.is_err());
-        // One bound, not one per try: well under twice the patience plus the
-        // last sleep. Shared CI runners oversleep (590 ms seen on Windows for
-        // a 300 ms patience), so the margin is wide.
         assert!(took >= Duration::from_millis(200) && took < REPLACE_PATIENCE * 3, "{took:?}");
         assert!(free_while_waiting.load(std::sync::atomic::Ordering::SeqCst) > 5, "the lock was free while waiting");
-        // Reads retry only on sharing or lock violations, never on access denied.
         let denied = std::io::Error::from_raw_os_error(5);
         assert!(!is_read_busy(&denied));
         assert_eq!(is_read_busy(&std::io::Error::from_raw_os_error(32)), cfg!(windows));
@@ -1213,14 +1035,12 @@ mod tests {
     #[test]
     fn a_failed_replace_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
-        // The destination is a folder: the rename fails.
         std::fs::create_dir_all(dir.path().join("dest/inside")).unwrap();
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         tmp.write_all(b"x").unwrap();
         assert!(crate::replace_file(tmp, &dir.path().join("dest")).is_err());
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, ["dest"], "{names:?}");
-        // And a check that fails drops its prepared file.
         let fs = LocalFs::new(dir.path().join("v")).unwrap();
         let p = NotePath::new("A.md");
         fs.write_atomic(&p, "one").unwrap();
@@ -1229,9 +1049,6 @@ mod tests {
         assert_eq!(names, ["A.md"], "{names:?}");
     }
 
-    /// Reliability scan item 4: on Windows a file open for reading (by an
-    /// indexer, an antivirus, or Quire's own background readers) can still
-    /// be replaced, and a file locked for a moment is waited for.
     #[cfg(windows)]
     #[test]
     fn replacing_a_file_that_is_open_for_reading() {
@@ -1245,7 +1062,6 @@ mod tests {
         fs.write_atomic(&p, "two").unwrap();
         drop(held);
         assert_eq!(fs.read(&p).unwrap(), "two");
-        // Opened without delete sharing (as some programs do), for 100 ms: waited for.
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&abs).unwrap();
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -1254,7 +1070,6 @@ mod tests {
         fs.write_atomic(&p, "three").unwrap();
         t.join().unwrap();
         assert_eq!(fs.read(&p).unwrap(), "three");
-        // Held for good: the write fails in bounded time and leaves no temporary file.
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&abs).unwrap();
         let start = Instant::now();
         assert!(fs.write_atomic(&p, "four").is_err());
@@ -1265,8 +1080,6 @@ mod tests {
         assert_eq!(names, ["Open.md"], "{names:?}");
     }
 
-    /// Reliability scan item 12: on a disk that ignores case, a note can be
-    /// renamed to the same name in another case.
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_case_only_rename_works_where_case_is_ignored() {
@@ -1277,7 +1090,6 @@ mod tests {
         fs.write_atomic(&NotePath::new("other.md"), "y").unwrap();
         fs.rename(&a, &b).unwrap();
         assert_eq!(fs.list().unwrap(), [b.clone(), NotePath::new("other.md")]);
-        // Another file of that name in another case is still refused.
         assert!(matches!(fs.rename(&NotePath::new("other.md"), &NotePath::new("MEETING.md")), Err(VaultError::Exists(_))));
     }
 
@@ -1286,7 +1098,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("meeting.md"), "x").unwrap();
         let (a, b) = (dir.path().join("meeting.md"), dir.path().join("Meeting.md"));
-        // On a case-sensitive disk `Meeting.md` doesn't exist, so this is a rename like any other.
         assert_eq!(
             LocalFs::case_only_rename(&a, &b),
             !std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name() == "Meeting.md")
@@ -1295,16 +1106,8 @@ mod tests {
         assert!(!LocalFs::case_only_rename(&a, &a));
     }
 
-    /// Review D-L1: a folder that goes away while the vault is being listed
-    /// (renamed meanwhile) makes the listing untrustworthy: it is listed
-    /// again, and if that keeps happening the listing fails rather than
-    /// leaving the folder's notes out (sync would send them as deleted).
-    /// Final review F-I1: a folder that is listed but can never be opened
-    /// (the same result on every walk) is left out with a notice, once.
-    /// An unreadable vault root is an error too.
     #[test]
     fn list_stat_lists_what_list_lists_with_sizes_and_times() {
-        /// An adapter that keeps `list_stat`'s default.
         struct Plain(MemFs);
         impl Storage for Plain {
             fn list(&self) -> Result<Vec<NotePath>> {
@@ -1353,9 +1156,7 @@ mod tests {
         let got = mem.list_stat().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1.map(|s| s.size), Some(3));
-        // An adapter without its own: the listing, with no sizes or times.
         assert_eq!(Plain(mem).list_stat().unwrap(), [(NotePath::new("a.md"), None)]);
-        // A single file: just that one.
         let single = SingleFile::open(&dir.path().join("a.md")).unwrap();
         let got = single.list_stat().unwrap();
         assert_eq!(got.len(), 1);
@@ -1371,7 +1172,6 @@ mod tests {
         fs.walk(&fs.root().join("Gone"), &mut out, &mut vanished).unwrap();
         assert_eq!((out.len(), vanished), (0, vec!["Gone".to_string()]), "a folder gone mid-listing is noticed");
         let none = |_: &[String]| panic!("not an unopenable folder");
-        // Renamed during the first walk: the second sees the new name and is used.
         let mut tries = 0;
         let got = stable_listing(
             |v| {
@@ -1384,7 +1184,6 @@ mod tests {
             none,
         );
         assert_eq!((got.unwrap(), tries), (vec![NotePath::new("Projects/a.md")], 2));
-        // The vault changes on every walk: an error naming the folder, never a short listing.
         let mut tries = 0;
         let got = stable_listing(
             |v| {
@@ -1395,7 +1194,6 @@ mod tests {
             none,
         );
         assert!(tries == LIST_TRIES && got.as_ref().is_err_and(|e| e.to_string().contains("Work 3")), "{got:?}");
-        // The same folder can't be opened on every walk, nothing else changes: left out, told.
         let mut told = Vec::new();
         let got = stable_listing(
             |v| {

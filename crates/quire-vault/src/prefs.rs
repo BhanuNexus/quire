@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Vault preferences: `.quire/shared/vault.toml`.
-//!
-//! This file travels with the vault (folder sync, git) and people may edit it
-//! by hand, so it is rewritten with `toml_edit`: comments, key order and
-//! sections Quire doesn't know survive every save. Each feature owns one
-//! section (`[periodic]`, `[git]`, `[lint]`…) and reads and writes it through
-//! [`VaultPrefs::section`] and [`VaultPrefs::set_section`] with its own
-//! serde type, so features never share a struct. See docs/formats/vault-prefs.md.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -15,30 +7,17 @@ use toml_edit::{DocumentMut, Item};
 
 use crate::{NotePath, Vault, VaultError};
 
-/// Where the preferences live, relative to the vault root.
 pub const VAULT_PREFS_PATH: &str = ".quire/shared/vault.toml";
-/// What [`VaultPrefs::copy_from`] copies when no section is named.
-///
-/// Settings that make sense in any vault. Not `sort`, `order`, `icons` and `web`,
-/// which are about one vault's own folders and notes (name them to copy them).
 pub const COPY_SECTIONS: [&str; 8] = ["periodic", "tags", "git", "lint", "staleness", "citations", "links", "tasks"];
 
-/// Keys that are never copied between vaults, by section.
-///
-/// They act on a remote or on this device (committing, pulling and pushing by
-/// themselves), and copying them could start sending notes somewhere nobody
-/// chose. The destination keeps its own values for them.
 pub const NOT_COPIED: [(&str, &[&str]); 1] = [("git", &["auto_commit", "pull_on_start", "push_after_commit"])];
 
-/// The format this version writes and fully understands.
 pub const VAULT_PREFS_FORMAT: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PrefsError {
-    /// The file says `format` is newer than this Quire knows; it is read but never rewritten.
     #[error("vault preferences were made by a newer Quire (format {0}); not changing them")]
     NewerFormat(i64),
-    /// The file couldn't be parsed; it is left as it is.
     #[error("vault preferences can't be read ({0}); not changing them")]
     Unreadable(String),
     #[error("can't store this setting: {0}")]
@@ -47,13 +26,10 @@ pub enum PrefsError {
     Vault(#[from] VaultError),
 }
 
-/// The parsed preferences file, with its formatting.
 #[derive(Debug, Clone)]
 pub struct VaultPrefs {
     doc: DocumentMut,
-    /// The file used `\r\n` line ends throughout; they are written back.
     crlf: bool,
-    /// Why the file on disk couldn't be parsed (then this holds defaults).
     unreadable: Option<String>,
 }
 
@@ -66,16 +42,12 @@ impl Default for VaultPrefs {
 }
 
 impl VaultPrefs {
-    /// Parse preferences text.
     pub fn parse(text: &str) -> Result<Self, PrefsError> {
         let doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| PrefsError::Unreadable(e.to_string()))?;
         let crlf = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
         Ok(Self { doc, crlf, unreadable: None })
     }
 
-    /// The vault's preferences; defaults when the file is missing. An
-    /// unreadable file gives defaults too, and [`VaultPrefs::save`] then
-    /// refuses to overwrite it.
     pub fn load(vault: &Vault) -> Self {
         match vault.storage().read(&NotePath::new(VAULT_PREFS_PATH)) {
             Ok(text) => Self::parse(&text).unwrap_or_else(|e| Self { unreadable: Some(e.to_string()), ..Self::default() }),
@@ -83,23 +55,18 @@ impl VaultPrefs {
         }
     }
 
-    /// `format` as written in the file (1 when absent).
     pub fn format(&self) -> i64 {
         self.doc.get("format").and_then(Item::as_integer).unwrap_or(1)
     }
 
-    /// The file was written by a newer Quire; show "made by a newer Quire" and don't save.
     pub fn is_newer(&self) -> bool {
         self.format() > VAULT_PREFS_FORMAT
     }
 
-    /// A section as the feature's own type; its `Default` when the section is
-    /// missing or doesn't match the type (a hand-edit typo never stops the app).
     pub fn section<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         self.try_section(name).ok().flatten().unwrap_or_default()
     }
 
-    /// A section, or why it can't be read; `Ok(None)` when absent.
     pub fn try_section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, String> {
         if self.doc.get(name).is_none() {
             return Ok(None);
@@ -108,9 +75,6 @@ impl VaultPrefs {
         all.get(name).cloned().map(toml::Value::try_into::<T>).transpose().map_err(|e| e.to_string())
     }
 
-    /// Replace a section with `value`, keeping comments and key order for
-    /// keys that stay. Keys the type doesn't serialize are removed, so types
-    /// keep unknown keys with `#[serde(flatten)] other: toml::Table`.
     pub fn set_section<T: Serialize>(&mut self, name: &str, value: &T) -> Result<(), PrefsError> {
         if self.is_newer() {
             return Err(PrefsError::NewerFormat(self.format()));
@@ -129,10 +93,6 @@ impl VaultPrefs {
         Ok(())
     }
 
-    /// Take sections from another vault's preferences, replacing the same
-    /// sections here (0.12). With no `names`, [`COPY_SECTIONS`]. Returns the
-    /// sections copied (those `from` has); nothing is written until
-    /// [`VaultPrefs::save`].
     pub fn copy_from(&mut self, from: &Self, names: &[&str]) -> Result<Vec<String>, PrefsError> {
         if let Some(why) = &from.unreadable {
             return Err(PrefsError::Unreadable(why.clone()));
@@ -155,8 +115,6 @@ impl VaultPrefs {
         Ok(copied)
     }
 
-    /// `item` (section `name` of another vault) without the [`NOT_COPIED`]
-    /// keys, which keep their value here (or are absent, as here).
     fn without_not_copied(&self, name: &str, item: &Item) -> Item {
         let Some((_, keys)) = NOT_COPIED.iter().find(|(n, _)| *n == name) else { return item.clone() };
         let Ok(mut table) = item.clone().into_table() else { return item.clone() };
@@ -169,14 +127,11 @@ impl VaultPrefs {
         Item::Table(table)
     }
 
-    /// The file's text as it would be saved.
     pub fn to_text(&self) -> String {
         let text = self.doc.to_string();
         if self.crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text }
     }
 
-    /// Write the file atomically. Refuses (and changes nothing) when the
-    /// file on disk is newer or couldn't be read.
     pub fn save(&self, vault: &Vault) -> Result<(), PrefsError> {
         if let Some(why) = &self.unreadable {
             return Err(PrefsError::Unreadable(why.clone()));
@@ -189,19 +144,11 @@ impl VaultPrefs {
     }
 }
 
-/// A value as plain data, for comparing what a key says apart from how it
-/// is written (`['a' , "b"]` and `["a", "b"]` are the same value).
 fn plain(v: &toml_edit::Value) -> Option<toml::Value> {
     let mut t: toml::Table = toml::from_str(&format!("v = {v}")).ok()?;
     t.remove("v")
 }
 
-/// Put `new`'s keys into `old` in place: existing keys keep their position
-/// and comments, new keys are appended, and keys `new` lacks are removed.
-///
-/// A key whose value says the same thing is not touched at all, so its
-/// quotes, spacing and comments (also inside arrays) stay as written. Inline
-/// tables (`types = { a = 1 }`) are merged key by key like standard ones.
 fn merge_table(old: &mut dyn toml_edit::TableLike, new: &dyn toml_edit::TableLike) {
     let gone: Vec<String> = old.iter().map(|(k, _)| k.to_string()).filter(|k| !new.contains_key(k)).collect();
     for k in gone {
@@ -217,7 +164,6 @@ fn merge_table(old: &mut dyn toml_edit::TableLike, new: &dyn toml_edit::TableLik
                 if plain(ov).is_some_and(|a| plain(nv).is_some_and(|b| a == b)) {
                     continue;
                 }
-                // Keep a trailing comment (`x = 1 # why`) on the value.
                 let mut nv = nv.clone();
                 *nv.decor_mut() = ov.decor().clone();
                 *ov = nv;
@@ -273,7 +219,6 @@ level = 3
         assert!(out.contains("weekday_start = \"monday\""), "{out}");
         assert!(out.contains("[future_feature]\nlevel = 3"), "{out}");
         assert!(out.starts_with("# Shared settings for this vault\nformat = 1\n"), "{out}");
-        // A new section is appended.
         let mut tags = BTreeMap::new();
         tags.insert("colors".to_string(), BTreeMap::from([("project".to_string(), "#4C8BF5".to_string())]));
         p.set_section("tags", &tags).unwrap();
@@ -290,18 +235,15 @@ level = 3
         p.save(&v).unwrap();
         assert!(v.storage().read(&NotePath::new(VAULT_PREFS_PATH)).unwrap().contains("format = 1"));
 
-        // A typo in one section gives that section's defaults.
         let p = VaultPrefs::parse("[periodic]\nfolder = 3\n").unwrap();
         assert_eq!(p.section::<Periodic>("periodic"), Periodic::default());
         assert!(p.try_section::<Periodic>("periodic").is_err());
 
-        // Unparsable: defaults, and the file is never overwritten.
         v.storage().write_atomic(&NotePath::new(VAULT_PREFS_PATH), "[periodic\n").unwrap();
         let p = VaultPrefs::load(&v);
         assert!(matches!(p.save(&v), Err(PrefsError::Unreadable(_))));
         assert_eq!(v.storage().read(&NotePath::new(VAULT_PREFS_PATH)).unwrap(), "[periodic\n");
 
-        // Newer: readable, never rewritten.
         let mut p = VaultPrefs::parse("format = 2\n[periodic]\nfolder = \"D\"\n").unwrap();
         assert!(p.is_newer());
         assert_eq!(p.section::<Periodic>("periodic").folder, "D");
@@ -315,13 +257,11 @@ level = 3
             "format = 1\n[git]\nauto_commit = true\npush_after_commit = true\npull_on_start = true\nmessage = \"M {{count}}\"\ncommit_after_idle_s = 30\n",
         )
         .unwrap();
-        // A destination with no git section gets only the harmless keys.
         let mut to = VaultPrefs::parse("format = 1\n").unwrap();
         assert_eq!(to.copy_from(&from, &[]).unwrap(), ["git"]);
         let out = to.to_text();
         assert!(out.contains("message") && out.contains("commit_after_idle_s = 30"), "{out}");
         assert!(!out.contains("auto_commit") && !out.contains("push_after_commit") && !out.contains("pull_on_start"), "{out}");
-        // Naming the section doesn't change that, and the destination keeps its own values.
         let mut to = VaultPrefs::parse("format = 1\n[git]\nauto_commit = false\npush_after_commit = true\nmessage = \"mine\"\n").unwrap();
         assert_eq!(to.copy_from(&from, &["git"]).unwrap(), ["git"]);
         let out = to.to_text();
@@ -336,7 +276,6 @@ level = 3
         )
         .unwrap();
         let mut to = VaultPrefs::parse("# mine\nformat = 1\n[periodic.daily]\nfolder = \"Daily\"\n[lint]\nx = 1\n").unwrap();
-        // Default: the portable sections only.
         assert_eq!(to.copy_from(&from, &[]).unwrap(), ["periodic", "tags"]);
         let out = to.to_text();
         assert!(
@@ -344,19 +283,14 @@ level = 3
             "{out}"
         );
         assert!(out.contains("[lint]") && !out.contains("[order]"), "{out}");
-        // Named sections, even per-vault ones.
         assert_eq!(to.copy_from(&from, &["order", "missing", "format"]).unwrap(), ["order"]);
         assert!(to.to_text().contains("[order]"));
-        // An unreadable source is never copied from; a newer destination is never changed.
         let bad = VaultPrefs { unreadable: Some("x".into()), ..VaultPrefs::default() };
         assert!(matches!(to.copy_from(&bad, &[]), Err(PrefsError::Unreadable(_))));
         let mut newer = VaultPrefs::parse("format = 9\n").unwrap();
         assert!(matches!(newer.copy_from(&from, &[]), Err(PrefsError::NewerFormat(9))));
     }
 
-    /// Every section a settings page saves with `set_section` keeps the file's
-    /// text: saving what was read changes nothing, a change touches its own
-    /// value only, and `\r\n` files stay `\r\n`.
     #[test]
     fn saving_keeps_every_other_byte_for_every_settings_section() {
         const SECTIONS: [&str; 12] =
@@ -383,7 +317,6 @@ level = 3
                 );
                 let rest = |s: &str| s.replace("odd   =   \"y\"", "odd   =   'x'").replace(&format!("added = 7{eol}"), "");
                 assert_eq!(rest(&out), text, "{name}: only the two keys changed, eol {eol:?}");
-                // Removing a key removes only its line.
                 let mut fewer = t.clone();
                 fewer.remove("odd");
                 p.set_section(name, &fewer).unwrap();
@@ -393,7 +326,6 @@ level = 3
         }
     }
 
-    /// TOML nested 100,000 deep: arrays, inline tables, and a mix.
     fn deep_toml_inputs() -> Vec<String> {
         let n = 100_000;
         vec![
@@ -404,9 +336,6 @@ level = 3
         ]
     }
 
-    /// `vault.toml`, nested 100,000 deep, on a normal-size thread stack: a
-    /// stack overflow would abort the test run, so passing means every
-    /// parser behind it (`toml_edit`, `toml`) bounds its recursion.
     #[test]
     fn vault_toml_nested_100000_deep_is_refused_without_overflowing_the_stack() {
         std::thread::Builder::new()
