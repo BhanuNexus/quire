@@ -35,7 +35,10 @@ use quire_vault::changes::FileHash;
 use quire_vault::{NotePath, Vault};
 
 use crate::codec::{Reader, Stored, Writer, decode_record, encode_record};
+use crate::fulltext::FullText;
 use crate::index::Index;
+use crate::terms::TermId;
+use crate::tokenize::FastHash;
 
 /// The version of what derives a record from a note.
 ///
@@ -122,7 +125,7 @@ pub(crate) fn decode_index(body: &[u8]) -> Option<BTreeMap<NotePath, Row>> {
 }
 
 fn deflate(b: &[u8]) -> Vec<u8> {
-    let mut e = flate2::write::DeflateEncoder::new(Vec::with_capacity(b.len() / 3), flate2::Compression::new(1));
+    let mut e = flate2::write::DeflateEncoder::new(Vec::with_capacity(b.len() / 3), flate2::Compression::new(2));
     // Writing into memory has no failure.
     if e.write_all(b).is_err() {
         return Vec::new();
@@ -143,8 +146,8 @@ fn inflate(b: &[u8], len: usize) -> Option<Vec<u8>> {
 /// What a segment holds for one note, ready to encode.
 pub(crate) struct Entry<'a> {
     pub(crate) rec: &'a crate::NoteRecord,
-    pub(crate) content: Vec<(&'a str, u32)>,
-    pub(crate) bm25: Vec<(&'a str, f32)>,
+    pub(crate) content: &'a [(TermId, u32)],
+    pub(crate) bm25: Vec<(TermId, f32)>,
     pub(crate) len: f32,
     pub(crate) source: &'a str,
 }
@@ -155,19 +158,20 @@ pub(crate) fn entry<'a>(ix: &'a Index, p: &NotePath) -> Option<Entry<'a>> {
     let source = ix.source(p)?;
     let ft = ix.fulltext();
     let doc = ft.doc_id(p)?;
-    let bm25 = ft.doc_terms(doc).iter().map(|t| (ft.term(*t), ft.weight(*t, doc).unwrap_or(0.0))).collect();
-    let content = rec.terms.iter().map(|(t, n)| (ft.term(*t), *n)).collect();
-    Some(Entry { rec, content, bm25, len: ft.doc_len(doc)?, source })
+    let bm25 = ft.doc_terms(doc).iter().map(|t| (*t, ft.weight(*t, doc).unwrap_or(0.0))).collect();
+    Some(Entry { rec, content: &rec.terms, bm25, len: ft.doc_len(doc)?, source })
 }
 
 /// A segment's body: its term table, then section A (records) and section
 /// B (sources), each deflated.
-pub(crate) fn encode_segment(entries: &[Entry<'_>]) -> Vec<u8> {
-    let mut table: Vec<&str> =
-        entries.iter().flat_map(|e| e.content.iter().map(|(t, _)| *t).chain(e.bm25.iter().map(|(t, _)| *t))).collect();
+pub(crate) fn encode_segment(ft: &FullText, entries: &[Entry<'_>]) -> Vec<u8> {
+    let used = entries.iter().flat_map(|e| e.content.iter().map(|(t, _)| *t).chain(e.bm25.iter().map(|(t, _)| *t)));
+    let mut ids: HashMap<TermId, u32, FastHash> = used.map(|t| (t, 0)).collect();
+    let mut table: Vec<(&str, TermId)> = ids.keys().map(|t| (ft.term(*t), *t)).collect();
     table.sort_unstable();
-    table.dedup();
-    let ids: HashMap<&str, u32> = table.iter().enumerate().map(|(i, t)| (*t, u32::try_from(i).unwrap_or(u32::MAX))).collect();
+    for (i, (_, t)) in table.iter().enumerate() {
+        ids.insert(*t, u32::try_from(i).unwrap_or(u32::MAX));
+    }
     let mut a = Writer::default();
     let mut b = Vec::new();
     for e in entries {
@@ -179,8 +183,8 @@ pub(crate) fn encode_segment(entries: &[Entry<'_>]) -> Vec<u8> {
     }
     let mut w = Writer::default();
     w.usize(table.len());
-    for t in &table {
-        w.str(t);
+    for (name, _) in &table {
+        w.str(name);
     }
     w.usize(entries.len());
     for section in [&a.buf, &b] {
@@ -271,6 +275,55 @@ pub(crate) fn pool<T: Sync, R: Send>(jobs: &[T], threads: usize, f: impl Fn(&T) 
         }
     });
     slots
+}
+
+pub(crate) fn pool_in_order<T: Sync, R: Send>(
+    jobs: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+    mut each: impl FnMut(&T, Option<R>) -> bool,
+) {
+    let threads = threads.clamp(1, jobs.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = crossbeam_channel::bounded(threads);
+    std::thread::scope(|s| {
+        let (next, f) = (&next, &f);
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                let tx = tx.clone();
+                s.spawn(move || {
+                    crate::background::lower_priority();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(job) = jobs.get(i) else { break };
+                        if tx.send((i, f(job))).is_err() {
+                            break;
+                        }
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        let mut ahead = BTreeMap::new();
+        let mut at = 0;
+        let mut go = true;
+        while go && at < jobs.len() {
+            if let Ok((i, r)) = rx.recv() {
+                ahead.insert(i, r);
+                while go && let Some(r) = ahead.remove(&at) {
+                    go = each(&jobs[at], Some(r));
+                    at += 1;
+                }
+            } else {
+                go = each(&jobs[at], ahead.remove(&at));
+                at += 1;
+            }
+        }
+        drop(rx);
+        for w in workers {
+            drop(w.join());
+        }
+    });
 }
 
 /// Whether `path` holds a cache container of the records index in a newer
@@ -608,37 +661,34 @@ impl Store {
             return Ok(true);
         }
         let mut rows = kept;
-        let mut parts = write.chunks(SEGMENT_NOTES);
-        for part in parts.by_ref() {
+        let parts: Vec<&[NotePath]> = write.chunks(SEGMENT_NOTES).collect();
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let encode = |part: &&[NotePath]| {
             let entries: Vec<Entry<'_>> = part.iter().filter_map(|p| entry(ix, p)).collect();
-            if entries.is_empty() {
-                continue;
-            }
-            // A random name, never one already there.
-            let (id, file) = loop {
-                let id = u64::from_le_bytes(
-                    quire_base::rand::bytes::<8>().map_err(|e| std::io::Error::other(format!("a segment name: {e:?}")))?,
-                );
-                let file = self.dir.join(segment_name(id));
-                if !file.exists() {
-                    break (id, file);
-                }
-            };
             let paths: Vec<&NotePath> = entries.iter().map(|e| &e.rec.path).collect();
-            if !self.checked_put(&file, Kind::RECORDS_SEGMENT, &encode_segment(&entries), &paths)? {
-                return Ok(false);
+            let body = if entries.is_empty() { Vec::new() } else { encode_segment(ix.fulltext(), &entries) };
+            (paths, body)
+        };
+        let mut written = 0;
+        let mut put = Ok(true);
+        pool_in_order(&parts, threads, encode, |_, encoded| {
+            let Some((paths, body)) = encoded else {
+                put = Err(std::io::Error::other("a segment could not be encoded"));
+                return false;
+            };
+            if !paths.is_empty() {
+                put = self.put_segment(&paths, &body, &mut rows);
+                if !matches!(put, Ok(true)) {
+                    return false;
+                }
             }
-            for (slot, e) in entries.iter().enumerate() {
-                let (hash, modified) = self.current[&e.rec.path];
-                rows.insert(e.rec.path.clone(), Row { hash, segment: id, slot: u32::try_from(slot).unwrap_or(u32::MAX), modified });
-            }
-            if deadline.is_some_and(|d| Instant::now() > d) {
-                // Out of time: the index file below keeps what was written
-                // (the rest is written at the next flush, or parsed at the next start).
-                break;
-            }
+            written += 1;
+            deadline.is_none_or(|d| Instant::now() <= d)
+        });
+        if !put? {
+            return Ok(false);
         }
-        let left: BTreeSet<NotePath> = parts.flatten().cloned().collect();
+        let left: BTreeSet<NotePath> = parts[written..].iter().flat_map(|p| p.iter().cloned()).collect();
         let paths: Vec<&NotePath> = rows.keys().collect();
         if !self.checked_put(&self.dir.join(INDEX_FILE), Kind::RECORDS_INDEX, &encode_index(&rows), &paths)? {
             return Ok(false);
@@ -655,6 +705,25 @@ impl Store {
             (self.first_change, self.last_change) = (None, None);
         }
         Ok(done)
+    }
+
+    fn put_segment(&mut self, paths: &[&NotePath], body: &[u8], rows: &mut BTreeMap<NotePath, Row>) -> std::io::Result<bool> {
+        let (id, file) = loop {
+            let id =
+                u64::from_le_bytes(quire_base::rand::bytes::<8>().map_err(|e| std::io::Error::other(format!("a segment name: {e:?}")))?);
+            let file = self.dir.join(segment_name(id));
+            if !file.exists() {
+                break (id, file);
+            }
+        };
+        if !self.checked_put(&file, Kind::RECORDS_SEGMENT, body, paths)? {
+            return Ok(false);
+        }
+        for (slot, p) in paths.iter().enumerate() {
+            let (hash, modified) = self.current[*p];
+            rows.insert((*p).clone(), Row { hash, segment: id, slot: u32::try_from(slot).unwrap_or(u32::MAX), modified });
+        }
+        Ok(true)
     }
 
     /// Write one file, with the locked-folder check just before and just

@@ -1194,3 +1194,29 @@ fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
     assert_eq!(view(&svc.read()), cold(&v), "as a cold load reports it");
     assert!(svc.version() > version);
 }
+
+#[test]
+fn results_come_in_job_order_and_stop_when_told() {
+    let jobs: Vec<u64> = (0..200).collect();
+    let run = |stop_at: u64| {
+        let mut seen = Vec::new();
+        st::pool_in_order(
+            &jobs,
+            4,
+            |j| {
+                std::thread::sleep(Duration::from_micros((j * 7919) % 300));
+                assert_ne!(*j, 150, "this job fails on purpose");
+                j * 2
+            },
+            |j, r| {
+                seen.push((*j, r));
+                *j != stop_at
+            },
+        );
+        seen
+    };
+    let want = |n: u64| (0..n).map(|j| (j, (j != 150).then_some(j * 2))).collect::<Vec<_>>();
+    assert_eq!(run(u64::MAX), want(200));
+    assert_eq!(run(20), want(21));
+    st::pool_in_order(&[] as &[u64], 4, |j| *j, |_, _| unreachable!("no jobs"));
+}

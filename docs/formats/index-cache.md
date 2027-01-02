@@ -41,8 +41,8 @@ row:       (sorted by path, byte order, no two equal)
 ```
 terms      varint, then that many strings: the segment's term table, sorted
 notes      varint, 1 to 512
-section A  varint inflated length, then a string of raw deflate (level 1)
-section B  varint inflated length, then a string of raw deflate (level 1)
+section A  varint inflated length, then a string of raw deflate
+section B  varint inflated length, then a string of raw deflate
 ```
 
 Section A is, per note in slot order, the record below, then a varint: the
