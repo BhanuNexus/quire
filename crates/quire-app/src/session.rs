@@ -56,6 +56,13 @@ pub type Positions = BTreeMap<String, Position>;
 /// quit, from fields that don't include them.
 static PENDING: Mutex<Option<(Option<PathBuf>, Positions)>> = Mutex::new(None);
 
+/// What to tell the person about a session that couldn't be read.
+static UNREADABLE: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) fn take_unreadable() -> Option<String> {
+    UNREADABLE.lock().ok().and_then(|mut u| u.take())
+}
+
 /// Hand the current positions to the next session save.
 pub fn stash_positions(vault: Option<&Path>, positions: &Positions) {
     if let Ok(mut p) = PENDING.lock() {
@@ -92,8 +99,31 @@ impl Session {
         crate::settings::state_dir().map(|d| d.join("session.json"))
     }
 
+    /// The session in `p`; an empty one if there is none or it can't be
+    /// read, which is then told with the workspace's next notices.
     pub fn load_from(p: &Path) -> Self {
-        std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let (s, problem) = Self::load_from_reporting(p);
+        if problem.is_some()
+            && let Ok(mut u) = UNREADABLE.lock()
+        {
+            *u = problem;
+        }
+        s
+    }
+
+    /// [`Session::load_from`], and what to tell the person when the file
+    /// can't be read: it holds the scratchpad's text, so a copy is kept.
+    fn load_from_reporting(p: &Path) -> (Self, Option<String>) {
+        let why = match std::fs::read_to_string(p).map(|s| serde_json::from_str(&s)) {
+            Ok(Ok(s)) => return (s, None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        let copy = crate::atomic::keep_unreadable(p)
+            .map_or_else(|| "no copy of it could be made".to_string(), |k| format!("a copy of it is at {}", k.display()));
+        let problem = format!("Couldn't read which notes were open and the scratchpad's text from {} ({why}); {copy}.", p.display());
+        (Self::default(), Some(problem))
     }
 
     /// Write the session. Keys written by other versions stay, and the
@@ -139,6 +169,18 @@ pub fn load_positions(p: &Path, vault: &Path) -> Positions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_that_cant_be_read_is_kept_for_its_scratchpad() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        assert_eq!(Session::load_from_reporting(&file), (Session::default(), None));
+        std::fs::write(&file, r#"{"scratchpad": "call Bo", "tabs": 3}"#).unwrap();
+        let (s, problem) = Session::load_from_reporting(&file);
+        assert!(problem.is_some_and(|p| p.contains("session.json.unreadable")));
+        s.save_to(&file).unwrap();
+        assert!(std::fs::read_to_string(dir.path().join("session.json.unreadable")).unwrap().contains("call Bo"));
+    }
 
     #[test]
     fn positions_ride_along_and_unknown_keys_stay() {

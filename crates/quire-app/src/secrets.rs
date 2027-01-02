@@ -41,13 +41,23 @@ impl FileSecrets {
         Self { path: path.into() }
     }
 
-    fn load(&self) -> BTreeMap<String, String> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return BTreeMap::new() };
-        toml::from_str(&text).unwrap_or_else(|_| {
-            // Keep the unreadable file rather than overwrite it with one key.
-            let _ = crate::atomic::keep_unreadable(&self.path);
-            BTreeMap::new()
-        })
+    /// The secrets in the file. An unreadable file is an error, never "no
+    /// secrets" (a save would then replace them all with one key), unless a
+    /// copy of it was kept.
+    fn load(&self) -> Result<BTreeMap<String, String>, String> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(format!("couldn't read {}: {e}", self.path.display())),
+        };
+        if let Some(m) = std::str::from_utf8(&bytes).ok().and_then(|t| toml::from_str(t).ok()) {
+            return Ok(m);
+        }
+        // The parse error isn't shown: it can quote a key.
+        match crate::atomic::keep_unreadable(&self.path) {
+            Some(_) => Ok(BTreeMap::new()),
+            None => Err(format!("{} is damaged and no copy of it could be made, so nothing was saved over it", self.path.display())),
+        }
     }
 
     fn store(&self, m: &BTreeMap<String, String>) -> Result<(), String> {
@@ -63,17 +73,17 @@ static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl SecretStore for FileSecrets {
     fn get(&self, key: &str) -> Option<String> {
-        self.load().remove(key)
+        self.load().ok()?.remove(key)
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut m = self.load();
+        let mut m = self.load()?;
         m.insert(key.to_string(), value.to_string());
         self.store(&m)
     }
     fn delete(&self, key: &str) -> Result<(), String> {
         let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut m = self.load();
+        let mut m = self.load()?;
         m.remove(key);
         self.store(&m)
     }
@@ -161,3 +171,21 @@ mod tests {
         assert!(s.get("openai-api-key").is_none());
     }
 }
+
+    #[test]
+    fn a_secrets_file_that_cant_be_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.toml");
+        let old = b"sync-key = \"abc\" # \xff\n";
+        std::fs::write(&p, old).unwrap();
+        let s = FileSecrets::new(&p);
+        // No copy can be made (a folder has its name): the file stays as it is.
+        let copy = dir.path().join("s.toml.unreadable");
+        std::fs::create_dir_all(&copy).unwrap();
+        assert!(s.set("openai-api-key", "sk-1").is_err() && s.delete("other").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), old);
+        std::fs::remove_dir(&copy).unwrap();
+        s.set("openai-api-key", "sk-1").unwrap();
+        assert_eq!(s.get("openai-api-key").as_deref(), Some("sk-1"));
+        assert_eq!(std::fs::read(&copy).unwrap(), old);
+    }

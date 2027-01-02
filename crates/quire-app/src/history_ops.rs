@@ -164,7 +164,8 @@ pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
     // Versions that couldn't be written, and old ones that couldn't be thinned out.
     let pruning = ws.vault.as_ref().and_then(Vault::take_history_trouble);
     let listing = ws.vault.as_ref().and_then(|v| v.storage().take_listing_notice());
-    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).collect();
+    let session = crate::session::take_unreadable();
+    let told: Vec<String> = ws.history.take_failure().into_iter().chain(pruning).chain(listing).chain(session).collect();
     for text in &told {
         ws.notify(NoticeLevel::Warn, text.clone());
     }

@@ -9,6 +9,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 - **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
+- **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
 
 ## [0.14.0] - 2027-01-02
 
