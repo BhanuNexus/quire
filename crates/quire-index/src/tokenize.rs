@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
+use quire_markdown::words;
 
 /// Combining marks that are accents on letters (dropped by folding).
 const fn is_diacritic(c: char) -> bool {
@@ -160,7 +160,7 @@ impl Folded {
 /// Folded, lightly stemmed Unicode words. Works for Latin, Cyrillic,
 /// Devanagari, etc.; CJK text is split per ideograph by UAX #29.
 pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.unicode_words().map(|w| stem_owned(fold_str(w)))
+    words(text).map(|w| stem_owned(fold_str(w)))
 }
 
 /// Conservative English plural folding so "ropes" finds "rope" and
@@ -326,7 +326,7 @@ pub fn is_stopword(t: &str) -> bool {
 /// Tokens worth using as content features (no stopwords, no 1-char Latin
 /// noise, no pure numbers), folded like [`tokens`].
 pub fn content_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.unicode_words().map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
+    words(text).map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
 }
 
 /// Whether a folded word is a content feature: not a stopword, not 1–2

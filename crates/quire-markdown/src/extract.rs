@@ -5,11 +5,11 @@
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::frontmatter::{self, FrontMatter};
 use crate::outline::Heading;
 use crate::scan::{Inline, scan_with};
+use crate::words::words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkKind {
@@ -259,7 +259,7 @@ pub fn extract(src: &str) -> Extracted {
 
     // Wikilink syntax leaks into plain text as `[[x|y]]`; keep only what readers see.
     out.plain = strip_wikilinks(&out.plain);
-    let words = out.plain.unicode_words().count();
+    let words = words(&out.plain).count();
     out.stats = Stats { words, chars: src.chars().count(), lines: src.lines().count(), reading_minutes: words.div_ceil(230) };
     out
 }
