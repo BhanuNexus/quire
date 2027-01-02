@@ -38,6 +38,9 @@ Design: `docs/design/0.9.md` §C and §D.4. Formats: `docs/formats/claims.md`, `
   for sounding alike: among six, one nearly always does by chance. A wrong "Not found" still costs more than a weak quote, so
   measure both on real notes before moving a number: `docs/design/0.9.md` §C.4.
   [test] `abstain_is_calibrated_on_the_sample_vault`, `a_passage_that_only_seems_alike_does_not_answer`
+- Words that only shape a question do not count as found or missing; `question.rs` lists them for seven languages. In a language
+  without a list they count as asked words, which makes the quarter stricter.
+  [test] `only_the_subject_of_a_question_has_to_be_in_the_notes`
 - Similarities do not compare across embedders. `OTHER_MODEL_OR_NONE` was measured with a mock embedder, so run
   `quire-cli eval --embedder endpoint` with a real one before trusting or tightening it. [review only]
 - A question word no note uses weighs most, since an answer cannot be about it. Words match by a shared stem ("owns" and

@@ -16,8 +16,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::anchor::{Anchor, make_anchor};
 use crate::chat::ChatRequest;
 use crate::llm::LlmRequest;
+use crate::question::subject_of;
 
-const WORDS_THAT_ONLY_SHAPE_A_QUESTION: [&str; 4] = ["did", "many", "much", "should"];
 const HEADING_BONUS: f32 = 0.3;
 const QUESTION_WORDS: usize = 10;
 const PASSAGES_BY_MEANING: usize = 24;
@@ -104,12 +104,6 @@ fn coverage(weights: &[(String, f32)], text: &str) -> f32 {
     weights.iter().filter(|(t, _)| covers(&toks, t)).map(|w| w.1).sum::<f32>() / total
 }
 
-fn subject_of(asked: Vec<(String, f32)>) -> Vec<(String, f32)> {
-    let (shape, subject): (Vec<_>, Vec<_>) =
-        asked.into_iter().partition(|(word, _)| WORDS_THAT_ONLY_SHAPE_A_QUESTION.contains(&word.as_str()));
-    if subject.is_empty() { shape } else { subject }
-}
-
 struct Candidate {
     end: usize,
     heading: Option<String>,
@@ -164,7 +158,7 @@ fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question
     }
     favour_headings_that_name_what_is_asked(&mut cand, &w);
     let asked: Arc<[(String, f32)]> = w.as_slice().into();
-    let subject = subject_of(w);
+    let subject = subject_of(question, w);
     let mut list: Vec<_> = cand.into_iter().collect();
     list.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
     list.into_iter()
@@ -875,18 +869,6 @@ mod tests {
         assert!(!AbstainRule::OTHER_MODEL_OR_NONE.abstains(&sources[..2]), "measured for the built-in model only");
         sources.swap(0, 1);
         assert!(!AbstainRule::BUILT_IN_MODEL.abstains(&sources[..2]));
-    }
-
-    #[test]
-    fn words_that_only_shape_the_question_do_not_count_as_found() {
-        let ix = index_of(&[
-            ("Camera.md", "# Camera\n\nYou should clean the lens, and not too much.\n"),
-            ("Train.md", "# Train\n\nThe train did not stop.\n"),
-        ]);
-        let sources = retrieve(&ix, None, "How much should the carpet cost?", 6);
-        assert!(sources.iter().all(|s| s.coverage == 0.0), "{sources:?}");
-        let only_shape = retrieve(&ix, None, "should much", 6);
-        assert!(only_shape[0].coverage > 0.9, "{only_shape:?}");
     }
 
     #[test]
