@@ -1,0 +1,326 @@
+inflection|restore snapshots|Infra/Postgres backups.md
+inflection|upgrade the control planes|Infra/Kubernetes cluster.md
+inflection|rotating certificates|Infra/Kubernetes cluster.md
+inflection|replace bike chains|Home/Bicycle repair.md
+inflection|replacing chain measured wear|Home/Bicycle repair.md
+inflection|predicting customers pricing|Work/Pricing decision.md
+inflection|rejected usage price|Work/Pricing decision.md
+inflection|schedules every minute interruptions|Reading/Deep Work.md
+inflection|reviewing growing interval|Reading/Spaced repetition.md
+inflection|watering monstera|Home/Houseplants.md
+inflection|deleting merged branch|Code/Git cheatsheet.md
+inflection|bisecting revisions|Code/Git cheatsheet.md
+inflection|bake sourdough|Recipes/Sourdough bread.md
+inflection|feeding starters|Recipes/Sourdough bread.md
+inflection|repairing clocks interview|Ideas/Podcast.md
+inflection|abandon timer|Ideas/Time tracking.md
+inflection|filing claim insurance|Home/Insurance.md
+inflection|unsubscribed weekly|Ideas/Newsletter.md
+inflection|batching documents flush|Code/search_index_writer.md
+inflection|escalate engineering manager|Infra/On-call handbook.md
+inflection|exhausting connection pools|Infra/Incident 2026-09-14.md
+inflection|partitioned by customers|Projects/Data warehouse.md
+inflection|rebalance yearly fund|Finance/Index funds.md
+inflection|scanning receipt|Finance/Tax return.md
+compound|note book app|Projects/Notebook app.md
+compound|email newsletter|Ideas/Newsletter.md
+compound|green house|Projects/Greenhouse.md
+compound|write ahead logs|Infra/Postgres backups.md
+compound|wifi|Home/Wi-Fi.md
+compound|wifi router|Home/Wi-Fi.md
+compound|oncall handbook|Infra/On-call handbook.md
+compound|on call escalation|Infra/On-call handbook.md
+compound|index writer|Code/search_index_writer.md
+compound|flush segment|Code/search_index_writer.md
+compound|merge policy|Code/search_index_writer.md
+compound|commit batch|Code/search_index_writer.md
+compound|cheat sheet|Code/Git cheatsheet.md
+compound|git cheat sheet|Code/Git cheatsheet.md
+compound|data base connection|Infra/Incident 2026-09-14.md
+compound|house plants|Home/Houseplants.md
+compound|re-balancing funds|Finance/Index funds.md
+compound|flash cards|Reading/Spaced repetition.md
+compound|single signon|Work/Meeting with Acme.md
+compound|siobhan birthday|People/Siobhán O'Brien.md
+compound|anna daughter|People/Anna Müller.md
+compound|brien compilers|People/Siobhán O'Brien.md
+compound|crashfree sessions|Projects/Mobile release.md
+compound|usage based pricing|Work/Pricing decision.md
+compound|cast iron pot|Recipes/Sourdough bread.md
+compound|home page redesign|Projects/Website redesign.md
+cjk|東京|日本語/東京旅行.md
+cjk|東京旅行|日本語/東京旅行.md
+cjk|国立博物館|日本語/東京旅行.md
+cjk|新宿駅 ホテル|日本語/東京旅行.md
+cjk|寿司を食べる|日本語/東京旅行.md
+cjk|データベース|日本語/データベース設計.md
+cjk|ベース 設計|日本語/データベース設計.md
+cjk|注文 テーブル|日本語/データベース設計.md
+cjk|検索が遅い|日本語/データベース設計.md
+cjk|京都 紅葉|日本語/京都の東.md
+cjk|機械 インデックス 追加|日本語/データベース設計.md
+cjk|机器学习|中文/机器学习笔记.md
+cjk|学习率|中文/机器学习笔记.md
+cjk|如何备份数据|中文/备份计划.md
+cjk|备份 硬盘|中文/备份计划.md
+cjk|旧机器|中文/学习机器的历史.md
+cjk|恢复流程怎么检查|中文/备份计划.md
+cjk|正则化|中文/机器学习笔记.md
+cjk|부산 여행|한국어/여행 계획.md
+cjk|해운대 수영|한국어/여행 계획.md
+cjk|기차표 예약|한국어/여행 계획.md
+cjk|디자인 검토|한국어/회의록.md
+cjk|예산 결정|한국어/회의록.md
+cjk|ต้มยำกุ้ง|ไทย/สูตรอาหาร.md
+cjk|มะนาว|ไทย/สูตรอาหาร.md
+cjk|टमाटर पानी|हिन्दी/बगीचा.md
+other-language|creme brulee|Recipes/Crème brûlée.md
+other-language|lodz hotel|Travel/Łódź weekend.md
+other-language|pasteis de nata|Travel/Lisbon.md
+other-language|anna muller zurich|People/Anna Müller.md
+other-language|projektplan|Sprachen/Projektplanung.md
+other-language|datenbank migration|Sprachen/Projektplanung.md
+other-language|wichtige entwickler elternzeit|Sprachen/Projektplanung.md
+other-language|übersetzung oberfläche|Sprachen/Projektplanung.md
+other-language|brotchen kase|Sprachen/Einkaufsliste.md
+other-language|apfel mandel kuchen|Sprachen/Einkaufsliste.md
+other-language|équipe hébergement|Sprachen/Réunion d'équipe.md
+other-language|hebergement islande|Sprachen/Réunion d'équipe.md
+other-language|réunion équipe|Sprachen/Réunion d'équipe.md
+other-language|développeur préfère matin|Sprachen/Réunion d'équipe.md
+other-language|ancienne application automne|Sprachen/Réunion d'équipe.md
+other-language|tortilla patata|Sprachen/Recetas.md
+other-language|nino croquetas|Sprachen/Recetas.md
+other-language|gory pazdziernik|Sprachen/Wycieczka.md
+other-language|schronisko zarezerwowane|Sprachen/Wycieczka.md
+other-language|яблони вишни|Sprachen/Дача.md
+other-language|починить крыша|Sprachen/Дача.md
+title|kubernetes cluster|Infra/Kubernetes cluster.md
+title|budget|Work/Budget.md
+title|budget 2025|Work/Budget 2025.md
+title|budget archive|Work/Budget archive.md
+title|sleep|Health/Sleep.md
+title|onboarding|Work/Onboarding.md
+title|insurance|Home/Insurance.md
+title|podcast|Ideas/Podcast.md
+title|deep work|Reading/Deep Work.md
+title|time tracking|Ideas/Time tracking.md
+title|rate limiting|Code/Rate limiting.md
+title|data warehouse|Projects/Data warehouse.md
+title|pricing decision|Work/Pricing decision.md
+title|retrospective|Work/Retrospective.md
+title|error handling in rust|Code/Error handling in Rust.md
+title|the left hand of darkness|Reading/The Left Hand of Darkness.md
+title|thinking fast and slow|Reading/Thinking, Fast and Slow.md
+title|packing list|Travel/Packing list.md
+title|hiring plan|Work/Hiring plan.md
+title|meeting with acme|Work/Meeting with Acme.md
+title|night trains|Travel/Night trains.md
+title|mobile release|Projects/Mobile release.md
+title|mortgage|Finance/Mortgage.md
+title|quire roadmap|Projects/Quire Roadmap.md
+title|rope notes|Rope Notes.md
+heading|root cause|Infra/Incident 2026-09-14.md
+heading|first day|Work/Onboarding.md
+heading|first week|Work/Onboarding.md
+heading|interview loop|Work/Hiring plan.md
+heading|salary bands|Work/Hiring plan.md
+heading|retention|Infra/Postgres backups.md
+heading|restoring a snapshot|Infra/Postgres backups.md
+heading|retry behaviour|Code/Rate limiting.md
+heading|undo the last commit|Code/Git cheatsheet.md
+heading|annual service|Home/Boiler.md
+heading|tyre pressure|Home/Bicycle repair.md
+heading|yellow leaves|Home/Houseplants.md
+heading|running again|Health/Knee injury.md
+heading|slow queries|Projects/Data warehouse.md
+heading|known problems|Code/search_index_writer.md
+heading|escalation|Infra/On-call handbook.md
+heading|receipts|Finance/Tax return.md
+heading|anchoring|Reading/Thinking, Fast and Slow.md
+heading|voice|Work/Brand guidelines.md
+heading|deadline|Projects/Website redesign.md
+heading|why ropes beat strings|Rope Notes.md
+alias|k8s|Infra/Kubernetes cluster.md
+alias|okrs|Work/Quarterly goals.md
+alias|okr|Work/Quarterly goals.md
+alias|objectives and key results|Work/Quarterly goals.md
+alias|bike maintenance|Home/Bicycle repair.md
+alias|flashcards|Reading/Spaced repetition.md
+alias|srs|Reading/Spaced repetition.md
+alias|new homepage|Projects/Website redesign.md
+alias|pager duty|Infra/On-call handbook.md
+alias|pager duty rota|Infra/On-call handbook.md
+alias|start here|Welcome.md
+phrase|token bucket|Code/Rate limiting.md
+phrase|connection pool|Infra/Incident 2026-09-14.md
+phrase|guest network|Home/Wi-Fi.md
+phrase|water damage|Home/Insurance.md
+phrase|home office|Finance/Tax return.md
+phrase|window functions|Code/SQL.md
+phrase|social media|Reading/Deep Work.md
+phrase|paper list|Ideas/Time tracking.md
+phrase|night bus|Travel/Kyoto.md
+phrase|yellow fever|Health/Vaccinations.md
+phrase|rain jacket|Travel/Packing list.md
+phrase|customer stories|Work/Quarterly goals.md
+phrase|control plane|Infra/Kubernetes cluster.md
+phrase|soft reset|Code/Git cheatsheet.md
+phrase|world fund|Finance/Index funds.md
+phrase|piece table|Rope Notes.md
+phrase|"first value"|Work/Quarterly goals.md
+phrase|"water bath"|Recipes/Crème brûlée.md
+phrase|"raw table"|Projects/Data warehouse.md
+phrase|"six weeks"|Recipes/Pickled cucumbers.md
+rare-and-common|plumber phone number boiler|Home/Boiler.md
+rare-and-common|meniscus exercise plan|Health/Knee injury.md
+rare-and-common|acme contract renewal date|Work/Meeting with Acme.md
+rare-and-common|tetanus last time|Health/Vaccinations.md
+rare-and-common|couchette booking vienna|Travel/Night trains.md
+rare-and-common|polycarbonate greenhouse size|Projects/Greenhouse.md
+rare-and-common|kahneman main idea book|Reading/Thinking, Fast and Slow.md
+rare-and-common|testflight beta customers week|Projects/Mobile release.md
+rare-and-common|vaillant pressure problem|Home/Boiler.md
+rare-and-common|jitter retry server|Code/Rate limiting.md
+rare-and-common|ggplot charts team|Code/R.md
+rare-and-common|sardines restaurant list|Travel/Lisbon.md
+rare-and-common|meeting notes acme discount|Work/Meeting with Acme.md
+rare-and-common|newport book notes|Reading/Deep Work.md
+rare-and-common|cumin soup dinner|Recipes/Lentil soup.md
+rare-and-common|fushimi plan morning|Travel/Kyoto.md
+rare-and-common|goroutines review notes|Code/Go.md
+rare-and-common|teal logo project|Work/Brand guidelines.md
+question|how long does it take to upgrade the cluster?|Infra/Kubernetes cluster.md|forty minutes
+question|when do the certificates get renewed?|Infra/Kubernetes cluster.md|Sunday night
+question|how long do we keep daily backups?|Infra/Postgres backups.md|thirty days
+question|why was the checkout page down?|Infra/Incident 2026-09-14.md|connection pool was exhausted
+question|how quickly must I answer a page?|Infra/On-call handbook.md|within ten minutes
+question|who do I phone if nobody reacts?|Infra/On-call handbook.md|engineering manager
+question|how many requests a minute are allowed?|Code/Rate limiting.md|100 requests
+question|how do I undo my last commit?|Code/Git cheatsheet.md|soft reset
+question|what is the total budget for this year?|Work/Budget.md|410,000
+question|how much does a senior engineer earn?|Work/Hiring plan.md|78,000
+question|when does the contract with Acme end?|Work/Meeting with Acme.md|31 March
+question|why did we choose per-seat pricing?|Work/Pricing decision.md|could predict it
+question|what is our primary colour?|Work/Brand guidelines.md|deep teal
+question|who services the boiler?|Home/Boiler.md|Henrik Solberg
+question|what is the name of the guest network?|Home/Wi-Fi.md|Lighthouse
+question|how many days do I have to file an insurance claim?|Home/Insurance.md|fourteen days
+question|why are the leaves of my plants yellow?|Home/Houseplants.md|too much water
+question|at what temperature do I bake the bread?|Recipes/Sourdough bread.md|245 degrees
+question|how long do pickled cucumbers keep?|Recipes/Pickled cucumbers.md|six weeks
+question|when did I last renew my tetanus vaccination?|Health/Vaccinations.md|May 2021
+question|when should I stop drinking coffee?|Health/Sleep.md|caffeine
+question|when does the night train to Venice leave?|Travel/Night trains.md|21:27
+question|where did we stay in Lisbon?|Travel/Lisbon.md|Alfama
+question|when is Siobhan's birthday?|People/Siobhán O'Brien.md|12 February
+question|where does Anna live?|People/Anna Müller.md|Zürich
+question|when does the new website go live?|Projects/Website redesign.md|9 June
+question|how did we make the revenue dashboard faster?|Projects/Data warehouse.md|Partition by day
+question|at which temperature does the vent open?|Projects/Greenhouse.md|24 degrees
+question|how much of the mortgage can we repay each year?|Finance/Mortgage.md|five percent
+question|when do I have to submit the tax return?|Finance/Tax return.md|31 July
+question|how many cards can I learn in ten minutes a day?|Reading/Spaced repetition.md|two thousand cards
+question|which tyre pressure does the city bike need?|Home/Bicycle repair.md|4.5 bar
+question|what does Emacs use to store text?|Rope Notes.md|Gap buffer
+question|why is cloning a rope cheap?|Rope Notes.md|unchanged subtrees
+short|go|Code/Go.md
+short|r|Code/R.md
+short|sql|Code/SQL.md
+short|kub|Infra/Kubernetes cluster.md
+short|sou|Recipes/Sourdough bread.md
+short|lis|Travel/Lisbon.md
+short|kyo|Travel/Kyoto.md
+short|bud|Work/Budget.md
+short|mort|Finance/Mortgage.md
+short|pod|Ideas/Podcast.md
+short|boil|Home/Boiler.md
+short|onb|Work/Onboarding.md
+short|ins|Home/Insurance.md
+short|ret|Work/Retrospective.md
+short|git|Code/Git cheatsheet.md
+short|knee|Health/Knee injury.md
+absent|zeppelin|
+absent|quantum chromodynamics|
+absent|helicopter licence|
+absent|trombone|
+absent|volcano insurance premium quote|
+absent|passphrase vault|
+absent|giraffe|
+absent|blockchain wallet|
+absent|who won the chess tournament in Oslo?|
+absent|which hiking boots did I buy?|
+absent|what is the capital of Mongolia?|
+absent|how much did the kitchen renovation cost?|
+absent|what grade did Maria get in chemistry?|
+absent|what is the wingspan of an albatross?|
+absent|orchestra rehearsal|
+absent|saxophone lessons|
+question|how often do the certificates rotate?|Infra/Kubernetes cluster.md|ninety days
+question|who visits for the yearly boiler service?|Home/Boiler.md|Henrik Solberg
+question|where does the staging cluster run?|Infra/Kubernetes cluster.md|Frankfurt
+question|how long was the checkout page down?|Infra/Incident 2026-09-14.md|47 minutes
+question|what should clients do after a 429?|Code/Rate limiting.md|exponential backoff
+question|what discount did we agree with Acme?|Work/Meeting with Acme.md|twelve percent
+question|which fund do I buy every month?|Finance/Index funds.md|One world fund
+question|how warm should the bedroom be?|Health/Sleep.md|18 degrees
+question|when did we install the boiler?|Home/Boiler.md|2019
+question|what does Anna's daughter do in August?|People/Anna Müller.md|starts school
+question|how many testers get the mobile beta?|Projects/Mobile release.md|two hundred
+question|what is the interest rate of the mortgage?|Finance/Mortgage.md|2.9 percent
+question|how long is the pairing exercise in an interview?|Work/Hiring plan.md|ninety minutes
+question|which instrument does Siobhán play?|People/Siobhán O'Brien.md|cello
+question|how do I start running again after the injury?|Health/Knee injury.md|one minute of running
+question|what is Kahneman's book about?|Reading/Thinking, Fast and Slow.md|two systems
+question|how long does the bus from Tokyo to Kyoto take?|Travel/Kyoto.md|eight hours
+question|how often should the newsletter go out?|Ideas/Newsletter.md|once a month
+question|what goes into the lentil soup?|Recipes/Lentil soup.md|red lentils
+question|when is the yellow fever vaccination due?|Health/Vaccinations.md|for life
+question|what happens on the first day of a new colleague?|Work/Onboarding.md|Laptop
+question|how much water damage does the insurance cover?|Home/Insurance.md|50,000
+question|what is the hard part of the notebook app?|Projects/Notebook app.md|Palm rejection
+question|how long do reviews wait according to the retrospective?|Work/Retrospective.md|three days
+question|東京のホテルはどこですか？|日本語/東京旅行.md|新宿駅
+question|寿司はどこで食べましたか？|日本語/東京旅行.md|築地
+question|多久检查一次恢复流程？|中文/备份计划.md|每月
+question|数据备份到哪里？|中文/备份计划.md|外部硬盘
+absent|submarine|
+absent|accordion|
+absent|walrus|
+absent|parliament|
+absent|marathon training|
+absent|violin|
+absent|dentist appointment|
+absent|telescope|
+absent|mortgage interest|
+absent|falconry|
+absent|wedding speech|
+absent|origami crane|
+absent|tax refund|
+absent|snorkel|
+absent|glacier|
+absent|piano tuner|
+absent|lawnmower blades|
+absent|sailing knots|
+absent|poker night|
+absent|chandelier|
+absent|beekeeping supplies|
+absent|dragon|
+absent|carpet cleaning|
+absent|ski pass|
+absent|satellite launch window|
+absent|aquarium filter replacement|
+absent|divorce lawyer fees|
+absent|motorcycle helmet size|
+absent|puppy vaccination schedule|
+absent|solar panel output|
+absent|who painted the ceiling of the chapel?|
+absent|how tall is the lighthouse?|
+absent|when does the ferry to Iceland leave?|
+absent|what did the vet say about the parrot?|
+absent|why was the concert cancelled?|
+absent|where did I park the caravan?|
+absent|how many goals did Ronaldo score?|
+absent|which wine goes with oysters?|
+absent|what is the boiling point of mercury?|
+absent|how do I register a trademark?|

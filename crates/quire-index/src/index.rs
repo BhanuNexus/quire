@@ -8,7 +8,7 @@ use quire_vault::NotePath;
 
 use crate::attach::AttachmentText;
 use crate::fulltext::{DocId, FullText, Query, SearchHit, snippet};
-use crate::fuzzy::{QuickOpenHit, quick_open};
+use crate::fuzzy::{QuickOpenHit, misspelled, quick_open};
 use crate::graph::{Backlink, LinkGraph};
 use crate::record::NoteRecord;
 use crate::terms::TermId;
@@ -364,23 +364,29 @@ impl Index {
         if q.is_empty() {
             return Vec::new();
         }
-        let terms = q.highlight_terms();
         let ft = &self.fulltext;
-        let shown = crate::fulltext::best(
-            ft.rank_in(&q, stats),
+        let plan = ft.plan(&q, stats);
+        let terms = plan.highlights();
+        let mut accept = |(id, _): &(DocId, f32)| {
+            let Some(path) = ft.path_of(*id) else { return false };
+            let Some(rec) = self.records.get(path) else { return false };
+            q.tags.iter().all(|t| rec.has_tag(t))
+                && (q.phrases.is_empty() || {
+                    let folded = crate::tokenize::fold_str(&self.plain_of(rec));
+                    q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
+                })
+                && keep(path)
+        };
+        let mut shown = crate::fulltext::best(
+            self.emphasise(ft, &plan, ft.rank_all_words(&plan, stats)),
             limit,
             |a, b| ft.by_rank(*a, *b),
-            |(id, _)| {
-                let Some(path) = ft.path_of(*id) else { return false };
-                let Some(rec) = self.records.get(path) else { return false };
-                q.tags.iter().all(|t| rec.has_tag(t))
-                    && (q.phrases.is_empty() || {
-                        let folded = crate::tokenize::fold_str(&self.plain_of(rec));
-                        q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
-                    })
-                    && keep(path)
-            },
+            &mut accept,
         );
+        if shown.is_empty() && q.phrases.is_empty() && plan.required().count() >= crate::sections::MIN_TERMS_FOR_PARTIAL_MATCHES {
+            shown =
+                crate::fulltext::best(self.emphasise(ft, &plan, ft.rank_some_words(&plan)), limit, |a, b| ft.by_rank(*a, *b), &mut accept);
+        }
         shown
             .into_iter()
             .filter_map(|(id, score)| {
@@ -398,7 +404,8 @@ impl Index {
     }
 
     pub fn quick_open(&self, query: &str, limit: usize) -> Vec<QuickOpenHit> {
-        quick_open(self.records.values(), query, limit)
+        let hits = quick_open(self.records.values(), query, limit);
+        if hits.is_empty() { misspelled(self.records.values(), query, limit) } else { hits }
     }
 
     pub fn backlinks(&self, p: &NotePath) -> &[Backlink] {

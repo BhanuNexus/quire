@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use quire_base::dates;
+use quire_index::{NameMatch, QuickOpenHit};
 use quire_text::{EditKind, Selection, Transaction};
 use quire_vault::{NotePath, TemplateVars, expand_template};
 
@@ -196,7 +197,7 @@ impl Workspace {
         };
         let ix = self.index().read();
         let active = self.active_doc().and_then(|d| d.path.clone());
-        let mut items: Vec<SuggestItem> = if query.trim().is_empty() {
+        let (mut items, near_spellings): (Vec<SuggestItem>, Vec<SuggestItem>) = if query.trim().is_empty() {
             let mut paths = self.recent_notes(MAX_ITEMS);
             let more: Vec<NotePath> = ix.quick_open("", MAX_ITEMS * 2).into_iter().map(|h| h.path).collect();
             for p in more {
@@ -204,14 +205,16 @@ impl Workspace {
                     paths.push(p);
                 }
             }
-            paths.iter().filter_map(|p| ix.get(p).map(|r| item(p, &r.title))).collect()
+            (paths.iter().filter_map(|p| ix.get(p).map(|r| item(p, &r.title))).collect(), Vec::new())
         } else {
-            ix.quick_open(query, MAX_ITEMS + 1)
+            let (near, as_typed): (Vec<_>, Vec<_>) = ix
+                .quick_open(query, MAX_ITEMS + 1)
                 .into_iter()
                 .filter(|h| Some(&h.path) != active.as_ref())
                 .take(MAX_ITEMS)
-                .map(|h| item(&h.path, &h.title))
-                .collect()
+                .partition(|h| h.name_match == NameMatch::NearSpelling);
+            let items_for = |hits: Vec<QuickOpenHit>| hits.iter().map(|h| item(&h.path, &h.title)).collect();
+            (items_for(as_typed), items_for(near))
         };
         let q = query.trim();
         let exists = ix.resolve(q, active.as_ref()).is_some()
@@ -223,6 +226,7 @@ impl Workspace {
                 insert: format!("[[{q}]]"),
             });
         }
+        items.extend(near_spellings);
         items
     }
 
@@ -384,6 +388,15 @@ mod tests {
         let d = w.active_doc().unwrap();
         assert!(d.text().ends_with("\nup:: [[]]"));
         assert_eq!(d.selection().head, d.buffer().len_chars() - 2, "caret inside the brackets");
+    }
+
+    #[test]
+    fn a_new_note_is_offered_before_names_that_are_only_near() {
+        let mut w = ws(&[("Kevon.md", "# Kevon\n"), ("Today.md", "# Today\n")]);
+        w.open_note(&NotePath::new("Today.md"));
+        type_at_end(&mut w, "Met [[Kevin");
+        let inserts: Vec<String> = w.suggestions().unwrap().items.into_iter().map(|i| i.insert).collect();
+        assert_eq!(inserts, ["[[Kevin]]", "[[Kevon]]"]);
     }
 
     #[test]

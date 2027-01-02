@@ -40,6 +40,11 @@ Design: `docs/design/0.9.md` §C and §D.4. Formats: `docs/formats/claims.md`, `
   [test] `abstain_is_calibrated_on_the_sample_vault` (LSA only)
 - A question word no note uses weighs most, since an answer cannot be about it. Words match by a shared stem ("owns" and
   "owner"). A heading gets its bonus only for words that are not already in the note's title.
+- Rarity picks the notes to read, but inside a note every asked word counts the same: when each note has a "Status" section,
+  "status" is a common word and still the one that names the right section.
+  [test] `the_section_that_answers_comes_before_the_introduction_when_every_note_has_that_section`
+- The offline answer ignores the built-in meaning model for sentences: it lowered accuracy in `quire-cli eval search`. A
+  trained embedder keeps its share, which is not measured with a real one. [review only]
 
 ## Claims, contradictions, staleness
 - Raise `PROMPT_VERSION` (in `claims` or `contradict`) when its prompt changes: it is part of the cache key. [review only]

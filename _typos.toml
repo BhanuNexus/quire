@@ -2,6 +2,8 @@
 extend-exclude = [
   "crates/quire-spell/dictionaries/",
   "crates/quire-spell/tests/",
+  "crates/quire-index/tests/search_accuracy.rs",
+  "crates/quire-mcp/src/eval/search/",
   "crates/quire-text/testdata/vim/",
   "fuzz/corpus/",
   "fuzz/artifacts/",
@@ -16,4 +18,4 @@ arange = "arange"
 flate = "flate"
 
 [type.rust]
-extend-ignore-re = ['"(fo|ba)",']
+extend-ignore-re = ['"(fo|ba)",', '\b(kubernete|archvie|wekend)\b']

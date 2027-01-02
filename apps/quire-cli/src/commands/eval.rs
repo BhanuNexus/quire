@@ -8,6 +8,7 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     rank: 90,
     usage: "  quire-cli eval      synthetic-edits [--seed N] | sample-vault [dir] | longmemeval-s <dataset.json> [--limit N]
                       | contradictions [--judge endpoint --url URL --model NAME]
+                      | search [--seed N] [--filler N]
                       [--k 6] [--json] [--embedder mock | --embedder endpoint --url URL --model NAME]
                       measure retrieval: recall@k, citation spans, abstention and a τ_sem sweep, tokens, latency
                       (writes target/eval/). `mock` serves deterministic vectors from a loopback /v1/embeddings",
@@ -39,6 +40,12 @@ fn run(args: &[String]) -> Result<(), String> {
         };
         return write_report("contradictions", &quire_mcp::eval::contradict::run(judge.as_ref()), args);
     }
+    if arg(args, 1)? == "search" {
+        let sample = quire_mcp::eval::sample_vault(std::path::Path::new("sample-vault"))?.notes;
+        let filler = usize::try_from(num(args, "--filler", 1200)?).unwrap_or(1200);
+        let suite = quire_mcp::eval::search::suite(num(args, "--seed", 42)?, filler, sample);
+        return write_report("search", &quire_mcp::eval::search::run(&suite), args);
+    }
     let suite = match arg(args, 1)? {
         "synthetic-edits" => quire_mcp::eval::synthetic(num(args, "--seed", 42)?, 300, 200),
         "sample-vault" => {
@@ -50,7 +57,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
             quire_mcp::eval::longmemeval(&text, usize::try_from(num(args, "--limit", 500)?).unwrap_or(500))?
         }
-        other => return Err(format!("unknown suite “{other}” (synthetic-edits, sample-vault, longmemeval-s, contradictions)")),
+        other => return Err(format!("unknown suite “{other}” (synthetic-edits, sample-vault, longmemeval-s, contradictions, search)")),
     };
     let _mock;
     let builder = match flag(args, "--embedder") {

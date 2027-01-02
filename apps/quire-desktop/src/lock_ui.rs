@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use egui::{RichText, TextEdit};
+use quire_app::index::QuickOpenHit;
 use quire_app::vault::NotePath;
 use quire_app::vault::lock;
 use quire_app::{Command, Workspace};
@@ -614,11 +615,11 @@ pub(crate) fn search_section(ui: &mut egui::Ui, ws: &Workspace, query: &str, pal
     open
 }
 
-pub(crate) fn quick_open(ws: &Workspace, query: &str) -> Vec<(String, String, NotePath)> {
+pub(crate) fn quick_open(ws: &Workspace, query: &str) -> Vec<(String, QuickOpenHit)> {
     if query.trim().is_empty() {
         return Vec::new();
     }
-    ws.locked_quick_open(query, 10).into_iter().map(|h| (format!("🔓 {}", h.path.stem()), h.path.folder().to_string(), h.path)).collect()
+    ws.locked_quick_open(query, 10).into_iter().map(|h| (format!("🔓 {}", h.path.stem()), h)).collect()
 }
 
 pub(crate) fn list_file(ws: &Workspace, p: &NotePath) -> bool {

@@ -9,11 +9,14 @@ use quire_vault::NotePath;
 use crate::Keep;
 use crate::actor::IndexService;
 use crate::chunk::parts_under;
+use crate::emphasis::name_match;
 use crate::fulltext::{DocId, Query, snippet};
 use crate::index::Index;
+use crate::plan::{Group, Plan};
 use crate::scope::ScopeRead;
 use crate::semantic::SemanticIndex;
-use crate::tokenize::{fold_str, tokens};
+use crate::tokenize::fold_str;
+use crate::words::each_index_token;
 
 const RRF_K: f32 = 60.0;
 pub(crate) const MEANING_THRESHOLD: f32 = 0.2;
@@ -21,7 +24,8 @@ const KEYWORD_NOTES_PER_HIT: usize = 3;
 const MIN_KEYWORD_NOTES: usize = 20;
 const PASSAGE_CANDIDATES: usize = 80;
 const SNIPPET_WIDTH: usize = 160;
-const MIN_TERMS_FOR_PARTIAL_MATCHES: usize = 3;
+const NAMED_PART: f32 = 0.5;
+pub(crate) const MIN_TERMS_FOR_PARTIAL_MATCHES: usize = 3;
 const TERM_SATURATION: f32 = 1.2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137,6 +141,7 @@ impl Index {
     fn keyword_parts(
         &self,
         q: &Query,
+        plan: &Plan,
         allowed: Option<&HashSet<NotePath>>,
         keep: Keep<'_>,
         limit: usize,
@@ -157,30 +162,40 @@ impl Index {
         };
         let named =
             |v: Vec<(DocId, f32)>| v.into_iter().filter_map(|(id, score)| Some((ft.path_of(id)?.clone(), score))).collect::<Vec<_>>();
-        let notes = named(crate::fulltext::best(ft.rank_in(q, scope.notes()), wanted, |a, b| ft.by_rank(*a, *b), |(id, _)| accept(*id)));
+        let notes = named(crate::fulltext::best(
+            self.emphasise(ft, plan, ft.rank_all_words(plan, scope.notes())),
+            wanted,
+            |a, b| ft.by_rank(*a, *b),
+            |(id, _)| accept(*id),
+        ));
         let found = notes.len();
-        let mut out = self.parts_of(notes, q, scope, false);
-        let words: HashSet<&str> = q.terms.iter().chain(q.prefix.iter()).map(String::as_str).collect();
-        if found < limit && words.len() >= MIN_TERMS_FOR_PARTIAL_MATCHES && q.phrases.is_empty() {
-            let any = Query { terms: q.terms.iter().chain(q.prefix.iter()).cloned().collect(), prefix: None, ..q.clone() };
+        let mut out = self.parts_of(notes, plan, false);
+        let words = plan.required().count();
+        if q.phrases.is_empty() && found < limit && words >= MIN_TERMS_FOR_PARTIAL_MATCHES {
             let had: HashSet<NotePath> = out.iter().map(|c| c.path.clone()).collect();
             let more = named(crate::fulltext::best(
-                ft.rank_any_in(&any, scope.notes()),
+                self.emphasise(ft, plan, ft.rank_some_words(plan)),
                 wanted,
                 |a, b| ft.by_rank(*a, *b),
                 |(id, _)| accept(*id) && ft.path_of(*id).is_some_and(|p| !had.contains(p)),
             ));
-            out.extend(self.parts_of(more, &any, scope, true));
+            out.extend(self.parts_of(more, plan, true));
         }
         out
     }
 
-    fn parts_of(&self, notes: Vec<(NotePath, f32)>, q: &Query, scope: ScopeRead<'_>, partial: bool) -> Vec<Candidate> {
+    fn parts_of(&self, notes: Vec<(NotePath, f32)>, plan: &Plan, partial: bool) -> Vec<Candidate> {
         let top = notes.first().map_or(1.0, |n| n.1.max(1e-6));
-        let idf = |t: &str| self.fulltext.term_idf_in(t, scope.notes()).unwrap_or(0.0);
-        let weights: Vec<(&str, f32)> = q.terms.iter().map(|t| (t.as_str(), idf(t).max(0.1))).collect();
-        let prefix = q.prefix.as_deref().map(|p| (p, idf(p).max(0.5)));
-        let total: f32 = weights.iter().map(|w| w.1).sum::<f32>() + prefix.map_or(0.0, |p| p.1);
+        let groups: Vec<&Group> = plan.required().collect();
+        let idfs: Vec<f32> = plan.required().map(|g| g.idf.max(0.1)).collect();
+        let total: f32 = idfs.iter().sum();
+        let mut groups_of: HashMap<&str, Vec<(usize, f32)>> = HashMap::new();
+        for (i, group) in plan.required().enumerate() {
+            for v in &group.variants {
+                groups_of.entry(&v.term).or_default().push((i, v.weight));
+            }
+        }
+        let mut used = vec![0.0f32; idfs.len()];
         let mut out = Vec::new();
         for (path, note_score) in notes {
             let (Some(rec), Some(src)) = (self.get(&path), self.source(&path)) else { continue };
@@ -192,19 +207,25 @@ impl Index {
                 if range.is_empty() {
                     continue;
                 }
-                let mut tf: HashMap<String, f32> = HashMap::new();
-                for t in tokens(part.heading.as_deref().unwrap_or_default()).chain(tokens(&src[range.clone()])) {
-                    *tf.entry(t).or_default() += 1.0;
-                }
-                let sat = |n: f32| n / (n + TERM_SATURATION);
-                let mut covered: f32 = weights.iter().map(|(t, w)| w * sat(tf.get(*t).copied().unwrap_or(0.0))).sum();
-                if let Some((p, w)) = prefix {
-                    let n: f32 = tf.iter().filter(|(t, _)| t.starts_with(p)).map(|(_, n)| n).sum();
-                    covered += w * sat(n);
-                }
+                used.fill(0.0);
+                let mut count = |t: &str| {
+                    for &(group, weight) in groups_of.get(t).into_iter().flatten() {
+                        used[group] += weight;
+                    }
+                };
+                each_index_token(part.heading.as_deref().unwrap_or_default(), &mut count);
+                each_index_token(&src[range.clone()], &mut count);
+                let covered: f32 = idfs.iter().zip(&used).map(|(w, n)| w * n / (n + TERM_SATURATION)).sum();
                 let coverage = if total > 0.0 { covered / total } else { 0.0 };
-                let cand =
-                    Candidate { path: path.clone(), heading: part.heading, range, score: prior * (0.3 + coverage), keyword: true, partial };
+                let named = part.heading.as_deref().map_or(0.0, |h| name_match(&groups, h));
+                let cand = Candidate {
+                    path: path.clone(),
+                    heading: part.heading,
+                    range,
+                    score: prior * (0.3 + coverage + NAMED_PART * named * named),
+                    keyword: true,
+                    partial,
+                };
                 if coverage > 0.0 {
                     some_part_matches = true;
                     out.push(cand);
@@ -272,9 +293,10 @@ impl Index {
             return Vec::new();
         }
         let allowed = self.allowed(filters, keep);
+        let plan = self.fulltext.plan(&q, scope.notes());
         let mut fused: HashMap<(NotePath, usize), Candidate> = HashMap::new();
         if filters.kind != SearchKind::Attachments {
-            for (rank, c) in self.keyword_parts(&q, allowed.as_ref(), keep, limit, scope).into_iter().enumerate() {
+            for (rank, c) in self.keyword_parts(&q, &plan, allowed.as_ref(), keep, limit, scope).into_iter().enumerate() {
                 let score = 1.0 / (RRF_K + rank as f32 + 1.0);
                 fused.insert((c.path.clone(), c.range.start), Candidate { score, ..c });
             }
@@ -287,7 +309,7 @@ impl Index {
         let mut hits: Vec<Candidate> = fused.into_values().collect();
         order_with_partial_hits_after_full_ones(&mut hits);
         hits.truncate(limit);
-        let terms = q.highlight_terms();
+        let terms = plan.highlights();
         let mut out: Vec<SectionHit> = hits
             .into_iter()
             .filter_map(|c| {
@@ -337,7 +359,7 @@ impl Index {
             if c.range.end > src.len() || !src.is_char_boundary(c.range.start) || !src.is_char_boundary(c.range.end) {
                 continue;
             }
-            let score = sim.clamp(0.0, 1.0) / (RRF_K + rank as f32 + 1.0);
+            let score = sem.fusion_weight() * sim.clamp(0.0, 1.0) / (RRF_K + rank as f32 + 1.0);
             rank += 1;
             match fused.get_mut(&(c.path.clone(), c.range.start)) {
                 Some(hit) => hit.score += score,
@@ -371,8 +393,9 @@ impl Index {
     ) -> Vec<SectionHit> {
         let folder = filters.folder.as_deref().map(|x| x.trim_matches('/').to_lowercase()).filter(|x| !x.is_empty());
         let at = &self.attachment_text;
+        let plan = at.plan(q, scope.pages());
         let ranked: Vec<(&str, usize, f32)> = at
-            .rank_in(q, scope.pages())
+            .rank_all_words(&plan, scope.pages())
             .into_iter()
             .filter_map(|(id, score)| {
                 let (path, page) = at.path_of(id)?.as_str().rsplit_once("#page=")?;
@@ -390,7 +413,7 @@ impl Index {
         )
         .into_iter()
         .map(|(path, page, score)| (NotePath::new(path), page, score));
-        let terms = q.highlight_terms();
+        let terms = plan.highlights();
         let page_hits = pages.into_iter().filter_map(|(path, page, _)| {
             let text = self.attachment(&path)?.pages.get(page - 1)?;
             let (snip, _) = snippet(text.trim(), &terms, SNIPPET_WIDTH);
@@ -479,12 +502,12 @@ mod tests {
         let s = svc(ROPES);
         s.set_meaning(false);
         let f = SearchFilters::default();
-        let q = "why does a rope make undo so cheap?";
-        assert!(s.read().search(q, 10).is_empty(), "no note has every word");
+        let q = "why does a rope make undo so cheap in vim?";
+        assert_eq!(s.read().search(q, 10)[0].path.as_str(), "Rope Notes.md");
         let hits = keyword_hits(&s.search_sections(q, &f, 10));
         assert_eq!(hits.first(), Some(&("Rope Notes.md".into(), true)), "{hits:?}");
         assert!(hits.iter().all(|(p, partial)| *partial && p != "Bread.md"), "{hits:?}");
-        assert_eq!(keyword_hits(&s.search_sections("why does a rope make undo so cheap -subtrees", &f, 10)), []);
+        assert_eq!(keyword_hits(&s.search_sections("why does a rope make undo so cheap in vim -subtrees", &f, 10)), []);
         assert_eq!(s.search_sections("\"cheap rope\" undo versions", &f, 10), [], "a phrase asks for exact wording");
     }
 

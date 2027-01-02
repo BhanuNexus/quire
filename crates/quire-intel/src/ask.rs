@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 use quire_index::Index;
 use quire_index::chunk::chunk_note;
@@ -22,12 +23,18 @@ pub const COVERAGE_MIN: f32 = 0.5;
 const HEADING_BONUS: f32 = 0.3;
 const QUESTION_WORDS: usize = 10;
 const PASSAGES_BY_MEANING: usize = 24;
-const NOTES_BY_KEYWORD: usize = 6;
+const NOTES_BY_WHOLE_QUESTION: usize = 6;
+const NOTES_BY_KEYWORD: usize = 8;
 const HITS_PER_WORD: usize = 30;
+const FIRST_NOTE_BONUS: f32 = 0.8;
 const SHARED_STEM_CHARS: usize = 4;
 const PREVIEW_CHARS: usize = 160;
 const NEAREST_SHOWN: usize = 3;
 const MAX_PICKS: usize = 3;
+const BREVITY_EXPONENT: f32 = 0.25;
+const SOURCE_SHARE: f32 = 0.6;
+const MEANING_SHARE: f32 = 0.6;
+const ALIKE_IN_MEANING: f32 = 0.35;
 pub const NOT_FOUND: &str = "NOT_FOUND";
 pub const NOT_FOUND_TEXT: &str = "Not found in your notes.";
 
@@ -42,6 +49,7 @@ pub struct Source {
     pub score: f32,
     pub sim: f32,
     pub coverage: f32,
+    pub asked: Arc<[(String, f32)]>,
 }
 
 impl Source {
@@ -146,11 +154,12 @@ fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question
     };
     let w = weights(rd, &q_terms);
     let mut cand = semantic.map_or_default(|sem| passages_by_meaning(rd, sem, question));
-    add_passages_by_keyword(&mut cand, rd, &q_terms);
+    add_passages_by_keyword(&mut cand, rd, question, &q_terms);
     if let Some(sem) = semantic {
         score_keyword_passages_by_meaning(&mut cand, sem, question);
     }
     favour_headings_that_name_what_is_asked(&mut cand, &w);
+    let asked: Arc<[(String, f32)]> = w.as_slice().into();
     let mut list: Vec<_> = cand.into_iter().collect();
     list.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
     list.into_iter()
@@ -158,7 +167,7 @@ fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question
         .enumerate()
         .map(|(i, ((path, offset), Candidate { end, heading, text, score, sim }))| {
             let coverage = coverage(&w, &text);
-            Source { n: i + 1, path, heading, offset, end, text, score, sim, coverage }
+            Source { n: i + 1, path, heading, offset, end, text, score, sim, coverage, asked: Arc::clone(&asked) }
         })
         .collect()
 }
@@ -176,7 +185,7 @@ fn passages_by_meaning(rd: &Reader<'_, '_>, sem: &SemanticIndex, question: &str)
     cand
 }
 
-fn add_passages_by_keyword(cand: &mut Candidates, rd: &Reader<'_, '_>, q_terms: &[String]) {
+fn add_passages_by_keyword(cand: &mut Candidates, rd: &Reader<'_, '_>, question: &str, q_terms: &[String]) {
     let mut note_hits: HashMap<NotePath, f32> = HashMap::new();
     for t in q_terms {
         let whole_word = format!("{t} ");
@@ -184,9 +193,18 @@ fn add_passages_by_keyword(cand: &mut Candidates, rd: &Reader<'_, '_>, q_terms: 
             *note_hits.entry(h.path).or_default() += h.score;
         }
     }
+    let found: Vec<NotePath> = (rd.search)(question).into_iter().map(|h| h.path).collect();
+    for path in found.iter().take(NOTES_BY_WHOLE_QUESTION) {
+        note_hits.entry(path.clone()).or_default();
+    }
     let mut notes: Vec<(NotePath, f32)> = note_hits.into_iter().collect();
-    notes.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let place = |p: &NotePath| found.iter().position(|f| f == p);
+    notes.sort_by(|a, b| {
+        let unlisted = |p| place(p).is_none_or(|at| at >= NOTES_BY_WHOLE_QUESTION);
+        unlisted(&a.0).cmp(&unlisted(&b.0)).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.0.cmp(&b.0))
+    });
     for (path, _) in notes.into_iter().take(NOTES_BY_KEYWORD) {
+        let standing = place(&path).map_or(0.0, |at| FIRST_NOTE_BONUS / (at as f32 + 1.0));
         let Some(src) = (rd.source)(&path) else { continue };
         for c in chunk_note(&path, src) {
             let toks: HashSet<String> = content_tokens(&c.text).collect();
@@ -194,7 +212,7 @@ fn add_passages_by_keyword(cand: &mut Candidates, rd: &Reader<'_, '_>, q_terms: 
             if overlap == 0 {
                 continue;
             }
-            let kw = 0.8 * overlap as f32 / q_terms.len().max(1) as f32;
+            let kw = standing + 0.8 * overlap as f32 / q_terms.len().max(1) as f32;
             cand.entry((c.path.clone(), c.range.start)).and_modify(|e| e.score += kw).or_insert(Candidate {
                 end: c.range.end,
                 heading: c.heading,
@@ -274,7 +292,7 @@ pub fn abstain_markdown(sources: &[Source]) -> String {
 
 fn answer_like(sent: &str) -> bool {
     let words: Vec<&str> = sent.split_whitespace().collect();
-    if words.len() < 5 {
+    if sent.unicode_words().take(5).count() < 5 {
         return false;
     }
     let first = words[0].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
@@ -286,8 +304,8 @@ fn answer_like(sent: &str) -> bool {
     if tags * 4 > words.len() {
         return false;
     }
-    let punctuated = sent.ends_with(['.', '!', '?', '…', ':', ';']);
-    punctuated || words.len() >= 8
+    let punctuated = sent.ends_with(['.', '!', '?', '…', ':', ';', '。', '！', '？']);
+    punctuated || sent.unicode_words().take(8).count() == 8
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,38 +315,38 @@ pub struct Pick {
 }
 
 pub fn extractive_picks(question: &str, sources: &[Source], semantic: Option<&SemanticIndex>) -> Vec<Pick> {
-    let q: HashSet<String> = content_tokens(question).collect();
-    if q.is_empty() || sources.is_empty() {
+    let Some(first) = sources.first() else { return Vec::new() };
+    let asked = &first.asked;
+    let total: f32 = asked.iter().map(|(_, weight)| weight).sum();
+    if total <= 0.0 {
         return Vec::new();
     }
-    let qv = semantic.map(|s| s.embed_query(question));
+    let best_source = sources.iter().map(|s| s.score).fold(f32::EPSILON, f32::max);
+    let trained = semantic.filter(|s| !s.is_lsa()).map(|s| (s, s.embed_query(question)));
     let mut scored: Vec<(f32, Pick)> = Vec::new();
     for (si, s) in sources.iter().enumerate() {
-        for sent in s.body().split('\n').flat_map(|p| p.unicode_sentences()).map(str::trim) {
-            if !answer_like(sent) {
+        let context: HashSet<String> = content_tokens(s.text.lines().next().unwrap_or_default()).collect();
+        for sent in s.body().split('\n').flat_map(|p| p.unicode_sentences()).map(str::trim).filter(|s| answer_like(s)) {
+            let words: HashSet<String> = content_tokens(sent).collect();
+            if words.len() < 3 {
                 continue;
             }
-            let toks: Vec<String> = content_tokens(sent).collect();
-            if toks.len() < 3 {
-                continue;
-            }
-            let hits = toks.iter().filter(|t| q.contains(*t)).collect::<HashSet<_>>().len() as f32;
-            let lexical = hits / (toks.len() as f32).sqrt();
-            let meaning = match (&qv, semantic) {
-                (Some(qv), Some(sem)) => {
-                    let mut v = sem.embed_query(sent);
-                    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
-                    for x in &mut v {
-                        *x /= n;
-                    }
-                    v.iter().zip(qv).map(|(a, b)| a * b).sum::<f32>().max(0.0)
+            let (mut said, mut implied) = (0.0, 0.0);
+            for (term, weight) in asked.iter() {
+                if covers(&words, term) {
+                    said += weight;
+                } else if covers(&context, term) {
+                    implied += weight;
                 }
-                _ => 0.0,
-            };
-            let score = lexical + 0.6 * meaning + 0.05 * s.score;
-            if hits > 0.0 || meaning > 0.35 {
-                scored.push((score, Pick { sentence: sent.to_string(), source: si }));
             }
+            let meaning =
+                trained.as_ref().map_or(0.0, |(sem, qv)| sem.embed_query(sent).iter().zip(qv).map(|(a, b)| a * b).sum::<f32>().max(0.0));
+            if said + implied <= 0.0 && meaning <= ALIKE_IN_MEANING {
+                continue;
+            }
+            let brevity = 1.0 / (words.len() as f32).powf(BREVITY_EXPONENT);
+            let score = (said + implied) / total * brevity + MEANING_SHARE * meaning + SOURCE_SHARE * s.score / best_source;
+            scored.push((score, Pick { sentence: sent.to_string(), source: si }));
         }
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -703,6 +721,77 @@ mod tests {
         assert!(!answer_like("See [[Lodz]] for the other trip and more."));
         let req = build_ask_request("why?", &sources);
         assert!(req.prompt.contains("[1] [[Rope Notes#Undo]]") && req.system.contains("NOT_FOUND"));
+    }
+
+    fn best_sentence(files: &[(&str, &str)], question: &str) -> String {
+        let mut ix = Index::new();
+        for (path, text) in files {
+            ix.upsert(NotePath::new(*path), text);
+        }
+        let sem = sem(&ix);
+        let sources = retrieve(&ix, Some(&sem), question, 6);
+        extractive_picks(question, &sources, Some(&sem)).first().map_or_else(String::new, |p| p.sentence.clone())
+    }
+
+    #[test]
+    fn the_sentence_with_the_rare_words_is_quoted_before_a_longer_one_with_common_words() {
+        let files = [
+            ("Billing.md", "# Billing\n\nThe billing service sends invoices every night. Marta owns the billing service since March.\n"),
+            ("Search.md", "# Search\n\nThe search service reads the whole index at start. Jonas owns the search service.\n"),
+            ("Mail.md", "# Mail\n\nThe mail service retries every hour when the server is away.\n"),
+        ];
+        assert_eq!(best_sentence(&files, "Who owns the billing service?"), "Marta owns the billing service since March.");
+    }
+
+    #[test]
+    fn the_section_that_answers_comes_before_the_introduction_when_every_note_has_that_section() {
+        let mut ix = Index::new();
+        let names =
+            ["Avocet Beacon", "Shrike Lattice", "Tern Delta", "Wren Ridge", "Plover Kiln", "Heron Quill", "Swift Cinder", "Merlin Ember"];
+        for (i, name) in names.iter().enumerate() {
+            let state = ["under review", "on hold", "in production", "waiting for parts"][i % 4];
+            let text = format!(
+                "# Project {name}\n\nProject {name} is one of the team's research efforts.\n\n## Location\nProject {name} is based in Porto.\n\n## Status\nProject {name} is currently {state}.\n"
+            );
+            ix.upsert(NotePath::new(format!("Project {name}.md")), &text);
+        }
+        let sem = sem(&ix);
+        for name in names {
+            let sources = retrieve(&ix, Some(&sem), &format!("What is the status of Project {name}?"), 6);
+            assert_eq!(sources[0].citation(), format!("[[Project {name}#Status]]"));
+        }
+    }
+
+    #[test]
+    fn a_sentence_answers_through_the_heading_it_stands_under() {
+        let files = [
+            (
+                "Garden.md",
+                "# Garden\n\n## Yellow leaves\n\nMost of the time the cause is too much water.\n\n## Pots\n\nClay dries sooner than plastic in summer.\n",
+            ),
+            ("Paint.md", "# Paint\n\nThe hall is yellow and the door stays white for now.\n"),
+        ];
+        assert_eq!(best_sentence(&files, "Why are the leaves yellow?"), "Most of the time the cause is too much water.");
+    }
+
+    #[test]
+    fn a_sentence_without_spaces_can_be_quoted() {
+        let files = [
+            ("備份.md", "# 備份\n\n每个星期天晚上备份全部照片。\n"),
+            ("Bread.md", "# Bread\n\nSourdough needs a slow rise and a hot oven.\n"),
+        ];
+        assert_eq!(best_sentence(&files, "照片什么时候备份？"), "每个星期天晚上备份全部照片。");
+    }
+
+    #[test]
+    fn sources_from_another_question_without_words_quote_nothing() {
+        assert_eq!(extractive_picks("why?", &[], None).len(), 0);
+        let ix = ix();
+        let mut sources = retrieve(&ix, None, "why is undo cheap with ropes?", 4);
+        for s in &mut sources {
+            s.asked = [].into();
+        }
+        assert_eq!(extractive_picks("why?", &sources, None).len(), 0);
     }
 
     #[test]

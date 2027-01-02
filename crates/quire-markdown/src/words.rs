@@ -3,10 +3,14 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn words(text: &str) -> impl Iterator<Item = &str> {
-    pieces(text).flat_map(UnicodeSegmentation::unicode_words)
+    word_indices(text).map(|(_, word)| word)
 }
 
-fn pieces(text: &str) -> impl Iterator<Item = &str> {
+pub fn word_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    pieces(text).flat_map(|(start, piece)| piece.unicode_word_indices().map(move |(at, word)| (start + at, word)))
+}
+
+fn pieces(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -18,8 +22,9 @@ fn pieces(text: &str) -> impl Iterator<Item = &str> {
             before.map(|(i, _)| i).or_else(after).unwrap_or(rest.len())
         });
         let (piece, after) = rest.split_at(cut);
+        let start = text.len() - rest.len();
         rest = after;
-        Some(piece)
+        Some((start, piece))
     })
 }
 
@@ -53,7 +58,7 @@ mod tests {
         for _ in 0..40_000 {
             let plain = next(3) == 0;
             let text: String = (0..next(24)).map(|_| alphabet[next(if plain { 15 } else { alphabet.len() })]).collect();
-            assert_eq!(words(&text).collect::<Vec<_>>(), text.unicode_words().collect::<Vec<_>>(), "{text:?}");
+            assert_eq!(word_indices(&text).collect::<Vec<_>>(), text.unicode_word_indices().collect::<Vec<_>>(), "{text:?}");
         }
         let text = "A plain start, then café “quoted” words; 3.14 and it's fine. ".repeat(50);
         assert!(words(&text).eq(text.unicode_words()));

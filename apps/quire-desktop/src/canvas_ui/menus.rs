@@ -3,6 +3,7 @@
 
 use egui::{Align2, Color32, Id, Key, Rect, RichText, Vec2};
 use quire_app::Workspace;
+use quire_app::index::NameMatch;
 use quire_app::vault::NotePath;
 use quire_canvas::geom::Align;
 use quire_canvas::{Color, Node, NodeKind};
@@ -11,6 +12,11 @@ use super::{AddPopup, CanvasSurface, Editing, MenuTarget, Mode, ink};
 use crate::design::tokens::{font, space};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
+
+pub(super) fn note_added_by_enter(ws: &Workspace, query: &str) -> Option<NotePath> {
+    let best = ws.index().read().quick_open(query, 1).into_iter().next()?;
+    (best.name_match != NameMatch::NearSpelling).then_some(best.path)
+}
 
 impl CanvasSurface {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, rect_hint: Option<Rect>, pal: &Palette) {
@@ -156,7 +162,7 @@ impl CanvasSurface {
                     }
                 });
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    chosen = ws.index().read().quick_open(&add.query, 1).into_iter().next().map(|h| h.path);
+                    chosen = note_added_by_enter(ws, &add.query);
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {

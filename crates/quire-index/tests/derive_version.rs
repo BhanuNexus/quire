@@ -8,7 +8,7 @@ use quire_index::chunk::chunk_note;
 use quire_index::store::DERIVE_VERSION;
 use quire_vault::NotePath;
 
-const GOLDEN: (u32, u64) = (1, 1_459_444_412_393_386_129);
+const GOLDEN: (u32, u64) = (2, 13_028_397_869_194_483_736);
 
 fn fnv(h: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
@@ -18,7 +18,7 @@ fn fnv(h: u64, bytes: &[u8]) -> u64 {
 fn derive_version_matches_what_is_derived() {
     let corpus = include_str!("fixtures/derive-corpus.md");
     let notes: Vec<&str> = corpus.split("\n<!-- next note -->\n").collect();
-    assert_eq!(notes.len(), 100);
+    assert_eq!(notes.len(), 103);
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
     for (i, src) in notes.iter().enumerate() {
         let path = NotePath::new(format!("Folder {}/Note {i}.md", i % 7));
