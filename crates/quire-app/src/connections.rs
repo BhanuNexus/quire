@@ -8,7 +8,8 @@ use quire_agent::policy_edit::PolicyDoc;
 use quire_agent::{Actor, ActorKind, AgentStore, LedgerEntry, LedgerQuery, Op, ProposalFilter, Via};
 use quire_vault::NotePath;
 
-pub const WINDOW_MS: i64 = 90 * 86_400_000;
+const DAY_MS: i64 = 86_400_000;
+const COUNTS_LOOK_BACK_MS: i64 = 90 * DAY_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -118,14 +119,14 @@ impl Connection {
     }
 }
 
-fn bump(c: &mut Connection, e: &LedgerEntry) {
+fn note_use(c: &mut Connection, e: &LedgerEntry) {
     c.last_used = c.last_used.max(Some(e.at));
 }
 
 pub fn gather(store: &AgentStore, tokens: &[TokenInfo], now_ms: i64) -> Vec<Connection> {
     let mut map: BTreeMap<String, Connection> = BTreeMap::new();
-    let here = store.device().id.clone();
-    for e in store.log(&LedgerQuery { since: Some(now_ms - WINDOW_MS), ..LedgerQuery::default() }) {
+    let this_device = store.device().id.clone();
+    for e in store.log(&LedgerQuery { since: Some(now_ms - COUNTS_LOOK_BACK_MS), ..LedgerQuery::default() }) {
         if e.actor.kind == ActorKind::Agent {
             let c = map.entry(e.actor.id.clone()).or_insert_with(|| Connection::new(&e.actor.id, &e.actor.label));
             if !e.actor.label.is_empty() {
@@ -137,10 +138,10 @@ pub fn gather(store: &AgentStore, tokens: &[TokenInfo], now_ms: i64) -> Vec<Conn
                 Op::Write | Op::Create | Op::Rename | Op::Delete | Op::Revert => c.writes += 1,
                 Op::Accept | Op::Reject | Op::Batch => {}
             }
-            if !e.actor.device.is_empty() && e.actor.device != here && !c.devices.contains(&e.actor.device) {
+            if !e.actor.device.is_empty() && e.actor.device != this_device && !c.devices.contains(&e.actor.device) {
                 c.devices.push(e.actor.device.clone());
             }
-            bump(c, &e);
+            note_use(c, &e);
         }
         if matches!(e.op, Op::Accept | Op::Reject)
             && let Some(from) = &e.from
@@ -167,8 +168,8 @@ pub fn gather(store: &AgentStore, tokens: &[TokenInfo], now_ms: i64) -> Vec<Conn
     let policy = store.policy_state().in_force();
     let active: Vec<quire_agent::Policy> = store.policy_state().active().into_iter().cloned().collect();
     for (key, entry) in &policy.clients {
-        let interesting = entry.revoked || entry.limited() || entry.default.is_some() || !entry.zones.is_empty();
-        if interesting && !map.contains_key(key) && !map.contains_key(&format!("{key}?")) {
+        let says_something = entry.revoked || entry.limited() || entry.default.is_some() || !entry.zones.is_empty();
+        if says_something && !map.contains_key(key) && !map.contains_key(&format!("{key}?")) {
             map.insert(key.clone(), Connection::new(key, key.split_once(':').map_or(key.as_str(), |(_, n)| n)));
         }
     }
@@ -248,7 +249,7 @@ impl ActivityKind {
 pub fn activity(store: &AgentStore, key: &str, kinds: &[ActivityKind], text: &str, now_ms: i64, limit: usize) -> Vec<LedgerEntry> {
     let needle = text.trim().to_lowercase();
     let mut v: Vec<LedgerEntry> = store
-        .log(&LedgerQuery { since: Some(now_ms - WINDOW_MS), ..LedgerQuery::default() })
+        .log(&LedgerQuery { since: Some(now_ms - COUNTS_LOOK_BACK_MS), ..LedgerQuery::default() })
         .into_iter()
         .filter(|e| e.actor.id == key || e.from.as_deref() == Some(key))
         .filter(|e| ActivityKind::of(e.op).is_some_and(|k| kinds.contains(&k)))

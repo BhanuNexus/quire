@@ -20,6 +20,11 @@ use quire_vault::{ContentHash, NotePath, Vault};
 use super::TrustShared;
 use crate::jobs::{Budget, DailyCap, Job, JobCx, Needs, Step};
 
+const NOTES_PER_REFILL: usize = 200;
+const TRIES_FOR_A_READABLE_REPLY: usize = 2;
+const CONTEXT_CHARS: usize = 800;
+const TIMELINE_EVENT_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimsStatus {
     pub requests_today: u32,
@@ -123,7 +128,7 @@ impl ClaimsJob {
                     let h = ContentHash::of(src);
                     (self.done.get(&p) != Some(&h)).then(|| (p, src.to_string()))
                 })
-                .take(200)
+                .take(NOTES_PER_REFILL)
                 .collect()
         });
         for (p, src) in notes {
@@ -170,7 +175,7 @@ impl ClaimsJob {
         if let Some(c) = cache.get(&p.hash) {
             return Ok(Some(c));
         }
-        for _ in 0..2 {
+        for _ in 0..TRIES_FOR_A_READABLE_REPLY {
             if !self.take_call(model, cap) {
                 return Ok(None);
             }
@@ -221,7 +226,7 @@ impl ClaimsJob {
                 })
             })
             .collect();
-        self.record_seen(cx, &p, &claims);
+        self.record_what_changed(cx, &p, &claims);
         let today = dates::today();
         let excluded: HashSet<NotePath> =
             cx.index.read().map_or_default(|ix| ix.records().filter(|r| retired(&r.properties, today)).map(|r| r.path.clone()).collect());
@@ -287,7 +292,7 @@ impl ClaimsJob {
                     self.status(|s| s.contradictions += 1);
                     let at = quire_base::time::now_ms();
                     let ev = |c: &ClaimRef| Seen {
-                        v: 1,
+                        v: TIMELINE_EVENT_VERSION,
                         claim: c.id.clone(),
                         path: c.path.clone(),
                         event: Event::Contradicted,
@@ -295,14 +300,14 @@ impl ClaimsJob {
                         text: c.text.clone(),
                         other: serde_json::Map::new(),
                     };
-                    keep_seen(cx, &[ev(a), ev(b)]);
+                    keep_timeline_events(cx, &[ev(a), ev(b)]);
                 }
             }
         }
         true
     }
 
-    fn record_seen(&mut self, cx: &JobCx, p: &Passage, claims: &[Claim]) {
+    fn record_what_changed(&mut self, cx: &JobCx, p: &Passage, claims: &[Claim]) {
         let key = (p.path.clone(), p.start);
         let before = self.previous.insert(key, claims.to_vec());
         let Some(before) = before else {
@@ -314,7 +319,7 @@ impl ClaimsJob {
         for (list, event) in [(added, Event::Added), (removed, Event::Removed)] {
             for c in list {
                 events.push(Seen {
-                    v: 1,
+                    v: TIMELINE_EVENT_VERSION,
                     claim: c.id.clone(),
                     path: p.path.clone(),
                     event,
@@ -324,11 +329,11 @@ impl ClaimsJob {
                 });
             }
         }
-        keep_seen(cx, &events);
+        keep_timeline_events(cx, &events);
     }
 }
 
-fn keep_seen(cx: &JobCx, events: &[Seen]) {
+fn keep_timeline_events(cx: &JobCx, events: &[Seen]) {
     if let Err(e) = timeline::append_seen(&cx.vault, events) {
         cx.vault.tell_once(&NotePath::new("timeline"), || {
             format!("Quire couldn't record when claims in your notes changed, so timelines may miss these changes: {e}.")
@@ -340,7 +345,7 @@ fn side(ix: &quire_index::Index, c: &ClaimRef) -> (String, String, String) {
     let src = ix.source(&c.path).unwrap_or_default();
     let ctx_start = src[..c.span.0.min(src.len())].rfind("\n\n").map_or(0, |i| i + 2);
     let ctx_end = src[c.span.1.min(src.len())..].find("\n\n").map_or(src.len(), |i| c.span.1 + i);
-    let ctx: String = src.get(ctx_start..ctx_end).unwrap_or_default().chars().take(800).collect();
+    let ctx: String = src.get(ctx_start..ctx_end).unwrap_or_default().chars().take(CONTEXT_CHARS).collect();
     let title = ix.get(&c.path).map_or_else(|| c.path.stem().to_string(), |r| r.title.clone());
     let modified = ix.modified(&c.path).and_then(|ms| dates::fmt_local_ms(ms, "%Y-%m-%d")).unwrap_or_default();
     (ctx, title, modified)

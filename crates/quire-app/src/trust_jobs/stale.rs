@@ -19,7 +19,9 @@ use crate::jobs::{Budget, Job, JobCx, Needs, Step};
 pub const AFTER_CHANGE: Duration = Duration::from_hours(1);
 pub const DAILY: Duration = Duration::from_hours(24);
 const FIRST_RUN: Duration = Duration::from_mins(2);
-const CHUNK: usize = 150;
+const NOTES_PER_STEP: usize = 150;
+const MOST_LINKS_CAN_ADD: f32 = 0.35;
+const VERSIONS_LOOKED_AT: usize = 30;
 pub const SEEN_FILE: &str = ".quire/cache/stale.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,7 +109,7 @@ fn date_of_ms(ms: i64) -> Option<Date> {
 }
 
 fn last_human_edit(vault: &Vault, path: &NotePath, modified: i64) -> i64 {
-    for s in vault.history(path).iter().take(30) {
+    for s in vault.history(path).iter().take(VERSIONS_LOOKED_AT) {
         let agent = vault
             .read_provenance(s)
             .and_then(|p| p.get("actor").and_then(|a| a.get("kind")).and_then(serde_json::Value::as_str).map(|k| k == "agent"))
@@ -131,7 +133,6 @@ fn assess(
     prefs: &StalePrefs,
     n: &NoteFacts,
     today: Date,
-    now_ms: i64,
     source: &dyn Fn(&NotePath) -> Option<String>,
 ) -> Option<InboxItem> {
     let p = &n.props;
@@ -149,8 +150,8 @@ fn assess(
         text: &n.plain,
         links: Vec::new(),
     };
-    let quick = stale::score(&input);
-    if !quick.hard && quick.score + 0.35 < prefs.flag_at {
+    let without_links = stale::score(&input);
+    if !without_links.hard && without_links.score + MOST_LINKS_CAN_ADD < prefs.flag_at {
         return None;
     }
     let edited = last_human_edit(vault, &n.path, n.modified);
@@ -165,7 +166,6 @@ fn assess(
         }
     }
     let s = stale::score(&input);
-    let _ = now_ms;
     if !s.flagged(prefs.flag_at) {
         return None;
     }
@@ -257,7 +257,8 @@ impl Job for StaleJob {
             }
             Phase::Scoring { paths, found, prefs, started } => {
                 if !paths.is_empty() {
-                    let take: Vec<NotePath> = paths.drain(..paths.len().min(CHUNK)).filter(|p| !prefs.excluded(p, &cx.vault)).collect();
+                    let take: Vec<NotePath> =
+                        paths.drain(..paths.len().min(NOTES_PER_STEP)).filter(|p| !prefs.excluded(p, &cx.vault)).collect();
                     let facts: Vec<NoteFacts> = cx.index.read().map_or_default(|ix| {
                         take.iter()
                             .filter_map(|p| {
@@ -284,10 +285,9 @@ impl Job for StaleJob {
                             .collect()
                     });
                     let today = dates::today();
-                    let now = quire_base::time::now_ms();
                     let source = |t: &NotePath| cx.index.read().ok().and_then(|ix| ix.source(t).map(str::to_string));
                     for f in &facts {
-                        if let Some(item) = assess(&cx.vault, prefs, f, today, now, &source) {
+                        if let Some(item) = assess(&cx.vault, prefs, f, today, &source) {
                             found.push((item, f.hash.clone()));
                         }
                     }

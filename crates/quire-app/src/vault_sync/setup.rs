@@ -101,6 +101,9 @@ pub fn default_device_name() -> String {
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
 }
 
+const PROTOCOL_THAT_KEEPS_SETTINGS: u32 = 2;
+const FILES_BESIDE_THE_RECORDS: [&str; 5] = ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"];
+
 pub(super) fn raise_min_reader(cfg: &SyncConfig) -> Result<(), String> {
     if cfg.remote.is_some() {
         return Ok(());
@@ -109,11 +112,11 @@ pub(super) fn raise_min_reader(cfg: &SyncConfig) -> Result<(), String> {
         return folder::open_lane(dir, &cfg.space, folder::SHARED_LANE).map_err(|e| e.to_string());
     }
     let negotiated = HttpTransport::negotiate(&cfg.server).map_err(|e| e.to_string())?;
-    if !matches!(negotiated, quire_sync::Negotiated::Version(v) if v >= 2) {
+    if !matches!(negotiated, quire_sync::Negotiated::Version(v) if v >= PROTOCOL_THAT_KEEPS_SETTINGS) {
         return Err("Update your sync server first: it needs Quire Sync Server 0.9 or later.".into());
     }
     let token = secrets::store().get(&token_name(&cfg.space)).ok_or("This device is missing the sync token")?;
-    HttpTransport::new(&cfg.server, cfg.space.clone(), &token).set_min_protocol(2).map_err(|e| e.to_string())
+    HttpTransport::new(&cfg.server, cfg.space.clone(), &token).set_min_protocol(PROTOCOL_THAT_KEEPS_SETTINGS).map_err(|e| e.to_string())
 }
 
 fn sync_config_for(root: &Path, target: &SyncTarget, space: SpaceId, device_name: &str, sel: &Selection) -> Result<SyncConfig, String> {
@@ -162,9 +165,7 @@ fn create_at(
     device_name: &str,
     selection: &Selection,
 ) -> Result<(RecoveryKey, SyncConfig), String> {
-    if passphrase.chars().count() < 8 {
-        return Err("Use a passphrase of at least 8 characters".into());
-    }
+    super::check_passphrase(passphrase)?;
     let key = VaultKey::generate().map_err(|e| e.to_string())?;
     let cfg = sync_config_for(root, target, SpaceId::random().map_err(|e| e.to_string())?, device_name, selection)?;
     let wrapped = WrappedKey::wrap(&key, passphrase, KDF).map_err(|e| e.to_string())?;
@@ -274,12 +275,12 @@ fn remove_sync_secrets(space: &SpaceId) -> Result<(), String> {
 }
 
 fn turn_sync_off(root: &Path) -> Result<(), String> {
-    let config = sync_dir(root).join("config.json");
+    let config = sync_dir(root).join(super::CONFIG_FILE);
     journal::gone(&config, std::fs::remove_file(&config))
 }
 
 fn remove_records(root: &Path) -> Result<(), String> {
-    ["state.json", "state-partial.json", "state-shared.json"]
+    [super::WHOLE_VAULT_STATE_FILE, super::PARTIAL_STATE_FILE, super::SHARED_STATE_FILE]
         .iter()
         .try_for_each(|name| journal::remove(root, name))
         .map_err(|e| format!("Sync is off on this device, but its old record is still there: {e}"))
@@ -289,7 +290,7 @@ fn remove_sync_files(root: &Path) -> Result<(), String> {
     let dir = sync_dir(root);
     turn_sync_off(root)?;
     remove_records(root)?;
-    for f in ["last.json", "folder-seq", "hardening.json", "peers.json", "snapshots-seen.json"] {
+    for f in FILES_BESIDE_THE_RECORDS {
         crate::dropped::leftover(std::fs::remove_file(dir.join(f)));
     }
     crate::dropped::leftover(std::fs::remove_dir_all(remote_dir(root)));
@@ -298,30 +299,28 @@ fn remove_sync_files(root: &Path) -> Result<(), String> {
 
 pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: bool) -> Result<(RecoveryKey, Option<String>), String> {
     let cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault")?;
-    if passphrase.chars().count() < 8 {
-        return Err("Use a passphrase of at least 8 characters".into());
-    }
+    super::check_passphrase(passphrase)?;
     sync_test(target)?;
     let lock = lock_sync(root).map_err(|e| match e {
         LockError::Busy { .. } => format!("{ALREADY_SYNCING}. Stop it first, then move the vault."),
         LockError::Io(_) => e.to_string(),
     })?;
-    let (last, unsent, held) = last_pass(root, lock);
+    let LastPassBeforeMove { problem, unsent, session } = last_pass(root, lock);
     let unsent = match unsent {
         Some(0) => None,
         Some(n) => Some(format!("{n} change(s) made here haven't")),
-        None if last.is_some() && cfg.remote.is_some() => Some("Changes made here may not have".to_string()),
+        None if problem.is_some() && cfg.remote.is_some() => Some("Changes made here may not have".to_string()),
         None => None,
     };
     if let Some(what) = unsent.filter(|_| !force) {
         return Err(format!(
             "{what} reached {} yet ({}). Move when it's reachable, or force the move: they're in your notes and go to the new place either way, but devices still on the old place won't get them.",
             cfg.transport_label(),
-            last.as_deref().unwrap_or("not uploaded")
+            problem.as_deref().unwrap_or("not uploaded")
         ));
     }
-    let _relock = if held.is_none() { Some(lock_sync(root).map_err(|e| e.to_string())?) } else { None };
-    let _held = held;
+    let _lock_if_the_session_gave_it_up = if session.is_none() { Some(lock_sync(root).map_err(|e| e.to_string())?) } else { None };
+    let _session_holding_the_lock = session;
     let (rk, new) = create_at(root, target, passphrase, &cfg.device_name, &cfg.selection())?;
     if new.space != cfg.space {
         #[expect(
@@ -332,15 +331,21 @@ pub fn sync_move_at(root: &Path, target: &SyncTarget, passphrase: &str, force: b
     }
     let unshared = cfg.shared_state.then(|| sync_share_at(root, true).err()).flatten();
     let unshared = unshared.map(|e| format!("the new vault doesn't sync vault settings yet; turn that on again: {e}"));
-    let problems: Vec<String> = last.into_iter().chain(unshared).collect();
+    let problems: Vec<String> = problem.into_iter().chain(unshared).collect();
     Ok((rk, (!problems.is_empty()).then(|| problems.join("; "))))
 }
 
-fn last_pass(root: &Path, lock: SyncLock) -> (Option<String>, Option<usize>, Option<Session>) {
+struct LastPassBeforeMove {
+    problem: Option<String>,
+    unsent: Option<usize>,
+    session: Option<Session>,
+}
+
+fn last_pass(root: &Path, lock: SyncLock) -> LastPassBeforeMove {
     let mut session =
         match open_parts(root).and_then(|(vault, cfg, token, key)| Session::new(root.to_path_buf(), vault, cfg, &token, key, lock)) {
             Ok(s) => s,
-            Err(e) => return (Some(e), None, None),
+            Err(e) => return LastPassBeforeMove { problem: Some(e), unsent: None, session: None },
         };
     let pass = session.pass(APP_POLL);
     let problem = match pass.status {
@@ -353,7 +358,7 @@ fn last_pass(root: &Path, lock: SyncLock) -> (Option<String>, Option<usize>, Opt
         Link::Remote(t) => t.unsent(),
         _ => Some(0),
     };
-    (problem, unsent, Some(session))
+    LastPassBeforeMove { problem, unsent, session: Some(session) }
 }
 
 pub fn sync_set_selection_at(root: &Path, selection: &Selection) -> Result<(), String> {

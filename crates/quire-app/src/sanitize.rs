@@ -53,26 +53,33 @@ fn cleaner() -> &'static ammonia::Builder<'static> {
         .url_schemes(HashSet::from(["http", "https", "mailto", "tel", "data"]))
         .url_relative(ammonia::UrlRelative::PassThrough)
         .link_rel(None)
-        .attribute_filter(filter);
+        .attribute_filter(safe_attribute_value);
         b
     })
 }
 
-fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
-    if attribute == "style" {
-        let lower = value.to_ascii_lowercase().replace(['\\', '\u{0}', ' ', '\t', '\n'], "");
-        if ["url(", "expression(", "javascript:", "vbscript:", "@import", "behavior", "-moz-binding"].iter().any(|bad| lower.contains(bad))
-        {
-            return None;
-        }
+const STYLES_THAT_FETCH_RUN_OR_BIND: [&str; 7] = ["url(", "expression(", "javascript:", "vbscript:", "@import", "behavior", "-moz-binding"];
+
+fn fetches_runs_or_binds(style: &str) -> bool {
+    let without_escapes_and_spaces = style.to_ascii_lowercase().replace(['\\', '\u{0}', ' ', '\t', '\n'], "");
+    STYLES_THAT_FETCH_RUN_OR_BIND.iter().any(|bad| without_escapes_and_spaces.contains(bad))
+}
+
+fn url_as_a_browser_reads_it(value: &str) -> String {
+    let without_tabs_and_breaks: String = value.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    without_tabs_and_breaks.trim_start_matches(|c: char| c <= ' ').to_string()
+}
+
+fn safe_attribute_value<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
+    if attribute == "style" && fetches_runs_or_binds(value) {
+        return None;
     }
-    let v: String = value.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let v = v.trim_start_matches(|c: char| c <= ' ');
-    if v.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
-        let media = matches!((element, attribute), ("img" | "audio" | "video" | "source", "src") | ("video", "poster"));
-        let kind = v[5..].get(..6).unwrap_or_default().to_ascii_lowercase();
-        let ok = media && (kind.starts_with("image/") || kind.starts_with("audio/") || kind.starts_with("video/"));
-        return ok.then(|| Cow::Owned(v.to_string()));
+    let url = url_as_a_browser_reads_it(value);
+    if url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+        let shows_media = matches!((element, attribute), ("img" | "audio" | "video" | "source", "src") | ("video", "poster"));
+        let kind = url[5..].get(..6).unwrap_or_default().to_ascii_lowercase();
+        let is_media = kind.starts_with("image/") || kind.starts_with("audio/") || kind.starts_with("video/");
+        return (shows_media && is_media).then_some(Cow::Owned(url));
     }
     Some(Cow::Borrowed(value))
 }

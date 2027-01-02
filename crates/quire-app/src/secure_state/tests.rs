@@ -53,7 +53,7 @@ fn until(ws: &mut [&mut Workspace], what: &str, mut done: impl FnMut(&mut [&mut 
 }
 
 fn lock_and_wait(ws: &mut Workspace, folder: &str) -> String {
-    ws.history.flush();
+    finish_writing_versions_before_the_conversion_moves_them(ws);
     ws.start_locking(folder, PASS, false).unwrap();
     until(&mut [&mut *ws], "the conversion", |w| w[0].lock_job().is_none());
     let (f, rk) = ws.take_recovery_key().expect("the recovery key is offered once");
@@ -62,7 +62,11 @@ fn lock_and_wait(ws: &mut Workspace, folder: &str) -> String {
     rk
 }
 
-fn leaks(root: &Path, marker: &str) -> Vec<String> {
+fn finish_writing_versions_before_the_conversion_moves_them(ws: &Workspace) {
+    ws.history.flush();
+}
+
+fn files_holding(root: &Path, marker: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![root.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -133,7 +137,7 @@ fn locking_a_folder_in_the_app_and_using_it() {
     assert!(ws.vault().unwrap().read(&np("Journal/Day.md")).unwrap().contains("second edit"));
     ws.save_all();
     ws.history.flush();
-    let found = leaks(&root, MARK);
+    let found = files_holding(&root, MARK);
     assert!(found.is_empty(), "plain text on disk: {found:#?}");
 }
 
@@ -190,7 +194,7 @@ fn unlocking_for_good_from_the_app() {
 }
 
 #[test]
-fn two_devices_through_a_sync_folder() {
+fn two_devices_keep_both_edits_of_a_locked_note_and_sync_nothing_plain() {
     let dir = tempfile::tempdir().unwrap();
     let (va, vb, shared) = (dir.path().join("A"), dir.path().join("B"), dir.path().join("Dropbox"));
     for d in [&va, &vb, &shared] {
@@ -237,9 +241,13 @@ fn two_devices_through_a_sync_folder() {
     let copies: Vec<NotePath> = a.vault().unwrap().locked_notes("Journal");
     assert_eq!(copies.len(), 2, "{copies:?}");
     for root in [&va, &vb, &shared] {
-        let found = leaks(root, MARK);
+        let found = files_holding(root, MARK);
         assert!(found.is_empty(), "plain text in {}: {found:#?}", root.display());
     }
+}
+
+fn let_a_folder_take_the_encrypted_files_name(root: &Path, note: &NotePath) {
+    std::fs::create_dir_all(root.join(format!("{note}.qenc/x"))).unwrap();
 }
 
 fn notices(ws: &Workspace) -> String {
@@ -257,7 +265,7 @@ fn a_deleted_key_file_keeps_saves_encrypted_and_is_reported() {
     assert!(ws.save(id));
     ws.history.flush();
     assert!(!root.join("Journal/Day.md").exists(), "never plain");
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
     let mut other = open(&root);
     assert!(notices(&other).contains("key file"), "{}", notices(&other));
     assert!(other.locked_folders().iter().any(|f| f.key_missing));
@@ -291,7 +299,7 @@ fn the_recovery_key_is_never_lost() {
     let rk = lock_and_wait(&mut ws, "Journal");
     assert_eq!(ws.folder_recovery_key("Journal", "wrong horse").unwrap_err(), "Wrong passphrase.");
     assert_eq!(ws.folder_recovery_key("Journal", PASS).unwrap(), rk);
-    std::fs::create_dir_all(root.join("Box/A.md.qenc/x")).unwrap();
+    let_a_folder_take_the_encrypted_files_name(&root, &np("Box/A.md"));
     ws.start_locking("Box", PASS, false).unwrap();
     until(&mut [&mut ws], "the conversion", |w| w[0].lock_job().is_none());
     let text = notices(&ws);
@@ -308,7 +316,7 @@ fn unsaved_edits_in_a_locked_folder_survive_locking_and_quitting() {
     lock_and_wait(&mut ws, "Journal");
     let id = ws.open_note(&np("Journal/Day.md")).unwrap();
     std::fs::remove_file(root.join("Journal/Day.md.qenc")).unwrap();
-    std::fs::create_dir_all(root.join("Journal/Day.md.qenc/x")).unwrap();
+    let_a_folder_take_the_encrypted_files_name(&root, &np("Journal/Day.md"));
     ws.active_doc_mut().unwrap().replace_minimally("# Day\nMARKER-9d1f unsaved words\n");
     assert!(!ws.save(id));
     ws.settings.security.lock_after_idle_minutes = 1;
@@ -324,13 +332,13 @@ fn unsaved_edits_in_a_locked_folder_survive_locking_and_quitting() {
     assert!(v.read(&copy).unwrap().contains("unsaved words"));
     let id = ws.open_note(&copy).unwrap();
     std::fs::rename(root.join(format!("{copy}.qenc")), root.join("moved.bin")).unwrap();
-    std::fs::create_dir_all(root.join(format!("{copy}.qenc/x"))).unwrap();
+    let_a_folder_take_the_encrypted_files_name(&root, &copy);
     ws.active_doc_mut().unwrap().replace_minimally("# Day\nMARKER-9d1f typed before quitting\n");
     assert!(!ws.save(id));
     ws.shutdown();
     let kept: Vec<String> = v.locked_notes("Journal").into_iter().filter_map(|p| v.read(&p).ok()).collect();
     assert!(kept.iter().any(|t| t.contains("typed before quitting")), "{kept:?}");
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
 }
 
 #[test]
@@ -410,7 +418,7 @@ fn changing_a_folders_key_from_the_app() {
     assert!(ws.unlock_with_recovery_key("Journal", &old_rk, None).is_err());
     ws.unlock_with_recovery_key("Journal", &new_rk, None).unwrap();
     assert!(ws.vault().unwrap().read(&np("Journal/Day.md")).unwrap().contains(MARK));
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
 }
 
 #[test]
@@ -471,13 +479,13 @@ fn unlocked_notes_join_the_features_from_memory_only() {
     let task = ws.task_ref(&day_p, Some(offset), "call Bo");
     assert!(ws.start_timer(task, false));
     assert!(timer.exists());
-    assert!(leaks(&dir.path().join("config"), MARK).is_empty(), "{}", std::fs::read_to_string(&timer).unwrap());
+    assert!(files_holding(&dir.path().join("config"), MARK).is_empty(), "{}", std::fs::read_to_string(&timer).unwrap());
     let lint_notes = [quire_agent::lint::LintNote::from_source(np("Plain.md"), "# Plain\nLinks to [[Day]].\n".into())];
     let found = crate::agent_state::lint::check_vault(&ws.vault().unwrap().without_keys(), &store, &lint_notes);
     assert!(found.iter().all(|f| f.check != quire_agent::inbox::LintCheck::BrokenLink), "{found:?}");
     ws.save_all();
     ws.history.flush();
-    let found = leaks(&root, MARK);
+    let found = files_holding(&root, MARK);
     assert!(found.is_empty(), "plain text on disk: {found:#?}");
     ws.lock_folder_now("Journal");
     assert!(!ws.has_locked_overlay());
@@ -510,7 +518,7 @@ fn reminders_of_locked_notes_fire_only_while_unlocked() {
     crate::reminders::tick(&mut ws);
     assert!(ws.features.tasks.reminders.fired.is_empty(), "{:?}", ws.features.tasks.reminders.fired);
     assert_eq!(ws.features.tasks.reminders.active(), Vec::<&quire_plan::reminders::Reminder>::new());
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
 }
 
 #[test]
@@ -570,7 +578,7 @@ fn pictures_in_locked_folders() {
     assert!(super::refuse_export(&mut ws), "the locked note isn't exported");
     ws.save_all();
     ws.history.flush();
-    let found = leaks(&root, MARK);
+    let found = files_holding(&root, MARK);
     assert!(found.is_empty(), "plain text on disk: {found:#?}");
     let plain_pngs: Vec<String> = walk(&root)
         .into_iter()
@@ -649,7 +657,7 @@ fn drawings_in_locked_folders() {
     }
     ws.save_all();
     ws.history.flush();
-    let found = leaks(&root, MARK);
+    let found = files_holding(&root, MARK);
     assert!(found.is_empty(), "plain text on disk: {found:#?}");
     ws.lock_folder_now("Journal");
     let err = crate::drawings::read_drawing(&ws, &np("Journal/Sketch.excalidraw.md")).unwrap_err();
@@ -751,7 +759,7 @@ fn a_key_change_that_stops_shows_the_new_key_and_how_to_finish() {
     ws.unlock_folder("Journal", "a third passphrase", false).unwrap();
     assert!(ws.vault().unwrap().read(&np("Journal/Day.md")).unwrap().contains(MARK));
     assert!(!ws.vault().unwrap().key_file("Journal").unwrap().1.rotating);
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
 }
 
 #[test]
@@ -768,7 +776,7 @@ fn own_conversions_are_not_read_back_while_they_run() {
         super::vault_event(&mut ws, &quire_vault::VaultEvent::AttachmentChanged(np(p)));
     }
     assert_eq!(ws.features.secure.locked_version, before);
-    assert!(ws.features.secure.building.is_none());
+    assert!(ws.features.secure.index_being_built.is_none());
     drop(tx);
     ws.tick(Instant::now());
     assert!(ws.lock_job().is_none());
@@ -893,7 +901,7 @@ fn a_key_changed_twice_elsewhere_never_seals_with_the_old_key() {
     fresh.keys().set_previous("Journal", None);
     assert_eq!(fresh.read(&np("Journal/New.md")).unwrap(), "written after unlocking again");
     assert!(fresh.read(&np("Journal/Day.md")).unwrap().contains("edited here"));
-    assert_eq!(leaks(&root, MARK), Vec::<String>::new());
+    assert_eq!(files_holding(&root, MARK), Vec::<String>::new());
 }
 
 #[test]

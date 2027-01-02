@@ -300,10 +300,10 @@ impl Workspace {
             self.notify(NoticeLevel::Info, "The quoted passage isn't in the note any more; edit the footnote by hand.");
             return;
         };
-        let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        let s = starts.get(lines.0 as usize - 1).copied().unwrap_or(0);
-        let e = starts.get(lines.1 as usize).copied().unwrap_or(text.len());
-        let fresh = anchor::make_anchor(&target, &text, s..e);
+        let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let start = line_starts.get(lines.0 as usize - 1).copied().unwrap_or(0);
+        let end = line_starts.get(lines.1 as usize).copied().unwrap_or(text.len());
+        let fresh = anchor::make_anchor(&target, &text, start..end);
         let line = anchor::footnote(label, &fresh);
         let Some(doc_text) = self.doc_text(in_note) else { return };
         let Some(at) = footnote_range(&doc_text, label) else { return };
@@ -359,11 +359,13 @@ fn footnote_line(text: &str, label: &str) -> Option<usize> {
     text.lines().position(|l| l.starts_with(&mark))
 }
 
+const ACTION_BITS: u64 = 0xF;
+
 pub fn widget_id(path: &NotePath, label: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
     label.hash(&mut h);
-    h.finish() & !0xF
+    h.finish() & !ACTION_BITS
 }
 
 pub mod action {
@@ -374,14 +376,13 @@ pub mod action {
 
 impl Workspace {
     pub fn citation_for_widget(&self, id: u64) -> Option<(NotePath, CiteCheck)> {
-        let id = id & !0xF;
+        let id = id & !ACTION_BITS;
         let m = self.features.trust.shared.citations.lock().ok()?;
         m.iter().find_map(|(p, cs)| cs.iter().find(|c| widget_id(p, &c.citation.label) == id).map(|c| (p.clone(), c.clone())))
     }
 }
 
-pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
-    let _ = now;
+pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
     if ws.agent_store().is_none() {
         return false;
     }
@@ -396,11 +397,11 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         let chat = ws.trust_chat();
         ws.features.trust.shared.set_chat(chat);
     }
-    let sv = ws.index().semantic_version();
-    if sv != ws.features.trust.seen_semantic {
-        ws.features.trust.seen_semantic = sv;
+    let semantic_version = ws.index().semantic_version();
+    if semantic_version != ws.features.trust.seen_semantic {
+        ws.features.trust.seen_semantic = semantic_version;
         let sem = ws.index().semantic();
-        ws.features.trust.shared.set_semantic(sem, sv);
+        ws.features.trust.shared.set_semantic(sem, semantic_version);
     }
     let g = ws.features.trust.shared.generation.load(Ordering::Acquire);
     if g != ws.features.trust.seen_generation {
@@ -415,40 +416,44 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     }
     let done: Vec<(NotePath, usize, bool)> = ws.features.trust.shared.checked.lock().map_or_default(|mut v| std::mem::take(&mut *v));
     for (path, n, verified) in done {
-        let checks = ws.citation_checks(&path);
-        let moved = checks.iter().filter(|c| !c.status.holds()).count();
-        let unsupported = checks.iter().filter(|c| matches!(c.support, Some((anchor::Support::No, _)))).count();
-        let weak = checks.iter().filter(|c| c.weak && c.support.is_none()).count();
-        let mut parts = Vec::new();
-        if moved > 0 {
-            parts.push(format!("{moved} no longer match{} the cited text", if moved == 1 { "es" } else { "" }));
-        }
-        if unsupported > 0 {
-            parts.push(format!(
-                "{unsupported} {} supported by what {} cite{}",
-                if unsupported == 1 { "isn't" } else { "aren't" },
-                if unsupported == 1 { "it" } else { "they" },
-                if unsupported == 1 { "s" } else { "" }
-            ));
-        }
-        if weak > 0 && !verified {
-            parts.push(format!("{weak} share{} few words with the cited text", if weak == 1 { "s" } else { "" }));
-        }
-        let text = if parts.is_empty() {
-            format!(
-                "All {n} citation{} in “{}” check out{}",
-                if n == 1 { "" } else { "s" },
-                path.stem(),
-                if verified { "" } else { " (offline: the quotes are still there)" }
-            )
-        } else {
-            format!("Citations in “{}”: {}", path.stem(), parts.join("; "))
-        };
-        ws.notify(if parts.is_empty() { NoticeLevel::Info } else { NoticeLevel::Warn }, text);
+        tell_citation_result(ws, &path, n, verified);
         repaint = true;
     }
     repaint |= ws.features.trust.timeline.poll();
     repaint
+}
+
+fn tell_citation_result(ws: &mut Workspace, path: &NotePath, n: usize, verified: bool) {
+    let checks = ws.citation_checks(path);
+    let moved = checks.iter().filter(|c| !c.status.holds()).count();
+    let unsupported = checks.iter().filter(|c| matches!(c.support, Some((anchor::Support::No, _)))).count();
+    let weak = checks.iter().filter(|c| c.weak && c.support.is_none()).count();
+    let mut parts = Vec::new();
+    if moved > 0 {
+        parts.push(format!("{moved} no longer match{} the cited text", if moved == 1 { "es" } else { "" }));
+    }
+    if unsupported > 0 {
+        parts.push(format!(
+            "{unsupported} {} supported by what {} cite{}",
+            if unsupported == 1 { "isn't" } else { "aren't" },
+            if unsupported == 1 { "it" } else { "they" },
+            if unsupported == 1 { "s" } else { "" }
+        ));
+    }
+    if weak > 0 && !verified {
+        parts.push(format!("{weak} share{} few words with the cited text", if weak == 1 { "s" } else { "" }));
+    }
+    let text = if parts.is_empty() {
+        format!(
+            "All {n} citation{} in “{}” check out{}",
+            if n == 1 { "" } else { "s" },
+            path.stem(),
+            if verified { "" } else { " (offline: the quotes are still there)" }
+        )
+    } else {
+        format!("Citations in “{}”: {}", path.stem(), parts.join("; "))
+    };
+    ws.notify(if parts.is_empty() { NoticeLevel::Info } else { NoticeLevel::Warn }, text);
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
@@ -507,7 +512,7 @@ pub(crate) fn decorations(ws: &Workspace, doc: &Document, out: &mut Vec<Decorati
 
 pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
     let Some((in_note, check)) = ws.citation_for_widget(ev.action.id) else { return };
-    match ev.action.id & 0xF {
+    match ev.action.id & ACTION_BITS {
         action::UPDATE => ws.update_citation(&in_note, &check.citation.label),
         action::OPEN => {
             if let (Some(t), Some(a)) = (check.target, check.anchor) {
@@ -525,7 +530,7 @@ pub(crate) fn decoration_event(ws: &mut Workspace, ev: &DecorationEvent) {
 }
 
 pub const fn widget_action(widget: u64, act: u64) -> ActionId {
-    ActionId { owner: Owner::Trust, id: (widget & !0xF) | (act & 0xF) }
+    ActionId { owner: Owner::Trust, id: (widget & !ACTION_BITS) | (act & ACTION_BITS) }
 }
 
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
@@ -575,8 +580,8 @@ mod tests {
         assert_eq!(&t[footnote_range(t, "10").unwrap()], "[^10]: other");
         assert_eq!(footnote_line(t, "2"), None);
         let p = NotePath::new("A.md");
-        assert_eq!(widget_id(&p, "1") & 0xF, 0);
-        assert_eq!(widget_action(widget_id(&p, "1"), action::OPEN).id & 0xF, action::OPEN);
+        assert_eq!(widget_id(&p, "1") & ACTION_BITS, 0);
+        assert_eq!(widget_action(widget_id(&p, "1"), action::OPEN).id & ACTION_BITS, action::OPEN);
     }
 
     #[test]

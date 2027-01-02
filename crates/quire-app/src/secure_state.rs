@@ -15,6 +15,9 @@ use crate::decor::StatusItem;
 use crate::document::Document;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
+const IDLE_LOCK_RETRY: Duration = Duration::from_mins(1);
+const DRAWING_SAVE_WAIT: Duration = Duration::from_secs(5);
+const AI_SWITCH_READ_EVERY: Duration = Duration::from_secs(1);
 const KDF: Kdf = if cfg!(test) { Kdf::TEST } else { Kdf::DEFAULT };
 
 enum Done {
@@ -29,7 +32,7 @@ enum Done {
 enum Conversion {
     Lock,
     UnlockForGood,
-    ChangeKey { begun: bool },
+    ChangeKey { key_file_has_the_new_key: bool },
 }
 
 struct Job {
@@ -43,19 +46,19 @@ struct Job {
 pub struct SecureState {
     locked_index: Option<Index>,
     pub locked_version: u64,
-    building: Option<Receiver<Index>>,
-    indexed: HashMap<NotePath, u64>,
+    index_being_built: Option<Receiver<Index>>,
+    indexed_revisions: HashMap<NotePath, u64>,
     last_input: Option<Instant>,
     job: Option<Job>,
-    recovery: Option<(String, lock::zeroize::Zeroizing<String>)>,
+    recovery_key_to_show: Option<(String, lock::zeroize::Zeroizing<String>)>,
     ai_off_applied: bool,
     idle_retry: Option<Instant>,
     lock_waiting: Vec<(String, Instant)>,
     quit_confirmed: bool,
     quit_now: bool,
-    opening: Option<Receiver<Opened>>,
+    first_pass: Option<Receiver<FirstPass>>,
     pub show_connections: bool,
-    ai_cache: std::cell::Cell<Option<(Instant, bool)>>,
+    ai_off_last_read: std::cell::Cell<Option<(Instant, bool)>>,
     cross: overlay::CrossCache,
 }
 
@@ -92,9 +95,9 @@ pub(crate) fn open_vault_now(root: &std::path::Path) -> Result<Vault, String> {
     Ok(v)
 }
 
-struct Opened {
-    states: Vec<LockedFolderState>,
-    left: Vec<lock::PlainLeft>,
+struct FirstPass {
+    folders: Vec<LockedFolderState>,
+    plain_left: Vec<lock::PlainLeft>,
 }
 
 pub fn key_missing_text(folder: &str) -> String {
@@ -119,13 +122,13 @@ fn keychain_name(root: &std::path::Path, id: &str) -> String {
 }
 
 pub fn system_keychain() -> bool {
-    crate::secrets::store().kind() == "system keychain"
+    crate::secrets::store().kind() == crate::secrets::SYSTEM_KEYCHAIN
 }
 
 pub fn ai_off(ws: &Workspace) -> bool {
-    let cache = &ws.features.secure.ai_cache;
+    let cache = &ws.features.secure.ai_off_last_read;
     if let Some((at, off)) = cache.get()
-        && at.elapsed() < Duration::from_secs(1)
+        && at.elapsed() < AI_SWITCH_READ_EVERY
     {
         return off;
     }
@@ -146,9 +149,21 @@ pub(crate) fn save_locked(vault: &Vault, path: &NotePath, base: &str, text: &str
     vault.write_if(path, Some(base), text)
 }
 
+fn is_active_note_in_a_locked_folder(ws: &Workspace) -> bool {
+    ws.active_doc().and_then(|d| d.path.clone()).is_some_and(|p| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&p).is_some()))
+}
+
+fn has_edits_this_process_cannot_save(vault: &Vault, doc: &Document) -> bool {
+    let has_no_key_here = |f: lock::LockedFolder| !f.unlocking && !vault.keys().is_unlocked(&f.path);
+    doc.is_dirty() && doc.path.as_ref().and_then(|p| vault.locked_folder(p)).is_some_and(has_no_key_here)
+}
+
+fn locked_folder_at(folder: &str) -> lock::LockedFolder {
+    lock::LockedFolder { path: folder.to_string(), unlocking: false }
+}
+
 pub(crate) fn refuse_export(ws: &mut Workspace) -> bool {
-    let locked =
-        ws.active_doc().and_then(|d| d.path.clone()).is_some_and(|p| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&p).is_some()));
+    let locked = is_active_note_in_a_locked_folder(ws);
     if locked {
         ws.notify(
             NoticeLevel::Info,
@@ -159,13 +174,12 @@ pub(crate) fn refuse_export(ws: &mut Workspace) -> bool {
 }
 
 pub(crate) fn refuse_ai_for_active(ws: &mut Workspace) -> bool {
-    let locked =
-        ws.active_doc().and_then(|d| d.path.clone()).is_some_and(|p| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&p).is_some()));
-    let provider = ws.settings.ai_provider != "local";
-    if locked && provider {
+    let locked = is_active_note_in_a_locked_folder(ws);
+    let sends_text_to_a_provider = ws.settings.ai_provider != "local";
+    if locked && sends_text_to_a_provider {
         ws.notify(NoticeLevel::Info, "Writing help through your AI provider is off for locked notes: their text isn't sent anywhere.");
     }
-    locked && provider
+    locked && sends_text_to_a_provider
 }
 
 pub(crate) fn resolve_locked(ws: &Workspace, target: &str) -> Option<NotePath> {
@@ -198,7 +212,7 @@ impl Workspace {
     }
 
     pub fn locked_pass_pending(&self) -> bool {
-        self.features.secure.opening.is_some()
+        self.features.secure.first_pass.is_some()
     }
 
     pub fn is_locked_folder(&self, folder: &str) -> bool {
@@ -236,7 +250,7 @@ impl Workspace {
 
     fn after_unlock(&mut self, folder: &str) {
         self.features.secure.last_input = Some(Instant::now());
-        let f = lock::LockedFolder { path: folder.to_string(), unlocking: false };
+        let f = locked_folder_at(folder);
         for d in &mut self.docs {
             if d.conflict && d.pending_merge.is_none() && d.path.as_ref().is_some_and(|p| f.contains(p.as_str())) {
                 d.conflict = false;
@@ -247,26 +261,7 @@ impl Workspace {
         let n = self.vault.as_ref().map_or(0, |v| v.locked_notes(folder).len());
         self.notify(NoticeLevel::Info, format!("Unlocked {folder}/ ({n} note{})", if n == 1 { "" } else { "s" }));
         if let Some(v) = self.vault.clone() {
-            let f = folder.to_string();
-            std::thread::Builder::new()
-                .name("quire-lock-history".into())
-                .spawn(move || {
-                    let mut left = None;
-                    let mut notes = v.locked_notes(&f);
-                    match v.history_paths_under(&f) {
-                        Ok(p) => notes.extend(p),
-                        Err(e) => left = Some(e),
-                    }
-                    for note in notes {
-                        left = v.rehome_history(&note, &note).err().or(left);
-                    }
-                    if let Some(e) = left {
-                        v.tell_once(&NotePath::new(&f), || {
-                            format!("Some old versions of notes in {f}/ on this computer couldn't be encrypted and are still plain text: {e}. Unlock the folder again to retry.")
-                        });
-                    }
-                })
-                .expect("the system starts a thread");
+            encrypt_own_plain_history_in_background(v, folder.to_string());
         }
         if let Some(v) = &self.vault
             && let Some(left) = lock::plain_left(v).into_iter().find(|p| p.folder == folder)
@@ -314,7 +309,7 @@ impl Workspace {
     }
 
     fn docs_in(&self, folder: &str) -> Vec<crate::document::DocId> {
-        let f = lock::LockedFolder { path: folder.to_string(), unlocking: false };
+        let f = locked_folder_at(folder);
         self.docs.iter().filter(|d| d.path.as_ref().is_some_and(|p| f.contains(p.as_str()))).map(|d| d.id).collect()
     }
 
@@ -364,7 +359,7 @@ impl Workspace {
                 self.save(*id);
             }
             if open.iter().any(|id| self.doc(*id).is_some_and(Document::is_dirty)) {
-                self.features.secure.idle_retry = Some(Instant::now() + Duration::from_mins(1));
+                self.features.secure.idle_retry = Some(Instant::now() + IDLE_LOCK_RETRY);
                 self.notify(
                     NoticeLevel::Warn,
                     format!("{f}/ wasn't locked after the idle time: a note in it has edits that couldn't be saved yet. Save or close it."),
@@ -385,12 +380,7 @@ impl Workspace {
 
     pub fn unsaveable_locked_notes(&self) -> Vec<String> {
         let Some(v) = &self.vault else { return Vec::new() };
-        self.docs
-            .iter()
-            .filter(|d| d.is_dirty())
-            .filter(|d| d.path.as_ref().and_then(|p| v.locked_folder(p)).is_some_and(|f| !f.unlocking && !v.keys().is_unlocked(&f.path)))
-            .map(Document::title)
-            .collect()
+        self.docs.iter().filter(|d| has_edits_this_process_cannot_save(v, d)).map(Document::title).collect()
     }
 
     pub const fn confirm_quit(&mut self) {
@@ -489,7 +479,7 @@ impl Workspace {
     }
 
     pub fn take_recovery_key(&mut self) -> Option<(String, String)> {
-        self.features.secure.recovery.take().map(|(f, k)| (f, k.to_string()))
+        self.features.secure.recovery_key_to_show.take().map(|(f, k)| (f, k.to_string()))
     }
 
     pub fn folder_recovery_key(&self, folder: &str, passphrase: &str) -> Result<String, String> {
@@ -542,7 +532,9 @@ impl Workspace {
         let key = match FolderKey::from_recovery_key(current_or_recovery) {
             Ok(k) => k,
             Err(_) => kf.unwrap_key(current_or_recovery).map_err(|e| match e {
-                lock::LockError::WrongPassphrase => format!("Wrong passphrase.{}", rekey_unfinished(&vault, &folder).unwrap_or_default()),
+                lock::LockError::WrongPassphrase => {
+                    format!("Wrong passphrase.{}", unfinished_key_change_hint(&vault, &folder).unwrap_or_default())
+                }
                 e => e.to_string(),
             })?,
         };
@@ -556,7 +548,7 @@ impl Workspace {
             .name("quire-lock-key".into())
             .spawn(move || run_key_change(&vault, f, &new, remembered, &tx))
             .expect("the system starts a thread");
-        let what = Conversion::ChangeKey { begun: false };
+        let what = Conversion::ChangeKey { key_file_has_the_new_key: false };
         self.features.secure.job = Some(Job { label: format!("Changing the key of {folder}/…"), folder, what, rx });
         Ok(())
     }
@@ -602,7 +594,7 @@ impl Workspace {
     fn rebuild_locked_index(&mut self) {
         self.forget_overlay_links();
         let st = &mut self.features.secure;
-        st.indexed.clear();
+        st.indexed_revisions.clear();
         st.locked_version += 1;
         let Some(vault) = self.vault.clone() else {
             st.locked_index = None;
@@ -611,18 +603,11 @@ impl Workspace {
         let unlocked = vault.keys().unlocked();
         if unlocked.is_empty() {
             st.locked_index = None;
-            st.building = None;
+            st.index_being_built = None;
             return;
         }
         if let Some(ix) = st.locked_index.as_mut() {
-            let gone: Vec<NotePath> =
-                ix.paths().into_iter().filter(|p| vault.locked_folder(p).is_none_or(|f| !vault.keys().is_unlocked(&f.path))).collect();
-            if !gone.is_empty() {
-                for p in &gone {
-                    ix.remove_no_refresh(p);
-                }
-                ix.refresh();
-            }
+            drop_notes_of_folders_now_locked(ix, &vault);
         }
         let (tx, rx) = bounded(1);
         std::thread::Builder::new()
@@ -640,7 +625,7 @@ impl Workspace {
                 crate::dropped::unheard(tx.send(ix));
             })
             .expect("the system starts a thread");
-        st.building = Some(rx);
+        st.index_being_built = Some(rx);
     }
 
     fn recheck_locked_docs(&mut self) {
@@ -680,13 +665,35 @@ impl Workspace {
         let mut doc = quire_agent::policy_edit::PolicyDoc::parse(text.as_deref())?;
         doc.set_ai_off(off);
         store.write_policy(&doc.text())?;
-        self.features.secure.ai_cache.set(None);
+        self.features.secure.ai_off_last_read.set(None);
         self.apply_ai_switch();
         Ok(())
     }
 }
 
-fn rekey_unfinished(vault: &Vault, folder: &str) -> Option<String> {
+fn encrypt_own_plain_history_in_background(vault: Vault, folder: String) {
+    std::thread::Builder::new()
+        .name("quire-lock-history".into())
+        .spawn(move || {
+            let mut left = None;
+            let mut notes = vault.locked_notes(&folder);
+            match vault.history_paths_under(&folder) {
+                Ok(p) => notes.extend(p),
+                Err(e) => left = Some(e),
+            }
+            for note in notes {
+                left = vault.rehome_history(&note, &note).err().or(left);
+            }
+            if let Some(e) = left {
+                vault.tell_once(&NotePath::new(&folder), || {
+                    format!("Some old versions of notes in {folder}/ on this computer couldn't be encrypted and are still plain text: {e}. Unlock the folder again to retry.")
+                });
+            }
+        })
+        .expect("the system starts a thread");
+}
+
+fn unfinished_key_change_hint(vault: &Vault, folder: &str) -> Option<String> {
     vault.key_file(folder).ok().filter(|(_, kf)| kf.rotating).map(|_| {
         format!(
             " A key change of {folder}/ didn't finish: it opens only with the new passphrase chosen then, or the new recovery key shown then \
@@ -696,11 +703,11 @@ fn rekey_unfinished(vault: &Vault, folder: &str) -> Option<String> {
 }
 
 fn run_key_change(vault: &Vault, f: String, new: &str, remembered: bool, tx: &crossbeam_channel::Sender<Done>) {
-    let failed = |folder, error: VaultError, begun| Done::Failed {
+    let failed = |folder, error: VaultError, key_file_has_the_new_key| Done::Failed {
         folder,
         error: error.to_string(),
         recovery: None,
-        what: Conversion::ChangeKey { begun },
+        what: Conversion::ChangeKey { key_file_has_the_new_key },
     };
     let done = match lock::begin_change_key(vault, &f, new, crate::history_ops::now_ms()) {
         Err(e) => failed(f, e, false),
@@ -715,8 +722,20 @@ fn run_key_change(vault: &Vault, f: String, new: &str, remembered: bool, tx: &cr
     crate::dropped::unheard(tx.send(done));
 }
 
+fn drop_notes_of_folders_now_locked(locked_index: &mut Index, vault: &Vault) {
+    let gone: Vec<NotePath> =
+        locked_index.paths().into_iter().filter(|p| vault.locked_folder(p).is_none_or(|f| !vault.keys().is_unlocked(&f.path))).collect();
+    if gone.is_empty() {
+        return;
+    }
+    for p in &gone {
+        locked_index.remove_no_refresh(p);
+    }
+    locked_index.refresh();
+}
+
 fn unlock_error(vault: &Vault, folder: &str, e: &VaultError) -> String {
-    let hint = || rekey_unfinished(vault, folder).unwrap_or_default();
+    let hint = || unfinished_key_change_hint(vault, folder).unwrap_or_default();
     match e {
         VaultError::Locked(m) if m.contains("wrong passphrase") => format!("Wrong passphrase.{}", hint()),
         VaultError::Damaged { reason, .. } if reason.contains("recovery key") => format!("That key doesn't open this folder.{}", hint()),
@@ -730,106 +749,116 @@ fn unlock_error(vault: &Vault, folder: &str, e: &VaultError) -> String {
 pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
     let mut changed = false;
     ws.apply_ai_switch();
-    if let Some(o) = ws.features.secure.opening.as_ref().and_then(|rx| rx.try_recv().ok()) {
-        ws.features.secure.opening = None;
-        opened(ws, &o);
+    if let Some(pass) = ws.features.secure.first_pass.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        ws.features.secure.first_pass = None;
+        take_in_first_pass(ws, &pass);
         changed = true;
     }
-    let done = ws.features.secure.job.as_ref().and_then(|j| match j.rx.try_recv() {
-        Ok(d) => Some(d),
-        Err(crossbeam_channel::TryRecvError::Empty) => None,
-        Err(crossbeam_channel::TryRecvError::Disconnected) => {
-            let what = match j.what {
-                Conversion::ChangeKey { .. } => {
-                    let begun = ws.vault.as_ref().is_some_and(|v| v.key_file(&j.folder).is_ok_and(|(_, kf)| kf.rotating));
-                    Conversion::ChangeKey { begun }
-                }
-                w => w,
-            };
-            Some(Done::Failed { folder: j.folder.clone(), error: "it stopped unexpectedly".into(), recovery: None, what })
-        }
-    });
-    if let Some(done) = done {
+    if let Some(done) = news_of_the_conversion(ws) {
+        take_in_conversion_news(ws, done);
         changed = true;
-        if let Done::KeyReady { folder, recovery, remembered } = done {
-            if remembered {
-                ws.remember_new_key(&folder);
-            }
-            ws.features.secure.recovery = Some((folder, recovery.into()));
-            ws.request_ui(UiRequest::Feature(Command::ChangeFolderPassphrase));
-        } else {
-            ws.features.secure.job = None;
-            finished(ws, done);
-        }
     }
-    if let Some(ix) = ws.features.secure.building.as_ref().and_then(|rx| rx.try_recv().ok()) {
+    if let Some(ix) = ws.features.secure.index_being_built.as_ref().and_then(|rx| rx.try_recv().ok()) {
         let st = &mut ws.features.secure;
-        st.building = None;
+        st.index_being_built = None;
         st.locked_index = Some(ix);
         st.locked_version += 1;
         changed = true;
     }
     if ws.features.secure.locked_index.is_some() {
-        let edited: Vec<(NotePath, u64, String)> = ws
-            .docs
-            .iter()
-            .filter_map(|d| {
-                let p = d.path.clone()?;
-                let rev = d.revision();
-                let v = ws.vault.as_ref()?;
-                let unlocked = v.locked_folder(&p).is_some_and(|f| v.keys().is_unlocked(&f.path));
-                (ws.features.secure.indexed.get(&p) != Some(&rev) && unlocked).then(|| (p, rev, d.text().to_string()))
-            })
-            .collect();
-        for (p, rev, text) in edited {
-            let st = &mut ws.features.secure;
-            if let Some(ix) = st.locked_index.as_mut() {
-                ix.upsert(p.clone(), &text);
-                ix.refresh();
-            }
-            st.indexed.insert(p, rev);
-            st.locked_version += 1;
-        }
+        index_open_locked_notes_as_edited(ws);
     }
-    if let Some(vault) = ws.vault.clone() {
-        let stuck: Vec<usize> = ws
-            .docs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.is_dirty() && !d.conflict)
-            .filter(|(_, d)| {
-                d.path.as_ref().and_then(|p| vault.locked_folder(p)).is_some_and(|f| !f.unlocking && !vault.keys().is_unlocked(&f.path))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        for i in stuck {
-            ws.docs[i].conflict = true;
-            let (title, folder) = (ws.docs[i].title(), ws.docs[i].path.as_ref().map_or_default(|p| p.folder().to_string()));
-            ws.notify(
-                NoticeLevel::Warn,
-                format!(
-                    "“{title}” is in {folder}/, which is locked now. Unlock it to save your edits; they're kept until then (Quire asks before quitting)."
-                ),
-            );
-            changed = true;
-        }
-    }
+    changed |= pause_saves_in_folders_locked_elsewhere(ws);
     changed |= lock_when_saved(ws);
-    if let Some(at) = idle_deadline(ws)
-        && now >= at
-    {
-        ws.features.secure.idle_retry = None;
-        let locked = ws.lock_idle();
-        if !locked.is_empty() {
-            let mins = ws.settings.security.lock_after_idle_minutes;
-            ws.notify(NoticeLevel::Info, format!("Locked {} after {mins} minutes without use", folders_words(&locked)));
-            changed = true;
+    changed |= lock_after_idle_time(ws, now);
+    changed
+}
+
+fn news_of_the_conversion(ws: &Workspace) -> Option<Done> {
+    ws.features.secure.job.as_ref().and_then(|j| match j.rx.try_recv() {
+        Ok(d) => Some(d),
+        Err(crossbeam_channel::TryRecvError::Empty) => None,
+        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+            let what = match j.what {
+                Conversion::ChangeKey { .. } => {
+                    let key_file_has_the_new_key =
+                        ws.vault.as_ref().is_some_and(|v| v.key_file(&j.folder).is_ok_and(|(_, kf)| kf.rotating));
+                    Conversion::ChangeKey { key_file_has_the_new_key }
+                }
+                w => w,
+            };
+            Some(Done::Failed { folder: j.folder.clone(), error: "it stopped unexpectedly".into(), recovery: None, what })
         }
+    })
+}
+
+fn take_in_conversion_news(ws: &mut Workspace, done: Done) {
+    if let Done::KeyReady { folder, recovery, remembered } = done {
+        if remembered {
+            ws.remember_new_key(&folder);
+        }
+        ws.features.secure.recovery_key_to_show = Some((folder, recovery.into()));
+        ws.request_ui(UiRequest::Feature(Command::ChangeFolderPassphrase));
+    } else {
+        ws.features.secure.job = None;
+        take_in_finished_conversion(ws, done);
+    }
+}
+
+fn index_open_locked_notes_as_edited(ws: &mut Workspace) {
+    let edited: Vec<(NotePath, u64, String)> = ws
+        .docs
+        .iter()
+        .filter_map(|d| {
+            let p = d.path.clone()?;
+            let rev = d.revision();
+            let v = ws.vault.as_ref()?;
+            let unlocked = v.locked_folder(&p).is_some_and(|f| v.keys().is_unlocked(&f.path));
+            (ws.features.secure.indexed_revisions.get(&p) != Some(&rev) && unlocked).then(|| (p, rev, d.text().to_string()))
+        })
+        .collect();
+    for (p, rev, text) in edited {
+        let st = &mut ws.features.secure;
+        if let Some(ix) = st.locked_index.as_mut() {
+            ix.upsert(p.clone(), &text);
+            ix.refresh();
+        }
+        st.indexed_revisions.insert(p, rev);
+        st.locked_version += 1;
+    }
+}
+
+fn pause_saves_in_folders_locked_elsewhere(ws: &mut Workspace) -> bool {
+    let Some(vault) = ws.vault.clone() else { return false };
+    let stuck: Vec<usize> =
+        ws.docs.iter().enumerate().filter(|(_, d)| !d.conflict && has_edits_this_process_cannot_save(&vault, d)).map(|(i, _)| i).collect();
+    let changed = !stuck.is_empty();
+    for i in stuck {
+        ws.docs[i].conflict = true;
+        let (title, folder) = (ws.docs[i].title(), ws.docs[i].path.as_ref().map_or_default(|p| p.folder().to_string()));
+        ws.notify(
+            NoticeLevel::Warn,
+            format!(
+                "“{title}” is in {folder}/, which is locked now. Unlock it to save your edits; they're kept until then (Quire asks before quitting)."
+            ),
+        );
     }
     changed
 }
 
-const DRAWING_SAVE_WAIT: Duration = Duration::from_secs(5);
+fn lock_after_idle_time(ws: &mut Workspace, now: Instant) -> bool {
+    if idle_deadline(ws).is_none_or(|at| now < at) {
+        return false;
+    }
+    ws.features.secure.idle_retry = None;
+    let locked = ws.lock_idle();
+    if locked.is_empty() {
+        return false;
+    }
+    let mins = ws.settings.security.lock_after_idle_minutes;
+    ws.notify(NoticeLevel::Info, format!("Locked {} after {mins} minutes without use", folders_words(&locked)));
+    true
+}
 
 fn lock_when_saved(ws: &mut Workspace) -> bool {
     let waiting = std::mem::take(&mut ws.features.secure.lock_waiting);
@@ -845,7 +874,7 @@ fn lock_when_saved(ws: &mut Workspace) -> bool {
                         "{folder}/ stays unlocked: a drawing in it has edits that couldn't be saved, or changed elsewhere and waits for you to choose what to keep."
                     ),
                 );
-                ws.features.secure.idle_retry = Some(Instant::now() + Duration::from_mins(1));
+                ws.features.secure.idle_retry = Some(Instant::now() + IDLE_LOCK_RETRY);
                 changed = true;
             }
         } else if ws.lock_folder_now(&folder).is_some() {
@@ -870,13 +899,11 @@ fn idle_deadline(ws: &Workspace) -> Option<Instant> {
     if mins == 0 || ws.vault.as_ref().is_none_or(|v| v.keys().is_empty()) {
         return None;
     }
-    let typed = ws.docs.iter().filter_map(Document::last_edit).max();
-    let last = ws.features.secure.last_input.into_iter().chain(typed).max()?;
-    let at = last + Duration::from_secs(u64::from(mins) * 60);
+    let at = last_activity(ws)? + Duration::from_secs(u64::from(mins) * 60);
     Some(ws.features.secure.idle_retry.map_or(at, |r| r.max(at)))
 }
 
-fn finished(ws: &mut Workspace, done: Done) {
+fn take_in_finished_conversion(ws: &mut Workspace, done: Done) {
     match done {
         Done::Locked { folder, recovery, remember, conflicts } => {
             if let Some(v) = ws.vault.clone() {
@@ -892,7 +919,7 @@ fn finished(ws: &mut Workspace, done: Done) {
                 }
             }
             if let Some(rk) = recovery {
-                ws.features.secure.recovery = Some((folder.clone(), rk.into()));
+                ws.features.secure.recovery_key_to_show = Some((folder.clone(), rk.into()));
                 ws.request_ui(UiRequest::Feature(Command::LockFolder));
             }
             ws.rebuild_locked_index();
@@ -913,7 +940,7 @@ fn finished(ws: &mut Workspace, done: Done) {
                 format!("{folder}/ has a new key and passphrase: every file was encrypted again. Old copies of its key file and the old recovery key no longer open it."),
             );
             if let Some(rk) = recovery {
-                ws.features.secure.recovery = Some((folder, rk.into()));
+                ws.features.secure.recovery_key_to_show = Some((folder, rk.into()));
                 ws.request_ui(UiRequest::Feature(Command::ChangeFolderPassphrase));
             }
             ws.rebuild_locked_index();
@@ -936,7 +963,7 @@ fn finished(ws: &mut Workspace, done: Done) {
             ws.recheck_locked_docs();
             ws.notify(NoticeLevel::Error, failed_text(&folder, &error, recovery.is_some(), what));
             if let Some(rk) = recovery {
-                ws.features.secure.recovery = Some((folder, rk.into()));
+                ws.features.secure.recovery_key_to_show = Some((folder, rk.into()));
                 ws.request_ui(UiRequest::Feature(Command::LockFolder));
             }
         }
@@ -960,10 +987,10 @@ fn failed_text(folder: &str, error: &str, key_shown: bool, what: Conversion) -> 
             "Decrypting {folder}/ stopped: {error}. Every note in it still opens, and it opens with its passphrase as before. \
              Run “Stop locking a folder…” on it again to finish; until then, notes in it can't be saved after Quire restarts."
         ),
-        Conversion::ChangeKey { begun: false } => format!(
+        Conversion::ChangeKey { key_file_has_the_new_key: false } => format!(
             "Changing the key of {folder}/ stopped before anything changed: {error}. Its passphrase and recovery key are as before."
         ),
-        Conversion::ChangeKey { begun: true } => format!(
+        Conversion::ChangeKey { key_file_has_the_new_key: true } => format!(
             "Changing the key of {folder}/ stopped: {error}. Every note in it still opens, but only with the new passphrase you chose \
              and the new recovery key (shown when the change began; with the new passphrase, “Show a locked folder's recovery key…” \
              shows it again); the old passphrase and recovery key no longer open it. \
@@ -1026,38 +1053,42 @@ pub(crate) fn refuse_while_converting(ws: &Workspace) -> Result<(), String> {
     }
 }
 
+const CACHE_FOLDERS_WITH_NOTE_TEXT: [&str; 5] = ["served", "claims", "contradict", "pdf-text", "ocr"];
+const INDEX_WRITER_LOCK: &str = "writer.lock";
+
 pub fn clear_caches(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let cache = root.join(".quire").join("cache");
-    let mut left = Vec::new();
+    let mut not_deleted = Vec::new();
     let mut note = |path: std::path::PathBuf, removed: std::io::Result<()>| {
         if removed.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
-            left.push(path);
+            not_deleted.push(path);
         }
     };
-    for dir in ["served", "claims", "contradict", "pdf-text", "ocr"] {
+    for dir in CACHE_FOLDERS_WITH_NOTE_TEXT {
         let path = cache.join(dir);
         let removed = std::fs::remove_dir_all(&path);
         note(path, removed);
     }
     for e in std::fs::read_dir(cache.join("index")).into_iter().flatten().flatten() {
-        if e.file_name() != "writer.lock" {
+        if e.file_name() != INDEX_WRITER_LOCK {
             note(e.path(), std::fs::remove_file(e.path()));
         }
     }
     for e in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let f16 = std::path::Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("f16"));
-        if name == "embeddings.bin" || name == "stale.json" || (name.starts_with("vectors-") && f16) {
+        let is_vectors_file =
+            name.starts_with("vectors-") && std::path::Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("f16"));
+        if name == "embeddings.bin" || name == "stale.json" || is_vectors_file {
             note(e.path(), std::fs::remove_file(e.path()));
         }
     }
-    left
+    not_deleted
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     let busy = ws.features.secure.job.is_some()
-        || ws.features.secure.building.is_some()
-        || ws.features.secure.opening.is_some()
+        || ws.features.secure.index_being_built.is_some()
+        || ws.features.secure.first_pass.is_some()
         || !ws.features.secure.lock_waiting.is_empty();
     let poll = busy.then(|| Instant::now() + Duration::from_millis(100));
     poll.into_iter().chain(idle_deadline(ws)).min()
@@ -1095,28 +1126,15 @@ pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
 
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     let Some(vault) = ws.vault.clone() else { return };
-    if let Some(job) = &ws.features.secure.job
-        && (lock::LockedFolder { path: job.folder.clone(), unlocking: false }).contains(ev.path().as_str())
-    {
+    let this_process_is_rewriting_it =
+        ws.features.secure.job.as_ref().is_some_and(|job| locked_folder_at(&job.folder).contains(ev.path().as_str()));
+    if this_process_is_rewriting_it {
         return;
     }
     match ev {
         VaultEvent::AttachmentChanged(p) => {
             if lock::is_key_file(p.as_str()) {
-                let folder = p.folder().to_string();
-                let new = !vault.known_locked().contains(&folder);
-                let stale =
-                    vault.keys().get(&folder).is_some_and(|(_, k)| vault.key_file(&folder).is_ok_and(|(_, kf)| kf.check_key(&k).is_err()));
-                if stale {
-                    key_changed_elsewhere(ws, &folder);
-                }
-                if vault.note_locked_folder(&folder).is_ok() && new {
-                    forget_derived(ws, &folder);
-                }
-                for n in vault.locked_notes(&folder) {
-                    ws.index.remove(n);
-                }
-                ws.rebuild_locked_index();
+                key_file_changed(ws, &vault, p.folder());
                 return;
             }
             let Some(plain) = lock::plain_name(p) else { return };
@@ -1135,7 +1153,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
                     ix.refresh();
                     st.locked_version += 1;
                 }
-                st.indexed.remove(&plain);
+                st.indexed_revisions.remove(&plain);
             }
         }
         VaultEvent::AttachmentRemoved(p) => {
@@ -1158,6 +1176,22 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     }
 }
 
+fn key_file_changed(ws: &mut Workspace, vault: &Vault, folder: &str) {
+    let newly_locked = !vault.known_locked().contains(folder);
+    let held_key_is_the_old_one =
+        vault.keys().get(folder).is_some_and(|(_, k)| vault.key_file(folder).is_ok_and(|(_, kf)| kf.check_key(&k).is_err()));
+    if held_key_is_the_old_one {
+        key_changed_elsewhere(ws, folder);
+    }
+    if vault.note_locked_folder(folder).is_ok() && newly_locked {
+        forget_derived(ws, folder);
+    }
+    for n in vault.locked_notes(folder) {
+        ws.index.remove(n);
+    }
+    ws.rebuild_locked_index();
+}
+
 fn key_changed_elsewhere(ws: &mut Workspace, folder: &str) {
     let Some(vault) = ws.vault.clone() else { return };
     if let (Some(root), Ok((_, kf))) = (ws.vault_root().map(std::path::Path::to_path_buf), vault.key_file(folder))
@@ -1168,8 +1202,8 @@ fn key_changed_elsewhere(ws: &mut Workspace, folder: &str) {
         ws.notify(NoticeLevel::Info, format!("{folder}/ got a new key elsewhere; the key this computer keeps opens it."));
         return;
     }
-    let clean: Vec<_> = ws.docs_in(folder).into_iter().filter(|id| ws.doc(*id).is_some_and(|d| !d.is_dirty())).collect();
-    for id in clean {
+    let without_edits: Vec<_> = ws.docs_in(folder).into_iter().filter(|id| ws.doc(*id).is_some_and(|d| !d.is_dirty())).collect();
+    for id in without_edits {
         ws.close(id);
     }
     vault.lock_folder_now(folder);
@@ -1200,22 +1234,22 @@ pub(crate) fn start_pass(ws: &mut Workspace) {
         .spawn(move || {
             let listing = vault.storage().list().unwrap_or_default();
             vault.remember_locked_folders_in(local.as_deref(), &listing);
-            let states = vault.locked_folders_in(&listing);
-            let left = if states.is_empty() { Vec::new() } else { lock::plain_left_in(&vault, &listing) };
-            crate::dropped::unheard(tx.send(Opened { states, left }));
+            let folders = vault.locked_folders_in(&listing);
+            let plain_left = if folders.is_empty() { Vec::new() } else { lock::plain_left_in(&vault, &listing) };
+            crate::dropped::unheard(tx.send(FirstPass { folders, plain_left }));
         })
         .expect("the system starts a thread");
-    ws.features.secure.opening = Some(rx);
+    ws.features.secure.first_pass = Some(rx);
 }
 
-fn opened(ws: &mut Workspace, o: &Opened) {
+fn take_in_first_pass(ws: &mut Workspace, pass: &FirstPass) {
     let Some(vault) = ws.vault.clone() else { return };
-    if o.states.is_empty() {
+    if pass.folders.is_empty() {
         return;
     }
     if let Some(root) = ws.vault_root().map(std::path::Path::to_path_buf) {
         let store = crate::secrets::store();
-        for f in o.states.iter().filter(|f| !f.unlocked) {
+        for f in pass.folders.iter().filter(|f| !f.unlocked) {
             let Ok((_, kf)) = vault.key_file(&f.folder.path) else { continue };
             if let Some(hex) = store.get(&keychain_name(&root, &kf.folder_id)).map(lock::zeroize::Zeroizing::new)
                 && let Some(key) = FolderKey::from_hex(&hex)
@@ -1225,12 +1259,12 @@ fn opened(ws: &mut Workspace, o: &Opened) {
             }
         }
     }
-    for f in o.states.iter().filter(|f| f.key_missing) {
+    for f in pass.folders.iter().filter(|f| f.key_missing) {
         let unlocking = vault.storage().exists(&NotePath::join(&f.folder.path, lock::UNLOCKING_FILE));
         let text = if unlocking { unlock_unfinished_text(&f.folder.path) } else { key_missing_text(&f.folder.path) };
         ws.notify(NoticeLevel::Warn, text);
     }
-    for left in &o.left {
+    for left in &pass.plain_left {
         plain_left_notice(ws, left);
     }
     if !vault.keys().is_empty() {

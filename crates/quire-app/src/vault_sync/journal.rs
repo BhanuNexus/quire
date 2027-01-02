@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use super::sync_dir;
 
 const FORMAT: u32 = 1;
+const SHA256_HEX_DIGITS: usize = 64;
 const PACK_LIMIT: u64 = if cfg!(test) { 4 * 1024 } else { 16 * 1024 * 1024 };
-const JOURNAL_MIN: u64 = if cfg!(test) { 2 * 1024 } else { 256 * 1024 };
+const SMALLEST_JOURNAL_TO_FOLD: u64 = if cfg!(test) { 2 * 1024 } else { 256 * 1024 };
 
 fn cant_read(path: &Path, e: &std::io::Error) -> String {
     format!("Couldn't read what sync did last ({}): {e}", path.display())
@@ -39,29 +40,35 @@ const OLDER_RAN_ONCE: &str = "Sync found a newer record left by an older Quire (
 const OLDER_RUNS: &str = "An older Quire (0.13 or earlier) also syncs this vault on this device, so each of them starts sync afresh and keeps changed notes as copies. Update every Quire on this device (the app and `quire-cli`) together.";
 
 #[cfg(test)]
+#[derive(Clone, Copy)]
+struct Fault {
+    steps_before: Option<usize>,
+    is_a_crash: bool,
+    crashed: bool,
+}
+
+#[cfg(test)]
 thread_local! {
-    static FAULT: std::cell::Cell<(Option<usize>, bool, bool)> = const { std::cell::Cell::new((None, false, false)) };
+    static FAULT: std::cell::Cell<Fault> = const { std::cell::Cell::new(Fault { steps_before: None, is_a_crash: false, crashed: false }) };
 }
 
 #[cfg(test)]
 fn step() -> std::io::Result<()> {
-    FAULT.with(|f| {
-        let (left, crash, crashed) = f.get();
-        if crashed {
-            return Err(std::io::Error::other("crashed"));
+    let fault = FAULT.get();
+    if fault.crashed {
+        return Err(std::io::Error::other("crashed"));
+    }
+    match fault.steps_before {
+        Some(0) => {
+            FAULT.set(Fault { steps_before: None, crashed: fault.is_a_crash, ..fault });
+            Err(std::io::Error::other("injected fault"))
         }
-        match left {
-            Some(0) => {
-                f.set((None, crash, crash));
-                Err(std::io::Error::other("injected fault"))
-            }
-            Some(n) => {
-                f.set((Some(n - 1), crash, false));
-                Ok(())
-            }
-            None => Ok(()),
+        Some(n) => {
+            FAULT.set(Fault { steps_before: Some(n - 1), ..fault });
+            Ok(())
         }
-    })
+        None => Ok(()),
+    }
 }
 
 #[cfg(not(test))]
@@ -73,7 +80,7 @@ const fn step() -> std::io::Result<()> {
 
 #[cfg(test)]
 fn crashed() -> bool {
-    FAULT.with(|f| f.get().2)
+    FAULT.get().crashed
 }
 
 #[cfg(not(test))]
@@ -82,19 +89,26 @@ const fn crashed() -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn inject(n: Option<usize>, crash: bool) {
-    FAULT.with(|f| f.set((n, crash, false)));
+pub(super) fn inject(steps_before: Option<usize>, is_a_crash: bool) {
+    FAULT.set(Fault { steps_before, is_a_crash, crashed: false });
 }
 
 #[cfg(test)]
 pub(super) fn fault_fired() -> bool {
-    FAULT.with(|f| f.get().0.is_none())
+    FAULT.get().steps_before.is_none()
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct SurvivesPowerCut {
+    len: u64,
+    folder_entry: bool,
 }
 
 #[cfg(test)]
 #[derive(Default)]
 struct Disk {
-    files: BTreeMap<PathBuf, (u64, bool)>,
+    files: BTreeMap<PathBuf, SurvivesPowerCut>,
 }
 
 #[cfg(test)]
@@ -107,7 +121,10 @@ fn open_append(path: &Path) -> std::io::Result<File> {
     {
         let len = std::fs::metadata(path).ok().map(|m| m.len());
         DISK.with(|d| {
-            d.borrow_mut().files.entry(path.to_path_buf()).or_insert_with(|| (len.unwrap_or(0), len.is_some()));
+            d.borrow_mut()
+                .files
+                .entry(path.to_path_buf())
+                .or_insert_with(|| SurvivesPowerCut { len: len.unwrap_or(0), folder_entry: len.is_some() });
         });
     }
     OpenOptions::new().create(true).append(true).open(path)
@@ -116,8 +133,8 @@ fn open_append(path: &Path) -> std::io::Result<File> {
 #[cfg(test)]
 pub(super) fn power_cut() {
     inject(None, false);
-    for (path, (len, entry)) in DISK.with(|d| std::mem::take(&mut d.borrow_mut().files)) {
-        if !entry {
+    for (path, SurvivesPowerCut { len, folder_entry }) in DISK.with(|d| std::mem::take(&mut d.borrow_mut().files)) {
+        if !folder_entry {
             crate::dropped::leftover(std::fs::remove_file(&path));
         } else if std::fs::metadata(&path).is_ok_and(|m| m.len() > len) {
             OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len)).unwrap();
@@ -126,14 +143,14 @@ pub(super) fn power_cut() {
 }
 
 #[cfg(test)]
-fn flushed(path: &Path, len: Option<u64>, entry: bool) {
+fn flushed(path: &Path, len: Option<u64>, folder_entry: bool) {
     DISK.with(|d| {
         let mut d = d.borrow_mut();
         match len {
             Some(len) => {
-                let e = d.files.entry(path.to_path_buf()).or_insert((0, false));
-                e.0 = len;
-                e.1 |= entry;
+                let file = d.files.entry(path.to_path_buf()).or_default();
+                file.len = len;
+                file.folder_entry |= folder_entry;
             }
             None => {
                 d.files.remove(path);
@@ -145,9 +162,9 @@ fn flushed(path: &Path, len: Option<u64>, entry: bool) {
 #[cfg(test)]
 fn folder_flushed(dir: &Path) {
     DISK.with(|d| {
-        for (p, (_, entry)) in &mut d.borrow_mut().files {
-            if p.parent() == Some(dir) {
-                *entry = true;
+        for (path, file) in &mut d.borrow_mut().files {
+            if path.parent() == Some(dir) {
+                file.folder_entry = true;
             }
         }
     });
@@ -155,7 +172,8 @@ fn folder_flushed(dir: &Path) {
 
 fn write_all(f: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(e) = step() {
-        if crashed() {
+        let torn_write = crashed();
+        if torn_write {
             f.write_all(&bytes[..bytes.len() / 2])?;
         }
         return Err(e);
@@ -241,7 +259,7 @@ fn frame(d: &str) -> String {
 
 fn unframe(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("{\"h\":\"")?;
-    let (h, rest) = rest.split_at_checked(64)?;
+    let (h, rest) = rest.split_at_checked(SHA256_HEX_DIGITS)?;
     let d = rest.strip_prefix("\",\"d\":")?.strip_suffix('}')?;
     (sha256_hex(d) == h).then_some(d)
 }
@@ -272,8 +290,12 @@ fn parse_checkpoint(bytes: &[u8]) -> Checkpoint {
     }
 }
 
+type PackNumber = u32;
+type RecordStart = u64;
+type RecordLength = u32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Place(u32, u64, u32);
+struct Place(PackNumber, RecordStart, RecordLength);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Body {
@@ -375,15 +397,25 @@ impl Delta {
     }
 }
 
-pub(super) fn live_prints(state: &SyncState) -> BTreeSet<Print> {
+fn note_bases(state: &SyncState) -> impl Iterator<Item = (&str, Print)> {
     let empty = Print::of("");
-    let notes = state
+    state
         .files
         .values()
         .flat_map(|t| std::iter::once((t.path.as_str(), t.base)).chain(t.kept.iter().map(|k| (k.path.as_str(), k.base))))
-        .chain(state.left.iter().filter_map(|(p, l)| l.base.map(|b| (p.as_str(), b))));
-    notes.filter(|(p, b)| !is_attachment(p) && *b != empty).map(|(_, b)| b).collect()
+        .chain(state.left.iter().filter_map(|(path, left)| left.base.map(|base| (path.as_str(), base))))
+        .filter(move |(path, base)| !is_attachment(path) && *base != empty)
 }
+
+pub(super) fn live_prints(state: &SyncState) -> BTreeSet<Print> {
+    note_bases(state).map(|(_, base)| base).collect()
+}
+
+const LENGTH_BYTES: usize = 4;
+const CODEC_AT: usize = LENGTH_BYTES + 32;
+const HEADER_BYTES: usize = CODEC_AT + 1;
+const CODEC_PLAIN: u8 = 0;
+const CODEC_DEFLATE: u8 = 1;
 
 fn pack_name(n: u32) -> String {
     format!("bases-{n:06}.pack")
@@ -394,10 +426,10 @@ fn encode_record(p: Print, text: &str) -> Vec<u8> {
     let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
     let packed = z.write_all(raw).and_then(|()| z.finish()).ok().filter(|z| z.len() < raw.len());
     let (codec, bytes) = match &packed {
-        Some(z) => (1u8, z.as_slice()),
-        None => (0u8, raw),
+        Some(z) => (CODEC_DEFLATE, z.as_slice()),
+        None => (CODEC_PLAIN, raw),
     };
-    let mut out = Vec::with_capacity(37 + bytes.len());
+    let mut out = Vec::with_capacity(HEADER_BYTES + bytes.len());
     out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&p.0);
     out.push(codec);
@@ -406,14 +438,14 @@ fn encode_record(p: Print, text: &str) -> Vec<u8> {
 }
 
 fn decode_record(rec: &[u8], p: &Print) -> Option<String> {
-    let len = usize::try_from(u32::from_le_bytes(rec.get(..4)?.try_into().ok()?)).ok()?;
-    if rec.get(4..36)? != p.0 || rec.len() != 37 + len {
+    let len = usize::try_from(u32::from_le_bytes(rec.get(..LENGTH_BYTES)?.try_into().ok()?)).ok()?;
+    if rec.get(LENGTH_BYTES..CODEC_AT)? != p.0 || rec.len() != HEADER_BYTES + len {
         return None;
     }
-    let bytes = &rec[37..];
-    let text = match rec[36] {
-        0 => String::from_utf8(bytes.to_vec()).ok()?,
-        1 => {
+    let bytes = &rec[HEADER_BYTES..];
+    let text = match rec[CODEC_AT] {
+        CODEC_PLAIN => String::from_utf8(bytes.to_vec()).ok()?,
+        CODEC_DEFLATE => {
             let mut out = String::new();
             flate2::read::DeflateDecoder::new(bytes).read_to_string(&mut out).ok()?;
             out
@@ -429,10 +461,10 @@ struct Packs {
     places: BTreeMap<Print, Place>,
     lens: BTreeMap<u32, u64>,
     active: u32,
-    touched: BTreeSet<u32>,
-    made: bool,
+    unflushed: BTreeSet<u32>,
+    folder_entry_unflushed: bool,
     damaged: bool,
-    told: bool,
+    damage_told: bool,
     open: Option<(u32, File)>,
 }
 
@@ -450,7 +482,7 @@ impl Packs {
         let mut f = match File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.lost(p);
+                self.forget_damaged(p);
                 return Ok(None);
             }
             Err(e) => return Err(cant_read(&path, &e)),
@@ -460,19 +492,23 @@ impl Packs {
         match f.read_exact(&mut rec) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                self.lost(p);
+                self.forget_damaged(p);
                 return Ok(None);
             }
             Err(e) => return Err(cant_read(&path, &e)),
         }
         let text = decode_record(&rec, p);
         if text.is_none() {
-            self.lost(p);
+            self.forget_damaged(p);
         }
         Ok(text)
     }
 
-    fn lost(&mut self, p: &Print) {
+    fn unused_number(&self) -> u32 {
+        self.lens.keys().next_back().map_or(1, |n| n + 1)
+    }
+
+    fn forget_damaged(&mut self, p: &Print) {
         self.damaged = true;
         self.places.remove(p);
     }
@@ -481,7 +517,7 @@ impl Packs {
         let rec = encode_record(p, text);
         let at = self.lens.get(&self.active).copied().unwrap_or(0);
         if at > 0 && at + rec.len() as u64 > PACK_LIMIT {
-            self.active = self.lens.keys().next_back().map_or(1, |n| n + 1).max(self.active + 1);
+            self.active = self.unused_number().max(self.active + 1);
             return self.append(p, text);
         }
         let path = self.path(self.active);
@@ -506,36 +542,36 @@ impl Packs {
             self.open = None;
             if std::fs::metadata(&path).is_ok_and(|m| m.len() != at) {
                 self.lens.entry(self.active).or_insert(0);
-                self.active = self.lens.keys().next_back().map_or(1, |n| n + 1);
+                self.active = self.unused_number();
             }
             return Err(format!("Couldn't save a note's synced text in {}: {e}", path.display()));
         }
-        self.made |= fresh;
+        self.folder_entry_unflushed |= fresh;
         self.lens.insert(self.active, at + rec.len() as u64);
-        self.touched.insert(self.active);
+        self.unflushed.insert(self.active);
         self.places.insert(p, Place(self.active, at, u32::try_from(rec.len()).unwrap_or(u32::MAX)));
         Ok(())
     }
 
     fn flush(&mut self) -> Result<(), String> {
-        for n in self.touched.clone() {
+        for n in self.unflushed.clone() {
             let path = self.path(n);
             let f = OpenOptions::new().append(true).open(&path).map_err(|e| e.to_string());
             if let Err(e) = f.and_then(|f| sync_data(&f, &path).map_err(|e| e.to_string())) {
                 return Err(format!("Couldn't save sync's record in {}: {e}", path.display()));
             }
-            self.touched.remove(&n);
+            self.unflushed.remove(&n);
         }
-        if self.made {
+        if self.folder_entry_unflushed {
             sync_folder(&self.dir).map_err(|e| e.to_string())?;
-            self.made = false;
+            self.folder_entry_unflushed = false;
         }
         Ok(())
     }
 
     fn compact(&mut self, n: u32) -> Result<(), String> {
         if n == self.active {
-            self.active = self.lens.keys().next_back().map_or(1, |m| m + 1);
+            self.active = self.unused_number();
         }
         let moving: Vec<Print> = self.places.iter().filter(|(_, pl)| pl.0 == n).map(|(p, _)| *p).collect();
         for p in moving {
@@ -575,18 +611,18 @@ impl PackBases {
             places: body.places.clone(),
             lens,
             active,
-            touched: BTreeSet::new(),
-            made: false,
+            unflushed: BTreeSet::new(),
+            folder_entry_unflushed: false,
             damaged: false,
-            told: false,
+            damage_told: false,
             open: None,
         })))
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
         let mut p = self.lock();
-        (p.damaged && !p.told).then(|| {
-            p.told = true;
+        (p.damaged && !p.damage_told).then(|| {
+            p.damage_told = true;
             DAMAGED_BASE.to_string()
         })
     }
@@ -613,8 +649,8 @@ pub(super) struct Journal {
     committed: Body,
     log_len: u64,
     checkpoint_len: u64,
-    broken: bool,
-    unremoved: BTreeSet<u32>,
+    last_append_failed: bool,
+    packs_to_delete: BTreeSet<u32>,
     bases: PackBases,
 }
 
@@ -650,7 +686,7 @@ struct Found {
     log_len: u64,
     checkpoint_len: u64,
     notices: Vec<String>,
-    refold: bool,
+    write_a_new_checkpoint: bool,
     stale: Vec<PathBuf>,
     cut: Vec<(PathBuf, u64)>,
     aside: Vec<PathBuf>,
@@ -667,6 +703,9 @@ fn read_dir(dir: &Path) -> Result<Option<Found>, String> {
     }
     read_dir_once(dir)
 }
+
+const RECORDS: [&str; 3] = ["state", "state-partial", "state-shared"];
+const ENCRYPTED_NOTE_EXTENSION: &str = "qenc";
 
 const VANISHED: &str = "a file of the record went away while it was read";
 
@@ -692,28 +731,7 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
     }
     checkpoints.sort_unstable();
     let mut found = Found { any_checkpoint: !checkpoints.is_empty(), stale: others, ..Found::default() };
-    let mut chosen = None;
-    for &n in checkpoints.iter().rev() {
-        let path = dir.join(checkpoint_name(n));
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(VANISHED.into()),
-            Err(e) => return Err(cant_read(&path, &e)),
-        };
-        match parse_checkpoint(&bytes) {
-            Checkpoint::Good(b) => {
-                found.checkpoint_len = bytes.len() as u64;
-                found.body = *b;
-                chosen = Some(n);
-                break;
-            }
-            Checkpoint::Newer => {
-                return Err("This vault's sync record was written by a newer Quire; update Quire on this device".into());
-            }
-            Checkpoint::Damaged => found.aside.push(path),
-        }
-    }
-    let Some(g) = chosen else {
+    let Some(g) = read_newest_good_checkpoint(dir, &checkpoints, &mut found)? else {
         found.all_damaged = found.any_checkpoint;
         return Ok(Some(found));
     };
@@ -721,39 +739,7 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
     if let Some(aside) = found.aside.first() {
         found.notices.push(went_back(&aside_name(aside)));
     }
-    let jpath = dir.join(journal_name(g));
-    let bytes = match std::fs::read(&jpath) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.join(checkpoint_name(g)).exists() => return Err(VANISHED.into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(cant_read(&jpath, &e)),
-    };
-    let mut at = 0usize;
-    let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
-    for (i, raw) in lines.iter().enumerate() {
-        let good = raw.ends_with(b"\n")
-            && std::str::from_utf8(&raw[..raw.len() - 1])
-                .ok()
-                .and_then(unframe)
-                .and_then(|d| serde_json::from_str::<Delta>(d).ok())
-                .map(|d| d.apply(&mut found.body))
-                .is_some();
-        if good {
-            at += raw.len();
-            continue;
-        }
-        let later =
-            lines[i + 1..].iter().any(|l| l.ends_with(b"\n") && std::str::from_utf8(&l[..l.len() - 1]).ok().and_then(unframe).is_some());
-        if later {
-            found.aside.push(jpath.clone());
-            found.notices.push(went_back(&aside_name(&jpath)));
-            found.refold = true;
-        } else {
-            found.cut.push((jpath, at as u64));
-        }
-        break;
-    }
-    found.log_len = at as u64;
+    replay_journal(dir, &mut found)?;
     for n in checkpoints.into_iter().filter(|n| *n != g) {
         let p = dir.join(checkpoint_name(n));
         if !found.aside.contains(&p) {
@@ -771,7 +757,66 @@ fn read_dir_once(dir: &Path) -> Result<Option<Found>, String> {
     Ok(Some(found))
 }
 
-fn read_013(path: &Path, bytes: &[u8], bases: &mut dyn Bases) -> Result<(SyncState, Option<String>), String> {
+fn read_newest_good_checkpoint(dir: &Path, checkpoints: &[u32], found: &mut Found) -> Result<Option<u32>, String> {
+    for &n in checkpoints.iter().rev() {
+        let path = dir.join(checkpoint_name(n));
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(VANISHED.into()),
+            Err(e) => return Err(cant_read(&path, &e)),
+        };
+        match parse_checkpoint(&bytes) {
+            Checkpoint::Good(body) => {
+                found.checkpoint_len = bytes.len() as u64;
+                found.body = *body;
+                return Ok(Some(n));
+            }
+            Checkpoint::Newer => {
+                return Err("This vault's sync record was written by a newer Quire; update Quire on this device".into());
+            }
+            Checkpoint::Damaged => found.aside.push(path),
+        }
+    }
+    Ok(None)
+}
+
+fn complete_line(raw: &[u8]) -> Option<&str> {
+    std::str::from_utf8(raw.strip_suffix(b"\n")?).ok().and_then(unframe)
+}
+
+fn replay_journal(dir: &Path, found: &mut Found) -> Result<(), String> {
+    let path = dir.join(journal_name(found.generation));
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !dir.join(checkpoint_name(found.generation)).exists() {
+                return Err(VANISHED.into());
+            }
+            Vec::new()
+        }
+        Err(e) => return Err(cant_read(&path, &e)),
+    };
+    let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+    for (i, raw) in lines.iter().enumerate() {
+        if let Some(delta) = complete_line(raw).and_then(|d| serde_json::from_str::<Delta>(d).ok()) {
+            delta.apply(&mut found.body);
+            found.log_len += raw.len() as u64;
+            continue;
+        }
+        let damaged_in_the_middle = lines[i + 1..].iter().any(|later| complete_line(later).is_some());
+        if damaged_in_the_middle {
+            found.notices.push(went_back(&aside_name(&path)));
+            found.aside.push(path);
+            found.write_a_new_checkpoint = true;
+        } else {
+            found.cut.push((path, found.log_len));
+        }
+        break;
+    }
+    Ok(())
+}
+
+fn read_state_013(path: &Path, bytes: &[u8], bases: &mut dyn Bases) -> Result<(SyncState, Option<String>), String> {
     if let Ok(old) = serde_json::from_slice::<quire_sync::bases::State13>(bytes) {
         return Ok((old.into_state(bases)?, None));
     }
@@ -823,11 +868,11 @@ impl Journal {
             committed: found.body,
             log_len: found.log_len,
             checkpoint_len: found.checkpoint_len,
-            broken: false,
-            unremoved: BTreeSet::new(),
+            last_append_failed: false,
+            packs_to_delete: BTreeSet::new(),
             bases: bases.clone(),
         };
-        if found.refold {
+        if found.write_a_new_checkpoint {
             let body = journal.committed.clone();
             journal.checkpoint(body)?;
         }
@@ -843,8 +888,8 @@ impl Journal {
             committed: body,
             log_len: 0,
             checkpoint_len: 0,
-            broken: false,
-            unremoved: BTreeSet::new(),
+            last_append_failed: false,
+            packs_to_delete: BTreeSet::new(),
             bases: bases.clone(),
         };
         Opened { journal, state: SyncState::default(), bases, notices }
@@ -865,7 +910,7 @@ impl Journal {
             remove_dir_all(dir).map_err(|e| format!("Couldn't clear {}: {e}", dir.display()))?;
         }
         let mut opened = Self::fresh(dir, Vec::new());
-        let (state, notice) = read_013(legacy, bytes, &mut opened.bases)?;
+        let (state, notice) = read_state_013(legacy, bytes, &mut opened.bases)?;
         opened.notices.extend(notice);
         match older_runs {
             0 => {}
@@ -898,7 +943,7 @@ impl Journal {
         let mut packs = self.bases.lock();
         packs.places.retain(|p, _| live.contains(p));
         if !purging
-            && packs.touched.is_empty()
+            && packs.unflushed.is_empty()
             && verified_at == self.committed.verified_at
             && packs.places == self.committed.places
             && *state == self.committed.state
@@ -906,7 +951,7 @@ impl Journal {
             return Ok(false);
         }
         let live_bytes = packs.live_bytes();
-        let due: BTreeSet<u32> = packs
+        let packs_to_rewrite: BTreeSet<u32> = packs
             .lens
             .iter()
             .filter(|(n, len)| {
@@ -915,11 +960,11 @@ impl Journal {
             })
             .map(|(n, _)| *n)
             .collect();
-        let mut gone = Vec::new();
-        for n in due {
+        let mut rewritten = Vec::new();
+        for n in packs_to_rewrite {
             if packs.lens.contains_key(&n) {
                 packs.compact(n)?;
-                gone.push(n);
+                rewritten.push(n);
             }
         }
         packs.flush()?;
@@ -933,20 +978,20 @@ impl Journal {
         };
         drop(packs);
         let delta = Delta::between(&self.committed, &body);
-        if delta.is_empty() && gone.is_empty() {
+        if delta.is_empty() && rewritten.is_empty() {
             return Ok(false);
         }
-        if purging || self.generation == 0 || self.broken || self.log_len > JOURNAL_MIN.max(self.checkpoint_len / 4) {
+        if purging || self.generation == 0 || self.last_append_failed || self.journal_is_worth_folding() {
             self.checkpoint(body)?;
         } else {
             self.append(&delta)?;
             self.committed = body;
-            if self.log_len > JOURNAL_MIN.max(self.checkpoint_len / 4) {
+            if self.journal_is_worth_folding() {
                 let body = self.committed.clone();
                 self.checkpoint(body)?;
             }
         }
-        self.unremoved.extend(gone);
+        self.packs_to_delete.extend(rewritten);
         self.retry_removals();
         if purging {
             self.purge_aside();
@@ -954,44 +999,42 @@ impl Journal {
         Ok(true)
     }
 
+    fn journal_is_worth_folding(&self) -> bool {
+        self.log_len > SMALLEST_JOURNAL_TO_FOLD.max(self.checkpoint_len / 4)
+    }
+
     fn locked_prints_dropped(&self, live: &BTreeSet<Print>, locked: &dyn Fn(&str) -> bool) -> bool {
-        let empty = Print::of("");
-        let st = &self.committed.state;
-        st.files
-            .values()
-            .flat_map(|t| std::iter::once((t.path.as_str(), t.base)).chain(t.kept.iter().map(|k| (k.path.as_str(), k.base))))
-            .chain(st.left.iter().filter_map(|(p, l)| l.base.map(|b| (p.as_str(), b))))
-            .any(|(path, b)| b != empty && !is_attachment(path) && !live.contains(&b) && locked(path))
+        note_bases(&self.committed.state).any(|(path, base)| !live.contains(&base) && locked(path))
     }
 
     fn moved_into_a_locked_folder(&self, state: &SyncState, live: &BTreeSet<Print>) -> bool {
         let empty = Print::of("");
         let old = &self.committed.state;
-        let new_qenc = state.files.values().any(|t| {
+        let tracks_a_new_encrypted_file = state.files.values().any(|t| {
             !t.deleted
-                && Path::new(&t.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("qenc"))
+                && Path::new(&t.path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ENCRYPTED_NOTE_EXTENSION))
                 && !old.files.values().any(|o| !o.deleted && o.path == t.path)
         });
-        new_qenc && old.files.values().any(|t| t.base != empty && !is_attachment(&t.path) && !live.contains(&t.base))
+        tracks_a_new_encrypted_file && old.files.values().any(|t| t.base != empty && !is_attachment(&t.path) && !live.contains(&t.base))
     }
 
     fn retry_removals(&mut self) {
         let named = &self.committed.packs;
         let dir = &self.dir;
-        self.unremoved.retain(|n| !named.contains_key(n) && remove_file(&dir.join(pack_name(*n))).is_err());
+        self.packs_to_delete.retain(|n| !named.contains_key(n) && remove_file(&dir.join(pack_name(*n))).is_err());
     }
 
     fn purge_aside(&self) {
         let Some(parent) = self.dir.parent() else { return };
-        let names = ["state", "state-partial", "state-shared"];
         for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if names.iter().any(|n| name.starts_with(&format!("{n}.json.unreadable"))) && e.path().is_file() {
+            let kept_aside = |ending: &str| RECORDS.iter().any(|record| name.starts_with(&format!("{record}{ending}.unreadable")));
+            if kept_aside(".json") && e.path().is_file() {
                 #[expect(clippy::let_underscore_must_use, reason = "tried again at the next purge")]
                 let _ = remove_file(&e.path());
                 continue;
             }
-            if !names.iter().any(|n| name.starts_with(&format!("{n}.d.unreadable"))) || !e.path().is_dir() {
+            if !kept_aside(".d") || !e.path().is_dir() {
                 continue;
             }
             for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
@@ -1017,7 +1060,7 @@ impl Journal {
             Ok(())
         })();
         if let Err(e) = res {
-            self.broken = true;
+            self.last_append_failed = true;
             return Err(format!("Couldn't save what sync did in {}: {e}", path.display()));
         }
         self.log_len += line.len() as u64;
@@ -1040,7 +1083,7 @@ impl Journal {
         self.committed = body;
         self.log_len = 0;
         self.checkpoint_len = bytes.len() as u64;
-        self.broken = false;
+        self.last_append_failed = false;
         if old > 0 {
             for p in [self.dir.join(checkpoint_name(old)), self.dir.join(journal_name(old))] {
                 #[expect(
@@ -1120,13 +1163,13 @@ pub(super) fn pack_texts(root: &Path, name: &str) -> Vec<String> {
         }
         let all = std::fs::read(e.path()).unwrap_or_default();
         let mut at = 0;
-        while at + 37 <= all.len() {
+        while at + HEADER_BYTES <= all.len() {
             let len = u32::from_le_bytes([all[at], all[at + 1], all[at + 2], all[at + 3]]) as usize;
-            let Some(rec) = all.get(at..at + 37 + len) else { break };
+            let Some(rec) = all.get(at..at + HEADER_BYTES + len) else { break };
             let mut p = [0u8; 32];
-            p.copy_from_slice(&rec[4..36]);
+            p.copy_from_slice(&rec[LENGTH_BYTES..CODEC_AT]);
             out.extend(decode_record(rec, &Print(p)));
-            at += 37 + len;
+            at += HEADER_BYTES + len;
         }
     }
     out

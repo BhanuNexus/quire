@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use crate::workspace::Workspace;
 
 pub(crate) const EVERY_MS: i64 = 86_400_000;
+const OVERDUE_MS: i64 = 2 * EVERY_MS;
 pub(crate) const IDLE: Duration = Duration::from_mins(5);
 pub(crate) const RETRY: Duration = Duration::from_hours(1);
-const FILE: &str = "manifest-verify";
-const FIRST_FILE: &str = "manifest-verify-first-seen";
+const LAST_RUN_FILE: &str = "manifest-verify";
+const FIRST_SEEN_FILE: &str = "manifest-verify-first-seen";
 
 #[derive(Default)]
 pub(crate) struct VerifyState {
@@ -24,44 +25,48 @@ pub(crate) struct VerifyState {
 }
 
 impl VerifyState {
-    pub(crate) fn finished(&mut self, ok: bool, started: i64, now: Instant) -> bool {
-        if ok {
+    pub(crate) fn finished(&mut self, read_every_note: bool, started: i64, now: Instant) -> bool {
+        if read_every_note {
             self.last_ms = Some(started);
             self.retry_at = None;
         } else {
             self.retry_at = Some(now + RETRY);
         }
-        ok
+        read_every_note
     }
+}
+
+fn unless_in_the_future(time_ms: Option<i64>, now_ms: i64) -> Option<i64> {
+    time_ms.filter(|t| *t <= now_ms)
 }
 
 pub(crate) fn due(last_ms: Option<i64>, first_ms: Option<i64>, now_ms: i64, idle_for: Duration) -> bool {
     let idle = idle_for >= IDLE;
-    match last_ms.filter(|l| *l <= now_ms) {
-        Some(l) => (idle && now_ms - l >= EVERY_MS) || now_ms - l >= 2 * EVERY_MS,
-        None => idle || first_ms.filter(|f| *f <= now_ms).is_some_and(|f| now_ms - f >= 2 * EVERY_MS),
+    match unless_in_the_future(last_ms, now_ms) {
+        Some(l) => (idle && now_ms - l >= EVERY_MS) || now_ms - l >= OVERDUE_MS,
+        None => idle || unless_in_the_future(first_ms, now_ms).is_some_and(|f| now_ms - f >= OVERDUE_MS),
     }
 }
 
 pub(crate) fn due_at(last_ms: Option<i64>, first_ms: Option<i64>, now_ms: i64, now: Instant, active: Instant) -> Instant {
     let at = |t: i64, ms: i64| now + Duration::from_millis(u64::try_from(t + ms - now_ms).unwrap_or(0));
     let idle = (active + IDLE).max(now);
-    match last_ms.filter(|l| *l <= now_ms) {
-        Some(l) => at(l, EVERY_MS).max(active + IDLE).min(at(l, 2 * EVERY_MS)),
-        None => first_ms.filter(|f| *f <= now_ms).map_or(idle, |f| idle.min(at(f, 2 * EVERY_MS))),
+    match unless_in_the_future(last_ms, now_ms) {
+        Some(l) => at(l, EVERY_MS).max(active + IDLE).min(at(l, OVERDUE_MS)),
+        None => unless_in_the_future(first_ms, now_ms).map_or(idle, |f| idle.min(at(f, OVERDUE_MS))),
     }
 }
 
 pub(crate) fn last_run(dir: &Path) -> Option<i64> {
-    std::fs::read_to_string(dir.join(FILE)).ok()?.trim().parse().ok()
+    std::fs::read_to_string(dir.join(LAST_RUN_FILE)).ok()?.trim().parse().ok()
 }
 
 pub(crate) fn first_seen(dir: &Path, now_ms: i64) -> i64 {
-    if let Some(t) = std::fs::read_to_string(dir.join(FIRST_FILE)).ok().and_then(|s| s.trim().parse().ok()) {
+    if let Some(t) = std::fs::read_to_string(dir.join(FIRST_SEEN_FILE)).ok().and_then(|s| s.trim().parse().ok()) {
         return t;
     }
     crate::dropped::cache(quire_base::fs::write_atomic(
-        &dir.join(FIRST_FILE),
+        &dir.join(FIRST_SEEN_FILE),
         now_ms.to_string().as_bytes(),
         quire_base::fs::Options::STATE,
     ));
@@ -69,7 +74,7 @@ pub(crate) fn first_seen(dir: &Path, now_ms: i64) -> i64 {
 }
 
 pub(crate) fn record(dir: &Path, now_ms: i64) -> std::io::Result<()> {
-    quire_base::fs::write_atomic(&dir.join(FILE), now_ms.to_string().as_bytes(), quire_base::fs::Options::STATE)
+    quire_base::fs::write_atomic(&dir.join(LAST_RUN_FILE), now_ms.to_string().as_bytes(), quire_base::fs::Options::STATE)
 }
 
 pub(crate) fn opened(ws: &mut Workspace, root: &Path) {
@@ -101,8 +106,8 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) {
             ws.verify.running = Some((handle, started));
             return;
         }
-        let ok = handle.join().unwrap_or(false);
-        if ws.verify.finished(ok, started, now)
+        let read_every_note = handle.join().unwrap_or(false);
+        if ws.verify.finished(read_every_note, started, now)
             && let Some(dir) = &ws.verify.dir
         {
             crate::dropped::cache(record(dir, started));
@@ -186,7 +191,7 @@ mod tests {
         assert_eq!(last_run(dir.path()), None);
         record(dir.path(), NOW).expect("write");
         assert_eq!(last_run(dir.path()), Some(NOW));
-        std::fs::write(dir.path().join(FILE), "junk").expect("write");
+        std::fs::write(dir.path().join(LAST_RUN_FILE), "junk").expect("write");
         assert_eq!(last_run(dir.path()), None, "unreadable: as never run");
     }
 }

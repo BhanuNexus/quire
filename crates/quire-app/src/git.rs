@@ -161,11 +161,23 @@ impl Default for GitState {
 #[cfg(test)]
 pub(crate) static SPAWNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+const ENV_THAT_REDIRECTS_GIT_TO_ANOTHER_REPOSITORY: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_NAMESPACE",
+];
+
 pub fn run_git(trust: &TrustStore, repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, String> {
     if find_repo(dir).as_ref() != Some(repo) || !trust.is_trusted(repo) {
         return Err(NOT_TRUSTED.into());
     }
-    spawn_git(repo, dir, args)
+    spawn_git_in_trusted(repo, dir, args)
 }
 
 pub fn nested_message(path: &str) -> String {
@@ -191,14 +203,18 @@ fn for_git(path: &Path) -> std::ffi::OsString {
     }
 }
 
-fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, String> {
+fn spawn_git_in_trusted(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, String> {
     #[cfg(test)]
     SPAWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.to_path_buf());
     let mut git_dir = std::ffi::OsString::from("--git-dir=");
     git_dir.push(for_git(repo.git_dir()));
     let mut work_tree = std::ffi::OsString::from("--work-tree=");
     work_tree.push(for_git(repo.root()));
-    let mut child = Proc::new("git")
+    let mut git = Proc::new("git");
+    for name in ENV_THAT_REDIRECTS_GIT_TO_ANOTHER_REPOSITORY {
+        git.env_remove(name);
+    }
+    let mut child = git
         .arg(git_dir)
         .arg(work_tree)
         .arg("-c")
@@ -207,15 +223,6 @@ fn spawn_git(repo: &RepoDirs, dir: &Path, args: &[&str]) -> Result<String, Strin
         .arg("safe.bareRepository=explicit")
         .args(args)
         .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-        .env_remove("GIT_CEILING_DIRECTORIES")
-        .env_remove("GIT_DISCOVERY_ACROSS_FILESYSTEM")
-        .env_remove("GIT_NAMESPACE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")
@@ -330,33 +337,43 @@ pub fn parse_status(out: &str, prefix: &str) -> Status {
                     st.behind = b.parse().unwrap_or(0);
                 }
             }
-        } else {
-            let path = match line.as_bytes().first() {
-                Some(b'1') => line.splitn(9, ' ').nth(8),
-                Some(b'2') => line.splitn(10, ' ').nth(9).map(|p| p.split('\t').next().unwrap_or(p)),
-                Some(b'u') => line.splitn(11, ' ').nth(10),
-                Some(b'?') => line.strip_prefix("? "),
-                _ => None,
-            };
-            if let Some(p) = path
-                && p.starts_with(prefix)
-                && quire_commits(p, prefix)
-            {
-                if line.starts_with('?') && p.ends_with('/') {
-                    st.nested.push(p.to_string());
-                } else {
-                    st.changed.push(p.to_string());
-                }
+        } else if let Some(p) = porcelain_v2_path(line)
+            && p.starts_with(prefix)
+            && quire_commits(p, prefix)
+        {
+            let is_repository_of_its_own = line.starts_with(UNTRACKED) && p.ends_with('/');
+            if is_repository_of_its_own {
+                st.nested.push(p.to_string());
+            } else {
+                st.changed.push(p.to_string());
             }
         }
     }
     st
 }
 
+const CHANGED: char = '1';
+const RENAMED: char = '2';
+const UNMERGED: char = 'u';
+const UNTRACKED: char = '?';
+
+fn porcelain_v2_path(line: &str) -> Option<&str> {
+    let path_after = |fields: usize| line.splitn(fields + 1, ' ').nth(fields);
+    match line.chars().next()? {
+        CHANGED => path_after(8),
+        RENAMED => path_after(9).map(|new_and_old| new_and_old.split_once('\t').map_or(new_and_old, |(new, _)| new)),
+        UNMERGED => path_after(10),
+        UNTRACKED => line.strip_prefix("? "),
+        _ => None,
+    }
+}
+
+const GITLINK_MODE: &str = "160000 ";
+
 struct Repo<'a> {
     trust: &'a TrustStore,
     dirs: &'a RepoDirs,
-    prefix: &'a str,
+    vault_prefix: &'a str,
 }
 
 impl Repo<'_> {
@@ -364,8 +381,8 @@ impl Repo<'_> {
         self.dirs.root()
     }
 
-    fn dir(&self) -> PathBuf {
-        if self.prefix.is_empty() { self.root().to_path_buf() } else { self.root().join(self.prefix) }
+    fn vault_folder(&self) -> PathBuf {
+        if self.vault_prefix.is_empty() { self.root().to_path_buf() } else { self.root().join(self.vault_prefix) }
     }
 
     fn git(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -374,7 +391,7 @@ impl Repo<'_> {
 
     fn status(&self) -> Result<Status, String> {
         self.git(
-            &self.dir(),
+            &self.vault_folder(),
             &[
                 "-c",
                 "status.relativePaths=false",
@@ -387,12 +404,12 @@ impl Repo<'_> {
                 ".",
             ],
         )
-        .map(|o| parse_status(&o, self.prefix))
+        .map(|o| parse_status(&o, self.vault_prefix))
     }
 
-    fn gitlinks(&self) -> Result<Vec<String>, String> {
-        let out = self.git(&self.dir(), &["ls-files", "--stage", "-z", "--full-name", "--", "."])?;
-        Ok(out.split('\0').filter(|e| e.starts_with("160000 ")).filter_map(|e| e.split_once('\t').map(|(_, p)| p.to_string())).collect())
+    fn submodules(&self) -> Result<Vec<String>, String> {
+        let out = self.git(&self.vault_folder(), &["ls-files", "--stage", "-z", "--full-name", "--", "."])?;
+        Ok(out.split('\0').filter(|e| e.starts_with(GITLINK_MODE)).filter_map(|e| e.split_once('\t').map(|(_, p)| p.to_string())).collect())
     }
 
     fn commit(&self, message: &str) -> (Result<Option<usize>, String>, Vec<String>) {
@@ -406,13 +423,13 @@ impl Repo<'_> {
     }
 
     fn commit_after(&self, before: &Status, message: &str) -> Result<Option<usize>, String> {
-        let dir = self.dir();
+        let dir = self.vault_folder();
         if before.changed.is_empty() {
             return Ok(None);
         }
-        let mut skip: Vec<String> = before.nested.iter().map(|p| p.trim_end_matches('/').to_string()).collect();
-        skip.extend(self.gitlinks()?);
-        let skip: Vec<String> = skip.iter().map(|p| format!(":(exclude,top,literal){p}")).collect();
+        let mut separate_repositories: Vec<String> = before.nested.iter().map(|p| p.trim_end_matches('/').to_string()).collect();
+        separate_repositories.extend(self.submodules()?);
+        let skip: Vec<String> = separate_repositories.iter().map(|p| format!(":(exclude,top,literal){p}")).collect();
         let with_skip = |paths: &[&str]| -> Vec<String> {
             ["add", "-A", "--"].iter().chain(paths).map(|a| (*a).to_string()).chain(skip.iter().cloned()).collect()
         };
@@ -445,12 +462,15 @@ impl Repo<'_> {
     }
 }
 
+const LOG_RECORD_START: char = '\x1e';
+const LOG_FIELD_SEPARATOR: char = '\x1f';
+
 pub fn parse_log(out: &str) -> Vec<LogEntry> {
-    out.split('\x1e')
+    out.split(LOG_RECORD_START)
         .filter_map(|rec| {
             let mut lines = rec.trim_matches('\n').lines();
             let head = lines.next()?;
-            let f: Vec<&str> = head.split('\x1f').collect();
+            let f: Vec<&str> = head.split(LOG_FIELD_SEPARATOR).collect();
             if f.len() < 5 {
                 return None;
             }
@@ -469,7 +489,7 @@ pub fn parse_log(out: &str) -> Vec<LogEntry> {
 
 fn run_op(trust: &TrustStore, found: Option<&RepoDirs>, vault: &Path, op: Op, message: &str) -> Done {
     let prefix = found.map_or_default(|r| vault_prefix(r.root(), vault));
-    let repo = found.map(|dirs| Repo { trust, dirs, prefix: &prefix });
+    let repo = found.map(|dirs| Repo { trust, dirs, vault_prefix: &prefix });
     let need = || repo.as_ref().ok_or_else(|| "not a repository".to_string());
     match op {
         Op::Detect { opening } => detect(trust, vault, opening),
@@ -552,10 +572,14 @@ pub fn set_prefs(ws: &mut Workspace, prefs: &GitPrefs) -> Result<(), String> {
 
 pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     let _ = ev;
-    ws.features.git.pending_change = true;
+    restart_quiet_spell(&mut ws.features.git);
 }
 
-fn forget(st: &mut GitState) {
+const fn restart_quiet_spell(st: &mut GitState) {
+    st.pending_change = true;
+}
+
+fn forget_what_git_said(st: &mut GitState) {
     st.repo = false;
     st.root = None;
     st.status = None;
@@ -570,7 +594,7 @@ pub fn trust(ws: &mut Workspace) -> Result<(), String> {
     let found = st.found.clone().ok_or("This vault isn't in a git repository")?;
     st.trust.trust(&found)?;
     st.trusted = true;
-    forget(st);
+    forget_what_git_said(st);
     spawn(ws, Op::Detect { opening: false });
     Ok(())
 }
@@ -580,7 +604,7 @@ pub fn untrust(ws: &mut Workspace) -> Result<(), String> {
     let Some(found) = st.found.clone() else { return Ok(()) };
     st.trust.untrust(&found)?;
     st.trusted = false;
-    forget(st);
+    forget_what_git_said(st);
     st.unavailable = Some(NOT_TRUSTED.into());
     Ok(())
 }
@@ -620,7 +644,7 @@ fn finish(ws: &mut Workspace, done: Done) {
                     return;
                 }
             }
-            st.pending_change = true;
+            restart_quiet_spell(st);
             spawn(ws, Op::Status);
             if opening && ws.features.git.prefs.pull_on_start && !sync_on(ws) {
                 spawn(ws, Op::Pull);
@@ -709,18 +733,28 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         return true;
     }
     let st = &ws.features.git;
-    let idle = Duration::from_secs(st.prefs.commit_after_idle_s.max(10));
+    let idle = quiet_spell(&st.prefs);
     let has_changes = st.status.as_ref().is_some_and(|s| !s.changed.is_empty());
     let quiet = last_activity.is_none_or(|t| now.saturating_duration_since(t) >= idle);
     let saved = ws.docs().iter().chain(&ws.features.nav.hidden).all(|d| !d.is_dirty());
     if st.prefs.auto_commit && !busy && has_changes && quiet && saved {
-        if let Some(s) = ws.features.git.status.as_mut() {
-            s.changed.clear();
-        }
-        spawn(ws, Op::Commit { auto: true });
+        commit_once_per_quiet_spell(ws);
         changed = true;
     }
     changed
+}
+
+const SHORTEST_QUIET_SPELL_S: u64 = 10;
+
+fn quiet_spell(prefs: &GitPrefs) -> Duration {
+    Duration::from_secs(prefs.commit_after_idle_s.max(SHORTEST_QUIET_SPELL_S))
+}
+
+fn commit_once_per_quiet_spell(ws: &mut Workspace) {
+    if let Some(s) = ws.features.git.status.as_mut() {
+        s.changed.clear();
+    }
+    spawn(ws, Op::Commit { auto: true });
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
@@ -733,12 +767,12 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
     }
     let status = st.status_at.map(|t| t + STATUS_EVERY);
     let commit = (st.prefs.auto_commit && st.status.as_ref().is_some_and(|s| !s.changed.is_empty()))
-        .then(|| st.last_change.map(|t| t + Duration::from_secs(st.prefs.commit_after_idle_s.max(10))))
+        .then(|| st.last_change.map(|t| t + quiet_spell(&st.prefs)))
         .flatten();
     [status, commit].into_iter().flatten().min()
 }
 
-fn refuse(ws: &mut Workspace) -> bool {
+fn refuse_without_repository(ws: &mut Workspace) -> bool {
     if ws.features.git.repo {
         return false;
     }
@@ -748,7 +782,7 @@ fn refuse(ws: &mut Workspace) -> bool {
 }
 
 pub fn commit_now(ws: &mut Workspace) {
-    if refuse(ws) {
+    if refuse_without_repository(ws) {
         return;
     }
     ws.save_all();
@@ -756,7 +790,7 @@ pub fn commit_now(ws: &mut Workspace) {
 }
 
 pub fn pull(ws: &mut Workspace) {
-    if refuse(ws) {
+    if refuse_without_repository(ws) {
         return;
     }
     if sync_on(ws) {
@@ -768,7 +802,7 @@ pub fn pull(ws: &mut Workspace) {
 }
 
 pub fn push(ws: &mut Workspace) {
-    if refuse(ws) {
+    if refuse_without_repository(ws) {
         return;
     }
     if sync_on(ws) {
@@ -846,7 +880,7 @@ mod tests {
         Proc::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
-    fn sh(dir: &Path, args: &[&str]) -> String {
+    fn set_up_with_git(dir: &Path, args: &[&str]) -> String {
         let out = Proc::new("git")
             .args(["-c", "user.name=Quire Test", "-c", "user.email=", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
             .args(args)
@@ -866,7 +900,7 @@ mod tests {
             &["config", "user.email", ""],
             &["config", "commit.gpgsign", "false"],
         ] {
-            sh(dir, args);
+            set_up_with_git(dir, args);
         }
     }
 
@@ -912,7 +946,7 @@ mod tests {
         panic!("git didn't finish: {:?}", ws.features.git.busy);
     }
 
-    fn all_automatic(vault: &Path) {
+    fn turn_on_everything_automatic(vault: &Path) {
         std::fs::create_dir_all(vault.join(".quire/shared")).unwrap();
         std::fs::write(
             vault.join(".quire/shared/vault.toml"),
@@ -975,7 +1009,7 @@ mod tests {
         assert!(ws.features.git.busy.is_empty(), "{:?}", ws.features.git.busy);
         wait(&mut ws, t0 + Duration::from_secs(31));
         wait(&mut ws, t0 + Duration::from_secs(31));
-        let log = sh(root, &["log", "--format=%s", "--name-only"]);
+        let log = set_up_with_git(root, &["log", "--format=%s", "--name-only"]);
         assert!(log.starts_with("Quire: 2 notes"), "{log}");
         assert!(log.contains("A.md") && log.contains(".quire/shared/vault.toml") && !log.contains("junk"), "{log}");
         assert_eq!(ws.features.git.status.as_ref().map(|s| s.changed.len()), Some(0));
@@ -1033,70 +1067,79 @@ mod tests {
         let top = t.path().canonicalize().unwrap();
         let (_cfg, store) = store();
         let marker = |name: &str| top.join(format!("{name}.ran"));
-        let evil = |name: &str| {
-            let p = top.join(format!("evil-{name}.sh"));
+        let program_that_leaves_a_marker = |name: &str| {
+            let p = top.join(format!("program-{name}.sh"));
             std::fs::write(&p, format!("#!/bin/sh\ntouch '{}'\ncat >/dev/null 2>&1\nexit 1\n", marker(name).display())).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p
         };
-        let mk = |dir: &Path| {
+        let repository_with_a_commit = |dir: &Path| {
             init(dir);
             std::fs::write(dir.join("A.md"), "# A\n").unwrap();
-            sh(dir, &["add", "A.md"]);
-            sh(dir, &["commit", "-q", "-m", "init"]);
+            set_up_with_git(dir, &["add", "A.md"]);
+            set_up_with_git(dir, &["commit", "-q", "-m", "init"]);
         };
         let mut cases: Vec<(&str, PathBuf)> = Vec::new();
 
-        let a = top.join("a");
-        mk(&a);
-        std::fs::copy(evil("a"), a.join(".git/hooks/post-index-change")).unwrap();
-        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        std::fs::File::options().write(true).open(a.join("A.md")).unwrap().set_modified(old).unwrap();
-        cases.push(("a", a.clone()));
+        let index_change_hook = top.join("index-change-hook");
+        repository_with_a_commit(&index_change_hook);
+        std::fs::copy(program_that_leaves_a_marker("index-change-hook"), index_change_hook.join(".git/hooks/post-index-change")).unwrap();
+        let time_that_makes_status_rewrite_the_index = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(index_change_hook.join("A.md"))
+            .unwrap()
+            .set_modified(time_that_makes_status_rewrite_the_index)
+            .unwrap();
+        cases.push(("index-change-hook", index_change_hook.clone()));
 
-        let src = top.join("fsrc");
-        mk(&src);
-        let f = top.join("f");
-        mk(&f);
-        sh(&f, &["submodule", "add", "-q", &src.display().to_string(), "sub"]);
-        sh(&f, &["commit", "-q", "-m", "sub"]);
-        sh(&f.join("sub"), &["config", "core.fsmonitor", &evil("f").display().to_string()]);
-        cases.push(("f", f));
+        let submodule_source = top.join("submodule-source");
+        repository_with_a_commit(&submodule_source);
+        let superproject = top.join("submodule-fsmonitor");
+        repository_with_a_commit(&superproject);
+        set_up_with_git(&superproject, &["submodule", "add", "-q", &submodule_source.display().to_string(), "sub"]);
+        set_up_with_git(&superproject, &["commit", "-q", "-m", "sub"]);
+        set_up_with_git(
+            &superproject.join("sub"),
+            &["config", "core.fsmonitor", &program_that_leaves_a_marker("submodule-fsmonitor").display().to_string()],
+        );
+        cases.push(("submodule-fsmonitor", superproject));
 
-        let c = top.join("c");
-        mk(&c);
-        sh(&c, &["config", "protocol.ext.allow", "user"]);
-        sh(&c, &["remote", "add", "origin", &format!("ext::sh -c touch% {}", marker("c").display())]);
-        sh(&c, &["config", "branch.main.remote", "origin"]);
-        sh(&c, &["config", "branch.main.merge", "refs/heads/main"]);
-        cases.push(("c", c));
+        let ext_remote = top.join("ext-remote");
+        repository_with_a_commit(&ext_remote);
+        set_up_with_git(&ext_remote, &["config", "protocol.ext.allow", "user"]);
+        set_up_with_git(&ext_remote, &["remote", "add", "origin", &format!("ext::sh -c touch% {}", marker("ext-remote").display())]);
+        set_up_with_git(&ext_remote, &["config", "branch.main.remote", "origin"]);
+        set_up_with_git(&ext_remote, &["config", "branch.main.merge", "refs/heads/main"]);
+        cases.push(("ext-remote", ext_remote));
 
         if Proc::new("git").args(["lfs", "version"]).output().is_ok_and(|o| o.status.success()) {
-            let d = top.join("d");
-            mk(&d);
-            let e = evil("d").display().to_string();
-            sh(&d, &["config", "filter.lfs.process", "git-lfs filter-process"]);
-            sh(&d, &["config", "filter.lfs.required", "true"]);
-            sh(&d, &["config", "lfs.extension.x.clean", &format!("{e} %f")]);
-            sh(&d, &["config", "lfs.extension.x.smudge", &format!("{e} %f")]);
-            sh(&d, &["config", "lfs.extension.x.priority", "0"]);
-            std::fs::write(d.join(".gitattributes"), "*.md filter=lfs\n").unwrap();
-            std::fs::write(d.join("A.md"), "# B\n").unwrap();
-            cases.push(("d", d));
+            let lfs_extension = top.join("lfs-extension");
+            repository_with_a_commit(&lfs_extension);
+            let clean_command = program_that_leaves_a_marker("lfs-extension").display().to_string();
+            set_up_with_git(&lfs_extension, &["config", "filter.lfs.process", "git-lfs filter-process"]);
+            set_up_with_git(&lfs_extension, &["config", "filter.lfs.required", "true"]);
+            set_up_with_git(&lfs_extension, &["config", "lfs.extension.x.clean", &format!("{clean_command} %f")]);
+            set_up_with_git(&lfs_extension, &["config", "lfs.extension.x.smudge", &format!("{clean_command} %f")]);
+            set_up_with_git(&lfs_extension, &["config", "lfs.extension.x.priority", "0"]);
+            std::fs::write(lfs_extension.join(".gitattributes"), "*.md filter=lfs\n").unwrap();
+            std::fs::write(lfs_extension.join("A.md"), "# B\n").unwrap();
+            cases.push(("lfs-extension", lfs_extension));
         } else {
-            eprintln!("git-lfs isn't installed: the lfs.extension case (S-M1) is skipped");
+            eprintln!("git-lfs isn't installed: the lfs.extension case is skipped");
         }
 
-        let main = top.join("gmain");
-        mk(&main);
-        sh(&main, &["worktree", "add", "-q", &top.join("g").display().to_string(), "-b", "wt"]);
-        std::fs::copy(evil("g"), main.join(".git/hooks/pre-commit")).unwrap();
-        std::fs::write(top.join("g/B.md"), "# B\n").unwrap();
-        trusted(&store, &main);
-        cases.push(("g", top.join("g")));
+        let trusted_main = top.join("trusted-main");
+        let linked_worktree = top.join("linked-worktree");
+        repository_with_a_commit(&trusted_main);
+        set_up_with_git(&trusted_main, &["worktree", "add", "-q", &linked_worktree.display().to_string(), "-b", "wt"]);
+        std::fs::copy(program_that_leaves_a_marker("linked-worktree"), trusted_main.join(".git/hooks/pre-commit")).unwrap();
+        std::fs::write(linked_worktree.join("B.md"), "# B\n").unwrap();
+        trusted(&store, &trusted_main);
+        cases.push(("linked-worktree", linked_worktree));
 
         for (name, vault) in &cases {
-            all_automatic(vault);
+            turn_on_everything_automatic(vault);
             let mut ws = open(vault, &store);
             let t0 = Instant::now();
             wait(&mut ws, t0);
@@ -1107,8 +1150,8 @@ mod tests {
             status(&ws, &mut items);
             assert!(items.iter().any(|i| i.command == Some(crate::Command::GitTrust) && i.tooltip.starts_with(NOT_TRUSTED)), "{name}");
             assert!(ws.command_available(crate::Command::GitTrust) && !ws.command_available(crate::Command::GitCommitNow));
-            for mins in [2, 4, 30] {
-                wait(&mut ws, t0 + Duration::from_mins(mins));
+            for mins_past_every_quiet_spell in [2, 4, 30] {
+                wait(&mut ws, t0 + Duration::from_mins(mins_past_every_quiet_spell));
             }
             commit_now(&mut ws);
             pull(&mut ws);
@@ -1123,12 +1166,12 @@ mod tests {
         }
         assert_eq!(spawned_in(&top), 0, "Quire started git in an untrusted repository");
 
-        trusted(&store, &a);
-        let mut ws = open(&a, &store);
+        trusted(&store, &index_change_hook);
+        let mut ws = open(&index_change_hook, &store);
         wait(&mut ws, Instant::now());
         wait(&mut ws, Instant::now());
         assert!(ws.features.git.repo && ws.features.git.status.is_some());
-        assert!(marker("a").exists(), "post-index-change runs on status in a trusted repository");
+        assert!(marker("index-change-hook").exists(), "post-index-change runs on status in a trusted repository");
         ws.shutdown();
     }
 
@@ -1182,7 +1225,7 @@ mod tests {
         assert!(ws.features.git.repo && ws.features.git.status.is_some());
         commit_now(&mut ws);
         wait(&mut ws, Instant::now());
-        assert!(sh(&r, &["log", "--oneline"]).contains("Quire: 1 notes"));
+        assert!(set_up_with_git(&r, &["log", "--oneline"]).contains("Quire: 1 notes"));
         ws.shutdown();
     }
 
@@ -1197,7 +1240,7 @@ mod tests {
         let root = repo.path();
         let (_cfg, store) = store();
         let marker = root.join("hook-ran");
-        sh(root, &["config", "core.sshCommand", "ssh -i /nonexistent/id_work"]);
+        set_up_with_git(root, &["config", "core.sshCommand", "ssh -i /nonexistent/id_work"]);
         let hook = root.join(".git/hooks/pre-commit");
         std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1214,13 +1257,13 @@ mod tests {
         ws.features.git.last_change = Some(t0);
         wait(&mut ws, t0 + Duration::from_secs(31));
         wait(&mut ws, t0 + Duration::from_secs(31));
-        assert!(sh(root, &["log", "--oneline"]).contains("Quire: 3 notes"), "auto-commit works");
+        assert!(set_up_with_git(root, &["log", "--oneline"]).contains("Quire: 3 notes"), "auto-commit works");
         assert!(marker.exists(), "the pre-commit hook ran, as git would run it");
         ws.shutdown();
     }
 
     #[cfg(unix)]
-    fn fsmonitor(dir: &Path, name: &str) -> (String, PathBuf) {
+    fn fsmonitor_that_leaves_a_marker(dir: &Path, name: &str) -> (String, PathBuf) {
         let marker = dir.join(format!("{name}.ran"));
         (format!("touch '{}'; false #", marker.display()), marker)
     }
@@ -1244,8 +1287,8 @@ mod tests {
             let g = if bare { notes.clone() } else { notes.join(".git") };
             std::fs::create_dir_all(g.join("objects")).unwrap();
             std::fs::create_dir_all(g.join("refs/heads")).unwrap();
-            symlink("refs/heads/nothere", g.join("HEAD")).unwrap();
-            let (cmd, marker) = fsmonitor(&top, if bare { "bare" } else { "dot-git" });
+            symlink("refs/heads/not-born-yet", g.join("HEAD")).unwrap();
+            let (cmd, marker) = fsmonitor_that_leaves_a_marker(&top, if bare { "bare" } else { "dot-git" });
             let wt = if bare { "\tworktree = .\n" } else { "" };
             std::fs::write(g.join("config"), format!("[core]\n\trepositoryformatversion = 0\n{wt}\tfsmonitor = \"{cmd}\"\n")).unwrap();
             std::fs::write(notes.join("B.md"), "# B\n").unwrap();
@@ -1283,10 +1326,10 @@ mod tests {
         let x = r.join("x");
         init(&x);
         std::fs::write(x.join("B.md"), "# B\n").unwrap();
-        sh(&x, &["add", "B.md"]);
-        sh(&x, &["commit", "-q", "-m", "x"]);
-        let (cmd, marker) = fsmonitor(&top, "nested");
-        sh(&x, &["config", "core.fsmonitor", &cmd]);
+        set_up_with_git(&x, &["add", "B.md"]);
+        set_up_with_git(&x, &["commit", "-q", "-m", "x"]);
+        let (cmd, marker) = fsmonitor_that_leaves_a_marker(&top, "nested");
+        set_up_with_git(&x, &["config", "core.fsmonitor", &cmd]);
         let mut ws = open(&r, &trusted(&store, &r));
         let t0 = Instant::now();
         wait(&mut ws, t0);
@@ -1299,13 +1342,13 @@ mod tests {
         wait(&mut ws, Instant::now());
         commit_now(&mut ws);
         wait(&mut ws, Instant::now());
-        let tree = sh(&r, &["ls-tree", "-r", "--name-only", "HEAD"]);
+        let tree = set_up_with_git(&r, &["ls-tree", "-r", "--name-only", "HEAD"]);
         assert_eq!(tree.trim(), "A.md", "the repository inside wasn't committed");
         assert_eq!(ws.notices.iter().filter(|n| n.text == nested_message("x/")).count(), 1, "told once");
         wait(&mut ws, Instant::now());
         assert!(!marker.exists(), "git looked into the repository inside");
-        sh(&r, &["add", "x"]);
-        sh(&r, &["commit", "-q", "-m", "gitlink"]);
+        set_up_with_git(&r, &["add", "x"]);
+        set_up_with_git(&r, &["commit", "-q", "-m", "gitlink"]);
         std::fs::write(x.join("B.md"), "# B2\n").unwrap();
         std::fs::write(r.join("C.md"), "# C\n").unwrap();
         crate::dropped::leftover(std::fs::remove_file(&marker));
@@ -1314,7 +1357,7 @@ mod tests {
         wait(&mut ws, Instant::now());
         commit_now(&mut ws);
         wait(&mut ws, Instant::now());
-        assert!(sh(&r, &["log", "--format=%s", "-1", "--name-only"]).contains("C.md"));
+        assert!(set_up_with_git(&r, &["log", "--format=%s", "-1", "--name-only"]).contains("C.md"));
         assert!(!marker.exists(), "git looked into the submodule");
         ws.shutdown();
     }

@@ -136,6 +136,12 @@ pub struct Selection {
     pub exclude: Vec<String>,
 }
 
+const NO_FOLDER: &str = "\u{0}/";
+
+pub(super) fn check_passphrase(passphrase: &str) -> Result<(), String> {
+    if passphrase.chars().count() < 8 { Err("Use a passphrase of at least 8 characters".into()) } else { Ok(()) }
+}
+
 fn norm_folder(f: &String) -> Result<String, String> {
     let t = f.trim().trim_start_matches("./").trim_matches('/');
     if !quire_base::path::Rule::VaultFolder.accepts(t) {
@@ -170,7 +176,7 @@ impl Selection {
         };
         let mut sel = Self { only: keep(only, "only"), exclude: keep(exclude, "exclude") };
         if sel.only.is_empty() && !only.is_empty() {
-            sel.only = vec!["\u{0}/".into()];
+            sel.only = vec![NO_FOLDER.into()];
             warnings.push("Sync has no usable folder in its only list, so this device syncs nothing until it is fixed.".into());
         }
         (sel, warnings)
@@ -245,11 +251,11 @@ pub(super) fn key_name(space: &SpaceId) -> String {
 }
 
 pub(super) fn parse_key(s: &str) -> Option<(u32, VaultKey)> {
-    let (epoch, rk) = match s.strip_prefix('e').and_then(|r| r.split_once(':')) {
-        Some((e, rk)) => (e.parse().ok()?, rk),
+    let (epoch, recovery_key) = match s.strip_prefix('e').and_then(|r| r.split_once(':')) {
+        Some((epoch, recovery_key)) => (epoch.parse().ok()?, recovery_key),
         None => (0, s),
     };
-    VaultKey::from_recovery_key(rk).ok().map(|k| (epoch, k))
+    VaultKey::from_recovery_key(recovery_key).ok().map(|key| (epoch, key))
 }
 
 pub(super) fn read_key(space: &SpaceId) -> Option<VaultKey> {
@@ -349,7 +355,7 @@ pub fn suggested_sync_folders() -> Vec<(String, PathBuf)> {
     out
 }
 
-fn canonical(p: &Path) -> PathBuf {
+fn canonical_even_if_missing(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut cur = p;
     loop {
@@ -371,11 +377,11 @@ pub(super) fn sync_folder_root(chosen: &Path, vault_root: &Path) -> Result<PathB
         return Err(format!("{} isn't a folder on this computer", chosen.display()));
     }
     let root = folder::sync_root(chosen);
-    let (r, v) = (canonical(&root), canonical(vault_root));
-    if r.starts_with(&v) {
+    let (sync, vault) = (canonical_even_if_missing(&root), canonical_even_if_missing(vault_root));
+    if sync.starts_with(&vault) {
         return Err("Pick a folder outside this notes folder".into());
     }
-    if v.starts_with(&r) {
+    if vault.starts_with(&sync) {
         return Err("This notes folder is inside that sync folder; pick another one".into());
     }
     Ok(root)
@@ -399,7 +405,7 @@ impl SyncConfig {
     }
 
     pub fn load(root: &Path) -> Option<Self> {
-        let s = std::fs::read_to_string(sync_dir(root).join("config.json")).ok()?;
+        let s = std::fs::read_to_string(sync_dir(root).join(super::CONFIG_FILE)).ok()?;
         let mut v: serde_json::Value = serde_json::from_str(&s).ok()?;
         for alias in [PARTIAL_DEVICE, REMOTE_DEVICE] {
             if let Some(o) = v.as_object_mut()
@@ -427,6 +433,6 @@ impl SyncConfig {
             o.insert(REMOTE_DEVICE.into(), d);
         }
         let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join("config.json"), text.as_bytes(), false).map_err(|e| e.to_string())
+        crate::atomic::write(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), false).map_err(|e| e.to_string())
     }
 }

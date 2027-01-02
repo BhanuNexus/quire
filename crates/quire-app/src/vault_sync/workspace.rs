@@ -1,11 +1,15 @@
 use super::{
     APP_POLL, DeviceRemoved, Engine, FolderTransport, HeldDeletes, HeldId, HttpTransport, Link, NotePath, NoticeLevel, Path, PathBuf, Pins,
     Receiver, RecoveryKey, RemoteSecret, RemoteTransport, Selection, SetupDone, SetupKind, SetupResult, SpaceId, SpaceInfo, SyncConfig,
-    SyncDevices, SyncEvent, SyncHandle, SyncStatus, SyncTarget, SyncVaultInfo, SyncVersion, SyncWorker, UpgradeInfo, Vault, Workspace,
-    folder, harden, in_background, key_name, load_state, raise_min_reader, read_key, remote, remote_dir, secrets, skipped_notice,
-    sync_allow_deletes_at, sync_create_at, sync_devices_at, sync_join_at, sync_remove_device_at, sync_set_remote_secret_at, sync_stop_at,
-    sync_test, sync_upgrade_at, sync_upgrade_info_at, token_name,
+    SyncDevices, SyncEvent, SyncHandle, SyncReport, SyncStatus, SyncTarget, SyncVaultInfo, SyncVersion, SyncWorker, UpgradeInfo, Vault,
+    Workspace, folder, harden, in_background, key_name, load_state, raise_min_reader, read_key, remote, remote_dir, secrets,
+    skipped_notice, sync_allow_deletes_at, sync_create_at, sync_devices_at, sync_join_at, sync_remove_device_at, sync_set_remote_secret_at,
+    sync_stop_at, sync_test, sync_upgrade_at, sync_upgrade_info_at, token_name,
 };
+
+fn devices_text(devices: usize) -> String {
+    if devices == 1 { "1 device".into() } else { format!("{devices} devices") }
+}
 
 impl Workspace {
     fn sync_parts(&self) -> Result<(PathBuf, Vault), String> {
@@ -19,20 +23,12 @@ impl Workspace {
             SyncTarget::Folder(chosen) => Ok(folder::list_spaces(&folder::sync_root(chosen))
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .map(|s| SyncVaultInfo {
-                    space: s.space,
-                    created: s.created,
-                    detail: if s.devices == 1 { "1 device".into() } else { format!("{} devices", s.devices) },
-                })
+                .map(|s| SyncVaultInfo { space: s.space, created: s.created, detail: devices_text(s.devices) })
                 .collect()),
             SyncTarget::Remote { .. } => Ok(remote::list_spaces(&*target.store()?.ok_or("No storage")?)
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .map(|s| SyncVaultInfo {
-                    space: s.space,
-                    created: s.created,
-                    detail: if s.devices == 1 { "1 device".into() } else { format!("{} devices", s.devices) },
-                })
+                .map(|s| SyncVaultInfo { space: s.space, created: s.created, detail: devices_text(s.devices) })
                 .collect()),
             SyncTarget::Server { url, token } => Ok(HttpTransport::list_spaces(url.trim(), token.trim())
                 .map_err(|e| e.to_string())?
@@ -120,23 +116,17 @@ impl Workspace {
             Err(()) => SetupDone::Failed(kind, "Setting up sync stopped unexpectedly. Try again.".into()),
             Ok(SetupResult::Listed(l)) => SetupDone::Listed(l),
             Ok(SetupResult::Created(Err(e)) | SetupResult::Joined(Err(e))) => SetupDone::Failed(kind, e),
-            Ok(SetupResult::Created(Ok(rk))) => {
-                if same_vault {
-                    self.start_sync();
-                    SetupDone::Created(rk)
-                } else {
-                    self.notify_other_vault(&root);
-                    return true;
-                }
+            Ok(SetupResult::Created(Ok(_)) | SetupResult::Joined(Ok(()))) if !same_vault => {
+                self.notify_other_vault(&root);
+                return true;
+            }
+            Ok(SetupResult::Created(Ok(recovery_key))) => {
+                self.start_sync();
+                SetupDone::Created(recovery_key)
             }
             Ok(SetupResult::Joined(Ok(()))) => {
-                if same_vault {
-                    self.start_sync();
-                    SetupDone::Joined
-                } else {
-                    self.notify_other_vault(&root);
-                    return true;
-                }
+                self.start_sync();
+                SetupDone::Joined
             }
         };
         match &done {
@@ -212,17 +202,11 @@ impl Workspace {
     pub fn sync_share_vault_settings_in_background(&self, on: bool) -> Result<Receiver<Result<(), String>>, String> {
         let (root, _) = self.sync_parts()?;
         let cfg = SyncConfig::load(&root).ok_or("Sync isn't set up for this vault")?;
-        let (tx, rx) = crossbeam_channel::bounded(1);
         if on && !cfg.shared_state {
-            std::thread::Builder::new()
-                .name("quire-sync-shared".into())
-                .spawn(move || {
-                    crate::dropped::unheard(tx.send(raise_min_reader(&cfg)));
-                })
-                .expect("the system starts a thread");
-        } else {
-            crate::dropped::unheard(tx.send(Ok(())));
+            return Ok(in_background(move || raise_min_reader(&cfg)));
         }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        crate::dropped::unheard(tx.send(Ok(())));
         Ok(rx)
     }
 
@@ -284,14 +268,7 @@ impl Workspace {
     }
 
     pub fn sync_test_in_background(target: SyncTarget) -> Receiver<Result<String, String>> {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        std::thread::Builder::new()
-            .name("quire-sync-test".into())
-            .spawn(move || {
-                crate::dropped::unheard(tx.send(sync_test(&target)));
-            })
-            .expect("the system starts a thread");
-        rx
+        in_background(move || sync_test(&target))
     }
 
     pub fn sync_set_remote_secret(&mut self, secret: &RemoteSecret) -> Result<String, String> {
@@ -303,14 +280,7 @@ impl Workspace {
 
     pub fn sync_set_remote_secret_in_background(&self, secret: RemoteSecret) -> Result<Receiver<Result<String, String>>, String> {
         let (root, _) = self.sync_parts()?;
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        std::thread::Builder::new()
-            .name("quire-sync-secret".into())
-            .spawn(move || {
-                crate::dropped::unheard(tx.send(sync_set_remote_secret_at(&root, &secret)));
-            })
-            .expect("the system starts a thread");
-        Ok(rx)
+        Ok(in_background(move || sync_set_remote_secret_at(&root, &secret)))
     }
 
     pub fn fetch_sync_history(&self, path: &NotePath) -> Option<Receiver<Result<Vec<SyncVersion>, String>>> {
@@ -319,31 +289,26 @@ impl Workspace {
         let store = secrets::store();
         let key = read_key(&cfg.space)?;
         let token = store.get(&token_name(&cfg.space)).unwrap_or_default();
-        let (tx, rx) = crossbeam_channel::bounded(1);
         let path = path.as_str().to_string();
-        std::thread::Builder::new()
-            .name("quire-sync-review".into())
-            .spawn(move || {
-                let keys = harden::keyset(&cfg.space, &key);
-                let link = if cfg.remote.is_some() {
-                    let mirror = RemoteTransport::mirror_root(&remote_dir(&root));
-                    let mut t = FolderTransport::new(&mirror, &cfg.space, cfg.device.clone(), None);
-                    t.set_check_lines(false);
-                    Ok(Link::Folder(Box::new(t)))
-                } else {
-                    Link::new(&cfg, &token, None, None)
-                };
-                let link = link.map(|l| l.with_keys(&keys));
-                let keys = link.as_ref().ok().and_then(|l| l.admin().key_records().ok()).map_or_else(
-                    || keys.clone(),
-                    |recs| quire_sync::keyring::resolve(&keys, &recs, &cfg.device, None, &Pins::default()).keys,
-                );
-                let link = link.map(|l| l.with_keys(&keys));
-                let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys, load_state(&root, &cfg));
-                crate::dropped::unheard(tx.send(link.and_then(|l| engine.history(l.transport(), &path).map_err(|e| e.to_string()))));
-            })
-            .expect("the system starts a thread");
-        Some(rx)
+        Some(in_background(move || {
+            let keys = harden::keyset(&cfg.space, &key);
+            let link = if cfg.remote.is_some() {
+                let mirror = RemoteTransport::mirror_root(&remote_dir(&root));
+                let mut downloaded = FolderTransport::new(&mirror, &cfg.space, cfg.device.clone(), None);
+                downloaded.set_check_lines(false);
+                Link::Folder(Box::new(downloaded))
+            } else {
+                Link::new(&cfg, &token, None, None)?
+            };
+            let link = link.with_keys(&keys);
+            let keys = match link.admin().key_records() {
+                Ok(records) => quire_sync::keyring::resolve(&keys, &records, &cfg.device, None, &Pins::default()).keys,
+                Err(_) => keys,
+            };
+            let link = link.with_keys(&keys);
+            let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys, load_state(&root, &cfg));
+            engine.history(link.transport(), &path).map_err(|e| e.to_string())
+        }))
     }
 
     pub fn sync_compact(&self) -> Result<(), String> {
@@ -372,61 +337,65 @@ impl Workspace {
         secrets::store().get(&key_name(&cfg.space)).map(|k| k.split_once(':').map_or_else(|| k.clone(), |(_, rk)| rk.to_string()))
     }
 
-    pub(crate) fn poll_sync(&mut self) -> bool {
-        let setup = self.poll_setup();
-        let finished = {
-            let mut r = self.sync.removal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            r.poll();
-            let say = r.done.is_some() && !r.announced;
-            r.announced |= say;
-            say
-        };
+    fn announce_finished_removal(&mut self) -> bool {
+        let mut removal = self.sync.removal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        removal.poll();
+        let finished = removal.done.is_some() && !removal.announced;
+        removal.announced |= finished;
+        drop(removal);
         if finished {
             self.notify(
                 NoticeLevel::Warn,
                 "A device was removed from sync. Open Settings → Sync → Devices and sync format to see the vault's new recovery key (shown once).",
             );
         }
-        let finished = finished | setup;
-        let Some(w) = &self.sync.worker else { return finished };
-        let events = w.events();
-        if events.is_empty() {
-            return finished;
+        finished
+    }
+
+    fn tell_report(&mut self, report: SyncReport) {
+        for p in &report.conflict_copies {
+            self.notify(
+                NoticeLevel::Warn,
+                format!("Two devices changed the same lines. The other version was saved as “{p}” (Resolve sync conflicts…)"),
+            );
         }
-        for e in events {
-            match e {
-                SyncEvent::Status(s) => {
-                    if !matches!(s, SyncStatus::Syncing) {
+        for p in &report.kept_over_delete {
+            self.notify(NoticeLevel::Info, format!("Kept “{p}”: it was edited on one device and deleted on another"));
+        }
+        for p in &report.held_back {
+            if self.sync.held_back_said.insert(p.clone()) {
+                self.notify(
+                    NoticeLevel::Warn,
+                    format!("“{p}” is over 10 MB, too big to sync: other devices keep their last copy until it's smaller."),
+                );
+            }
+        }
+        for (p, why) in &report.skipped {
+            self.notify(NoticeLevel::Warn, skipped_notice(p, why));
+        }
+        for notice in report.notices {
+            self.notify(NoticeLevel::Warn, notice);
+        }
+    }
+
+    pub(crate) fn poll_sync(&mut self) -> bool {
+        let setup_finished = self.poll_setup();
+        let changed = self.announce_finished_removal() | setup_finished;
+        let Some(worker) = &self.sync.worker else { return changed };
+        let events = worker.events();
+        if events.is_empty() {
+            return changed;
+        }
+        for event in events {
+            match event {
+                SyncEvent::Status(status) => {
+                    if !matches!(status, SyncStatus::Syncing) {
                         self.sync.held = self.vault_root().and_then(HeldDeletes::load);
                     }
-                    self.sync.status = s;
+                    self.sync.status = status;
                 }
-                SyncEvent::Report(r) => {
-                    for p in &r.conflict_copies {
-                        self.notify(
-                            NoticeLevel::Warn,
-                            format!("Two devices changed the same lines. The other version was saved as “{p}” (Resolve sync conflicts…)"),
-                        );
-                    }
-                    for p in &r.kept_over_delete {
-                        self.notify(NoticeLevel::Info, format!("Kept “{p}”: it was edited on one device and deleted on another"));
-                    }
-                    for p in &r.held_back {
-                        if self.sync.held_back_said.insert(p.clone()) {
-                            self.notify(
-                                NoticeLevel::Warn,
-                                format!("“{p}” is over 10 MB, too big to sync: other devices keep their last copy until it's smaller."),
-                            );
-                        }
-                    }
-                    for (p, why) in &r.skipped {
-                        self.notify(NoticeLevel::Warn, skipped_notice(p, why));
-                    }
-                    for n in r.notices {
-                        self.notify(NoticeLevel::Warn, n);
-                    }
-                }
-                SyncEvent::Notice(n) => self.notify(NoticeLevel::Info, n),
+                SyncEvent::Report(report) => self.tell_report(report),
+                SyncEvent::Notice(notice) => self.notify(NoticeLevel::Info, notice),
             }
         }
         true

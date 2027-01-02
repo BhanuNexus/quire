@@ -3,6 +3,10 @@ use super::{NotePath, Path, PathBuf, SyncConfig, SyncState, Vault, folder, journ
 pub(super) const PARTIAL_DEVICE: &str = "partial_device";
 pub(super) const REMOTE_DEVICE: &str = "remote_device";
 
+pub(super) const CONFIG_FILE: &str = "config.json";
+pub(super) const WHOLE_VAULT_STATE_FILE: &str = "state.json";
+pub(super) const PARTIAL_STATE_FILE: &str = "state-partial.json";
+
 pub const ALREADY_SYNCING: &str = "Quire is already syncing this vault (the app or `quire-cli serve`)";
 
 #[derive(Debug)]
@@ -77,7 +81,7 @@ pub(super) fn icloud_stub(path: &str) -> String {
 }
 
 pub(super) fn state_file(cfg: &SyncConfig) -> &'static str {
-    if cfg.selection().is_everything() { "state.json" } else { "state-partial.json" }
+    if cfg.selection().is_everything() { WHOLE_VAULT_STATE_FILE } else { PARTIAL_STATE_FILE }
 }
 
 pub(super) fn load_state(root: &Path, cfg: &SyncConfig) -> SyncState {

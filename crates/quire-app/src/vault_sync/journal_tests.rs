@@ -338,7 +338,7 @@ fn every_crash_during_a_checkpoint_leaves_the_old_or_the_new_state() {
             i += 1;
             let before = o.journal.generation;
             o.journal.commit(&state, 0, &none).unwrap();
-            if o.journal.generation == before && o.journal.log_len > JOURNAL_MIN * 3 / 4 {
+            if o.journal.generation == before && o.journal.log_len > SMALLEST_JOURNAL_TO_FOLD * 3 / 4 {
                 break;
             }
         }
@@ -630,7 +630,7 @@ fn a_pack_whose_delete_failed_is_deleted_at_the_next_commit() {
     let mut o = open(dir.path());
     let left = state_dir(dir.path(), NAME).join(pack_name(90));
     std::fs::write(&left, b"compacted, then its delete failed").unwrap();
-    o.journal.unremoved.insert(90);
+    o.journal.packs_to_delete.insert(90);
     state.cursor += 1;
     o.journal.commit(&state, 0, &none).unwrap();
     assert!(!left.exists(), "deleted by the next commit, not only the next open");

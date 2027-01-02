@@ -15,8 +15,7 @@ use quire_sync::folder::{self, FolderTransport};
 pub use quire_sync::protocol::RevId as SyncRevId;
 use quire_sync::remote::{self, ObjectStore, RemoteTransport};
 use quire_sync::{
-    DeviceId, Engine, HttpTransport, KdfParams, LanePos, LocalStore, RecoveryKey, Report, SpaceId, SyncState, Transport, VaultKey,
-    WrappedKey,
+    DeviceId, Engine, HttpTransport, KdfParams, LocalStore, RecoveryKey, Report, SpaceId, SyncState, Transport, VaultKey, WrappedKey,
 };
 use quire_vault::{NotePath, Vault};
 use serde::{Deserialize, Serialize};

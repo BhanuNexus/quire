@@ -27,9 +27,11 @@ impl SecretStore for Keychain {
         }
     }
     fn kind(&self) -> String {
-        "system keychain".into()
+        SYSTEM_KEYCHAIN.into()
     }
 }
+
+pub(crate) const SYSTEM_KEYCHAIN: &str = "system keychain";
 
 pub struct FileSecrets {
     path: PathBuf,
@@ -61,20 +63,20 @@ impl FileSecrets {
     }
 }
 
-static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static READ_AND_REWRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl SecretStore for FileSecrets {
     fn get(&self, key: &str) -> Option<String> {
         self.load().ok()?.remove(key)
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = READ_AND_REWRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut m = self.load()?;
         m.insert(key.to_string(), value.to_string());
         self.store(&m)
     }
     fn delete(&self, key: &str) -> Result<(), String> {
-        let _held = FILE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = READ_AND_REWRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut m = self.load()?;
         m.remove(key);
         self.store(&m)
@@ -104,18 +106,19 @@ fn keychain_usable() -> bool {
         if keyring::Entry::store_status().is_err() {
             return false;
         }
-        if !cfg!(target_os = "linux") {
-            return true;
-        }
-        keyring::Entry::new("Quire", "__probe__")
-            .and_then(|e| {
-                e.set_password("ok")?;
-                #[expect(clippy::let_underscore_must_use, reason = "the probe holds no secret, and the next one replaces it")]
-                let _ = e.delete_credential();
-                Ok(())
-            })
-            .is_ok()
+        !cfg!(target_os = "linux") || secret_service_takes_a_write()
     })
+}
+
+fn secret_service_takes_a_write() -> bool {
+    keyring::Entry::new("Quire", "__probe__")
+        .and_then(|e| {
+            e.set_password("ok")?;
+            #[expect(clippy::let_underscore_must_use, reason = "the probe holds no secret, and the next one replaces it")]
+            let _ = e.delete_credential();
+            Ok(())
+        })
+        .is_ok()
 }
 
 fn env_name(provider: &str) -> Option<&'static str> {

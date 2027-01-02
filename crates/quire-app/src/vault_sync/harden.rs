@@ -6,12 +6,16 @@ use std::path::Path;
 
 use quire_sync::admin::{self, DeviceInfo, HARDENED, Removal};
 use quire_sync::compact::Policy;
-use quire_sync::folder::Compacted;
+use quire_sync::folder::{self, Compacted, FolderTransport, SHARED_LANE};
 use quire_sync::keyring::{DeviceSecret, EpochRecord, KeySet, Pins};
 use quire_sync::{DeviceId, LanePos, SpaceId, VaultKey};
 use serde::{Deserialize, Serialize};
 
 use super::{KDF, Link, SyncConfig, key_name, secrets, sync_dir};
+
+const HARDENING_FILE: &str = "hardening.json";
+const PINS_FILE: &str = "peers.json";
+pub(super) const NOTES_LANE: &str = "";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardening {
@@ -29,13 +33,13 @@ pub struct Hardening {
 
 impl Hardening {
     pub fn load(root: &Path) -> Self {
-        std::fs::read(sync_dir(root).join("hardening.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(sync_dir(root).join(HARDENING_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let dir = sync_dir(root);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        crate::atomic::write(&dir.join("hardening.json"), &serde_json::to_vec_pretty(self).unwrap_or_default(), false)
+        crate::atomic::write(&dir.join(HARDENING_FILE), &serde_json::to_vec_pretty(self).unwrap_or_default(), false)
             .map_err(|e| e.to_string())
     }
 
@@ -59,12 +63,12 @@ pub(super) fn device_secret(device: &DeviceId) -> Result<DeviceSecret, String> {
 }
 
 pub(super) fn load_pins(root: &Path) -> Pins {
-    std::fs::read(sync_dir(root).join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(sync_dir(root).join(PINS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub(super) fn save_pins(root: &Path, pins: &Pins) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(pins).map_err(|e| e.to_string())?;
-    crate::atomic::write(&sync_dir(root).join("peers.json"), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
+    crate::atomic::write(&sync_dir(root).join(PINS_FILE), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
 }
 
 pub(super) fn keyset(space: &SpaceId, key: &VaultKey) -> KeySet {
@@ -155,37 +159,24 @@ impl std::fmt::Debug for DeviceRemoved {
 }
 
 pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Result<DeviceRemoved, String> {
-    if passphrase.chars().count() < 8 {
-        return Err("Use a passphrase of at least 8 characters".into());
-    }
+    super::check_passphrase(passphrase)?;
     let mut p = parts(root)?;
     let target = DeviceId(device.trim().to_string());
     let admin = p.link.admin();
-    let ends = admin.lane_ends().map_err(|e| e.to_string())?;
-    let mut lanes = BTreeMap::from([(String::new(), ends.get(&target).copied().unwrap_or_default())]);
-    if let Some(dir) = &p.cfg.folder
-        && quire_sync::folder::lane_exists(dir, &p.cfg.space, quire_sync::folder::SHARED_LANE)
-    {
-        let lane =
-            quire_sync::folder::FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, quire_sync::folder::SHARED_LANE)
-                .with_keys(p.keys.clone());
-        lanes.insert(
-            quire_sync::folder::SHARED_LANE.to_string(),
-            lane.lane_ends().map_err(|e| e.to_string())?.get(&target).copied().unwrap_or_default(),
-        );
-    }
+    let notes_end = admin.lane_ends().map_err(|e| e.to_string())?.get(&target).copied().unwrap_or_default();
+    let mut lanes = BTreeMap::from([(NOTES_LANE.to_string(), notes_end)]);
     let mut seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>> = BTreeMap::new();
     let mut snapshots = Vec::new();
     if let Some(dir) = &p.cfg.folder
-        && quire_sync::folder::lane_exists(dir, &p.cfg.space, quire_sync::folder::SHARED_LANE)
+        && folder::lane_exists(dir, &p.cfg.space, SHARED_LANE)
     {
-        let lane =
-            quire_sync::folder::FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, quire_sync::folder::SHARED_LANE)
-                .with_keys(p.keys.clone());
-        for (d, pos) in lane.lane_ends().map_err(|e| e.to_string())? {
-            seen.entry(d).or_default().insert(quire_sync::folder::SHARED_LANE.to_string(), pos);
+        let lane = FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, SHARED_LANE).with_keys(p.keys.clone());
+        let ends = lane.lane_ends().map_err(|e| e.to_string())?;
+        lanes.insert(SHARED_LANE.to_string(), ends.get(&target).copied().unwrap_or_default());
+        for (device, end) in ends {
+            seen.entry(device).or_default().insert(SHARED_LANE.to_string(), end);
         }
-        snapshots.extend(lane.snapshots_taken().into_iter().map(|(n, h)| (quire_sync::folder::SHARED_LANE.to_string(), n, h)));
+        snapshots.extend(lane.snapshots_taken().into_iter().map(|(n, hash)| (SHARED_LANE.to_string(), n, hash)));
     }
     let known = admin.writers().map_err(|e| e.to_string())?;
     let records = admin.device_records().map_err(|e| e.to_string())?;

@@ -9,10 +9,11 @@ use quire_vault::NotePath;
 
 use crate::workspace::Workspace;
 
-pub(super) type CrossCache = RefCell<Option<((u64, u64), Rc<CrossLinks>)>>;
+type NotesVersion = (u64, u64);
+pub(super) type CrossCache = RefCell<Option<(NotesVersion, Rc<CrossLinks>)>>;
 
 impl Workspace {
-    pub fn notes_version(&self) -> (u64, u64) {
+    pub fn notes_version(&self) -> NotesVersion {
         (self.index.version(), self.features.secure.locked_version)
     }
 
@@ -35,7 +36,7 @@ impl Workspace {
         let Some(extra) = st.locked_index.as_ref().filter(|ix| !ix.is_empty()) else {
             return f(&Joined::main_only(main));
         };
-        let key = (self.index.version(), st.locked_version);
+        let key = self.notes_version();
         let cached = st.cross.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, c)| Rc::clone(c));
         let cross = cached.unwrap_or_else(|| {
             let c = Rc::new(CrossLinks::build(main, extra));

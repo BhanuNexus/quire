@@ -143,7 +143,7 @@ pub struct LintApply {
     pub failed: usize,
 }
 
-fn stamp_now(format: &str) -> String {
+fn modified_stamp_now(format: &str) -> String {
     let mut s = dates::format(format, &dates::local_moment(&dates::now_local())).unwrap_or_default();
     if !Options::date_format_ok(format) || s.is_empty() {
         s = dates::now_fmt("%Y-%m-%dT%H:%M");
@@ -156,7 +156,7 @@ pub fn lint_text(opts: &Options, path: &NotePath, text: &str, edited: bool) -> O
     if skip_reason(opts, path, text).is_some() {
         return unchanged();
     }
-    let stamp = if opts.date_modified { stamp_now(&opts.date_format) } else { String::new() };
+    let stamp = if opts.date_modified { modified_stamp_now(&opts.date_format) } else { String::new() };
     linter::lint(text, opts, &Cx { stamp: &stamp, edited })
 }
 
@@ -164,8 +164,8 @@ fn skip_reason(opts: &Options, path: &NotePath, text: &str) -> Option<&'static s
     if opts.exclude.iter().any(|z| quire_agent::policy::path_in_zone(z, path.as_str())) {
         return Some("in an excluded folder");
     }
-    let off = quire_markdown::frontmatter::parse(text).and_then(|fm| fm.get("lint").and_then(|v| v.as_str().map(str::to_ascii_lowercase)));
-    off.filter(|v| matches!(v.as_str(), "false" | "no" | "off")).map(|_| "has `lint: false`")
+    let lint = quire_markdown::frontmatter::parse(text).and_then(|fm| fm.get("lint").and_then(|v| v.as_str().map(str::to_ascii_lowercase)));
+    lint.is_some_and(|v| matches!(v.as_str(), "false" | "no" | "off")).then_some("has `lint: false`")
 }
 
 pub fn plan_folder<S: std::hash::BuildHasher>(
@@ -212,11 +212,13 @@ pub fn plan_folder<S: std::hash::BuildHasher>(
     plan
 }
 
+const UTF8_BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 fn is_utf8_note(vault: &Vault, path: &NotePath) -> bool {
     if vault.locked_folder(path).is_some() {
         return true;
     }
-    vault.storage().read_bytes(path).is_ok_and(|b| std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b)).is_ok())
+    vault.storage().read_bytes(path).is_ok_and(|b| std::str::from_utf8(b.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(&b)).is_ok())
 }
 
 pub fn fixes_text(rules: &[&str]) -> String {
@@ -228,11 +230,13 @@ pub fn fixes_text(rules: &[&str]) -> String {
     )
 }
 
+const DIFF_CONTEXT_LINES: usize = 2;
+
 pub fn unified_diff(path: &NotePath, before: &str, after: &str) -> String {
     let name = path.as_str();
     similar::TextDiff::from_lines(before, after)
         .unified_diff()
-        .context_radius(2)
+        .context_radius(DIFF_CONTEXT_LINES)
         .header(&format!("a/{name}"), &format!("b/{name}"))
         .to_string()
 }
@@ -247,7 +251,7 @@ pub fn diff_rows(before: &str, after: &str, max: usize) -> Vec<DiffRow> {
     use similar::ChangeTag;
     let diff = similar::TextDiff::from_lines(before, after);
     let mut rows = Vec::new();
-    for (i, group) in diff.grouped_ops(2).iter().enumerate() {
+    for (i, group) in diff.grouped_ops(DIFF_CONTEXT_LINES).iter().enumerate() {
         if i > 0 {
             rows.push(DiffRow { tag: '~', text: String::new() });
         }
@@ -384,7 +388,7 @@ impl Workspace {
         self.save_switch_prefs(&p)
     }
 
-    fn lint_blocked(&self, path: &NotePath) -> Option<&'static str> {
+    fn never_tidied_because(&self, path: &NotePath) -> Option<&'static str> {
         let vault = self.vault.as_ref()?;
         if vault.is_template(path) {
             Some("a template")
@@ -403,7 +407,7 @@ impl Workspace {
             return;
         };
         let (text, dirty) = (doc.text(), doc.is_dirty());
-        if let Some(why) = self.lint_blocked(&path) {
+        if let Some(why) = self.never_tidied_because(&path) {
             self.notify(NoticeLevel::Info, format!("“{}” isn't tidied: it is {why}", path.stem()));
             return;
         }
@@ -412,7 +416,7 @@ impl Workspace {
             return;
         }
         let out = lint_text(&opts, &path, &text, dirty);
-        for (_, msg) in out.notes.iter().map(|n| (&path, n)) {
+        for msg in &out.notes {
             self.notify(NoticeLevel::Info, msg.clone());
         }
         if out.text == *text {
@@ -437,7 +441,7 @@ impl Workspace {
             return;
         }
         let (Some(path), text) = (doc.path.clone(), doc.text()) else { return };
-        if self.lint_blocked(&path).is_some() {
+        if self.never_tidied_because(&path).is_some() {
             return;
         }
         let out = lint_text(&opts, &path, &text, true);

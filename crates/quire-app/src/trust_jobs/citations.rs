@@ -31,10 +31,10 @@ impl CiteCheck {
     }
 }
 
-const HISTORY_LOOKUP: usize = 20;
+const VERSIONS_LOOKED_AT: usize = 20;
 
 pub fn old_text(vault: &Vault, path: &NotePath, version: &ContentHash) -> Option<String> {
-    vault.history(path).iter().take(HISTORY_LOOKUP).filter_map(|s| vault.read_snapshot(s).ok()).find(|t| ContentHash::of(t) == *version)
+    vault.history(path).iter().take(VERSIONS_LOOKED_AT).filter_map(|s| vault.read_snapshot(s).ok()).find(|t| ContentHash::of(t) == *version)
 }
 
 pub fn check_note(
@@ -118,7 +118,8 @@ pub fn sync_inbox(agent: &quire_agent::AgentStore, in_note: &NotePath, checks: &
     }
 }
 
-const SCAN_CHUNK: usize = 400;
+const CITATION_MARK: &str = "quire:cite";
+const NOTES_PER_SCAN_STEP: usize = 400;
 
 pub struct CitationsJob {
     shared: Arc<TrustShared>,
@@ -144,7 +145,7 @@ impl CitationsJob {
         for set in self.cited_by.values_mut() {
             set.remove(path);
         }
-        if !src.contains("quire:cite") {
+        if !src.contains(CITATION_MARK) {
             self.citing.remove(path);
             return;
         }
@@ -185,10 +186,10 @@ impl Job for CitationsJob {
         }
         let Some(scan) = self.scan.as_mut() else { return Step::Idle(Duration::from_secs(1)) };
         if !scan.is_empty() {
-            let take: Vec<NotePath> = scan.drain(..scan.len().min(SCAN_CHUNK)).collect();
+            let take: Vec<NotePath> = scan.drain(..scan.len().min(NOTES_PER_SCAN_STEP)).collect();
             let found: Vec<(NotePath, String)> = cx.index.read().map_or_default(|ix| {
                 take.into_iter()
-                    .filter_map(|p| ix.source(&p).filter(|s| s.contains("quire:cite")).map(|s| (p.clone(), s.to_string())))
+                    .filter_map(|p| ix.source(&p).filter(|s| s.contains(CITATION_MARK)).map(|s| (p.clone(), s.to_string())))
                     .collect()
             });
             for (p, s) in found {
