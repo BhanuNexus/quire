@@ -5,8 +5,8 @@
 //! Its definition (name, schema, description) and its handler sit together.
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, SectionMode, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, props, req,
-    req_any, s, tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, SectionMode, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, req_any,
+    s, text_props, tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -15,7 +15,7 @@ pub(super) fn register() -> Box<dyn Tool> {
         "edit_section",
         "Edit a section",
         "Replace, append to or prepend to the body under a heading (\"## Undo\", or just \"Undo\") or a block (\"^blockid\"). The heading line itself stays. Example: {\"path\": \"Rope Notes.md\", \"section\": \"## Undo\", \"content\": \"Ropes share subtrees, so…\", \"mode\": \"replace\"}.",
-        json!({"type": "object", "properties": props(json!({
+        json!({"type": "object", "properties": text_props(json!({
                 "path": {"type": "string"}, "section": {"type": "string"}, "content": {"type": "string"},
                 "mode": {"type": "string", "enum": ["replace", "append", "prepend"], "default": "replace"},
                 "expected_version": {"type": "string", "description": EXPECTED}})), "required": ["path", "section", "content"]}),

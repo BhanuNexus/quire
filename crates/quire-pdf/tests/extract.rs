@@ -64,6 +64,13 @@ fn scans_are_reported_for_ocr() {
 }
 
 #[test]
+fn a_small_file_may_have_bytes_before_its_header() {
+    let refused_for_its_header = |bytes: &[u8]| PdfDoc::open(bytes.to_vec()).err().is_some_and(|e| e.to_string().contains("not a PDF"));
+    assert!(!refused_for_its_header(b"junk\n%PDF-1.4\n%%EOF"));
+    assert!(refused_for_its_header(b"junk\n%PNG"));
+}
+
+#[test]
 fn links_and_page_geometry() {
     let doc = PdfDoc::open(fixture("text.pdf")).unwrap();
     let info = doc.page_info(0).unwrap();

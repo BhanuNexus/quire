@@ -90,10 +90,15 @@ fn unsupported(text: &str) -> RecurError {
 
 pub fn parse(text: &str) -> Result<Rule, RecurError> {
     let t = text.trim();
-    if t.len() >= 6 && (t[..6].eq_ignore_ascii_case("rrule:") || t.to_ascii_uppercase().starts_with("FREQ=")) {
+    if without_rrule_prefix(t).is_some() || t.to_ascii_uppercase().starts_with("FREQ=") {
         return parse_rrule(t);
     }
     parse_natural(t)
+}
+
+fn without_rrule_prefix(text: &str) -> Option<&str> {
+    let (prefix, body) = text.split_at_checked("RRULE:".len())?;
+    prefix.eq_ignore_ascii_case("RRULE:").then_some(body)
 }
 
 fn parse_natural(text: &str) -> Result<Rule, RecurError> {
@@ -260,8 +265,7 @@ fn month_list(words: &[&str], i: &mut usize) -> Vec<u8> {
 
 fn parse_rrule(text: &str) -> Result<Rule, RecurError> {
     let err = || unsupported(text);
-    let body = text.trim();
-    let body = if body.len() >= 6 && body[..6].eq_ignore_ascii_case("rrule:") { &body[6..] } else { body };
+    let body = without_rrule_prefix(text.trim()).unwrap_or_else(|| text.trim());
     let mut rule: Option<Rule> = None;
     let mut parts = Vec::new();
     for part in body.split(';').filter(|p| !p.trim().is_empty()) {
@@ -286,10 +290,7 @@ fn parse_rrule(text: &str) -> Result<Rule, RecurError> {
             "BYDAY" => {
                 for d in v.split(',') {
                     let d = d.trim();
-                    if d.len() < 2 {
-                        return Err(err());
-                    }
-                    let (n, code) = d.split_at(d.len() - 2);
+                    let (n, code) = d.len().checked_sub("MO".len()).and_then(|at| d.split_at_checked(at)).ok_or_else(err)?;
                     let wd = match code {
                         "MO" => Weekday::Monday,
                         "TU" => Weekday::Tuesday,
@@ -525,6 +526,13 @@ mod tests {
 
     fn next(rule: &str, base: &str) -> Option<String> {
         next_occurrence(&parse(rule).unwrap(), d(base)).map(|d| d.to_string())
+    }
+
+    #[test]
+    fn a_rule_in_another_script_is_refused_without_a_panic() {
+        for text in ["každý týden", "abcdeé", "FREQ=WEEKLY;BYDAY=é€", "RRULE:FREQ=WEEKLY;BYDAY=€", "毎週"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

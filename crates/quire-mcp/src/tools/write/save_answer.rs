@@ -29,7 +29,7 @@ fn save_answer(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
     };
     let citations = a.get("citations").and_then(Value::as_array).cloned().unwrap_or_default();
-    let (notes, sources, links) = match footnotes(cx, &citations) {
+    let (notes, sources, links) = match footnotes(cx, &answer, &citations) {
         Ok(x) => x,
         Err(e) => return e,
     };
@@ -78,7 +78,7 @@ fn save_answer(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
 
 /// Footnotes for `save_answer`: each citation as `[[Note#Heading]] — “quote”`
 /// with a `quire:cite` comment, and the sources they name.
-fn footnotes(cx: &ToolCx<'_>, citations: &[Value]) -> Result<(String, Vec<SourceRef>, Vec<String>), ToolOutput> {
+fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(String, Vec<SourceRef>, Vec<String>), ToolOutput> {
     let mut out = String::new();
     let mut sources = Vec::new();
     let mut links = Vec::new();
@@ -111,7 +111,10 @@ fn footnotes(cx: &ToolCx<'_>, citations: &[Value]) -> Result<(String, Vec<Source
         writeln!(out, "[^{}]: [[{target}]] — “{}” {}", i + 1, anchor.quote.replace('\n', " "), comment::format("cite", &args))
             .expect("a String takes any text");
         links.push(format!("[[{target}]]"));
-        let mut src = SourceRef::uri(note_uri(&path));
+        let mark = format!("[^{}]", i + 1);
+        let mut src = SourceRef::note(&path);
+        src.quote = Some(anchor.quote.clone());
+        src.supports = answer.contains(&mark).then_some(mark);
         src.anchor = Some(anchor);
         sources.push(src);
     }

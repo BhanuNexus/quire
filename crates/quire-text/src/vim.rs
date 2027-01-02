@@ -1714,6 +1714,7 @@ impl VimState {
                     }
                     let Some(r) = self.registers.get(&reg).cloned() else {
                         self.message = Some(format!("Nothing in register {reg}"));
+                        self.failed = true;
                         return lo;
                     };
                     record(self);

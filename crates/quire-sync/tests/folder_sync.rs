@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Devices syncing through a shared folder that a slow, unreliable sync tool
-//! copies between them: files arrive late, out of order and half-written.
-//! Every device must still end up with the same notes, and no text anyone
-//! wrote may be lost.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -30,19 +26,14 @@ struct Device {
     transport: FolderTransport,
 }
 
-/// Each device has its own copy of the sync folder; [`Cloud::spread`] plays
-/// the sync tool, copying each device's logs to the others.
 struct Cloud {
     _dir: tempfile::TempDir,
     space: SpaceId,
     key: VaultKey,
     devs: Vec<Device>,
-    /// The stores give honest stamps (`docs/design/0.14-sync-speed.md` §3.1),
-    /// so the engine skips notes it knows unchanged.
     stamped: bool,
 }
 
-/// A [`MemoryStore`] whose stamp is the hash of each file's text.
 struct Stamped<'a>(&'a mut MemoryStore);
 
 fn stamp_of(text: &str) -> quire_sync::Stamp {
@@ -79,8 +70,6 @@ fn copy_prefix(from: &Path, to: &Path, len: u64) {
     let have = fs::metadata(to).map_or(0, |m| m.len());
     let len = usize::try_from(len.max(have)).unwrap().min(bytes.len());
     fs::create_dir_all(to.parent().unwrap()).unwrap();
-    // Sync tools usually replace a file whole; a reader can still catch one
-    // mid-download, which writing a prefix models.
     fs::write(to, &bytes[..len]).unwrap();
 }
 
@@ -89,8 +78,6 @@ impl Cloud {
         Self::new_at(n, 1)
     }
 
-    /// `level` [`folder::LEVEL_HARDENED`]: a 0.13 vault (bound headers,
-    /// chains, snapshots), every device with the vault's keys.
     fn new_at(n: usize, level: u32) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let space = SpaceId::random().unwrap();
@@ -122,7 +109,6 @@ impl Cloud {
         self.devs[replica].root.join(&self.space.0).join("devices").join(&self.devs[owner].id.0)
     }
 
-    /// Copy logs between devices. `rng = None` copies everything.
     fn spread(&self, mut rng: Option<&mut Rng>) {
         for to in 0..self.devs.len() {
             for owner in 0..self.devs.len() {
@@ -145,7 +131,6 @@ impl Cloud {
                     };
                     copy_prefix(&f, &target, len);
                 }
-                // Snapshots the owner made travel too (or don't, yet).
                 let snaps = self.devs[owner].root.join(&self.space.0).join("snapshots");
                 for e in fs::read_dir(&snaps).into_iter().flatten().flatten() {
                     let name = e.file_name().to_string_lossy().into_owned();
@@ -170,7 +155,6 @@ impl Cloud {
         d.engine.sync(&mut d.store, &d.transport, TODAY).unwrap()
     }
 
-    /// Spread everything and sync everyone until nothing changes.
     #[expect(clippy::print_stderr, reason = "prints the state of a run that doesn't settle")]
     fn settle(&mut self) {
         for round in 0..12 {
@@ -225,8 +209,6 @@ fn edits_made_before_either_device_saw_the_other_merge() {
     let mut c = Cloud::new(2);
     c.put(0, "Plan.md", "# Plan\none\ntwo\nthree\n");
     c.settle();
-    // Both edit and sync while the sync tool hasn't copied anything: each
-    // device's revision builds on the same one.
     c.put(0, "Plan.md", "# Plan\nONE\ntwo\nthree\n");
     c.put(1, "Plan.md", "# Plan\none\ntwo\nTHREE\n");
     c.sync(0);
@@ -245,7 +227,6 @@ fn overlapping_edits_before_either_device_saw_the_other_keep_both() {
     c.put(1, "Plan.md", "# Plan\nShip it to everyone.\n");
     c.sync(0);
     c.sync(1);
-    // The third device sees one side first, then the other.
     c.spread(None);
     c.sync(2);
     c.settle();
@@ -318,8 +299,6 @@ fn the_folder_holds_no_names_or_text() {
         assert!(!log.contains(leak), "the folder shows {leak:?}");
     }
 }
-
-// ------------------------------------------------------------------ random simulations
 
 struct Rng(u64);
 
@@ -399,8 +378,6 @@ fn simulate_hardened(steps: usize, additive: bool) {
     assert!(runs < 5 || compacted * 2 > runs, "compaction happened in {compacted} of {runs} runs");
 }
 
-/// At [`folder::LEVEL_HARDENED`], devices also compact now and then, often
-/// two at once, and their snapshots reach the others late.
 fn simulate_at(seed: u64, n: usize, steps: usize, additive: bool, level: u32, stamped: bool) -> bool {
     let mut c = Cloud::new_at(n, level);
     c.stamped = stamped;
@@ -463,8 +440,6 @@ fn random_edits_renames_and_deletes_through_a_slow_folder_converge() {
     }
 }
 
-/// The two runs above again, with stores whose stamps let the engine skip
-/// the notes it knows unchanged (`docs/design/0.14-sync-speed.md` §6, risk 1).
 #[test]
 fn random_edits_through_a_slow_folder_with_stamps_never_lose_text() {
     for seed in seeds() {
@@ -496,9 +471,6 @@ fn history_includes_the_version_that_lost_a_tie() {
     }
 }
 
-/// Reliability review #1, the receiving side: a sync folder that vanished
-/// (signed out of the cloud drive) or lost its logs deletes nothing here;
-/// only a delete another device sent does.
 #[test]
 fn a_sync_folder_that_vanished_or_emptied_deletes_nothing_here() {
     let mut c = Cloud::new(2);
@@ -507,36 +479,29 @@ fn a_sync_folder_that_vanished_or_emptied_deletes_nothing_here() {
     }
     c.settle();
     assert_eq!(c.devs[1].store.0.len(), 12);
-    // The other device's logs are gone from this replica.
     fs::remove_dir_all(c.devs[1].root.join(&c.space.0).join("devices")).unwrap();
     let d = &mut c.devs[1];
     let _ = d.engine.sync(&mut d.store, &d.transport, TODAY);
     assert_eq!(c.devs[1].store.0.len(), 12);
-    // The whole folder is gone.
     fs::remove_dir_all(&c.devs[1].root).unwrap();
     let d = &mut c.devs[1];
     let _ = d.engine.sync(&mut d.store, &d.transport, TODAY);
     assert_eq!(c.devs[1].store.0.len(), 12, "every note still here");
 }
 
-/// Reliability review #14: a line is written to this device's log only
-/// once its length is noted; otherwise the next scan would read this
-/// device's own line as another computer writing as this one.
 #[test]
 fn a_line_whose_length_cant_be_noted_is_not_written() {
     let c = Cloud::new(1);
     let d = &c.devs[0];
-    // A state folder that isn't there: nothing can be noted in it.
     let t = FolderTransport::new(&d.root, &c.space, d.id.clone(), Some(&d.state.join("missing")));
     let mut e = Engine::new(c.space.clone(), d.id.clone(), "device", c.key.keys(), SyncState::default());
     let mut store = MemoryStore::default();
     store.write("Plan.md", "plan\n").unwrap();
-    assert!(e.sync(&mut store, &t, TODAY).is_err());
+    assert!(e.sync(&mut store, &t, TODAY).is_err(), "without a state folder the length can't be noted");
     let lane = d.root.join(&c.space.0).join("devices").join(&d.id.0);
     let written: u64 = fs::read_dir(&lane).into_iter().flatten().flatten().map(|f| f.metadata().unwrap().len()).sum();
     assert_eq!(written, 0, "no line in the log");
-    // With its state folder, the same device syncs, and sees no stranger.
     let mut e = Engine::new(c.space.clone(), d.id.clone(), "device", c.key.keys(), SyncState::default());
     e.sync(&mut store, &d.transport, TODAY).unwrap();
-    assert_eq!(d.transport.problem(), None);
+    assert_eq!(d.transport.problem(), None, "its own lines don't read as another computer's");
 }

@@ -173,7 +173,57 @@ background; until then every recorded folder counts as locked.
   per history folder when it gets its first snapshot, so that locking a
   folder also encrypts the history of notes deleted or renamed before.
 
+## How a conversion stays safe
+
+Every conversion can stop at any step: each file is then readable in one
+form or the other, and running it again finishes it.
+
+* **Lock.** The key file is written first, read back and unwrapped with the
+  passphrase, and the recovery key is handed over before any file is
+  converted. From then on nothing plain can be written into the folder. Each
+  file is sealed (its fingerprint recorded first), read back, decrypted and
+  compared. Only when every file has passed are the plain ones removed, each
+  only if it still has its fingerprint. History is encrypted last.
+* **Unlock for good.** The key file is renamed to the `unlocking` name first.
+  The history of the notes in the folder is decrypted before the files, while
+  they still say which notes those are. Each file is written only where nothing is and read back. Then
+  the `.qenc` files and the key file go to `.trash/` (they hold only
+  ciphertext). A plain file that differs from its encrypted copy stays, and
+  the copy is decrypted beside it as `X (encrypted copy)`.
+* **Change the key.** Changing only the passphrase keeps the key, so an old
+  copy of the key file with the old passphrase, and the old recovery key,
+  still open everything, files written later included. Changing the key shuts
+  them out. The key file with the new key is written first, over the key file
+  as it was read, and read back; the new recovery key is handed over before
+  any file changes. Every file and snapshot is then encrypted again, each
+  compared and swapped only if unchanged.
+  * The key file keeps one previous key. A new key change therefore first
+    brings files still under it to the current key, or changes nothing.
+  * A file that can't be read counts as not done, so the previous key is never
+    dropped while a file needs it.
+  * `rotating` is cleared only in the key file this change wrote, never in
+    another device's that arrived meanwhile.
+  * Started again with another new passphrase, an unfinished change uses that
+    one (never ignored without a word); an empty one keeps the passphrase the
+    key file has.
+* **Move.** A plain note moved into a locked folder is removed, not trashed: a
+  plain copy is what locking removes. One moved out leaves its encrypted file
+  in the trash. Within one folder the encrypted file is renamed as it is.
+
 ## Rules Quire follows
+
+* A file is sealed only with a key the folder's key file still holds: another
+  process or device may have changed it, and a file under a key no key file
+  keeps could never be opened. A stale key is refused until the folder is
+  unlocked again. A missing key file leaves the key in memory good.
+* Keys are only in memory, and are wiped when dropped. A debug print never
+  shows a key or a recovery key.
+* A snapshot of a locked note has no provenance file, which would hold a hash
+  of its text.
+* A missing key file is rebuilt only from a recovery key that proves to be the
+  folder's (above); otherwise nothing is written.
+* A hidden folder inside a locked folder belongs to it. The vault's own at the
+  top (`.quire/`, `.trash/`, `.git/`) never belong to one.
 
 * Nothing plain is written into a locked folder: storage refuses it
   (`VaultError::Locked`), whoever writes (the app, the CLI, sync, agents),

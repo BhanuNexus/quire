@@ -22,25 +22,14 @@ For an agent or a person starting cold. (Not the `AGENTS.md` a user keeps in a *
 
 ## The gate
 
-Inner loop, one crate: `cargo test -p <crate> --locked`, `cargo clippy -p <crate> --all-targets --locked -- -D warnings`. Before you push, all of this (CI runs it, except `actionlint`: run that by hand when you touch a workflow):
-
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p quire-desktop -p quire-cli --no-default-features --all-targets --locked -- -D warnings   # Lite
-cargo test --workspace --locked --no-fail-fast
-cargo test -p quire-desktop -p quire-cli --no-default-features --locked                                  # Lite
-cargo test -p quire-pdf --features render --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
-cargo deny check advisories bans licenses sources   # cargo install cargo-deny
-typos                                                # cargo install typos-cli
-python3 -I packaging/check-layering.py && packaging/check-design-notes.sh && packaging/check-comment-labels.sh
-cargo xtask comments
-packaging/test-unpack-engine.sh && packaging/test-release-files.sh && packaging/test-check-ci-green.sh
-python3 -I packaging/test-check-changelog.py && python3 -I packaging/test-ratchet.py && python3 -I packaging/test-pin-models.py
-shellcheck --severity=error packaging/*.sh packaging/*/*.sh apps/quire-sync-server/*.sh
-pipx run zizmor==1.34.0 --offline --format=github .github/workflows/
+cargo test -p <crate> --locked    # while you work on one crate
+cargo xtask gate scripts          # format, layering, comments, docs rules and script tests: seconds, builds nothing
+cargo xtask gate                  # before you push: every check, on the crates your branch changes or reaches
+cargo xtask gate --all            # the same for the whole workspace, as CI does on main
 ```
+
+`gate` prints one line per check, keeps each whole log in `target/gate/`, and names every check it could not run because a tool is missing (`cargo install cargo-deny typos-cli`, `shellcheck`, `pipx`). Add `lint` or `test` to run only that stage. The list of checks is `tools/xtask/src/gate.rs`. By hand: `actionlint` when you touch a workflow.
 
 CI runs the workspace tests with `cargo nextest run --profile ci` (`.config/nextest.toml`: a test over 5 minutes is terminated; JUnit is uploaded) plus `cargo test --doc`, which nextest does not run; `cargo test` stays the local default. Weekly workflows (see each file's header, `docs/design/0.14-health-ci.md`): `real-servers` (the S3 and WebDAV sync test; it fails in CI unless `QUIRE_SYNC_REAL_SERVERS` is set, `skip` to opt out), `proptest` (50,000 cases), `fuzz`, `mutants` (also advisory on pull requests that touch `quire-markdown`, `quire-import` or `quire-canvas`) and `ratchet` (counts that may only go down: `packaging/ratchet.toml`). CI also runs the agent edit eval, the `perf` budgets (`packaging/perf-check.py`), the desktop-entry, AppStream, Flatpak and installer checks, and a DCO job. `cargo test --workspace` compiles candle: a cold build takes 10+ minutes.
 

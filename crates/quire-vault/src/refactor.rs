@@ -1,25 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Link-preserving refactors.
 
 use quire_markdown::fields::{FmContext, front_matter_context};
 use quire_markdown::frontmatter;
 use quire_markdown::render::encode_url;
 use quire_markdown::{LinkKind, extract};
 
-/// Describe a rename: links whose target matches `old_stem` (or `old_path`
-/// without `.md`) are pointed at `new_stem`.
 #[derive(Clone)]
 pub struct LinkRewrite<'a> {
     pub old_stem: &'a str,
     pub old_path: &'a str,
     pub new_stem: &'a str,
-    /// Optional precise check that a matching target really resolves to the
-    /// renamed note (two notes can share a name in different folders).
     pub resolves: Option<&'a dyn Fn(&str) -> bool>,
-    /// Set for a move to another folder: only path-style links
-    /// (`[[Folder/Note]]`) change, to this path; bare `[[Note]]` links still
-    /// resolve by name and are left alone.
     pub new_path: Option<&'a str>,
 }
 
@@ -32,7 +24,6 @@ impl LinkRewrite<'_> {
         by_name && self.resolves.is_none_or(|f| f(target))
     }
 
-    /// Keep any folder prefix the author wrote; swap only the final component.
     fn new_target(&self, target: &str) -> String {
         if let Some(p) = self.new_path {
             return p.to_string();
@@ -44,16 +35,6 @@ impl LinkRewrite<'_> {
     }
 }
 
-/// Rewrite links in `src`. Returns `None` when nothing changed.
-///
-/// 0.12: links in front-matter properties (`up: "[[Old]]"`) are rewritten
-/// too; only the target inside `[[…]]` changes, so every other byte of the
-/// note stays as it was. The new name is written the way YAML needs it
-/// where the link sits: a `'` is doubled in single quotes; `\` and `"` are
-/// escaped in double quotes. In an unquoted value a name that YAML would
-/// read differently (`Smith, John`, `@Work`, `Ada's`) gets the whole value
-/// quoted. If the front matter was valid YAML and would not be after the
-/// change, its links are left as they were.
 pub fn rewrite_links(src: &str, rw: &LinkRewrite<'_>) -> Option<String> {
     let ex = extract(src);
     let fm_end = ex.front_matter.as_ref().map_or(0, |f| f.range.end);
@@ -84,8 +65,7 @@ fn apply<'a>(src: &str, edits: impl Iterator<Item = &'a (std::ops::Range<usize>,
     Some(out)
 }
 
-/// A name YAML could read differently in an unquoted value.
-fn needs_quotes(name: &str) -> bool {
+fn yaml_could_misread_unquoted(name: &str) -> bool {
     name.contains([',', ':', '#', '\'', '"', '@', '`', '!', '&', '*', '%', '{', '}', '[', ']', '|', '>', '\\'])
         || name.starts_with(['-', '?', '~', '<', '='])
         || name.contains(" -")
@@ -93,7 +73,7 @@ fn needs_quotes(name: &str) -> bool {
         || name.chars().any(char::is_control)
 }
 
-fn dq(s: &str) -> String {
+fn double_quoted(s: &str) -> String {
     let mut q = String::with_capacity(s.len() + 2);
     q.push('"');
     for c in s.chars() {
@@ -110,14 +90,17 @@ fn dq(s: &str) -> String {
     q
 }
 
-/// Links in one unquoted value: its byte range, to (link range, new text, name needs quotes).
-type PlainGroups = std::collections::BTreeMap<(usize, usize), Vec<(std::ops::Range<usize>, String, bool)>>;
+struct LinkInUnquotedValue {
+    range: std::ops::Range<usize>,
+    text: String,
+    needs_quotes: bool,
+}
 
-/// The edits for the body and for the front matter, apart.
+type LinksByUnquotedValue = std::collections::BTreeMap<(usize, usize), Vec<LinkInUnquotedValue>>;
+
 fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &LinkRewrite<'_>) -> (Edits, Edits) {
     let (mut body, mut front): (Edits, Edits) = (Vec::new(), Vec::new());
-    // Unquoted values hold links to quote together: scalar range -> (link range, new text).
-    let mut plain: PlainGroups = std::collections::BTreeMap::new();
+    let mut unquoted: LinksByUnquotedValue = std::collections::BTreeMap::new();
     for link in links {
         if !link.is_internal() || !rw.matches(&link.target) {
             continue;
@@ -129,23 +112,21 @@ fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &Link
         match &ctx {
             Some(FmContext::Single) => new_target = new_target.replace('\'', "''"),
             Some(FmContext::Double) => new_target = new_target.replace('\\', "\\\\").replace('"', "\\\""),
-            // A later line of a multi-line value: only a name that is safe anywhere.
-            Some(FmContext::Unknown) if needs_quotes(&new_target) => continue,
+            Some(FmContext::Unknown) if yaml_could_misread_unquoted(&new_target) => continue,
             _ => {}
         }
         let text = match link.kind {
             LinkKind::Wiki | LinkKind::Embed => {
-                let open = if link.kind == LinkKind::Embed { 3 } else { 2 };
-                let inner = &raw[open..raw.len() - 2];
-                // Replace only the target part, keeping `#heading` and `|alias`.
-                let cut = inner.find(['#', '|']).unwrap_or(inner.len());
-                format!("{}{new_target}{}]]", &raw[..open], &inner[cut..])
+                let open = if link.kind == LinkKind::Embed { "![[".len() } else { "[[".len() };
+                let inner = &raw[open..raw.len() - "]]".len()];
+                let heading_or_alias = inner.find(['#', '|']).unwrap_or(inner.len());
+                format!("{}{new_target}{}]]", &raw[..open], &inner[heading_or_alias..])
             }
             LinkKind::Relative => {
                 let Some(paren) = raw.rfind("](") else {
                     continue;
                 };
-                let dest = &raw[paren + 2..raw.len() - 1];
+                let dest = &raw[paren + "](".len()..raw.len() - ")".len()];
                 let (dest_core, title) = match dest.find(" \"") {
                     Some(i) => (&dest[..i], &dest[i..]),
                     None => (dest, ""),
@@ -157,29 +138,29 @@ fn edits_for(src: &str, links: &[quire_markdown::Link], fm_end: usize, rw: &Link
             LinkKind::External => continue,
         };
         match ctx {
-            Some(FmContext::Flow) if needs_quotes(&new_target) => front.push((link.range.clone(), dq(&text))),
+            Some(FmContext::Flow) if yaml_could_misread_unquoted(&new_target) => front.push((link.range.clone(), double_quoted(&text))),
             Some(FmContext::Plain(r)) => {
-                plain.entry((r.start, r.end)).or_default().push((link.range.clone(), text, needs_quotes(&new_target)));
+                let needs_quotes = yaml_could_misread_unquoted(&new_target);
+                unquoted.entry((r.start, r.end)).or_default().push(LinkInUnquotedValue { range: link.range.clone(), text, needs_quotes });
             }
             Some(_) => front.push((link.range.clone(), text)),
             None => body.push((link.range.clone(), text)),
         }
     }
-    for ((start, end), items) in plain {
-        if !items.iter().any(|(_, _, q)| *q) {
-            front.extend(items.into_iter().map(|(r, t, _)| (r, t)));
+    for ((start, end), links) in unquoted {
+        if !links.iter().any(|l| l.needs_quotes) {
+            front.extend(links.into_iter().map(|l| (l.range, l.text)));
             continue;
         }
-        // The whole value, with the new names in it, as one double-quoted scalar.
-        let mut text = String::new();
+        let mut whole_value = String::new();
         let mut pos = start;
-        for (r, t, _) in &items {
-            text.push_str(&src[pos..r.start]);
-            text.push_str(t);
-            pos = r.end;
+        for l in &links {
+            whole_value.push_str(&src[pos..l.range.start]);
+            whole_value.push_str(&l.text);
+            pos = l.range.end;
         }
-        text.push_str(&src[pos..end]);
-        front.push((start..end, dq(&text)));
+        whole_value.push_str(&src[pos..end]);
+        front.push((start..end, double_quoted(&whole_value)));
     }
     (body, front)
 }
@@ -210,8 +191,6 @@ mod tests {
         assert_eq!(fm.get("related").unwrap().as_list()[0], "[[Ada's|o]]");
     }
 
-    /// Rename over YAML link values with hostile names: the front matter
-    /// always still parses, and only the link target changes.
     #[test]
     fn hostile_new_names_never_break_the_yaml() {
         let names = [
@@ -262,10 +241,9 @@ mod tests {
                         let rw = LinkRewrite { old_stem: "Old", old_path: "Old", new_stem: name, resolves: None, new_path: None };
                         let out = rewrite_links(&src, &rw).unwrap();
                         assert_eq!(frontmatter::yaml_valid(&out), Some(true), "YAML broke: {name:?}\nin  {src:?}\nout {out:?}");
-                        // The same links, in the same fields, now pointing at the new name.
                         let (b, a) = (extract(&src).links, extract(&out).links);
-                        // Two links with a backtick in the name pair up as a code span, which no reader sees as links.
-                        if name.contains('`') {
+                        let two_links_pair_up_as_a_code_span = name.contains('`');
+                        if two_links_pair_up_as_a_code_span {
                             continue;
                         }
                         assert_eq!(b.len(), a.len(), "{name:?}\nin  {src:?}\nout {out:?}");
@@ -275,8 +253,7 @@ mod tests {
                             assert_eq!(y.target, want, "{name:?}\nin  {src:?}\nout {out:?}");
                             assert_eq!(x.heading, y.heading);
                         }
-                        // Nothing else changed: the comment, the other keys and the body.
-                        assert!(out.contains("title: T") && out.contains("z: 1"));
+                        assert!(out.contains("title: T") && out.contains("z: 1"), "the other keys stay");
                         assert!(out.ends_with(&format!("body [[{name}]]{eol}")), "{out:?}");
                         if v.contains('\n') && v.contains("# why") {
                             assert!(out.contains("# why"));
@@ -295,9 +272,7 @@ mod tests {
         let rw = |n| LinkRewrite { old_stem: "Old", old_path: "Old", new_stem: n, resolves: None, new_path: None };
         assert_eq!(rewrite_links("---\nup: [[Old]]\n---\n", &rw("Smith, John")).unwrap(), "---\nup: \"[[Smith, John]]\"\n---\n");
         assert_eq!(rewrite_links("---\nrel: Bob's [[Old]]\n---\n", &rw("N'M")).unwrap(), "---\nrel: \"Bob's [[N'M]]\"\n---\n");
-        // A name that is safe unquoted is written as it is.
         assert_eq!(rewrite_links("---\nup: [[Old]]\n---\n", &rw("New")).unwrap(), "---\nup: [[New]]\n---\n");
-        // Comments and code spans are not links.
-        assert!(rewrite_links("---\nup: x # see [[Old]]\n---\n", &rw("New")).is_none());
+        assert!(rewrite_links("---\nup: x # see [[Old]]\n---\n", &rw("New")).is_none(), "a YAML comment holds no links");
     }
 }

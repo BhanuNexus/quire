@@ -24,8 +24,11 @@ pub(crate) const COMMANDS: &[CliCommand] = &[
         usage: "  quire-cli agent     proposals <vault> [--all] | show <vault> <id> | log <vault> [--actor ID] [--since T]
                       suggested changes waiting for review, one in detail, and what agents did on this device
   quire-cli agent     accept <vault> <id> [--hunks h1,h2] | reject <vault> <id>     decide on a suggestion
-  quire-cli agent     revert <vault> [--actor ID] [--run R] [--since T] [--batch B] [--write]
-                      undo agent changes, or one batch (b_…, e.g. a tag rename); a dry run without --write",
+  quire-cli agent     revert <vault> [--actor ID] [--run R] [--since T] [--batch B] [--session S] [--write]
+                      undo agent changes, one batch (b_…, e.g. a tag rename), or what changed outside Quire
+                      during a session; a dry run without --write
+  quire-cli agent     session start <vault> --agent NAME [--id S] | session end <vault> <S>
+                      run around an agent that edits the files itself, so its changes are logged and can be undone",
         run,
     },
     CliCommand {
@@ -60,6 +63,10 @@ fn since(args: &[String], now: i64) -> Result<Option<i64>, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if arg(args, 1)? == "session" {
+        print!("{}", session(args)?);
+        return Ok(());
+    }
     let store = store(arg(args, 2)?)?;
     let now = store.now_ms();
     let out = match arg(args, 1)? {
@@ -79,10 +86,11 @@ fn run(args: &[String]) -> Result<(), String> {
                     .transpose()?,
                 since: since(args, now)?,
                 batch: flag(args, "--batch").map(str::to_string),
+                session: flag(args, "--session").map(str::to_string),
                 ..RevertSelector::default()
             };
-            if sel.actor.is_none() && sel.run.is_none() && sel.since.is_none() && sel.batch.is_none() {
-                return Err("say what to undo: --actor, --run, --since or --batch".into());
+            if sel.actor.is_none() && sel.run.is_none() && sel.since.is_none() && sel.batch.is_none() && sel.session.is_none() {
+                return Err("say what to undo: --actor, --run, --since, --batch or --session".into());
             }
             revert(&store, &sel, super::has_flag(args, "--write"))
         }
@@ -90,6 +98,32 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     print!("{out}");
     Ok(())
+}
+
+fn session(args: &[String]) -> Result<String, String> {
+    let store = store(arg(args, 3)?)?;
+    match arg(args, 2)? {
+        "start" => {
+            let agent = flag(args, "--agent").ok_or("say which agent: --agent claude-code")?;
+            Ok(format!("{}\n", store.start_session(agent, flag(args, "--id"))?.id))
+        }
+        "end" => {
+            let report = store.end_session(arg(args, 4)?)?;
+            let mut out = match report.changed.len() {
+                0 => "Nothing changed outside Quire.\n".to_string(),
+                1 => "1 note changed outside Quire:\n".to_string(),
+                n => format!("{n} notes changed outside Quire:\n"),
+            };
+            for path in &report.changed {
+                let _ = writeln!(out, "  {path}");
+            }
+            if !report.changed.is_empty() {
+                let _ = writeln!(out, "Undo them with: quire-cli agent revert <vault> --session {}", report.session.id);
+            }
+            Ok(out)
+        }
+        other => Err(super::unknown_subcommand(args, "session command", other)),
+    }
 }
 
 /// Accept or reject a suggestion. Without `hunks`, every waiting change
@@ -483,6 +517,20 @@ mod tests {
         assert!(out.starts_with("0 changes selected."), "{out}");
         let v = dir.path().to_str().unwrap().to_string();
         assert!(run(&["agent".into(), "revert".into(), v]).unwrap_err().contains("--actor"));
+    }
+
+    #[test]
+    fn a_session_lists_what_changed_and_revert_undoes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("A.md"), "One.\n").unwrap();
+        let cli = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<String>>();
+        session(&cli(&["agent", "session", "start", v, "--agent", "claude-code", "--id", "abc"])).unwrap();
+        std::fs::write(dir.path().join("A.md"), "Two.\n").unwrap();
+        let ended = session(&cli(&["agent", "session", "end", v, "abc"])).unwrap();
+        assert!(ended.contains("1 note changed") && ended.contains("A.md") && ended.contains("--session abc"), "{ended}");
+        run(&cli(&["agent", "revert", v, "--session", "abc", "--write"])).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("A.md")).unwrap(), "One.\n");
     }
 
     #[test]

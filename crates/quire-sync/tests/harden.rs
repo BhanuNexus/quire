@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.13 sync hardening through a synced folder (`docs/design/0.13-sync.md`):
-//! upgraded vaults, compaction, removing a device, revisions lost for good.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -21,7 +19,6 @@ use quire_sync::keyring::{DeviceSecret, KeyError};
 use quire_sync::{DeviceId, Engine, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, Transport, VaultKey, WrappedKey};
 
 const TODAY: &str = "2026-11-12";
-/// Fold everything that isn't needed.
 const ALL: Policy = Policy { keep_days: 0, min_versions: 1 };
 
 struct Dev {
@@ -94,7 +91,6 @@ impl Dev {
         admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys, &BTreeMap::new()).unwrap();
     }
 
-    /// Take key changes, as the app does at each pass.
     fn refresh(&mut self, space: &SpaceId) -> Option<KeyError> {
         let r = admin::refresh_keys(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins).unwrap();
         self.keys = r.keys.clone();
@@ -104,7 +100,6 @@ impl Dev {
         r.stuck.map(|(_, why)| why)
     }
 
-    /// Lines of every log file, raw.
     fn lines(root: &Path, space: &SpaceId) -> Vec<String> {
         let mut out = Vec::new();
         for f in walk(&root.join(&space.0).join("devices")) {
@@ -152,19 +147,20 @@ fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions
     a.sync();
     b.sync();
     assert!(Dev::lines(&v.root, &v.space).iter().all(|l| first_byte_of_sealed(l) == 1), "an old vault keeps the old sealing");
-    // B is a 0.13 device (it publishes a record); a third device that wrote
-    // revisions never did: it's listed as old before the upgrade.
     b.publish(&v.space);
     let mut old = v.device("old phone");
     old.sync();
     old.write("Phone.md", "from 0.12\n");
     old.sync();
     let listed = admin::old_devices(&a.t, &v.space, &a.id, &a.keys).unwrap();
-    assert_eq!(listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), vec![old.id.clone()]);
+    assert_eq!(
+        listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+        vec![old.id.clone()],
+        "only the device that never published a record is listed as old"
+    );
     admin::upgrade(&a.t).unwrap();
-    // What Quire 0.9–0.12 check in space.json: refused, with "newer Quire".
     let sj: serde_json::Value = serde_json::from_slice(&fs::read(v.root.join(&v.space.0).join("space.json")).unwrap()).unwrap();
-    assert!(sj["min_reader"].as_u64().unwrap() > 2 && sj["format"].as_u64().unwrap() > 1);
+    assert!(sj["min_reader"].as_u64().unwrap() > 2 && sj["format"].as_u64().unwrap() > 1, "Quire 0.8 to 0.12 refuse the vault");
     a.write("Plan.md", "one\ntwo\n");
     a.sync();
     b.sync();
@@ -173,7 +169,6 @@ fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions
     let seg = walk(&v.root.join(&v.space.0).join("devices").join(&a.id.0)).into_iter().last().unwrap();
     let last = fs::read_to_string(&seg).unwrap().lines().last().unwrap().to_string();
     assert_eq!(first_byte_of_sealed(&last), 2, "new revisions are sealed with their whole header and epoch");
-    // A storage that rewrites a bound header: the line is skipped, not used.
     let r: quire_sync::Revision = serde_json::from_str(&last).unwrap();
     let forged = quire_sync::Revision { parents: vec![], ..r };
     let mut text = fs::read_to_string(&seg).unwrap();
@@ -185,9 +180,6 @@ fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions
     assert_eq!(c.text("Plan.md").unwrap(), "one\ntwo\n");
 }
 
-/// A 0.12 sync folder, recorded: `space.json`, and one device's log with
-/// three revisions of `Fixture.md` and one of `Other.md`, sealed the 0.12
-/// way (`v1`). Passphrase `fixture pass` (test KDF settings).
 #[test]
 fn a_recorded_012_folder_is_read_by_013_before_and_after_upgrading() {
     let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/folder-0.12");
@@ -222,7 +214,6 @@ fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
     a.write("Shared.md", "intro\n\nmiddle\n\nend\n");
     a.write("Quiet.md", "untouched\n");
     a.sync();
-    // C syncs once, then goes offline for months with an edit of its own.
     let mut c = v.device("c");
     c.sync();
     c.write("Shared.md", "intro\n\nmiddle\n\nend\nadded offline\n");
@@ -237,23 +228,23 @@ fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
     let before = Dev::lines(&v.root, &v.space).len();
     let Compacted::Done(m) = a.t.compact(ALL, None, true).unwrap() else { panic!("no snapshot") };
     assert!(m.stats.dropped > 20, "{:?}", m.stats);
-    // Settled (0 s in tests): every device deletes its own old logs.
     a.t.tidy();
     b.t.tidy();
-    // Force new segments so old ones can go: write past 1 MiB is slow, so check the snapshot is used instead.
     b.sync();
     a.sync();
     assert_eq!(b.text("Shared.md").unwrap(), "intro 29\n\nmiddle\n\nend\n");
     c.sync();
-    // C's offline line is merged three-way onto the current text.
-    assert_eq!(c.text("Shared.md").unwrap(), "intro 29\n\nmiddle\n\nend\nadded offline\n");
+    assert_eq!(
+        c.text("Shared.md").unwrap(),
+        "intro 29\n\nmiddle\n\nend\nadded offline\n",
+        "the offline line is merged onto the current text"
+    );
     assert_eq!(c.text("Quiet.md").unwrap(), "untouched\n");
     assert_eq!(c.text("B29.md").unwrap(), "note 29\n");
     a.sync();
     b.sync();
     assert_eq!(a.text("Shared.md"), c.text("Shared.md"));
     assert_eq!(b.text("Shared.md"), c.text("Shared.md"));
-    // A newcomer starts from the snapshot.
     let mut d = v.device("d");
     d.sync();
     assert_eq!(d.store, a.store);
@@ -264,7 +255,6 @@ fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
 fn compaction_drops_old_logs_and_bounds_history() {
     let v = Vault::new(folder::LEVEL_HARDENED);
     let mut a = v.device("a");
-    // Enough to roll over a few 1 MiB segments.
     let big = "x".repeat(200_000);
     for i in 0..30 {
         a.write("Big.md", &format!("{i}\n{big}\n"));
@@ -276,7 +266,6 @@ fn compaction_drops_old_logs_and_bounds_history() {
     let Compacted::Done(_) = a.t.compact(Policy { keep_days: 0, min_versions: 3 }, None, true).unwrap() else { panic!() };
     assert!(a.t.tidy() >= before - 1);
     assert!(segs() < before);
-    // History keeps the newest versions.
     let h = a.engine.history(&a.t, "Big.md").unwrap();
     assert!((3..=4).contains(&h.len()), "{}", h.len());
     a.write("Big.md", "after\n");
@@ -298,8 +287,6 @@ fn two_devices_compacting_at_once_agree_on_one_snapshot() {
     }
     a.sync();
     b.sync();
-    // Each makes one before seeing the other's: write B's into a hidden
-    // place first, as a slow sync tool would deliver it later.
     let Compacted::Done(ma) = a.t.compact(ALL, None, true).unwrap() else { panic!() };
     let snaps = v.root.join(&v.space.0).join("snapshots");
     let held = v.dir.path().join("held");
@@ -315,11 +302,9 @@ fn two_devices_compacting_at_once_agree_on_one_snapshot() {
     c.sync();
     assert_eq!(c.t.generation().unwrap().0.name(), winner);
     assert_eq!((c.text("A.md").unwrap(), c.text("B.md").unwrap()), ("a 9\n".into(), "b 9\n".into()));
-    // Once settled, the loser goes.
     a.t.tidy();
     let left: Vec<String> = fs::read_dir(&snaps).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(left, vec![winner]);
-    // Nothing more to fold: no snapshot. After more edits, the next generation.
+    assert_eq!(left, vec![winner], "once settled, the loser goes");
     assert!(matches!(b.t.compact(ALL, None, true).unwrap(), Compacted::NotWorthIt(_)));
     for i in 10..13 {
         a.write("A.md", &format!("a {i}\n"));
@@ -339,18 +324,14 @@ fn a_compaction_cut_short_is_ignored_and_done_again() {
         a.sync();
     }
     let snaps = v.root.join(&v.space.0).join("snapshots");
-    // A crash mid-compaction leaves only a temporary folder: never read.
     fs::create_dir_all(snaps.join(format!(".000001-{}.tmp", a.id))).unwrap();
     fs::write(snaps.join(format!(".000001-{}.tmp", a.id)).join("part-000001.jsonl"), "{half").unwrap();
     let mut b = v.device("b");
     b.sync();
     assert!(b.t.generation().is_none());
     assert_eq!(b.text("N.md").unwrap(), "4\n");
-    // Done again: the leftover is replaced.
     let Compacted::Done(m) = a.t.compact(ALL, None, true).unwrap() else { panic!("a fresh compaction") };
-    assert!(!snaps.join(format!(".000001-{}.tmp", a.id)).exists());
-    // A part still downloading on another device: the snapshot isn't used
-    // there yet, and the logs are read as before.
+    assert!(!snaps.join(format!(".000001-{}.tmp", a.id)).exists(), "the crash's leftover is replaced");
     let part = snaps.join(m.name()).join(&m.parts[0].name);
     let whole = fs::read(&part).unwrap();
     fs::write(&part, &whole[..whole.len() / 2]).unwrap();
@@ -358,8 +339,7 @@ fn a_compaction_cut_short_is_ignored_and_done_again() {
     c.sync();
     assert!(c.t.generation().is_none());
     assert_eq!(c.text("N.md").unwrap(), "4\n");
-    // Nor is a second one made meanwhile.
-    assert!(matches!(c.t.compact(ALL, None, true).unwrap(), Compacted::Busy(_)));
+    assert!(matches!(c.t.compact(ALL, None, true).unwrap(), Compacted::Busy(_)), "no second snapshot while the first is still arriving");
     fs::write(&part, &whole).unwrap();
     c.sync();
     assert_eq!(c.t.generation().unwrap().0.name(), m.name());
@@ -372,7 +352,6 @@ fn an_edit_built_on_a_folded_revision_is_kept_beside_the_note() {
     let mut a = v.device("a");
     a.write("N.md", "v0\n");
     a.sync();
-    // C works on its own copy of the folder (a sync tool that stopped).
     let away = v.dir.path().join("away");
     copy_tree(&v.root, &away);
     let mut c = v.device_at("c", &away);
@@ -384,14 +363,12 @@ fn an_edit_built_on_a_folded_revision_is_kept_beside_the_note() {
     c.write("N.md", "v0 edited on c\n");
     c.sync();
     let Compacted::Done(_) = a.t.compact(ALL, None, true).unwrap() else { panic!() };
-    // The sync tool catches up both ways.
     copy_tree(&away.join(&v.space.0).join("devices").join(&c.id.0), &v.root.join(&v.space.0).join("devices").join(&c.id.0));
     let _ = fs::remove_dir_all(&away);
     copy_tree(&v.root, &away);
     c.t = FolderTransport::new(&away, &v.space, c.id.clone(), Some(&c.state)).with_keys(c.keys.clone()).with_settle(0);
     c.sync();
     a.sync();
-    // Nobody's text is lost: the current note, and C's version beside it.
     let all_c: Vec<String> = c.store.0.values().cloned().collect();
     assert!(all_c.iter().any(|t| t == "v5\n"), "{all_c:?}");
     assert!(all_c.iter().any(|t| t == "v0 edited on c\n"), "{all_c:?}");
@@ -404,7 +381,6 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     for d in [&a, &b, &r] {
         d.publish(&v.space);
     }
-    // Each device's passes pin the others' keys before any key change.
     for d in [&mut a, &mut b, &mut r] {
         assert!(d.refresh(&v.space).is_none());
     }
@@ -436,15 +412,12 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     assert!(b.refresh(&v.space).is_none());
     b.sync();
     assert_eq!(b.text("New.md").unwrap(), "after the removal\n");
-    // The removed device: told so, still has what it had, can't read the new note.
     assert_eq!(r.refresh(&v.space), Some(KeyError::Removed));
     assert_eq!(r.text("Old.md").unwrap(), "everyone saw this\n");
     let res = r.engine.sync(&mut r.store, &r.t, TODAY);
     assert!(r.text("New.md").is_none(), "{res:?}");
     let raw = fs::read_to_string(walk(&v.root.join(&v.space.0).join("devices").join(&a.id.0)).pop().unwrap()).unwrap();
     assert!(!raw.contains("after the removal"));
-    // What it writes from now on is ignored by the others (a modified
-    // Quire writing with the old key, straight into its lane).
     let mut rogue = Engine::new(v.space.clone(), r.id.clone(), "rogue", KeySet::new(&v.key), SyncState::default());
     let mut s = MemoryStore::default();
     s.write("Rogue.md", "planted\n").unwrap();
@@ -453,10 +426,12 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     a.sync();
     b.sync();
     assert!(a.text("Rogue.md").is_none() && b.text("Rogue.md").is_none());
-    // A device joining later uses the new passphrase.
     let w = folder::wrapped_key(&v.root, &v.space).unwrap();
     let recs = a.t.key_records();
-    assert!(quire_sync::keyring::join_with_passphrase(&w, &recs, "pass phrase").is_err());
+    assert!(
+        quire_sync::keyring::join_with_passphrase(&w, &recs, "pass phrase").is_err(),
+        "a device joining later needs the new passphrase"
+    );
     let joined = quire_sync::keyring::join_with_passphrase(&w, &recs, "a new pass phrase").unwrap();
     assert_eq!(joined.current(), 1);
     let mut n = v.device("new");
@@ -480,7 +455,6 @@ fn a_removal_cut_short_is_picked_up_on_the_next_pass() {
     for d in [&mut a, &mut b] {
         assert!(d.refresh(&v.space).is_none());
     }
-    // The record is written, then the app stops before keeping the new key.
     let removal = Removal {
         space: &v.space,
         me: &a.id,
@@ -496,13 +470,10 @@ fn a_removal_cut_short_is_picked_up_on_the_next_pass() {
     };
     let done = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     assert_eq!(a.keys.current(), 0, "not kept yet");
-    // Next start: the record is found and taken, by the maker too.
     assert!(a.refresh(&v.space).is_none());
     assert!(b.refresh(&v.space).is_none());
     assert_eq!(a.keys.raw(1).unwrap().as_bytes(), done.key.as_bytes());
     assert_eq!(b.keys.raw(1).unwrap().as_bytes(), done.key.as_bytes());
-    // A record whose file is cut short (a crash while writing; a sync tool
-    // mid-copy) is ignored, not half-used.
     let dir = v.root.join(&v.space.0).join("keys");
     let f = fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
     let whole = fs::read(&f).unwrap();
@@ -520,7 +491,6 @@ fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
         a.write("N.md", &format!("version {i}\n"));
         a.sync();
     }
-    // The second revision's line is damaged for good.
     let seg = walk(&v.root.join(&v.space.0).join("devices").join(&a.id.0)).pop().unwrap();
     let text = fs::read_to_string(&seg).unwrap();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -529,11 +499,10 @@ fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
     let mut b = v.device("b");
     b.sync();
     assert_eq!(b.text("N.md").unwrap(), "version 3\n");
-    // And editing it from there works for both.
     b.write("N.md", "version 3\nfrom b\n");
     b.sync();
     a.sync();
-    assert_eq!(a.text("N.md").unwrap(), "version 3\nfrom b\n");
+    assert_eq!(a.text("N.md").unwrap(), "version 3\nfrom b\n", "the recovered note can be edited on both devices");
 }
 
 #[test]
@@ -563,9 +532,6 @@ fn seg_dir(v: &Vault, d: &DeviceId) -> PathBuf {
     v.root.join(&v.space.0).join("devices").join(&d.0)
 }
 
-/// Data review #1: a sync tool delivered a lane's later log files before
-/// its first. Compaction waits for it instead of cutting past lines it
-/// never read; once it arrives, nothing is lost.
 #[test]
 fn compaction_waits_for_a_lanes_earlier_log_files() {
     let v = Vault::new(folder::LEVEL_HARDENED);
@@ -610,8 +576,6 @@ fn compaction_waits_for_a_lanes_earlier_log_files() {
     assert_eq!(c.text("Other.md").unwrap(), "another note\n");
 }
 
-/// Data review #7: a note whose first revision is lost for good still
-/// shows, from the oldest revision its later ones name.
 #[test]
 fn a_note_whose_first_revision_is_lost_still_shows() {
     let v = Vault::new(folder::LEVEL_HARDENED);
@@ -627,7 +591,6 @@ fn a_note_whose_first_revision_is_lost_still_shows() {
     let mut b = v.device("b");
     b.sync();
     assert_eq!(b.text("N.md").unwrap(), "version 3\n");
-    // A starts again (its open index still points into the old file).
     a.t = FolderTransport::new(&v.root, &v.space, a.id.clone(), None).with_keys(a.keys.clone()).with_settle(0);
     a.write("N.md", "version 4\n");
     a.sync();
@@ -638,8 +601,6 @@ fn a_note_whose_first_revision_is_lost_still_shows() {
     assert_eq!(b.text("N.md").unwrap(), "version 4\n");
 }
 
-/// Data review #1 (engine side): a note whose every revision is gone for
-/// good is sent again as a new first revision; the pass goes on.
 #[test]
 fn a_note_whose_revisions_are_all_lost_is_sent_again() {
     let v = Vault::new(folder::LEVEL_HARDENED);

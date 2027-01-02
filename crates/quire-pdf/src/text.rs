@@ -138,7 +138,8 @@ pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, PdfError>
 
 impl PdfDoc {
     pub fn open(bytes: Vec<u8>) -> Result<Self, PdfError> {
-        if !bytes.starts_with(HEADER) && !bytes.get(..HEADER_WITHIN).is_some_and(|h| h.windows(HEADER.len()).any(|w| w == HEADER)) {
+        let start = &bytes[..bytes.len().min(HEADER_WITHIN)];
+        if !start.windows(HEADER.len()).any(|w| w == HEADER) {
             return Err(PdfError::Unreadable("not a PDF file".into()));
         }
         let pdf = guard("Opening the PDF", || Pdf::new(bytes))?.map_err(|e| {

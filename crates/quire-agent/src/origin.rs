@@ -283,6 +283,10 @@ fn are_alike(a: &[String], b: &[String]) -> bool {
     compared_with > 0 && shared as f64 / compared_with as f64 >= MIN_SHARED_WORDS
 }
 
+pub fn has_a_statement_with(text: &str, words: &str) -> bool {
+    statements(text).iter().any(|s| overlaps(&s.text, words))
+}
+
 fn overlaps(a: &str, b: &str) -> bool {
     let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let (a, b) = (squeeze(a), squeeze(b));

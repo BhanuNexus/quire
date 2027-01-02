@@ -140,7 +140,7 @@ mod remote {
     const BOUNDARY_SALT: u64 = 0x5157_4952_4551_5549;
 
     fn agent(timeout: Duration) -> ureq::Agent {
-        quire_base::net::agent("llm", Timeouts::total(timeout), Redirects::Follow(10))
+        quire_base::net::agent("llm", Timeouts::total(timeout), Redirects::Refuse)
     }
 
     fn agent_for_long_replies() -> ureq::Agent {
@@ -150,11 +150,12 @@ mod remote {
             per_read: Some(GIVE_UP_ON_A_QUIET_SERVER),
             total: None,
         };
-        quire_base::net::agent("llm", timeouts, Redirects::Follow(10))
+        quire_base::net::agent("llm", timeouts, Redirects::Refuse)
     }
 
     fn err_from(status: u16, body: &Value) -> LlmError {
-        let msg = body["error"]["message"].as_str().or_else(|| body["error"].as_str()).unwrap_or("request failed");
+        let without_a_reason = if (300..400).contains(&status) { "the address has moved, change it in Settings" } else { "request failed" };
+        let msg = body["error"]["message"].as_str().or_else(|| body["error"].as_str()).unwrap_or(without_a_reason);
         LlmError::Request(format!("HTTP {status}: {msg}"))
     }
 

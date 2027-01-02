@@ -23,6 +23,7 @@ enum Reply {
     Sse(&'static str),
     Json(u16, String),
     StallAfter { sse: &'static str, events: usize },
+    RedirectTo(String),
 }
 
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
@@ -67,6 +68,9 @@ fn server(replies: Vec<Reply>) -> (String, mpsc::Receiver<(String, String, Value
                         text.len()
                     );
                 }
+                Reply::RedirectTo(elsewhere) => {
+                    let _ = write!(s, "HTTP/1.1 307 X\r\nlocation: {elsewhere}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                }
                 Reply::StallAfter { sse: text, events: n } => {
                     let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n");
                     for chunk in text.split_inclusive("\n\n").take(n) {
@@ -107,6 +111,24 @@ fn run(m: &dyn ChatModel, req: &ChatRequest) -> (Vec<ChatEvent>, Result<(), LlmE
     let mut events = Vec::new();
     let r = m.chat(req, &CancelFlag::new(), &mut |e| events.push(e));
     (events, r)
+}
+
+#[test]
+fn a_redirect_never_carries_the_key_to_another_host() {
+    let (elsewhere, seen_elsewhere) = server(vec![Reply::Sse(include_str!("fixtures/anthropic-tools.sse"))]);
+    let (addr, _seen) = server(vec![Reply::RedirectTo(elsewhere)]);
+    let m = AnthropicModel::new("sk-ant-test", "claude-sonnet-5-5").with_base_url(&addr);
+    let req = ChatRequest {
+        system: String::new(),
+        messages: vec![ChatMessage::user("hello")],
+        tools: Vec::new(),
+        max_tokens: 10,
+        temperature: 0.0,
+        json: false,
+    };
+    let (events, r) = run(&m, &req);
+    assert!(events.is_empty() && r.unwrap_err().to_string().contains("the address has moved"));
+    assert!(seen_elsewhere.try_recv().is_err());
 }
 
 #[test]

@@ -1,15 +1,14 @@
 [comment_lines_allowed]
 ".cargo" = 11
 ".config" = 9
-".github" = 338
+".github" = 337
 "apps/quire-cli" = 66
-"apps/quire-desktop" = 2824
+"apps/quire-desktop" = 2823
 "crates/quire-agent" = 1630
 "crates/quire-app" = 5938
 "crates/quire-assistant" = 73
 "crates/quire-mcp" = 1680
-"crates/quire-sync" = 2505
-"crates/quire-vault" = 1549
+"crates/quire-sync" = 116
 fuzz = 24
 packaging = 433
 "top level" = 147

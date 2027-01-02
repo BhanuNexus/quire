@@ -27,14 +27,7 @@ Linux needs the usual X11/Wayland and OpenGL libraries (`libxkbcommon`, Mesa). I
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p quire-desktop -p quire-cli --no-default-features --all-targets --locked -- -D warnings   # Quire Lite
-cargo test --workspace --locked
-cargo test -p quire-desktop -p quire-cli --no-default-features --locked                                  # Quire Lite
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo xtask comments # no new code comments
-cargo deny check     # licences and advisories (cargo install cargo-deny)
-typos                # spelling (cargo install typos-cli, or pip install typos)
+cargo xtask gate    # lints, tests, docs, licences and spelling, on the crates your branch changes
 ```
 
 With `CI` set in the environment (some packaging and CI systems set it), the real S3 and WebDAV sync test fails instead of skipping: set `QUIRE_SYNC_REAL_SERVERS=skip` to skip it, as Quire's own CI does.

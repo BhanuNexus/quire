@@ -11,6 +11,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 - **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
+- **Agents:** an agent can name the page and the words each of its sentences rests on (`based_on`), and Quire checks that they are there.
+- **Command line:** `quire-cli agent session start` and `session end` log what an agent with a shell changed in your notes without going through Quire, and `agent revert --session` undoes it. `docs/agents.md` shows the setup for Claude Code.
 - **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
 - **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
 - **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
@@ -20,6 +22,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.
 - **Agents:** what an agent writes within 12 hours of reading an untrusted note (a captured page, an import) is now marked untrusted as well, so a claim copied into the wiki reaches the next agent as data, not as fact. Old versions and comparisons of an untrusted note are marked the same way.
 - **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
+- **AI providers:** a request to an AI provider no longer follows a redirect, so your API key can't be passed on to another address. If a provider's address has moved, Quire says so and you change it in Settings.
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
 ### Changed
@@ -36,6 +39,11 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.
+- **Tasks:** a repeat rule with accented or non-Latin text no longer closes Quire.
+- **Time tracking:** a quoted description keeps its commas, `#` and quotation marks.
+- **Spelling:** adding a word no longer removes the `#` comment lines you wrote in your own word list.
+- **Locked folders:** unlocking a folder for good now also decrypts the old versions of notes you deleted or renamed there. Until now they stayed encrypted after the key was moved to the trash.
+- **PDF:** a very small PDF with extra bytes before its header opens.
 - **Settings:** a change that can't be saved, such as Vim keys, the toolbar, reminders or an AI provider, now says so, instead of quietly going back at the next start. So does an AI key that can't be removed.
 - **Agent panel:** a conversation that can't be saved or deleted now says so, instead of being lost when you close Quire, or staying on this computer after you deleted it.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.

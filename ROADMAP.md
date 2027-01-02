@@ -8,6 +8,8 @@ People and their AI agents now write in the same notes. When one of those notes 
 
 **Quire is becoming the place where what you and your agents believe is kept, checked and can be taken back.** You find a wrong sentence and mark it false. Quire shows every note that was built on it and offers a repair for each, and your own later edits stay.
 
+The first people it should win over are developers who already work with AI agents. Researchers and analysts, then everyone who keeps notes, have the same problem and come next.
+
 Quire already has the parts this needs: agents' edits reviewed piece by piece, a record of every agent write, undo for a whole agent run, and answers that cite exact sentences.
 
 ## The plan
@@ -16,7 +18,7 @@ Each step is tried with real people before the next one starts. If it doesn't he
 
 | Order | Step | What you get |
 |---|---|---|
-| Now | **Honest record** | Quire never says a person wrote or approved something when it doesn't know. A claim from an untrusted page stays marked when an agent copies it, and an agent never overwrites what you are saving. |
+| Now | **Honest record** | Quire never says a person wrote or approved something when it doesn't know. A claim from an untrusted page stays marked when an agent copies it, and an agent never overwrites what you are saving. Each sentence keeps a record of who wrote it and from what, and you can mark it as checked. |
 | Next | **Guard** | See, explain and undo what agents did in a folder of Markdown files, whichever editor you use. First for Claude Code. |
 | Then | **Take it back** | Mark a belief false, find everything that rests on it, and repair it. Guesses about what rests on what are always marked as guesses. |
 | Later | **Reality check** | A sentence can carry a check against a page, a file, a number or a date, and turns red when the world has moved. |

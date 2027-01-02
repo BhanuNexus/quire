@@ -1,23 +1,24 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The HTTP underneath the S3 and WebDAV stores: ureq with rustls and the
-//! system's certificates, no redirects, bounded replies, and retries with
-//! backoff for the failures worth retrying.
 
 use std::time::Duration;
 
 use super::StoreError;
 
-/// A reply, read whole (bounded by the caller's limit).
 #[derive(Debug, Clone)]
 pub struct Reply {
     pub status: u16,
-    /// Lower-case names.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 impl Reply {
+    fn is_worth_a_retry(&self) -> bool {
+        const TOO_MANY_REQUESTS: u16 = 429;
+        const NOT_IMPLEMENTED: u16 = 501;
+        self.status == TOO_MANY_REQUESTS || (500..600).contains(&self.status) && self.status != NOT_IMPLEMENTED
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
@@ -27,20 +28,15 @@ impl Reply {
     }
 }
 
-/// How often and how patiently a request is retried.
 #[derive(Debug, Clone, Copy)]
 pub struct Retry {
-    /// Tries in all (at least 1).
     pub attempts: u32,
-    /// The first wait; it doubles each time, with jitter.
     pub base: Duration,
-    /// The longest wait, also for a server's `Retry-After`.
     pub cap: Duration,
 }
 
 impl Retry {
     pub const DEFAULT: Self = Self { attempts: 4, base: Duration::from_millis(400), cap: Duration::from_secs(8) };
-    /// For tests: fast.
     pub const QUICK: Self = Self { attempts: 3, base: Duration::from_millis(5), cap: Duration::from_millis(20) };
 
     fn wait(&self, attempt: u32, retry_after: Option<Duration>) -> Duration {
@@ -52,19 +48,26 @@ impl Retry {
     }
 }
 
-/// One HTTP connection pool for one store.
 #[derive(Debug, Clone)]
 pub struct Http {
     agent: ureq::Agent,
     pub retry: Retry,
 }
 
-/// `https://`, or `http://` to this computer only, unless the person asked
-/// for plain HTTP on their network (a NAS, `rclone serve`).
-///
-/// An address with a user or password in it (`https://user:pass@host/`) is
-/// refused, and never echoed: those go in their own fields, which are kept
-/// in the keychain rather than in `config.json` or status lines.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    Https,
+    PlainHttp,
+}
+
+impl Scheme {
+    pub fn of(uri: &ureq::http::Uri) -> Self {
+        if uri.scheme_str() == Some("http") { Self::PlainHttp } else { Self::Https }
+    }
+}
+
 pub fn check_scheme(url: &str, allow_http: bool) -> Result<(), StoreError> {
     if has_userinfo(url) {
         return Err(StoreError::Config(
@@ -90,36 +93,26 @@ pub fn check_scheme(url: &str, allow_http: bool) -> Result<(), StoreError> {
     }
 }
 
-/// Whether the authority of `url` has a `user[:password]@` part.
 pub fn has_userinfo(url: &str) -> bool {
     let rest = url.trim().split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'))
 }
 
 impl Http {
-    /// `plain_http`: the store's address is `http://` (this computer, or a
-    /// host on the person's network). Then no proxy from the environment
-    /// (`HTTP_PROXY`, `ALL_PROXY`) is used: a proxy would carry the login
-    /// and the requests in the clear past the one hop the person allowed.
-    /// `https://` goes through such a proxy as usual (TLS end to end).
-    pub fn new(timeout: Duration, plain_http: bool) -> Self {
-        let timeouts = quire_base::net::Timeouts { total: Some(timeout), connect: Some(Duration::from_secs(15)), ..Default::default() };
-        // Redirects aren't followed: a store that sends Quire elsewhere
-        // could send signed requests or a password to another host.
+    pub fn new(timeout: Duration, scheme: Scheme) -> Self {
+        let timeouts = quire_base::net::Timeouts { total: Some(timeout), connect: Some(CONNECT_TIMEOUT), ..Default::default() };
         let mut config = quire_base::net::config("", timeouts, quire_base::net::Redirects::Refuse).allow_non_standard_methods(true);
-        if plain_http {
+        if scheme == Scheme::PlainHttp {
             config = config.proxy(None);
         }
         let agent = config.build().into();
         Self { agent, retry: Retry::DEFAULT }
     }
 
-    /// Whether requests go through a proxy.
     pub fn proxied(&self) -> bool {
         self.agent.config().proxy().is_some()
     }
 
-    /// One request, without retries. `limit` bounds the reply's body.
     pub fn once(&self, method: &str, url: &str, headers: &[(String, String)], body: &[u8], limit: u64) -> Result<Reply, StoreError> {
         let mut b = ureq::http::Request::builder().method(method).uri(url);
         for (k, v) in headers {
@@ -151,9 +144,6 @@ impl Http {
         Ok(reply)
     }
 
-    /// [`Self::once`], again after a pause when the network failed or the
-    /// server was busy (5xx, 429). `build` makes each try's headers (a
-    /// signature has the time in it).
     pub fn send(
         &self,
         method: &str,
@@ -167,7 +157,7 @@ impl Http {
             let r = self.once(method, url, &build(), body, limit);
             attempt += 1;
             let retry_after = match &r {
-                Ok(reply) if reply.status == 429 || (500..600).contains(&reply.status) && reply.status != 501 => {
+                Ok(reply) if reply.is_worth_a_retry() => {
                     Some(reply.header("retry-after").and_then(|s| s.trim().parse::<u64>().ok()).map(Duration::from_secs))
                 }
                 Err(StoreError::Offline(_)) => Some(None),
@@ -181,7 +171,6 @@ impl Http {
     }
 }
 
-/// `example.com` from `https://example.com/x`.
 pub fn host_of(url: &str) -> Option<String> {
     url.parse::<ureq::http::Uri>().ok().and_then(|u| u.host().map(str::to_string))
 }
@@ -196,14 +185,11 @@ fn net_error(e: &ureq::Error) -> StoreError {
     }
 }
 
-/// `Sun, 06 Nov 1994 08:49:37 GMT` → seconds from now (positive: the
-/// server is ahead). For the clock-skew check.
 pub fn skew_secs(date: &str) -> Option<i64> {
     let then = quire_base::dates::parse_rfc2822(date.trim()).ok()?;
     Some(quire_base::dates::ms_at_offset(then, 0)?.div_euclid(1000) - quire_base::time::now_ms().div_euclid(1000))
 }
 
-/// What a clock that's this far off means for the person.
 pub fn skew_message(secs: i64) -> String {
     let mins = (secs.abs() + 30) / 60;
     format!(
@@ -240,9 +226,8 @@ mod tests {
 
     #[test]
     fn plain_http_never_goes_through_an_environment_proxy() {
-        let plain = Http::new(Duration::from_secs(5), true);
+        let plain = Http::new(Duration::from_secs(5), Scheme::PlainHttp);
         assert!(plain.agent.config().proxy().is_none());
-        // Through the stores: an http:// address gets such an agent.
         let creds =
             super::super::S3Credentials { access_key: "a".into(), secret_key: zeroize::Zeroizing::new("b".into()), session_token: None };
         let cfg = |endpoint: &str| super::super::S3Config {
