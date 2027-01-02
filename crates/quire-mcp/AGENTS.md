@@ -52,6 +52,8 @@ Edition: both (P5). HTTP servers (`axum`, `tokio`) are allowed here by `deny.tom
 - A read tool: `tools/read/<name>.rs` with `pub(super) fn register() -> Box<dyn Tool>` (spec and handler together), listed in
   `tools_before_canvas()` in `tools/read/mod.rs`. A write tool: `tools/write/<name>.rs`, listed in `write::tools()`.
   Canvas and link tools: `tools/canvas.rs`, `tools/links.rs`. Add the name to the order test in `tools/mod.rs`.
+- The server core: `server.rs` (messages and answers), `server/caller.rs` (who calls and what they may do),
+  `server/freshness.rs` (the watcher, the index, the PDF pass).
 - Set `Access` and the matching `Annotations` constant (`READ`, `WRITE`, `CREATE`, ...). Tell agents about it: `skills/quire/SKILL.md`,
   `docs/agents.md`, `instructions.rs`. The protocol and its eras: `protocol.rs`; HTTP, tokens and consent: `http/`, `tokens.rs`, `consent.rs`.
 

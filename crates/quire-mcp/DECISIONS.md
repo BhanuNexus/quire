@@ -28,7 +28,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - After a refresh the family's old access tokens work until they expire, at most an hour. [review only]
 - A refresh can narrow the scopes, never widen them, and a token works only for the endpoint and the client it was issued to. [test] `oauth_tokens_are_bound_rotate_and_detect_replay`
 
-## Who is calling (`server.rs`)
+## Who is calling (`server/caller.rs`)
 - There is one `AgentStore` per actor and cap, so one caller's grant never reaches another. [review only]
 - A stdio client without `--client` names itself. That name is fixed at its first request, so it can't get a new rate limit or another client's ledger by renaming itself, and its actor id ends in `?`, so it is never a verified client's id. [test] `an_unverified_client_keeps_its_first_name`
 - The handshake doesn't fix the name: a bare `server/discover` would make every later request `mcp:unknown?` and escape the `[clients]` entry of the name the client reports. [test] `a_bare_discover_does_not_fix_the_client_as_unknown`

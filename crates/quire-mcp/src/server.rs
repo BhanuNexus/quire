@@ -1,35 +1,38 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+mod caller;
+mod freshness;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use quire_agent::{Actor, AgentStore, ClientInfo, Clock, DeviceInfo, Mode, SystemClock, Via};
+use quire_agent::{Actor, AgentStore, ClientInfo, Clock, DeviceInfo, Mode, SystemClock};
 use quire_app::index::IndexService;
 use quire_app::intel::chat::{CancelFlag, ChatModel};
 use quire_app::pdf_state::PdfIndexing;
-use quire_app::vault::{ContentHash, NotePath, Vault, VaultEvent, VaultWatcher};
+use quire_app::vault::{ContentHash, Vault, VaultEvent, VaultWatcher};
 use serde_json::{Value, json};
 
 use crate::instructions;
 use crate::mrtr::Sealer;
-use crate::protocol::{self, Era, LEGACY, META_CLIENT_CAPS, META_CLIENT_INFO, MODERN, SUPPORTED, code};
+use crate::protocol::{self, Era, LEGACY, MODERN, SUPPORTED, code};
 use crate::resources::{self, PromptDef, ReadCx, ReadError};
 use crate::served::ServedCache;
 use crate::subs::{Filter, Sink, Subscriptions, UriVisibility};
 use crate::tokens::TokenGrant;
 use crate::tools::{CallExt, Grant, ToolCx, ToolOutput, ToolRegistry};
 
+pub use caller::client_actor_id;
+use caller::{ReportedName, client_info};
+
 const TOOLS_TTL_MS: u64 = 300_000;
 const DISCOVER_TTL_MS: u64 = 60_000;
 const PUMP_EVERY: Duration = Duration::from_millis(150);
 const POLICY_CHECKED_EVERY_TICKS: u32 = 12;
-const MAX_CLIENT_NAME_CHARS: usize = 80;
-const MAX_CLIENT_VERSION_CHARS: usize = 40;
-const MAX_TRACE_CHARS: usize = 128;
 const EPOCH_NEVER_BOUND: u64 = u64::MAX;
 
 #[derive(Clone)]
@@ -117,12 +120,6 @@ pub enum Reply {
 enum IndexOwner {
     Server,
     Workspace,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReportedName {
-    FixFromNowOn,
-    OnlyForThisRequest,
 }
 
 pub(crate) struct Core {
@@ -226,16 +223,6 @@ impl Server {
         s
     }
 
-    fn index_pdfs(&self) {
-        let weak: Weak<Core> = Arc::downgrade(&self.core);
-        quire_app::pdf_state::index_pdfs_in_background(self.core.vault.clone(), Arc::clone(&self.core.pdf_indexing), move |text| {
-            let Some(core) = weak.upgrade() else { return false };
-            core.index.upsert_attachment(text);
-            core.index.flush();
-            true
-        });
-    }
-
     pub fn pdf_indexing(&self) -> Option<(usize, usize)> {
         self.core.pdf_indexing.in_progress()
     }
@@ -330,27 +317,6 @@ impl Server {
     }
 }
 
-pub fn client_actor_id(key: &str) -> Result<String, String> {
-    let (prefix, bare) = match key.split_once(':') {
-        Some((p @ ("acp" | "mcp"), b)) => (p, b),
-        Some(_) => ("", ""),
-        None => ("mcp", key),
-    };
-    if bare.is_empty() || !bare.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        return Err(format!("--client takes a short key like claude-code (or acp:claude-code), not “{key}”"));
-    }
-    Ok(format!("{prefix}:{bare}"))
-}
-
-fn client_info(v: Option<&Value>) -> Option<ClientInfo> {
-    let c = v?;
-    Some(ClientInfo {
-        name: c.get("name")?.as_str()?.chars().take(MAX_CLIENT_NAME_CHARS).collect(),
-        version: c.get("version").and_then(Value::as_str).unwrap_or_default().chars().take(MAX_CLIENT_VERSION_CHARS).collect(),
-        self_reported: true,
-    })
-}
-
 fn rpc_error(id: Value, err: Value) -> Value {
     let mut m = serde_json::Map::new();
     m.insert("jsonrpc".into(), "2.0".into());
@@ -368,174 +334,6 @@ fn rpc_result(id: Value, result: Value) -> Value {
 }
 
 impl Core {
-    fn refresh(&self) {
-        let guard = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(w) = guard.as_ref() else { return };
-        let events: Vec<VaultEvent> = w.events.try_iter().collect();
-        drop(guard);
-        self.take_events(events);
-    }
-
-    fn take_events(&self, events: Vec<VaultEvent>) {
-        let epoch = match &self.shared_index_folder {
-            Some(r) => match self.index.bound_to(r) {
-                Some(e) => Some(e),
-                None => return,
-            },
-            None => None,
-        };
-        let mut changed = false;
-        let mut list_changed: Vec<String> = Vec::new();
-        let now = Instant::now();
-        for ev in events {
-            changed = true;
-            match ev.regular(&self.vault) {
-                VaultEvent::Changed(p) => {
-                    match self.vault.read_regular(&p) {
-                        Ok(Some(src)) => {
-                            if self.index.read().get(&p).is_none() {
-                                list_changed.push(resources::uri_for_path(&p));
-                            }
-                            self.index.upsert_bound(p.clone(), src, epoch);
-                        }
-                        Ok(None) => {
-                            self.index.remove_bound(p.clone(), epoch);
-                            list_changed.push(resources::uri_for_path(&p));
-                        }
-                        Err(_) => {}
-                    }
-                    self.note_changed(&p, now);
-                }
-                VaultEvent::Removed(p) => {
-                    self.index.remove_bound(p.clone(), epoch);
-                    list_changed.push(resources::uri_for_path(&p));
-                    self.note_changed(&p, now);
-                }
-                VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-                    if self.shared_index_folder.is_none() {
-                        quire_app::pdf_state::pdf_changed(&self.vault, &self.index, &p);
-                    }
-                    self.subs.changed(&resources::uri_for_path(&p), now);
-                }
-            }
-        }
-        if changed {
-            self.index.flush();
-        }
-        if !list_changed.is_empty() {
-            self.subs.resources_list_changed(&list_changed);
-        }
-    }
-
-    fn note_changed(&self, p: &NotePath, now: Instant) {
-        self.subs.changed(&resources::uri_for_path(p), now);
-        let lower = p.as_str().to_lowercase();
-        if lower == "wiki/index.md" || !lower.contains('/') {
-            self.subs.changed("quire://vault/index", now);
-        }
-        if lower == "agents.md" || lower == "claude.md" {
-            self.subs.changed("quire://vault/instructions", now);
-        }
-    }
-
-    pub(crate) fn refusal(&self) -> Option<String> {
-        let id = self.config.client_key.as_deref().map(|k| client_actor_id(k).unwrap_or_else(|_| format!("mcp:{k}")));
-        let store = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
-        if let Some(d) = &self.config.state_dir {
-            store.set_state_dir(Some(d.clone()));
-        }
-        store.refused(id.as_deref().unwrap_or(""))
-    }
-
-    fn policy_changed(&self) -> bool {
-        let text = self.vault.storage().read(&NotePath::new(quire_agent::policy::POLICY_PATH)).unwrap_or_default();
-        let h = ContentHash::of(&text);
-        let mut last = self.policy_hash.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = last.as_ref().is_some_and(|l| *l != h);
-        *last = Some(h);
-        changed
-    }
-
-    fn grant(&self, conn: &Conn) -> Grant {
-        match &conn.principal {
-            Principal::Stdio => Grant::stdio(self.config.allow_write && !self.config.read_only),
-            Principal::Token(t) if self.config.read_only => Grant { write: false, network: false, ..t.scopes.grant() },
-            Principal::Token(t) => t.scopes.grant(),
-        }
-    }
-
-    fn cap(&self, conn: &Conn) -> Option<Mode> {
-        match &conn.principal {
-            Principal::Stdio => (!self.config.allow_write || self.config.read_only).then_some(Mode::Read),
-            Principal::Token(_) if self.config.read_only => Some(Mode::Read),
-            Principal::Token(t) => t.scopes.cap(),
-        }
-    }
-
-    fn actor(&self, conn: &Conn, params: &Value) -> Actor {
-        self.actor_as(conn, params, ReportedName::FixFromNowOn)
-    }
-
-    fn actor_as(&self, conn: &Conn, params: &Value, reported: ReportedName) -> Actor {
-        let meta = params.get("_meta");
-        let mut client =
-            client_info(meta.and_then(|m| m.get(META_CLIENT_INFO).or_else(|| m.get("clientInfo")))).or_else(|| conn.client.clone());
-        let mut a = match &conn.principal {
-            Principal::Stdio => {
-                if let Some(key) = &self.config.client_key {
-                    let label = client.as_ref().map_or_else(|| key.clone(), |c| c.name.clone());
-                    let id = client_actor_id(key).unwrap_or_else(|_| format!("mcp:{key}"));
-                    Actor::agent(id, label, Via::McpStdio, &self.device.id)
-                } else {
-                    let mut pinned = self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner);
-                    client = match pinned.get(&conn.id) {
-                        Some(first) => first.clone(),
-                        None if reported == ReportedName::FixFromNowOn => pinned.entry(conn.id).or_insert_with(|| client.take()).clone(),
-                        None => client.take(),
-                    };
-                    drop(pinned);
-                    let name = client.as_ref().map_or_else(|| "unknown".to_string(), |c| c.name.clone());
-                    let key: String = name
-                        .to_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
-                        .collect();
-                    Actor::unverified_agent(&format!("mcp:{key}"), name, Via::McpStdio, &self.device.id)
-                }
-            }
-            Principal::Token(t) => {
-                let label = client.as_ref().map_or_else(|| t.label.clone(), |c| c.name.clone());
-                Actor::agent(t.actor_id.clone(), label, Via::McpHttp, &self.device.id)
-            }
-        };
-        a.client = client;
-        a.trace = meta.and_then(|m| m.get("traceparent")).and_then(Value::as_str).map(|s| s.chars().take(MAX_TRACE_CHARS).collect());
-        a
-    }
-
-    fn visibility(&self, conn: &Conn, params: &Value) -> UriVisibility {
-        let actor = self.actor(conn, params);
-        let store = self.store(&actor, self.cap(conn));
-        UriVisibility(Arc::new(move |uri: &str| resources::uri_visible(&store, &actor, uri)))
-    }
-
-    fn store(&self, actor: &Actor, cap: Option<Mode>) -> AgentStore {
-        let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
-        stores
-            .entry((actor.id.clone(), cap))
-            .or_insert_with(|| {
-                let s = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
-                if let Some(d) = &self.config.state_dir {
-                    s.set_state_dir(Some(d.clone()));
-                }
-                if let Some(c) = cap {
-                    s.set_cap(&actor.id, c);
-                }
-                s
-            })
-            .clone()
-    }
-
     fn instructions(&self, conn: &Conn, params: &Value) -> String {
         let grant = self.grant(conn);
         let actor = self.actor_as(conn, params, ReportedName::OnlyForThisRequest);
@@ -551,23 +349,6 @@ impl Core {
             write!(s, "\n\nVault instructions ({path}):\n{text}").expect("a String takes any text");
         }
         s
-    }
-
-    fn visible_notes(&self, store: &AgentStore, actor: &Actor) -> usize {
-        let (paths, folders) = {
-            let ix = self.index.read();
-            let paths: Vec<NotePath> = ix.records().map(|r| r.path.clone()).collect();
-            let mut folders: Vec<String> = paths.iter().filter_map(|p| p.as_str().rsplit_once('/').map(|(f, _)| f.to_string())).collect();
-            folders.sort_unstable();
-            folders.dedup();
-            (paths, folders)
-        };
-        let vis = store.visibility(actor, folders.iter().map(String::as_str));
-        if !vis.needs_tags() {
-            return paths.iter().filter(|p| vis.allows_with_tags(p, &[])).count();
-        }
-        let tagged: Vec<(NotePath, Vec<String>)> = self.index.read().records().map(|r| (r.path.clone(), r.tags.clone())).collect();
-        tagged.iter().filter(|(p, tags)| vis.allows_with_tags(p, tags)).count()
     }
 
     fn capabilities() -> Value {
@@ -769,19 +550,6 @@ impl Core {
             })
             .collect();
         json!({ "tools": tools })
-    }
-
-    fn approve_in_client(&self, era: &Era, store: &AgentStore, actor: &Actor, params: &Value, conn: &Conn) -> bool {
-        if !era.is_modern() || actor.unverified {
-            return false;
-        }
-        let caps = params.get("_meta").and_then(|m| m.get(META_CLIENT_CAPS)).unwrap_or(&conn.client_caps);
-        if caps.get("elicitation").is_none() {
-            return false;
-        }
-        let text = self.vault.storage().read(&NotePath::new(quire_agent::policy::POLICY_PATH)).unwrap_or_default();
-        instructions::approved_value(self.config.state_dir.as_deref(), "approved_policy", &ContentHash::of(&text))
-            && store.policy().clients.get(&actor.id).is_some_and(|c| c.approve_in_client)
     }
 
     fn denied_message(&self, conn: &Conn, name: &str, access: crate::tools::Access, grant: Grant) -> String {

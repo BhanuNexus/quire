@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use quire_agent::{FixedClock, LedgerQuery, Op, ProposalFilter, Provenance};
+use quire_agent::{FixedClock, LedgerQuery, Op, ProposalFilter, Provenance, Via};
 use quire_app::vault::NotePath;
 
 use super::*;
+use crate::protocol::{META_CLIENT_CAPS, META_CLIENT_INFO};
 
 pub(crate) fn vault() -> Vault {
     Vault::in_memory(&[
