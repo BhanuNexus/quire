@@ -127,8 +127,7 @@ fn a_locked_folder_whose_key_file_is_missing_stays_locked_for_tag_and_property_c
         &[("QUIRE_LOCK_PASSPHRASE", "correct horse battery")],
     );
     assert!(o.status.success(), "{}", text(&o));
-    let a_sync_client_removes_the_key_file = std::fs::remove_file(vault.join("Daily/quire-lock.json"));
-    a_sync_client_removes_the_key_file.unwrap();
+    std::fs::remove_file(vault.join("Daily/quire-lock.json")).expect("a sync client removed the key file");
     let plain = "---\ntags: [x]\nstatus: open\n---\nD3-PLAIN note\n";
     std::fs::write(vault.join("Daily/New.md"), plain).unwrap();
 

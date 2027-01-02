@@ -716,7 +716,7 @@ fn mcp_suite(runs: usize) {
     emit("mcp", "ask_keyword_p95_ms", ask);
     mcp_with_a_tenth_of_the_notes_denied(&files, runs);
     for (tool, args) in listing_calls() {
-        let _the_first_call_warms_what_a_call_may_cache = mcp_call(&srv, &conn, tool, &args);
+        let _warm_up = mcp_call(&srv, &conn, tool, &args);
         storage.calls.store(0, Ordering::Relaxed);
         let _ = mcp_call(&srv, &conn, tool, &args);
         emit("mcp", &format!("{tool}_storage_calls"), storage.calls.load(Ordering::Relaxed) as f64);

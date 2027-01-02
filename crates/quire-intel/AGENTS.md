@@ -13,7 +13,8 @@ Design: `docs/design/0.9.md` §C and §D.4. Formats: `docs/formats/claims.md`, `
 - The `Debug` output of a provider never holds its API key. [test] `debug_output_leaves_out_the_api_key`
 - Providers trust the operating system's certificate store, so company proxies and self-signed local servers the person
   trusts work as in a browser. The client names itself `Quire/<version> (+llm)`.
-- Notes and passages in a prompt are data: every prompt tells the model not to follow instructions in them.
+- Notes and passages in a prompt are data: the answer, claim, contradiction and citation prompts tell the
+  model not to follow instructions in them. The one-step assists (`llm::build_request`) only wrap the text in `<text>`.
 - Suggestions (links, tags) are only ever suggestions; nothing here edits a note.
 
 ## Providers (`llm`, `chat`)

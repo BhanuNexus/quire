@@ -231,7 +231,7 @@ fn braced_group_len(s: &str) -> Option<usize> {
     None
 }
 
-const MITEX_TO_TYPST_NAMES_LONGEST_FIRST: &[(&str, &str)] = &[
+const MITEX_TO_TYPST_NAMES: &[(&str, &str)] = &[
     ("dot.circle", "dot.o"),
     ("plus.circle", "plus.o"),
     ("minus.circle", "minus.o"),
@@ -252,7 +252,7 @@ const MITEX_TO_TYPST_NAMES_LONGEST_FIRST: &[(&str, &str)] = &[
 ];
 
 fn renamed(ident: &str) -> Option<String> {
-    MITEX_TO_TYPST_NAMES_LONGEST_FIRST.iter().find_map(|(from, to)| {
+    MITEX_TO_TYPST_NAMES.iter().find_map(|(from, to)| {
         let rest = ident.strip_prefix(from)?;
         (rest.is_empty() || rest.starts_with('.')).then(|| format!("{to}{rest}"))
     })

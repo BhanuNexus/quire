@@ -160,14 +160,14 @@ fn edits_follow_excalidraws_rules() {
     ] {
         assert!(r.get(k).is_some(), "{k}");
     }
-    assert_eq!(r.str("id").unwrap().len(), ID_LEN);
+    assert_eq!(r.str("id").unwrap().len(), 21, "as long as Excalidraw's");
     assert!(r.num("seed").unwrap() >= 0.0 && r.num("seed").unwrap() < 2f64.powi(31));
     let id = d.add(r, &mut c);
     let idx = d.get(&id).unwrap().str("index").unwrap().to_string();
     assert!(idx.as_str() > "aC" && fractional::valid(&idx), "{idx}: after the last one");
     let n = fixture("Roadmap sketch.excalidraw.md");
     let tid = n.new_element("text", 0.0, 0.0, &Style::default(), &mut c).str("id").unwrap().to_string();
-    assert!(tid.len() == NOTE_TEXT_ID_LEN && tid.bytes().all(|b| b.is_ascii_alphanumeric()), "{tid}: a block reference");
+    assert!(tid.len() == 8 && tid.bytes().all(|b| b.is_ascii_alphanumeric()), "{tid}: a block reference");
     let mut without_indices = fixture("legacy.excalidraw");
     let e = without_indices.new_element("ellipse", 0.0, 0.0, &Style::default(), &mut c);
     assert!(e.get("index").is_none());

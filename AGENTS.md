@@ -96,7 +96,7 @@ Each is tagged by what enforces it: `[test]`, `[lint]` (clippy or cargo-deny; th
 
 A reader should understand a function from its name and signature, and a file from its name. `[review only]` unless tagged.
 
-- Name what a thing means in Quire, not how it works: `LEAP_SECOND`, not `SIXTY`; `notes_waiting_for_review`, not `filter_list`. Whole words, except those everyone uses (`id`, `url`, `html`). One word per idea across crates: a *vault* holds *notes*, a *folder* is never a *directory*.
+- Name what a thing means in Quire, not how it works: `LEAP_SECOND`, not `SIXTY`; `notes_waiting_for_review`, not `filter_list`. A variable's name says what it holds, not what happens around it: `reminders_lock`, not `no_one_else_shows_these_meanwhile`. Whole words, except those everyone uses (`id`, `url`, `html`). One word per idea across crates: a *vault* holds *notes*, a *folder* is never a *directory*.
 - A function does one thing at one level. If its name needs "and", or a block inside it needs explaining, split it. A function that returns `bool` reads as a yes or no question: `is_hidden`, `has_unsaved_text`.
 - No bare numbers, strings or flags that carry a meaning: a named constant, derived from other constants where it can be. Two values that mean different things get an enum or a newtype, not a `bool` or a tuple, in any function called from another module.
 - Make the wrong state impossible to build before you write a check for it, and a check before you write a warning.

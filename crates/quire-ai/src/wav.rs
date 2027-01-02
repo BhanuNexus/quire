@@ -186,7 +186,7 @@ mod tests {
         let mut b = Vec::new();
         b.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
         b.extend_from_slice(&40u32.to_le_bytes());
-        b.extend_from_slice(&FORMAT_EXTENSIBLE.to_le_bytes());
+        b.extend_from_slice(&0xFFFEu16.to_le_bytes());
         b.extend_from_slice(&2u16.to_le_bytes());
         b.extend_from_slice(&48_000u32.to_le_bytes());
         b.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
@@ -195,7 +195,7 @@ mod tests {
         b.extend_from_slice(&22u16.to_le_bytes());
         b.extend_from_slice(&32u16.to_le_bytes());
         b.extend_from_slice(&3u32.to_le_bytes());
-        b.extend_from_slice(&FORMAT_FLOAT.to_le_bytes());
+        b.extend_from_slice(&3u16.to_le_bytes());
         b.extend_from_slice(&[0; 14]);
         b.extend_from_slice(b"LIST");
         let (odd_chunk_len, padded_chunk) = (3u32, [1, 2, 3, 0]);

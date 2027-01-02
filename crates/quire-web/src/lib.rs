@@ -192,6 +192,10 @@ impl Web {
     }
 }
 
+fn may_send_a_body(web: &Web, uri: &axum::http::Uri, headers: &HeaderMap) -> bool {
+    uri.path() == "/login" || web.signed_in(headers)
+}
+
 async fn dispatch(State(web): State<Arc<Web>>, request: axum::extract::Request) -> Response {
     let (parts, body) = request.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
@@ -201,8 +205,7 @@ async fn dispatch(State(web): State<Arc<Web>>, request: axum::extract::Request) 
         return finish(Res::html(StatusCode::FORBIDDEN, html::error_page("This address isn't one Quire answers on.")));
     }
     let limit = if uri.path() == "/login" { MAX_LOGIN_FORM } else { MAX_FORM };
-    let may_send_a_body = uri.path() == "/login" || web.signed_in(&headers);
-    let form = if method == Method::POST && may_send_a_body {
+    let form = if method == Method::POST && may_send_a_body(&web, &uri, &headers) {
         let declared_length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
         let may_fit = declared_length.is_none_or(|n| usize::try_from(n).is_ok_and(|n| n <= limit));
         let body = if may_fit { axum::body::to_bytes(body, limit).await.ok() } else { None };

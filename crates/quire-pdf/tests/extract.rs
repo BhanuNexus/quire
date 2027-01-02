@@ -113,7 +113,7 @@ fn a_highlight_round_trips_through_the_note_and_re_anchors_after_a_re_save() {
 fn damaged_files_are_errors_not_crashes() {
     let mut bytes = fixture("text.pdf");
     bytes.truncate(bytes.len() / 2);
-    let _what_could_be_read_or_an_error = extract(&bytes);
+    let _result = extract(&bytes);
     assert!(PdfDoc::open(b"%PDF-1.4\n garbage".to_vec()).is_err() || extract(b"%PDF-1.4\n garbage").is_ok());
     assert!(PdfDoc::open(b"not a pdf at all".to_vec()).is_err());
 }

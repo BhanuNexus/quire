@@ -31,8 +31,9 @@ reads the vault through `quire-vault`. Designs: `docs/design/0.14-index-startup.
 - Subscribe to the manifest before reconciling, and take its changes before messages, or a save in between is lost.
   Every load scans. [test] `a_reload_scans_so_it_never_installs_an_older_record_or_drops_a_new_note`
 - After a failed scan the cache is neither read nor written. [test] `a_failed_scan_at_load_leaves_the_cache_alone`
-- An unusable index file purges the segments, since nothing says whose text they hold. Only the lock holder deletes, and the
-  lock file stays. [test] `an_unusable_index_file_purges_the_segments_at_load`, `a_reader_never_purges_the_writers_files_at_load`, `only_the_lock_holder_writes_and_another_takes_over`
+- An unusable index file purges the segments, since nothing says whose text they hold. Only the lock holder
+  deletes, except when the index file names a path in a locked folder: then any load deletes every cache file. The lock
+  file stays. [test] `an_unusable_index_file_purges_the_segments_at_load`, `a_reader_never_purges_the_writers_files_at_load`, `only_the_lock_holder_writes_and_another_takes_over`
 - A dropped row's segment is rewritten, or its text stays on disk. [test] `a_dropped_row_gets_its_segment_rewritten`
 - A reader that becomes the writer checks its rows again. [test] `a_reader_that_takes_over_rewrites_rows_whose_segment_is_gone`
 - Newer formats are left alone, with no segment written beside them. [test] `a_newer_index_file_means_no_segment_is_written`

@@ -33,7 +33,7 @@ Formats: `docs/formats/tasks.md` (task lines, task notes, `[tasks]`, the timer f
   changes. It is no secret. [test] `the_hash_in_timer_files_and_due_dates_never_changes`
 - `advance` moves one phase per call (the app calls it every second). A timer left overnight records the session that
   ended, and after a break that is long over work starts at `now`. [test] `pomodoro_cycles`
-- A task in a locked folder leaves only hashes and the note's name in the file. [test] `a_locked_task_keeps_no_words`
+- A task in a locked folder leaves no words in the file: only hashes, the note's path, the line and the block id. [test] `a_locked_task_keeps_no_words`
 
 ## `time`
 - The weekly report adds up seconds and rounds down to minutes per day, so a session over midnight on Sunday can lose a
