@@ -165,6 +165,13 @@ the client; reads link the note as a `resource_link`.
   folders, and allowed by the policy both where it is named and where it
   really is. Anything else doesn't exist for agents.
 
+### Mistaken arguments
+
+A tool refuses an argument it doesn't know, or a value of the wrong type, with
+`invalid_args`, and does nothing. Before 0.15 it went on without that
+argument, so a mistyped `folder` searched the whole vault. The message names
+the nearest argument and lists the ones the tool takes.
+
 ### How a search hit matched
 
 Each `search` hit says how it matched in `match`: `all` (every word of the
@@ -385,6 +392,24 @@ skill like that inside a vault is untrusted: agents get it inside the
 `SKILL.md`.
 
 ## The command line
+
+Any tool above works from a shell, without an MCP client:
+
+```
+quire-cli mcp tools                              the tools' names as JSON
+quire-cli mcp tools search                       one tool: what it does and its arguments
+quire-cli mcp call <vault> search '{"query": "rope undo"}'
+quire-cli mcp call <vault> create - --allow-write < note.json
+```
+
+The result is one JSON object on stdout, the same as the tool's structured
+result over MCP; `--text` prints it as text instead. A call that fails prints
+`error` (a code) and `message`, and exits with 1; a mistake in the command
+exits with 2. The vault's policy applies as it does over MCP: without
+`--allow-write` nothing can change, and with it a change outside `wiki/`
+becomes a suggestion.
+
+The other commands for agents and their changes:
 
 ```
 quire-cli agent proposals <vault> [--all]        suggestions waiting for review (--all: resolved ones too)
