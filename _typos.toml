@@ -2,6 +2,7 @@
 extend-exclude = [
   "crates/quire-spell/dictionaries/",
   "crates/quire-spell/tests/",
+  "crates/quire-mcp/src/eval/search/",
   "crates/quire-text/testdata/vim/",
   "fuzz/corpus/",
   "fuzz/artifacts/",
