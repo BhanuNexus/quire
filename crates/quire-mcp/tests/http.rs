@@ -30,7 +30,7 @@ struct Env {
     _dir: tempfile::TempDir,
 }
 
-fn start(public_url: &str) -> Env {
+fn start_beside_a_web_app(public_url: &str) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::in_memory(&[
         ("Rope Notes.md", "# Rope Notes\n## Undo\nRopes make undo cheap because subtrees are shared.\n"),
@@ -124,12 +124,12 @@ fn mcp(env: &Env, token: &str, method: &str, name: Option<&str>, params: &Value)
 
 #[test]
 fn requests_are_authenticated_and_validated() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     let url = format!("{}/mcp", env.base);
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let auth = format!("Bearer {token}");
     let r = post(&url, &[ACCEPT], &modern("tools/list", &json!({})));
-    assert_eq!(r.status, 401);
+    assert_eq!(r.status, 401, "no token");
     let www = r.header("www-authenticate").unwrap();
     assert!(
         www.contains(&format!("resource_metadata=\"{}/.well-known/oauth-protected-resource\"", env.base))
@@ -144,44 +144,48 @@ fn requests_are_authenticated_and_validated() {
         r.json()["result"]["tools"].as_array().unwrap().iter().all(|t| t["annotations"]["readOnlyHint"] == true),
         "read scope: read tools"
     );
-    let base_h = |extra: &[(&'static str, &'static str)]| {
+    let with_token = |extra: &[(&'static str, &'static str)]| {
         let mut h = vec![ACCEPT, ("Authorization", auth.as_str())];
         h.extend_from_slice(extra);
         h
     };
     let call = modern("tools/call", &json!({"name": "search", "arguments": {"query": "undo"}}));
     for (headers, want) in [
-        (base_h(&[("Mcp-Method", "tools/call"), ("Mcp-Name", "search")]), "missing version header"),
-        (base_h(&[("MCP-Protocol-Version", "2025-06-18"), ("Mcp-Method", "tools/call"), ("Mcp-Name", "search")]), "version mismatch"),
-        (base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Name", "search")]), "missing method"),
-        (base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/list"), ("Mcp-Name", "search")]), "method mismatch"),
-        (base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call")]), "missing name"),
-        (base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call"), ("Mcp-Name", "view")]), "name mismatch"),
+        (with_token(&[("Mcp-Method", "tools/call"), ("Mcp-Name", "search")]), "missing version header"),
+        (with_token(&[("MCP-Protocol-Version", "2025-06-18"), ("Mcp-Method", "tools/call"), ("Mcp-Name", "search")]), "version mismatch"),
+        (with_token(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Name", "search")]), "missing method"),
+        (with_token(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/list"), ("Mcp-Name", "search")]), "method mismatch"),
+        (with_token(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call")]), "missing name"),
+        (with_token(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call"), ("Mcp-Name", "view")]), "name mismatch"),
     ] {
         let r = post(&url, &headers, &call);
         assert_eq!((r.status, r.json()["error"]["code"].clone()), (400, json!(-32020)), "{want}: {}", r.body);
     }
-    let enc = format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode("search"));
+    let name_in_base64 = format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode("search"));
     let r = post(
         &url,
-        &base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call"), ("Mcp-Name", &*Box::leak(enc.into_boxed_str()))]),
+        &with_token(&[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", &*Box::leak(name_in_base64.into_boxed_str())),
+        ]),
         &call,
     );
-    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.status, 200, "a name in base64 is decoded before it is compared: {}", r.body);
     assert!(r.json()["result"]["structuredContent"]["hits"].as_array().unwrap().iter().any(|h| h["path"] == "Rope Notes.md"));
     let r = post(
         &url,
         &[("Accept", "application/json"), ("Authorization", &auth), ("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/list")],
         &modern("tools/list", &json!({})),
     );
-    assert_eq!(r.status, 400);
+    assert_eq!(r.status, 400, "Accept must list both types");
     let r = mcp(&env, &token, "nope/nope", None, &json!({}));
-    assert_eq!((r.status, r.json()["error"]["code"].clone()), (404, json!(-32601)));
+    assert_eq!((r.status, r.json()["error"]["code"].clone()), (404, json!(-32601)), "an unknown method");
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2030-01-01"}}}).to_string();
-    let r = post(&url, &base_h(&[("MCP-Protocol-Version", "2030-01-01"), ("Mcp-Method", "tools/list")]), &body);
-    assert_eq!((r.status, r.json()["error"]["code"].clone()), (400, json!(-32022)));
+    let r = post(&url, &with_token(&[("MCP-Protocol-Version", "2030-01-01"), ("Mcp-Method", "tools/list")]), &body);
+    assert_eq!((r.status, r.json()["error"]["code"].clone()), (400, json!(-32022)), "an unsupported version");
     let r = mcp(&env, &token, "tools/call", Some("create"), &json!({"name": "create", "arguments": {"path": "wiki/x.md", "content": "x"}}));
-    assert_eq!(r.status, 403);
+    assert_eq!(r.status, 403, "a read token can't write");
     assert!(r.header("www-authenticate").unwrap().contains("error=\"insufficient_scope\", scope=\"notes:propose\""));
     assert_eq!(get(&url, &[("Authorization", &auth)]).status, 405);
     let mut del = agent().delete(&url).header("Authorization", &auth).call().unwrap();
@@ -189,23 +193,23 @@ fn requests_are_authenticated_and_validated() {
     let _ = del.body_mut().read_to_string();
     let r = post(
         &url,
-        &base_h(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "notifications/initialized")]),
+        &with_token(&[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "notifications/initialized")]),
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
     );
-    assert_eq!(r.status, 202);
+    assert_eq!(r.status, 202, "a notification");
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "old", "version": "1"}}});
-    let r = post(&url, &base_h(&[]), &init.to_string());
+    let r = post(&url, &with_token(&[]), &init.to_string());
     assert_eq!(r.json()["result"]["protocolVersion"], "2025-06-18");
-    assert!(r.header("mcp-session-id").is_none());
+    assert!(r.header("mcp-session-id").is_none(), "no session ids, in a legacy era too");
     let r = post(
         &url,
-        &base_h(&[("MCP-Protocol-Version", "2025-06-18")]),
+        &with_token(&[("MCP-Protocol-Version", "2025-06-18")]),
         &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
     );
     assert!(r.json()["result"].get("resultType").is_none() && r.json()["result"]["tools"][1]["title"] == "Search notes");
     let r = post(
         &url,
-        &base_h(&[("MCP-Protocol-Version", "2025-06-18")]),
+        &with_token(&[("MCP-Protocol-Version", "2025-06-18")]),
         &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "replace_in_note", "arguments": {}}}).to_string(),
     );
     let res = &r.json()["result"];
@@ -225,13 +229,13 @@ fn requests_are_authenticated_and_validated() {
         assert_eq!(res["structuredContent"]["removed"], name);
         assert_eq!(res["structuredContent"]["use"], if name == "create_note" { "create" } else { "search" });
     }
-    let r = post(&url, &base_h(&[]), &json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}).to_string());
+    let r = post(&url, &with_token(&[]), &json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}).to_string());
     assert_eq!(r.json()["result"], json!({}), "no header: 2025-03-26");
 }
 
 #[test]
 fn origin_and_host_are_checked() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let auth = format!("Bearer {token}");
     let url = format!("{}/mcp", env.base);
@@ -241,9 +245,13 @@ fn origin_and_host_are_checked() {
     let body = modern("tools/list", &json!({}));
     assert_eq!(post(&url, &h(("Origin", "https://evil.example")), &body).status, 403, "a web page can't call it");
     assert_eq!(post(&url, &h(("Origin", "null")), &body).status, 403);
-    assert_eq!(post(&url, &h(("Host", "evil.example:7311")), &body).status, 403);
+    assert_eq!(
+        post(&url, &h(("Host", "evil.example:7311")), &body).status,
+        403,
+        "DNS rebinding: the name resolves here, but Host gives it away"
+    );
     assert_eq!(post(&url, &h(("Host", &*Box::leak(format!("localhost:{}", env.http.addr().port()).into_boxed_str()))), &body).status, 200);
-    let env = start("https://notes.example.com");
+    let env = start_beside_a_web_app("https://notes.example.com");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let auth = format!("Bearer {token}");
     let url = format!("{}/mcp", env.base);
@@ -257,7 +265,7 @@ fn origin_and_host_are_checked() {
             ("Host", host),
         ]
     };
-    assert_eq!(post(&url, &hh("https://notes.example.com", "notes.example.com"), &body).status, 200);
+    assert_eq!(post(&url, &hh("https://notes.example.com", "notes.example.com"), &body).status, 200, "the public URL of a proxy in front");
     assert_eq!(post(&url, &hh("https://other.example.com", "notes.example.com"), &body).status, 403);
     let prm = get(&format!("{}/.well-known/oauth-protected-resource", env.base), &[("Host", "notes.example.com")]).json();
     assert_eq!(prm["resource"], "https://notes.example.com/mcp");
@@ -293,7 +301,7 @@ fn serve_doc(make: impl Fn(&str) -> String + Send + 'static) -> String {
     base
 }
 
-fn pct(v: &str) -> String {
+fn percent_encode_every_byte(v: &str) -> String {
     v.bytes().fold(String::new(), |mut s, b| {
         let _ = write!(s, "%{b:02X}");
         s
@@ -326,7 +334,7 @@ fn decode(s: &str) -> String {
 }
 
 fn form(url: &str, fields: &[(&str, &str)]) -> Resp {
-    let body: String = fields.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect::<Vec<_>>().join("&");
+    let body: String = fields.iter().map(|(k, v)| format!("{k}={}", percent_encode_every_byte(v))).collect::<Vec<_>>().join("&");
     post(url, &[("Content-Type", "application/x-www-form-urlencoded")], &body)
 }
 
@@ -338,7 +346,7 @@ fn browser_cookie(r: &Resp) -> String {
 
 #[test]
 fn oauth_with_a_client_metadata_document_then_search() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     let doc_base = serve_doc(|me| {
         json!({"client_id": format!("{me}/client.json"), "client_name": "Test Agent", "redirect_uris": ["http://127.0.0.1:9/callback"], "token_endpoint_auth_method": "none", "logo_uri": "http://127.0.0.1:1/tracker.png"}).to_string()
     });
@@ -371,12 +379,12 @@ fn oauth_with_a_client_metadata_document_then_search() {
             q.retain(|(qk, _)| qk != k);
             q.push((k, v));
         }
-        let qs: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect();
+        let qs: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", percent_encode_every_byte(v))).collect();
         get(&format!("{}/oauth/authorize?{}", asm["issuer"].as_str().unwrap(), qs.join("&")), &[])
     };
     let r = authorize(&[("redirect_uri", "https://evil.example/cb")]);
     assert_eq!(r.status, 400);
-    assert!(r.header("location").is_none());
+    assert!(r.header("location").is_none(), "an unregistered redirect is never followed, not even with an error");
     let r = authorize(&[("code_challenge_method", "plain")]);
     assert_eq!(r.status, 303);
     assert!(r.header("location").unwrap().contains("error=invalid_request"));
@@ -404,7 +412,7 @@ fn oauth_with_a_client_metadata_document_then_search() {
     for stolen in [vec![], vec![("Cookie", format!("{}=forged", cookie.split('=').next().unwrap()))]] {
         let h: Vec<(&str, &str)> = stolen.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let r = get(&wait_url, &h);
-        assert_eq!(r.status, 403, "{}", r.body);
+        assert_eq!(r.status, 403, "the request id alone gives nothing: {}", r.body);
         assert!(r.header("location").is_none() && !r.body.contains("code="));
     }
     let r = get(&wait_url, &browser);
@@ -419,7 +427,7 @@ fn oauth_with_a_client_metadata_document_then_search() {
     assert!(!code.is_empty(), "{code:?}");
     assert_ne!(get(&wait_url, &browser).status, 303, "one code per approval");
     let token_url = format!("{}/oauth/token", env.base);
-    let bad = form(
+    let with_a_wrong_verifier = form(
         &token_url,
         &[
             ("grant_type", "authorization_code"),
@@ -430,8 +438,8 @@ fn oauth_with_a_client_metadata_document_then_search() {
             ("resource", &resource),
         ],
     );
-    assert_eq!((bad.status, bad.json()["error"].clone()), (400, json!("invalid_grant")));
-    let again = form(
+    assert_eq!((with_a_wrong_verifier.status, with_a_wrong_verifier.json()["error"].clone()), (400, json!("invalid_grant")));
+    let after_the_wrong_verifier = form(
         &token_url,
         &[
             ("grant_type", "authorization_code"),
@@ -442,7 +450,7 @@ fn oauth_with_a_client_metadata_document_then_search() {
             ("resource", &resource),
         ],
     );
-    assert_eq!(again.json()["error"], "invalid_grant", "codes work once");
+    assert_eq!(after_the_wrong_verifier.json()["error"], "invalid_grant", "a failed exchange uses the code up");
     let cookie = browser_cookie(&authorize(&[]));
     let req = env.consent.pending(quire_app::history_ops::now_ms()).remove(0);
     env.consent.decide(&req.id, true, quire_app::history_ops::now_ms()).unwrap();
@@ -477,7 +485,12 @@ fn oauth_with_a_client_metadata_document_then_search() {
     assert!(r.json()["result"]["structuredContent"]["hits"].as_array().unwrap().iter().any(|h| h["path"] == "Rope Notes.md"));
     let r =
         mcp(&env, &access, "tools/call", Some("create"), &json!({"name": "create", "arguments": {"path": "wiki/New.md", "content": "x"}}));
-    assert_eq!(r.json()["result"]["structuredContent"]["outcome"], "proposed", "{}", r.body);
+    assert_eq!(
+        r.json()["result"]["structuredContent"]["outcome"],
+        "proposed",
+        "a token with the propose scope, in a direct zone: {}",
+        r.body
+    );
     let r2 = form(&token_url, &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)]);
     assert_eq!(r2.status, 200, "{}", r2.body);
     let access2 = r2.json()["access_token"].as_str().unwrap().to_string();
@@ -496,7 +509,7 @@ fn oauth_with_a_client_metadata_document_then_search() {
 
 #[test]
 fn bad_client_metadata_is_refused() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     for (doc, why) in [
         (
             json!({"client_id": "https://other/client.json", "redirect_uris": ["http://127.0.0.1:9/cb"], "token_endpoint_auth_method": "none"}),
@@ -525,7 +538,7 @@ fn bad_client_metadata_is_refused() {
 
 #[test]
 fn subscriptions_stream_events() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let addr = env.http.addr();
     let body = modern("subscriptions/listen", &json!({"notifications": {"toolsListChanged": true, "promptsListChanged": true}}));
@@ -554,18 +567,18 @@ fn subscriptions_stream_events() {
 
 #[test]
 fn a_revocation_that_cant_be_saved_is_not_reported_done() {
-    let env = start("");
+    let env = start_beside_a_web_app("");
     let token = env.tokens.create_personal("t", Scopes::parse("notes:read").unwrap(), None, 0).unwrap();
     let url = format!("{}/oauth/revoke", env.base);
     let works = || env.tokens.authenticate(&token, "", 1).is_some();
-    let lock = env.tokens.path().parent().unwrap().join("tokens.lock");
-    let _ = std::fs::remove_file(&lock);
-    std::fs::create_dir_all(&lock).unwrap();
+    let folder_where_the_lock_file_goes = env.tokens.path().parent().unwrap().join("tokens.lock");
+    let _ = std::fs::remove_file(&folder_where_the_lock_file_goes);
+    std::fs::create_dir_all(&folder_where_the_lock_file_goes).unwrap();
     let r = form(&url, &[("token", &token)]);
     assert_eq!(r.status, 503, "{}", r.body);
     assert_eq!(r.json()["error"], "temporarily_unavailable");
     assert!(works(), "still valid, and the client was told so");
-    std::fs::remove_dir(&lock).unwrap();
+    std::fs::remove_dir(&folder_where_the_lock_file_goes).unwrap();
     assert_eq!(form(&url, &[("token", &token)]).status, 200);
     assert!(!works());
     assert_eq!(form(&url, &[("token", "quire_unknown")]).status, 200, "an unknown token is fine");

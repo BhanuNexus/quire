@@ -44,16 +44,18 @@ fn pdf_pages_are_found_with_their_page_number() {
 
     let r = call(2, json!({"query": "ropes"}));
     let hits = r["result"]["structuredContent"]["hits"].as_array().unwrap().clone();
-    assert!(!hits.is_empty() && hits.iter().all(|h| h.get("page").is_none()), "{r}");
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.get("page").is_none()), "only notes by default, and a note has no page: {r}");
 
     let r = call(3, json!({"query": "ropes", "filters": {"where": "status is done"}}));
     assert_eq!(r["result"]["structuredContent"]["error"], "invalid_args", "{r}");
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("`where`"), "{r}");
 }
 
-fn small_pdf(text: &str) -> Vec<u8> {
+const LINES_THAT_MAKE_READING_TAKE_A_MOMENT: usize = 40;
+
+fn one_page_pdf(text: &str) -> Vec<u8> {
     let mut content = format!("BT /F1 12 Tf 14 TL 72 740 Td ({text}) Tj T*");
-    for i in 0..40 {
+    for i in 0..LINES_THAT_MAKE_READING_TAKE_A_MOMENT {
         let _ = write!(content, " (Line {i} of a small paper about editors, buffers and undo.) Tj T*");
     }
     content.push_str(" ET");
@@ -86,7 +88,7 @@ fn the_server_answers_while_it_reads_200_pdfs() {
     let v = Vault::in_memory(&[("Editors.md", "# Editors\n\nRopes and gap buffers.\n")]);
     for i in 0..200 {
         let text = format!("Paper {i} is about {} and ropes", tag(i));
-        v.storage().write_bytes_atomic(&NotePath::new(format!("papers/p{i:03}.pdf")), &small_pdf(&text)).unwrap();
+        v.storage().write_bytes_atomic(&NotePath::new(format!("papers/p{i:03}.pdf")), &one_page_pdf(&text)).unwrap();
     }
     let cfg = ServerConfig { device: Some(DeviceInfo { id: "d_pdfs".into(), name: "t".into() }), ..ServerConfig::default() };
     let t = Instant::now();
@@ -115,7 +117,7 @@ fn the_server_answers_while_it_reads_200_pdfs() {
         srv.serve(std::io::Cursor::new(msg.to_string()), &mut out).unwrap();
         serde_json::from_slice::<Value>(&out).unwrap()["result"].clone()
     };
-    assert!(notes["structuredContent"].get("indexing").is_none(), "{notes}");
+    assert!(notes["structuredContent"].get("indexing").is_none(), "a search of notes only is complete: {notes}");
 
     assert!(srv.wait_for_pdfs(Duration::from_mins(2)), "PDFs were not read in time");
     let all_read = t.elapsed();
@@ -128,7 +130,7 @@ fn the_server_answers_while_it_reads_200_pdfs() {
     eprintln!("200 PDFs: server open {opened:?}, first answer {answered:?}, all read {all_read:?}");
 
     let t = Instant::now();
-    let again = Server::with_config(v, None, cfg);
-    assert!(again.wait_for_pdfs(Duration::from_mins(1)));
+    let started_from_the_cache = Server::with_config(v, None, cfg);
+    assert!(started_from_the_cache.wait_for_pdfs(Duration::from_mins(1)));
     eprintln!("200 PDFs from the cache: all read {:?}", t.elapsed());
 }

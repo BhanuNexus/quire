@@ -26,7 +26,7 @@ fn save_answer(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
     };
     let citations = a.get("citations").and_then(Value::as_array).cloned().unwrap_or_default();
-    let (notes, sources, links) = match footnotes(cx, &answer, &citations) {
+    let Footnotes { text: notes, sources, links } = match footnotes(cx, &answer, &citations) {
         Ok(x) => x,
         Err(e) => return e,
     };
@@ -73,7 +73,13 @@ fn save_answer(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     submit(cx, ext, a, "save_answer", &path, cs, &diff, &ContentHash::of(""), json!({"path": path}))
 }
 
-fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(String, Vec<SourceRef>, Vec<String>), ToolOutput> {
+struct Footnotes {
+    text: String,
+    sources: Vec<SourceRef>,
+    links: Vec<String>,
+}
+
+fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<Footnotes, ToolOutput> {
     let mut out = String::new();
     let mut sources = Vec::new();
     let mut links = Vec::new();
@@ -84,11 +90,10 @@ fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(Stri
         }
         let text = cx.vault.read(&path).unwrap_or_default();
         let quote = s(c, "quote");
-        let anchor = match c.get("version").and_then(Value::as_str) {
-            Some(_) => serde_json::from_value::<quire_app::intel::anchor::Anchor>(c.clone()).ok(),
-            None => None,
-        }
-        .or_else(|| {
+        let is_an_anchor_from_ask = c.get("version").is_some_and(Value::is_string);
+        let anchor_from_ask =
+            if is_an_anchor_from_ask { serde_json::from_value::<quire_app::intel::anchor::Anchor>(c.clone()).ok() } else { None };
+        let anchor = anchor_from_ask.or_else(|| {
             let at = text.find(quote.trim()).filter(|_| !quote.trim().is_empty())?;
             Some(quire_app::intel::anchor::make_anchor(&path, &text, at..at + quote.trim().len()))
         });
@@ -112,5 +117,5 @@ fn footnotes(cx: &ToolCx<'_>, answer: &str, citations: &[Value]) -> Result<(Stri
         src.anchor = Some(anchor);
         sources.push(src);
     }
-    Ok((out, sources, links))
+    Ok(Footnotes { text: out, sources, links })
 }

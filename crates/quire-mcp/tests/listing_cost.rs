@@ -21,12 +21,17 @@ use serde_json::{Value, json};
 
 const NOTES: usize = 2_000;
 const FOLDERS: usize = 40;
-const PER_FOLDER: usize = 3;
-const OTHER: usize = 8;
+const KEY_FILE_CHECK: usize = 1;
+const UNLOCKING_FILE_CHECK: usize = 1;
+const SYMLINK_CHECK: usize = 1;
+const CHECKS_PER_FOLDER: usize = KEY_FILE_CHECK + UNLOCKING_FILE_CHECK + SYMLINK_CHECK;
+const CALLS_BESIDES_NOTES_AND_FOLDERS: usize = 8;
 
-const NAMED: &str = "Folder 3/Note 3.md";
+const CALLS_TO_REACH_THE_STEADY_STATE: usize = 2;
 
-fn overrides(tool: &str) -> Option<Value> {
+const NOTE_ARGUMENT: &str = "Folder 3/Note 3.md";
+
+fn arguments_that_fit_this_vault(tool: &str) -> Option<Value> {
     Some(match tool {
         "search" => json!({"query": "topic 3"}),
         "ask" => json!({"question": "What are the words about topic 3?"}),
@@ -37,7 +42,7 @@ fn overrides(tool: &str) -> Option<Value> {
     })
 }
 
-fn calls() -> Vec<(&'static str, Value)> {
+fn every_list_tool_then_filters_then_handshakes() -> Vec<(&'static str, Value)> {
     let registry = ToolRegistry::standard();
     let mut out = Vec::new();
     for t in registry.all() {
@@ -48,19 +53,20 @@ fn calls() -> Vec<(&'static str, Value)> {
             continue;
         }
         let takes_note = spec.input_schema["required"].as_array().is_some_and(|r| r.iter().any(|k| k == "path"));
-        let args = overrides(spec.name).unwrap_or_else(|| if takes_note { json!({ "path": NAMED }) } else { json!({}) });
+        let args = arguments_that_fit_this_vault(spec.name)
+            .unwrap_or_else(|| if takes_note { json!({ "path": NOTE_ARGUMENT }) } else { json!({}) });
         for key in spec.input_schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            assert!(args.get(key).is_some(), "{} needs `{key}`: add its arguments to overrides()", spec.name);
+            assert!(args.get(key).is_some(), "{} needs `{key}`: add its arguments to arguments_that_fit_this_vault()", spec.name);
         }
         out.push((spec.name, args));
     }
     assert!(out.len() >= 14, "the registry's list tools: {:?}", out.iter().map(|(t, _)| *t).collect::<Vec<_>>());
-    out.extend(FILTERED.iter().map(|(t, a)| (*t, serde_json::from_str(a).unwrap())));
+    out.extend(FILTERS_IN_NEW_AND_OLD_SPELLINGS.iter().map(|(t, a)| (*t, serde_json::from_str(a).unwrap())));
     out.extend(HANDSHAKES.iter().map(|h| (*h, json!({}))));
     out
 }
 
-const FILTERED: &[(&str, &str)] = &[
+const FILTERS_IN_NEW_AND_OLD_SPELLINGS: &[(&str, &str)] = &[
     ("list", r#"{"since": "3650d", "until": "2099-01-01", "tags": ["t3", "shared"], "folder": "Folder 3", "where": "status = s0"}"#),
     ("list", r#"{"tag": "t3", "limit": 5}"#),
     ("tasks", r#"{"folder": "Folder 3", "tags": ["t3"]}"#),
@@ -81,13 +87,13 @@ const OVER_BUDGET: &[(&str, &str)] = &[];
 
 type Log = Mutex<Vec<(&'static str, String)>>;
 
-struct Counting {
+struct RecordsCalls {
     inner: LocalFs,
     log: Log,
 }
 
-impl Counting {
-    fn note(&self, what: &'static str, path: &NotePath) {
+impl RecordsCalls {
+    fn record(&self, what: &'static str, path: &NotePath) {
         self.log.lock().unwrap_or_else(PoisonError::into_inner).push((what, path.as_str().to_string()));
     }
 
@@ -96,18 +102,18 @@ impl Counting {
     }
 }
 
-impl Storage for Counting {
+impl Storage for RecordsCalls {
     fn list(&self) -> quire_app::vault::Result<Vec<NotePath>> {
         self.inner.list()
     }
 
     fn read_bytes(&self, path: &NotePath) -> quire_app::vault::Result<Vec<u8>> {
-        self.note("read", path);
+        self.record("read", path);
         self.inner.read_bytes(path)
     }
 
     fn read(&self, path: &NotePath) -> quire_app::vault::Result<String> {
-        self.note("read", path);
+        self.record("read", path);
         self.inner.read(path)
     }
 
@@ -124,22 +130,23 @@ impl Storage for Counting {
     }
 
     fn exists(&self, path: &NotePath) -> bool {
-        self.note("exists", path);
+        self.record("exists", path);
         self.inner.exists(path)
     }
 
     fn modified(&self, path: &NotePath) -> quire_app::vault::Result<SystemTime> {
-        self.note("modified", path);
+        self.record("modified", path);
         self.inner.modified(path)
     }
 
     fn absolute(&self, path: &NotePath) -> Option<PathBuf> {
-        self.note("absolute", path);
+        self.record("absolute", path);
         self.inner.absolute(path)
     }
 
     fn is_symlink(&self, path: &NotePath) -> bool {
-        self.note("symlink", &NotePath::new(format!("{path}/")));
+        let counted_as_a_folder_check = NotePath::new(format!("{path}/"));
+        self.record("symlink", &counted_as_a_folder_check);
         self.inner.is_symlink(path)
     }
 
@@ -176,41 +183,46 @@ struct Cost {
     per_note: usize,
     per_folder: usize,
     other: usize,
-    own: usize,
+    notes_named_or_returned: usize,
 }
 
-const PER_ROW: usize = 6;
+const VAULT_ROOT: usize = 1;
+const POLICY_FILE: usize = 1;
+const GUARD_OF_A_NOTE: usize = VAULT_ROOT + POLICY_FILE + KEY_FILE_CHECK + UNLOCKING_FILE_CHECK;
+const TRUST_LABEL_OF_A_NOTE: usize = VAULT_ROOT + POLICY_FILE;
+const PER_NOTE_NAMED_OR_RETURNED: usize = GUARD_OF_A_NOTE + TRUST_LABEL_OF_A_NOTE;
 
 fn cost(log: &[(&'static str, String)], own: &BTreeSet<String>) -> Cost {
     let (mut per_note, mut other) = (0, 0);
     let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, path) in log {
         let name = path.rsplit('/').next().unwrap_or(path);
+        let is_a_folder_check = name.starts_with("quire-lock") || name.is_empty();
         if path.is_empty() || path.starts_with(".quire/") || name == "AGENTS.md" || name == "CLAUDE.md" || own.contains(path) {
             other += 1;
-        } else if name.starts_with("quire-lock") || name.is_empty() {
+        } else if is_a_folder_check {
             *folders.entry(path.rsplit_once('/').map_or("", |(f, _)| f)).or_default() += 1;
         } else {
             per_note += 1;
         }
     }
     for (folder, n) in &mut folders {
-        let mine =
+        let own_notes_below =
             own.iter().filter_map(|p| p.rsplit_once('/')).filter(|(f, _)| *f == *folder || f.starts_with(&format!("{folder}/"))).count();
-        let theirs = n.saturating_sub(PER_FOLDER).min(PER_FOLDER * mine);
-        *n -= theirs;
-        other += theirs;
+        let guards_of_own_notes = n.saturating_sub(CHECKS_PER_FOLDER).min(CHECKS_PER_FOLDER * own_notes_below);
+        *n -= guards_of_own_notes;
+        other += guards_of_own_notes;
     }
-    Cost { per_note, per_folder: folders.values().copied().max().unwrap_or(0), other, own: own.len() }
+    Cost { per_note, per_folder: folders.values().copied().max().unwrap_or(0), other, notes_named_or_returned: own.len() }
 }
 
-fn strings(v: &Value, out: &mut BTreeSet<String>) {
+fn collect_strings(v: &Value, out: &mut BTreeSet<String>) {
     match v {
         Value::String(s) => {
             out.insert(s.clone());
         }
-        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
-        Value::Object(m) => m.values().for_each(|x| strings(x, out)),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
+        Value::Object(m) => m.values().for_each(|x| collect_strings(x, out)),
         _ => {}
     }
 }
@@ -225,7 +237,7 @@ fn note_text(i: usize) -> String {
     )
 }
 
-fn call(srv: &Server, name: &str, args: &Value) -> Value {
+fn call_tool_or_handshake(srv: &Server, name: &str, args: &Value) -> Value {
     let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
     let line = match name {
         "initialize" => {
@@ -253,17 +265,17 @@ fn listings_make_no_storage_call_per_note_or_are_known_gaps() {
         r#"{"nodes":[{"id":"a","type":"text","text":"a card","x":0,"y":0,"width":200,"height":80}],"edges":[]}"#,
     )
     .unwrap();
-    let storage = Arc::new(Counting { inner: LocalFs::new(&root).unwrap(), log: Mutex::default() });
-    let vault = Vault::new(Arc::<Counting>::clone(&storage));
+    let storage = Arc::new(RecordsCalls { inner: LocalFs::new(&root).unwrap(), log: Mutex::default() });
+    let vault = Vault::new(Arc::<RecordsCalls>::clone(&storage));
     let cfg = ServerConfig { clock: FixedClock::new(1_793_577_600_000), ..ServerConfig::default() };
     let srv = Server::with_config(vault, None, cfg);
     srv.index().flush();
     let mut over = BTreeSet::new();
-    for (tool, args) in calls() {
-        let mut worst = Cost { per_note: 0, per_folder: 0, other: 0, own: 0 };
-        for _ in 0..2 {
+    for (tool, args) in every_list_tool_then_filters_then_handshakes() {
+        let mut worst = Cost { per_note: 0, per_folder: 0, other: 0, notes_named_or_returned: 0 };
+        for _ in 0..CALLS_TO_REACH_THE_STEADY_STATE {
             storage.take();
-            let reply = call(&srv, tool, &args);
+            let reply = call_tool_or_handshake(&srv, tool, &args);
             assert!(reply.get("error").is_none() && reply["result"]["isError"] != true, "{tool} {args}: {reply}");
             let log = storage.take();
             if std::env::var_os("QUIRE_SHOW_GAPS").is_some() {
@@ -275,7 +287,7 @@ fn listings_make_no_storage_call_per_note_or_are_known_gaps() {
                 eprintln!("{tool}: {kinds:?}");
             }
             let mut own = BTreeSet::new();
-            strings(&reply["result"]["structuredContent"], &mut own);
+            collect_strings(&reply["result"]["structuredContent"], &mut own);
             own.retain(|s| s.starts_with("Folder ") && std::path::Path::new(s).extension().is_some_and(|e| e.eq_ignore_ascii_case("md")));
             own.extend(args["path"].as_str().map(str::to_string));
             let c = cost(&log, &own);
@@ -283,14 +295,17 @@ fn listings_make_no_storage_call_per_note_or_are_known_gaps() {
                 per_note: worst.per_note.max(c.per_note),
                 per_folder: worst.per_folder.max(c.per_folder),
                 other: worst.other.max(c.other),
-                own: worst.own.max(c.own),
+                notes_named_or_returned: worst.notes_named_or_returned.max(c.notes_named_or_returned),
             };
         }
         eprintln!(
             "{tool}: {} calls on note paths, at most {} on one folder's lock files, {} others ({} notes named or returned)",
-            worst.per_note, worst.per_folder, worst.other, worst.own
+            worst.per_note, worst.per_folder, worst.other, worst.notes_named_or_returned
         );
-        if worst.per_note > 0 || worst.per_folder > PER_FOLDER || worst.other > OTHER + PER_ROW * worst.own {
+        if worst.per_note > 0
+            || worst.per_folder > CHECKS_PER_FOLDER
+            || worst.other > CALLS_BESIDES_NOTES_AND_FOLDERS + PER_NOTE_NAMED_OR_RETURNED * worst.notes_named_or_returned
+        {
             over.insert(tool.to_string());
         }
     }

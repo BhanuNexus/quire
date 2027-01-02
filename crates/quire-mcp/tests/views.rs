@@ -23,13 +23,13 @@ fn search(srv: &Server, query: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_folder_locked_since_the_view_met_it_is_hidden() {
+fn a_folder_locked_after_the_view_was_built_is_hidden() {
     let vault = Vault::in_memory(&[("A/x.md", "# X\n\nalpha words\n"), ("F/y.md", "# Y\n\nbeta words\n")]);
     let srv = Server::with_vault(vault.clone(), None, false);
     srv.index().set_meaning(false);
     assert_eq!(search(&srv, "beta"), ["F/y.md"]);
     vault.storage().write_bytes_atomic(&NotePath::new(format!("F/{KEY_FILE}")), b"{}").unwrap();
-    assert_eq!(search(&srv, "beta"), Vec::<String>::new());
+    assert_eq!(search(&srv, "beta"), Vec::<String>::new(), "no watcher told the index: only the view can hide the note");
     assert_eq!(search(&srv, "words"), ["A/x.md"]);
-    assert_eq!(srv.index().scope_count(), 2, "a new view for the new fingerprint");
+    assert_eq!(srv.index().scope_count(), 2, "a locked folder gives the caller another fingerprint, so another view");
 }

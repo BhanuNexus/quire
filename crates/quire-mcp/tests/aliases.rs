@@ -20,74 +20,74 @@ const NOTES: &[(&str, &str)] = &[
     ("Archive/Old.md", "---\ntags: [old]\nstatus: done\n---\n# Old\n\nshared words, long ago.\n"),
 ];
 
-struct Pair {
+struct Spellings {
     tool: &'static str,
-    base: Value,
+    other_args: Value,
     canon: (&'static str, [Value; 2]),
     old: (&'static str, [Value; 2]),
 }
 
-fn pairs() -> Vec<Pair> {
+fn read_tool_spellings() -> Vec<Spellings> {
     let q = json!({"query": "shared"});
     vec![
-        Pair {
+        Spellings {
             tool: "search",
-            base: q.clone(),
+            other_args: q.clone(),
             canon: ("folder", [json!("wiki/"), json!("Archive/")]),
             old: ("filters.folder", [json!("wiki/"), json!("Archive/")]),
         },
-        Pair {
+        Spellings {
             tool: "search",
-            base: q.clone(),
+            other_args: q.clone(),
             canon: ("tags", [json!(["plan"]), json!(["wiki"])]),
             old: ("filters.tags", [json!(["plan"]), json!(["wiki"])]),
         },
-        Pair {
+        Spellings {
             tool: "search",
-            base: q.clone(),
+            other_args: q.clone(),
             canon: ("where", [json!("status = draft"), json!("status = done")]),
             old: ("filters.where", [json!("status = draft"), json!("status = done")]),
         },
-        Pair {
+        Spellings {
             tool: "search",
-            base: q.clone(),
+            other_args: q.clone(),
             canon: ("since", [json!("2999-01-01"), json!("2000-01-01")]),
             old: ("filters.modified_after", [json!("2999-01-01"), json!("2000-01-01")]),
         },
-        Pair {
+        Spellings {
             tool: "search",
-            base: q,
+            other_args: q,
             canon: ("until", [json!("2000-01-01"), json!("2999-01-01")]),
             old: ("filters.modified_before", [json!("2000-01-01"), json!("2999-01-01")]),
         },
-        Pair {
+        Spellings {
             tool: "list",
-            base: json!({}),
+            other_args: json!({}),
             canon: ("tags", [json!(["plan"]), json!(["wiki"])]),
             old: ("tag", [json!("plan"), json!("wiki")]),
         },
-        Pair {
+        Spellings {
             tool: "tasks",
-            base: json!({}),
+            other_args: json!({}),
             canon: ("tags", [json!(["plan"]), json!(["wiki"])]),
             old: ("tag", [json!("plan"), json!("wiki")]),
         },
-        Pair {
+        Spellings {
             tool: "ask",
-            base: json!({"question": "shared words", "mode": "extract"}),
+            other_args: json!({"question": "shared words", "mode": "extract"}),
             canon: ("limit", [json!(1), json!(4)]),
             old: ("k", [json!(1), json!(4)]),
         },
-        Pair {
+        Spellings {
             tool: "query_view",
-            base: json!({"spec": "sort: status"}),
+            other_args: json!({"spec": "sort: status"}),
             canon: ("limit", [json!(1), json!(3)]),
             old: ("max_rows", [json!(1), json!(3)]),
         },
     ]
 }
 
-const NOT_YET: &[(&str, &str)] = &[];
+const KNOWN_GAPS: &[(&str, &str)] = &[];
 
 fn with(base: &Value, path: &str, value: &Value) -> Value {
     let mut args = base.clone();
@@ -122,21 +122,23 @@ fn aliases_agree_with_their_canonical_names_or_are_known_gaps() {
     let srv = Server::with_vault(Vault::in_memory(NOTES), None, false);
     srv.index().flush();
     let mut failing = BTreeSet::new();
-    for p in pairs() {
+    for p in read_tool_spellings() {
         let label = |check: &str| format!("{} {}->{} ({check})", p.tool, p.old.0, p.canon.0);
-        let [old_a, old_b] =
-            [call(&srv, p.tool, &with(&p.base, p.old.0, &p.old.1[0])), call(&srv, p.tool, &with(&p.base, p.old.0, &p.old.1[1]))];
+        let [old_a, old_b] = [
+            call(&srv, p.tool, &with(&p.other_args, p.old.0, &p.old.1[0])),
+            call(&srv, p.tool, &with(&p.other_args, p.old.0, &p.old.1[1])),
+        ];
         assert_ne!(old_a, old_b, "{}: the fixture must tell the two values apart", label("fixture"));
-        let canon_a = call(&srv, p.tool, &with(&p.base, p.canon.0, &p.canon.1[0]));
+        let canon_a = call(&srv, p.tool, &with(&p.other_args, p.canon.0, &p.canon.1[0]));
         if canon_a != old_a {
             failing.insert(label("same value"));
         }
-        let both = call(&srv, p.tool, &with_both(&p.base, (p.canon.0, &p.canon.1[0]), (p.old.0, &p.old.1[1])));
+        let both = call(&srv, p.tool, &with_both(&p.other_args, (p.canon.0, &p.canon.1[0]), (p.old.0, &p.old.1[1])));
         if both != canon_a || both == old_b {
             failing.insert(label("canonical wins"));
         }
     }
-    let known: BTreeSet<String> = NOT_YET.iter().map(|(r, _)| (*r).to_string()).collect();
+    let known: BTreeSet<String> = KNOWN_GAPS.iter().map(|(r, _)| (*r).to_string()).collect();
     let fresh: Vec<_> = failing.difference(&known).collect();
     let closed: Vec<_> = known.difference(&failing).collect();
     assert!(
@@ -146,17 +148,17 @@ fn aliases_agree_with_their_canonical_names_or_are_known_gaps() {
     );
     assert!(
         closed.is_empty(),
-        "these pairs hold now: delete them from NOT_YET:\n{}",
+        "these pairs hold now: delete them from KNOWN_GAPS:\n{}",
         closed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")
     );
     if std::env::var_os("QUIRE_SHOW_GAPS").is_some() {
         for g in &failing {
-            eprintln!("    (\"{g}\", \"step 4\"),");
+            eprintln!("    (\"{g}\", \"the step that fixes it\"),");
         }
     }
 }
 
-fn writer() -> Server {
+fn server_that_may_write() -> Server {
     let mut notes: Vec<(&str, &str)> = NOTES.to_vec();
     notes.push(("wiki/Log.md", "# Log\n\n## Done\n\n- one\n\n## Next\n\n- two\n"));
     let srv = Server::with_vault(Vault::in_memory(&notes), None, true);
@@ -169,13 +171,13 @@ fn text_of(srv: &Server, path: &str) -> String {
 }
 
 #[test]
-fn write_and_history_aliases_agree() {
+fn the_old_names_of_a_section_still_work_and_section_wins() {
     for (tool, base, canon, old) in [
         ("edit_section", json!({"path": "wiki/Log.md", "content": "- new", "mode": "append"}), "section", "heading"),
         ("append", json!({"path": "wiki/Log.md", "text": "- new"}), "section", "under_heading"),
     ] {
         let run = |args: &Value| {
-            let srv = writer();
+            let srv = server_that_may_write();
             let _ = call(&srv, tool, args);
             text_of(&srv, "wiki/Log.md")
         };
@@ -184,8 +186,11 @@ fn write_and_history_aliases_agree() {
         assert_eq!(run(&with(&base, canon, &json!("Done"))), old_done, "{tool} {old}->{canon}: same value");
         assert_eq!(run(&with_both(&base, (canon, &json!("Done")), (old, &json!("Next")))), old_done, "{tool}: {canon} wins");
     }
+}
 
-    let srv = writer();
+#[test]
+fn the_old_names_of_versions_in_diff_still_work_and_the_new_ones_win() {
+    let srv = server_that_may_write();
     let v0 = call(&srv, "view", &json!({"path": "wiki/Log.md"}))["structuredContent"]["version"].clone();
     let _ = call(&srv, "append", &json!({"path": "wiki/Log.md", "text": "- three"}));
     let v1 = call(&srv, "view", &json!({"path": "wiki/Log.md"}))["structuredContent"]["version"].clone();
@@ -195,8 +200,11 @@ fn write_and_history_aliases_agree() {
     assert_eq!(call(&srv, "diff", &with(&with(&base, "from_version", &v0), "to_version", &v1)), old, "diff: same value");
     let both = call(&srv, "diff", &with(&with(&with(&base, "from_version", &v0), "to_version", &v1), "from", &v1));
     assert_eq!(both, old, "diff: from_version wins");
+}
 
-    let srv = writer();
+#[test]
+fn mine_still_works_in_proposals_and_actor_wins() {
+    let srv = server_that_may_write();
     let _ = call(&srv, "append", &json!({"path": "Ideas.md", "text": "a suggestion"}));
     let mine = call(&srv, "proposals", &json!({"mine": true}));
     let all = call(&srv, "proposals", &json!({"mine": false, "status": "all"}));
@@ -208,7 +216,7 @@ fn write_and_history_aliases_agree() {
 }
 
 #[test]
-fn lines_as_text_or_array() {
+fn lines_as_text_are_the_same_range_as_an_array() {
     let srv = Server::with_vault(Vault::in_memory(NOTES), None, false);
     srv.index().flush();
     let array = call(&srv, "view", &json!({"path": "Ideas.md", "lines": [2, 3]}));
@@ -218,7 +226,7 @@ fn lines_as_text_or_array() {
 
 #[test]
 fn str_replace_all_replaces_every_occurrence() {
-    let srv = writer();
+    let srv = server_that_may_write();
     let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"}});
     let raw = |args: Value| {
         let line =
@@ -228,7 +236,7 @@ fn str_replace_all_replaces_every_occurrence() {
         serde_json::from_str::<Value>(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap()["result"].clone()
     };
     let one = raw(json!({"path": "wiki/Log.md", "old_str": "- ", "new_str": "* "}));
-    assert_eq!(one["structuredContent"]["error"], "not_unique", "{one}");
+    assert_eq!(one["structuredContent"]["error"], "not_unique", "two occurrences, without `all`: {one}");
     let all = raw(json!({"path": "wiki/Log.md", "old_str": "- ", "new_str": "* ", "all": true}));
     assert_eq!(all["structuredContent"]["outcome"], "applied", "{all}");
     assert_eq!(all["structuredContent"]["replacements"], 2, "{all}");

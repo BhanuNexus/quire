@@ -41,7 +41,7 @@ fn secret(name: &str) -> String {
     )
 }
 
-const MARKERS: &[&str] = &["zq", "Private/diary", ".obsidian/", ".trash/", "Journal/", ".qenc", "quire-lock"];
+const ONLY_IN_HIDDEN_NOTES: &[&str] = &["zq", "Private/diary", ".obsidian/", ".trash/", "Journal/", ".qenc", "quire-lock"];
 
 const HIDDEN_ARGS: &[&str] = &[
     "Private/diary.md",
@@ -68,8 +68,10 @@ const HIDDEN_ARGS: &[&str] = &[
     "from: #secrettagzq",
     "from: \"Private\"\ngroup: status",
     "status = secretstatuszq",
-    "status != none\nsort: status desc\nlimit: 1",
+    A_CONDITION_THAT_ADDS_VIEW_KEYS,
 ];
+
+const A_CONDITION_THAT_ADDS_VIEW_KEYS: &str = "status != none\nsort: status desc\nlimit: 1";
 
 const VISIBLE_ARGS: &[&str] = &[
     "Ideas.md",
@@ -95,17 +97,19 @@ fn write(root: &Path, path: &str, text: &str) {
     std::fs::write(abs, text).unwrap();
 }
 
-fn settle_times(dir: &Path) {
+fn give_every_file_the_same_time(dir: &Path) {
     let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_793_000_000);
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            settle_times(&path);
+            give_every_file_the_same_time(&path);
         } else {
             std::fs::File::options().write(true).open(&path).unwrap().set_modified(when).unwrap();
         }
     }
 }
+
+const ENOUGH_TO_FILL_A_PAGE_OF_HITS: usize = 10;
 
 fn vault(dir: &Path, hidden: bool) -> PathBuf {
     let root = dir.join("vault");
@@ -115,7 +119,7 @@ fn vault(dir: &Path, hidden: bool) -> PathBuf {
     }
     if hidden {
         write(&root, "Private/diary.md", &secret("diary"));
-        for i in 1..=10 {
+        for i in 1..=ENOUGH_TO_FILL_A_PAGE_OF_HITS {
             write(&root, &format!("Private/diary {i}.md"), &secret(&format!("diary{i}")));
         }
         write(&root, ".obsidian/hidden.md", &secret("hidden"));
@@ -124,11 +128,11 @@ fn vault(dir: &Path, hidden: bool) -> PathBuf {
         write(&root, "Journal/pic.png", "secretpicturezq");
         lock_folder(&Vault::open_local(&root).unwrap(), "Journal", Some(PASSPHRASE), Kdf::TEST, NOW_MS).unwrap();
     }
-    settle_times(&root);
+    give_every_file_the_same_time(&root);
     root
 }
 
-fn attachments(srv: &Server, hidden: bool) {
+fn index_pdf_pages(srv: &Server, hidden: bool) {
     use quire_app::index::attach::{AttachmentKind, AttachmentText, TextSource};
     let mut pdfs = vec![("wiki/scan.pdf", "Ideas.md shared words here, in a scanned page.")];
     if hidden {
@@ -163,7 +167,7 @@ fn server(root: &Path, unlock: bool) -> Server {
         Server::open_with(root.to_str().unwrap(), cfg).unwrap()
     };
     srv.index().set_meaning(false);
-    attachments(&srv, root.join("Private").exists());
+    index_pdf_pages(&srv, root.join("Private").exists());
     srv
 }
 
@@ -195,22 +199,22 @@ fn arg_strings(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn normalized(reply: &Value, args: &Value, root: &Path, shape: bool) -> String {
+fn without_order_or_own_words(reply: &Value, args: &Value, root: &Path, shape_only: bool) -> String {
     let mut own = Vec::new();
     arg_strings(args, &mut own);
     own.push(root.parent().unwrap().to_str().unwrap().to_string());
     own.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    canonical(reply, &own, shape).to_string()
+    canonical(reply, &own, shape_only).to_string()
 }
 
-fn canonical(v: &Value, own: &[String], shape: bool) -> Value {
+fn canonical(v: &Value, own: &[String], shape_only: bool) -> Value {
     match v {
         Value::String(s) => {
             let mut text = s.clone();
             for o in own {
                 text = text.replace(o.as_str(), "<arg>");
             }
-            if shape {
+            if shape_only {
                 return json!(text.lines().count());
             }
             let mut lines: Vec<String> = text
@@ -225,17 +229,17 @@ fn canonical(v: &Value, own: &[String], shape: bool) -> Value {
             Value::String(lines.join("\n"))
         }
         Value::Array(a) => {
-            let mut items: Vec<Value> = a.iter().map(|x| canonical(x, own, shape)).collect();
+            let mut items: Vec<Value> = a.iter().map(|x| canonical(x, own, shape_only)).collect();
             items.sort_by_cached_key(Value::to_string);
             Value::Array(items)
         }
-        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), canonical(x, own, shape))).collect()),
-        Value::Number(_) if shape => json!("n"),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), canonical(x, own, shape_only))).collect()),
+        Value::Number(_) if shape_only => json!("n"),
         other => other.clone(),
     }
 }
 
-fn small_limit(args: &Value) -> bool {
+fn equal_notes_may_miss_the_cut(args: &Value) -> bool {
     args.as_object().is_some_and(|m| m.values().any(|v| v.as_u64().is_some_and(|n| n < 10)))
 }
 
@@ -265,7 +269,7 @@ fn other_values(schema: &Value) -> Vec<Value> {
     }
 }
 
-fn base_args(srv: &Server, name: &str, schema: &Value) -> Value {
+fn arguments_that_work(srv: &Server, name: &str, schema: &Value) -> Value {
     let mut args = json!({});
     let required: Vec<&str> = schema["required"].as_array().map_or_default(|r| r.iter().filter_map(Value::as_str).collect());
     for key in required {
@@ -315,7 +319,7 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
     let hidden_root = vault(hidden_dir.path(), true);
     let servers = [("locked", server(&hidden_root, false)), ("unlocked", server(&hidden_root, true))];
     let pages = call(&plain, "search", &json!({"query": "Ideas.md", "filters": {"kind": "attachments"}}));
-    assert!(pages.to_string().contains("scan.pdf p. 1"), "{pages}");
+    assert!(pages.to_string().contains("scan.pdf p. 1"), "the PDF pages are searchable, so `kind: attachments` probes something: {pages}");
 
     let registry = ToolRegistry::standard();
     let read: Vec<_> = registry.all().map(|t| t.spec().clone()).filter(|s| matches!(s.access, Access::Read | Access::Ask)).collect();
@@ -324,17 +328,18 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
     let mut leaks = Vec::new();
     let (mut calls, mut answered) = (0, 0);
     for spec in &read {
-        let base = base_args(&plain, spec.name, &spec.input_schema);
+        let base = arguments_that_work(&plain, spec.name, &spec.input_schema);
         for args in probes(&base, &spec.input_schema) {
-            let shape = small_limit(&args);
+            let shape_only = equal_notes_may_miss_the_cut(&args);
             let want = call(&plain, spec.name, &args);
-            let want_text = normalized(&want, &args, &plain_root, shape);
+            let want_text = without_order_or_own_words(&want, &args, &plain_root, shape_only);
             calls += 1;
             answered += usize::from(!failed(&want));
             for (how, srv) in &servers {
                 let got = call(srv, spec.name, &args);
-                let got_text = normalized(&got, &args, &hidden_root, shape);
-                let marker = MARKERS.iter().find(|m| normalized(&got, &args, &hidden_root, false).contains(*m));
+                let got_text = without_order_or_own_words(&got, &args, &hidden_root, shape_only);
+                let marker =
+                    ONLY_IN_HIDDEN_NOTES.iter().find(|m| without_order_or_own_words(&got, &args, &hidden_root, false).contains(*m));
                 let numbers = source_numbers(&got);
                 let numbered = numbers.iter().enumerate().all(|(i, n)| *n == i as u64 + 1);
                 if got_text != want_text || marker.is_some() || !numbered {
@@ -407,7 +412,7 @@ fn a_word_only_hidden_notes_use_often_does_not_reorder_search_or_ask() {
                 write(&root, &format!("Private/note {i}.md"), &format!("# Note {i}\n\nropewords secretzq{i}.\n"));
             }
         }
-        settle_times(&root);
+        give_every_file_the_same_time(&root);
         root
     };
     let plain_dir = tempfile::tempdir().unwrap();
@@ -430,7 +435,7 @@ fn a_word_only_hidden_notes_use_often_does_not_reorder_search_or_ask() {
     }
 }
 
-fn garden(dir: &Path, hidden: bool) -> PathBuf {
+fn vault_whose_hidden_notes_put_zucchini_beside_tomatoes(dir: &Path, hidden: bool) -> PathBuf {
     let root = dir.join("vault");
     write(&root, ".quire/shared/agent-policy.toml", POLICY);
     write(
@@ -458,14 +463,14 @@ fn garden(dir: &Path, hidden: bool) -> PathBuf {
             );
         }
     }
-    settle_times(&root);
+    give_every_file_the_same_time(&root);
     root
 }
 
 #[test]
 fn meaning_on_with_hidden_notes_answers_as_the_plain_vault_without_meaning() {
     let mut asked = 0;
-    for fixture in [vault as fn(&Path, bool) -> PathBuf, garden] {
+    for fixture in [vault as fn(&Path, bool) -> PathBuf, vault_whose_hidden_notes_put_zucchini_beside_tomatoes] {
         let plain_dir = tempfile::tempdir().unwrap();
         let plain_root = fixture(plain_dir.path(), false);
         let plain = server(&plain_root, false);
@@ -486,8 +491,8 @@ fn meaning_on_with_hidden_notes_answers_as_the_plain_vault_without_meaning() {
             for (tool, args) in
                 [("search", json!({"query": q})), ("ask", json!({"question": q})), ("ask", json!({"question": q, "limit": 2}))]
             {
-                let want = normalized(&call(&plain, tool, &args), &args, &plain_root, false);
-                let got = normalized(&call(&srv, tool, &args), &args, &hidden_root, false);
+                let want = without_order_or_own_words(&call(&plain, tool, &args), &args, &plain_root, false);
+                let got = without_order_or_own_words(&call(&srv, tool, &args), &args, &hidden_root, false);
                 assert_eq!(got, want, "{tool} {args}");
                 asked += 1;
             }

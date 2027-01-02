@@ -20,7 +20,7 @@ fn device() -> DeviceInfo {
     DeviceInfo { id: "d_conn".into(), name: "t".into() }
 }
 
-fn server(root: &std::path::Path, client: Option<&str>) -> Server {
+fn server_with_approved_policy(root: &std::path::Path, client: Option<&str>) -> Server {
     let state = root.parent().unwrap().join("state");
     let cfg = ServerConfig {
         allow_write: true,
@@ -54,9 +54,9 @@ fn run(srv: &Server, calls: &[(String, Value)]) -> Vec<Value> {
     String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
-struct Rng(u64);
+struct XorShift64Star(u64);
 
-impl Rng {
+impl XorShift64Star {
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -80,7 +80,7 @@ struct Note {
     tags: Vec<&'static str>,
 }
 
-fn expected(n: &Note, tags: Option<&[&str]>, folders: Option<&[&str]>) -> bool {
+fn may_see(n: &Note, tags: Option<&[&str]>, folders: Option<&[&str]>) -> bool {
     let in_folder = folders.is_some_and(|fs| fs.iter().any(|f| n.path.starts_with(&format!("{f}/"))));
     let tagged = tags.is_some_and(|ts| ts.iter().any(|t| n.tags.iter().any(|x| x == t || x.starts_with(&format!("{t}/")))));
     in_folder || tagged
@@ -90,7 +90,7 @@ fn expected(n: &Note, tags: Option<&[&str]>, folders: Option<&[&str]>) -> bool {
 fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
     let mut leaks_checked = 0;
     for seed in 1..=12u64 {
-        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut rng = XorShift64Star(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("vault");
         std::fs::create_dir_all(root.join(".quire/shared")).unwrap();
@@ -107,7 +107,7 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
         }
         for (i, note) in notes.iter().enumerate() {
             let tags_line = note.tags.first().map_or_default(|t| format!("tags: [{t}]\n"));
-            let fm = format!("---\n{tags_line}owner: {}\n---\n", note.marker);
+            let owner_line = format!("owner: {}\n", note.marker);
             let mut inline = String::new();
             for t in note.tags.iter().skip(1) {
                 let _ = write!(inline, " #{t}");
@@ -116,7 +116,7 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             for _ in 0..2 {
                 let _ = write!(links, " [[Note{}]]", rng.below(n));
             }
-            let fm = fm.replacen("---\n", &format!("---\nup: \"[[Note{}]]\"\n", rng.below(n)), 1);
+            let front_matter = format!("---\nup: \"[[Note{}]]\"\n{tags_line}{owner_line}---\n", rng.below(n));
             let typed = format!(
                 "parent:: [[Note{}]]\n[supports:: [[Note{}]]] and [{}:: [[Note{}]]]\n",
                 rng.below(n),
@@ -124,8 +124,10 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
                 note.marker,
                 rng.below(n)
             );
-            let text =
-                format!("{fm}# Note{i}\nshared words here {}{inline}\nSee{links}.\n{typed}- [ ] task {}\n", note.marker, note.marker);
+            let text = format!(
+                "{front_matter}# Note{i}\nshared words here {}{inline}\nSee{links}.\n{typed}- [ ] task {}\n",
+                note.marker, note.marker
+            );
             let abs = root.join(&note.path);
             std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
             std::fs::write(abs, text).unwrap();
@@ -143,8 +145,8 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             let _ = writeln!(policy, "allow_folders = {f}");
         }
         std::fs::write(root.join(".quire/shared/agent-policy.toml"), &policy).unwrap();
-        let srv = server(&root, Some("probe"));
-        let allowed: Vec<bool> = notes.iter().map(|n| expected(n, tags.as_deref(), folders.as_deref())).collect();
+        let srv = server_with_approved_policy(&root, Some("probe"));
+        let allowed: Vec<bool> = notes.iter().map(|n| may_see(n, tags.as_deref(), folders.as_deref())).collect();
         let mut calls = vec![
             call("vault_info", &json!({})),
             call("search", &json!({"query": "shared words"})),
@@ -162,11 +164,11 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
             call("query_view", &json!({"spec": "from: #work\ngroup: owner\nlayout: board"})),
             ("resources/list".into(), json!({})),
         ];
-        let mut named: Vec<Vec<usize>> = vec![Vec::new(); calls.len()];
+        let mut notes_named: Vec<Vec<usize>> = vec![Vec::new(); calls.len()];
         for (i, note) in notes.iter().enumerate() {
-            let j = rng.below(n);
-            calls.push(call("add_link", &json!({"path": note.path, "type": "related", "target": format!("Note{j}")})));
-            named.push(vec![i, j]);
+            let target = rng.below(n);
+            calls.push(call("add_link", &json!({"path": note.path, "type": "related", "target": format!("Note{target}")})));
+            notes_named.push(vec![i, target]);
             for c in [
                 call("search", &json!({"query": note.marker})),
                 call("view", &json!({"path": note.path})),
@@ -181,7 +183,7 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
                 ("resources/read".into(), json!({"uri": format!("quire://note/{}", note.path.replace(' ', "%20"))})),
             ] {
                 calls.push(c);
-                named.push(vec![i]);
+                notes_named.push(vec![i]);
             }
         }
         let mut replies = run(&srv, &calls);
@@ -194,8 +196,9 @@ fn a_client_limited_to_tags_and_folders_never_sees_the_rest() {
                 continue;
             }
             assert!(!all.contains(&note.marker), "seed {seed}: the text of {} leaked (policy {policy})", note.path);
-            for (r, who) in replies.iter().zip(&named) {
-                if !who.contains(&n) {
+            for (r, named) in replies.iter().zip(&notes_named) {
+                let may_echo_the_path_it_was_given = named.contains(&n);
+                if !may_echo_the_path_it_was_given {
                     let text = r.to_string();
                     assert!(!text.contains(&note.path), "seed {seed}: the path of {} leaked in {text} (policy {policy})", note.path);
                 }
@@ -218,7 +221,7 @@ fn locked_folders_are_invisible_to_agents() {
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), "format = 1\ndefault = \"direct\"\n").unwrap();
     let v = Vault::open_local(&root).unwrap();
     lock_folder(&v, "Journal", Some("pass phrase"), Kdf::TEST, 1).unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let replies = run(
         &srv,
         &[
@@ -239,11 +242,13 @@ fn locked_folders_are_invisible_to_agents() {
     );
     let all: String = replies.iter().map(Value::to_string).collect();
     assert!(!all.contains("lockedmarker") && !all.contains("lockedpicture"), "{all}");
-    for r in replies.iter().filter(|r| [1, 2, 6, 9, 12, 13].contains(&r["id"].as_u64().unwrap_or(0))) {
+    let named_nothing_in_the_folder = [1, 2, 6, 9, 12, 13];
+    let named_a_note_in_the_folder = [3, 4, 5, 7, 8];
+    for r in replies.iter().filter(|r| named_nothing_in_the_folder.contains(&r["id"].as_u64().unwrap_or(0))) {
         let t = r.to_string();
         assert!(!t.contains("Journal") && !t.contains(".qenc") && !t.contains("quire-lock"), "{t}");
     }
-    for r in replies.iter().filter(|r| [3, 4, 5, 7, 8].contains(&r["id"].as_u64().unwrap_or(0))) {
+    for r in replies.iter().filter(|r| named_a_note_in_the_folder.contains(&r["id"].as_u64().unwrap_or(0))) {
         let t = r.to_string();
         assert!(t.contains("not_found") || t.contains("not found") || t.contains("Not found"), "{t}");
     }
@@ -259,15 +264,15 @@ fn a_revoked_client_is_refused_by_key_and_by_name() {
     std::fs::write(root.join("Plan.md"), "# Plan\n").unwrap();
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), "format = 1\n[clients.\"mcp:probe\"]\nrevoked = true\nlog_reads = true\n")
         .unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     assert!(srv.refusal().unwrap().contains("revoked"), "the CLI exits with this at start");
     let r = run(&srv, &[call("view", &json!({"path": "Plan.md"}))]);
     assert!(r[0]["error"]["message"].as_str().unwrap().contains("revoked"), "{r:?}");
-    let unnamed = server(&root, None);
-    let r = run(&unnamed, &[call("view", &json!({"path": "Plan.md"}))]);
+    let names_itself_probe = server_with_approved_policy(&root, None);
+    let r = run(&names_itself_probe, &[call("view", &json!({"path": "Plan.md"}))]);
     assert!(r[0]["error"]["message"].as_str().unwrap().contains("revoked"), "{r:?}");
-    let other = server(&root, Some("other"));
-    assert!(other.refusal().is_none());
+    let other = server_with_approved_policy(&root, Some("other"));
+    assert!(other.refusal().is_none(), "only the revoked client is refused");
     let r = run(&other, &[call("view", &json!({"path": "Plan.md"}))]);
     assert!(r[0].get("error").is_none(), "{r:?}");
 }
@@ -279,7 +284,7 @@ fn ai_off_refuses_every_client() {
     std::fs::create_dir_all(root.join(".quire/shared")).unwrap();
     std::fs::write(root.join("Plan.md"), "# Plan\n").unwrap();
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), "format = 1\nai = \"off\"\n").unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     assert!(srv.refusal().unwrap().contains("AI is off"));
     let r = run(&srv, &[call("search", &json!({"query": "plan"})), ("resources/list".into(), json!({}))]);
     assert!(r.iter().all(|x| x["error"]["message"].as_str().is_some_and(|m| m.contains("AI is off"))), "{r:?}");
@@ -299,7 +304,7 @@ fn query_view_groups_and_totals_count_only_visible_notes() {
         "format = 1\ndefault = \"read\"\n[clients.\"mcp:probe\"]\nallow_folders = [\"Public/\"]\n",
     )
     .unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let replies = run(
         &srv,
         &[call("query_view", &json!({"spec": "group: client"})), call("query_view", &json!({"spec": "lanes: client\ngroup: client"}))],
@@ -333,7 +338,7 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
         "format = 1\ndefault = \"propose\"\n[[zone]]\npath = \"wiki/\"\nrole = \"agent\"\nmode = \"direct\"\n[clients.\"mcp:probe\"]\nallow_tags = [\"ok\"]\n",
     )
     .unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let replies = run(
         &srv,
         &[
@@ -348,7 +353,8 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
         ],
     );
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap()["result"].clone();
-    let all: String = replies.iter().filter(|r| r["id"] != 8).map(Value::to_string).collect();
+    let names_hidden = 8;
+    let all: String = replies.iter().filter(|r| r["id"] != names_hidden).map(Value::to_string).collect();
     assert!(!all.contains("zqx") && !all.contains("Hidden"), "a hidden note never shows: {all}");
 
     let links = &by_id(1)["structuredContent"]["links"];
@@ -372,11 +378,11 @@ fn typed_links_and_hierarchy_for_a_limited_client() {
     let n = &by_id(5)["structuredContent"]["edges"];
     assert!(n.as_array().unwrap().iter().all(|e| e["type"] == "up"), "{n}");
 
-    assert_eq!(by_id(6)["structuredContent"]["outcome"], "applied", "{}", by_id(6));
+    assert_eq!(by_id(6)["structuredContent"]["outcome"], "applied", "in the agent's zone: {}", by_id(6));
     assert!(std::fs::read_to_string(root.join("wiki/Calculus.md")).unwrap().contains("related: \"[[Claim]]\"\n"));
-    assert_eq!(by_id(7)["structuredContent"]["outcome"], "proposed", "{}", by_id(7));
+    assert_eq!(by_id(7)["structuredContent"]["outcome"], "proposed", "outside the agent's zone: {}", by_id(7));
     assert_eq!(std::fs::read_to_string(root.join("Limits.md")).unwrap(), files[2].1, "a suggestion changes nothing yet");
-    let hidden = replies.iter().find(|r| r["id"] == 8).unwrap().to_string();
+    let hidden = replies.iter().find(|r| r["id"] == names_hidden).unwrap().to_string();
     assert!(hidden.contains("not_found"), "{hidden}");
 }
 
@@ -397,16 +403,16 @@ fn siblings_under_a_hidden_parent_are_not_reported() {
         std::fs::write(root.join(p), t).unwrap();
     }
     std::fs::write(root.join(".quire/shared/agent-policy.toml"), "format = 1\n[clients.\"mcp:probe\"]\nallow_tags = [\"ok\"]\n").unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let replies = run(&srv, &[call("hierarchy", &json!({"path": "Apple.md"})), call("hierarchy", &json!({"path": "Cherry.md"}))]);
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap()["result"]["structuredContent"].clone();
     let apple = by_id(1);
     let sibs: Vec<&str> = apple["siblings"].as_array().unwrap().iter().filter_map(|d| d["path"].as_str()).collect();
-    assert_eq!(sibs, ["Date.md"], "{apple}");
+    assert_eq!(sibs, ["Date.md"], "only through the explicit `same` link: {apple}");
     assert!(apple["next"].is_null() && apple["previous"].is_null(), "{apple}");
     let cherry = by_id(2);
     let sibs: Vec<&str> = cherry["siblings"].as_array().unwrap().iter().filter_map(|d| d["path"].as_str()).collect();
-    assert_eq!(sibs, ["Date.md"], "{cherry}");
+    assert_eq!(sibs, ["Date.md"], "through the visible parent: {cherry}");
     assert_eq!(cherry["next"], "Date.md");
     assert!(!replies.iter().map(Value::to_string).collect::<String>().contains("zqx"));
 }
@@ -428,7 +434,7 @@ fn marked(marker: &str) -> String {
     format!("---\ntags: [{marker}tag]\n{marker}prop: x\n---\n# {marker} title\n\n{marker} words. #shared\n\n- [ ] {marker}task\n")
 }
 
-fn listings() -> Vec<(String, Value)> {
+fn listing_calls() -> Vec<(String, Value)> {
     vec![
         call("list", &json!({})),
         call("tags", &json!({})),
@@ -453,29 +459,29 @@ fn a_folder_locked_by_another_handle_hides_at_once() {
     std::fs::write(root.join("Top.md"), marked("topmark")).unwrap();
     let srv = server_without_watcher(&root);
     let notes = |replies: &[Value]| replies.iter().find(|r| r["id"] == 6).unwrap()["result"]["structuredContent"]["notes"].clone();
-    let before = run(&srv, &listings());
+    let before = run(&srv, &listing_calls());
     let all: String = before.iter().map(Value::to_string).collect();
     for m in ["workzq", "innerzq", "deepzq", "openmark", "topmark"] {
         assert!(all.contains(m), "{m} is listed before the lock: {all}");
     }
     assert_eq!(notes(&before), 5);
 
-    let other = Vault::open_local(&root).unwrap();
-    lock_folder(&other, "Work", Some("pass phrase"), Kdf::TEST, 1).unwrap();
-    let locked = run(&srv, &listings());
+    let other_process = Vault::open_local(&root).unwrap();
+    lock_folder(&other_process, "Work", Some("pass phrase"), Kdf::TEST, 1).unwrap();
+    let locked = run(&srv, &listing_calls());
     let all: String = locked.iter().map(Value::to_string).collect();
     assert!(!all.contains("workzq") && !all.contains("innerzq") && !all.contains("Work/"), "the locked folder leaks: {all}");
     assert!(all.contains("deepzq") && all.contains("openmark") && all.contains("topmark"), "{all}");
     assert_eq!(notes(&locked), 3);
 
-    quire_app::vault::lock::unlock_folder_permanently(&other, "Work", Some("pass phrase")).unwrap();
-    let unlocked = run(&srv, &listings());
+    quire_app::vault::lock::unlock_folder_permanently(&other_process, "Work", Some("pass phrase")).unwrap();
+    let unlocked = run(&srv, &listing_calls());
     let all: String = unlocked.iter().map(Value::to_string).collect();
     assert!(all.contains("workzq") && all.contains("innerzq"), "unlocked for good, it shows again: {all}");
     assert_eq!(notes(&unlocked), 5);
 
-    lock_folder(&other, "Projects/Deep", Some("pass phrase"), Kdf::TEST, 1).unwrap();
-    let nested = run(&srv, &listings());
+    lock_folder(&other_process, "Projects/Deep", Some("pass phrase"), Kdf::TEST, 1).unwrap();
+    let nested = run(&srv, &listing_calls());
     let all: String = nested.iter().map(Value::to_string).collect();
     assert!(!all.contains("deepzq") && !all.contains("Projects/Deep"), "the nested locked folder leaks: {all}");
     assert!(all.contains("openmark") && all.contains("workzq"), "the folder around it stays: {all}");
@@ -503,7 +509,7 @@ fn a_note_below_a_symlinked_folder_is_never_listed() {
     srv.index().upsert("Shared/diary.md".into(), marked("linkedzq"));
     srv.index().upsert("Alias/a.md".into(), marked("aliaszq"));
     srv.index().flush();
-    let mut calls = listings();
+    let mut calls = listing_calls();
     calls.push(call("search", &json!({"query": "words"})));
     calls.push(call("links", &json!({"path": "Notes/a.md"})));
     let replies = run(&srv, &calls);
@@ -535,7 +541,7 @@ fn recent_activity_hides_a_rename_into_a_hidden_place() {
     let mut edit = quire_agent::LedgerEntry::new(person, quire_agent::Op::Write, 1_793_577_100_000);
     edit.path = Some("Open.md".into());
     store.record(&edit);
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let replies = run(&srv, &[call("recent_activity", &json!({"since": "36500d", "actor": "mcp:other"}))]);
     let all = replies[0].to_string();
     assert!(all.contains("Open.md"), "the visible edit is listed: {all}");
@@ -551,7 +557,7 @@ fn a_tag_limited_clients_handshake_counts_its_notes() {
     std::fs::write(root.join("A.md"), "# A #ok\n").unwrap();
     std::fs::write(root.join("B.md"), "# B\n").unwrap();
     std::fs::write(root.join("C.md"), "---\ntags: [ok]\n---\n# C\n").unwrap();
-    let srv = server(&root, Some("probe"));
+    let srv = server_with_approved_policy(&root, Some("probe"));
     let init = (
         "initialize".to_string(),
         json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}),

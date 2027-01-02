@@ -26,8 +26,11 @@ fn call(srv: &Server, conn: &Conn, tool: &str, args: &Value) -> Value {
     }
 }
 
+const VIEW_P50_BUDGET: Duration = Duration::from_millis(10);
+const SEARCH_P95_BUDGET: Duration = Duration::from_millis(50);
+
 #[test]
-#[ignore = "a benchmark; run in release"]
+#[ignore = "a benchmark: cargo test -p quire-mcp --release --test bench -- --ignored"]
 fn read_tools_meet_their_budget_on_10k_notes() {
     let words = ["rope", "undo", "tree", "editor", "buffer", "cursor", "merge", "sync", "note", "index", "query", "vault"];
     let notes: Vec<(String, String)> = (0..10_000)
@@ -69,7 +72,7 @@ fn read_tools_meet_their_budget_on_10k_notes() {
     let (v50, s95) = (view[view.len() / 2], search[search.len() * 95 / 100]);
     eprintln!("view p50 {v50:?}, search p95 {s95:?}");
     if std::env::var_os("QUIRE_BENCH_ENFORCE").is_some() {
-        assert!(v50 <= Duration::from_millis(10), "view {v50:?}");
-        assert!(s95 <= Duration::from_millis(50), "search {s95:?}");
+        assert!(v50 <= VIEW_P50_BUDGET, "view {v50:?}");
+        assert!(s95 <= SEARCH_P95_BUDGET, "search {s95:?}");
     }
 }

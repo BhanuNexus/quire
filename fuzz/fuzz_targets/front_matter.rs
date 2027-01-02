@@ -6,8 +6,10 @@ use libfuzzer_sys::fuzz_target;
 use quire_markdown::Value;
 use quire_markdown::frontmatter::{parse, remove_field, set_field, set_field_path};
 
+const KEY_SEPARATOR: char = '\u{1f}';
+
 fuzz_target!(|data: &str| {
-    let (key, text) = match data.split_once('\u{1f}') {
+    let (key, text) = match data.split_once(KEY_SEPARATOR) {
         Some((k, t)) => (k, t),
         None => ("title", data),
     };
