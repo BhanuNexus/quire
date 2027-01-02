@@ -4,18 +4,31 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-02
+
+Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
+
+**Upgrading:**
+- The first start after updating reads every note once; later starts use the new cache.
+- Quire 0.14 and 0.15 sync with each other. Update all your devices to have untrusted notes marked on each of them, as 0.14 ignores the mark.
+- Quire now keeps a list of the notes agents read in the last 30 days, on this device only. Settings → Agents turns it off and erases it.
+- An agent setup or script that passes an argument a tool doesn't know now gets an error. Who wrote a note can now be `unknown` where agents were told `human`.
+- The Linux archives of the app end in `.tar.xz` instead of `.tar.gz`; change any script that downloads them. The sync server's archive is still `.tar.gz`.
+- On a Linux machine without sound, such as a server, the full edition's `quire-cli` from the archive or AppImage now needs the `libasound2` package. Quire Lite's doesn't.
+- A request to an AI provider no longer follows a redirect. If your provider's address has moved, Quire says so and you change it in Settings.
+
 ### Added
 
 - **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 - **Bookmarks:** bookmark a note, a heading, a folder or a search from its right-click menu or the Search panel, and find it at the top of the sidebar. Notes pinned to Home become bookmarks, and a bookmark follows a note you rename or move.
 - **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
-- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
+- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension, which you add by hand from the `extension` folder for now. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
 - **Agents:** Quire now keeps, for good, which sources each sentence an agent wrote came from, and marks the sentence, not only the whole note, when it came from an untrusted page. The mark stays when the sentence is reworded or moved and goes when the change is undone.
 - **Agents:** an agent can name the page and the words each of its sentences rests on (`based_on`), and Quire checks that they are there.
 - **Command line:** `quire-cli agent session start` and `session end` log what an agent with a shell changed in your notes without going through Quire, and `agent revert --session` undoes it. `docs/agents.md` shows the setup for Claude Code.
-- **Guard for Claude Code:** `quire-cli guard on <folder>` records what Claude Code does to a folder of Markdown files, whichever editor you use. `guard report` shows what it changed and removed, `guard undo` takes that back and leaves what you typed, and `guard why note.md:12` says who wrote a line and from what.
-- **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only. Turn it off in Settings → Agents.
+- **Guard for Claude Code:** `quire-cli guard on <folder>` records what Claude Code does to a folder of Markdown files, whichever editor you use. `guard report` shows what it changed and removed, `guard undo` takes that back and leaves what you typed (except in a note one of Claude's shell commands changed while you typed in it, so read the preview first), and `guard why note.md:12` says who wrote a line and from what.
+- **Agents:** Quire keeps a list of the notes each agent read in the last 30 days, on this device only (in the vault's `.quire` folder, which a service such as Dropbox would copy). Turn it off in Settings → Agents.
 - **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
 - **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
@@ -791,7 +804,8 @@ Downloads for Windows, macOS (universal) and Linux are attached to the release, 
 ### Added
 - First version: live Markdown styling, wikilinks with rename refactoring, backlinks, related notes, daily notes, templates, command palette, quick open, inline calculator and natural-language dates.
 
-[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/BhanuNexus/quire/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/BhanuNexus/quire/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/BhanuNexus/quire/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/BhanuNexus/quire/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/BhanuNexus/quire/compare/v0.13.1...v0.13.2

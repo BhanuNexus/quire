@@ -12,7 +12,7 @@ use crate::actor::{Actor, ActorKind, Op, SourceRef};
 use crate::ledger::LedgerEntry;
 use crate::origin_index::VersionLeft;
 use crate::origin_store::{Given, Recorded};
-use crate::sessions::{SESSIONS_DIR, Session};
+use crate::sessions::{NotesAtStart, SESSIONS_DIR, Session};
 use crate::store::AgentStore;
 
 const TOOL_FORGOTTEN_AFTER_MS: i64 = 15 * 60_000;
@@ -69,17 +69,24 @@ const fn moved_or_written_at(_: &Path) -> Option<i64> {
 
 impl AgentStore {
     pub fn tool_starts(&self, session: &Session, call_id: &str, call: ToolCall) -> Result<(), String> {
-        match &call {
+        let noticed = match &call {
             ToolCall::Writes(path) => {
-                let at_start = self.notes_at_start(&session.id).unwrap_or_default();
-                self.notice_change_since_start(session, &at_start, path, &[]);
+                let at_start = self.notes_at_start(&session.id);
+                if let Ok(at_start) = &at_start {
+                    self.remember_if_the_vault_doesnt_list_it(session, at_start, path)?;
+                    self.notice_change_since_start(session, at_start, path, &[]);
+                }
                 if let Some(text) = self.text_now(path).map_err(|e| e.to_string())?.filter(|_| !self.is_locked(path)) {
                     self.keep_if_new(path, &text, self.now_ms())?;
                 }
+                at_start.map(drop)
             }
-            ToolCall::RunsACommand => self.notice_changes(session, |_| Vec::new()),
-        }
-        self.write_json(&tool_file(&session.id, call_id), &Running { call, since: self.now_ms() })
+            ToolCall::RunsACommand => {
+                self.notes_at_start(&session.id).map(|at_start| self.notice_changes(session, &at_start, |_| Vec::new()))
+            }
+        };
+        self.write_json(&tool_file(&session.id, call_id), &Running { call, since: self.now_ms() })?;
+        noticed
     }
 
     pub fn tool_ended(&self, actor: &Actor, session: &Session, call_id: &str, call: &ToolCall, end: &ToolEnd) {
@@ -87,7 +94,7 @@ impl AgentStore {
         match call {
             ToolCall::Writes(path) if end.failed => {
                 self.forget_file(&mark);
-                let at_start = self.notes_at_start(&session.id).unwrap_or_default();
+                let Some(at_start) = self.notes_at_start_or_tell(session) else { return };
                 self.notice_change_since_start(session, &at_start, path, &[]);
             }
             ToolCall::Writes(path) => {
@@ -100,7 +107,8 @@ impl AgentStore {
                 let marked_at = self.read_json::<Running>(&mark).map(|r| r.since);
                 let running = self.sessions_running_a_command();
                 self.forget_file(&mark);
-                self.notice_changes(session, |path| {
+                let Some(at_start) = self.notes_at_start_or_tell(session) else { return };
+                self.notice_changes(session, &at_start, |path| {
                     let waited = marked_at.zip(end.ran_since);
                     let typed_while_it_waited = waited.zip(self.changed_at(path)).is_some_and(|((marked_at, ran_since), changed_at)| {
                         marked_at - FILE_TIMES_ARE_THIS_COARSE_MS <= changed_at && changed_at < ran_since - HOOKS_START_THIS_LATE_MS
@@ -114,7 +122,9 @@ impl AgentStore {
 
     pub fn turn_ended(&self, session: &Session) {
         self.forget_running_tools(session);
-        self.notice_changes(session, |_| Vec::new());
+        if let Some(at_start) = self.notes_at_start_or_tell(session) {
+            self.notice_changes(session, &at_start, |_| Vec::new());
+        }
     }
 
     pub(crate) fn forget_running_tools(&self, session: &Session) {
@@ -131,8 +141,22 @@ impl AgentStore {
         Some(written.max(storage.absolute(path).and_then(|file| moved_or_written_at(&file)).unwrap_or(written)))
     }
 
+    fn version_known_in(&self, session: &Session, path: &NotePath) -> Option<VersionLeft> {
+        self.known_version(session, &self.notes_at_start_or_tell(session)?, path)
+    }
+
+    fn notes_at_start_or_tell(&self, session: &Session) -> Option<NotesAtStart> {
+        let notes = self.notes_at_start(&session.id);
+        if let Err(e) = &notes {
+            self.vault().tell_once(&NotePath::new(SESSIONS_DIR), || {
+                format!("Quire can't tell what this session changes in your notes ({e}), so its report and undo may miss changes.")
+            });
+        }
+        notes.ok()
+    }
+
     fn log_typed_before_the_tool_ran(&self, session: &Session, path: &NotePath, before: &str) {
-        let known = self.known_version(session, &self.notes_at_start(&session.id).unwrap_or_default(), path);
+        let Some(known) = self.version_known_in(session, path) else { return };
         let Some(known) = self.text_of(path, &known) else { return };
         let before = if known.contains("\r\n") { before.replace("\r\n", "\n").replace('\n', "\r\n") } else { before.to_string() };
         self.log_noticed(path, Some(&known), Some(&before), &[]);
@@ -140,7 +164,7 @@ impl AgentStore {
 
     fn log_tool_write(&self, actor: &Actor, session: &Session, path: &NotePath) {
         let Ok(after) = self.text_now(path) else { return };
-        let known = self.known_version(session, &self.notes_at_start(&session.id).unwrap_or_default(), path);
+        let Some(known) = self.version_known_in(session, path) else { return };
         if self.is_locked(path) || VersionLeft::from(after.as_deref().map(quire_vault::ContentHash::of)) == known {
             return;
         }
@@ -159,8 +183,7 @@ impl AgentStore {
         self.log_written_file(entry, before.as_deref(), after.as_deref(), trust, &sources);
     }
 
-    fn notice_changes(&self, session: &Session, by_commands_of: impl Fn(&NotePath) -> Vec<Session>) {
-        let at_start = self.notes_at_start(&session.id).unwrap_or_default();
+    fn notice_changes(&self, session: &Session, at_start: &NotesAtStart, by_commands_of: impl Fn(&NotePath) -> Vec<Session>) {
         let Ok(notes) = self.vault().notes() else { return };
         let touched = |path: &NotePath| {
             let is_new = !at_start.contains_key(path);
@@ -169,7 +192,7 @@ impl AgentStore {
         let here: HashSet<&NotePath> = notes.iter().collect();
         let gone = at_start.keys().filter(|p| !here.contains(p));
         for path in notes.iter().filter(|p| touched(p)).chain(gone) {
-            self.notice_change_since_start(session, &at_start, path, &by_commands_of(path));
+            self.notice_change_since_start(session, at_start, path, &by_commands_of(path));
         }
     }
 

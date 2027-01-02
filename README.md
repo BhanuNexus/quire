@@ -51,7 +51,7 @@ Download from [Releases](https://github.com/BhanuNexus/quire/releases). Each rel
 | Export as PDF | ✓ | — |
 | On-device AI engine (about 18 MB) | included | downloaded when you turn on-device AI on |
 | Voice notes (record from the microphone) | ✓ | — |
-| App size (Linux x86-64) | ~74 MiB | ~45 MiB |
+| App size (Linux x86-64) | ~71 MiB | ~46 MiB |
 | File names | `Quire-<version>-…` | `Quire-Lite-<version>-…` |
 
 They're the same app working on the same files and settings. Installing one replaces the other, so you can switch either way at any time and your notes, settings and sync carry over. Settings → About says which one you have. Not sure which to take? Take **Quire**.
