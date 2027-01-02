@@ -43,12 +43,12 @@ pub(super) fn register() -> Box<dyn Tool> {
 fn search_filters(cx: &ToolCx<'_>, a: &Value) -> Result<SearchFilters, ToolOutput> {
     let now = cx.agent.now_ms();
     Ok(SearchFilters {
-        folder: opt_any(a, &["folder", "filters.folder"]),
-        tags: list_any(a, &["tags", "filters.tags"]).into_iter().map(|t| t.trim_start_matches('#').to_string()).collect(),
-        where_: opt_any(a, &["where", "filters.where"]),
-        modified_after: time_any(a, &["since", "filters.since", "filters.modified_after"], now)?,
-        modified_before: until_any(a, &["until", "filters.until", "filters.modified_before"], now)?,
-        kind: match opt_any(a, &["kind", "filters.kind"]).as_deref() {
+        folder: opt(a, "folder"),
+        tags: list(a, "tags").into_iter().map(|t| t.trim_start_matches('#').to_string()).collect(),
+        where_: opt(a, "where"),
+        modified_after: time_arg(a, "since", now)?,
+        modified_before: until_arg(a, "until", now)?,
+        kind: match opt(a, "kind").as_deref() {
             Some("attachments") => SearchKind::Attachments,
             Some("all") => SearchKind::All,
             _ => SearchKind::Notes,

@@ -19,7 +19,7 @@ who may change its format. The rules come from the 0.9 design (§1 P1–P5,
   target, `.<name>.<16 hex>.tmp`; one left by a crash is deleted in the
   background once it is a day old, in the vault's folders and under `.quire/`.
   Files in the config folder go through
-  `quire_app::atomic::write`. Logs are appended with `Storage::append_line`,
+  `quire_base::fs::write_atomic`. Logs are appended with `Storage::append_line`,
   which locks the file around one write of one line.
 * **Edition independent.** Quire and Quire Lite read and write every file
   here. A feature missing from Lite shows what it can and never drops data.
@@ -48,8 +48,8 @@ F0 is the foundation step, after which its files are frozen).
 | `.quire/history/<fnv>/older.pack` | binary, `QUIREHP1` | [history.md](history.md) | — | older versions of one note, with their provenance |
 | `.quire/history/<fnv>/<ms>.prov.json` | JSON, format 1 | [provenance.md](provenance.md) | WS-A | written by agent writes and accepted suggestions |
 | `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
-| `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written since 0.15 |
-| `s1_…`, `s1n_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written since 0.15 |
+| `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
+| `s1_…`, `s1n_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written |
 | `.quire/agent/sessions/<id>.json`, `<id>.notes` | JSON | [ledger.md](ledger.md) | WS-A | while a session is under way |
 | `.quire/agent/proposals/<id>.json`, `archive/<yyyy-mm>/<id>.json` | JSON, format 1 | [proposals.md](proposals.md) | WS-A | written |
 | `.quire/shared/agent/{devices,proposals,decisions,ledger,texts}/…` | JSON format 1, JSONL v 1 | [shared-review.md](shared-review.md) | WS-A | written and read with shared review history on (0.10) |
@@ -73,7 +73,7 @@ F0 is the foundation step, after which its files are frozen).
 | flashcards in notes (`::`, `?`, `==cloze==`) | Markdown | [srs.md](srs.md#cards-in-notes) | WS-E | read; `^k-` ids written on request |
 | `*.canvas` | JSON Canvas 1.0, one object per line | [canvas.md](canvas.md) | WS-G | read and written |
 | `attachments/<canvas>-ink-<n>.svg` | SVG with `data-quire-*` attributes | [canvas.md](canvas.md) | WS-G | read and written |
-| `*.excalidraw`, `*.excalidraw.md` | Excalidraw JSON; the Obsidian Excalidraw plugin's note (plain or LZ-string compressed) | [excalidraw.md](excalidraw.md) | 0.13 Excalidraw | read and written (0.13; read-only before) |
+| `*.excalidraw`, `*.excalidraw.md` | Excalidraw JSON; the Obsidian Excalidraw plugin's note (plain or LZ-string compressed) | [excalidraw.md](excalidraw.md) | 0.13 Excalidraw | read and written |
 | `<pdf> (annotations).md` | Markdown + `quire:pdf-anchor` | [pdf-annotations.md](pdf-annotations.md) | WS-G | read and written |
 | `.quire/cache/pdf-text/<sha256>.json` | JSON, format 1 (cache) | [pdf-annotations.md](pdf-annotations.md#pdf-text-cache-quirecachepdf-textsha256json) | WS-G | written |
 | `[@key]` in notes, library `.bib` files | Pandoc citations, BibTeX | [citations.md](citations.md) | WS-G | read; `.bib` written by Import |
@@ -93,12 +93,12 @@ F0 is the foundation step, after which its files are frozen).
 | `wiki/index.md` (between `quire:index` markers), `wiki/log.md` | Markdown | [wiki-index-log.md](wiki-index-log.md) | WS-D | written |
 | `<config>/mcp/tokens.json`, `<config>/mcp/consent/<id>.json` | JSON, format 1 | [mcp.md](mcp.md) | WS-B | written |
 | `<config>/vaults/<key>/mrtr.key` | 32 random bytes | [mcp.md](mcp.md#configvaultsvault-keymrtrkey) | WS-B | written |
-| Quire Sync: `/v1/info` (0.14: `features`), batch push (0.14), `actor`, `space.json` `min_reader`, `config.json` `shared_state` | protocol 2 (batch push: protocol 3 with the `batch-push` feature) | [sync-protocol.md](sync-protocol.md) | WS-B | in use |
+| Quire Sync: the server's protocol, sealed revisions, `vault.json`, `.quire/sync/config.json` | protocol 1, vault format 1, config format 1 | [sync-protocol.md](sync-protocol.md) | sync | in use; anything else is refused with what to do |
 | `.quire/cache/**` | rebuildable; formats are private to their job | — | the job's owner | — |
-| `.quire/cache/**` from 0.14: the header of every cache file | binary, `QUIRECA2` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each 0.14 cache |
-| `.quire/cache/manifest` | cache container, kind 1, format 2 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |
-| `.quire/cache/index/` (`records.idx`, `r-*.seg`, `writer.lock`) | cache container, kinds 2 and 3, format 2 | [index-cache.md](index-cache.md) | 0.14 index | written by the index worker of the one process holding `writer.lock` |
-| `.quire/sync/state.d/` (`state-partial.d/`, `state-shared.d/`): checkpoint, journal, base packs | JSON format 1, JSONL, binary | [sync-state.md](sync-state.md) | 0.14 sync | written and read (replaces 0.13's `state.json`, migrated once) |
+| the header of the manifest and index files in `.quire/cache/` | binary, `QCACHE01` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each of them |
+| `.quire/cache/manifest` | cache container, kind 1, format 1 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |
+| `.quire/cache/index/` (`records.idx`, `r-*.seg`, `writer.lock`) | cache container, kinds 2 and 3, format 1 | [index-cache.md](index-cache.md) | 0.14 index | written by the index worker of the one process holding `writer.lock` |
+| `.quire/sync/state.d/`: checkpoint, journal, base packs | JSON format 1, JSONL, binary | [sync-state.md](sync-state.md) | sync | written and read |
 | `<folder>/quire-lock.json`, `*.qenc`, `.quire/history/<fnv>/<ms>.md.gz.qenc` | JSON format 1; binary, version 1 | [locked-folders.md](locked-folders.md) | 0.11 security | written (locked folders) |
 | `.quire/shared/locked-folders.json`, `<config>/vaults/<key>/locked-folders.json` | JSON, format 1 | [locked-folders.md](locked-folders.md#remembered-locked-folders) | 0.11 security | written and read |
 | `.quire/lock/<folder id>.json` (while locking), `.quire/history/paths.jsonl` | JSON format 1, JSONL | [locked-folders.md](locked-folders.md#what-a-conversion-keeps-on-this-device) | 0.11 security | written |

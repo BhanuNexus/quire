@@ -48,7 +48,6 @@ pub(super) struct SyncForm {
     pub(super) recovery: Option<String>,
     pub(super) show_key: bool,
     pub(super) confirm_stop: bool,
-    pub(super) shared_pending: Option<(bool, Receiver<Result<(), String>>)>,
     pub(super) s3_endpoint: String,
     pub(super) s3_region: String,
     pub(super) s3_bucket: String,
@@ -293,45 +292,14 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
             remote_configured(ui, f, ws, &cfg, &profile, pal);
         }
         ui.add_space(space::TIGHT);
-        let mut shared = f.shared_pending.as_ref().map_or(cfg.shared_state, |(on, _)| *on);
-        if let Some((on, rx)) = &f.shared_pending {
-            match rx.try_recv() {
-                Ok(r) => {
-                    f.error = r.and_then(|()| ws.sync_set_shared_state(*on)).err();
-                    f.shared_pending = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => f.shared_pending = None,
-            }
+        let mut shared = cfg.shared_state.is_on();
+        let changed = ui
+            .checkbox(&mut shared, "Also sync vault settings and review history")
+            .on_hover_text("Agent permissions, suggestions and their history travel with the vault, to every device that syncs them.")
+            .changed();
+        if changed {
+            f.error = ws.sync_share_vault_settings(shared).err();
         }
-        ui.horizontal_wrapped(|ui| {
-            let r = ui
-                .add_enabled(f.shared_pending.is_none(), egui::Checkbox::new(&mut shared, "Also sync vault settings and review history"))
-                .on_hover_text("Agent permissions, suggestions and their history travel with the vault.");
-            if r.changed() {
-                match ws.sync_share_vault_settings_in_background(shared) {
-                    Ok(rx) => {
-                        f.error = None;
-                        f.shared_pending = Some((shared, rx));
-                    }
-                    Err(e) => f.error = Some(e),
-                }
-            }
-            if f.shared_pending.is_some() {
-                ui.add(egui::Spinner::new().size(font::SMALL));
-            }
-        });
-        ui.label(
-            RichText::new(if cfg.remote.is_some() {
-                "Settings travel with the notes, to every device of this vault."
-            } else if cfg.folder.is_some() {
-                "Devices still on Quire 0.8 keep syncing notes; settings reach devices on 0.9 or later."
-            } else {
-                "Every device needs Quire 0.9 or later."
-            })
-            .size(font::SMALL)
-            .color(pal.muted),
-        );
         ui.label(
             RichText::new(if cfg.remote.is_some() {
                 "Stopping leaves your notes here as they are, and the storage copy for your other devices."
@@ -347,12 +315,16 @@ pub(super) fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, p
             ui.label(RichText::new(e).color(pal.danger));
         }
         ui.add_space(space::BASE);
-        egui::CollapsingHeader::new("Devices and sync format").icon(disclosure).id_salt("sync-devices").show(ui, |ui| {
+        egui::CollapsingHeader::new("Devices").icon(disclosure).id_salt("sync-devices").show(ui, |ui| {
             sync_devices(ui, &mut f.devices, ws, cfg.server.is_empty(), pal);
         });
         return;
     }
 
+    if let SyncStatus::Error(why) = &ws.sync.status {
+        ui.add(egui::Label::new(RichText::new(why).color(pal.danger)).wrap());
+        ui.add_space(space::SNUG);
+    }
     ui.label(
         RichText::new(
             "Keep this notes folder the same on all your devices. Notes are encrypted on this device with your passphrase \

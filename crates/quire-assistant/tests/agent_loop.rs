@@ -151,14 +151,9 @@ fn the_step_cap_ends_a_run_that_keeps_calling_tools() {
 }
 
 #[test]
-fn a_removed_tool_name_says_what_to_use_instead_as_over_mcp() {
+fn a_tool_name_that_does_not_exist_is_not_found() {
     let (_vault, _agent, host) = setup();
     let actor = panel_actor("device", "Agent panel", None, "d_test");
-    let out = host.call(&actor, "append_to_note", &json!({"note": "Bread", "text": "x"}), &CancelFlag::new());
-    let quire_mcp::ToolOutput::Err { code, message, structured } = out else { panic!("an error") };
-    assert_eq!(code, "not_found");
-    assert!(message.starts_with("No tool called “append_to_note”: it was removed in Quire 0.14. Use `append` instead"), "{message}");
-    assert_eq!(structured, json!({"removed": "append_to_note", "use": "append"}));
     let quire_mcp::ToolOutput::Err { code, .. } = host.call(&actor, "nope", &json!({}), &CancelFlag::new()) else { panic!("an error") };
     assert_eq!(code, "not_found");
 }

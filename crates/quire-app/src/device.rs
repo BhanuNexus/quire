@@ -49,7 +49,7 @@ pub fn load_or_create_in(dir: &Path) -> DeviceInfo {
         #[expect(clippy::let_underscore_must_use, reason = "the write below fails too, and is explained there")]
         let _ = std::fs::create_dir_all(dir);
         #[expect(clippy::let_underscore_must_use, reason = "without the file this id lasts for this run, and the next start makes another")]
-        let _ = crate::atomic::write(&path, text.as_bytes(), false);
+        let _ = quire_base::fs::write_atomic(&path, text.as_bytes(), quire_base::fs::Options::STATE);
     }
     d
 }

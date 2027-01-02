@@ -132,7 +132,7 @@ fn types_with_alt(key: &str) -> bool {
 struct Moved {
     command: Command,
     platform: Platform,
-    old: KeyCombo,
+    usual: KeyCombo,
     new: KeyCombo,
 }
 
@@ -144,43 +144,43 @@ const MOVED: &[Moved] = &[
     Moved {
         command: Command::NextTab,
         platform: Platform::Mac,
-        old: combo(true, false, false, "Tab"),
+        usual: combo(true, false, false, "Tab"),
         new: combo(true, false, true, "ArrowRight"),
     },
     Moved {
         command: Command::PrevTab,
         platform: Platform::Mac,
-        old: combo(true, true, false, "Tab"),
+        usual: combo(true, true, false, "Tab"),
         new: combo(true, false, true, "ArrowLeft"),
     },
     Moved {
         command: Command::InlineCode,
         platform: Platform::Mac,
-        old: combo(true, false, false, "Backtick"),
+        usual: combo(true, false, false, "Backtick"),
         new: combo(true, true, false, "C"),
     },
     Moved {
         command: Command::FindReplace,
         platform: Platform::Mac,
-        old: combo(true, false, false, "H"),
+        usual: combo(true, false, false, "H"),
         new: combo(true, false, false, "R"),
     },
     Moved {
         command: Command::AddCursorAbove,
         platform: Platform::Linux,
-        old: combo(true, false, true, "ArrowUp"),
+        usual: combo(true, false, true, "ArrowUp"),
         new: combo(false, true, true, "ArrowUp"),
     },
     Moved {
         command: Command::AddCursorBelow,
         platform: Platform::Linux,
-        old: combo(true, false, true, "ArrowDown"),
+        usual: combo(true, false, true, "ArrowDown"),
         new: combo(false, true, true, "ArrowDown"),
     },
 ];
 
 fn on_platform(command: Command, k: KeyCombo, platform: Platform) -> KeyCombo {
-    MOVED.iter().find(|m| m.command == command && m.platform == platform && same_keys(&m.old, &k)).map_or(k, |m| m.new)
+    MOVED.iter().find(|m| m.command == command && m.platform == platform && same_keys(&m.usual, &k)).map_or(k, |m| m.new)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -189,18 +189,10 @@ pub struct Keymap {
 }
 
 fn keys_on(info: &CommandInfo, settings: &CommandSettings, platform: Platform) -> Vec<KeyCombo> {
-    let keys: Vec<KeyCombo> = match settings.keys.get(info.id) {
+    match settings.keys.get(info.id) {
         Some(specs) => specs.iter().filter_map(|s| KeyCombo::parse(s)).collect(),
-        None => info.keys.to_vec(),
-    };
-    let mut mine: Vec<KeyCombo> = Vec::new();
-    for k in keys {
-        let k = on_platform(info.command, k, platform);
-        if !mine.contains(&k) {
-            mine.push(k);
-        }
+        None => info.keys.iter().map(|k| on_platform(info.command, *k, platform)).collect(),
     }
-    mine
 }
 
 impl Keymap {
@@ -407,9 +399,9 @@ mod tests {
     }
 
     #[test]
-    fn six_defaults_differ_on_the_platform_where_the_old_key_cannot_fire() {
+    fn six_defaults_differ_on_the_platform_where_the_usual_key_cannot_fire() {
         let none = CommandSettings::default();
-        for (cmd, p, old, new) in [
+        for (cmd, p, usual, new) in [
             (Command::NextTab, Platform::Mac, "Ctrl+Tab", "Ctrl+Alt+ArrowRight"),
             (Command::PrevTab, Platform::Mac, "Ctrl+Shift+Tab", "Ctrl+Alt+ArrowLeft"),
             (Command::InlineCode, Platform::Mac, "Ctrl+Backtick", "Ctrl+Shift+C"),
@@ -419,26 +411,20 @@ mod tests {
         ] {
             assert_eq!(on(&none, p, cmd), vec![new], "{cmd:?} on {}", p.name());
             for other in Platform::ALL.into_iter().filter(|o| *o != p) {
-                assert_eq!(on(&none, other, cmd), vec![old], "{cmd:?} keeps its default on {}", other.name());
+                assert_eq!(on(&none, other, cmd), vec![usual], "{cmd:?} keeps its default on {}", other.name());
             }
         }
     }
 
     #[test]
-    fn a_stored_old_default_moves_but_a_persons_own_keys_stay() {
+    fn keys_a_person_chose_are_the_same_on_every_platform() {
         let mut s = CommandSettings::default();
-        s.keys.insert("FindReplace".into(), vec!["Ctrl+H".into(), "F6".into()]);
-        assert_eq!(on(&s, Platform::Mac, Command::FindReplace), vec!["Ctrl+R", "F6"]);
-        assert_eq!(on(&s, Platform::Windows, Command::FindReplace), vec!["Ctrl+H", "F6"], "other platforms are untouched");
-        s.keys.insert("FindReplace".into(), vec!["Ctrl+Alt+F".into()]);
-        assert_eq!(on(&s, Platform::Mac, Command::FindReplace), vec!["Ctrl+Alt+F"]);
-        s.keys.insert("FindReplace".into(), vec![]);
-        assert!(on(&s, Platform::Mac, Command::FindReplace).is_empty(), "unbound stays unbound");
-        s.keys.insert("AddCursorAbove".into(), vec!["Ctrl+Alt+ArrowUp".into(), "Alt+Shift+ArrowUp".into()]);
-        assert_eq!(on(&s, Platform::Linux, Command::AddCursorAbove), vec!["Alt+Shift+ArrowUp"], "no key twice");
-        let mut t = CommandSettings::default();
-        t.keys.insert("Bold".into(), vec!["Ctrl+H".into()]);
-        assert_eq!(on(&t, Platform::Mac, Command::Bold), vec!["Ctrl+H"], "only the command that moved gets the platform's key");
+        for chosen in [vec!["Ctrl+H", "F6"], vec!["Ctrl+Alt+F"], vec![]] {
+            s.keys.insert("FindReplace".into(), chosen.iter().map(ToString::to_string).collect());
+            for p in Platform::ALL {
+                assert_eq!(on(&s, p, Command::FindReplace), chosen, "{}", p.name());
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use super::{Deserialize, Duration, Path, Serialize, SyncConfig, raise_min_reader, sync_dir};
+use quire_base::fs::{Options, write_atomic};
+
+use super::{Deserialize, Duration, Path, Serialize, SettingsSync, SyncConfig, sync_dir};
 
 pub(super) const HELD_DELETES: &str = "held-deletes.json";
 
@@ -50,7 +52,7 @@ impl HeldDeletes {
 
     pub(super) fn save(&self, root: &Path) -> Result<(), String> {
         let b = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join(HELD_DELETES), &b, false).map_err(|e| e.to_string())
+        write_atomic(&sync_dir(root).join(HELD_DELETES), &b, Options::STATE).map_err(|e| e.to_string())
     }
 
     pub(super) fn allowed_now(&self) -> std::collections::BTreeSet<quire_sync::FileId> {
@@ -76,11 +78,8 @@ pub fn sync_allow_deletes_at(root: &Path, seen: &HeldId) -> Result<usize, String
 }
 
 pub fn sync_share_at(root: &Path, on: bool) -> Result<(), String> {
-    let mut cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?;
-    if on && !cfg.shared_state {
-        raise_min_reader(&cfg)?;
-    }
-    cfg.shared_state = on;
+    let mut cfg = SyncConfig::required(root)?;
+    cfg.shared_state = if on { SettingsSync::On } else { SettingsSync::Off };
     cfg.save(root)
 }
 

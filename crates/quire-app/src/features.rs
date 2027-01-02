@@ -212,7 +212,7 @@ mod tests {
     use crate::vault::Vault;
 
     #[test]
-    fn every_0_9_command_reaches_its_owner_without_panicking() {
+    fn every_feature_command_reaches_its_owner_without_panicking() {
         let mut ws = Workspace::new(Settings::default());
         ws.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
         ws.open_note(&"A.md".into());

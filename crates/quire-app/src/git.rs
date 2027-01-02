@@ -837,7 +837,7 @@ pub fn add_gitignore(ws: &Workspace) -> Result<(), String> {
         text.push('\n');
     }
     text.push_str("# Quire: app data stays on this device; vault settings travel.\n.quire/*\n!.quire/shared/\n");
-    crate::atomic::write(&path, text.as_bytes(), false).map_err(|e| e.to_string())
+    quire_base::fs::write_atomic(&path, text.as_bytes(), quire_base::fs::Options::STATE).map_err(|e| e.to_string())
 }
 
 pub(crate) fn status(ws: &Workspace, out: &mut Vec<StatusItem>) {

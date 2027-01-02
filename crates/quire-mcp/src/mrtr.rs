@@ -140,7 +140,7 @@ fn new_kept_key(path: &Path) -> Result<[u8; KEY_BYTES], NoRandomness> {
         clippy::let_underscore_must_use,
         reason = "states sealed with a key that was not kept don't open after a restart, and the client asks again"
     )]
-    let _ = quire_app::atomic::write(path, &key, true);
+    let _ = quire_base::fs::write_atomic(path, &key, quire_base::fs::Options::SECRET);
     Ok(key)
 }
 

@@ -33,9 +33,9 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let vis = cx.visibility_in(&ix);
     let folder = s(a, "folder").trim_matches('/').to_lowercase();
     let under = format!("{folder}/");
-    let tags: Vec<String> = list_any(a, &["tags", "tag"]).into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
+    let tags: Vec<String> = list(a, "tags").into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
     let now = cx.agent.now_ms();
-    let (since, until) = match (time_any(a, &["since"], now), until_any(a, &["until"], now)) {
+    let (since, until) = match (time_arg(a, "since", now), until_arg(a, "until", now)) {
         (Ok(s), Ok(u)) => (s, u),
         (Err(e), _) | (_, Err(e)) => return e,
     };
@@ -78,7 +78,7 @@ fn list_tool(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     };
     let mut keyed: Vec<(String, &quire_app::index::NoteRecord)> = notes.map(|r| (sort_key(&r), r)).collect();
     keyed.sort_unstable_by(|x, y| x.0.cmp(&y.0));
-    let fingerprint = bounds::fingerprint_canonical("l", a, &["tag"], &[("tags", json!(tags))]);
+    let fingerprint = bounds::fingerprint("l", a);
     let render = |(_, r): &(String, &quire_app::index::NoteRecord)| {
         let modified = modified_ms(cx, ix.modified(&r.path), &r.path).map(iso);
         json!({"uri": note_uri(&r.path), "path": r.path, "title": r.title, "modified": modified, "tags": r.tags, "words": r.stats.words})

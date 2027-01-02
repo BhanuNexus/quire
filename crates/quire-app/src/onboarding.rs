@@ -6,48 +6,10 @@ use crate::workspace::{UiRequest, Workspace};
 
 #[derive(Debug, Default)]
 pub struct OnboardingState {
-    started_after_tour: Option<bool>,
     asked_this_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DeviceChoice {
-    pub embeddings: bool,
-    pub multilingual: bool,
-    pub llm: bool,
-    pub llm_size: LlmSize,
-    pub ocr: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmSize {
-    Small,
-    Balanced,
-    Better,
-}
-
-impl Default for LlmSize {
-    fn default() -> Self {
-        Self::for_memory_gb(memory_gb())
-    }
-}
-
 const BYTES_PER_GB: u64 = 1 << 30;
-const GB_AN_8_GB_COMPUTER_MAY_REPORT: u64 = 7;
-
-impl LlmSize {
-    pub fn for_memory_gb(gb: Option<u64>) -> Self {
-        if gb.is_some_and(|g| g >= GB_AN_8_GB_COMPUTER_MAY_REPORT) { Self::Balanced } else { Self::Small }
-    }
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Small => "qwen3-0.6b-q8",
-            Self::Balanced => "qwen3-1.7b-q4km",
-            Self::Better => "qwen3-4b-q4km",
-        }
-    }
-}
 
 pub fn memory_gb() -> Option<u64> {
     static GB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -109,37 +71,14 @@ fn parse_wmic_bytes(out: &str) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
-impl DeviceChoice {
-    pub fn models(self) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if self.embeddings {
-            v.push(if self.multilingual { "multilingual-e5-small" } else { "bge-small-en-v1.5" });
-        }
-        if self.llm {
-            v.push(self.llm_size.id());
-        }
-        if self.ocr {
-            v.push("ocrs");
-        }
-        v
-    }
-}
-
 pub(crate) fn tick(ws: &mut Workspace) {
     let tour_done = ws.settings.tour_done;
     let has_vault = ws.vault().is_some();
-    let st = &mut ws.features.onboarding;
-    let was_done_at_start = *st.started_after_tour.get_or_insert(tour_done);
-    if was_done_at_start || st.asked_this_run || ws.settings.onboarding.ai_done || !tour_done || !has_vault {
+    if ws.features.onboarding.asked_this_run || ws.settings.onboarding.ai_done || !tour_done || !has_vault {
         return;
     }
-    st.asked_this_run = true;
+    ws.features.onboarding.asked_this_run = true;
     ws.request_ui(UiRequest::Feature(Command::AiSetup));
-}
-
-pub fn show_upgrade_card(ws: &Workspace) -> bool {
-    let o = &ws.settings.onboarding;
-    ws.features.onboarding.started_after_tour == Some(true) && !o.ai_done && !o.upgrade_card_done && ws.vault().is_some()
 }
 
 impl Workspace {
@@ -152,46 +91,15 @@ impl Workspace {
         self.finish_onboarding(if device { "both" } else { "cloud" });
     }
 
-    pub fn onboarding_device(&mut self, choice: DeviceChoice, download: bool) {
-        let a = &mut self.settings.ai_local;
-        a.engine |= choice.embeddings || choice.llm || choice.ocr;
-        if choice.embeddings {
-            a.embeddings = true;
-            a.embed_model = (if choice.multilingual { "multilingual-e5-small" } else { "bge-small-en-v1.5" }).into();
-            self.settings.embeddings = "local".into();
-        }
-        if choice.llm {
-            a.llm = true;
-            a.llm_model = choice.llm_size.id().into();
-        }
-        if choice.ocr {
-            a.ocr = true;
-        }
-        let cloud = matches!(self.settings.onboarding.ai_choice.as_str(), "cloud" | "both");
-        self.finish_onboarding(if cloud { "both" } else { "device" });
-        if download {
-            for id in choice.models() {
-                self.ai_download(id);
-            }
-        }
-        self.apply_ai_settings();
-    }
-
     pub fn onboarding_pack(&mut self, choice: &crate::ai::pack::PackChoice) {
         let cloud = matches!(self.settings.onboarding.ai_choice.as_str(), "cloud" | "both");
         self.finish_onboarding(if cloud { "both" } else { "device" });
         self.pack_turn_on(choice);
     }
 
-    pub fn dismiss_upgrade_card(&mut self) {
-        self.settings.onboarding.upgrade_card_done = true;
-        self.save_settings();
-    }
-
     fn finish_onboarding(&mut self, choice: &str) {
         let o = &mut self.settings.onboarding;
         o.ai_done = true;
-        o.upgrade_card_done = true;
         o.ai_choice = choice.into();
         self.save_settings();
     }
@@ -201,54 +109,27 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::Settings;
+    use crate::ai::pack::PackChoice;
     use crate::vault::Vault;
 
     #[test]
-    fn new_installs_get_the_dialog_after_the_tour_and_upgraders_a_card() {
-        let mut ws = Workspace::new(Settings::default());
-        ws.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
-        tick(&mut ws);
+    fn the_ai_question_comes_once_after_the_tour_until_it_is_answered() {
+        let started = |tour_done: bool, ai_done: bool| {
+            let mut ws = Workspace::new(Settings { tour_done, ..Settings::default() });
+            ws.settings.onboarding.ai_done = ai_done;
+            ws.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
+            tick(&mut ws);
+            ws
+        };
+        let mut ws = started(false, false);
         assert!(ws.take_ui_requests().is_empty(), "not during the tour");
         ws.settings.tour_done = true;
         tick(&mut ws);
         assert_eq!(ws.take_ui_requests(), vec![UiRequest::Feature(Command::AiSetup)]);
         tick(&mut ws);
         assert!(ws.take_ui_requests().is_empty(), "once");
-        assert!(!show_upgrade_card(&ws));
-
-        let mut up = Workspace::new(Settings { tour_done: true, ..Settings::default() });
-        up.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
-        tick(&mut up);
-        assert!(up.take_ui_requests().is_empty(), "upgraders never get a dialog");
-        assert!(show_upgrade_card(&up));
-        up.settings.onboarding.upgrade_card_done = true;
-        assert!(!show_upgrade_card(&up));
-    }
-
-    #[test]
-    fn a_device_choice_from_before_on_device_ai_was_experimental_is_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("settings.toml");
-        for choice in ["device", "both"] {
-            std::fs::write(
-                &p,
-                format!(
-                    "[onboarding]\nai_done = true\nai_choice = \"{choice}\"\n\n[ai_local]\nengine = true\nllm = true\nfuture_key = 1\n"
-                ),
-            )
-            .unwrap();
-            let s = Settings::load_from(&p);
-            assert_eq!(s.onboarding.ai_choice, choice);
-            assert!(!s.ai_local.experimental && s.ai_local.llm && s.ai_local.other.contains_key("future_key"));
-            s.save_to(&p).unwrap();
-            let back = Settings::load_from(&p);
-            assert_eq!(back, s, "nothing lost in a save");
-            assert!(std::fs::read_to_string(&p).unwrap().contains(&format!("ai_choice = \"{choice}\"")));
-            let mut ws = Workspace::new(back);
-            ws.onboarding_provider();
-            assert_eq!(ws.settings.onboarding.ai_choice, "both", "a provider is added to the device choice");
-            assert!(ws.settings.ai_local.llm, "and the capability stays as it was");
-        }
+        assert_eq!(started(true, false).take_ui_requests(), vec![UiRequest::Feature(Command::AiSetup)], "left unanswered last time");
+        assert!(started(true, true).take_ui_requests().is_empty(), "answered");
     }
 
     #[test]
@@ -259,15 +140,12 @@ mod tests {
         assert_eq!(ws.settings.ai_provider, before.ai_provider);
         assert_eq!(ws.settings.ai_local, before.ai_local, "No AI turns nothing on");
         assert_eq!((ws.settings.onboarding.ai_done, ws.settings.onboarding.ai_choice.as_str()), (true, "off"));
-        ws.onboarding_device(DeviceChoice { embeddings: true, ocr: true, ..DeviceChoice::default() }, false);
-        assert!(ws.settings.ai_local.embeddings && ws.settings.ai_local.ocr && !ws.settings.ai_local.llm);
-        assert_eq!(ws.settings.embeddings, "local");
-        assert!(!ws.features.ai.busy(), "Later doesn't download");
-        assert_eq!(DeviceChoice { llm: true, llm_size: LlmSize::Small, ..DeviceChoice::default() }.models(), vec!["qwen3-0.6b-q8"]);
-        assert_eq!(LlmSize::for_memory_gb(Some(4)), LlmSize::Small);
-        assert_eq!(LlmSize::for_memory_gb(Some(8)), LlmSize::Balanced);
-        assert_eq!(LlmSize::for_memory_gb(Some(16)), LlmSize::Balanced);
-        assert_eq!(LlmSize::for_memory_gb(None), LlmSize::Small);
+        ws.onboarding_pack(&PackChoice::default());
+        assert_eq!(ws.settings.onboarding.ai_choice, "device");
+        assert!(ws.settings.ai_local.pack && !ws.features.ai.busy(), "nothing was ticked, so nothing downloads");
+        ws.onboarding_provider();
+        assert_eq!(ws.settings.onboarding.ai_choice, "both", "a provider is added to the device choice");
+        assert!(ws.settings.ai_local.pack, "and the capability stays as it was");
     }
 }
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::{
-    Access, Annotations, CallExt, EXPECTED, EditOp, SectionMode, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, req_any,
-    s, text_props, tool,
+    Access, Annotations, CallExt, EXPECTED, EditOp, SectionMode, Tool, ToolCx, ToolOutput, Value, edit, json, outcome_schema, req, s,
+    text_props, tool,
 };
 
 pub(super) fn register() -> Box<dyn Tool> {
@@ -30,7 +30,7 @@ fn edit_section(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         "prepend" => SectionMode::Prepend,
         other => return ToolOutput::error("invalid_args", format!("mode must be replace, append or prepend, got {other}")),
     };
-    match (req_any(a, &["section", "heading"]), req(a, "content")) {
+    match (req(a, "section"), req(a, "content")) {
         (Ok(target), Ok(content)) => edit(cx, ext, a, "edit_section", &EditOp::Section { target, content, mode }),
         (Err(e), _) | (_, Err(e)) => e,
     }

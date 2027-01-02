@@ -56,10 +56,8 @@ pub struct Settings {
     pub dates_as_links: bool,
     pub inline_calculator: bool,
     pub last_vault: Option<PathBuf>,
-    #[serde(alias = "assistant")]
     pub ai_provider: String,
     pub ai_base_url: String,
-    #[serde(alias = "assistant_model")]
     pub ai_model: String,
     pub embeddings: String,
     pub embed_model: String,
@@ -144,43 +142,6 @@ pub fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("dev", "Quire", "Quire").map(|d| d.config_dir().to_path_buf())
 }
 
-const WRITTEN_BY_KEY: &str = "written_by";
-const SETTINGS_GENERATION: &str = "0.9";
-const SIDECAR_FILE: &str = "settings.v09.toml";
-
-const KEYS_08: &[&str] = &[
-    "theme",
-    "font_size",
-    "line_width",
-    "indent_unit",
-    "autosave_ms",
-    "large_file_kb",
-    "show_preview",
-    "show_sidebar",
-    "show_insights",
-    "dates_as_links",
-    "inline_calculator",
-    "last_vault",
-    "ai_provider",
-    "assistant",
-    "ai_base_url",
-    "ai_model",
-    "assistant_model",
-    "embeddings",
-    "embed_model",
-    "embed_base_url",
-    "editor",
-    "inline_images",
-    "live_preview",
-    "tour_done",
-    "check_updates",
-    "last_update_check",
-    "skip_update_version",
-    "capture_shortcut",
-    "spell_check",
-    "spell_language",
-];
-
 #[cfg(not(test))]
 pub(crate) fn state_dir() -> Option<PathBuf> {
     config_dir()
@@ -201,17 +162,6 @@ pub(crate) fn use_test_dir(dir: &Path) {
     TEST_DIR.set(Some(dir.to_path_buf()));
 }
 
-pub fn sidecar_path(path: &Path) -> PathBuf {
-    path.with_file_name(SIDECAR_FILE)
-}
-
-fn older_than_09(written_by: Option<&toml::Value>) -> bool {
-    let Some(v) = written_by.and_then(toml::Value::as_str) else { return true };
-    let mut parts = v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0));
-    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    (major, minor) < (0, 9)
-}
-
 impl Settings {
     pub fn path() -> Option<PathBuf> {
         state_dir().map(|d| d.join("settings.toml"))
@@ -227,21 +177,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => return (Self::default(), Some(Self::unreadable(path, &e))),
         };
-        let parsed = toml::from_str::<toml::Table>(&text).and_then(|mut t| {
-            if older_than_09(t.get(WRITTEN_BY_KEY))
-                && let Ok(side) = std::fs::read_to_string(sidecar_path(path))
-                && let Ok(side) = toml::from_str::<toml::Table>(&side)
-            {
-                for (k, v) in side {
-                    if !KEYS_08.contains(&k.as_str()) && k != WRITTEN_BY_KEY && !t.contains_key(&k) {
-                        t.insert(k, v);
-                    }
-                }
-            }
-            t.remove(WRITTEN_BY_KEY);
-            toml::Value::Table(t).try_into::<Self>()
-        });
-        match parsed {
+        match toml::from_str::<Self>(&text) {
             Ok(s) => (s, None),
             Err(e) => (Self::default(), Some(Self::unreadable(path, &e))),
         }
@@ -263,15 +199,7 @@ impl Settings {
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let mut newer: toml::Table = toml::Table::try_from(self).map_err(std::io::Error::other)?;
-        newer.retain(|k, _| !KEYS_08.contains(&k));
-        newer.remove(WRITTEN_BY_KEY);
-        let side = format!(
-            "# Settings Quire 0.8 doesn't know, kept here in case it saves settings.toml.\n{}",
-            toml::to_string_pretty(&newer).map_err(std::io::Error::other)?
-        );
-        crate::atomic::write(&sidecar_path(path), side.as_bytes(), false)?;
-        crate::atomic::write(path, format!("written_by = \"{SETTINGS_GENERATION}\"\n{body}").as_bytes(), false)
+        quire_base::fs::write_atomic(path, body.as_bytes(), quire_base::fs::Options::STATE)
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -283,9 +211,6 @@ impl Settings {
 }
 
 #[cfg(test)]
-mod compat;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -293,13 +218,18 @@ mod tests {
     fn settings_from_another_version_or_edition_survive_a_save() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
-        std::fs::write(&p, "font_size = 18.0\nfuture_option = true\n\n[future_section]\nlevel = 3\n").unwrap();
+        std::fs::write(
+            &p,
+            "font_size = 18.0\nfuture_option = true\n\n[editing]\nvim = true\nfuture_editing_key = true\n\n[future_section]\nlevel = 3\n",
+        )
+        .unwrap();
         let mut s = Settings::load_from(&p);
         assert_eq!(s.font_size, 18.0);
         s.font_size = 19.0;
         s.save_to(&p).unwrap();
         let back = std::fs::read_to_string(&p).unwrap();
         assert!(back.contains("future_option = true") && back.contains("[future_section]") && back.contains("level = 3"), "{back}");
+        assert!(back.contains("future_editing_key = true") && back.contains("vim = true"), "{back}");
         assert_eq!(Settings::load_from(&p).font_size, 19.0);
     }
 
@@ -374,8 +304,5 @@ mod tests {
         let partial = Settings::load_from(&p);
         assert_eq!(partial.font_size, 20.0);
         assert_eq!(partial.autosave_ms, 800);
-        std::fs::write(&p, "assistant = \"anthropic\"\nassistant_model = \"claude-x\"\n").unwrap();
-        let old = Settings::load_from(&p);
-        assert_eq!((old.ai_provider.as_str(), old.ai_model.as_str()), ("anthropic", "claude-x"));
     }
 }

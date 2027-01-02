@@ -168,7 +168,7 @@ fn push_is_off_while_quire_sync_is_on() {
         space: quire_sync::SpaceId::random().unwrap(),
         device: quire_sync::DeviceId::random().unwrap(),
         device_name: "test".into(),
-        shared_state: false,
+        shared_state: crate::vault_sync::SettingsSync::default(),
         only: Vec::new(),
         exclude: Vec::new(),
         remote: None,

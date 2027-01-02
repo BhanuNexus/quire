@@ -30,16 +30,16 @@ Edition: both (P5). HTTP servers (`axum`, `tokio`) are allowed here by `deny.tom
 - No random bytes means no state, token or code, never zeros: `Sealer::seal` returns the error, write tools answer
   `no_randomness`. [test] `no_state_is_sealed_without_random_numbers` (`mrtr.rs`), `no_token_without_random_numbers`
   (`tokens.rs`), `no_code_and_no_request_without_random_numbers` (`consent.rs`)
-- Tool order and names are fixed; a removed 0.8 name answers with its replacement (`REMOVED_TOOLS` in `tools/mod.rs`). A new tool needs a description of more than
-  80 characters containing `Example`, and an output schema. [test] `every_0_9_tool_is_there_in_the_designs_order` (`tools/mod.rs`), `removed_names_answer_with_their_replacement` (`server/tests.rs`)
+- Tool order and names are fixed. A new tool needs a description of more than
+  80 characters containing `Example`, and an output schema. [test] `every_0_9_tool_is_there_in_the_designs_order` (`tools/mod.rs`)
 - The wire output of recorded sessions does not change by accident. [test] `recorded_sessions_per_era` (`server/tests.rs`;
-  `QUIRE_BLESS=1` re-records `tests/fixtures/mcp-0.9-*.jsonl`: read the diff before you bless it)
+  `QUIRE_BLESS=1` re-records `tests/fixtures/mcp-session-*.jsonl`: read the diff before you bless it)
 - Results are bounded: a list takes `limit` with its default and maximum in the schema, and `max_tokens`; it says `total`
   and `truncated`, and a list with an order pages by key (`bounds::keyset`: the cursor carries the last row's key). A long
   read takes `max_tokens` and a cursor. [test] `every_list_tool_is_bounded_or_a_known_gap`,
   `lists_page_to_the_end_without_repeats_or_gaps` (`tests/tool_contract.rs`)
-- A tool runs through `tools::call_checked`, which refuses unknown arguments and wrong types by the tool's own input schema. A
-  renamed argument keeps its old name in `OLD_NAMES` (`tools/arguments.rs`). [test] `every_example_in_a_description_is_accepted`
+- A tool runs through `tools::call_checked`, which refuses unknown arguments and wrong types by the tool's own input schema
+  (`tools/arguments.rs`). An idea has one argument name, without other spellings. [test] `every_example_in_a_description_is_accepted`
 - Write tools are not listed to clients without a write grant (`ToolRegistry::offered`). [test] `order_is_fixed_and_names_unique`
 
 ## Do not

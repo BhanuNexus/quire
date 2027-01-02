@@ -4,6 +4,11 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+**Upgrading:** Quire no longer carries code for data made by earlier versions. Your notes, their history and your settings stay; sync has to be set up again.
+- **Sync:** update every device and the server together. Turn sync off on each device, delete the vault's `.quire/sync` folder, and set sync up again as a new vault from one device, then join it from the others. A sync server needs a new database file, and a reverse proxy in front of it must forward `/sync/v1` instead of `/v1`.
+- **On-device AI:** download the engine again when Quire asks.
+- **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
+
 ### Security
 
 - **Locked folders:** locking a folder now also encrypts the old versions of a deleted note whose first version came from an import or an agent. They stayed as plain text on this computer.
@@ -21,6 +26,9 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Memory:** the app and the server for AI agents use about a quarter less memory for your notes, and the app lets go of photos and long lists that are off screen.
 - **On-device AI:** reading text in pictures and scans, and transcribing recordings, take less than half the memory at their peak. The size shown before you turn on text reading is now close to what it needs.
 - **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
+- **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
+- **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
+- A shortcut you set yourself is used exactly as you set it on every platform.
 
 ### Fixed
 
@@ -176,7 +184,6 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
   | `append_to_note` | `append` |
   | `replace_in_note` | `str_replace` with `all: true` |
 
-  What differs between each pair is in [docs/agents.md](docs/agents.md#removed-tool-names).
 
 ### Fixed
 - **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.

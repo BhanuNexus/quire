@@ -83,7 +83,7 @@ time_entries:
 # Write the report
 ```
 
-| Meaning | Quire writes | Also read (TaskNotes, older names) | Value |
+| Meaning | Quire writes | Also read (TaskNotes, other common names) | Value |
 |---|---|---|---|
 | status | `status` | | any word; done when it is one of `[tasks] done_statuses` or `done`, `x`, `completed`, `complete`, `cancelled`, `canceled`, `closed` |
 | priority | `priority` | | `highest`, `high`, `medium`, `normal`, `low`, `lowest` (or the emoji) |

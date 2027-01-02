@@ -16,9 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::catalog::{CatalogEntry, Tier};
 use crate::engine::{Engine, EngineError};
-use crate::protocol::{
-    EmbedResult, GenUsage, LoadParams, ModelKind, OcrLine, OcrResult, PdfPage, StopKind, TRANSCRIBE_SINCE, TranscribeResult, code, method,
-};
+use crate::protocol::{EmbedResult, GenUsage, LoadParams, ModelKind, OcrLine, OcrResult, PdfPage, StopKind, TranscribeResult, method};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSetup {
@@ -439,18 +437,8 @@ impl LocalTranscriber {
         let params = json!({ "model": self.spec.model, "audio_path": wav.to_string_lossy(), "language": language });
         check_files_unless_loaded(self.files.as_ref(), &self.engine, &self.spec)?;
         self.engine.with_model(&self.spec, |e| {
-            if e.protocol().is_some_and(|p| p < TRANSCRIBE_SINCE) {
-                return Err(EngineError::Failed("this engine can't transcribe; download the engine again in Settings → AI".into()));
-            }
-            match e.call(method::TRANSCRIBE, params.clone(), Some(cancel), &mut |_| {}, Duration::from_mins(10)) {
-                Ok(r) => {
-                    serde_json::from_value::<TranscribeResult>(r).map_err(|e| EngineError::Failed(format!("bad transcription reply: {e}")))
-                }
-                Err(EngineError::Refused { code: code::UNKNOWN_METHOD, .. }) => {
-                    Err(EngineError::Failed("this engine can't transcribe; download the engine again in Settings → AI".into()))
-                }
-                Err(other) => Err(other),
-            }
+            let reply = e.call(method::TRANSCRIBE, params.clone(), Some(cancel), &mut |_| {}, Duration::from_mins(10))?;
+            serde_json::from_value::<TranscribeResult>(reply).map_err(|e| EngineError::Failed(format!("bad transcription reply: {e}")))
         })
     }
 }

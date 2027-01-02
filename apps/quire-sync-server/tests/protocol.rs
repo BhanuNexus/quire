@@ -12,23 +12,25 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use quire_sync::{
-    ActorRef, Content, DeviceId, Engine, HttpTransport, KdfParams, LocalStore, MemoryStore, Negotiated, SpaceId, SyncState, TransportError,
-    VaultKey, WrappedKey,
+    ActorRef, Content, DeviceId, Engine, HttpTransport, KdfParams, LocalStore, MemoryStore, PROTOCOL, SpaceId, SyncState, Transport,
+    TransportError, VaultKey, WrappedKey,
 };
-use quire_sync_server::{AppState, Store, app, app_0_8};
+use quire_sync_server::{AppState, Store, app};
 
 const TOKEN: &str = "test-token-0123456789abcdef";
 
-fn serve(old: bool) -> String {
+fn serve() -> String {
+    serve_router(|| app(Arc::new(AppState::new(Store::in_memory().unwrap(), TOKEN))))
+}
+
+fn serve_router(router: impl FnOnce() -> axum::Router + Send + 'static) -> String {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send(listener.local_addr().unwrap()).unwrap();
-            let st = Arc::new(AppState::new(Store::in_memory().unwrap(), TOKEN));
-            let router = if old { app_0_8(st) } else { app(st) };
-            axum::serve(listener, router).await.unwrap();
+            axum::serve(listener, router()).await.unwrap();
         });
     });
     format!("http://{}", rx.recv().unwrap())
@@ -41,12 +43,15 @@ fn space(base: &str) -> (SpaceId, VaultKey) {
     (space, key)
 }
 
-fn get_without_a_protocol_header_as_0_8_sends(base: &str, path: &str, token: Option<&str>) -> (u16, String) {
+fn get(base: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
     use std::io::{Read, Write};
     let addr = base.trim_start_matches("http://");
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let auth = token.map_or_default(|t| format!("Authorization: Bearer {t}\r\n"));
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n").unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n").unwrap();
+    for (name, value) in headers {
+        write!(s, "{name}: {value}\r\n").unwrap();
+    }
+    write!(s, "Connection: close\r\n\r\n").unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
     let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
@@ -54,64 +59,69 @@ fn get_without_a_protocol_header_as_0_8_sends(base: &str, path: &str, token: Opt
     (status, body)
 }
 
-fn engine(space: &SpaceId, key: &VaultKey, name: &str) -> Engine {
-    Engine::new(space.clone(), DeviceId::random().unwrap(), name, key.keys(), SyncState::default())
+fn device(base: &str, space: &SpaceId, key: &VaultKey, name: &str) -> (Engine, HttpTransport) {
+    let id = DeviceId::random().unwrap();
+    let token = HttpTransport::enroll(base, space, TOKEN, &id).unwrap();
+    (Engine::new(space.clone(), id, name, key.keys(), SyncState::default()), HttpTransport::new(base, space.clone(), &token))
 }
 
 #[test]
-fn info_needs_no_token_and_names_the_range() {
-    let base = serve(false);
-    let (status, body) = get_without_a_protocol_header_as_0_8_sends(&base, "/v1/info", None);
+fn info_needs_no_token_and_names_the_protocol() {
+    let base = serve();
+    let (status, body) = get(&base, "/sync/v1/info", &[]);
     assert_eq!(status, 200);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["protocol"], serde_json::json!({"min": 1, "max": 3}));
-    assert_eq!(v["server"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(HttpTransport::negotiate(&base).unwrap(), Negotiated::Version(3));
-    assert_eq!(Negotiated::Version(3).notice(), None);
-    assert_eq!(Negotiated::Version(2).notice(), None, "a 0.9 to 0.12 server does everything but remove devices");
+    assert_eq!(v, serde_json::json!({ "protocol": { "min": PROTOCOL, "max": PROTOCOL }, "server": env!("CARGO_PKG_VERSION") }));
+    HttpTransport::check_protocol(&base).unwrap();
 }
 
 #[test]
-fn a_0_9_client_syncs_with_a_0_8_server() {
-    let base = serve(true);
-    assert_eq!(HttpTransport::negotiate(&base).unwrap(), Negotiated::Version(1), "no /v1/info: protocol 1");
-    assert!(Negotiated::Version(1).notice().unwrap().contains("older"));
-    let (space, key) = space(&base);
-    let http = HttpTransport::new(&base, space.clone(), TOKEN);
-    let (mut a, mut b) = (engine(&space, &key, "laptop"), engine(&space, &key, "phone"));
-    let (mut sa, mut sb) = (MemoryStore::default(), MemoryStore::default());
-    sa.write("Plan.md", "# Plan\n").unwrap();
-    a.sync(&mut sa, &http, "2026-11-02").unwrap();
-    b.sync(&mut sb, &http, "2026-11-02").unwrap();
-    assert_eq!(sb.read("Plan.md").unwrap(), "# Plan\n");
-    let err = http.set_min_protocol(2).unwrap_err().to_string();
-    assert!(err.contains("Update your sync server first"), "{err}");
+fn a_client_speaking_another_protocol_is_told_what_to_update_before_anything_about_its_token() {
+    let base = serve();
+    let (space, _) = space(&base);
+    let newer = (PROTOCOL + 1).to_string();
+    let older = (PROTOCOL - 1).to_string();
+    for path in ["/sync/v1/spaces".to_string(), format!("/sync/v1/spaces/{space}/changes?after=0")] {
+        for (spoken, says) in
+            [(None, "needs a newer Quire"), (Some(older.as_str()), "needs a newer Quire"), (Some(newer.as_str()), "update the sync server")]
+        {
+            let headers: Vec<(&str, &str)> = spoken.map(|v| ("Quire-Sync-Protocol", v)).into_iter().collect();
+            let (status, body) = get(&base, &path, &headers);
+            assert_eq!(status, 426, "{path} {spoken:?}");
+            assert!(body.contains(says), "{spoken:?}: {body}");
+        }
+    }
+}
+
+fn server_speaking(min: u32, max: u32) -> String {
+    let protocol = serde_json::json!({ "min": min, "max": max });
+    serve_router(move || {
+        let info = serde_json::json!({ "protocol": protocol, "server": "0.0.0" });
+        let refusal = serde_json::json!({ "error": "no", "protocol": protocol });
+        axum::Router::new()
+            .route("/sync/v1/info", axum::routing::get(move || async { axum::Json(info) }))
+            .fallback(move || async { (axum::http::StatusCode::UPGRADE_REQUIRED, axum::Json(refusal)) })
+    })
 }
 
 #[test]
-fn a_0_8_client_syncs_until_the_space_needs_0_9() {
-    let base = serve(false);
-    let (space, key) = space(&base);
-    let new = HttpTransport::new(&base, space.clone(), TOKEN);
-    let old = HttpTransport::new(&base, space.clone(), TOKEN).with_protocol(1);
-    let (mut a, mut b) = (engine(&space, &key, "new"), engine(&space, &key, "old"));
-    let (mut sa, mut sb) = (MemoryStore::default(), MemoryStore::default());
-    sa.write("A.md", "from 0.9\n").unwrap();
-    a.sync(&mut sa, &new, "2026-11-02").unwrap();
-    b.sync(&mut sb, &old, "2026-11-02").unwrap();
-    assert_eq!(sb.read("A.md").unwrap(), "from 0.9\n", "mixed fleets keep syncing");
-    new.set_min_protocol(2).unwrap();
-    let never_lowers_it = new.set_min_protocol(1);
-    never_lowers_it.unwrap();
-    sb.write("B.md", "from 0.8\n").unwrap();
-    let err = b.sync(&mut sb, &old, "2026-11-02").unwrap_err().to_string();
-    assert!(err.contains("needs Quire 0.9"), "{err}");
-    let (status, body) = get_without_a_protocol_header_as_0_8_sends(&base, &format!("/v1/spaces/{space}/changes?after=0"), Some(TOKEN));
-    assert_eq!(status, 426);
-    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body["min"], 2);
-    a.sync(&mut sa, &new, "2026-11-02").unwrap();
-    assert!(matches!(old.wrapped_key(), Err(TransportError::Refused(_))), "0.8 can't even join");
+fn a_server_speaking_another_protocol_is_refused_with_what_to_update() {
+    for (base, says) in [
+        (server_speaking(PROTOCOL + 1, PROTOCOL + 1), "update Quire"),
+        (server_speaking(0, PROTOCOL - 1), "update the sync server"),
+        (serve_router(axum::Router::new), "no Quire Sync server"),
+    ] {
+        let refused = HttpTransport::check_protocol(&base).unwrap_err().to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
+    for (base, says) in [
+        (server_speaking(PROTOCOL + 1, PROTOCOL + 1), "update Quire"),
+        (server_speaking(0, PROTOCOL - 1), "update the sync server"),
+        (serve_router(axum::Router::new), "no Quire Sync server"),
+    ] {
+        let refused = HttpTransport::new(&base, SpaceId::random().unwrap(), TOKEN).pull(0).unwrap_err();
+        assert!(matches!(&refused, TransportError::Refused(why) if why.contains(says)), "{refused}");
+    }
 }
 
 #[derive(Default)]
@@ -144,10 +154,10 @@ impl LocalStore for StoreThatKnowsWhoWrote {
 
 #[test]
 fn agent_attribution_converges_across_devices() {
-    let base = serve(false);
+    let base = serve();
     let (space, key) = space(&base);
-    let http = HttpTransport::new(&base, space.clone(), TOKEN);
-    let (mut a, mut b) = (engine(&space, &key, "laptop"), engine(&space, &key, "desktop"));
+    let (mut a, http) = device(&base, &space, &key, "laptop");
+    let (mut b, http_b) = device(&base, &space, &key, "desktop");
     let mut sa = StoreThatKnowsWhoWrote::default();
     let mut sb = StoreThatKnowsWhoWrote::default();
     let claude = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into(), trust: None };
@@ -155,7 +165,7 @@ fn agent_attribution_converges_across_devices() {
     sa.by.insert("wiki/Ropes.md".into(), claude.clone());
     sa.files.write("Mine.md", "# Mine\n").unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
-    b.sync(&mut sb, &http, "2026-11-02").unwrap();
+    b.sync(&mut sb, &http_b, "2026-11-02").unwrap();
     assert_eq!(sb.read("wiki/Ropes.md").unwrap(), "# Ropes\n");
     let got: BTreeMap<String, Option<ActorRef>> = sb.received.iter().cloned().collect();
     assert_eq!(got["wiki/Ropes.md"], Some(claude));
@@ -163,7 +173,7 @@ fn agent_attribution_converges_across_devices() {
     sa.files.write("wiki/Ropes.md", "# Ropes\nfrom the agent\n").unwrap();
     sb.files.write("wiki/Ropes.md", "# Ropes v2\n").unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
-    b.sync(&mut sb, &http, "2026-11-02").unwrap();
+    b.sync(&mut sb, &http_b, "2026-11-02").unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
     assert_eq!(sa.read("wiki/Ropes.md"), sb.read("wiki/Ropes.md"));
     assert_eq!(sa.read("wiki/Ropes.md").unwrap(), "# Ropes v2\nfrom the agent\n", "edits still merge when they name an actor");

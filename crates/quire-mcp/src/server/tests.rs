@@ -271,59 +271,25 @@ fn a_decided_change_in_a_pending_suggestion_is_not_edited_on() {
 }
 
 #[test]
-fn removed_names_answer_with_their_replacement() {
-    let table = [
-        ("search_notes", "search"),
-        ("read_note", "view"),
-        ("list_notes", "list"),
-        ("backlinks", "neighbors"),
-        ("ask_notes", "ask"),
-        ("list_tags", "tags"),
-        ("create_note", "create"),
-        ("append_to_note", "append"),
-        ("replace_in_note", "str_replace"),
-    ];
-    assert_eq!(crate::tools::REMOVED_TOOLS.iter().map(|t| (t.old, t.use_instead)).collect::<Vec<_>>(), table);
-    let registry = ToolRegistry::standard();
-    let docs = include_str!("../../../../docs/agents.md");
-    for (old, new) in table {
-        assert!(registry.get(old).is_none(), "{old} is gone");
-        assert!(registry.get(new).is_some(), "{new} is a tool");
-        assert!(docs.contains(&format!("| `{old}` | `{new}`")), "docs/agents.md's table names {old} and {new}");
-    }
+fn an_unknown_tool_is_an_error_for_every_protocol_version() {
     for version in [None, Some("2025-11-25"), Some("2025-06-18"), Some("2025-03-26"), Some("2024-11-05")] {
         let srv = Server::with_config(vault(), None, config(true));
-        let req = |id: u64, method: &str, params: Value| match version {
-            None => modern(id, method, &params),
-            Some(_) => json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        let params = json!({"name": "nope", "arguments": {}});
+        let lines = match version {
+            None => vec![modern(1, "tools/call", &params)],
+            Some(v) => vec![
+                json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": v}}),
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}),
+            ],
         };
-        let init = version.map(|v| json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": v}}));
-        let ask = |l: Value| {
-            let mut r = run(&srv, &init.iter().cloned().chain([l]).collect::<Vec<_>>());
-            r.pop().unwrap()
-        };
-        let list = ask(req(1, "tools/list", json!({})));
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), registry.all().count(), "{version:?}: every tool is listed, none of the nine");
-        for (old, new) in table {
-            assert!(names.contains(&new) && !names.contains(&old), "{version:?}: {new} is listed, {old} is not");
-            let r = ask(req(2, "tools/call", json!({"name": old, "arguments": {"query": "undo", "note": "Ideas"}})));
-            assert_eq!(r["result"]["isError"], true, "{version:?} {old}");
-            assert_eq!(
-                body(&r),
-                format!(
-                    "No tool called “{old}”: it was removed in Quire 0.14. Use `{new}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
-                ),
-            );
-            if version.is_none_or(|v| v >= "2025-06-18") {
-                assert_eq!(*sc(&r), json!({"error": "not_found", "removed": old, "use": new}), "{version:?} {old}");
-            } else {
-                assert!(r["result"].get("structuredContent").is_none(), "{version:?}: no structured content before 2025-06-18");
-            }
-        }
-        let r = ask(req(3, "tools/call", json!({"name": "nope", "arguments": {}})));
+        let r = run(&srv, &lines).pop().unwrap();
         assert_eq!(body(&r), "No tool called “nope”. Call tools/list for the names.");
         assert_eq!(r["result"]["isError"], true);
+        if version.is_none_or(|v| v >= "2025-06-18") {
+            assert_eq!(*sc(&r), json!({"error": "not_found"}), "{version:?}");
+        } else {
+            assert!(r["result"].get("structuredContent").is_none(), "{version:?}: no structured content before 2025-06-18");
+        }
     }
 }
 
@@ -351,7 +317,7 @@ fn old_protocol_versions_still_handshake() {
             } else {
                 "Tools for the user's Quire notes vault (2 notes); read-only. Cite notes as [[Note]] when you use them."
             };
-            assert_eq!(init["instructions"], instructions, "as 0.8 sent it");
+            assert_eq!(init["instructions"], instructions);
         }
         assert_eq!(r[1]["result"], json!({}), "ping");
         assert_eq!(r[2]["result"]["isError"], true);
@@ -528,7 +494,7 @@ fn edits_use_optimistic_concurrency() {
     assert_eq!(sc(&r[0])["diff_since"], "");
     let one = |id: u64, tool: &str, args: Value| run(&srv, &[mcall(id, tool, &args)]).remove(0);
     assert_eq!(sc(&one(6, "str_replace", json!({"path": "wiki/Rope.md", "old_str": "e", "new_str": "x"})))["error"], "not_unique");
-    assert_eq!(sc(&one(7, "edit_section", json!({"path": "wiki/Rope.md", "heading": "## Nope", "content": "x"})))["error"], "no_match");
+    assert_eq!(sc(&one(7, "edit_section", json!({"path": "wiki/Rope.md", "section": "## Nope", "content": "x"})))["error"], "no_match");
     assert_eq!(sc(&one(8, "create", json!({"path": "wiki/Rope.md", "content": "x"})))["error"], "already_exists");
     let props = json!({"path": "wiki/Rope.md", "set": {"status": "done", "n": 3, "tags": ["a", "b"]}});
     assert_eq!(sc(&one(9, "set_properties", props.clone()))["outcome"], "applied");
@@ -768,7 +734,7 @@ fn approval_in_the_client() {
         )],
     );
     assert_eq!(sc(&r[0])["outcome"], "proposed", "{}", r[0]);
-    let r = run(&srv, &[mcall(8, "edit_section", &json!({"path": "Ideas.md", "heading": "Ideas", "content": "more"}))]);
+    let r = run(&srv, &[mcall(8, "edit_section", &json!({"path": "Ideas.md", "section": "Ideas", "content": "more"}))]);
     assert_eq!(sc(&r[0])["outcome"], "proposed", "no elicitation, no question: {}", r[0]);
 }
 
@@ -940,7 +906,7 @@ fn recorded_sessions_per_era() {
             let mut r = run(&srv, &session);
             got.push(normalize(r.pop().unwrap()));
         }
-        let path = format!("{}/tests/fixtures/mcp-0.9-{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/tests/fixtures/mcp-session-{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
         let text = got.iter().fold(String::new(), |mut s, v| {
             writeln!(s, "{v}").expect("a String takes any text");
             s

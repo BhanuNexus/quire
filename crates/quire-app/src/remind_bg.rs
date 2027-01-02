@@ -109,7 +109,7 @@ impl FiredLog {
         self.fired.retain(|_, at| *at >= floor);
         let Some(p) = &self.path else { return Ok(()) };
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::atomic::write(p, text.as_bytes(), false)
+        quire_base::fs::write_atomic(p, text.as_bytes(), quire_base::fs::Options::STATE)
     }
 }
 
@@ -474,7 +474,8 @@ pub fn installed(backend: Backend, vault: &Path, env: &Env) -> bool {
 pub fn install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Result<Plan, String> {
     let plan = plan_install(backend, cli, vault, env)?;
     for (p, text) in &plan.files {
-        crate::atomic::write(p, text.as_bytes(), false).map_err(|e| format!("{} couldn't be written: {e}", p.display()))?;
+        quire_base::fs::write_atomic(p, text.as_bytes(), quire_base::fs::Options::STATE)
+            .map_err(|e| format!("{} couldn't be written: {e}", p.display()))?;
     }
     for cmd in &plan.commands {
         if backend == Backend::Cron {
@@ -696,7 +697,7 @@ mod tests {
     fn stored_log(config: &Path, text: &str) -> PathBuf {
         let path = config.join(FIRED_LOGS_FOLDER).join(format!("{}.json", vault_key(Path::new("/v"))));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        crate::atomic::write(&path, text.as_bytes(), false).unwrap();
+        quire_base::fs::write_atomic(&path, text.as_bytes(), quire_base::fs::Options::STATE).unwrap();
         path
     }
 

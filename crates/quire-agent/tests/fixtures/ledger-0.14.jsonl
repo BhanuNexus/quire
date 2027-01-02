@@ -1,4 +1,0 @@
-{"v":1,"at":1792000000000,"actor":{"kind":"import","id":"import:obsidian","label":"Obsidian","via":"app","device":"d_test"},"op":"create","path":"Imported.md","after":"sha256:b14cdbacf0a29ea2b7863b617c110728","bytes":33}
-{"v":1,"at":1792000001000,"actor":{"kind":"agent","id":"mcp:claude-code","label":"Claude Code","via":"mcp-stdio","device":"d_test"},"op":"read","path":"wiki/A.md"}
-{"v":1,"at":1792000002000,"actor":{"kind":"agent","id":"mcp:claude-code","label":"Claude Code","via":"mcp-stdio","device":"d_test"},"op":"create","path":"wiki/A.md","after":"sha256:b1a6fab1a3898e1240fe56931c5611c1","run":"r_1","bytes":28}
-{"v":1,"at":1792000003000,"actor":{"kind":"agent","id":"mcp:claude-code","label":"Claude Code","via":"mcp-stdio","device":"d_test"},"op":"rename","path":"wiki/A.md","to":"wiki/Ropes.md","before":"sha256:b1a6fab1a3898e1240fe56931c5611c1","after":"sha256:b1a6fab1a3898e1240fe56931c5611c1"}
