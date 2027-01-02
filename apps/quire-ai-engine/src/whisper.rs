@@ -66,8 +66,8 @@ impl Transcriber {
         let config: Config =
             serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).map_err(|e| load_failed(format!("config.json: {e}")))?)
                 .map_err(|e| load_failed(format!("config.json: {e}")))?;
-        let weights = std::fs::read(dir.join("model.safetensors")).map_err(|e| load_failed(format!("model.safetensors: {e}")))?;
-        let vb = candle_nn::VarBuilder::from_buffered_safetensors(weights, w::DTYPE, device).map_err(|e| load_failed(e.to_string()))?;
+        let vb = crate::safetensors::var_builder(&dir.join("model.safetensors"), device)
+            .map_err(|e| load_failed(format!("model.safetensors: {e}")))?;
         let model = Whisper::load(&vb, config).map_err(|e| load_failed(e.to_string()))?;
         let tok = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| load_failed(format!("tokenizer.json: {e}")))?;
         Self::new(model, tok, device.clone())

@@ -45,6 +45,8 @@ formulas, sources and deviations: `docs/design/0.14-local-ai.md` §3 and "As bui
 - Tokenizers use fancy-regex, not the onig C library, because Qwen's pre-tokenizers need look-ahead. Qwen 3.5's pattern is
   from llama.cpp's `src/llama-vocab.cpp`, and the expected splits are Python `regex`'s.
   [test] `the_pure_rust_regex_backend_splits_like_qwen35_expects`
+- Safetensors files are read one tensor at a time, because candle's reader holds the file and the tensors together.
+  [test] `tensors_read_one_at_a_time_are_candles_bit_for_bit`
 - The Whisper mel filters are computed here, not downloaded. [test] `mel_filters_match_librosa_0_10_2`
 
 ## Weights (`qwen3.rs`, `qwen35.rs`, `deltanet.rs`)

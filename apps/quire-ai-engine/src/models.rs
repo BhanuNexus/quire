@@ -164,9 +164,9 @@ impl Backend for RealBackend {
                 let device = device(&p.gpu);
                 let config: BertConfig =
                     serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).map_err(load_failed)?).map_err(load_failed)?;
-                let weights = std::fs::read(dir.join("model.safetensors")).map_err(load_failed)?;
-                let mem = weights.len() as u64;
-                let vb = candle_nn::VarBuilder::from_buffered_safetensors(weights, DType::F32, &device).map_err(load_failed)?;
+                let weights = dir.join("model.safetensors");
+                let mem = file_size(&weights);
+                let vb = crate::safetensors::var_builder(&weights, &device).map_err(load_failed)?;
                 let model = BertModel::load(vb, &config).map_err(load_failed)?;
                 let mut tok = tokenizer(dir)?;
                 tok.with_padding(Some(tokenizers::PaddingParams {

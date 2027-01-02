@@ -35,6 +35,9 @@ pub mod deltanet;
 pub mod qwen35;
 
 #[cfg(feature = "models")]
+pub mod safetensors;
+
+#[cfg(feature = "models")]
 pub mod whisper;
 
 pub mod fake;
