@@ -15,15 +15,6 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     run: remind,
 }];
 
-fn this_command_line() -> Result<PathBuf, String> {
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    if program.file_stem().is_none_or(|name| name != "quire") {
-        return Ok(program);
-    }
-    let link = program.with_file_name("quire-cli");
-    if link.is_file() { Ok(link) } else { Err(format!("{} is missing, and reminders need it. Install Quire again.", link.display())) }
-}
-
 fn remind(args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(super::arg(args, 1)?);
     quire_mcp::require_folder(&root)?;
@@ -35,13 +26,13 @@ fn remind(args: &[String]) -> Result<(), String> {
         if flag("--status") {
             let on = remind_bg::installed(backend, &root, &env);
             println!("{} for {}", if on { "Installed" } else { "Not installed" }, root.display());
-            for l in remind_bg::describe(backend, &remind_bg::plan_install(backend, &this_command_line()?, &root, &env)?) {
+            for l in remind_bg::describe(backend, &remind_bg::plan_install(backend, &super::this_command_line()?, &root, &env)?) {
                 println!("  {l}");
             }
             return Ok(());
         }
         let plan = if flag("--install") {
-            remind_bg::install(backend, &this_command_line()?, &root, &env)?
+            remind_bg::install(backend, &super::this_command_line()?, &root, &env)?
         } else {
             remind_bg::uninstall(backend, &root, &env)?
         };

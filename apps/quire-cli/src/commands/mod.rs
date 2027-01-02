@@ -26,6 +26,7 @@ mod sync;
 mod tasks;
 
 pub(crate) use clipper::answer_browser;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use quire_app::index::{CacheWrites, Index, IndexService, NameMatch};
@@ -268,6 +269,15 @@ pub(crate) fn load_with(vault: &str, cache: StartupCache) -> Result<(Vault, Inde
         return Err(format!("couldn't list the notes in {vault}: {why}"));
     }
     Ok((v, svc, t.elapsed().as_secs_f64() * 1000.0))
+}
+
+pub(crate) fn this_command_line() -> Result<PathBuf, String> {
+    let program = std::env::current_exe().map_err(|e| format!("Quire can't find its own program: {e}"))?;
+    if program.file_stem().is_none_or(|name| name != "quire") {
+        return Ok(program);
+    }
+    let link = program.with_file_name("quire-cli");
+    if link.is_file() { Ok(link) } else { Err(format!("{} is missing. Install Quire again.", link.display())) }
 }
 
 pub(crate) fn find_note(ix: &Index, name: &str) -> Result<NotePath, String> {

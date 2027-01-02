@@ -16,7 +16,12 @@ fn start_installed(name: &str, args: &[&str]) -> Output {
     let folder = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
     std::fs::hard_link(built, folder.path().join("quire")).unwrap();
     std::os::unix::fs::symlink("quire", folder.path().join("quire-cli")).unwrap();
-    Command::new(folder.path().join(name)).args(args).output().unwrap()
+    let home = folder.path().join("home");
+    let mut command = Command::new(folder.path().join(name));
+    for variable in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        command.env(variable, &home);
+    }
+    command.args(args).output().unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -37,4 +42,15 @@ fn reminders_are_installed_for_the_command_line_not_the_window() {
     let out = start_installed("quire-cli", &["remind", vault.path().to_str().unwrap(), "--status"]);
     let plan = text(&out.stdout);
     assert!(out.status.success() && plan.contains("/quire-cli"), "{plan}{}", text(&out.stderr));
+}
+
+#[test]
+fn guard_gives_claude_code_the_command_line_not_the_window() {
+    let notes = tempfile::tempdir().unwrap();
+    let out = start_installed("quire-cli", &["guard", "on", notes.path().to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let claude = std::fs::read_dir(notes.path().join(".claude")).unwrap();
+    let settings: String = claude.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap()).collect();
+    let hooks = settings.matches("/quire").count();
+    assert!(hooks > 0 && settings.matches("/quire-cli").count() == hooks, "{settings}");
 }
