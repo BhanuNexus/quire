@@ -364,6 +364,7 @@ impl Workspace {
     /// index) is kept in memory (`quire_vault::SingleFile`).
     pub fn open_single_file(&mut self, file: &Path) -> Result<DocId, String> {
         let (vault, note) = Vault::open_single_file(file).map_err(|e| e.to_string())?;
+        crate::secure_state::refuse_while_converting(self)?;
         self.save_all();
         self.docs.retain(|d| d.path.is_none());
         self.active = if self.docs.is_empty() { None } else { Some(0) };
@@ -391,6 +392,7 @@ impl Workspace {
     pub fn open_vault_deferred(&mut self, root: &Path) -> Result<(), String> {
         // 0.11: the vault's locked folders are remembered on this device, apart from their key files.
         let vault = crate::secure_state::open_vault_now(root)?;
+        crate::secure_state::refuse_while_converting(self)?;
         self.save_all();
         // The index worker lets go of the last vault now: until this one's
         // deferred start, a save must not reach its index or its cache.
