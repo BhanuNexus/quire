@@ -401,8 +401,8 @@ impl RealBackend {
         };
         let bytes = std::fs::read(&p.audio_path).map_err(|e| failed(format!("{}: {e}", p.audio_path)))?;
         let audio = quire_ai::wav::decode(&bytes).map_err(failed)?;
-        let pcm = quire_ai::wav::resample(&audio.samples, audio.rate, quire_ai::wav::VOICE_RATE);
-        m.run(&pcm, &p.language, cancel)
+        drop(bytes);
+        m.run(audio.into_samples_at(quire_ai::wav::VOICE_RATE), &p.language, cancel)
     }
 }
 

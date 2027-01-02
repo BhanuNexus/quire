@@ -38,6 +38,9 @@ pub mod qwen35;
 pub mod safetensors;
 
 #[cfg(feature = "models")]
+pub mod mel;
+
+#[cfg(feature = "models")]
 pub mod whisper;
 
 pub mod fake;

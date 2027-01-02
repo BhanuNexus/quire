@@ -48,6 +48,10 @@ impl Audio {
     pub fn seconds(&self) -> f32 {
         if self.rate == 0 { 0.0 } else { self.samples.len() as f32 / self.rate as f32 }
     }
+
+    pub fn into_samples_at(self, rate: u32) -> Vec<f32> {
+        if self.rate == rate { self.samples } else { resample(&self.samples, self.rate, rate) }
+    }
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -122,6 +126,9 @@ pub fn decode(bytes: &[u8]) -> Result<Audio, String> {
         (FORMAT_FLOAT, 32) => whole_frames.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         (f, b) => return Err(format!("unsupported WAV encoding (format {f}, {b} bits)")),
     };
+    if channels == MONO {
+        return Ok(Audio { samples: frame, rate });
+    }
     let ch = usize::from(channels);
     let samples = frame.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
     Ok(Audio { samples, rate })
@@ -167,6 +174,15 @@ fn resample_at_most(samples: &[f32], from: u32, to: u32, cap: usize) -> Vec<f32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_at_their_own_rate_are_moved_not_copied() {
+        let audio = Audio { samples: vec![0.25, -0.5, 0.75, 0.0], rate: VOICE_RATE };
+        let where_they_were = audio.samples.as_ptr();
+        assert_eq!(audio.clone().into_samples_at(VOICE_RATE / 2), resample(&audio.samples, VOICE_RATE, VOICE_RATE / 2));
+        let samples = audio.into_samples_at(VOICE_RATE);
+        assert_eq!((samples.as_ptr(), samples), (where_they_were, vec![0.25, -0.5, 0.75, 0.0]));
+    }
 
     #[test]
     fn writes_and_reads_pcm16() {

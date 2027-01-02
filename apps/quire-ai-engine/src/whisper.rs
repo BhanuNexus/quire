@@ -9,6 +9,7 @@ use quire_ai::protocol::{TranscribeResult, code};
 use tokenizers::Tokenizer;
 
 use crate::Failure;
+use crate::mel::Mel;
 
 fn failed(e: impl std::fmt::Display) -> Failure {
     (code::FAILED, e.to_string())
@@ -87,13 +88,17 @@ impl Transcriber {
         Ok(Self { model, tok, device, filters, sot, eot, transcribe, no_timestamps, no_speech, language_tokens, never_produced })
     }
 
-    pub fn run(&mut self, pcm_16khz_mono: &[f32], language: &str, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
+    pub fn run(&mut self, pcm_16khz_mono: Vec<f32>, language: &str, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
         let seconds = pcm_16khz_mono.len() as f32 / w::SAMPLE_RATE as f32;
-        let n_mels = self.model.config.num_mel_bins;
-        let mel = w::audio::pcm_to_mel(&self.model.config, pcm_16khz_mono, &self.filters);
-        let frames = mel.len() / n_mels;
-        let mel = Tensor::from_vec(mel, (1, n_mels, frames), &self.device).map_err(failed)?;
         let content = pcm_16khz_mono.len() / w::HOP_LENGTH;
+        let mel = Mel::of(&pcm_16khz_mono, &self.filters, self.model.config.num_mel_bins);
+        drop(pcm_16khz_mono);
+        let r = self.read(&mel, content, language, cancel);
+        self.model.reset_kv_cache();
+        r.map(|(text, language)| TranscribeResult { text, language, seconds })
+    }
+
+    fn read(&mut self, mel: &Mel, content: usize, language: &str, cancel: &AtomicBool) -> Result<(String, String), Failure> {
         let mut lang = if language.is_empty() { None } else { self.language_tokens.iter().find(|(c, _)| *c == language).copied() };
         if !language.is_empty() && lang.is_none() {
             return Err((code::BAD_PARAMS, format!("Whisper doesn't know the language {language}")));
@@ -104,8 +109,8 @@ impl Transcriber {
             if cancel.load(Ordering::Acquire) {
                 return Err((code::CANCELLED, "cancelled".into()));
             }
-            let size = w::N_FRAMES.min(frames - seek);
-            let segment = mel.narrow(2, seek, size).map_err(failed)?;
+            let size = w::N_FRAMES.min(mel.frames() - seek);
+            let segment = mel.segment(seek, size, &self.device).map_err(failed)?;
             let features = self.model.encoder.forward(&segment, true).map_err(failed)?;
             if lang.is_none() {
                 lang = self.detect_language(&features)?;
@@ -120,7 +125,7 @@ impl Transcriber {
             }
             seek += size;
         }
-        Ok(TranscribeResult { text, language: lang.map_or_else(String::new, |(c, _)| c.to_string()), seconds })
+        Ok((text, lang.map_or_else(String::new, |(c, _)| c.to_string())))
     }
 
     fn logits(&mut self, tokens: &[u32], features: &Tensor, first: bool) -> Result<Tensor, Failure> {

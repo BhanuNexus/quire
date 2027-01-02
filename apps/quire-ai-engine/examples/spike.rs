@@ -244,7 +244,7 @@ fn whisper(size: &str) {
     println!("whisper-{size}: load {:.1}s, RSS {} MB", t.elapsed().as_secs_f64(), now_mb());
     let pcm: Vec<f32> = (0..16_000 * 30).map(|i| ((i as f32) * 0.05).sin() * 0.1).collect();
     let t = Instant::now();
-    let r = tr.run(&pcm, "en", &std::sync::atomic::AtomicBool::new(false)).expect("run");
+    let r = tr.run(pcm, "en", &std::sync::atomic::AtomicBool::new(false)).expect("run");
     let s = t.elapsed().as_secs_f64();
     println!("  30 s of audio in {s:.1}s (worst case: 224 tokens), {} chars, peak RSS {} MB", r.text.len(), peak_mb());
 }
