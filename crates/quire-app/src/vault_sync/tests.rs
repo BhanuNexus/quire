@@ -1,6 +1,3 @@
-//! Tests for the vault sync glue: the store adapter, passes, setup and the
-//! worker. Moved out of `mod.rs` unchanged; split them by part later.
-
 use super::*;
 
 #[test]
@@ -10,15 +7,12 @@ fn vault_store_never_overwrites_a_newer_save() {
     vault.write(&NotePath::new("A.md"), "one").unwrap();
     let mut store = VaultStore::new(vault.clone());
     begin_pass(&mut store).unwrap();
-    // The editor saves after the snapshot…
     vault.write(&NotePath::new("A.md"), "edited in the app").unwrap();
-    // …so the engine's write is refused.
     assert!(store.write("A.md", "from sync").is_err());
     assert_eq!(vault.read(&NotePath::new("A.md")).unwrap(), "edited in the app");
     begin_pass(&mut store).unwrap();
     store.write("A.md", "from sync").unwrap();
     assert_eq!(store.list().unwrap(), vec!["A.md".to_string()]);
-    // Deletes go to the trash.
     begin_pass(&mut store).unwrap();
     store.remove("A.md").unwrap();
     assert!(store.read("A.md").is_none());
@@ -28,7 +22,6 @@ fn wait_for(ws: &mut [&mut Workspace], what: &str, mut done: impl FnMut(&[&mut W
     let start = Instant::now();
     while !done(ws) {
         if start.elapsed() > Duration::from_secs(30) {
-            // Say what each side sees, so a failure on another OS can be diagnosed.
             let report: Vec<String> = ws
                 .iter()
                 .map(|w| {
@@ -72,19 +65,16 @@ fn two_vaults_sync_through_a_shared_folder() {
             && std::fs::read(vb.join("logo.png")).is_ok_and(|b| b == [0x89u8, b'P', b'N', b'G', 7, 7])
     });
 
-    // An edit on B travels back to A; B's worker notices the save, A's notices the folder change.
     std::fs::write(vb.join("Plan.md"), "# Plan\nShip it.\nFrom the phone.\n").unwrap();
     b.sync_nudge();
     wait_for(&mut [&mut a, &mut b], "the edit to reach A", |_| {
         std::fs::read_to_string(va.join("Plan.md")).is_ok_and(|t| t.contains("From the phone."))
     });
     wait_for(&mut [&mut a, &mut b], "both to settle", |ws| ws.iter().all(|w| matches!(w.sync.status, SyncStatus::Synced(_))));
-    // Every device's versions come back for the history dialog.
     let rx = a.fetch_sync_history(&NotePath::new("Plan.md")).unwrap();
     let versions = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
     assert!(versions.iter().any(|v| v.device == "laptop" && !v.text.contains("phone")), "{versions:?}");
     assert!(versions.iter().any(|v| v.device == "phone" && v.text.contains("From the phone.")), "{versions:?}");
-    // The sync folder holds only encrypted logs.
     let space_dir = shared.join("Quire Sync").join(&found[0].space.0);
     let logs: String = walk(&space_dir).iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect();
     assert!(!logs.contains("Plan") && !logs.contains("Ship it"));
@@ -133,7 +123,6 @@ fn setup_result_is_applied_though_settings_closed() {
     let mut a = Workspace::new(crate::Settings::default());
     a.open_vault(&va).unwrap();
     a.sync_create_in_background(target, "correct horse battery".into(), "laptop".into()).unwrap();
-    // Nobody polls the dialog: only the workspace tick runs.
     let start = Instant::now();
     while a.sync_setup_running().is_some() {
         assert!(start.elapsed() < Duration::from_mins(1));
@@ -187,7 +176,6 @@ fn setup_failure_is_reported() {
     let done = run_setup(&mut a);
     assert!(matches!(done.as_slice(), [SetupDone::Failed(SetupKind::Create, _)]), "{done:?}");
     assert!(a.notices(Duration::from_mins(10)).any(|n| n.text.contains("Sync setup failed")));
-    // A worker that dies without answering is reported too.
     let (tx, rx) = crossbeam_channel::bounded::<SetupResult>(1);
     drop(tx);
     a.sync.setup.running = Some((SetupKind::Join, va, rx));
@@ -195,7 +183,6 @@ fn setup_failure_is_reported() {
     assert!(matches!(done.as_slice(), [SetupDone::Failed(SetupKind::Join, e)] if e.contains("stopped")), "{done:?}");
 }
 
-/// Drain a headless worker's events while ticking the app.
 fn wait_both(a: &mut Workspace, b: &SyncWorker, what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -226,7 +213,6 @@ fn a_headless_device_and_the_app_converge() {
     a.open_vault(&va).unwrap();
     a.sync_create(&target, "correct horse battery", "laptop").unwrap();
 
-    // The headless side joins the way `quire-cli sync join` does.
     let space = sync_list(&target).unwrap().remove(0).space;
     assert!(sync_join_at(&vb, &target, &space, "wrong passphrase", "server", &Selection::default()).is_err());
     sync_join_at(&vb, &target, &space, "correct horse battery", "server", &Selection::default()).unwrap();
@@ -235,12 +221,9 @@ fn a_headless_device_and_the_app_converge() {
         std::fs::read_to_string(vb.join("Plan.md")).is_ok_and(|t| t.contains("three"))
     });
 
-    // Each side's edits reach the other.
     std::fs::write(vb.join("From server.md"), "written headless\n").unwrap();
     b.nudge();
     wait_both(&mut a, &b, "the server's note to reach the app", || va.join("From server.md").exists());
-    // Both change the same note before seeing each other: merged, or
-    // both versions kept; never a lost line.
     std::fs::write(va.join("Plan.md"), "# Plan\nONE (laptop)\ntwo\nthree\n").unwrap();
     std::fs::write(vb.join("Plan.md"), "# Plan\none\ntwo\nthree\nfour (server)\n").unwrap();
     a.sync_nudge();
@@ -250,8 +233,6 @@ fn a_headless_device_and_the_app_converge() {
         let (ta, tb) = (all_text(&va), all_text(&vb));
         files(&va) == files(&vb) && [&ta, &tb].iter().all(|t| t.contains("ONE (laptop)") && t.contains("four (server)"))
     });
-    // Off by default: an agent's suggestion on the server stays there,
-    // and no review history is written on either side.
     let server_store =
         quire_agent::AgentStore::open(&Vault::open_local(&vb).unwrap(), crate::device::this_device(), Arc::new(quire_agent::SystemClock));
     let agent = quire_agent::Actor::agent("oauth:claude.ai", "Claude", quire_agent::Via::McpHttp, &server_store.device().id);
@@ -270,7 +251,6 @@ fn a_headless_device_and_the_app_converge() {
     assert_eq!((summary.config.device_name.as_str(), summary.has_secrets), ("server", true));
     assert!(summary.last.is_some_and(|l| l.state == "synced" || l.state == "syncing"));
     b.stop_and_wait();
-    // A one-off pass works too, and finds nothing left to do.
     let r = sync_once_at(&vb).unwrap();
     assert_eq!(r.pushed, 0);
 }
@@ -298,9 +278,6 @@ fn remote_targets() -> Vec<(remote::mock::MockServer, SyncTarget)> {
     vec![(s3, s3_target), (dav, dav_target)]
 }
 
-/// 0.12: a vault syncs through S3 and WebDAV as through a folder: create,
-/// join (a wrong passphrase refused), selective sync, settings, new
-/// credentials, and no secret in the vault.
 #[test]
 fn s3_and_webdav_vaults_sync_end_to_end() {
     for (srv, target) in remote_targets() {
@@ -324,7 +301,6 @@ fn s3_and_webdav_vaults_sync_end_to_end() {
         }
         assert_eq!(files(&va), files(&vb));
         assert_eq!(files(&vc), ["Work/Task.md"], "selective sync holds only Work/");
-        // Edits both ways, and the settings switch (no older readers to keep out).
         std::fs::write(vb.join("From phone.md"), "hi\n").unwrap();
         std::fs::write(vc.join("Work/Task.md"), "work\ndone\n").unwrap();
         sync_share_at(&va, true).unwrap();
@@ -336,7 +312,6 @@ fn s3_and_webdav_vaults_sync_end_to_end() {
         assert_eq!(files(&va), files(&vb));
         assert_eq!(std::fs::read_to_string(va.join("Work/Task.md")).unwrap(), "work\ndone\n");
         assert!(!vc.join("Plan.md").exists());
-        // config.json holds no secret, and Quire 0.11 can't take it for a server.
         let cfg_text = std::fs::read_to_string(va.join(".quire/sync/config.json")).unwrap();
         for secret in ["SK/+", "\"pw\"", "correct horse"] {
             assert!(!cfg_text.contains(secret), "{cfg_text}");
@@ -345,7 +320,6 @@ fn s3_and_webdav_vaults_sync_end_to_end() {
         let summary = sync_summary_at(&va).unwrap();
         assert!(summary.has_secrets);
         assert!(summary.config.transport_label().contains("S3 bucket notes/q") || summary.config.transport_label().contains("WebDAV"));
-        // Expired credentials say so; new ones are checked before they're kept.
         srv.state.expired.store(true, Ordering::Relaxed);
         let e = sync_once_at(&va).unwrap_err();
         assert!(e.contains("expired") || e.contains("user name or password"), "{e}");
@@ -360,15 +334,12 @@ fn s3_and_webdav_vaults_sync_end_to_end() {
         assert!(sync_set_remote_secret_at(&va, &wrong).is_err());
         assert!(sync_set_remote_secret_at(&va, secret).unwrap().starts_with("Connected"));
         sync_once_at(&va).unwrap();
-        // The storage only ever saw ciphertext and ids.
         for (k, v) in srv.objects() {
             assert!(!k.contains("Plan") && !String::from_utf8_lossy(&v).contains("Plan"), "{k}");
         }
     }
 }
 
-/// `sync move`: from a synced folder to WebDAV; the other device joins
-/// the new vault and its notes are adopted, not doubled.
 #[test]
 fn a_vault_moves_from_a_folder_to_webdav() {
     let (_srv, dav) = remote_targets().pop().unwrap();
@@ -389,8 +360,6 @@ fn a_vault_moves_from_a_folder_to_webdav() {
     assert!(last.is_none());
     assert!(SyncConfig::load(&va).unwrap().transport_label().starts_with("WebDAV"));
     sync_once_at(&va).unwrap();
-    // B (here in the same test process, so A's stop took the shared
-    // key from this secrets file too): stop, then join the new vault.
     sync_stop_at(&vb).unwrap();
     let new_space = sync_list(&dav).unwrap().remove(0).space;
     sync_join_at(&vb, &dav, &new_space, "another passphrase", "phone", &Selection::default()).unwrap();
@@ -400,9 +369,6 @@ fn a_vault_moves_from_a_folder_to_webdav() {
     assert_eq!(files(&va), files(&vb), "adopted, no copies");
 }
 
-/// 0.12 review (security L4, data M1): a move that fails to make the
-/// new vault leaves the old setup working; changes not yet uploaded to
-/// the old storage stop the move unless forced.
 #[test]
 fn a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it() {
     let (srv, dav) = remote_targets().pop().unwrap();
@@ -416,21 +382,16 @@ fn a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it() {
     sync_create_at(&va, &folder, "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
     let before = SyncConfig::load(&va).unwrap();
-    // The test connection's writes succeed, then the storage drops the
-    // connection: making the new vault fails.
     srv.state.puts_left.store(2, Ordering::Relaxed);
     assert!(sync_move_at(&va, &dav, "another passphrase", false).is_err());
     let after = SyncConfig::load(&va).unwrap();
     assert_eq!((&after.space, after.transport_label()), (&before.space, before.transport_label()));
     std::fs::write(va.join("Still.md"), "still syncing\n").unwrap();
     sync_once_at(&va).unwrap();
-    // Now on WebDAV, with a change that can't be uploaded.
     srv.state.puts_left.store(u64::MAX, Ordering::Relaxed);
     sync_move_at(&va, &dav, "another passphrase", false).unwrap();
     sync_once_at(&va).unwrap();
     std::fs::write(va.join("Unsent.md"), "made offline\n").unwrap();
-    // The pass's tip write goes through, then the connection drops: the
-    // new revision stays in the outbox.
     srv.state.puts_left.store(1, Ordering::Relaxed);
     let to = SyncTarget::Folder(other);
     let e = sync_move_at(&va, &to, "third passphrase", false).unwrap_err();
@@ -442,9 +403,6 @@ fn a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it() {
     assert!(SyncConfig::load(&va).unwrap().transport_label().starts_with("folder"));
 }
 
-/// A device that hears of a key change while the storage is failing tries
-/// the key refresh again on its next pass, in the same session: it doesn't
-/// keep the old key until another key change or a restart.
 #[test]
 fn a_key_refresh_that_fails_is_tried_again_next_pass() {
     let (srv, target) = remote_targets().remove(0);
@@ -462,16 +420,13 @@ fn a_key_refresh_that_fails_is_tried_again_next_pass() {
     for v in [&vb, &vc] {
         sync_once_at(v).unwrap();
     }
-    // B's long-lived session (as in the worker) has made its first pass.
     let (vault, cfg, token, key) = open_parts(&vb).unwrap();
     let mut b = Session::new(vb.clone(), vault, cfg, &token, key, lock_sync(&vb).unwrap()).unwrap();
     assert!(matches!(b.pass(APP_POLL).status, SyncStatus::Synced(_)));
-    // A removes the tablet: a new vault key, and a note sealed with it.
     let tablet = sync_devices_at(&va).unwrap().devices.into_iter().find(|d| d.label.starts_with("tablet")).unwrap().id;
     sync_remove_device_at(&va, &tablet, "second pass phrase").unwrap();
     std::fs::write(va.join("After.md"), "after the removal\n").unwrap();
     sync_once_at(&va).unwrap();
-    // B hears of it, and the storage fails on the pass that would take the key.
     b.pass(APP_POLL);
     assert!(!vb.join("After.md").exists());
     srv.state.expired.store(true, Ordering::Relaxed);
@@ -482,9 +437,6 @@ fn a_key_refresh_that_fails_is_tried_again_next_pass() {
     assert_eq!(std::fs::read_to_string(vb.join("After.md")).unwrap(), "after the removal\n", "the refresh was tried again");
 }
 
-/// Review finding 5: one sync process per vault and device. A second
-/// worker (the app next to `serve --sync`) waits and says so, then takes
-/// over; one-off commands refuse.
 #[test]
 fn one_sync_process_per_vault_and_device() {
     let dir = tempfile::tempdir().unwrap();
@@ -529,14 +481,10 @@ fn one_sync_process_per_vault_and_device() {
     synced(&second, "the second worker never took over");
     second.stop_and_wait();
     sync_once_at(&va).unwrap();
-    // The lock goes with the process; the file stays, harmlessly.
     assert!(sync_dir(&va).join("lock").exists());
     drop(lock_sync(&va).unwrap());
 }
 
-/// Quire 0.9 needs `device` in config.json: with a selection set, it
-/// doesn't find it, so it shows sync as off instead of syncing the
-/// folder from an empty state. Quire 0.10 reads both.
 #[test]
 fn a_selective_config_is_off_limits_to_0_9() {
     #[derive(Deserialize)]
@@ -570,9 +518,6 @@ fn a_selective_config_is_off_limits_to_0_9() {
     assert_eq!(SyncConfig::load(dir.path()), Some(cfg));
 }
 
-/// A note changed by the editor (or the web app, or an agent) after the
-/// pass read it is never overwritten by sync, even between its check and
-/// its write.
 #[test]
 fn sync_writes_check_the_file_as_one_step() {
     let vault = Vault::in_memory(&[("Plan.md", "one\n")]);
@@ -598,7 +543,6 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     std::fs::write(va.join("Work/Plan.md"), "plan\n").unwrap();
     std::fs::write(va.join("Journal/Today.md"), "private day\n").unwrap();
     std::fs::write(va.join("Inbox.md"), "inbox\n").unwrap();
-    // Something already on the server, outside its selection.
     std::fs::write(vb.join("Journal/Stale.md"), "never synced\n").unwrap();
     let target = SyncTarget::Folder(shared);
     let mut a = Workspace::new(crate::Settings::default());
@@ -635,7 +579,6 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     assert_eq!((s.tracked, s.outside), (3, 2));
     assert!(sync_dir(&vb).join("state-partial.d").exists() && !sync_dir(&vb).join("state.d").exists());
     assert!(!sync_dir(&vb).join("state-partial.json").exists() && !sync_dir(&vb).join("state.json").exists());
-    // Widening fetches the rest, still deleting nothing.
     sync_set_selection_at(&vb, &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
     assert!(vb.join("Journal/Today.md").exists() && vb.join("Inbox.md").exists());
@@ -643,7 +586,6 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     assert_eq!(std::fs::read_to_string(va.join("Work/Plan.md")).unwrap(), "plan\n");
 }
 
-/// Two vaults syncing through a folder, each pass as the app runs it.
 struct Pair {
     _dir: tempfile::TempDir,
     va: PathBuf,
@@ -693,17 +635,12 @@ impl Pair {
     }
 }
 
-/// Review D-M1: locking a folder that holds most of the vault replaces
-/// each plain note by its encrypted file. That is no deletion to stop
-/// for: the pass goes through, the other device gets the encrypted
-/// files and loses the plain ones, and no plain text stays in the state.
 #[test]
 fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     let mut notes: Vec<(String, String)> = (0..25).map(|i| (format!("Journal/{i:02}.md"), format!("secret day {i}\n"))).collect();
     notes.extend((0..15).map(|i| (format!("Notes/{i:02}.md"), format!("note {i}\n"))));
     let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let mut p = Pair::new(&refs);
-    // Device A's record on disk, as its session keeps it.
     let mut opened = journal::Journal::open(&p.va, "state.json").unwrap();
     for pr in journal::live_prints(&p.ea.state) {
         let text = p.ea.bases().get(&pr).unwrap().unwrap();
@@ -714,8 +651,6 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     assert!(in_packs(&p));
     let va = Vault::open_local(&p.va).unwrap();
     quire_vault::lock::lock_folder(&va, "Journal", Some("a passphrase for the test"), quire_vault::lock::Kdf::TEST, 1).unwrap();
-    // Even before the deletes go (a pass that fails for another
-    // reason), the plain text of the locked notes leaves the state.
     let mut waiting = p.ea.state.clone();
     let as_saved =
         |s: &SyncState, e: &Engine| serde_json::to_string(&quire_sync::bases::State13::from_state(s, e.bases()).unwrap()).unwrap();
@@ -737,11 +672,8 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     assert!(!as_saved(&after, &p.ea).contains("secret day"), "no plain text of a locked note in the sync state");
     opened.journal.commit(&after, 0, &|p: &str| in_locked_folder(&va, p)).unwrap();
     assert!(!in_packs(&p));
-    // Unlocking for good the other way round: the encrypted files go.
 }
 
-/// Review D-M2: the agent's own pruning of review history (more than
-/// half of the settings lane at once) never stops that lane.
 #[test]
 fn pruning_review_history_never_stops_the_settings_lane() {
     let dir = tempfile::tempdir().unwrap();
@@ -770,7 +702,6 @@ fn pruning_review_history_never_stops_the_settings_lane() {
     pass(&mut ea, &va, &ta).unwrap();
     pass(&mut eb, &vb, &tb).unwrap();
     assert!(vb.join(".quire/shared/agent/proposals/me/p00.json").exists());
-    // Thirty days later the agent prunes what was resolved.
     std::fs::remove_dir_all(va.join(".quire/shared/agent/proposals/me")).unwrap();
     pass(&mut ea, &va, &ta).unwrap();
     pass(&mut eb, &vb, &tb).unwrap();
@@ -778,8 +709,6 @@ fn pruning_review_history_never_stops_the_settings_lane() {
     assert!(vb.join(".quire/shared/vault.toml").exists());
 }
 
-/// Review D-M3: iCloud (macOS 13 and older) evicts a note to a hidden
-/// `.Note.md.icloud` stub; the note is not deleted, so no delete is sent.
 #[test]
 fn a_note_evicted_to_an_icloud_stub_is_not_sent_as_deleted() {
     let mut p = Pair::new(&[("Plan.md", "plan\n"), ("Notes/Idea.md", "idea\n")]);
@@ -790,9 +719,6 @@ fn a_note_evicted_to_an_icloud_stub_is_not_sent_as_deleted() {
     assert_eq!(files(&p.vb), ["Notes/Idea.md", "Plan.md"]);
 }
 
-/// Review D-L4: a note whose name is too long to go to the trash with
-/// the trash's date in front still goes there when another device
-/// deletes it, so that delete doesn't fail every pass.
 #[test]
 fn a_note_with_a_very_long_name_can_be_deleted_by_another_device() {
     let long = format!("{}.md", "n".repeat(243));
@@ -806,14 +732,10 @@ fn a_note_with_a_very_long_name_can_be_deleted_by_another_device() {
     );
 }
 
-/// Reliability review #1: a vault folder that can't be listed (a USB
-/// drive pulled out, a network share that dropped) is never read as
-/// "every note was deleted here".
 #[test]
 fn a_vault_that_cant_be_listed_sends_no_deletes() {
     let mut p = Pair::new(&[("Plan.md", "plan\n"), ("Work/Notes.md", "notes\n"), ("Work/Ideas.md", "ideas\n")]);
     assert_eq!(files(&p.vb), ["Plan.md", "Work/Ideas.md", "Work/Notes.md"]);
-    // The vault's folder is gone: the store's listing fails.
     let v = Vault::open_local(&p.va).unwrap();
     let mut st = VaultStore::new(v.clone());
     begin_pass(&mut st).unwrap();
@@ -821,7 +743,6 @@ fn a_vault_that_cant_be_listed_sends_no_deletes() {
     std::fs::rename(&p.va, &away).unwrap();
     let mut fresh = VaultStore::new(v);
     assert!(begin_pass(&mut fresh).is_err(), "a pass that starts now stops at its listing");
-    // One that listed it just before: nothing it can't find is sent as deleted.
     for t in p.ea.state.files.values_mut() {
         t.disk = None;
     }
@@ -835,9 +756,6 @@ fn a_vault_that_cant_be_listed_sends_no_deletes() {
     assert_eq!(files(&p.vb), ["Plan.md", "Work/Ideas.md", "Work/Notes.md"]);
 }
 
-/// Reliability review #1: a vault folder that is suddenly empty (a
-/// drive's mount point with the drive gone) sends nothing until the
-/// person says the deletes are meant, and the message says how.
 #[test]
 fn many_deletes_wait_until_the_person_allows_them() {
     let (_dir, va, _, target) = setup_dirs();
@@ -856,8 +774,6 @@ fn many_deletes_wait_until_the_person_allows_them() {
     assert_eq!(held.notes.len(), 12);
     assert_eq!(held.notes[0].path, "00.md");
     let seen = held.id();
-    // Review F-L3: before the person approves, the rest goes missing
-    // too. Approving what they saw is refused; nothing more is sent.
     for i in 12..20 {
         std::fs::remove_file(va.join(format!("{i:02}.md"))).unwrap();
     }
@@ -866,13 +782,11 @@ fn many_deletes_wait_until_the_person_allows_them() {
     assert!(err.contains("now 20 instead of 12"), "{err}");
     assert!(sync_once_at(&va).is_err(), "still held back");
     let seen = HeldDeletes::load(&va).unwrap().id();
-    // An allowance that has run out sends nothing.
     assert_eq!(sync_allow_deletes_at(&va, &seen).unwrap(), 20);
     let mut h = HeldDeletes::load(&va).unwrap();
     h.allowed_until = Some(crate::history_ops::now_ms() - 1);
     h.save(&va).unwrap();
     assert!(sync_once_at(&va).is_err());
-    // Allowed now: exactly those go, and the record of them with them.
     assert_eq!(sync_allow_deletes_at(&va, &seen).unwrap(), 20);
     let r = sync_once_at(&va).unwrap();
     assert_eq!(r.pushed, 20);
@@ -980,9 +894,6 @@ fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
     std::fs::remove_dir_all(&blocked).unwrap();
 }
 
-/// A vault synced by Quire 0.13 (its `state.json`) moves to the 0.14
-/// record on its first pass: nothing is sent or copied, and merges still
-/// find their base (`docs/design/0.14-sync-speed.md` §3.7).
 #[test]
 fn a_vault_synced_by_013_migrates_and_still_merges() {
     let (_dir, va, vb, target) = setup_dirs();
@@ -993,7 +904,6 @@ fn a_vault_synced_by_013_migrates_and_still_merges() {
     let space = SyncConfig::load(&va).unwrap().space;
     sync_join_at(&vb, &target, &space, "correct horse battery", "phone", &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
-    // What a 0.13 build would have left on device A.
     let o = journal::Journal::open(&va, "state.json").unwrap();
     let old = quire_sync::bases::State13::from_state(&o.state, &o.bases).unwrap();
     drop(o);
@@ -1011,9 +921,6 @@ fn a_vault_synced_by_013_migrates_and_still_merges() {
     assert_eq!(std::fs::read_to_string(vb.join("Plan.md")).unwrap(), "ONE\ntwo\nTHREE\n");
 }
 
-/// Review F-I3: deleting `.quire/shared/` (to "reset" settings) asks
-/// before every vault setting is deleted on every device; one settings
-/// file, or the review history the agent prunes, never asks.
 #[test]
 fn deleting_the_shared_settings_asks_first() {
     let dir = tempfile::tempdir().unwrap();
@@ -1043,10 +950,8 @@ fn deleting_the_shared_settings_asks_first() {
     };
     pass(&mut ea, &va, &ta).unwrap();
     pass(&mut eb, &vb, &tb).unwrap();
-    // One file: sent.
     std::fs::remove_file(va.join(".quire/shared/agent-policy.toml")).unwrap();
     pass(&mut ea, &va, &ta).unwrap();
-    // The whole folder: held back.
     std::fs::remove_dir_all(va.join(".quire/shared")).unwrap();
     let Err(quire_sync::SyncError::SettingsDeletes { notes }) = pass(&mut ea, &va, &ta) else { panic!("sent") };
     assert_eq!(notes.len(), 2, "vault.toml and the review log, not the agent's history: {notes:?}");
@@ -1058,8 +963,6 @@ fn deleting_the_shared_settings_asks_first() {
     assert!(!vb.join(".quire/shared/vault.toml").exists());
 }
 
-/// Reliability review #14: a damaged state file is kept and reported,
-/// not silently replaced; one that can't be read stops the session.
 #[test]
 fn a_damaged_sync_state_is_kept_and_reported() {
     use super::journal::Journal;
@@ -1074,21 +977,16 @@ fn a_damaged_sync_state_is_kept_and_reported() {
     assert!(o.notices.iter().any(|n| n.contains("started afresh")), "{:?}", o.notices);
     assert_eq!(std::fs::read(sync_dir(dir.path()).join("state.json.unreadable")).unwrap(), b"{\"cursor\": 12, \"fil");
     assert!(!path.exists(), "moved to the new record");
-    // Saved, with no temporary file left.
     let s = SyncState { cursor: 7, ..SyncState::default() };
     assert!(o.journal.commit(&s, 0, &|_: &str| false).unwrap());
     assert_eq!(Journal::open(dir.path(), "state.json").unwrap().state.cursor, 7);
     let d = sync_dir(dir.path()).join("state.d");
     assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
-    // A file where the folder should be: can't be read, so no fresh start.
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::write(&d, b"x").unwrap();
     assert!(Journal::open(dir.path(), "state.json").is_err());
 }
 
-/// Reliability review #3, as the app's store sees it: on a disk that
-/// ignores capitals, a note whose name differs only in capitals from a
-/// file here can't be stored (its own old name doesn't count).
 #[test]
 fn names_that_differ_only_in_capitals_are_one_file_on_some_disks() {
     let vault = Vault::in_memory(&[("Plan.md", "big plan\n"), ("Notes/Idea.md", "idea\n")]);
@@ -1102,15 +1000,11 @@ fn names_that_differ_only_in_capitals_are_one_file_on_some_disks() {
     assert_eq!(store.unstorable("Other.md", None), None);
     store.remove("Plan.md").unwrap();
     assert_eq!(store.unstorable("plan.md", None), None, "gone, so it can be stored");
-    // On a disk that tells capitals apart, both are fine.
     let mut store = VaultStore::new(Vault::in_memory(&[("Plan.md", "big plan\n")]));
     begin_pass(&mut store).unwrap();
     assert_eq!(store.unstorable("plan.md", None), None);
 }
 
-/// Review D-L3, on a real macOS disk: two notes whose names are one
-/// name to APFS (`é` written as one character and as two) end with one
-/// skipped and reported, and the pass finishes (no copy every pass).
 #[cfg(target_os = "macos")]
 #[test]
 fn names_the_disk_takes_as_one_are_skipped_not_copied() {
@@ -1138,7 +1032,6 @@ fn names_the_disk_takes_as_one_are_skipped_not_copied() {
     assert_eq!(em.state.skipped.len(), 1);
 }
 
-/// The same on a real Windows or macOS disk, and the names Windows refuses.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn this_disk_refuses_what_sync_skips() {
@@ -1147,7 +1040,6 @@ fn this_disk_refuses_what_sync_skips() {
     let space = SpaceId::random().unwrap();
     let key = VaultKey::generate().unwrap();
     folder::create_space(&root, &space, &WrappedKey::wrap(&key, "pw", KDF).unwrap()).unwrap();
-    // Another device (Linux) with notes this one can't store.
     let (dl, dw) = (DeviceId::random().unwrap(), DeviceId::random().unwrap());
     let mut el = Engine::new(space.clone(), dl.clone(), "linux", key.keys(), SyncState::default());
     let mut ew = Engine::new(space.clone(), dw.clone(), "here", key.keys(), SyncState::default());
@@ -1191,8 +1083,6 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Data review #5: a synced drawing that grows past the sync limit is
-/// held back with a notice, never sent as a deletion.
 #[test]
 fn a_synced_file_grown_too_big_is_held_back_not_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -1245,7 +1135,6 @@ fn attachments_sync_as_bytes_and_big_ones_stay_local() {
     store.write("attachments/b.png", &text).unwrap();
     assert_eq!(std::fs::read(dir.path().join("attachments/b.png")).unwrap(), png);
     assert_eq!(store.print("attachments/b.png"), Some(quire_sync::Print::of(&text)));
-    // A change underneath is noticed for attachments too.
     begin_pass(&mut store).unwrap();
     std::fs::write(dir.path().join("attachments/a.png"), [1u8, 2, 3]).unwrap();
     assert!(store.write("attachments/a.png", &text).is_err());
@@ -1262,7 +1151,6 @@ fn a_sync_folder_must_be_outside_the_vault_and_vice_versa() {
     assert!(sync_folder_root(&vault.join("inner"), &vault).is_err());
     assert!(sync_folder_root(dir.path(), &dir.path().join("Quire Sync").join("v")).is_err());
     assert!(sync_folder_root(&dir.path().join("missing"), &vault).is_err());
-    // The same folder reached through a symlink (macOS's /var → /private/var).
     #[cfg(unix)]
     {
         let link = dir.path().join("link");
@@ -1326,7 +1214,6 @@ fn vault_settings_sync_only_when_turned_on() {
     on.write(".quire/shared/agent-policy.toml", &b64().encode("format = 1\n")).unwrap();
     assert_eq!(vault.storage().read(&NotePath::new(".quire/shared/agent-policy.toml")).unwrap(), "format = 1\n");
     assert!(on.write(".quire/shared/../x.toml", "").is_err());
-    // A device that hasn't turned it on joins in as soon as another device's settings arrive.
     let mut joined = VaultStore::new(vault);
     begin_pass(&mut joined).unwrap();
     joined.incoming(&quire_sync::Content {
@@ -1363,7 +1250,6 @@ fn agent_attribution_travels_with_versions() {
     assert_eq!(vs.actor("Mine.md"), None, "the person's own edits carry nothing");
     vault.write(&NotePath::new("wiki/A.md"), "edited by me since\n").unwrap();
     assert_eq!(vs.actor("wiki/A.md"), None, "only while the file is what the agent wrote");
-    // Receiving: the version is kept with the sender's actor.
     let content = quire_sync::Content {
         path: "wiki/B.md".into(),
         deleted: false,
@@ -1443,13 +1329,6 @@ fn sharing_vault_settings_in_a_folder_opens_a_lane_and_keeps_0_8_in() {
     assert!(!SyncConfig::load(vault_dir.path()).unwrap().shared_state);
 }
 
-/// Quire 0.8.0's `LocalStore`, as shipped (`git show
-/// v0.8.0:crates/quire-app/src/vault_sync.rs`): notes and attachments
-/// are listed, and any path is written. With `FolderTransport::new`
-/// (its scan of `devices/` is unchanged since 0.8.0) and the engine
-/// (unchanged but for two hooks whose defaults do what 0.8 did), this
-/// syncs as a 0.8 device that joined the vault earlier does: it never
-/// reads `space.json` again.
 struct Store08 {
     vault: Vault,
 }
@@ -1489,15 +1368,11 @@ impl LocalStore for Store08 {
         self.vault.trash(&NotePath::new(path)).map_err(|e| e.to_string())
     }
 
-    /// 0.8's engine sent a delete for every tracked file it didn't list
-    /// (0.13.2 checks the file first, which alone would have stopped
-    /// this one: the settings file was still there).
     fn missing(&self, _path: &str) -> bool {
         true
     }
 }
 
-/// Three devices in one sync folder: `a` and `c` run 0.9, `b` runs 0.8.
 struct Fleet {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -1527,7 +1402,6 @@ impl Fleet {
         Self { _dir: dir, root, space, keys: key.keys(), vaults, devices, engines, lanes }
     }
 
-    /// One pass of device `i`: 0.9 (both lanes) or 0.8.
     fn pass(&mut self, i: usize) {
         let main = FolderTransport::new(&self.root, &self.space, self.devices[i].clone(), None);
         if i == 1 {
@@ -1556,8 +1430,6 @@ impl Fleet {
         self.vaults[i].storage().read(&NotePath::new(format!("{SHARED_PREFIX}{p}"))).ok()
     }
 
-    /// One pass of device `i` as Quire 0.9 runs it: both lanes, no
-    /// review history of its own.
     fn pass_09(&mut self, i: usize) {
         let main = FolderTransport::new(&self.root, &self.space, self.devices[i].clone(), None);
         let mut notes = VaultStore::new(self.vaults[i].clone()).notes_only();
@@ -1569,8 +1441,6 @@ impl Fleet {
         self.lanes[i].sync(&mut shared, &lane, "2026-11-03").unwrap();
     }
 
-    /// One pass of device `i` as 0.10 runs it with shared state on:
-    /// publish review history, both lanes, take in the others'.
     fn pass_10(&mut self, i: usize, agent: &quire_agent::AgentStore) {
         export_review(agent);
         self.pass_09(i);
@@ -1578,9 +1448,6 @@ impl Fleet {
     }
 }
 
-/// 0.10: a server's agent suggests, the desktop reviews, through the
-/// real engine and lanes, with a Quire 0.9 device in the same folder
-/// passing the shared review history on without reading or deleting it.
 #[test]
 fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     let mut f = Fleet::new();
@@ -1603,7 +1470,6 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     };
     rounds(&mut f, 2);
     assert_eq!(f.vaults[2].read(&NotePath::new("Launch.md")).unwrap(), note);
-    // The agent on the server suggests two changes.
     let agent = quire_agent::Actor::agent("oauth:claude.ai", "Claude", quire_agent::Via::McpHttp, "d_server");
     let new_text = "# Launch\nThe venue is booked for Friday.\nWe ship on Monday.\nBring snacks and water.\n";
     let quire_agent::SubmitOutcome::Proposed { id, .. } = server
@@ -1619,11 +1485,9 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     let pending = desk.proposals(&quire_agent::ProposalFilter::pending());
     assert_eq!(pending.len(), 1, "on the desktop");
     assert_eq!(pending[0].from_device.as_ref().map(|d| d.1.as_str()), Some("home server"));
-    // The 0.9 device holds the files as they are, and reads none of them.
     let file = format!("agent/proposals/d_server/{id}.json");
     assert_eq!(f.shared(1, &file), f.shared(0, &file));
     assert_eq!(f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default(), []);
-    // The desktop accepts the first hunk and rejects the second.
     let path = NotePath::new("Launch.md");
     let hunks = desk.review(&id, &path, note).hunks;
     assert_eq!(hunks.len(), 2);
@@ -1639,7 +1503,6 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     let left = desk.review(&id, &path, &now).hunks;
     desk.decide_checked(&id, &path, &[d(&left[0], quire_agent::HunkAction::Rejected)], &now, None).unwrap();
     rounds(&mut f, 3);
-    // Resolved on the server, the text there once (it came by note sync).
     assert_eq!(server.proposals(&quire_agent::ProposalFilter::pending()), []);
     let resolved = server.archived_proposals().into_iter().find(|p| p.id == id).unwrap();
     assert_eq!(resolved.status, quire_agent::ProposalStatus::PartiallyApplied);
@@ -1648,7 +1511,6 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
         assert_eq!(t.matches("for Friday").count(), 1, "device {i}: {t}");
         assert!(!t.contains("water"), "device {i}: {t}");
     }
-    // Every device's runs, on the server too; nothing was deleted anywhere.
     assert!(server.log(&quire_agent::LedgerQuery::default()).iter().any(|e| e.op == quire_agent::Op::Accept && e.actor.device == "d_desk"));
     for i in 0..3 {
         assert!(f.shared(i, &file).is_some(), "device {i}");
@@ -1656,7 +1518,6 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
         assert!(f.shared(i, "agent/devices/d_server.json").is_some(), "device {i}");
     }
     assert!(f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default().is_empty(), "0.9 never took it in");
-    // No revision a 0.8 device could read names review history.
     let main = FolderTransport::new(&f.root, &f.space, DeviceId::random().unwrap(), None);
     for r in main.pull(0).unwrap() {
         let c = quire_sync::Content::open(&f.keys, &f.space, &r).unwrap();
@@ -1673,7 +1534,6 @@ fn review_a_0_8_device_never_deletes_shared_vault_settings() {
     a.storage().write_atomic(&NotePath::new(".quire/shared/agent-policy.toml"), "format = 1\n").unwrap();
     a.storage().write_atomic(&NotePath::new(".quire/shared/srs/a.jsonl"), "{\"v\":1}\n").unwrap();
     f.rounds(3);
-    // Notes reach every device, 0.8 included; settings reach only 0.9.
     for (i, v) in f.vaults.iter().enumerate().take(3) {
         assert_eq!(v.read(&NotePath::new("Plan.md")).unwrap(), "# Plan\n", "device {i}");
     }
@@ -1681,7 +1541,6 @@ fn review_a_0_8_device_never_deletes_shared_vault_settings() {
     assert_eq!(f.shared(2, "srs/a.jsonl").as_deref(), Some("{\"v\":1}\n"));
     assert!(f.vaults[1].storage().list_under(".quire/shared").unwrap_or_default().is_empty(), "0.8 never gets them");
     assert!(f.engines[1].state.files.values().all(|t| !t.path.starts_with(".quire")), "0.8 never tracks them");
-    // More changes and passes: nothing is ever deleted.
     f.vaults[2].storage().write_atomic(&NotePath::new(".quire/shared/srs/c.jsonl"), "{\"v\":1}\n").unwrap();
     f.vaults[1].write(&NotePath::new("From 0.8.md"), "old device\n").unwrap();
     f.rounds(3);
@@ -1691,14 +1550,11 @@ fn review_a_0_8_device_never_deletes_shared_vault_settings() {
         }
         assert_eq!(f.vaults[i].read(&NotePath::new("From 0.8.md")).unwrap(), "old device\n");
     }
-    // No revision a 0.8 device can read names a settings file.
     let main = FolderTransport::new(&f.root, &f.space, DeviceId::random().unwrap(), None);
     for r in main.pull(0).unwrap() {
         let c = quire_sync::Content::open(&f.keys, &f.space, &r).unwrap();
         assert!(!c.path.starts_with(".quire"), "{}", c.path);
     }
-    // A settings file that reached the notes lane anyway (a build from
-    // before the lanes) is neither written nor deleted by 0.9 there.
     let mut notes = VaultStore::new(f.vaults[0].clone()).notes_only();
     begin_pass(&mut notes).unwrap();
     notes.remove(".quire/shared/vault.toml").unwrap();
@@ -1706,9 +1562,6 @@ fn review_a_0_8_device_never_deletes_shared_vault_settings() {
     assert_eq!(f.shared(0, "vault.toml").as_deref(), Some("format = 1\n"));
 }
 
-/// The simulation above catches the review's finding: with settings in
-/// the notes lane (the design before the lanes), the 0.8 device writes
-/// them, misses them on its next pass, and deletes them everywhere.
 #[test]
 fn the_0_8_simulation_sees_the_delete_the_lanes_prevent() {
     let mut f = Fleet::new();
@@ -1730,27 +1583,18 @@ fn the_0_8_simulation_sees_the_delete_the_lanes_prevent() {
 #[test]
 fn a_stored_selection_with_an_unusable_folder_keeps_the_rest_and_says_so() {
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-    // Entering one is refused.
     assert!(Selection::new(&s(&["A: Archive"]), &[]).is_err());
-    // Stored: the bad entry is dropped, the good one still applies.
     let (sel, warnings) = Selection::lenient(&s(&["Work", "A: Archive"]), &s(&["Work/Old", "../x"]));
     assert_eq!((sel.only.as_slice(), sel.exclude.as_slice()), (&["Work/".to_string()][..], &["Work/Old/".to_string()][..]));
     assert!(sel.includes("Work/a.md") && !sel.includes("Work/Old/a.md") && !sel.includes("Plan.md"));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(warnings[0].contains("A: Archive"), "{warnings:?}");
-    // Only unusable entries: nothing syncs (never everything), and it is said.
     let (sel, warnings) = Selection::lenient(&s(&["A: Archive"]), &[]);
     assert!(!sel.is_everything() && !sel.includes("Plan.md") && !sel.includes("Archive/a.md"));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
-    // A good selection has no warnings.
     assert_eq!(Selection::lenient(&s(&["Work"]), &[]).1, Vec::<String>::new());
 }
 
-/// One manifest per vault in the app (`docs/design/0.14-architecture.md` §2):
-/// the session the workspace starts scans with the workspace's manifest. A
-/// change its pass finds reaches the index through the manifest, with no
-/// watcher event taken in; a note sync writes from another device is
-/// indexed once, with the text on disk, and a later scan changes nothing.
 #[test]
 fn the_app_and_its_sync_share_one_manifest() {
     let dir = tempfile::tempdir().unwrap();
@@ -1769,7 +1613,6 @@ fn the_app_and_its_sync_share_one_manifest() {
         a.poll_sync();
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Changed outside Quire; no tick, so the watcher's event is never taken in.
     std::fs::write(va.join("Plan.md"), "# Plan\nsharedword\n").unwrap();
     a.sync_nudge();
     let start = Instant::now();
@@ -1777,7 +1620,6 @@ fn the_app_and_its_sync_share_one_manifest() {
         assert!(start.elapsed() < Duration::from_secs(30), "sync's scan never reached the index");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // A note from another device, written here by the app's session.
     let space = sync_list(&target).unwrap().remove(0).space;
     sync_join_at(&vb, &target, &space, "correct horse battery", "phone", &Selection::default()).unwrap();
     std::fs::write(vb.join("From B.md"), "# From B\nincomingword\n").unwrap();

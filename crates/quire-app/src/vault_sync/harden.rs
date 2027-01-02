@@ -1,65 +1,48 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.13 sync hardening for one vault (`docs/design/0.13-sync.md`): the key
-//! epoch kept here, this device's own key and record, removing a device,
-//! upgrading the vault, compaction.
-//!
-//! `.quire/sync/hardening.json` holds what this device knows (whether the
-//! keychain holds a device token, how much history compaction keeps);
-//! `.quire/sync/peers.json` the device keys pinned here. Secrets stay in
-//! the keychain: the vault key of the newest epoch (`sync-key-<space>`, as
-//! before, written `e<epoch>:<recovery key>` once the key changed) and this
-//! device's X25519 secret (`sync-device-<device>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use quire_sync::admin::{self, DeviceInfo, HARDENED, Removal};
 use quire_sync::compact::Policy;
-use quire_sync::folder::Compacted;
+use quire_sync::folder::{self, Compacted, FolderTransport, SHARED_LANE};
 use quire_sync::keyring::{DeviceSecret, EpochRecord, KeySet, Pins};
 use quire_sync::{DeviceId, LanePos, SpaceId, VaultKey};
 use serde::{Deserialize, Serialize};
 
 use super::{KDF, Link, SyncConfig, key_name, secrets, sync_dir};
 
-/// `.quire/sync/hardening.json`.
+const HARDENING_FILE: &str = "hardening.json";
+const PINS_FILE: &str = "peers.json";
+pub(super) const NOTES_LANE: &str = "";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardening {
-    /// The keychain holds this device's own server token (0.13 server).
     #[serde(default)]
     pub device_token: bool,
-    /// Days of history compaction keeps (default 90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_days: Option<u32>,
-    /// When this device last tried compacting (Unix seconds).
     #[serde(default)]
     pub last_compact: i64,
-    /// The highest sync format level seen for this vault (see
-    /// [`HARDENED`]): a lower one in the storage stops sync rather than
-    /// sealing the old way.
     #[serde(default)]
     pub level: u32,
-    /// The person's choice for key changes that conflict (two devices
-    /// removed each other): epoch → the device whose key change to take
-    /// (`quire-cli sync trust-key`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trust: BTreeMap<u32, DeviceId>,
 }
 
 impl Hardening {
     pub fn load(root: &Path) -> Self {
-        std::fs::read(sync_dir(root).join("hardening.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(sync_dir(root).join(HARDENING_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let dir = sync_dir(root);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        crate::atomic::write(&dir.join("hardening.json"), &serde_json::to_vec_pretty(self).unwrap_or_default(), false)
+        crate::atomic::write(&dir.join(HARDENING_FILE), &serde_json::to_vec_pretty(self).unwrap_or_default(), false)
             .map_err(|e| e.to_string())
     }
 
-    /// The history policy for compaction.
     pub fn policy(&self) -> Policy {
         Policy { keep_days: self.keep_days.unwrap_or(Policy::DEFAULT.keep_days), ..Policy::DEFAULT }
     }
@@ -69,8 +52,6 @@ pub(super) fn device_secret_name(device: &DeviceId) -> String {
     format!("sync-device-{device}")
 }
 
-/// This device's X25519 secret, made the first time (per device id: two
-/// vault folders of one vault on this computer are two devices).
 pub(super) fn device_secret(device: &DeviceId) -> Result<DeviceSecret, String> {
     let store = secrets::store();
     if let Some(s) = store.get(&device_secret_name(device)).and_then(|h| DeviceSecret::from_hex(&h)) {
@@ -82,21 +63,19 @@ pub(super) fn device_secret(device: &DeviceId) -> Result<DeviceSecret, String> {
 }
 
 pub(super) fn load_pins(root: &Path) -> Pins {
-    std::fs::read(sync_dir(root).join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(sync_dir(root).join(PINS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub(super) fn save_pins(root: &Path, pins: &Pins) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(pins).map_err(|e| e.to_string())?;
-    crate::atomic::write(&sync_dir(root).join("peers.json"), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
+    crate::atomic::write(&sync_dir(root).join(PINS_FILE), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
 }
 
-/// The keys this device has: the keychain's key, of the epoch kept with it.
 pub(super) fn keyset(space: &SpaceId, key: &VaultKey) -> KeySet {
     let epoch = secrets::store().get(&key_name(space)).and_then(|k| super::parse_key(&k)).map_or(0, |(e, _)| e);
     if epoch > 0 { KeySet::at(epoch, key.clone()) } else { KeySet::new(key) }
 }
 
-/// Keep the newest key and its epoch in the keychain.
 pub(super) fn store_keys(space: &SpaceId, keys: &KeySet) -> Result<(), String> {
     let raw = keys.current_raw().ok_or("no key to keep")?;
     let value = match keys.current() {
@@ -106,13 +85,10 @@ pub(super) fn store_keys(space: &SpaceId, keys: &KeySet) -> Result<(), String> {
     secrets::store().set(&key_name(space), &value)
 }
 
-/// The removed devices and what is still taken from each, per lane.
 pub(super) fn removed_lanes(r: &BTreeMap<DeviceId, quire_sync::keyring::Removed>, lane: &str) -> BTreeMap<DeviceId, LanePos> {
     r.iter().map(|(d, x)| (d.clone(), x.lanes.get(lane).copied().unwrap_or_default())).collect()
 }
 
-/// What an admin action needs: the config, a link (with a temporary
-/// mirror for S3 and WebDAV, so it never races the sync worker), the keys.
 struct Parts {
     cfg: SyncConfig,
     link: Link,
@@ -129,17 +105,13 @@ fn parts(root: &Path) -> Result<Parts, String> {
     Ok(Parts { secret: device_secret(&cfg.device)?, pins: load_pins(root), keys, link, cfg })
 }
 
-/// A device of the vault, for Settings → Sync and `quire-cli sync devices`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncDevice {
     pub id: String,
-    /// "Asha's laptop (1a2b3c4d)".
     pub label: String,
-    /// The Quire it says it runs; `None`: 0.12 or older (or not synced since updating).
     pub quire: Option<String>,
     pub this: bool,
     pub removed: bool,
-    /// It can be given a new key when another device is removed.
     pub has_key: bool,
 }
 
@@ -149,17 +121,13 @@ impl From<DeviceInfo> for SyncDevice {
     }
 }
 
-/// The vault's devices, and its level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncDevices {
     pub devices: Vec<SyncDevice>,
-    /// Upgraded to 0.13 sync (bound headers, removal, compaction).
     pub upgraded: bool,
-    /// The key epoch this device uses.
     pub key_epoch: u32,
 }
 
-/// The vault's devices (`quire-cli sync devices`, Settings → Sync → Devices).
 pub fn sync_devices_at(root: &Path) -> Result<SyncDevices, String> {
     let mut p = parts(root)?;
     let admin = p.link.admin();
@@ -177,63 +145,38 @@ pub fn sync_devices_at(root: &Path) -> Result<SyncDevices, String> {
     })
 }
 
-/// What removing a device did.
 #[derive(Clone)]
 pub struct DeviceRemoved {
-    /// The vault's new recovery key: show it once (the old one opens only
-    /// what was written before).
     pub recovery_key: String,
-    /// Devices that didn't get the new key (never synced since updating):
-    /// they must join again.
     pub left_out: Vec<String>,
-    /// What else to do (S3 and WebDAV: the storage key; a server: its token).
     pub advice: String,
 }
 
-/// Without the recovery key.
 impl std::fmt::Debug for DeviceRemoved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeviceRemoved").field("left_out", &self.left_out).field("advice", &self.advice).finish_non_exhaustive()
     }
 }
 
-/// Remove `device` from the vault: a new vault key for the other devices
-/// (`docs/design/0.13-sync.md` §2). `passphrase` is for devices that join
-/// later.
 pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Result<DeviceRemoved, String> {
-    if passphrase.chars().count() < 8 {
-        return Err("Use a passphrase of at least 8 characters".into());
-    }
+    super::check_passphrase(passphrase)?;
     let mut p = parts(root)?;
     let target = DeviceId(device.trim().to_string());
     let admin = p.link.admin();
-    let ends = admin.lane_ends().map_err(|e| e.to_string())?;
-    let mut lanes = BTreeMap::from([(String::new(), ends.get(&target).copied().unwrap_or_default())]);
-    if let Some(dir) = &p.cfg.folder
-        && quire_sync::folder::lane_exists(dir, &p.cfg.space, quire_sync::folder::SHARED_LANE)
-    {
-        let lane =
-            quire_sync::folder::FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, quire_sync::folder::SHARED_LANE)
-                .with_keys(p.keys.clone());
-        lanes.insert(
-            quire_sync::folder::SHARED_LANE.to_string(),
-            lane.lane_ends().map_err(|e| e.to_string())?.get(&target).copied().unwrap_or_default(),
-        );
-    }
-    // Where every device's lanes stand, and the snapshots taken, in the
-    // settings lane too (the notes' come from `admin`).
+    let notes_end = admin.lane_ends().map_err(|e| e.to_string())?.get(&target).copied().unwrap_or_default();
+    let mut lanes = BTreeMap::from([(NOTES_LANE.to_string(), notes_end)]);
     let mut seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>> = BTreeMap::new();
     let mut snapshots = Vec::new();
     if let Some(dir) = &p.cfg.folder
-        && quire_sync::folder::lane_exists(dir, &p.cfg.space, quire_sync::folder::SHARED_LANE)
+        && folder::lane_exists(dir, &p.cfg.space, SHARED_LANE)
     {
-        let lane =
-            quire_sync::folder::FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, quire_sync::folder::SHARED_LANE)
-                .with_keys(p.keys.clone());
-        for (d, pos) in lane.lane_ends().map_err(|e| e.to_string())? {
-            seen.entry(d).or_default().insert(quire_sync::folder::SHARED_LANE.to_string(), pos);
+        let lane = FolderTransport::lane(dir, &p.cfg.space, p.cfg.device.clone(), None, SHARED_LANE).with_keys(p.keys.clone());
+        let ends = lane.lane_ends().map_err(|e| e.to_string())?;
+        lanes.insert(SHARED_LANE.to_string(), ends.get(&target).copied().unwrap_or_default());
+        for (device, end) in ends {
+            seen.entry(device).or_default().insert(SHARED_LANE.to_string(), end);
         }
-        snapshots.extend(lane.snapshots_taken().into_iter().map(|(n, h)| (quire_sync::folder::SHARED_LANE.to_string(), n, h)));
+        snapshots.extend(lane.snapshots_taken().into_iter().map(|(n, hash)| (SHARED_LANE.to_string(), n, hash)));
     }
     let known = admin.writers().map_err(|e| e.to_string())?;
     let records = admin.device_records().map_err(|e| e.to_string())?;
@@ -260,7 +203,6 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
     let done = admin::remove_device(admin, &r, &mut p.pins).map_err(|e| e.to_string())?;
     let mut keys = fresh.keys;
     keys.insert(done.record.epoch, done.key.clone());
-    // The device is removed: its new recovery key is shown whatever can't be kept here.
     let unkept = store_keys(&p.cfg.space, &keys).and_then(|()| save_pins(root, &p.pins)).err();
     let advice = if p.cfg.remote.is_some() {
         "Every device shares the storage key: make a new one, give it to the other devices (Update credentials…), and delete the old one. With a key per device, delete the removed device's key."
@@ -279,9 +221,6 @@ pub fn sync_remove_device_at(root: &Path, device: &str, passphrase: &str) -> Res
     })
 }
 
-/// Take device `maker`'s key change of `epoch` when two devices removed
-/// each other (`quire-cli sync trust-key`); sync then goes on with it. A
-/// device id may be shortened to its first characters.
 pub fn sync_trust_key_at(root: &Path, epoch: u32, maker: &str) -> Result<String, String> {
     let p = parts(root)?;
     let records = p.link.admin().key_records().map_err(|e| e.to_string())?;
@@ -301,11 +240,9 @@ pub fn sync_trust_key_at(root: &Path, epoch: u32, maker: &str) -> Result<String,
     Ok(format!("Key change {epoch} by {} is taken at the next sync.", chosen.0))
 }
 
-/// Before upgrading: is it done, and which devices would stop syncing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpgradeInfo {
     pub upgraded: bool,
-    /// Devices that wrote revisions but never said they run Quire 0.13.
     pub old_devices: Vec<String>,
 }
 
@@ -317,9 +254,6 @@ pub fn sync_upgrade_info_at(root: &Path) -> Result<UpgradeInfo, String> {
     Ok(UpgradeInfo { upgraded, old_devices: old.into_iter().map(|d| d.label()).collect() })
 }
 
-/// Upgrade the vault's sync format (`docs/design/0.13-sync.md` §3):
-/// revisions bind their whole header, devices can be removed, history can
-/// be compacted. Quire 0.12 and older can't sync it afterwards.
 pub fn sync_upgrade_at(root: &Path) -> Result<(), String> {
     let p = parts(root)?;
     if let Link::Server(_) = &p.link
@@ -330,8 +264,6 @@ pub fn sync_upgrade_at(root: &Path) -> Result<(), String> {
     admin::upgrade(p.link.admin()).map_err(|e| e.to_string())
 }
 
-/// Compact now, with the sync lock held (`quire-cli sync compact`). The
-/// app does it in its sync worker instead.
 pub fn sync_compact_at(root: &Path, force: bool, keep_days: Option<u32>) -> Result<String, String> {
     let (vault, cfg, token, key) = super::open_parts(root)?;
     let lock = super::lock_sync(root).map_err(|e| match e {
@@ -344,7 +276,6 @@ pub fn sync_compact_at(root: &Path, force: bool, keep_days: Option<u32>) -> Resu
         h.save(root)?;
     }
     let mut session = super::Session::new(root.to_path_buf(), vault, cfg, &token, key, lock)?;
-    // Key changes first: a removed device's late lines must not go into a snapshot.
     session.refresh_keys();
     if let Some(why) = &session.key_stuck {
         return Err(why.clone());
@@ -352,7 +283,6 @@ pub fn sync_compact_at(root: &Path, force: bool, keep_days: Option<u32>) -> Resu
     session.compact(force)
 }
 
-/// Words for what compaction did.
 pub(super) fn describe(c: &Compacted, what: &str) -> String {
     match c {
         Compacted::Done(m) => format!(
@@ -371,8 +301,6 @@ pub(super) fn describe(c: &Compacted, what: &str) -> String {
     }
 }
 
-/// The joining keys: from the passphrase or a recovery key, through the
-/// vault's key records.
 pub(super) fn join_keys(epoch0: Option<&quire_sync::WrappedKey>, records: &[EpochRecord], secret: &str) -> Result<KeySet, String> {
     if let Ok(k) = VaultKey::from_recovery_key(secret) {
         return Ok(quire_sync::keyring::join_with_key(&k, records));
@@ -399,9 +327,6 @@ mod tests {
         p
     }
 
-    /// The app's own path through a 0.13 sync folder: a new vault starts
-    /// upgraded, devices publish what they run, history is compacted, a
-    /// device is removed and a later device joins with the new passphrase.
     #[test]
     fn a_new_vault_is_upgraded_lists_devices_compacts_and_removes_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -421,8 +346,6 @@ mod tests {
         assert_eq!(list.devices.len(), 2, "{list:?}");
         assert!(list.devices.iter().all(|d| d.quire.as_deref() == Some(env!("CARGO_PKG_VERSION"))));
         assert!(list.devices.iter().any(|d| d.this && d.label.starts_with("laptop")));
-        // Some history, then compaction from the CLI's path (with the lock).
-        // More versions than compaction always keeps (10).
         for i in 0..15 {
             std::fs::write(a.join("Plan.md"), format!("one\n{i}\n")).unwrap();
             sync_once_at(&a).unwrap();
@@ -431,7 +354,6 @@ mod tests {
         assert!(said.contains("folded"), "{said}");
         sync_once_at(&b).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("Plan.md")).unwrap(), "one\n14\n");
-        // Remove the phone.
         let phone = list.devices.iter().find(|d| !d.this).unwrap().id.clone();
         assert!(sync_remove_device_at(&a, &phone, "short").is_err());
         let r = sync_remove_device_at(&a, &phone, "second pass phrase").unwrap();
@@ -443,13 +365,11 @@ mod tests {
         assert!(list.devices.iter().any(|d| d.id == phone && d.removed));
         std::fs::write(a.join("After.md"), "after the removal\n").unwrap();
         sync_once_at(&a).unwrap();
-        // A device joining later: the old passphrase no longer opens the vault's key.
         assert!(sync_join_at(&c, &target, &space, "first pass phrase", "tablet", &Selection::default()).is_err());
         sync_join_at(&c, &target, &space, "second pass phrase", "tablet", &Selection::default()).unwrap();
         sync_once_at(&c).unwrap();
         assert_eq!(std::fs::read_to_string(c.join("After.md")).unwrap(), "after the removal\n");
         assert_eq!(std::fs::read_to_string(c.join("Plan.md")).unwrap(), "one\n14\n");
-        // The recovery key now opens the new epoch, and through it every older one.
         let rk = r.recovery_key;
         let d = vault(dir.path(), "D");
         sync_join_at(&d, &target, &space, &rk, "desk", &Selection::default()).unwrap();

@@ -1,28 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Note HTML cleaned to an allow-list before a browser sees it (0.10.1
-//! security review #4).
-//!
-//! Markdown lets a note carry raw HTML. In the web app of `quire-cli serve`
-//! and on a published site, a note can come from somewhere else (a
-//! captured page, an agent, another device), and CSP doesn't control
-//! where the page itself goes: `<meta http-equiv="refresh">`, `<base>`, a
-//! form or a frame could take the reader to a look-alike sign-in page.
-//!
-//! [`note_html`] keeps what notes use (formatting, headings, lists, tables,
-//! callouts, `details`/`summary`, footnotes, task boxes, images, audio,
-//! links) and drops everything else: `meta`, `base`, `link`, `form`,
-//! `input` other than a disabled check box, `button`, `iframe`, `frame`,
-//! `object`, `embed`, `svg`, `math`, `script` and `style` with their
-//! contents, every `on…` attribute, `formaction`, `srcdoc`, and links to
-//! anything but `http(s)`, `mailto`, `tel` or a relative path. A `data:`
-//! URL is kept only as the source of a picture or a sound.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-/// The cleaner, built once.
 fn cleaner() -> &'static ammonia::Builder<'static> {
     static B: OnceLock<ammonia::Builder<'static>> = OnceLock::new();
     B.get_or_init(|| {
@@ -34,8 +16,6 @@ fn cleaner() -> &'static ammonia::Builder<'static> {
         .add_clean_content_tags([
             "noscript", "template", "textarea", "select", "option", "title", "iframe", "object", "embed", "svg", "math",
         ])
-        // `class` and `id` for callouts, heading anchors, footnotes and
-        // paragraph ids; `style` only with the properties below.
         .add_generic_attributes(["class", "id", "style", "dir", "aria-label", "aria-hidden", "role"])
         .add_tag_attributes("div", ["data-callout", "data-callout-fold"])
         .add_tag_attributes("a", ["title"])
@@ -52,7 +32,6 @@ fn cleaner() -> &'static ammonia::Builder<'static> {
         .add_tag_attributes("td", ["style"])
         .add_tag_attribute_values("input", "type", ["checkbox"])
         .add_tag_attributes("input", ["checked", "disabled"])
-        // A task box shows a state; it never takes input.
         .set_tag_attribute_value("input", "disabled", "")
         .filter_style_properties(HashSet::from([
             "color",
@@ -74,39 +53,37 @@ fn cleaner() -> &'static ammonia::Builder<'static> {
         .url_schemes(HashSet::from(["http", "https", "mailto", "tel", "data"]))
         .url_relative(ammonia::UrlRelative::PassThrough)
         .link_rel(None)
-        .attribute_filter(filter);
+        .attribute_filter(safe_attribute_value);
         b
     })
 }
 
-/// `data:` only as a picture or sound.
-///
-/// A style with a value that fetches, runs or binds
-/// something (`url(…)`, `expression(…)`, `javascript:`, `@import`, `behavior`, `-moz-binding`) is dropped;
-/// nothing else changes.
-fn filter<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
-    if attribute == "style" {
-        let lower = value.to_ascii_lowercase().replace(['\\', '\u{0}', ' ', '\t', '\n'], "");
-        if ["url(", "expression(", "javascript:", "vbscript:", "@import", "behavior", "-moz-binding"].iter().any(|bad| lower.contains(bad))
-        {
-            return None;
-        }
+const STYLES_THAT_FETCH_RUN_OR_BIND: [&str; 7] = ["url(", "expression(", "javascript:", "vbscript:", "@import", "behavior", "-moz-binding"];
+
+fn fetches_runs_or_binds(style: &str) -> bool {
+    let without_escapes_and_spaces = style.to_ascii_lowercase().replace(['\\', '\u{0}', ' ', '\t', '\n'], "");
+    STYLES_THAT_FETCH_RUN_OR_BIND.iter().any(|bad| without_escapes_and_spaces.contains(bad))
+}
+
+fn url_as_a_browser_reads_it(value: &str) -> String {
+    let without_tabs_and_breaks: String = value.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    without_tabs_and_breaks.trim_start_matches(|c: char| c <= ' ').to_string()
+}
+
+fn safe_attribute_value<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
+    if attribute == "style" && fetches_runs_or_binds(value) {
+        return None;
     }
-    // The scheme as a browser (and ammonia's URL parser) reads it: tabs
-    // and line breaks anywhere are ignored, and so are control characters
-    // and spaces in front, so `da&#9;ta:` and `&#1;data:` are `data:`.
-    let v: String = value.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
-    let v = v.trim_start_matches(|c: char| c <= ' ');
-    if v.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
-        let media = matches!((element, attribute), ("img" | "audio" | "video" | "source", "src") | ("video", "poster"));
-        let kind = v[5..].get(..6).unwrap_or_default().to_ascii_lowercase();
-        let ok = media && (kind.starts_with("image/") || kind.starts_with("audio/") || kind.starts_with("video/"));
-        return ok.then(|| Cow::Owned(v.to_string()));
+    let url = url_as_a_browser_reads_it(value);
+    if url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+        let shows_media = matches!((element, attribute), ("img" | "audio" | "video" | "source", "src") | ("video", "poster"));
+        let kind = url[5..].get(..6).unwrap_or_default().to_ascii_lowercase();
+        let is_media = kind.starts_with("image/") || kind.starts_with("audio/") || kind.starts_with("video/");
+        return (shows_media && is_media).then_some(Cow::Owned(url));
     }
     Some(Cow::Borrowed(value))
 }
 
-/// Note HTML as the web app and published sites show it: see the module.
 pub fn note_html(html: &str) -> String {
     cleaner().clean(html).to_string()
 }
@@ -192,15 +169,10 @@ mod tests {
                 assert!(squash(&out).contains(&squash(p)), "{k} lost {p}: {out}");
             }
         }
-        // A task box is always disabled, whatever the note says.
         assert!(note_html("<input type=\"checkbox\">").contains("disabled"));
         assert!(!note_html("<input type=\"text\" value=\"x\">").contains("text"));
     }
 
-    // ------------------------------------------------ 0.12: no code from notes ever runs
-
-    /// A note written to run something, in every way Quire knows of: raw
-    /// HTML, Markdown links, Dataview and Tasks blocks, Templater tags.
     const HOSTILE: &str = "---\ntitle: <script>alert('title')</script>\ntags: [\"<img src=x onerror=alert(1)>\"]\n---\n\
 # <script>alert('h1')</script> Heading <img src=x onerror=alert('h')>\n\n\
 <script>alert('raw')</script> <SCRIPT SRC=//evil.example/x.js></SCRIPT> <scr<script>ipt>alert(1)</scr</script>ipt>\n\n\
@@ -223,13 +195,10 @@ mod tests {
     const FORBIDDEN: &[&str] =
         &["script", "iframe", "frame", "object", "embed", "svg", "math", "meta", "base", "link", "form", "style", "button", "body", "html"];
 
-    /// Every real tag in `html` (escaped text such as `&lt;img onerror=…&gt;` is only text): none
-    /// of the elements in `FORBIDDEN`, no `on…=` attribute, no `javascript:` URL or `srcdoc`.
     fn assert_inert(what: &str, html: &str) {
         let mut rest = html;
         while let Some(i) = rest.find('<') {
             let Some((tag, outside_quotes)) = split_tag(&rest[i..]) else { break };
-            // As a URL parser reads it: no tabs, line breaks or other controls.
             let clean = |t: &str| -> String {
                 let l: String = t.to_ascii_lowercase().chars().filter(|c| !c.is_ascii_control() || *c == '\n').collect();
                 l.replace("&#9;", "").replace("&#x9;", "")
@@ -247,10 +216,6 @@ mod tests {
         }
     }
 
-    /// The tag at the start of `s` (up to the first `>` outside a quoted
-    /// value), and the tag without its quoted values. A quote opens a value
-    /// only right after `=`, and only the same quote character closes it, so
-    /// `title='a"b' onerror=x` keeps `onerror=x` outside the quotes.
     fn split_tag(s: &str) -> Option<(&str, String)> {
         let mut outside = String::new();
         let mut quote: Option<char> = None;
@@ -281,9 +246,6 @@ mod tests {
         assert!(!caught(r#"<a href="/x" title='one'>link</a>"#));
     }
 
-    /// Every way a note becomes HTML a browser opens: the published site and
-    /// `quire-cli serve` (`render_note`), "Copy as HTML", `quire-cli export`,
-    /// and the app's File → Export as HTML.
     #[test]
     fn hostile_notes_are_inert_in_every_html_output() {
         use quire_index::{Index, NoteRecord};
@@ -299,21 +261,17 @@ mod tests {
         let links = crate::publish::Links { note: &note, file: &note, tag: &tag };
         let rendered = crate::publish::render_note(&vault, &ix, &library, &path, HOSTILE, &links);
         assert_inert("render_note (publish and serve)", &rendered.html);
-        // The words stay as text, so the note still reads as what it is.
         assert!(rendered.html.contains("dv.pages().length") && rendered.html.contains("&lt;% tp.system.prompt"), "{}", rendered.html);
 
         assert_inert("copy as HTML", &crate::copy_html::render_without_vault(HOSTILE));
         let copied = crate::copy_html::render(&vault, &ix, &library, &path, HOSTILE);
         assert_inert("copy as HTML (vault)", &copied);
 
-        // `quire-cli export` cleans the HTML the same way before wrapping it in a page.
         let body = note_html(&quire_markdown::render::to_html(HOSTILE, &|_| None));
         let page = quire_markdown::render::html_document("Evil", &body);
         let page_lower = page.to_ascii_lowercase();
         assert_eq!(page_lower.matches("<script").count(), 0, "{page}");
         assert_inert("export", &body);
-        // The app's File → Export as HTML (0.12 review H1): the page written
-        // to `Exports/`, head and all.
         let mut ws = crate::Workspace::new(crate::Settings::default());
         ws.attach_vault(Vault::in_memory(&[("Evil.md", HOSTILE)]));
         ws.index().flush();
@@ -324,15 +282,9 @@ mod tests {
         assert_inert("Export as HTML (app)", article);
         assert_eq!(exported.to_ascii_lowercase().matches("<script").count(), 0, "{exported}");
         assert!(exported.contains("dv.pages().length"));
-        // The plain renderer does not clean (so it must never be served as it is).
         assert!(quire_markdown::render::to_html(HOSTILE, &|_| None).contains("<script>alert('raw')"));
     }
 
-    /// Mutation-XSS payloads (RUSTSEC-2026-0533: ammonia before 4.2.5 mishandled
-    /// embedded SVG and MathML): markup that is harmless as parsed but becomes a
-    /// live element after the browser re-parses it, through `svg`, `math`,
-    /// `foreignObject`, `annotation-xml`, `mglyph`, `style`, `xmp`, `noscript` and
-    /// CDATA.
     const MUTATION_XSS: &str = "# mXSS\n\n\
 <svg></p><style><a id=\"</style><img src=1 onerror=alert(1)>\">\n\n\
 <math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">\n\n\
@@ -345,8 +297,6 @@ mod tests {
 <svg><noscript><p title=\"</noscript><img src onerror=alert(1)>\"></noscript></svg>\n\n\
 <svg><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg> <math href=\"javascript:alert(1)\">x</math>\n";
 
-    /// The mutation payloads stay inert in every HTML output, including a second
-    /// pass (a browser that re-serialises the cleaned page must not wake anything up).
     #[test]
     fn mutation_xss_in_svg_and_mathml_is_inert_in_every_html_output() {
         use quire_index::{Index, NoteRecord};
@@ -381,7 +331,6 @@ mod tests {
         assert_eq!(exported.to_ascii_lowercase().matches("<script").count(), 0, "{exported}");
     }
 
-    /// A published site has one script, its own search box, and its search data is a data file.
     #[test]
     fn a_published_site_runs_only_its_own_search_script() {
         use quire_index::{Index, NoteRecord};
@@ -406,7 +355,6 @@ mod tests {
             let html = std::fs::read_to_string(e.path()).unwrap();
             assert_eq!(html.to_ascii_lowercase().matches("<script").count(), 1, "{name}: {html}");
             assert!(html.contains("<script src=\"search.js\"></script>"), "{name}");
-            // What a note can put on the page is the text of `<main>`; the head and the header are Quire's.
             if let (Some(a), Some(b)) = (html.find("<main>"), html.find("</main>")) {
                 assert_inert(&name, &html[a..b]);
             }
@@ -417,8 +365,6 @@ mod tests {
         assert!(js.starts_with("var PAGES=["), "{js}");
     }
 
-    /// Dataview JS, Tasks JS filters and Templater tags are never evaluated: they are
-    /// reported as not translated, or left as written.
     #[test]
     fn dataviewjs_tasks_functions_and_templater_tags_never_run() {
         use quire_index::views::{find_compat_blocks, tasks_query};
@@ -433,14 +379,12 @@ mod tests {
             let t = tasks_query::translate(line);
             assert!(!t.spec.contains("function") && t.unsupported.len() == 1, "{line}: {t:?}");
         }
-        // Templater tags and Dataview inline queries are text in a new note.
         let vars = quire_vault::TemplateVars { title: "T".into(), now: quire_base::dates::now_local() };
         let tpl = "<% tp.date.now() %> <%* tR += 1 %> `$= 1+1` {{title}} {{eval:1+1}}";
         let (text, _) = quire_vault::expand_template(tpl, &vars);
         assert_eq!(text, "<% tp.date.now() %> <%* tR += 1 %> `$= 1+1` T {{eval:1+1}}");
     }
 
-    /// No script engine is part of the build: the whole dependency list has none.
     #[test]
     fn no_script_engine_is_in_the_dependency_list() {
         let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
@@ -479,9 +423,6 @@ mod tests {
         for e in engines {
             assert!(!names.contains(&e), "{e} is in Cargo.lock: notes would be able to run code");
         }
-        // Typst (PDF export) carries a WebAssembly interpreter for its own plugins. Nothing can
-        // reach it from a note: note text is escaped into string literals (quire-typeset's tests)
-        // and the typesetter's world serves only files it was given. Nothing else may use it.
         let mut users = Vec::new();
         for block in lock.split("[[package]]").skip(1) {
             let name = block.lines().find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"')).unwrap_or_default();

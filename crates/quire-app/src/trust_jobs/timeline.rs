@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The thinking timeline's data (`docs/design/0.9.md` §C.7), built on a worker thread.
-//!
-//! For a topic (a tag, a note or a search) it takes the notes in scope (at
-//! most [`MAX_NOTES`]), replays each note's saved versions (at most 20) and
-//! dates every claim that appeared or was taken out. Claims come from the
-//! claims cache when the model has seen that text, else from the offline
-//! sentence heuristic (then the view says "approximate"). Contradictions
-//! found by the claims job are added from `seen.jsonl`. "Backfill" asks the
-//! model for the versions it hasn't seen, within a request limit.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -22,9 +13,7 @@ use quire_intel::claims::{self, Claim, ClaimCache};
 use quire_intel::timeline::{self, Item, MAX_VERSIONS};
 use quire_vault::{NotePath, Vault};
 
-/// Notes in one timeline.
 pub const MAX_NOTES: usize = 40;
-/// Model requests one backfill may make.
 pub const BACKFILL_REQUESTS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +24,6 @@ pub enum Topic {
 }
 
 impl Topic {
-    /// `#tag`, `[[Note]]` or words.
     pub fn parse(text: &str, resolve: &dyn Fn(&str) -> Option<NotePath>) -> Option<Self> {
         let t = text.trim();
         if t.is_empty() {
@@ -63,20 +51,14 @@ impl Topic {
 pub struct TimelineResult {
     pub items: Vec<Item>,
     pub notes: usize,
-    /// Some claims come from the sentence heuristic.
     pub approximate: bool,
-    /// Requests the backfill made.
     pub requests: u32,
-    /// The backfill stopped at its limit.
     pub capped: bool,
 }
 
-/// How the claims of a text are found.
 enum Extract<'a> {
     Heuristic,
-    /// The cache only (no requests): the heuristic where it has nothing.
     Cached(&'a ClaimCache),
-    /// The cache, then the model while requests last.
     Model(&'a ClaimCache, &'a dyn ChatModel, &'a mut u32),
 }
 
@@ -108,7 +90,6 @@ fn claims_of(path: &NotePath, text: &str, how: &mut Extract<'_>, cancel: &Cancel
     out
 }
 
-/// The notes a topic covers.
 pub fn scope(index: &IndexService, topic: &Topic) -> Vec<NotePath> {
     let mut v: Vec<NotePath> = match topic {
         Topic::Tag(t) => index.read().notes_with_tag(t),
@@ -118,7 +99,6 @@ pub fn scope(index: &IndexService, topic: &Topic) -> Vec<NotePath> {
             index
                 .search_sections(q, &quire_index::SearchFilters::default(), 3 * MAX_NOTES)
                 .into_iter()
-                // A topic is the notes with every word, not those with some.
                 .filter(|h| !h.partial)
                 .map(|h| h.path)
                 .filter(|p| seen.insert(p.clone()))
@@ -129,7 +109,6 @@ pub fn scope(index: &IndexService, topic: &Topic) -> Vec<NotePath> {
     v
 }
 
-/// Build the timeline of `notes`. `model` (with its cache) is for a backfill.
 pub fn build(
     vault: &Vault,
     notes: &[(NotePath, String)],
@@ -193,10 +172,8 @@ pub fn build(
     }
 }
 
-/// The Timeline tab's state.
 #[derive(Default)]
 pub struct TimelineState {
-    /// What the person typed.
     pub topic_text: String,
     pub topic: Option<Topic>,
     pub result: Option<TimelineResult>,
@@ -209,7 +186,6 @@ impl TimelineState {
         self.pending.is_some()
     }
 
-    /// A backfill is running.
     pub fn backfilling(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.2)
     }
@@ -220,7 +196,6 @@ impl TimelineState {
         }
     }
 
-    /// Start building for `topic`; a backfill with `model`.
     pub fn start(
         &mut self,
         vault: Vault,
@@ -253,7 +228,6 @@ impl TimelineState {
         }
     }
 
-    /// Take a finished result. True when something changed.
     pub fn poll(&mut self) -> bool {
         let Some((rx, ..)) = &self.pending else { return false };
         match rx.try_recv() {
@@ -272,8 +246,6 @@ impl TimelineState {
     }
 }
 
-/// Whether a model may be used for a backfill: the person turned claim
-/// checks on, and cloud models stay within the daily cap.
 pub fn backfill_allowed(model: &dyn ChatModel, contradictions_on: bool) -> bool {
     contradictions_on || model.locality() != Locality::Cloud
 }
@@ -298,7 +270,6 @@ mod tests {
         assert_eq!(ev, [(1_000, Event::Added), (2_000, Event::Added), (2_000, Event::Removed)]);
         let q = build(&v, &notes, &Topic::Query("review".into()), None, None, &cancel);
         assert_eq!(q.items.len(), 1, "only claims about the query");
-        // Backfill: the model's claims, cached for next time.
         let model = ScriptedChat::texts([
             r#"[{"text":"Launch is March 2027.","source_span":"The launch is planned for March 2027"}]"#,
             r#"[{"text":"Launch is June 2027.","source_span":"The launch moved to June 2027"}]"#,

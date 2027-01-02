@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What was open last time, so the app reopens exactly where you left off.
-//!
-//! Besides the open tabs, `session.json` keeps where you were in the last
-//! [`MAX_POSITIONS`] notes you opened (`positions`: caret and scroll per
-//! note), so a note opens where you left it even after its tab was closed.
-//! Keys this version doesn't know are kept when the file is rewritten.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,34 +20,23 @@ pub struct Session {
     pub tabs: Vec<OpenTab>,
     pub active: usize,
     pub scratchpad: String,
-    /// Recently opened notes, most recent first.
     pub recent: Vec<String>,
 }
 
-/// How many notes' positions are remembered.
 pub const MAX_POSITIONS: usize = 500;
 
-/// Where you were in a note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Position {
-    /// Caret (char index).
     pub caret: usize,
-    /// Vertical scroll offset in points.
     pub scroll: f32,
-    /// When it was last updated (Unix ms), to forget the oldest first.
     pub at: i64,
-    /// Vim marks (`a`–`z`, `.`) as (name, line, column).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<(char, usize, usize)>,
 }
 
-/// Positions by vault-relative path.
 pub type Positions = BTreeMap<String, Position>;
 
-/// The positions the next [`Session::save_to`] writes, with the vault they
-/// belong to. Kept here because the session is written by the workspace on
-/// quit, from fields that don't include them.
 static PENDING: Mutex<Option<(Option<PathBuf>, Positions)>> = Mutex::new(None);
 
 static UNREADABLE: Mutex<Option<String>> = Mutex::new(None);
@@ -62,14 +45,12 @@ pub(crate) fn take_unreadable() -> Option<String> {
     UNREADABLE.lock().ok().and_then(|mut u| u.take())
 }
 
-/// Hand the current positions to the next session save.
 pub fn stash_positions(vault: Option<&Path>, positions: &Positions) {
     if let Ok(mut p) = PENDING.lock() {
         *p = Some((vault.map(Path::to_path_buf), positions.clone()));
     }
 }
 
-/// Keep the `limit` most recently used positions.
 pub fn trim_positions(p: &mut Positions, limit: usize) {
     if p.len() <= limit {
         return;
@@ -92,8 +73,6 @@ pub fn trim_positions(p: &mut Positions, limit: usize) {
 }
 
 impl Session {
-    /// `session.json` in the config folder. Unit tests get none, so they
-    /// never touch a real session.
     pub fn path() -> Option<PathBuf> {
         crate::settings::state_dir().map(|d| d.join("session.json"))
     }
@@ -121,8 +100,6 @@ impl Session {
         (Self::default(), Some(problem))
     }
 
-    /// Write the session. Keys written by other versions stay, and the
-    /// positions handed over with [`stash_positions`] are added.
     pub fn save_to(&self, p: &Path) -> std::io::Result<()> {
         let err = std::io::Error::other;
         let mut v = serde_json::to_value(self).map_err(err)?;
@@ -133,7 +110,6 @@ impl Session {
         if let Some(serde_json::Value::Object(old)) = old {
             let same_vault = old.get("vault") == Some(&this_vault);
             for (k, val) in old {
-                // Positions belong to the vault they were saved for.
                 if k != "positions" || same_vault {
                     obj.entry(k).or_insert(val);
                 }
@@ -146,7 +122,6 @@ impl Session {
     }
 }
 
-/// The positions saved in `session.json`, if they are for `vault`.
 pub fn load_positions(p: &Path, vault: &Path) -> Positions {
     let Some(v) = std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
         return Positions::new();
