@@ -95,6 +95,33 @@ struct MentionWords {
     made_from: Option<Rc<quire_app::workspace::Insights>>,
     around_links: Rc<Vec<String>>,
     around_names: Rc<Vec<String>>,
+    backlink_heights: BacklinkHeights,
+}
+
+#[derive(Default)]
+struct BacklinkHeights {
+    at_width: f32,
+    measured: Vec<Option<f32>>,
+}
+
+const AVERAGE_LETTER_WIDTH_PER_TEXT_SIZE: f32 = 0.5;
+
+impl BacklinkHeights {
+    fn keep_for(&mut self, width: f32, count: usize) {
+        if (self.at_width - width).abs() > 0.5 || self.measured.len() != count {
+            self.at_width = width;
+            self.measured = vec![None; count];
+        }
+    }
+
+    fn of(&self, ui: &egui::Ui, row: usize, words: &str) -> f32 {
+        self.measured[row].unwrap_or_else(|| {
+            let letters_on_a_line = (self.at_width / (font::SMALL * AVERAGE_LETTER_WIDTH_PER_TEXT_SIZE)).max(1.0);
+            let lines = (words.chars().count() as f32 / letters_on_a_line).ceil().max(1.0);
+            let line_height = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(font::SMALL)));
+            ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y + lines * line_height
+        })
+    }
 }
 
 impl MentionWords {
@@ -105,6 +132,7 @@ impl MentionWords {
         let readable = quire_app::markdown::plain::readable;
         self.around_links = Rc::new(insights.backlinks.iter().map(|b| readable(&b.context)).collect());
         self.around_names = Rc::new(insights.unlinked.iter().take(MENTIONS_SHOWN).map(|m| readable(&m.context)).collect());
+        self.backlink_heights.measured.clear();
         self.made_from = Some(Rc::clone(insights));
     }
 }
@@ -234,11 +262,21 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                     .size(font::SMALL),
             );
         }
-        for (b, words) in untyped {
-            if ui.link(RichText::new(b.from.stem()).strong()).clicked() {
-                open_path = Some((b.from.clone(), Some(b.link.range.start)));
+        let heights = &mut rows.mentions.backlink_heights;
+        heights.keep_for(ui.available_width(), untyped.len());
+        for (i, (b, words)) in untyped.into_iter().enumerate() {
+            let place = egui::vec2(heights.at_width, heights.of(ui, i, words));
+            if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, place)) {
+                let row = ui.vertical(|ui| {
+                    if ui.link(RichText::new(b.from.stem()).strong()).clicked() {
+                        open_path = Some((b.from.clone(), Some(b.link.range.start)));
+                    }
+                    ui.label(RichText::new(words).color(pal.muted).size(font::SMALL));
+                });
+                heights.measured[i] = Some(row.response.rect.height());
+            } else {
+                ui.allocate_space(place);
             }
-            ui.label(RichText::new(words).color(pal.muted).size(font::SMALL));
             ui.add_space(space::TIGHT);
         }
 
