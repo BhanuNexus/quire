@@ -76,6 +76,16 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_cr_ends_a_line_too() {
+        assert_eq!(all("event: x\rdata: a\n\n"), [SseEvent { event: "x".into(), data: "a".into() }]);
+    }
+
+    #[test]
+    fn an_event_cut_off_by_the_end_of_the_stream_is_kept() {
+        assert_eq!(all("data: tail"), [SseEvent { event: String::new(), data: "tail".into() }]);
+    }
+
+    #[test]
     fn reads_events_with_names_comments_and_multiline_data() {
         let evs = all(": keep-alive\n\nevent: ping\ndata: {}\n\ndata: a\ndata: b\r\n\r\nevent: x\ndata:no-space\n\ndata: tail");
         assert_eq!(

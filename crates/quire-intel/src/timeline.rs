@@ -10,6 +10,8 @@ use crate::claims::Claim;
 
 pub const SEEN_FILE: &str = ".quire/cache/claims/seen.jsonl";
 pub const MAX_VERSIONS: usize = 20;
+const NEWEST_SEEN_FORMAT: u32 = 1;
+const REPEATED_CONTRADICTION_MS: i64 = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,7 +46,7 @@ pub fn read_seen(vault: &Vault) -> Vec<Seen> {
     vault
         .storage()
         .read(&NotePath::new(SEEN_FILE))
-        .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= 1).collect())
+        .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Seen>(l).ok()).filter(|s| s.v <= NEWEST_SEEN_FORMAT).collect())
 }
 
 pub fn changes<'a>(old: &'a [Claim], new: &'a [Claim]) -> (Vec<&'a Claim>, Vec<&'a Claim>) {
@@ -95,7 +97,7 @@ pub fn from_seen<S: std::hash::BuildHasher>(seen: &[Seen], scope: &HashSet<NoteP
 
 pub fn merge(mut items: Vec<Item>) -> Vec<Item> {
     items.sort_by(|a, b| a.at.cmp(&b.at).then(a.event.cmp(&b.event)).then_with(|| a.claim.cmp(&b.claim)));
-    let mut last: HashMap<(String, Event, NotePath), i64> = HashMap::new();
+    let mut contradicted_at: HashMap<(String, NotePath), i64> = HashMap::new();
     let mut present: HashMap<(String, NotePath), bool> = HashMap::new();
     items.retain(|i| {
         let state = (i.claim.clone(), i.path.clone());
@@ -103,10 +105,9 @@ pub fn merge(mut items: Vec<Item>) -> Vec<Item> {
             Event::Added => present.insert(state, true) != Some(true),
             Event::Removed => present.insert(state, false) != Some(false),
             Event::Contradicted => {
-                let key = (i.claim.clone(), i.event, i.path.clone());
-                let keep = last.get(&key).is_none_or(|t| i.at - t > 60_000);
+                let keep = contradicted_at.get(&state).is_none_or(|t| i.at - t > REPEATED_CONTRADICTION_MS);
                 if keep {
-                    last.insert(key, i.at);
+                    contradicted_at.insert(state, i.at);
                 }
                 keep
             }
@@ -130,7 +131,7 @@ mod tests {
     use crate::claims::heuristic_claims;
 
     #[test]
-    fn review_a_claim_shows_once_however_many_versions_have_it() {
+    fn a_claim_shows_once_however_many_versions_have_it() {
         let p = NotePath::new("Plan.md");
         let item = |at: i64, event: Event| Item { at, event, claim: "c_1".into(), text: "The launch is in March.".into(), path: p.clone() };
         let items = vec![
@@ -182,7 +183,7 @@ mod tests {
         append_seen(&vault, &[s.clone(), Seen { path: NotePath::new("B.md"), ..s.clone() }]).unwrap();
         vault.storage().append_line(&NotePath::new(SEEN_FILE), "{\"v\": 9, \"claim\": \"future\"}").unwrap();
         let all = read_seen(&vault);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 2, "a line of a newer format is skipped");
         let scope = HashSet::from([NotePath::new("A.md")]);
         assert_eq!(from_seen(&all, &scope).len(), 1);
         let line = serde_json::to_value(&s).unwrap();

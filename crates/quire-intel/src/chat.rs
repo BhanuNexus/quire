@@ -233,7 +233,7 @@ impl LanguageModelChat {
     }
 }
 
-fn flatten(messages: &[ChatMessage]) -> String {
+fn as_one_prompt(messages: &[ChatMessage]) -> String {
     if let [only] = messages
         && only.role == Role::User
     {
@@ -272,7 +272,7 @@ impl ChatModel for LanguageModelChat {
         if cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
         }
-        let prompt = flatten(&req.messages);
+        let prompt = as_one_prompt(&req.messages);
         let question = req.messages.iter().rev().find(|m| m.role == Role::User).map_or_default(ChatMessage::text);
         let text = self
             .inner
@@ -350,9 +350,9 @@ mod tests {
         let m = LanguageModelChat::new(Arc::new(crate::llm::LocalModel), Locality::Device);
         assert!(!m.supports_tools());
         let req = ChatRequest::simple("sys", "x", 10);
-        assert!(matches!(chat_text(&m, &req, &CancelFlag::new()), Err(LlmError::Unsupported(_))));
-        assert_eq!(flatten(&[ChatMessage::user("hi")]), "hi");
-        assert_eq!(flatten(&[ChatMessage::user("hi"), ChatMessage::assistant("yo")]), "User:\nhi\n\nAssistant:\nyo");
+        assert!(matches!(chat_text(&m, &req, &CancelFlag::new()), Err(LlmError::Unsupported(_))), "the error passes through");
+        assert_eq!(as_one_prompt(&[ChatMessage::user("hi")]), "hi", "a single user message goes as it is");
+        assert_eq!(as_one_prompt(&[ChatMessage::user("hi"), ChatMessage::assistant("yo")]), "User:\nhi\n\nAssistant:\nyo");
     }
 
     #[test]

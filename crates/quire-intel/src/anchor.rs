@@ -14,6 +14,7 @@ use crate::chat::ChatRequest;
 const MAX_QUOTE: usize = 400;
 const QUOTE_KEEP: usize = 150;
 const CONTEXT: usize = 32;
+const EDIT_DISTANCE_CANDIDATES: usize = 12;
 const ELLIPSIS: char = '…';
 pub const DRIFT_MIN: f32 = 0.75;
 pub const MOVED_MIN: f32 = 0.9;
@@ -102,7 +103,8 @@ pub fn widen_to_sentences(src: &str, range: Range<usize>) -> Range<usize> {
     let last_byte = if end > start { end - 1 } else { start };
     let last = ss.iter().find(|s| s.start <= last_byte && last_byte < s.end).map_or(end, |s| s.end);
     let (a, b) = (first.min(start), last.max(end));
-    let b = if src[a..b].ends_with('\n') { b } else { a + src[a..b].trim_end().len() };
+    let caller_kept_the_newline = src[a..b].ends_with('\n');
+    let b = if caller_kept_the_newline { b } else { a + src[a..b].trim_end().len() };
     a..b.max(a)
 }
 
@@ -121,7 +123,8 @@ pub fn make_anchor(path: &NotePath, src: &str, byte_range: Range<usize>) -> Anch
     let eb = floor_char(src, if end > start { end - 1 } else { end });
     let line_start = src[..eb].rfind('\n').map_or(0, |i| i + 1);
     let line_end = src[eb..].find('\n').map_or(src.len(), |i| eb + i);
-    let block_id = quire_markdown::callout::block_id(&src[line_start..line_end]).map(|(_, id)| id.to_string());
+    let last_line = &src[line_start..line_end];
+    let block_id = quire_markdown::callout::block_id(last_line).map(|(_, id)| id.to_string());
     Anchor {
         path: path.clone(),
         version: ContentHash::of(src),
@@ -136,39 +139,39 @@ pub fn make_anchor(path: &NotePath, src: &str, byte_range: Range<usize>) -> Anch
 
 struct Squashed {
     text: String,
-    at: Vec<usize>,
-    len: usize,
+    original_byte: Vec<usize>,
+    original_len: usize,
 }
 
 impl Squashed {
     fn new(s: &str) -> Self {
         let mut text = String::with_capacity(s.len());
-        let mut at = Vec::with_capacity(s.len());
+        let mut original_byte = Vec::with_capacity(s.len());
         let mut space = false;
         for (i, c) in s.char_indices() {
             if c.is_whitespace() {
                 if !space && !text.is_empty() {
                     text.push(' ');
-                    at.push(i);
+                    original_byte.push(i);
                 }
                 space = true;
                 continue;
             }
             space = false;
             text.push(c);
-            at.extend(std::iter::repeat_n(i, c.len_utf8()));
+            original_byte.extend(std::iter::repeat_n(i, c.len_utf8()));
         }
         if text.ends_with(' ') {
             text.pop();
-            at.pop();
+            original_byte.pop();
         }
-        Self { text, at, len: s.len() }
+        Self { text, original_byte, original_len: s.len() }
     }
 
     fn original(&self, r: Range<usize>, src: &str) -> Range<usize> {
-        let start = self.at.get(r.start).copied().unwrap_or(self.len);
+        let start = self.original_byte.get(r.start).copied().unwrap_or(self.original_len);
         let end = if r.end > r.start {
-            self.at.get(r.end - 1).map_or(self.len, |&b| b + src[b..].chars().next().map_or(0, char::len_utf8))
+            self.original_byte.get(r.end - 1).map_or(self.original_len, |&b| b + src[b..].chars().next().map_or(0, char::len_utf8))
         } else {
             start
         };
@@ -180,7 +183,7 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn needle(quote: &str) -> &str {
+fn searchable_part(quote: &str) -> &str {
     if quote.chars().count() > 2 * QUOTE_KEEP
         && let Some((head, _)) = quote.split_once(ELLIPSIS)
     {
@@ -190,7 +193,7 @@ fn needle(quote: &str) -> &str {
 }
 
 fn exact_matches(anchor: &Anchor, current: &str, region: Range<usize>) -> Vec<Range<usize>> {
-    let n = squash(needle(&anchor.quote));
+    let n = squash(searchable_part(&anchor.quote));
     if n.is_empty() {
         return Vec::new();
     }
@@ -205,7 +208,7 @@ fn exact_matches(anchor: &Anchor, current: &str, region: Range<usize>) -> Vec<Ra
         .collect()
 }
 
-fn pick(anchor: &Anchor, current: &str, found: &[Range<usize>]) -> Option<Range<usize>> {
+fn nearest_with_most_context(anchor: &Anchor, current: &str, found: &[Range<usize>]) -> Option<Range<usize>> {
     let pre = squash(&anchor.prefix);
     let suf = squash(&anchor.suffix);
     found
@@ -233,8 +236,8 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     if union == 0 { 0.0 } else { inter as f32 / union as f32 }
 }
 
-fn best_window(anchor: &Anchor, current: &str, region: Range<usize>) -> Option<(Range<usize>, f32)> {
-    let quote = needle(&anchor.quote);
+fn most_similar_sentences(anchor: &Anchor, current: &str, region: Range<usize>) -> Option<(Range<usize>, f32)> {
+    let quote = searchable_part(&anchor.quote);
     let want = sentences(quote).len().max(1);
     let terms = term_set(quote);
     let ss: Vec<Range<usize>> =
@@ -251,28 +254,34 @@ fn best_window(anchor: &Anchor, current: &str, region: Range<usize>) -> Option<(
         }
     }
     cands.sort_by(|a, b| b.0.total_cmp(&a.0));
-    cands.truncate(12);
+    cands.truncate(EDIT_DISTANCE_CANDIDATES);
     cands.into_iter().map(|(_, r)| (r.clone(), similarity(quote, &current[r]))).max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    First,
+    Last,
 }
 
 fn map_through_diff(old: &str, new: &str, r: &Range<usize>) -> Range<usize> {
     let (a, b) = lines_of(old, r);
     let (a, b) = (a as usize - 1, b as usize - 1);
     let diff = similar::TextDiff::from_lines(old, new);
-    let map = |line: usize, end: bool| -> usize {
+    let map = |line: usize, edge: Edge| -> usize {
         for op in diff.ops() {
             let (o, n) = (op.old_range(), op.new_range());
             if o.contains(&line) {
                 return match op.tag() {
                     similar::DiffTag::Equal => n.start + (line - o.start),
-                    _ if end => n.end.saturating_sub(1).max(n.start),
+                    _ if edge == Edge::Last => n.end.saturating_sub(1).max(n.start),
                     _ => n.start,
                 };
             }
         }
-        if end { new.lines().count().saturating_sub(1) } else { 0 }
+        if edge == Edge::Last { new.lines().count().saturating_sub(1) } else { 0 }
     };
-    let (na, nb) = (map(a, false), map(b, true).max(map(a, false)));
+    let (na, nb) = (map(a, Edge::First), map(b, Edge::Last).max(map(a, Edge::First)));
     let starts: Vec<usize> = std::iter::once(0).chain(new.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let start = starts.get(na).copied().unwrap_or(new.len()).min(new.len());
     let end = starts.get(nb + 1).copied().unwrap_or(new.len()).min(new.len());
@@ -288,43 +297,45 @@ pub fn resolve(anchor: &Anchor, current: &str, old_text: Option<&str>) -> Anchor
     if ContentHash::of(current) == anchor.version {
         return AnchorStatus::Exact;
     }
-    if needle(&anchor.quote).trim().is_empty() {
+    if searchable_part(&anchor.quote).trim().is_empty() {
         return AnchorStatus::Lost;
     }
-    if let Some(id) = &anchor.block_id
-        && let Some(block) = quire_markdown::callout::find_block(current, id)
-    {
-        if let Some(r) = pick(anchor, current, &exact_matches(anchor, current, block.clone())) {
-            return found_at(anchor, current, &r);
-        }
-        if let Some((r, sim)) = best_window(anchor, current, block)
-            && sim >= DRIFT_MIN
-        {
-            return AnchorStatus::Drifted { lines: lines_of(current, &r), similarity: sim };
-        }
+    if let Some(status) = resolve_in_its_block(anchor, current) {
+        return status;
     }
-    if let Some(r) = pick(anchor, current, &exact_matches(anchor, current, 0..current.len())) {
+    if let Some(r) = nearest_with_most_context(anchor, current, &exact_matches(anchor, current, 0..current.len())) {
         return found_at(anchor, current, &r);
     }
-    if let Some(old) = old_text.filter(|o| ContentHash::of(o) == anchor.version) {
-        let old_r = exact_matches(anchor, old, 0..old.len());
-        let old_r = pick(anchor, old, &old_r).unwrap_or_else(|| {
-            let starts: Vec<usize> = std::iter::once(0).chain(old.match_indices('\n').map(|(i, _)| i + 1)).collect();
-            let s = starts.get(anchor.lines.0 as usize - 1).copied().unwrap_or(old.len());
-            let e = starts.get(anchor.lines.1 as usize).copied().unwrap_or(old.len());
-            s..e.max(s)
-        });
-        let region = map_through_diff(old, current, &old_r);
-        if let Some((r, sim)) = best_window(anchor, current, region)
-            && sim >= MOVED_MIN
-        {
-            return AnchorStatus::Moved { lines: lines_of(current, &r) };
-        }
+    if let Some(status) = old_text.and_then(|old| resolve_through_old_version(anchor, old, current)) {
+        return status;
     }
-    match best_window(anchor, current, 0..current.len()) {
+    match most_similar_sentences(anchor, current, 0..current.len()) {
         Some((r, sim)) if sim >= DRIFT_MIN => AnchorStatus::Drifted { lines: lines_of(current, &r), similarity: sim },
         _ => AnchorStatus::Lost,
     }
+}
+
+fn resolve_in_its_block(anchor: &Anchor, current: &str) -> Option<AnchorStatus> {
+    let block = quire_markdown::callout::find_block(current, anchor.block_id.as_ref()?)?;
+    if let Some(r) = nearest_with_most_context(anchor, current, &exact_matches(anchor, current, block.clone())) {
+        return Some(found_at(anchor, current, &r));
+    }
+    let (r, sim) = most_similar_sentences(anchor, current, block)?;
+    (sim >= DRIFT_MIN).then(|| AnchorStatus::Drifted { lines: lines_of(current, &r), similarity: sim })
+}
+
+fn resolve_through_old_version(anchor: &Anchor, old: &str, current: &str) -> Option<AnchorStatus> {
+    if ContentHash::of(old) != anchor.version {
+        return None;
+    }
+    let old_r = nearest_with_most_context(anchor, old, &exact_matches(anchor, old, 0..old.len())).unwrap_or_else(|| {
+        let starts: Vec<usize> = std::iter::once(0).chain(old.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let s = starts.get(anchor.lines.0 as usize - 1).copied().unwrap_or(old.len());
+        let e = starts.get(anchor.lines.1 as usize).copied().unwrap_or(old.len());
+        s..e.max(s)
+    });
+    let (r, sim) = most_similar_sentences(anchor, current, map_through_diff(old, current, &old_r))?;
+    (sim >= MOVED_MIN).then(|| AnchorStatus::Moved { lines: lines_of(current, &r) })
 }
 
 pub fn lines_text(src: &str, lines: (u32, u32)) -> String {
@@ -431,26 +442,23 @@ pub fn citations(src: &str) -> Vec<Citation> {
         });
     }
     for c in &mut out {
-        let mark = format!("[^{}]", c.label);
-        let mut from = 0;
-        while let Some(i) = src[from..].find(&mark) {
-            let pos = from + i;
-            from = pos + mark.len();
-            if src[pos..].starts_with(&format!("{mark}:")) {
-                continue;
-            }
-            let ls = src[..pos].rfind('\n').map_or(0, |j| j + 1);
-            let le = src[pos..].find('\n').map_or(src.len(), |j| pos + j);
-            c.claim = Some(sentence_before(&src[ls..pos], &src[pos + mark.len()..le]));
-            break;
-        }
+        c.claim = sentence_citing(src, &c.label);
     }
     out
 }
 
+fn sentence_citing(src: &str, label: &str) -> Option<String> {
+    let mark = format!("[^{label}]");
+    let footnote_itself = format!("{mark}:");
+    let pos = src.match_indices(&mark).map(|(i, _)| i).find(|i| !src[*i..].starts_with(&footnote_itself))?;
+    let ls = src[..pos].rfind('\n').map_or(0, |j| j + 1);
+    let le = src[pos..].find('\n').map_or(src.len(), |j| pos + j);
+    Some(sentence_before(&src[ls..pos], &src[pos + mark.len()..le]))
+}
+
 pub(crate) fn sentence_before(before: &str, after: &str) -> String {
-    let a = tidy(&strip_markers(after));
-    let mut b = tidy(&strip_markers(before));
+    let a = without_space_before_punctuation(&without_footnote_markers(after));
+    let mut b = without_space_before_punctuation(&without_footnote_markers(before));
     if a.starts_with(['.', ',', ';', ':', '!', '?']) {
         b.truncate(b.trim_end().len());
     }
@@ -460,7 +468,7 @@ pub(crate) fn sentence_before(before: &str, after: &str) -> String {
     sentence.trim().trim_start_matches(['-', '*', '>', '+', ' ']).trim().to_string()
 }
 
-fn tidy(s: &str) -> String {
+fn without_space_before_punctuation(s: &str) -> String {
     let mut out = s.to_string();
     for p in [" .", " ,", " ;", " :", " !", " ?"] {
         out = out.replace(p, &p[1..]);
@@ -468,7 +476,7 @@ fn tidy(s: &str) -> String {
     out
 }
 
-fn strip_markers(s: &str) -> String {
+fn without_footnote_markers(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find("[^") {
@@ -562,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn resolution_matrix() {
+    fn a_passage_is_found_again_after_edits_moves_copies_and_renames() {
         let src = "# Rope Notes\n\n## Undo\n\nRopes make undo cheap because unchanged subtrees are shared between versions.\n\n## Lines\n\nEach node stores line counts so that jumping to a line is fast.\n";
         let a = anchor_on(src, "Ropes make undo cheap");
         assert_eq!(resolve(&a, src, None), AnchorStatus::Exact, "unchanged");
@@ -604,7 +612,7 @@ mod tests {
         assert_eq!(resolve(&renamed, src, None), AnchorStatus::Exact, "a renamed note");
 
         let wrapped = src.replace("cheap because unchanged", "cheap\nbecause unchanged");
-        assert_eq!(resolve(&a, &wrapped, None), AnchorStatus::Moved { lines: (5, 6) });
+        assert_eq!(resolve(&a, &wrapped, None), AnchorStatus::Moved { lines: (5, 6) }, "wrapping differently is not a change");
     }
 
     #[test]
@@ -616,9 +624,9 @@ mod tests {
         let src = "# N\n\nAlpha line one.\n\nThe quick brown fox jumps over the lazy dog today.\n\nOmega line.\n";
         let a = anchor_on(src, "The quick brown fox");
         let new = format!("Intro.\n\n{}", src.replace("lazy dog today", "lazy dog now"));
-        assert_eq!(resolve(&a, &new, Some(src)), AnchorStatus::Moved { lines: (7, 7) });
+        assert_eq!(resolve(&a, &new, Some(src)), AnchorStatus::Moved { lines: (7, 7) }, "the old version's lines say where it went");
         assert!(matches!(resolve(&a, &new, None), AnchorStatus::Drifted { lines: (7, 7), .. }));
-        assert!(matches!(resolve(&a, &new, Some("other")), AnchorStatus::Drifted { .. }));
+        assert!(matches!(resolve(&a, &new, Some("other")), AnchorStatus::Drifted { .. }), "an old text with another hash is ignored");
         let s = serde_json::to_value(AnchorStatus::Moved { lines: (4, 4) }).unwrap();
         assert_eq!(s, serde_json::json!({"status": "moved", "lines": [4, 4]}));
     }
@@ -636,10 +644,10 @@ mod tests {
         let c = &cs[0];
         assert_eq!((c.label.as_str(), c.note(), c.line), ("1", "Rope Notes", 5));
         assert_eq!(c.claim.as_deref(), Some("Undo is cheap with ropes."));
-        assert_eq!(c.anchor(a.path.clone()), Anchor { heading: None, ..a });
+        assert_eq!(c.anchor(a.path.clone()), Anchor { heading: None, ..a }, "a block target names the block, not the heading");
         assert_eq!(&note[c.range.clone()], line);
-        let mcp = "x [^1]\n\n[^1]: [[Rope Notes#Undo]] — “Ropes make undo cheap.” <!-- quire:cite v=1 sha=0123456789abcdef0123456789abcdef l=3-3 p=\"## Undo\\n\" s=\" because\" -->\n";
-        let c = &citations(mcp)[0];
+        let as_mcp_save_answer_writes_it = "x [^1]\n\n[^1]: [[Rope Notes#Undo]] — “Ropes make undo cheap.” <!-- quire:cite v=1 sha=0123456789abcdef0123456789abcdef l=3-3 p=\"## Undo\\n\" s=\" because\" -->\n";
+        let c = &citations(as_mcp_save_answer_writes_it)[0];
         assert_eq!((c.target.as_str(), c.quote.as_str(), c.lines), ("Rope Notes#Undo", "Ropes make undo cheap.", (3, 3)));
         assert_eq!(c.prefix, "## Undo\n");
         assert_eq!(c.anchor(NotePath::new("Rope Notes.md")).heading.as_deref(), Some("Undo"));

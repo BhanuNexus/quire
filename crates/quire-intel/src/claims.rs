@@ -14,6 +14,7 @@ pub const PROMPT_VERSION: u32 = 1;
 pub const CACHE_FORMAT: u32 = 1;
 pub const CACHE_DIR: &str = ".quire/cache/claims";
 pub const MAX_CLAIMS: usize = 8;
+const MAX_CLAIM_BYTES: usize = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +87,10 @@ fn locate(passage: &str, span: &str) -> Option<Range<usize>> {
     if let Some(i) = passage.find(span) {
         return Some(i..i + span.len());
     }
+    locate_ignoring_case_and_spacing(passage, span)
+}
+
+fn locate_ignoring_case_and_spacing(passage: &str, span: &str) -> Option<Range<usize>> {
     let words: Vec<&str> = span.split_whitespace().collect();
     let first = words.first()?.to_lowercase();
     let lower = passage.to_lowercase();
@@ -115,13 +120,13 @@ fn locate(passage: &str, span: &str) -> Option<Range<usize>> {
 }
 
 pub fn parse_claims(reply: &str, passage: &str) -> Option<Vec<Claim>> {
-    let arr = crate::json::first_array(reply)
-        .or_else(|| crate::json::first_object(reply).and_then(|o| o.get("claims").and_then(Value::as_array).cloned()))?;
+    let wrapped_list = || crate::json::first_object(reply)?.get("claims")?.as_array().cloned();
+    let arr = crate::json::first_array(reply).or_else(wrapped_list)?;
     let mut out: Vec<Claim> = Vec::new();
     for v in arr.iter().take(MAX_CLAIMS * 2) {
         let s = |k: &str| v.get(k).and_then(Value::as_str).map_or_default(str::trim).to_string();
         let text = s("text");
-        if text.is_empty() || text.len() > 600 {
+        if text.is_empty() || text.len() > MAX_CLAIM_BYTES {
             continue;
         }
         let Some(span) = locate(passage, &s("source_span")) else { continue };
@@ -139,15 +144,17 @@ pub fn parse_claims(reply: &str, passage: &str) -> Option<Vec<Claim>> {
     Some(out)
 }
 
-const VERBS: &[&str] = &[
+const COMMON_VERBS_SORTED: &[&str] = &[
     "am", "are", "be", "became", "becomes", "been", "can", "could", "did", "does", "had", "has", "have", "is", "made", "makes", "may",
     "might", "must", "needs", "own", "owns", "said", "says", "should", "takes", "took", "uses", "was", "were", "will", "works", "would",
 ];
 
 fn looks_like_verb(w: &str) -> bool {
     let w = w.to_lowercase();
-    VERBS.binary_search(&w.as_str()).is_ok() || (w.len() > 4 && (w.ends_with("ed") || w.ends_with("es")))
+    COMMON_VERBS_SORTED.binary_search(&w.as_str()).is_ok() || (w.len() > 4 && (w.ends_with("ed") || w.ends_with("es")))
 }
+
+const WORDS_IN_A_CLAIM: std::ops::RangeInclusive<usize> = 6..=40;
 
 pub fn heuristic_claims(passage: &str) -> Vec<Claim> {
     let mut out = Vec::new();
@@ -168,7 +175,7 @@ pub fn heuristic_claims(passage: &str) -> Vec<Claim> {
         for (i, s) in line.split_sentence_bound_indices() {
             let sent = s.trim();
             let words: Vec<&str> = sent.split_whitespace().collect();
-            if !(6..=40).contains(&words.len()) || !sent.ends_with('.') || sent.contains('?') {
+            if !WORDS_IN_A_CLAIM.contains(&words.len()) || !sent.ends_with('.') || sent.contains('?') {
                 continue;
             }
             let clean = sent.trim_start_matches(['-', '*', '+', ' ']);
@@ -253,12 +260,12 @@ mod tests {
         assert_eq!(cs[0].time.as_deref(), Some("March 2027"));
         assert_eq!(&PASSAGE[cs[1].span.0..cs[1].span.1], "Ada thinks the budget is too small");
         assert_eq!(cs[1].time, None);
-        assert_eq!(cs[0].id, claim_id("the launch is  in March 2027."));
+        assert_eq!(cs[0].id, claim_id("the launch is  in March 2027."), "equal texts are the same claim");
         assert!(cs[0].id.starts_with("c_") && cs[0].id.len() == 14);
         assert_eq!(parse_claims("{\"claims\": []}", PASSAGE), Some(vec![]));
-        assert_eq!(parse_claims("I can't help with that", PASSAGE), None);
+        assert_eq!(parse_claims("I can't help with that", PASSAGE), None, "no list at all is worth one retry; an empty one is an answer");
         assert!(extraction_request("x").json);
-        assert_eq!(extractor_key("claude sonnet/4"), "claude_sonnet_4@p1");
+        assert_eq!(extractor_key("claude sonnet/4"), "claude_sonnet_4@p1", "safe as a folder name");
     }
 
     #[test]
@@ -269,9 +276,9 @@ mod tests {
         assert_eq!(texts, ["The team moved the launch to March 2027 after the review."]);
         assert_eq!(&text[cs[0].span.0..cs[0].span.1], texts[0]);
         assert_eq!(cs[0].kind, ClaimKind::Heuristic);
-        let mut v = VERBS.to_vec();
+        let mut v = COMMON_VERBS_SORTED.to_vec();
         v.sort_unstable();
-        assert_eq!(v, VERBS);
+        assert_eq!(v, COMMON_VERBS_SORTED);
     }
 
     #[test]

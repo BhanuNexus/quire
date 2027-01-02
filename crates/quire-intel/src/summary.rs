@@ -24,10 +24,11 @@ pub fn summarize(plain: &str, max_sentences: usize) -> Vec<String> {
         .enumerate()
         .map(|(i, s)| {
             let toks: Vec<String> = content_tokens(s).collect();
-            let sum: f32 = toks.iter().map(|t| freq[t] - 1.0).sum();
-            let position = 1.0 + 0.3 * (1.0 - i as f32 / n);
-            let complete = if s.ends_with(['.', '!', '?', '…']) { 1.0 } else { 0.5 };
-            (i, sum / (toks.len().max(1) as f32).sqrt() * position * complete)
+            let shared_words: f32 = toks.iter().map(|t| freq[t] - 1.0).sum();
+            let early_bonus = 1.0 + 0.3 * (1.0 - i as f32 / n);
+            let whole_sentence = if s.ends_with(['.', '!', '?', '…']) { 1.0 } else { 0.5 };
+            let length_penalty = (toks.len().max(1) as f32).sqrt();
+            (i, shared_words / length_penalty * early_bonus * whole_sentence)
         })
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));

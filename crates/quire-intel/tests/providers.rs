@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 enum Reply {
     Sse(&'static str),
     Json(u16, String),
-    Stall(&'static str, usize),
+    StallAfter { sse: &'static str, events: usize },
 }
 
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]
@@ -67,7 +67,7 @@ fn server(replies: Vec<Reply>) -> (String, mpsc::Receiver<(String, String, Value
                         text.len()
                     );
                 }
-                Reply::Stall(text, n) => {
+                Reply::StallAfter { sse: text, events: n } => {
                     let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n");
                     for chunk in text.split_inclusive("\n\n").take(n) {
                         let _ = s.write_all(chunk.as_bytes());
@@ -166,7 +166,7 @@ fn anthropic_json_mode_asks_in_the_system_prompt_and_complete_works() {
     assert_eq!((text.as_str(), stop), ("{\"ok\": true}", StopReason::EndTurn), "a server that doesn't stream still works");
     assert!(seen.recv().unwrap().2["system"].as_str().unwrap().contains("JSON"));
     let out = LanguageModel::complete(&m, &Assist::Summarize, &build_request(&Assist::Summarize, "x")).unwrap();
-    assert_eq!(out, "I'll search your notes.");
+    assert_eq!(out, "I'll search your notes.", "the one-shot port rides on the same call");
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn openai_compatible_complete_embeddings_and_probe() {
 
 #[test]
 fn stop_ends_a_stalled_stream_and_unreachable_servers_fail_fast() {
-    let (addr, _seen) = server(vec![Reply::Stall(include_str!("fixtures/openai-tools.sse"), 2)]);
+    let (addr, _seen) = server(vec![Reply::StallAfter { sse: include_str!("fixtures/openai-tools.sse"), events: 2 }]);
     let m = OpenAiCompatible::new(&addr, "gpt-5", None);
     let cancel = CancelFlag::new();
     let stopper = cancel.clone();
@@ -359,7 +359,7 @@ fn anthropic_stop_reasons_beyond_the_first_four() {
     let m = AnthropicModel::new("k", "claude-sonnet-5-5").with_base_url(&addr);
     let (events, r) = run(&m, &ChatRequest::simple("", "hi", 50));
     assert!(matches!(r, Err(LlmError::Request(ref e)) if e.contains("declined") && e.contains("refusal")), "{r:?}");
-    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Done { .. })));
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Done { .. })), "a refusal is not an ordinary end of the reply");
 }
 
 #[test]

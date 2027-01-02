@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-fn first(text: &str, open: char) -> Option<Value> {
+fn first_that_parses(text: &str, open: char) -> Option<Value> {
     let mut from = 0;
     while let Some(i) = text[from..].find(open) {
         let at = from + i;
@@ -17,11 +17,11 @@ fn first(text: &str, open: char) -> Option<Value> {
 }
 
 pub fn first_object(text: &str) -> Option<Value> {
-    first(text, '{').filter(Value::is_object)
+    first_that_parses(text, '{').filter(Value::is_object)
 }
 
 pub fn first_array(text: &str) -> Option<Vec<Value>> {
-    match first(text, '[')? {
+    match first_that_parses(text, '[')? {
         Value::Array(a) => Some(a),
         _ => None,
     }

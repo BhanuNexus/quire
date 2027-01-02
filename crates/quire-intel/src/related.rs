@@ -16,7 +16,7 @@ pub struct RelatedNote {
     pub because: Vec<String>,
 }
 
-fn doc_freq(index: &Index) -> HashMap<TermId, u32> {
+fn notes_using_each_term(index: &Index) -> HashMap<TermId, u32> {
     let mut df: HashMap<TermId, u32> = HashMap::new();
     for r in index.records() {
         for (t, _) in &r.terms {
@@ -44,7 +44,8 @@ pub(crate) fn tfidf(rec: &NoteRecord, df: &HashMap<TermId, u32>, n: f32) -> Vec<
     v
 }
 
-fn shared_terms(a: &[(TermId, f32)], b: &[(TermId, f32)]) -> Vec<(TermId, f32)> {
+fn shared_terms(a_sorted: &[(TermId, f32)], b_sorted: &[(TermId, f32)]) -> Vec<(TermId, f32)> {
+    let (a, b) = (a_sorted, b_sorted);
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
     while i < a.len() && j < b.len() {
         match a[i].0.cmp(&b[j].0) {
@@ -69,7 +70,7 @@ pub fn related_notes_with(index: &Index, semantic: Option<&SemanticIndex>, path:
     let Some(me) = index.get(path) else {
         return Vec::new();
     };
-    let df = doc_freq(index);
+    let df = notes_using_each_term(index);
     let n = index.len() as f32;
     let mine = tfidf(me, &df, n);
     if mine.is_empty() {

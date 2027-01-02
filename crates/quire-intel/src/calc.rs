@@ -19,6 +19,8 @@ enum Tok {
     Comma,
 }
 
+const CURRENCY_SYMBOLS: [char; 4] = ['$', '₹', '€', '£'];
+
 fn lex(s: &str) -> Option<Vec<Tok>> {
     let mut out = Vec::new();
     let cs: Vec<char> = s.chars().collect();
@@ -29,12 +31,12 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
             ' ' | '\t' => i += 1,
             '0'..='9' | '.' => {
                 let st = i;
-                let thousands = |i: usize| {
+                let thousands_separator = |i: usize| {
                     cs[i] == ','
                         && (1..=3).all(|k| cs.get(i + k).is_some_and(char::is_ascii_digit))
                         && cs.get(i + 4).is_none_or(|c| !c.is_ascii_digit())
                 };
-                while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '.' || cs[i] == '_' || thousands(i)) {
+                while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '.' || cs[i] == '_' || thousands_separator(i)) {
                     i += 1;
                 }
                 let text: String = cs[st..i].iter().filter(|c| **c != '_' && **c != ',').collect();
@@ -71,7 +73,7 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
                 out.push(Tok::Comma);
                 i += 1;
             }
-            '$' | '₹' | '€' | '£' => i += 1,
+            c if CURRENCY_SYMBOLS.contains(&c) => i += 1,
             _ => return None,
         }
     }
@@ -204,7 +206,7 @@ fn is_ident(s: &str) -> bool {
     cs.next().is_some_and(|c| c.is_alphabetic() || c == '_') && cs.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-fn strip_marker(line: &str) -> &str {
+fn strip_list_or_quote_marker(line: &str) -> &str {
     let t = line.trim();
     for m in ["- ", "* ", "+ ", "> "] {
         if let Some(rest) = t.strip_prefix(m) {
@@ -258,7 +260,7 @@ impl Calculator {
     }
 
     pub fn line(&mut self, line: &str) -> Option<f64> {
-        let t = strip_marker(line);
+        let t = strip_list_or_quote_marker(line);
         if let Some(expr) = t.strip_suffix('=') {
             let v = self.eval(expr)?;
             self.ans = Some(v);
@@ -277,16 +279,12 @@ impl Calculator {
 
     pub fn prime<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for l in lines {
-            let t = strip_marker(l);
-            if let Some((lhs, rhs)) = t.rsplit_once('=')
-                && !is_ident(lhs.trim())
-                && self.eval(rhs).is_some()
-                && self.eval(lhs).is_some()
-            {
-                let _ = self.line(&format!("{lhs}="));
-                continue;
-            }
-            let _ = self.line(t);
+            let t = strip_list_or_quote_marker(l);
+            let completed = t
+                .rsplit_once('=')
+                .filter(|(lhs, rhs)| !is_ident(lhs.trim()) && self.eval(rhs).is_some() && self.eval(lhs).is_some())
+                .map(|(lhs, _)| format!("{lhs}="));
+            let _ = self.line(completed.as_deref().unwrap_or(t));
         }
     }
 
@@ -311,7 +309,7 @@ mod tests {
         assert_eq!(c.eval("2^3^2"), Some(512.0));
         assert_eq!(c.eval("-2^2"), Some(-4.0));
         assert_eq!(c.eval("20% * 150"), Some(30.0));
-        assert_eq!(c.eval("1,000 + 2_500"), Some(3500.0));
+        assert_eq!(c.eval("1,000 + 2_500"), Some(3500.0), "a comma before exactly three digits groups thousands");
         assert_eq!(c.eval("max(3, 9, 4)"), Some(9.0));
         assert_eq!(c.eval("round(2.71828, 2)"), Some(2.72));
         assert_eq!(c.eval("₹ 1200 × 3"), Some(3600.0));
@@ -325,7 +323,8 @@ mod tests {
         assert_eq!(c.line("rent = 1200"), Some(1200.0));
         assert_eq!(c.completion_for("rent * 12 ="), Some(" 14,400".into()));
         assert_eq!(c.completion_for("ans / 4 = "), Some("3,600".into()));
-        assert_eq!(c.line("The result = unclear"), None);
+        assert_eq!(c.line("The result = unclear"), None, "prose with an = is not math");
+        assert_eq!(c.completion_for("- 2 + 2 ="), Some(" 4".into()), "works inside a list");
         assert_eq!(c.completion_for("Total ="), None);
     }
 
@@ -333,7 +332,7 @@ mod tests {
     fn primes_from_previous_lines() {
         let mut c = Calculator::new();
         c.prime(["salary = 5000", "salary * 12 = 60,000", "Some prose."].into_iter());
-        assert_eq!(c.eval("ans / 2"), Some(30000.0));
+        assert_eq!(c.eval("ans / 2"), Some(30000.0), "a completed line is evaluated again");
         assert_eq!(c.eval("salary"), Some(5000.0));
     }
 

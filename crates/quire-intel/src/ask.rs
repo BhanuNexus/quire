@@ -20,6 +20,14 @@ pub const TAU_SEM_LSA: f32 = 0.30;
 pub const TAU_SEM_NEURAL: f32 = 0.20;
 pub const COVERAGE_MIN: f32 = 0.5;
 const HEADING_BONUS: f32 = 0.3;
+const QUESTION_WORDS: usize = 10;
+const PASSAGES_BY_MEANING: usize = 24;
+const NOTES_BY_KEYWORD: usize = 6;
+const HITS_PER_WORD: usize = 30;
+const SHARED_STEM_CHARS: usize = 4;
+const PREVIEW_CHARS: usize = 160;
+const NEAREST_SHOWN: usize = 3;
+const MAX_PICKS: usize = 3;
 pub const NOT_FOUND: &str = "NOT_FOUND";
 pub const NOT_FOUND_TEXT: &str = "Not found in your notes.";
 
@@ -61,11 +69,11 @@ pub struct Answer {
 
 fn weights(rd: &Reader<'_, '_>, terms: &[String]) -> Vec<(String, f32)> {
     let n = rd.len.max(1) as f32;
-    let unseen = ((n + 0.5) / 0.5).ln_1p();
+    let as_rare_as_can_be = ((n + 0.5) / 0.5).ln_1p();
     terms
         .iter()
         .map(|t| {
-            let w = (rd.idf)(t).unwrap_or(unseen);
+            let w = (rd.idf)(t).unwrap_or(as_rare_as_can_be);
             (t.clone(), w.max(0.05))
         })
         .collect()
@@ -75,10 +83,10 @@ fn covers(toks: &HashSet<String>, t: &str) -> bool {
     if toks.contains(t) {
         return true;
     }
-    let stem: String = t.chars().take(4).collect();
+    let stem: String = t.chars().take(SHARED_STEM_CHARS).collect();
     stem.chars().count() >= 3
         && t.chars().count() >= 3
-        && toks.iter().any(|x| x.starts_with(&stem) || t.starts_with(x.as_str()) && x.chars().count() >= 4)
+        && toks.iter().any(|x| x.starts_with(&stem) || t.starts_with(x.as_str()) && x.chars().count() >= SHARED_STEM_CHARS)
 }
 
 fn coverage(weights: &[(String, f32)], text: &str) -> f32 {
@@ -90,7 +98,15 @@ fn coverage(weights: &[(String, f32)], text: &str) -> f32 {
     weights.iter().filter(|(t, _)| covers(&toks, t)).map(|w| w.1).sum::<f32>() / total
 }
 
-type Candidate = (usize, Option<String>, String, f32, f32);
+struct Candidate {
+    end: usize,
+    heading: Option<String>,
+    text: String,
+    score: f32,
+    sim: f32,
+}
+
+type Candidates = HashMap<(NotePath, usize), Candidate>;
 
 pub fn retrieve(ix: &Index, semantic: Option<&SemanticIndex>, question: &str, k: usize) -> Vec<Source> {
     retrieve_where(ix, semantic, question, k, &|_| true)
@@ -98,7 +114,8 @@ pub fn retrieve(ix: &Index, semantic: Option<&SemanticIndex>, question: &str, k:
 
 pub fn retrieve_in(sc: &quire_index::Scoped<'_>, question: &str, k: usize) -> Vec<Source> {
     let keep = |p: &NotePath| sc.has_note(p);
-    let rd = Reader { source: &|p| sc.source(p), idf: &|t| sc.idf(t), len: sc.len(), keep: &keep, search: &|q| sc.search(q, 30) };
+    let rd =
+        Reader { source: &|p| sc.source(p), idf: &|t| sc.idf(t), len: sc.len(), keep: &keep, search: &|q| sc.search(q, HITS_PER_WORD) };
     retrieve_with(&rd, sc.semantic(), question, k)
 }
 
@@ -109,7 +126,7 @@ pub fn retrieve_where(ix: &Index, semantic: Option<&SemanticIndex>, question: &s
         idf: &|t| ix.idf_in(t, full),
         len: ix.len_in(full),
         keep,
-        search: &|q| ix.search_where(q, 30, keep),
+        search: &|q| ix.search_where(q, HITS_PER_WORD, keep),
     };
     retrieve_with(&rd, semantic, question, k)
 }
@@ -123,35 +140,53 @@ struct Reader<'a, 'k> {
 }
 
 fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question: &str, k: usize) -> Vec<Source> {
-    let keep = rd.keep;
     let q_terms: Vec<String> = {
         let mut seen = HashSet::new();
-        content_tokens(question).filter(|t| seen.insert(t.clone())).take(10).collect()
+        content_tokens(question).filter(|t| seen.insert(t.clone())).take(QUESTION_WORDS).collect()
     };
     let w = weights(rd, &q_terms);
-    let mut cand: HashMap<(NotePath, usize), Candidate> = HashMap::new();
-
+    let mut cand = semantic.map_or_default(|sem| passages_by_meaning(rd, sem, question));
+    add_passages_by_keyword(&mut cand, rd, &q_terms);
     if let Some(sem) = semantic {
-        for (ci, sim) in sem.search_where(question, 24, keep) {
-            let Some(c) = sem.passage(ci) else { continue };
-            let Some(text) =
-                (rd.source)(&c.path).and_then(|src| quire_index::chunk::passage_text(&c.path, c.heading.as_deref(), src, c.range.clone()))
-            else {
-                continue;
-            };
-            cand.insert((c.path.clone(), c.range.start), (c.range.end, c.heading.as_deref().map(str::to_string), text, sim, sim));
-        }
+        score_keyword_passages_by_meaning(&mut cand, sem, question);
     }
+    favour_headings_that_name_what_is_asked(&mut cand, &w);
+    let mut list: Vec<_> = cand.into_iter().collect();
+    list.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+    list.into_iter()
+        .take(k)
+        .enumerate()
+        .map(|(i, ((path, offset), Candidate { end, heading, text, score, sim }))| {
+            let coverage = coverage(&w, &text);
+            Source { n: i + 1, path, heading, offset, end, text, score, sim, coverage }
+        })
+        .collect()
+}
 
+fn passages_by_meaning(rd: &Reader<'_, '_>, sem: &SemanticIndex, question: &str) -> Candidates {
+    let mut cand = Candidates::new();
+    for (ci, sim) in sem.search_where(question, PASSAGES_BY_MEANING, rd.keep) {
+        let Some(c) = sem.passage(ci) else { continue };
+        let text_cut_from_the_note =
+            (rd.source)(&c.path).and_then(|src| quire_index::chunk::passage_text(&c.path, c.heading.as_deref(), src, c.range.clone()));
+        let Some(text) = text_cut_from_the_note else { continue };
+        let heading = c.heading.as_deref().map(str::to_string);
+        cand.insert((c.path.clone(), c.range.start), Candidate { end: c.range.end, heading, text, score: sim, sim });
+    }
+    cand
+}
+
+fn add_passages_by_keyword(cand: &mut Candidates, rd: &Reader<'_, '_>, q_terms: &[String]) {
     let mut note_hits: HashMap<NotePath, f32> = HashMap::new();
-    for t in &q_terms {
-        for h in (rd.search)(&format!("{t} ")) {
+    for t in q_terms {
+        let whole_word = format!("{t} ");
+        for h in (rd.search)(&whole_word) {
             *note_hits.entry(h.path).or_default() += h.score;
         }
     }
     let mut notes: Vec<(NotePath, f32)> = note_hits.into_iter().collect();
     notes.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (path, _) in notes.into_iter().take(6) {
+    for (path, _) in notes.into_iter().take(NOTES_BY_KEYWORD) {
         let Some(src) = (rd.source)(&path) else { continue };
         for c in chunk_note(&path, src) {
             let toks: HashSet<String> = content_tokens(&c.text).collect();
@@ -160,47 +195,46 @@ fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question
                 continue;
             }
             let kw = 0.8 * overlap as f32 / q_terms.len().max(1) as f32;
-            cand.entry((c.path.clone(), c.range.start)).and_modify(|e| e.3 += kw).or_insert((c.range.end, c.heading, c.text, kw, 0.0));
+            cand.entry((c.path.clone(), c.range.start)).and_modify(|e| e.score += kw).or_insert(Candidate {
+                end: c.range.end,
+                heading: c.heading,
+                text: c.text,
+                score: kw,
+                sim: 0.0,
+            });
         }
     }
+}
 
-    if let Some(sem) = semantic {
-        let qv = sem.embed_query(question);
-        #[expect(clippy::iter_over_hash_type, reason = "scores each candidate on its own")]
-        for ((path, start), e) in &mut cand {
-            if e.4 == 0.0
-                && let Some(v) = sem.vector_of(path, *start)
-            {
-                let sim = v.iter().zip(&qv).map(|(a, b)| a * b).sum::<f32>().max(0.0);
-                e.3 += sim;
-                e.4 = sim;
-            }
-        }
-    }
+fn score_keyword_passages_by_meaning(cand: &mut Candidates, sem: &SemanticIndex, question: &str) {
+    let qv = sem.embed_query(question);
     #[expect(clippy::iter_over_hash_type, reason = "scores each candidate on its own")]
-    for ((path, _), e) in &mut cand {
-        if let Some(h) = &e.1 {
+    for ((path, start), e) in cand {
+        if e.sim == 0.0
+            && let Some(v) = sem.vector_of(path, *start)
+        {
+            let sim = v.iter().zip(&qv).map(|(a, b)| a * b).sum::<f32>().max(0.0);
+            e.score += sim;
+            e.sim = sim;
+        }
+    }
+}
+
+fn favour_headings_that_name_what_is_asked(cand: &mut Candidates, weights: &[(String, f32)]) {
+    let total: f32 = weights.iter().map(|x| x.1).sum();
+    #[expect(clippy::iter_over_hash_type, reason = "scores each candidate on its own")]
+    for ((path, _), e) in cand {
+        if let Some(h) = &e.heading {
             let title: HashSet<String> =
-                content_tokens(path.stem()).chain(content_tokens(e.2.lines().next().unwrap_or_default())).collect();
-            let own: Vec<(String, f32)> = w.iter().filter(|(t, _)| !covers(&title, t)).cloned().collect();
-            let total: f32 = w.iter().map(|x| x.1).sum();
-            if total > 0.0 && !own.is_empty() {
+                content_tokens(path.stem()).chain(content_tokens(e.text.lines().next().unwrap_or_default())).collect();
+            let not_in_the_title: Vec<&(String, f32)> = weights.iter().filter(|(t, _)| !covers(&title, t)).collect();
+            if total > 0.0 && !not_in_the_title.is_empty() {
                 let toks: HashSet<String> = content_tokens(h).filter(|t| !title.contains(t)).collect();
-                let hit: f32 = own.iter().filter(|(t, _)| covers(&toks, t)).map(|x| x.1).sum();
-                e.3 += HEADING_BONUS * hit / total;
+                let hit: f32 = not_in_the_title.iter().filter(|(t, _)| covers(&toks, t)).map(|x| x.1).sum();
+                e.score += HEADING_BONUS * hit / total;
             }
         }
     }
-    let mut list: Vec<_> = cand.into_iter().collect();
-    list.sort_by(|a, b| b.1.3.total_cmp(&a.1.3).then_with(|| a.0.cmp(&b.0)));
-    list.into_iter()
-        .take(k)
-        .enumerate()
-        .map(|(i, ((path, offset), (end, heading, text, score, sim)))| {
-            let coverage = coverage(&w, &text);
-            Source { n: i + 1, path, heading, offset, end, text, score, sim, coverage }
-        })
-        .collect()
 }
 
 pub fn tau_sem(semantic: Option<&SemanticIndex>) -> f32 {
@@ -228,10 +262,10 @@ pub fn abstain_markdown(sources: &[Source]) -> String {
     let mut out = String::from(NOT_FOUND_TEXT);
     if !sources.is_empty() {
         out.push_str(" The nearest passages:\n");
-        for s in sources.iter().take(3) {
+        for s in sources.iter().take(NEAREST_SHOWN) {
             let body: String = s.body().split_whitespace().collect::<Vec<_>>().join(" ");
-            let short: String = body.chars().take(160).collect();
-            let more = if body.chars().count() > 160 { "…" } else { "" };
+            let short: String = body.chars().take(PREVIEW_CHARS).collect();
+            let more = if body.chars().count() > PREVIEW_CHARS { "…" } else { "" };
             let _ = write!(out, "\n- {short}{more} [{}]", s.n);
         }
     }
@@ -244,7 +278,8 @@ fn answer_like(sent: &str) -> bool {
         return false;
     }
     let first = words[0].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    if matches!(first.as_str(), "see" | "related" | "cf" | "also") {
+    let points_to_another_note = matches!(first.as_str(), "see" | "related" | "cf" | "also");
+    if points_to_another_note {
         return false;
     }
     let tags = words.iter().filter(|w| w.starts_with('#')).count();
@@ -298,7 +333,7 @@ pub fn extractive_picks(question: &str, sources: &[Source], semantic: Option<&Se
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut seen = HashSet::new();
-    scored.into_iter().map(|(_, p)| p).filter(|p| seen.insert(p.sentence.clone())).take(3).collect()
+    scored.into_iter().map(|(_, p)| p).filter(|p| seen.insert(p.sentence.clone())).take(MAX_PICKS).collect()
 }
 
 pub fn extractive_answer(question: &str, sources: &[Source], semantic: Option<&SemanticIndex>) -> String {
@@ -355,7 +390,9 @@ pub fn markers(text: &str) -> Vec<(usize, usize)> {
     while let Some(i) = text[from..].find('[') {
         let at = from + i;
         from = at + 1;
-        if text[at..].starts_with("[[") || text[at..].starts_with("[^") || (at > 0 && text.as_bytes()[at - 1] == b'[') {
+        let wikilink = text[at..].starts_with("[[") || (at > 0 && text.as_bytes()[at - 1] == b'[');
+        let footnote = text[at..].starts_with("[^");
+        if wikilink || footnote {
             continue;
         }
         let Some(close) = text[at..].find(']') else { break };
@@ -363,7 +400,8 @@ pub fn markers(text: &str) -> Vec<(usize, usize)> {
         if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ') {
             continue;
         }
-        if text[at + close + 1..].starts_with('(') {
+        let link_text = text[at + close + 1..].starts_with('(');
+        if link_text {
             continue;
         }
         for n in inner.split(',').filter_map(|x| x.trim().parse::<usize>().ok()) {
@@ -406,7 +444,8 @@ pub fn narrow(note: &str, passage: Range<usize>, claim: &str) -> Range<usize> {
     let mut sents: Vec<Range<usize>> = Vec::new();
     let mut at = passage.start;
     for line in note[passage.clone()].split_inclusive('\n') {
-        if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+        let heading = line.trim_start().starts_with('#');
+        if !line.trim().is_empty() && !heading {
             for (i, s) in line.split_sentence_bound_indices() {
                 let t = s.trim();
                 if t.split_whitespace().count() >= 2 {
@@ -427,14 +466,15 @@ pub fn narrow(note: &str, passage: Range<usize>, claim: &str) -> Range<usize> {
     let Some(best) = (0..sents.len()).max_by(|&a, &b| score(&sents[a]).total_cmp(&score(&sents[b])).then(b.cmp(&a))) else {
         return passage;
     };
-    let one = score(&sents[best]);
+    let best_score = score(&sents[best]);
     let mut r = sents[best].clone();
     for n in [best.checked_sub(1), Some(best + 1)].into_iter().flatten() {
         if let Some(s) = sents.get(n) {
             let joined = r.start.min(s.start)..r.end.max(s.end);
             let toks: HashSet<String> = content_tokens(&note[joined.clone()]).collect();
-            let gain = want.intersection(&toks).count() > want.intersection(&content_tokens(&note[r.clone()]).collect()).count();
-            if gain && one > 0.0 && !note[joined.clone()].contains("\n\n") {
+            let adds_words_of_the_claim =
+                want.intersection(&toks).count() > want.intersection(&content_tokens(&note[r.clone()]).collect()).count();
+            if adds_words_of_the_claim && best_score > 0.0 && !note[joined.clone()].contains("\n\n") {
                 r = joined;
                 break;
             }
@@ -475,17 +515,18 @@ pub struct AnswerMeta<'a> {
 
 pub fn answer_note(meta: &AnswerMeta<'_>, answer: &Answer) -> String {
     use quire_markdown::frontmatter::yaml_scalar;
-    let mut order: Vec<usize> = Vec::new();
+    let mut in_order_of_first_use: Vec<usize> = Vec::new();
     for (n, _) in markers(&answer.markdown) {
-        if !order.contains(&n) && answer.citations.iter().any(|(m, _)| *m == n) {
-            order.push(n);
+        if !in_order_of_first_use.contains(&n) && answer.citations.iter().any(|(m, _)| *m == n) {
+            in_order_of_first_use.push(n);
         }
     }
+    let order = in_order_of_first_use;
     let label = |n: usize| order.iter().position(|m| *m == n).map(|i| i + 1);
     let mut body = String::new();
     let text = &answer.markdown;
     let mut last = 0;
-    for (n, at) in markers(text) {
+    for (_, at) in markers(text) {
         let close = text[at..].find(']').map_or(at, |j| at + j + 1);
         if at < last {
             continue;
@@ -497,12 +538,12 @@ pub fn answer_note(meta: &AnswerMeta<'_>, answer: &Answer) -> String {
         }
         let refs: Vec<String> =
             inner.split(',').filter_map(|x| x.trim().parse().ok()).filter_map(label).map(|l| format!("[^{l}]")).collect();
-        let _ = n;
         last = close;
         if refs.is_empty() {
             body.push_str(&text[at..close]);
         } else {
-            if let Some(p) = text[close..].chars().next().filter(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?')) {
+            let punctuation = text[close..].chars().next().filter(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+            if let Some(p) = punctuation {
                 body.push(p);
                 last += p.len_utf8();
             }
@@ -633,8 +674,8 @@ mod tests {
         let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by its words");
         assert!(launch.coverage >= COVERAGE_MIN, "{launch:?}");
         assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
-        let other = "Which day did the venue become free for the opening?";
-        let sources = retrieve_in(&sc, other, 6);
+        let in_other_words = "Which day did the venue become free for the opening?";
+        let sources = retrieve_in(&sc, in_other_words, 6);
         let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by meaning");
         assert!(launch.coverage < COVERAGE_MIN, "{launch:?}");
         assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
@@ -708,7 +749,10 @@ mod tests {
         let meta = AnswerMeta { question: "Why is undo cheap?", date: "2026-11-03", model: "Quire (offline)", answered_by: "human" };
         let text = answer_note(&meta, &a);
         assert!(text.starts_with("---\ntype: answer\nquestion: Why is undo cheap?\nasked: 2026-11-03\nanswered_by: human\nai_written: true\nsources: [\"[[Rope Notes]]\"]\n---\n"), "{text}");
-        assert!(text.contains("> [!ai] Written by Quire (offline) from 1 note on 2026-11-03\n\nSubtrees are shared.[^1]\n"));
+        assert!(
+            text.contains("> [!ai] Written by Quire (offline) from 1 note on 2026-11-03\n\nSubtrees are shared.[^1]\n"),
+            "the marker goes after the full stop: {text}"
+        );
         let cs = crate::anchor::citations(&text);
         assert_eq!(cs.len(), 1);
         assert_eq!(cs[0].note(), "Rope Notes");

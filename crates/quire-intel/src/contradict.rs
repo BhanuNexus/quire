@@ -17,6 +17,8 @@ pub const CONTRADICTION_MIN: f32 = 0.75;
 pub const TENSION_MIN: f32 = 0.85;
 pub const PROMPT_VERSION: u32 = 1;
 pub const CACHE_DIR: &str = ".quire/cache/contradict";
+const LINE_FORMAT: u32 = 1;
+const MAX_WHY_CHARS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimRef {
@@ -185,7 +187,7 @@ pub fn parse_judgement(reply: &str) -> Option<Judgement> {
         _ => 0.0,
     }
     .clamp(0.0, 1.0);
-    let why = v.get("why").and_then(Value::as_str).unwrap_or_default().chars().take(400).collect();
+    let why = v.get("why").and_then(Value::as_str).unwrap_or_default().chars().take(MAX_WHY_CHARS).collect();
     Some(Judgement { relation, confidence, why })
 }
 
@@ -218,7 +220,7 @@ impl JudgeCache {
         let map = vault.storage().read(&file).map_or_default(|t| {
             t.lines()
                 .filter_map(|l| serde_json::from_str::<Line>(l).ok())
-                .filter(|l| l.v <= 1)
+                .filter(|l| l.v <= LINE_FORMAT)
                 .map(|l| (pair(&l.a, &l.b), l.judgement))
                 .collect()
         });
@@ -239,7 +241,8 @@ impl JudgeCache {
 
     pub fn put(&mut self, a: &str, b: &str, j: Judgement) -> Result<(), String> {
         let (a, b) = pair(a, b);
-        let line = serde_json::to_string(&Line { v: 1, a: a.clone(), b: b.clone(), judgement: j.clone() }).map_err(|e| e.to_string())?;
+        let line =
+            serde_json::to_string(&Line { v: LINE_FORMAT, a: a.clone(), b: b.clone(), judgement: j.clone() }).map_err(|e| e.to_string())?;
         self.vault.storage().append_line(&self.file, &line).map_err(|e| e.to_string())?;
         self.map.insert((a, b), j);
         Ok(())

@@ -11,6 +11,7 @@ use crate::ask::Source;
 
 pub const MIN_SIM: f32 = 0.5;
 pub const MAX_CLUSTERS: usize = 4;
+const LABEL_WORDS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cluster {
@@ -34,7 +35,7 @@ fn unit(mut v: Vec<f32>) -> Vec<f32> {
 
 pub fn agglomerate(vectors: &[Vec<f32>], min_sim: f32, max: usize) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = (0..vectors.len()).map(|i| vec![i]).collect();
-    let link = |a: &[usize], b: &[usize]| -> f32 {
+    let average_similarity = |a: &[usize], b: &[usize]| -> f32 {
         let sum: f32 = a.iter().flat_map(|&i| b.iter().map(move |&j| (i, j))).map(|(i, j)| dot(&vectors[i], &vectors[j])).sum();
         sum / (a.len() * b.len()).max(1) as f32
     };
@@ -42,7 +43,7 @@ pub fn agglomerate(vectors: &[Vec<f32>], min_sim: f32, max: usize) -> Vec<Vec<us
         let mut best: Option<(usize, usize, f32)> = None;
         for i in 0..groups.len() {
             for j in i + 1..groups.len() {
-                let s = link(&groups[i], &groups[j]);
+                let s = average_similarity(&groups[i], &groups[j]);
                 if best.is_none_or(|b| s > b.2) {
                     best = Some((i, j, s));
                 }
@@ -72,12 +73,11 @@ pub fn evidence_clusters(question: &str, sources: &[Source], semantic: Option<&S
     let vectors: Vec<Vec<f32>> = sources
         .iter()
         .map(|s| {
-            if let Some(sem) = semantic {
-                sem.vector_of(&s.path, s.offset).unwrap_or_else(|| sem.embed_query(&s.text))
-            } else {
+            let word_counts = || {
                 let toks: Vec<String> = content_tokens(s.body()).collect();
-                unit(vocab.iter().map(|w| toks.iter().filter(|t| *t == w).count() as f32).collect())
-            }
+                vocab.iter().map(|w| toks.iter().filter(|t| *t == w).count() as f32).collect()
+            };
+            semantic.map_or_else(word_counts, |sem| sem.vector_of(&s.path, s.offset).unwrap_or_else(|| sem.embed_query(&s.text)))
         })
         .map(unit)
         .collect();
@@ -111,7 +111,7 @@ pub fn evidence_clusters(question: &str, sources: &[Source], semantic: Option<&S
                 .map(|(t, s)| (t, s * ix.idf(t).unwrap_or(0.0).max(0.1)))
                 .collect();
             terms.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
-            Cluster { label: terms.into_iter().take(3).map(|(t, _)| t.to_string()).collect(), members: g.clone() }
+            Cluster { label: terms.into_iter().take(LABEL_WORDS).map(|(t, _)| t.to_string()).collect(), members: g.clone() }
         })
         .collect()
 }
@@ -150,7 +150,7 @@ mod tests {
         assert!(clusters.len() >= 2, "{clusters:?}");
         let pricing = clusters.iter().find(|c| c.members.iter().any(|&m| sources[m].path.as_str() == "Pricing.md")).unwrap();
         assert!(pricing.members.iter().all(|&m| sources[m].path.as_str() == "Pricing.md"));
-        assert!(!pricing.label.is_empty() && pricing.label.len() <= 3);
+        assert!(!pricing.label.is_empty() && pricing.label.len() <= LABEL_WORDS);
         assert!(!pricing.label.iter().any(|t| t == "editor"), "words of the question aren't labels");
         assert_eq!(evidence_clusters("x", &[], None, &ix), []);
     }

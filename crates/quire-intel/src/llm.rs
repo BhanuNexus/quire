@@ -134,15 +134,20 @@ mod remote {
 
     use quire_base::net::{Redirects, Timeouts};
 
+    const GIVE_UP_ON_A_QUIET_SERVER: Duration = Duration::from_mins(1);
+    const MAX_REPLY_BYTES: u64 = 64 * 1024 * 1024;
+    const REQUEST_ADAPTATIONS: usize = 3;
+    const BOUNDARY_SALT: u64 = 0x5157_4952_4551_5549;
+
     fn agent(timeout: Duration) -> ureq::Agent {
         quire_base::net::agent("llm", Timeouts::total(timeout), Redirects::Follow(10))
     }
 
-    fn stream_agent() -> ureq::Agent {
+    fn agent_for_long_replies() -> ureq::Agent {
         let timeouts = Timeouts {
             connect: Some(Duration::from_secs(15)),
             reply: Some(Duration::from_mins(3)),
-            per_read: Some(Duration::from_mins(1)),
+            per_read: Some(GIVE_UP_ON_A_QUIET_SERVER),
             total: None,
         };
         quire_base::net::agent("llm", timeouts, Redirects::Follow(10))
@@ -161,7 +166,7 @@ mod remote {
         }
     }
 
-    fn adapt_body(body: &Value, message: &str) -> Option<Value> {
+    fn without_refused_parameter(body: &Value, message: &str) -> Option<Value> {
         if !message.starts_with("HTTP 400") {
             return None;
         }
@@ -179,11 +184,11 @@ mod remote {
         None
     }
 
-    fn with_adapted_body(body: Value, mut attempt: impl FnMut(&Value) -> Result<(), LlmError>) -> Result<(), LlmError> {
+    fn retry_without_refused_parameters(body: Value, mut attempt: impl FnMut(&Value) -> Result<(), LlmError>) -> Result<(), LlmError> {
         let mut body = body;
-        for _ in 0..3 {
+        for _ in 0..REQUEST_ADAPTATIONS {
             match attempt(&body) {
-                Err(LlmError::Request(m)) => match adapt_body(&body, &m) {
+                Err(LlmError::Request(m)) => match without_refused_parameter(&body, &m) {
                     Some(next) => body = next,
                     None => return Err(LlmError::Request(m)),
                 },
@@ -203,10 +208,10 @@ mod remote {
         if !language.is_empty() {
             field("language", language);
         }
-        let safe: String = file_name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | '\\')).collect();
+        let header_safe_name: String = file_name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | '\\')).collect();
         b.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: audio/wav\r\n\r\n"
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{header_safe_name}\"\r\nContent-Type: audio/wav\r\n\r\n"
             )
             .as_bytes(),
         );
@@ -236,7 +241,7 @@ mod remote {
         let resp = req.send_json(body).map_err(|e| LlmError::Request(e.to_string()))?;
         let status = resp.status().as_u16();
         let sse = resp.body().mime_type().is_some_and(|m| m.eq_ignore_ascii_case("text/event-stream"));
-        let reader = resp.into_body().into_with_config().limit(64 * 1024 * 1024).reader();
+        let reader = resp.into_body().into_with_config().limit(MAX_REPLY_BYTES).reader();
         if status >= 400 || !sse {
             let text = std::io::read_to_string(reader).map_err(|e| LlmError::Request(e.to_string()))?;
             let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text.trim() } }));
@@ -263,13 +268,13 @@ mod remote {
     }
 
     #[derive(Default)]
-    struct ToolAcc {
+    struct PartialToolCall {
         id: String,
         name: String,
         json: String,
     }
 
-    impl ToolAcc {
+    impl PartialToolCall {
         fn finish(self) -> ChatEvent {
             let input = if self.json.trim().is_empty() {
                 json!({})
@@ -400,13 +405,13 @@ mod remote {
         }
 
         fn chat(&self, req: &ChatRequest, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            with_adapted_body(self.body(req), |body| self.chat_once(body, cancel, sink))
+            retry_without_refused_parameters(self.body(req), |body| self.chat_once(body, cancel, sink))
         }
     }
 
     impl AnthropicModel {
         fn chat_once(&self, body: &Value, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            let http = stream_agent()
+            let http = agent_for_long_replies()
                 .post(format!("{}/v1/messages", trim(&self.base_url)))
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -415,7 +420,7 @@ mod remote {
             let mut usage = Usage::default();
             let mut stop = StopReason::EndTurn;
             let mut refused = false;
-            let mut tools: BTreeMap<u64, ToolAcc> = BTreeMap::new();
+            let mut tools: BTreeMap<u64, PartialToolCall> = BTreeMap::new();
             let mut done = false;
             stream(http, body, cancel, &mut |piece| match piece {
                 Body::Event(ev) => {
@@ -432,7 +437,7 @@ mod remote {
                                 let idx = v["index"].as_u64().unwrap_or(0);
                                 tools.insert(
                                     idx,
-                                    ToolAcc {
+                                    PartialToolCall {
                                         id: b["id"].as_str().unwrap_or_default().into(),
                                         name: b["name"].as_str().unwrap_or_default().into(),
                                         json: String::new(),
@@ -592,7 +597,7 @@ mod remote {
         }
 
         pub fn transcribe(&self, model: &str, audio: &[u8], file_name: &str, language: &str) -> Result<String, LlmError> {
-            let boundary = format!("quire-{:016x}", audio.len() as u64 ^ 0x5157_4952_4551_5549);
+            let boundary = format!("quire-{:016x}", audio.len() as u64 ^ BOUNDARY_SALT);
             let body = multipart(&boundary, model, audio, file_name, language);
             let mut req = agent(Duration::from_mins(10))
                 .post(format!("{}/v1/audio/transcriptions", trim(&self.base_url)))
@@ -713,16 +718,16 @@ mod remote {
         }
 
         fn chat(&self, req: &ChatRequest, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            with_adapted_body(self.body(req), |body| self.chat_once(body, cancel, sink))
+            retry_without_refused_parameters(self.body(req), |body| self.chat_once(body, cancel, sink))
         }
     }
 
     impl OpenAiCompatible {
         fn chat_once(&self, body: &Value, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            let http = self.request("chat/completions", &stream_agent()).header("accept", "text/event-stream");
+            let http = self.request("chat/completions", &agent_for_long_replies()).header("accept", "text/event-stream");
             let mut usage = Usage::default();
             let mut stop = StopReason::EndTurn;
-            let mut tools: BTreeMap<u64, ToolAcc> = BTreeMap::new();
+            let mut tools: BTreeMap<u64, PartialToolCall> = BTreeMap::new();
             let mut saw_any = false;
             stream(http, body, cancel, &mut |piece| match piece {
                 Body::Event(ev) => {
@@ -769,7 +774,7 @@ mod remote {
                     for (i, call) in msg["tool_calls"].as_array().into_iter().flatten().enumerate() {
                         tools.insert(
                             i as u64,
-                            ToolAcc {
+                            PartialToolCall {
                                 id: call["id"].as_str().unwrap_or_default().into(),
                                 name: call["function"]["name"].as_str().unwrap_or_default().into(),
                                 json: call["function"]["arguments"]
@@ -787,14 +792,15 @@ mod remote {
             if !saw_any {
                 return Err(LlmError::Request("the server sent no reply".into()));
             }
-            let called = !tools.is_empty();
+            let called_tools = !tools.is_empty();
             for (n, mut acc) in std::mem::take(&mut tools) {
                 if acc.id.is_empty() {
                     acc.id = format!("call_{n}");
                 }
                 sink(acc.finish());
             }
-            if called && stop == StopReason::EndTurn {
+            let said_stop_after_calling_tools = called_tools && stop == StopReason::EndTurn;
+            if said_stop_after_calling_tools {
                 stop = StopReason::ToolUse;
             }
             sink(ChatEvent::Done { stop, usage });
@@ -848,6 +854,13 @@ mod remote {
         use super::*;
 
         #[test]
+        fn debug_output_leaves_out_the_api_key() {
+            let anthropic = format!("{:?}", AnthropicModel::new("sk-secret", "m"));
+            let openai = format!("{:?}", OpenAiCompatible::new("http://localhost:11434", "m", Some("sk-secret".into())));
+            assert!(!anthropic.contains("sk-secret") && !openai.contains("sk-secret"), "{anthropic} {openai}");
+        }
+
+        #[test]
         fn loopback_servers_are_local() {
             assert!(is_loopback_url("http://localhost:11434"));
             assert!(is_loopback_url("http://127.0.0.1:1234/v1"));
@@ -857,7 +870,7 @@ mod remote {
         }
 
         #[test]
-        fn anthropic_turns_alternate_and_carry_tool_blocks() {
+        fn anthropic_wants_alternating_turns_so_same_role_ones_are_merged() {
             let msgs = vec![
                 ChatMessage::user("find ropes"),
                 ChatMessage {
