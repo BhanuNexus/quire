@@ -391,7 +391,7 @@ fn a_vault_moves_from_a_folder_to_webdav() {
     sync_once_at(&va).unwrap();
     // B (here in the same test process, so A's stop took the shared
     // key from this secrets file too): stop, then join the new vault.
-    sync_stop_at(&vb);
+    sync_stop_at(&vb).unwrap();
     let new_space = sync_list(&dav).unwrap().remove(0).space;
     sync_join_at(&vb, &dav, &new_space, "another passphrase", "phone", &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
@@ -922,6 +922,35 @@ fn sync_keys_and_levels_that_cant_be_saved_are_told() {
         sync_once_at(&va).unwrap();
         assert!(file.is_file(), "{name}");
     }
+}
+
+/// An old record would count the vault's notes as synced in the next
+/// setup, which then never sends them.
+#[test]
+fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
+    let (_dir, va, vb, target) = setup_dirs();
+    std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
+    let blocked = block(&va, "state-partial.json");
+    assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
+    assert!(SyncConfig::load(&va).is_none());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_once_at(&va).unwrap();
+    let cfg = SyncConfig::load(&va).unwrap();
+    block(&vb, "state.json");
+    assert!(sync_join_at(&vb, &target, &cfg.space, "correct horse battery", "phone", &Selection::default()).is_err());
+    assert!(SyncConfig::load(&vb).is_none());
+
+    let mut a = Workspace::new(crate::Settings::default());
+    a.open_vault(&va).unwrap();
+    a.start_sync();
+    block(&va, "state-partial.json");
+    assert!(a.stop_sync().unwrap_err().contains("still syncs on this device"));
+    assert!(a.sync.config.is_some() && SyncConfig::load(&va).is_some());
+    std::fs::remove_dir_all(&blocked).unwrap();
+    a.stop_sync().unwrap();
+    assert!(a.sync.config.is_none() && SyncConfig::load(&va).is_none());
+    assert!(secrets::store().get(&key_name(&cfg.space)).is_none());
 }
 
 /// A vault synced by Quire 0.13 (its `state.json`) moves to the 0.14

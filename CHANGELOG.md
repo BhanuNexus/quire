@@ -16,6 +16,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Wiki:** lines for `wiki/log.md` and updates of `wiki/index.md` that can't be written are now said once and tried again, not lost.
 - **Agents:** if your approval of instructions you edited yourself can't be saved, Quire says so, so you know why agents don't follow them yet. Changes to claims that can't be recorded for timelines are said once too.
 - **Sync:** when the keys and settings sync checks against, or the list of deletes it holds back, can't be saved, the sync status now says so and the next pass tries again. Removing a device shows the new recovery key even when this computer can't keep the vault's new key.
+- **Sync:** stopping or setting up sync now fails with the reason when the old sync record can't be removed, instead of keeping sync set up after you stopped it, or never sending notes the old record counted as synced.
 
 ## [0.14.0] - 2027-01-02
 

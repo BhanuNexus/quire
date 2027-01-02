@@ -1273,15 +1273,20 @@ pub(super) fn exists(root: &Path, name: &str) -> bool {
     sync_dir(root).join(name).exists() || state_dir(root, name).exists()
 }
 
-/// Remove the record for `name`, in both forms.
-pub(super) fn remove(root: &Path, name: &str) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "stopping sync removes what it can; a file left behind is never read as this setup's"
-    )]
-    let _ = std::fs::remove_file(sync_dir(root).join(name));
-    #[expect(clippy::let_underscore_must_use, reason = "as above")]
-    let _ = std::fs::remove_dir_all(state_dir(root, name));
+/// Remove the record for `name`, in both forms. One left behind would be
+/// read as the next setup's: its notes would count as synced already.
+pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
+    let (file, dir) = (sync_dir(root).join(name), state_dir(root, name));
+    gone(&file, std::fs::remove_file(&file))?;
+    gone(&dir, std::fs::remove_dir_all(&dir))
+}
+
+/// `removed` is fine when there was nothing at `path`.
+pub(super) fn gone(path: &Path, removed: std::io::Result<()>) -> Result<(), String> {
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't remove {}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Rename the record of `from` to `to` (a selection set or cleared), in

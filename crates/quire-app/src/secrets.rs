@@ -24,7 +24,10 @@ impl SecretStore for Keychain {
         keyring::Entry::new("Quire", key).and_then(|e| e.set_password(value)).map_err(|e| e.to_string())
     }
     fn delete(&self, key: &str) -> Result<(), String> {
-        keyring::Entry::new("Quire", key).and_then(|e| e.delete_credential()).map_err(|e| e.to_string())
+        match keyring::Entry::new("Quire", key).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
     fn kind(&self) -> String {
         "system keychain".into()
@@ -170,7 +173,6 @@ mod tests {
         set_api_key(&s, "openai", "").unwrap();
         assert!(s.get("openai-api-key").is_none());
     }
-}
 
     #[test]
     fn a_secrets_file_that_cant_be_read_is_never_replaced() {
@@ -189,3 +191,4 @@ mod tests {
         assert_eq!(s.get("openai-api-key").as_deref(), Some("sk-1"));
         assert_eq!(std::fs::read(&copy).unwrap(), old);
     }
+}
