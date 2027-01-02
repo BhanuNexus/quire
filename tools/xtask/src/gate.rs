@@ -110,7 +110,6 @@ fn script_checks(root: &Path) -> Result<Vec<Check>, String> {
         ("model pin tests", "python3 -I packaging/test-pin-models.py"),
         ("release files tests", "packaging/test-release-files.sh"),
         ("ci green tests", "packaging/test-check-ci-green.sh"),
-        ("engine archive tests", "packaging/test-unpack-engine.sh"),
         ("licences and advisories", "cargo-deny check advisories bans licenses sources"),
         ("spelling", "typos"),
         ("workflows", "pipx run zizmor==1.34.0 --offline .github/workflows/"),

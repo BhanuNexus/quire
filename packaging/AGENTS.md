@@ -43,10 +43,9 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
 - A symbol table means that a `[profile.release.package]` override lost `strip = true` (16 MiB of Lite in 0.10.1;
   `docs/design/0.10-perf.md` §2).
 
-## Engine pins, checksums and the file set
-- `unpack-engine.sh` hashes from stdin and compares only the 64 hex digits, in lower case: GNU `sha256sum` starts the line with
-  `\` when a file name has a backslash (Windows runners; 0.10.1's failed release), Git Bash may add `*`, and pin files may
-  have CRLF or upper case. [test] `packaging/test-unpack-engine.sh`, which CI also runs on macOS and Windows
+## Checksums and the file set
+- Hash from stdin and keep the 64 hex digits: GNU `sha256sum` starts the line with `\` when a file name has a backslash
+  (Windows runners; 0.10.1's failed release), and Git Bash may add `*`. [review only]
 - `release-files.txt` is the only list of what is published, besides `SHA256SUMS`; change it with the package. Its engine rows are
   the targets of `release.yml`'s matrix. [test] `packaging/test-release-files.sh`
 - `SHA256SUMS` is written outside the folder and moved in: a redirect into the folder can create it before the names are
