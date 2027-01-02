@@ -197,7 +197,7 @@ impl Index {
             allowed.is_none_or(|a| a.contains(p))
                 && q.tags.iter().all(|t| rec.has_tag(t))
                 && (q.phrases.is_empty() || {
-                    let folded = fold_str(&rec.plain);
+                    let folded = fold_str(&self.plain_of(rec));
                     q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
                 })
                 && keep(p)

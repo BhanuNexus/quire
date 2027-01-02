@@ -624,7 +624,7 @@ fn two_pane(
         let previews: Vec<String> = notes
             .iter()
             // The first 160 characters, without copying the rest of the note (every frame).
-            .map(|p| ix.get(p).map_or_default(|r| r.plain.trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect()))
+            .map(|p| ix.plain_start(p, 1024).trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect())
             .collect();
         drop(ix);
         for (p, preview) in notes.iter().zip(&previews) {

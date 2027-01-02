@@ -307,7 +307,7 @@ impl Job for StaleJob {
                                     path: p.clone(),
                                     hash: ContentHash::of(src),
                                     modified: ix.modified(p).unwrap_or(0),
-                                    plain: r.plain.clone(),
+                                    plain: r.plain.text(src),
                                     props: r.properties.clone(),
                                     links,
                                 })

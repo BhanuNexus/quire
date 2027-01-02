@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use quire_markdown::{Extracted, Heading, Link, Stats, Task, Value, extract};
 use quire_vault::NotePath;
 
+use crate::plain::Plain;
 use crate::terms::TermId;
 
 /// Everything derived from one note's source. Rebuildable at any time.
@@ -23,8 +24,9 @@ pub struct NoteRecord {
     pub stats: Stats,
     /// Front-matter fields, for the properties panel and views.
     pub properties: BTreeMap<String, Value>,
-    /// Prose without markup, for snippets and summaries.
-    pub plain: String,
+    /// Prose without markup, for snippets and summaries: what it takes from
+    /// the note's source ([`crate::Index::plain`] gives the text).
+    pub plain: Plain,
     /// Content term frequencies (stopwords removed) for intelligence
     /// features, sorted by id. The ids are the keyword index's
     /// ([`crate::Index::term`] gives a term's text); empty until the record is
@@ -49,6 +51,7 @@ impl NoteRecord {
         // on every build (the cache's golden test hashes it).
         let content = found.iter().filter(|t| t.content > 0).map(|t| (t.text.clone(), t.content)).collect();
         let search_terms = (found.into_iter().map(|t| (t.text, t.weight)).collect(), len);
+        let plain = Plain::of(&ex.plain, src);
         Self {
             properties,
             search_terms,
@@ -61,7 +64,7 @@ impl NoteRecord {
             tags: ex.tags,
             tasks: ex.tasks,
             stats: ex.stats,
-            plain: ex.plain,
+            plain,
             terms: Vec::new(),
             content,
         }

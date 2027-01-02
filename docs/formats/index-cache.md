@@ -13,13 +13,14 @@ Owner: index (`quire_index::store`).
 | `r-<16 hex>.seg` | 3, records segment | once; never changed in place |
 
 Each file but the lock is one [cache container](cache-container.md) with
-`format` 3 and `builder` = `quire_index::store::DERIVE_VERSION` (1): the
+`format` 4 and `builder` = `quire_index::store::DERIVE_VERSION` (1): the
 version of what derives a record from a note (`extract`, the tokenizer and
 stemmer, the BM25 weights). A golden test (`crates/quire-index/tests/derive_version.rs`)
 fails when the derivation changes until the version is bumped; any other
 `builder` or `format` discards the file (`format` 1 held records as JSON
 during development and was never released; `format` 2, in 0.14.0, held
-`content` and `bm25` as two lists with an `f32` for every weight). Varints are unsigned LEB128;
+`content` and `bm25` as two lists with an `f32` for every weight, and `plain`
+as text; `format` 3 was never released). Varints are unsigned LEB128;
 a string is a varint byte length and UTF-8 bytes; an option is a byte 0
 (none) or 1 followed by the value; a list is a varint count and its items;
 an `f32` is its bits, 4 bytes little-endian.
@@ -68,7 +69,10 @@ stats                     words, chars, lines, reading_minutes: varints
 properties                list of: key string, value
                           (value: 0 string | 1 list of strings | 2 list of key string and value;
                           at most 64 levels deep)
-plain                     string
+plain                     string of bytes: what the note's prose without markup takes from
+                          its text in section B: the prose's length varint, then, until the
+                          bytes end, parts of: bytes of the text to skip varint, a string to
+                          add, bytes of the text to copy varint
 terms                     count varint (search terms), count varint (content terms among them),
                           then per search term, in the table's order:
                           gap varint: its place in the segment's table less the previous term's

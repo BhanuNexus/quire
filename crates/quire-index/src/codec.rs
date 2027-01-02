@@ -22,6 +22,7 @@ use std::ops::Range;
 use quire_markdown::{Heading, Link, LinkKind, Stats, Task, Value};
 use quire_vault::NotePath;
 
+use crate::plain::Plain;
 use crate::record::NoteRecord;
 
 /// Bytes being written.
@@ -481,7 +482,7 @@ pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u
         w.str(k);
         encode_value(w, v);
     }
-    w.str(plain);
+    w.bytes(plain.bytes());
     encode_terms(w, content, bm25);
     w.f32(len);
 }
@@ -502,7 +503,7 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
         let k = r.string()?;
         properties.insert(k, decode_value(r, 0)?);
     }
-    let plain = r.string()?;
+    let plain = Plain::from_bytes(r.bytes()?);
     let (content, bm25) = decode_terms(r, terms)?;
     let len = r.f32()?;
     let rec = NoteRecord {

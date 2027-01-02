@@ -583,7 +583,7 @@ pub fn publish_with(
             "{{\"t\":{},\"u\":{},\"x\":{}}}",
             serde_json::to_string(&rec.title).unwrap_or_default(),
             serde_json::to_string(&url[&rec.path]).unwrap_or_default(),
-            serde_json::to_string(&rec.plain.chars().take(4000).collect::<String>()).unwrap_or_default()
+            serde_json::to_string(&ix.plain_start(&rec.path, 16_000).chars().take(4000).collect::<String>()).unwrap_or_default()
         ));
         report.pages += 1;
     }

@@ -23,6 +23,7 @@ mod index;
 pub mod joined;
 #[cfg(test)]
 mod measure;
+mod plain;
 mod record;
 // 0.12: typed links and the hierarchy.
 pub mod relations;
@@ -41,6 +42,7 @@ pub use fuzzy::QuickOpenHit;
 pub use graph::{Backlink, Direction, LinkGraph};
 pub use hybrid::HybridHit;
 pub use index::Index;
+pub use plain::Plain;
 
 /// Which notes a search may return, for a caller that may not see every
 /// note (an agent): a search over the notes it accepts, so the others take

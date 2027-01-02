@@ -50,7 +50,8 @@ pub const DERIVE_VERSION: u32 = 1;
 /// The layout of `records.idx` and of a segment.
 /// 2: records in the hand-written codec (1 held them as JSON, never released).
 /// 3: a note's terms as one list of gaps and whole weights.
-pub(crate) const FORMAT: u32 = 3;
+/// 4: a note's prose as what it takes from its source.
+pub(crate) const FORMAT: u32 = 4;
 /// Where the cache lives, vault-relative.
 pub const DIR: &str = ".quire/cache/index";
 const INDEX_FILE: &str = "records.idx";

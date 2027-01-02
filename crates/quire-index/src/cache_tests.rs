@@ -92,7 +92,7 @@ fn view(ix: &Index) -> String {
             r.tasks,
             r.stats,
             r.properties,
-            r.plain,
+            ix.plain(&p),
             terms,
             bm25,
             ix.fulltext().doc_len(doc),
