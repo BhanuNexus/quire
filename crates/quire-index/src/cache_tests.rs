@@ -79,7 +79,7 @@ fn everything_a_person_can_see(ix: &Index) -> String {
             r.tasks,
             r.stats,
             r.properties,
-            r.plain,
+            ix.plain(&p),
             terms,
             bm25,
             ix.fulltext().doc_len(doc),
@@ -130,7 +130,7 @@ fn cache_bytes(v: &Vault) -> Vec<u8> {
                     out.extend(format!("{:?}", s.rec).bytes());
                 }
                 out.extend(seg.texts.inflate().unwrap_or_default());
-                out.extend(seg.table.join(" ").bytes());
+                out.extend(seg.table.names().join(" ").bytes());
             }
         }
     }
@@ -488,8 +488,9 @@ fn locked_deleted_and_moved_away_text_leaves_the_cache() {
     drop(service(&v));
     assert!(holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY));
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty());
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0);
     assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "locked while Quire was closed: purged before any segment is read");
 }
 
@@ -739,8 +740,9 @@ fn an_unusable_index_file_purges_the_segments_at_load() {
     b[n] ^= 1;
     std::fs::write(&idx, b).expect("write");
     quire_vault::lock::lock_folder(&v, "Later", Some("correct horse"), quire_vault::lock::Kdf::TEST, 1).expect("lock");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty());
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0);
     assert!(!holds(&cache_bytes(&v), TEXT_THAT_MUST_NOT_STAY), "no segment left from before");
 }
 
@@ -824,11 +826,12 @@ fn a_reader_never_purges_the_writers_files_at_load() {
     std::fs::write(&idx, b).expect("write");
     let (before, _) = segments(&v);
     assert!(!before.is_empty(), "{before:?}");
-    let found = Store::open(&v).expect("on disk").load(&[], 1);
-    assert!(found.segments.is_empty(), "nothing read from an unusable index");
+    let mut segments_read = 0;
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| segments_read += 1);
+    assert_eq!(segments_read, 0, "nothing read from an unusable index");
     assert_eq!(segments(&v).0, before, "the reader deleted none of the writer's segments");
     drop(a);
-    let _ = Store::open(&v).expect("on disk").load(&[], 1);
+    let _ = Store::open(&v).expect("on disk").load(&[], 1, |_| ());
     assert_eq!(segments(&v).0, Vec::<u64>::new(), "with no writer left, the next load takes the lock and purges");
 }
 
@@ -1154,4 +1157,30 @@ fn a_rewrite_with_the_same_text_takes_the_files_new_time() {
     assert!(now > before, "the file's newer time");
     assert_eq!(everything_a_person_can_see(&svc.read()), cold(&v), "as a cold load reports it");
     assert!(svc.version() > version);
+}
+
+#[test]
+fn results_come_in_job_order_and_stop_when_told() {
+    let jobs: Vec<u64> = (0..200).collect();
+    let run = |stop_at: u64| {
+        let mut seen = Vec::new();
+        st::pool_in_order(
+            &jobs,
+            4,
+            |j| {
+                std::thread::sleep(Duration::from_micros((j * 7919) % 300));
+                assert_ne!(*j, 150, "this job fails on purpose");
+                j * 2
+            },
+            |j, r| {
+                seen.push((*j, r));
+                *j != stop_at
+            },
+        );
+        seen
+    };
+    let want = |n: u64| (0..n).map(|j| (j, (j != 150).then_some(j * 2))).collect::<Vec<_>>();
+    assert_eq!(run(u64::MAX), want(200));
+    assert_eq!(run(20), want(21));
+    st::pool_in_order(&[] as &[u64], 4, |j| *j, |_, _| unreachable!("no jobs"));
 }

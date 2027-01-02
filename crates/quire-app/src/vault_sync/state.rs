@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::{NotePath, Path, PathBuf, SyncConfig, SyncState, Vault, folder, journal, sync_dir};
 
 pub(super) const PARTIAL_DEVICE: &str = "partial_device";
@@ -89,7 +92,7 @@ pub(super) fn load_state(root: &Path, cfg: &SyncConfig) -> SyncState {
 }
 
 pub(super) fn scrub_locked_text(vault: &Vault, state: &mut SyncState) {
-    let locked = |p: &str| in_locked_folder(vault, p);
+    let locked = locked_by_folder(vault);
     let empty = quire_sync::Print::of("");
     for t in state.files.values_mut() {
         if locked(&t.path) && t.base != empty && (t.deleted || !vault.storage().exists(&NotePath::new(&t.path))) {
@@ -107,8 +110,20 @@ pub(super) fn scrub_locked_text(vault: &Vault, state: &mut SyncState) {
     }
 }
 
-pub(super) fn in_locked_folder(vault: &Vault, path: &str) -> bool {
-    !quire_sync::engine::is_attachment(path) && vault.locked_folder(&NotePath::new(path)).is_some()
+pub(super) fn locked_by_folder(vault: &Vault) -> impl Fn(&str) -> bool + '_ {
+    let folders = RefCell::new(HashMap::<String, bool>::new());
+    move |path| {
+        if quire_sync::engine::is_attachment(path) {
+            return false;
+        }
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if let Some(locked) = folders.borrow().get(folder) {
+            return *locked;
+        }
+        let locked = vault.locked_folder(&NotePath::new(path)).is_some();
+        folders.borrow_mut().insert(folder.to_string(), locked);
+        locked
+    }
 }
 
 pub(super) const SHARED_STATE_FILE: &str = "state-shared.json";

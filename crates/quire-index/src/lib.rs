@@ -17,6 +17,7 @@ mod index;
 pub mod joined;
 #[cfg(test)]
 mod measure;
+mod plain;
 mod record;
 pub mod relations;
 pub mod scope;
@@ -34,6 +35,7 @@ pub use fuzzy::QuickOpenHit;
 pub use graph::{Backlink, Direction, LinkGraph};
 pub use hybrid::HybridHit;
 pub use index::Index;
+pub use plain::Plain;
 
 pub type Keep<'a> = &'a dyn Fn(&quire_vault::NotePath) -> bool;
 pub use joined::{CrossLinks, Joined};

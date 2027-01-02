@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 
+use quire_markdown::words;
 use quire_vault::NotePath;
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::record::NoteRecord;
 use crate::scope::DocStats;
 use crate::terms::{TermId, Terms};
-use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place, stem_owned, tokens};
+use crate::tokenize::{FastHash, Folded, fold_into, fold_str, is_content, stem_in_place, tokens};
 
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
@@ -97,73 +97,50 @@ pub struct SearchHit {
 }
 
 pub(crate) fn search_terms(plain: &str, name: &str, title: &str, aliases: &[String], tags: &[String]) -> (Vec<(String, f32)>, f32) {
-    note_terms(plain, name, title, aliases, tags, None)
+    let (terms, len) = note_terms(plain, name, title, aliases, tags);
+    (terms.into_iter().map(|t| (t.text, t.weight)).collect(), len)
 }
 
-fn bump(tf: &mut HashMap<String, f32, FastHash>, t: String, by: f32) {
-    match tf.get_mut(t.as_str()) {
-        Some(v) => *v += by,
-        None => {
-            tf.insert(t, by);
-        }
-    }
+pub(crate) struct NoteTerm {
+    pub(crate) text: String,
+    pub(crate) weight: f32,
+    pub(crate) content: u32,
 }
 
-fn count(terms: &mut HashMap<String, u32, FastHash>, t: &str) {
-    match terms.get_mut(t) {
-        Some(n) => *n += 1,
-        None => {
-            terms.insert(t.to_string(), 1);
-        }
-    }
+fn bump(tf: &mut HashMap<String, (f32, u32), FastHash>, t: &str, by: f32, content: bool) {
+    let found = match tf.get_mut(t) {
+        Some(found) => found,
+        None => tf.entry(t.to_string()).or_default(),
+    };
+    found.0 += by;
+    found.1 += u32::from(content);
 }
 
-pub(crate) fn note_terms(
-    plain: &str,
-    name: &str,
-    title: &str,
-    aliases: &[String],
-    tags: &[String],
-    mut content: Option<&mut HashMap<String, u32, FastHash>>,
-) -> (Vec<(String, f32)>, f32) {
-    let mut tf: HashMap<String, f32, FastHash> = HashMap::with_capacity_and_hasher(plain.len() / 16, FastHash);
+pub(crate) fn note_terms(plain: &str, name: &str, title: &str, aliases: &[String], tags: &[String]) -> (Vec<NoteTerm>, f32) {
+    let mut tf = HashMap::with_capacity_and_hasher(plain.len() / 16, FastHash);
     let mut len = 0f32;
     let mut buf = String::new();
-    for w in plain.unicode_words() {
-        fold_into(w, &mut buf);
-        let content_word = content.is_some() && is_content(&buf);
-        stem_in_place(&mut buf);
-        if content_word && let Some(terms) = content.as_deref_mut() {
-            count(terms, &buf);
+    for (text, weight) in [(plain, 1.0), (name, TITLE_WEIGHT)] {
+        for w in words(text) {
+            fold_into(w, &mut buf);
+            let content = is_content(&buf);
+            stem_in_place(&mut buf);
+            bump(&mut tf, &buf, weight, content);
+            len += 1.0;
         }
-        match tf.get_mut(buf.as_str()) {
-            Some(v) => *v += 1.0,
-            None => {
-                tf.insert(buf.clone(), 1.0);
-            }
-        }
-        len += 1.0;
-    }
-    for w in name.unicode_words() {
-        let folded = fold_str(w);
-        let content_word = content.is_some() && is_content(&folded);
-        let t = stem_owned(folded);
-        if content_word && let Some(terms) = content.as_deref_mut() {
-            count(terms, &t);
-        }
-        bump(&mut tf, t, TITLE_WEIGHT);
-        len += 1.0;
     }
     for t in tokens(title).chain(aliases.iter().flat_map(|a| tokens(a))) {
-        bump(&mut tf, t, TITLE_WEIGHT);
+        bump(&mut tf, &t, TITLE_WEIGHT, false);
         len += 1.0;
     }
     for tag in tags {
         for t in tokens(tag) {
-            bump(&mut tf, t, TAG_WEIGHT);
+            bump(&mut tf, &t, TAG_WEIGHT, false);
         }
     }
-    (tf.into_iter().collect(), len)
+    let mut terms: Vec<NoteTerm> = tf.into_iter().map(|(text, (weight, content))| NoteTerm { text, weight, content }).collect();
+    terms.sort_unstable_by(|a, b| a.text.cmp(&b.text));
+    (terms, len)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -175,7 +152,42 @@ impl DocId {
     }
 }
 
-type Postings = HashMap<DocId, f32, FastHash>;
+#[derive(Debug, Default)]
+struct Postings(Vec<(DocId, f32)>);
+
+impl Postings {
+    fn find(&self, id: DocId) -> Result<usize, usize> {
+        match self.0.last() {
+            Some((last, _)) if *last < id => Err(self.0.len()),
+            _ => self.0.binary_search_by_key(&id, |(d, _)| *d),
+        }
+    }
+
+    fn set(&mut self, id: DocId, tf: f32) {
+        match self.find(id) {
+            Ok(i) => self.0[i].1 = tf,
+            Err(i) => self.0.insert(i, (id, tf)),
+        }
+    }
+
+    fn remove(&mut self, id: DocId) {
+        if let Ok(i) = self.find(id) {
+            self.0.remove(i);
+        }
+    }
+
+    fn get(&self, id: DocId) -> Option<f32> {
+        self.find(id).ok().map(|i| self.0[i].1)
+    }
+
+    const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct FullText {
@@ -244,11 +256,11 @@ impl FullText {
     }
 
     pub fn weight(&self, term: TermId, doc: DocId) -> Option<f32> {
-        self.postings.get(term.index()).and_then(|p| p.get(&doc).copied())
+        self.postings.get(term.index()).and_then(|p| p.get(doc))
     }
 
     pub fn doc_freq(&self, term: TermId) -> usize {
-        self.postings.get(term.index()).map_or(0, HashMap::len)
+        self.postings.get(term.index()).map_or(0, Postings::len)
     }
 
     pub fn doc_count(&self) -> usize {
@@ -265,9 +277,14 @@ impl FullText {
 
     pub fn end_batch(&mut self) {
         self.reusable_ids.append(&mut self.reusable_after_this_batch);
+        self.terms.settle();
     }
 
     pub(crate) fn recount_len(&mut self) {
+        self.terms.settle();
+        for p in &mut self.postings {
+            p.0.shrink_to_fit();
+        }
         self.total_len = self.paths.iter().zip(&self.doc_len).filter(|(p, _)| p.is_some()).map(|(_, l)| f64::from(*l)).sum();
     }
 
@@ -294,7 +311,7 @@ impl FullText {
         };
         let mut terms = Vec::with_capacity(tf.len());
         for &(tid, f) in tf {
-            self.postings[tid.index()].insert(id, f);
+            self.postings[tid.index()].set(id, f);
             terms.push(tid);
         }
         self.doc_terms[id.index()] = terms;
@@ -307,7 +324,7 @@ impl FullText {
         self.total_len -= f64::from(std::mem::take(&mut self.doc_len[i]));
         for t in std::mem::take(&mut self.doc_terms[i]) {
             let p = &mut self.postings[t.index()];
-            p.remove(&id);
+            p.remove(id);
             if p.is_empty() {
                 *p = Postings::default();
             }
@@ -332,7 +349,7 @@ impl FullText {
     }
 
     fn doc_freq_in(postings: &Postings, stats: Option<&DocStats>) -> usize {
-        stats.map_or(postings.len(), |s| postings.keys().filter(|id| s.contains(**id)).count())
+        stats.map_or(postings.len(), |s| postings.0.iter().filter(|(id, _)| s.contains(*id)).count())
     }
 
     pub(crate) fn term_idf_in(&self, term: &str, stats: Option<&DocStats>) -> Option<f32> {
@@ -344,11 +361,9 @@ impl FullText {
 
     fn members_of(postings: &Postings, stats: Option<&DocStats>, buf: &mut Vec<(DocId, f32)>) {
         buf.clear();
-        #[expect(clippy::iter_over_hash_type, reason = "each id gets one addition per term, so the order between ids changes no sum")]
-        for (&id, &tf) in postings {
-            if stats.is_none_or(|s| s.contains(id)) {
-                buf.push((id, tf));
-            }
+        match stats {
+            None => buf.extend_from_slice(&postings.0),
+            Some(s) => buf.extend(postings.0.iter().filter(|(id, _)| s.contains(*id))),
         }
     }
 
@@ -407,7 +422,7 @@ impl FullText {
         };
         for term in &q.exclude {
             if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| !p.contains_key(id));
+                out.retain(|(id, _)| p.find(*id).is_err());
             }
         }
         out
@@ -447,7 +462,7 @@ impl FullText {
             .collect();
         for term in &q.exclude {
             if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| !p.contains_key(id));
+                out.retain(|(id, _)| p.find(*id).is_err());
             }
         }
         out
@@ -558,6 +573,29 @@ pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postings_match_a_sorted_map() {
+        let mut p = Postings::default();
+        let mut want = std::collections::BTreeMap::new();
+        let mut x = 0x9e37_79b9_u64;
+        for step in 0..5_000_u32 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let id = DocId(u32::try_from(x % 300).expect("small"));
+            if x.is_multiple_of(3) {
+                p.remove(id);
+                want.remove(&id);
+            } else {
+                p.set(id, step as f32);
+                want.insert(id, step as f32);
+            }
+            assert_eq!(p.get(id), want.get(&id).copied());
+            assert_eq!(p.len(), want.len());
+        }
+        assert_eq!(p.0, want.into_iter().collect::<Vec<_>>());
+    }
 
     #[test]
     fn parses_queries() {

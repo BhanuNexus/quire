@@ -22,7 +22,9 @@ fn derive_version_matches_what_is_derived() {
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
     for (i, src) in notes.iter().enumerate() {
         let path = NotePath::new(format!("Folder {}/Note {i}.md", i % 7));
-        h = fnv(h, format!("{:?}", NoteRecord::from_source(path.clone(), src)).as_bytes());
+        let rec = NoteRecord::from_source(path.clone(), src);
+        let prose = format!("{:?}", rec.plain.text(src));
+        h = fnv(h, format!("{rec:?}").replace(&format!("{:?}", rec.plain), &prose).as_bytes());
         h = fnv(h, format!("{:?}", chunk_note(&path, src)).as_bytes());
     }
     assert_eq!(

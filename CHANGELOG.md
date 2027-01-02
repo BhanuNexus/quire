@@ -28,6 +28,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
 ### Changed
+- **Typing and canvas:** in a vault of 10,000 notes a keystroke takes about a fifth of the time to reach the screen, and large canvases pan and zoom more smoothly.
+- **Faster start:** a large vault opens faster, takes less memory and needs a smaller cache: with 10,000 notes, keyword search is ready in about half the time. The first start after updating reads every note once.
 - **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
 - **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
 - **Preview:** text in the preview has the size you chose for the editor, and headings stand out.

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use quire_markdown::{Extracted, Heading, Link, Stats, Task, Value, extract};
 use quire_vault::NotePath;
 
+use crate::plain::Plain;
 use crate::terms::TermId;
-use crate::tokenize::FastHash;
 
 #[derive(Debug, Clone)]
 pub struct NoteRecord {
@@ -20,7 +20,7 @@ pub struct NoteRecord {
     pub tasks: Vec<Task>,
     pub stats: Stats,
     pub properties: BTreeMap<String, Value>,
-    pub plain: String,
+    pub plain: Plain,
     pub terms: Vec<(TermId, u32)>,
     pub(crate) content: Vec<(String, u32)>,
     pub(crate) search_terms: (Vec<(String, f32)>, f32),
@@ -32,13 +32,11 @@ impl NoteRecord {
         let name = path.stem().to_string();
         let title = ex.title().map_or_else(|| name.clone(), str::to_string);
         let aliases = ex.front_matter.as_ref().map_or_default(quire_markdown::FrontMatter::aliases);
-        let mut terms: HashMap<String, u32, FastHash> = HashMap::default();
-        let search_terms = crate::fulltext::note_terms(&ex.plain, &name, &title, &aliases, &ex.tags, Some(&mut terms));
+        let (found, len) = crate::fulltext::note_terms(&ex.plain, &name, &title, &aliases, &ex.tags);
         let properties = ex.front_matter.as_ref().map_or_default(|f| f.fields.clone());
-        let mut content: Vec<(String, u32)> = terms.into_iter().collect();
-        content.sort_unstable();
-        let mut search_terms = search_terms;
-        search_terms.0.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let content = found.iter().filter(|t| t.content > 0).map(|t| (t.text.clone(), t.content)).collect();
+        let search_terms = (found.into_iter().map(|t| (t.text, t.weight)).collect(), len);
+        let plain = Plain::of(&ex.plain, src);
         Self {
             properties,
             search_terms,
@@ -51,7 +49,7 @@ impl NoteRecord {
             tags: ex.tags,
             tasks: ex.tasks,
             stats: ex.stats,
-            plain: ex.plain,
+            plain,
             terms: Vec::new(),
             content,
         }

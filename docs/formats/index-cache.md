@@ -13,12 +13,14 @@ Owner: index (`quire_index::store`).
 | `r-<16 hex>.seg` | 3, records segment | once; never changed in place |
 
 Each file but the lock is one [cache container](cache-container.md) with
-`format` 2 and `builder` = `quire_index::store::DERIVE_VERSION` (1): the
+`format` 4 and `builder` = `quire_index::store::DERIVE_VERSION` (1): the
 version of what derives a record from a note (`extract`, the tokenizer and
 stemmer, the BM25 weights). A golden test (`crates/quire-index/tests/derive_version.rs`)
 fails when the derivation changes until the version is bumped; any other
 `builder` or `format` discards the file (`format` 1 held records as JSON
-during development and was never released). Varints are unsigned LEB128;
+during development and was never released; `format` 2, in 0.14.0, held
+`content` and `bm25` as two lists with an `f32` for every weight, and `plain`
+as text; `format` 3 was never released). Varints are unsigned LEB128;
 a string is a varint byte length and UTF-8 bytes; an option is a byte 0
 (none) or 1 followed by the value; a list is a varint count and its items;
 an `f32` is its bits, 4 bytes little-endian.
@@ -41,8 +43,8 @@ row:       (sorted by path, byte order, no two equal)
 ```
 terms      varint, then that many strings: the segment's term table, sorted
 notes      varint, 1 to 512
-section A  varint inflated length, then a string of raw deflate (level 1)
-section B  varint inflated length, then a string of raw deflate (level 1)
+section A  varint inflated length, then a string of raw deflate
+section B  varint inflated length, then a string of raw deflate
 ```
 
 Section A is, per note in slot order, the record below, then a varint: the
@@ -67,9 +69,20 @@ stats                     words, chars, lines, reading_minutes: varints
 properties                list of: key string, value
                           (value: 0 string | 1 list of strings | 2 list of key string and value;
                           at most 64 levels deep)
-plain                     string
-content                   list of: term varint (into the segment's table), count varint
-bm25                      list of: term varint, weight f32
+plain                     string of bytes: what the note's prose without markup takes from
+                          its text in section B: the prose's length varint, then, until the
+                          bytes end, parts of: bytes of the text to skip varint, a string to
+                          add, bytes of the text to copy varint
+terms                     count varint (search terms), count varint (content terms among them),
+                          then per search term, in the table's order:
+                          gap varint: its place in the segment's table less the previous term's
+                          (the first: its place)
+                          code varint: n * 4 + k, where k is
+                            0  weight n, not a content term
+                            1  weight n, a content term found n times
+                            2  weight n, a content term: its count follows, varint
+                            3  any other weight: f32 follows, then, if n is 1, a content
+                               term's count, varint
 len                       f32, the document length
 ```
 

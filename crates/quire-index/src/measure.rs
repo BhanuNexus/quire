@@ -193,7 +193,7 @@ fn measure() {
     drop(cold);
 
     let src_b: usize = ix.paths().iter().filter_map(|p| ix.source(p)).map(str::len).sum();
-    let plain_b: usize = ix.records().map(|r| r.plain.len()).sum();
+    let plain_b: usize = ix.records().map(|r| r.plain.bytes().len()).sum();
     let terms_b: usize = ix.records().map(|r| r.terms.len() * 8).sum();
     let ft = ix.fulltext();
     let postings: usize = (0..ft.doc_slots()).map(|d| ft.doc_terms(crate::DocId(d as u32)).len()).sum();

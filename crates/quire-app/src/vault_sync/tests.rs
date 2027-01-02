@@ -657,7 +657,19 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     assert!(as_saved(&waiting, &p.ea).contains("secret day"));
     scrub_locked_text(&va, &mut waiting);
     assert!(!as_saved(&waiting, &p.ea).contains("secret day"));
-    opened.journal.commit(&waiting, 0, &|p: &str| in_locked_folder(&va, p)).unwrap();
+    opened.journal.commit(&waiting, 0, &locked_by_folder(&va)).unwrap();
+    let locked = locked_by_folder(&va);
+    for (path, want) in [
+        ("Journal/01.md", true),
+        ("Journal/02.md", true),
+        ("Journal/old/2025/01.md", true),
+        ("Journal/picture.png", false),
+        ("Journal.md", false),
+        ("Notes/01.md", false),
+        ("Journal notes/01.md", false),
+    ] {
+        assert_eq!(locked(path), want, "{path}");
+    }
     assert!(!in_packs(&p), "no pack holds the plain text of a locked note, in the same commit");
     p.a().unwrap();
     p.b().unwrap();
@@ -670,7 +682,7 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     let mut after = p.ea.state.clone();
     scrub_locked_text(&va, &mut after);
     assert!(!as_saved(&after, &p.ea).contains("secret day"), "no plain text of a locked note in the sync state");
-    opened.journal.commit(&after, 0, &|p: &str| in_locked_folder(&va, p)).unwrap();
+    opened.journal.commit(&after, 0, &locked_by_folder(&va)).unwrap();
     assert!(!in_packs(&p));
 }
 

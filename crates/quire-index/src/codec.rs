@@ -7,6 +7,7 @@ use std::ops::Range;
 use quire_markdown::{Heading, Link, LinkKind, Stats, Task, Value};
 use quire_vault::NotePath;
 
+use crate::plain::Plain;
 use crate::record::NoteRecord;
 
 #[derive(Debug, Default)]
@@ -162,8 +163,17 @@ impl<'a> Reader<'a> {
     }
 
     fn strings(&mut self) -> Option<Vec<String>> {
+        self.list(Self::string)
+    }
+
+    fn list<T>(&mut self, item: impl Fn(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.count_of_items_at_least_a_byte_each()?;
-        (0..n).map(|_| self.string()).collect()
+        let mut out = Vec::new();
+        out.try_reserve_exact(n).ok()?;
+        for _ in 0..n {
+            out.push(item(self)?);
+        }
+        Some(out)
     }
 }
 
@@ -333,6 +343,75 @@ fn decode_value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
     })
 }
 
+const WEIGHT_ONLY: u64 = 0;
+const COUNT_IS_WEIGHT: u64 = 1;
+const COUNT_FOLLOWS: u64 = 2;
+const RAW_WEIGHT: u64 = 3;
+
+fn whole(f: f32) -> Option<u32> {
+    let n = f as u32;
+    (n < 1 << 24 && (n as f32).to_bits() == f.to_bits()).then_some(n)
+}
+
+fn encode_terms(w: &mut Writer, content: &[(u32, u32)], bm25: &[(u32, f32)]) {
+    w.usize(bm25.len());
+    w.usize(content.len());
+    let mut counts = content.iter().copied().peekable();
+    let mut last = 0;
+    for (t, f) in bm25 {
+        w.u64(u64::from(t - last));
+        last = *t;
+        let count = counts.next_if(|(c, _)| c == t).map(|(_, n)| n);
+        match (whole(*f), count) {
+            (Some(n), None) => w.u64(u64::from(n) << 2 | WEIGHT_ONLY),
+            (Some(n), Some(c)) if c == n => w.u64(u64::from(n) << 2 | COUNT_IS_WEIGHT),
+            (Some(n), Some(c)) => {
+                w.u64(u64::from(n) << 2 | COUNT_FOLLOWS);
+                w.u64(u64::from(c));
+            }
+            (None, c) => {
+                w.u64(u64::from(c.is_some()) << 2 | RAW_WEIGHT);
+                w.f32(*f);
+                if let Some(c) = c {
+                    w.u64(u64::from(c));
+                }
+            }
+        }
+    }
+    debug_assert_eq!(counts.count(), 0, "a content term that is no search term, or out of order");
+}
+
+type Terms = (Vec<(crate::TermId, u32)>, Vec<(u32, f32)>);
+
+fn decode_terms(r: &mut Reader<'_>, terms: usize) -> Option<Terms> {
+    let n = r.count_of_items_at_least_a_byte_each()?;
+    let n_content = r.usize().filter(|c| *c <= n)?;
+    let (mut content, mut bm25) = (Vec::new(), Vec::new());
+    content.try_reserve_exact(n_content).ok()?;
+    bm25.try_reserve_exact(n).ok()?;
+    let mut t = 0u32;
+    for i in 0..n {
+        let gap = u32::try_from(r.u64()?).ok()?;
+        if gap == 0 && i > 0 {
+            return None;
+        }
+        t = t.checked_add(gap).filter(|t| (*t as usize) < terms)?;
+        let code = r.u64()?;
+        let n = u32::try_from(code >> 2).ok()?;
+        let (weight, count) = match code & 3 {
+            WEIGHT_ONLY => (n as f32, None),
+            COUNT_IS_WEIGHT => (n as f32, Some(n)),
+            COUNT_FOLLOWS => (n as f32, Some(u32::try_from(r.u64()?).ok()?)),
+            _ => (r.f32()?, if n == 0 { None } else { Some(u32::try_from(r.u64()?).ok()?) }),
+        };
+        bm25.push((t, weight));
+        if let Some(c) = count {
+            content.push((crate::TermId(t), c));
+        }
+    }
+    (content.len() == n_content).then_some((content, bm25))
+}
+
 pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u32)], bm25: &[(u32, f32)], len: f32) {
     let NoteRecord {
         path,
@@ -376,17 +455,8 @@ pub(crate) fn encode_record(w: &mut Writer, rec: &NoteRecord, content: &[(u32, u
         w.str(k);
         encode_value(w, v);
     }
-    w.str(plain);
-    w.usize(content.len());
-    for (t, n) in content {
-        w.u64(u64::from(*t));
-        w.u64(u64::from(*n));
-    }
-    w.usize(bm25.len());
-    for (t, f) in bm25 {
-        w.u64(u64::from(*t));
-        w.f32(*f);
-    }
+    w.bytes(plain.bytes());
+    encode_terms(w, content, bm25);
     w.f32(len);
 }
 
@@ -395,22 +465,18 @@ pub(crate) fn decode_record(r: &mut Reader<'_>, terms: usize) -> Option<Stored> 
     let name = r.string()?;
     let title = r.string()?;
     let aliases = r.strings()?;
-    let headings = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_heading(r)).collect::<Option<Vec<_>>>()?;
-    let links = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_link(r)).collect::<Option<Vec<_>>>()?;
+    let headings = r.list(decode_heading)?;
+    let links = r.list(decode_link)?;
     let tags = r.strings()?;
-    let tasks = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| decode_task(r)).collect::<Option<Vec<_>>>()?;
+    let tasks = r.list(decode_task)?;
     let stats = Stats { words: r.usize()?, chars: r.usize()?, lines: r.usize()?, reading_minutes: r.usize()? };
     let mut properties = BTreeMap::new();
     for _ in 0..r.count_of_items_at_least_a_byte_each()? {
         let k = r.string()?;
         properties.insert(k, decode_value(r, 0)?);
     }
-    let plain = r.string()?;
-    let id = |r: &mut Reader<'_>| r.u64().and_then(|t| u32::try_from(t).ok()).filter(|t| (*t as usize) < terms);
-    let content = (0..r.count_of_items_at_least_a_byte_each()?)
-        .map(|_| Some((crate::TermId(id(r)?), u32::try_from(r.u64()?).ok()?)))
-        .collect::<Option<Vec<_>>>()?;
-    let bm25 = (0..r.count_of_items_at_least_a_byte_each()?).map(|_| Some((id(r)?, r.f32()?))).collect::<Option<Vec<_>>>()?;
+    let plain = Plain::from_bytes(r.bytes()?);
+    let (content, bm25) = decode_terms(r, terms)?;
     let len = r.f32()?;
     let rec = NoteRecord {
         path,
@@ -502,6 +568,26 @@ mod tests {
             }
             round_trip(&s);
         }
+    }
+
+    #[test]
+    fn every_weight_and_count_round_trips() {
+        let weights = [0.0, -0.0, 1.0, 3.5, -2.0, 16_777_215.0, 16_777_216.0, f32::MAX, f32::INFINITY, f32::NAN];
+        let bm25: Vec<(u32, f32)> =
+            weights.iter().zip(0..).flat_map(|(w, i)| [(i * 500, *w), (i * 500 + 1, *w), (i * 500 + 2, *w)]).collect();
+        let content: Vec<(u32, u32)> =
+            bm25.iter().filter(|(t, _)| t % 500 < 2).map(|(t, w)| (*t, if t % 500 == 0 { *w as u32 } else { 7 })).collect();
+        let mut w = Writer::default();
+        encode_terms(&mut w, &content, &bm25);
+        let bits = |v: &[(u32, f32)]| v.iter().map(|(t, f)| (*t, f.to_bits())).collect::<Vec<_>>();
+        let mut r = Reader::new(&w.buf);
+        let (c, b) = decode_terms(&mut r, 5_000).expect("decodes");
+        assert!(r.is_empty());
+        assert_eq!(c.iter().map(|(t, n)| (t.0, *n)).collect::<Vec<_>>(), content);
+        assert_eq!(bits(&b), bits(&bm25));
+        assert!(decode_terms(&mut Reader::new(&w.buf), 4_502).is_none(), "a term past the table");
+        assert!(decode_terms(&mut Reader::new(&[2, 0, 1, 4, 0, 4]), 10).is_none(), "one term twice");
+        assert!(decode_terms(&mut Reader::new(&[1, 1, 1, 4]), 10).is_none(), "a content term missing");
     }
 
     #[test]

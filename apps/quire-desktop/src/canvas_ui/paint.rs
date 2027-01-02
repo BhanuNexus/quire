@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use quire_app::Workspace;
 use quire_app::vault::NotePath;
-use quire_canvas::geom;
+use quire_canvas::geom::{self, Side};
 use quire_canvas::{Color, Edge, Node, NodeKind};
 
 #[cfg(feature = "typeset")]
@@ -131,8 +131,8 @@ impl CanvasSurface {
         }
     }
 
-    pub(super) fn paint_edge(&self, painter: &egui::Painter, rect: Rect, e: &Edge, pal: &Palette) {
-        let Some(c) = geom::edge_curve(&self.canvas, e) else { return };
+    pub(super) fn paint_edge(&self, painter: &egui::Painter, rect: Rect, e: &Edge, (from, to): (geom::Rect, geom::Rect), pal: &Palette) {
+        let c = geom::curve(from, e.from_side.as_deref().and_then(Side::parse), to, e.to_side.as_deref().and_then(Side::parse));
         let color = e.color.as_deref().and_then(Color::parse).map_or(pal.muted, |c| {
             let (r, g, b) = c.rgb();
             Color32::from_rgb(r, g, b)

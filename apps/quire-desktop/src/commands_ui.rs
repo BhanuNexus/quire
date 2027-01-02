@@ -128,7 +128,7 @@ fn key_chips(ui: &mut Ui, keys: &[KeyCombo], pal: &Palette, mac: bool) {
 
 pub(crate) fn keys_of(ws: &Workspace, cmd: Command) -> String {
     let mac = cfg!(target_os = "macos");
-    Keymap::new(&ws.settings.commands).keys_of(cmd).iter().map(|k| k.label(mac)).min_by_key(|l| l.chars().count()).unwrap_or_default()
+    Keymap::of_command(&ws.settings.commands, cmd).iter().map(|k| k.label(mac)).min_by_key(|l| l.chars().count()).unwrap_or_default()
 }
 
 pub(crate) fn fill_keys(ws: &Workspace, text: &str) -> String {

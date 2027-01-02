@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use egui::{Align2, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -236,10 +237,16 @@ impl CanvasSurface {
         for i in groups {
             self.paint_node(ui, painter, ws, rect, i, pal);
         }
+        let mut rects: HashMap<&str, geom::Rect> = HashMap::new();
+        if !self.canvas.edges.is_empty() {
+            for n in &self.canvas.nodes {
+                rects.entry(&n.id).or_insert_with(|| n.rect());
+            }
+        }
         for e in &self.canvas.edges {
-            let (Some(a), Some(b)) = (self.canvas.node(&e.from_node), self.canvas.node(&e.to_node)) else { continue };
-            if view.intersects(a.rect().union(b.rect())) {
-                self.paint_edge(painter, rect, e, pal);
+            let (Some(a), Some(b)) = (rects.get(e.from_node.as_str()), rects.get(e.to_node.as_str())) else { continue };
+            if view.intersects(a.union(*b)) {
+                self.paint_edge(painter, rect, e, (*a, *b), pal);
             }
         }
         for i in cards {

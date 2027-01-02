@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
+use quire_markdown::words;
 
 const fn is_diacritic(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
@@ -130,7 +130,7 @@ impl Folded {
 }
 
 pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.unicode_words().map(|w| stem_owned(fold_str(w)))
+    words(text).map(|w| stem_owned(fold_str(w)))
 }
 
 pub fn stem(w: &str) -> String {
@@ -283,7 +283,7 @@ pub fn is_stopword(t: &str) -> bool {
 }
 
 pub fn content_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.unicode_words().map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
+    words(text).map(fold_str).filter_map(|t| is_content(&t).then(|| stem_owned(t)))
 }
 
 pub(crate) fn is_content(folded: &str) -> bool {

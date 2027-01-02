@@ -284,6 +284,18 @@ impl Index {
         source_in(&self.sources, self.source_loader.as_ref(), p)
     }
 
+    pub fn plain(&self, p: &NotePath) -> Option<String> {
+        self.get(p).map(|rec| self.plain_of(rec))
+    }
+
+    pub fn plain_start(&self, p: &NotePath, at_least: usize) -> String {
+        self.get(p).map_or_default(|rec| rec.plain.start(self.source(p).unwrap_or_default(), at_least))
+    }
+
+    pub(crate) fn plain_of(&self, rec: &NoteRecord) -> String {
+        rec.plain.text(self.source(&rec.path).unwrap_or_default())
+    }
+
     pub fn upsert_attachment(&mut self, text: AttachmentText) {
         self.remove_attachment(&text.path);
         let name = text.path.stem().to_string();
@@ -363,7 +375,7 @@ impl Index {
                 let Some(rec) = self.records.get(path) else { return false };
                 q.tags.iter().all(|t| rec.has_tag(t))
                     && (q.phrases.is_empty() || {
-                        let folded = crate::tokenize::fold_str(&rec.plain);
+                        let folded = crate::tokenize::fold_str(&self.plain_of(rec));
                         q.phrases.iter().all(|ph| folded.contains(ph.as_str()))
                     })
                     && keep(path)
@@ -374,7 +386,7 @@ impl Index {
             .filter_map(|(id, score)| {
                 let path = ft.path_of(id)?.clone();
                 let rec = self.records.get(&path)?;
-                let (snippet, highlights) = snippet(&rec.plain, &terms, SNIPPET_WIDTH);
+                let (snippet, highlights) = snippet(&self.plain_of(rec), &terms, SNIPPET_WIDTH);
                 Some(SearchHit { path, title: rec.title.clone(), score, snippet, highlights })
             })
             .collect()

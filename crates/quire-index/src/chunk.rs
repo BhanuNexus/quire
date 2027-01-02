@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use quire_markdown::{extract, outline};
+use quire_markdown::{Heading, outline, prose};
 use quire_vault::NotePath;
 
 pub const MAX_WORDS: usize = 350;
@@ -24,9 +24,12 @@ pub struct Part {
 }
 
 pub fn parts(src: &str) -> Vec<Part> {
-    let heads = outline(src);
+    parts_under(src, &outline(src))
+}
+
+pub(crate) fn parts_under(src: &str, heads: &[Heading]) -> Vec<Part> {
     let mut bounds: Vec<(usize, Option<String>)> = vec![(0, None)];
-    for h in &heads {
+    for h in heads {
         if h.offset == 0 {
             bounds[0].1 = Some(h.text.clone());
         } else {
@@ -56,16 +59,20 @@ pub fn parts(src: &str) -> Vec<Part> {
 }
 
 pub fn chunk_note(path: &NotePath, src: &str) -> Vec<Chunk> {
+    chunk_under(path, src, &outline(src))
+}
+
+pub(crate) fn chunk_under(path: &NotePath, src: &str, heads: &[Heading]) -> Vec<Chunk> {
     let title = path.stem();
     let mut out = Vec::new();
-    for p in parts(src) {
+    for p in parts_under(src, heads) {
         push(&mut out, path, title, p.heading.as_ref(), src, p.range);
     }
     out
 }
 
 fn push(out: &mut Vec<Chunk>, path: &NotePath, title: &str, heading: Option<&String>, src: &str, range: Range<usize>) {
-    let plain = extract(&src[range.clone()]).plain;
+    let plain = prose(&src[range.clone()]);
     if plain.split_whitespace().count() < MIN_WORDS {
         return;
     }
@@ -87,7 +94,7 @@ fn prose_under_its_title(title: &str, heading: Option<&str>, plain: &str) -> Str
 
 pub fn passage_text(path: &NotePath, heading: Option<&str>, src: &str, range: Range<usize>) -> Option<String> {
     let part = src.get(range)?;
-    Some(prose_under_its_title(path.stem(), heading, &extract(part).plain))
+    Some(prose_under_its_title(path.stem(), heading, &prose(part)))
 }
 
 #[cfg(test)]

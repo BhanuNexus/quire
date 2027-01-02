@@ -17,7 +17,7 @@ use crate::index::SourceLoader;
 use crate::record::NoteRecord;
 use crate::scope::{FitSet, Scope, ScopeKey, ScopeRead, Scopes, Visible};
 use crate::semantic::SemanticIndex;
-use crate::store::{Found, Store, Texts};
+use crate::store::{Found, Segment, Store, Texts};
 
 const SEMANTIC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(700);
 
@@ -556,9 +556,10 @@ fn read_note(vault: &Vault, manifest: Option<&Manifest>, p: &NotePath) -> Option
         return None;
     }
     let bytes = vault.storage().read_bytes(p).ok()?;
+    let hash = FileHash::of(&bytes);
     let hash = match manifest {
-        Some(m) if m.get(p).is_none_or(|r| r.hash != FileHash::of(&bytes)) => m.observed(p, &bytes),
-        _ => FileHash::of(&bytes),
+        Some(m) if m.get(p).is_none_or(|r| r.hash != hash) => m.observed(p, &bytes),
+        _ => hash,
     };
     let text = String::from_utf8_lossy(bytes.strip_prefix(UTF8_BYTE_ORDER_MARK).unwrap_or(&bytes)).into_owned();
     Some((text, hash))
@@ -773,37 +774,38 @@ fn load_cached(
     shared.total.store(if scanned { notes.len() } else { paths.len() }, Ordering::Relaxed);
     shared.indexed.store(0, Ordering::Relaxed);
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).max(1);
-    let found = match store.as_mut() {
-        Some(s) => s.load(&notes, threads),
-        None if scanned => Found { segments: Vec::new(), parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
-        None => Found { segments: Vec::new(), parse: paths, usable: false },
-    };
-    let hashes: HashMap<&NotePath, FileHash> = notes.iter().map(|(p, h)| (p, *h)).collect();
     let mut ix = Index::new();
     ix.set_link_config_without_refresh(link_config);
     let mut texts: Pending = Vec::new();
-    for seg in found.segments {
-        let table: Vec<&str> = seg.table.iter().map(String::as_str).collect();
-        let map = ix.intern_all(&table);
+    let install = |seg: Segment| {
+        let map = ix.intern_all(&seg.table.names());
         let mut ranges = Vec::with_capacity(seg.notes.len());
         for (stored, range) in seg.notes {
-            let p = stored.rec.path.clone();
-            let Some(&hash) = hashes.get(&p) else { continue };
-            let modified = manifest
-                .get(&p)
-                .map(|r| i64::try_from(r.mtime_ns / 1_000_000).unwrap_or(i64::MAX))
-                .filter(|m| *m > 0)
-                .or_else(|| store.as_ref().and_then(|s| s.row_modified(&p)))
-                .unwrap_or(0);
+            ranges.push((stored.rec.path.clone(), range));
             ix.insert_stored(stored, &map, None);
-            ix.set_modified(&p, modified);
-            if let Some(s) = store.as_mut() {
-                s.note(&p, hash, modified);
-            }
             shared.indexed.fetch_add(1, Ordering::Relaxed);
-            ranges.push((p, range));
         }
         texts.push((seg.texts, ranges));
+    };
+    let found = match store.as_mut() {
+        Some(s) => s.load(&notes, threads, install),
+        None if scanned => Found { parse: notes.iter().map(|(p, _)| p.clone()).collect(), usable: false },
+        None => Found { parse: paths, usable: false },
+    };
+    for (p, hash) in &notes {
+        if !ix.contains(p) {
+            continue;
+        }
+        let modified = manifest
+            .get(p)
+            .map(|r| i64::try_from(r.mtime_ns / 1_000_000).unwrap_or(i64::MAX))
+            .filter(|m| *m > 0)
+            .or_else(|| store.as_ref().and_then(|s| s.row_modified(p)))
+            .unwrap_or(0);
+        ix.set_modified(p, modified);
+        if let Some(s) = store.as_mut() {
+            s.note(p, *hash, modified);
+        }
     }
     ix.set_source_loader(Some(loader(&texts)));
     ix.recount();
@@ -1358,16 +1360,24 @@ impl RefitProbe {
 }
 
 fn chunks_of(index: &RwLock<Index>, paths: &[NotePath]) -> Vec<crate::chunk::Chunk> {
-    let mut chunks = Vec::new();
+    let mut all = Vec::new();
+    each_chunks(index, paths, |chunks| all.extend(chunks));
+    all
+}
+
+fn each_chunks(index: &RwLock<Index>, paths: &[NotePath], mut take: impl FnMut(Vec<crate::chunk::Chunk>)) {
     for part in paths.chunks(SEMANTIC_NOTES_PER_LOCK) {
-        let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for p in part {
-            if let Some(s) = ix.source(p) {
-                chunks.extend(crate::chunk::chunk_note(p, s));
+        let mut chunks = Vec::new();
+        {
+            let ix = index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for p in part {
+                if let (Some(rec), Some(s)) = (ix.get(p), ix.source(p)) {
+                    chunks.extend(crate::chunk::chunk_under(p, s, &rec.headings));
+                }
             }
         }
+        take(chunks);
     }
-    chunks
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1382,15 +1392,16 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
         h();
     }
     let paths = index.read().unwrap_or_else(std::sync::PoisonError::into_inner).paths();
-    let chunks = chunks_of(index, &paths);
-    let texts_the_fit_saw = chunks.iter().map(|c| text_hash_where_a_collision_is_harmless(&c.text)).collect();
     let started = std::time::Instant::now();
     if embedder == EmbedderInUse::SetUpAgain {
         let setup = cfg.read().unwrap_or_else(std::sync::PoisonError::into_inner).setup.clone();
         sem.embedder = setup.map(|s| s());
     }
-    let built = match sem.embedder.as_mut() {
-        Some((e, cache)) => match SemanticIndex::try_with_cache(chunks.clone(), Arc::clone(e), cache) {
+    let mut texts_the_fit_saw = std::collections::HashSet::new();
+    let built = if let Some((e, cache)) = sem.embedder.as_mut() {
+        let chunks = chunks_of(index, &paths);
+        texts_the_fit_saw.extend(chunks.iter().map(|c| text_hash_where_a_collision_is_harmless(&c.text)));
+        match SemanticIndex::try_with_cache(chunks.clone(), Arc::clone(e), cache) {
             Ok(ix) => {
                 cfg.write().unwrap_or_else(std::sync::PoisonError::into_inner).last_error = None;
                 ix
@@ -1400,8 +1411,14 @@ fn build_full(index: &RwLock<Index>, cfg: &RwLock<SemanticConfig>, sem: &mut Sem
                 sem.embedder = None;
                 SemanticIndex::fit_lsa(chunks)
             }
-        },
-        None => SemanticIndex::fit_lsa(chunks),
+        }
+    } else {
+        let mut read = crate::semantic::Read::default();
+        each_chunks(index, &paths, |chunks| {
+            texts_the_fit_saw.extend(chunks.iter().map(|c| text_hash_where_a_collision_is_harmless(&c.text)));
+            read.add(chunks);
+        });
+        SemanticIndex::fit_read(read)
     };
     sem.since_fit = 0;
     sem.fitted_at = std::time::Instant::now();

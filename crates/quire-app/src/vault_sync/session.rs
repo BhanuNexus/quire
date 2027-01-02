@@ -4,7 +4,7 @@ use super::journal::{Journal, PackBases};
 use super::{
     Arc, BTreeMap, Deserialize, DeviceSecret, Duration, Engine, FolderTransport, HELD_DELETES, Hardening, HeldDeletes, HttpTransport,
     Instant, KeySet, ObjectStore, Path, PathBuf, Pins, RemoteProfile, RemoteSecret, RemoteTransport, Report, SHARED_STATE_FILE, Serialize,
-    SpaceAdmin, SyncConfig, SyncLock, SyncStatus, Transport, Vault, VaultKey, VaultStore, begin_pass, folder, harden, in_locked_folder,
+    SpaceAdmin, SyncConfig, SyncLock, SyncStatus, Transport, Vault, VaultKey, VaultStore, begin_pass, folder, harden, locked_by_folder,
     runs_shared_lane, scrub_locked_text, secrets, state_file, sync_dir, today, token_name,
 };
 
@@ -467,7 +467,7 @@ impl Session {
     fn save_notes_state(&mut self) -> Result<(), String> {
         scrub_locked_text(&self.store.vault, &mut self.engine.state);
         let vault = self.store.vault.clone();
-        let locked = move |p: &str| in_locked_folder(&vault, p);
+        let locked = locked_by_folder(&vault);
         let committed = self.journal.commit(&self.engine.state, self.verified_at, &locked).map(|_| ());
         self.notices.extend(self.bases.take_notice());
         self.keys_not_saved.take().map_or(Ok(()), Err).and(committed)
