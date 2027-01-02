@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Finding claims that disagree (`docs/design/0.9.md` §C.5 steps 2–3).
-//!
-//! Every claim gets a vector from the active embedder and sits in a
-//! [`ClaimIndex`]. A new claim's candidates are its nearest claims in other
-//! passages that share a subject word and aren't in a note marked as
-//! superseded or expired. A language model judges each pair; judgements are
-//! cached per judge in `.quire/cache/contradict/<judge>.jsonl`, keyed by the
-//! sorted pair of claim ids, so a pair is judged once. Only a
-//! `contradiction` at 0.75 or more, or a `tension` at 0.85 or more, reaches
-//! the Inbox. See docs/formats/claims.md.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,29 +10,21 @@ use serde_json::Value;
 
 use crate::chat::ChatRequest;
 
-/// Candidate cosine with a neural embedder (calibrated, `docs/design/0.9.md` §C.5).
 pub const CANDIDATE_MIN_NEURAL: f32 = 0.55;
-/// … and with the built-in LSA embedder.
 pub const CANDIDATE_MIN_LSA: f32 = 0.35;
-/// Candidates judged per new claim.
 pub const CANDIDATES: usize = 8;
-/// A contradiction this sure reaches the Inbox …
 pub const CONTRADICTION_MIN: f32 = 0.75;
-/// … and a tension this sure.
 pub const TENSION_MIN: f32 = 0.85;
 pub const PROMPT_VERSION: u32 = 1;
 pub const CACHE_DIR: &str = ".quire/cache/contradict";
 
-/// A claim where it lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimRef {
     pub id: String,
     pub text: String,
     pub subject: String,
     pub path: NotePath,
-    /// Byte offset of the claim's passage in the note.
     pub passage: usize,
-    /// Byte range of the claim's span in the note.
     pub span: (usize, usize),
 }
 
@@ -52,7 +34,6 @@ struct Entry {
     vector: Vec<f32>,
 }
 
-/// Claims and their vectors, in memory.
 #[derive(Default)]
 pub struct ClaimIndex {
     entries: Vec<Entry>,
@@ -83,7 +64,6 @@ impl ClaimIndex {
         self.entries.is_empty()
     }
 
-    /// Add a claim with its vector (from the active embedder).
     pub fn add(&mut self, claim: ClaimRef, vector: Vec<f32>) {
         let i = self.entries.len();
         self.by_id.entry(claim.id.clone()).or_default().push(i);
@@ -91,7 +71,6 @@ impl ClaimIndex {
         self.entries.push(Entry { claim, subject, vector: unit(vector) });
     }
 
-    /// Drop every claim of a note (it changed or went away).
     pub fn remove_note(&mut self, path: &NotePath) {
         if !self.entries.iter().any(|e| &e.claim.path == path) {
             return;
@@ -107,21 +86,14 @@ impl ClaimIndex {
         self.entries.iter().map(|e| &e.claim)
     }
 
-    /// Claims of one note.
     pub fn of_note<'a>(&'a self, path: &'a NotePath) -> impl Iterator<Item = &'a ClaimRef> + 'a {
         self.entries.iter().filter(move |e| &e.claim.path == path).map(|e| &e.claim)
     }
 
-    /// The vector stored for a claim id.
     pub fn vector(&self, id: &str) -> Option<&[f32]> {
         self.by_id.get(id).and_then(|v| v.first()).map(|&i| self.entries[i].vector.as_slice())
     }
 
-    /// The nearest claims to `claim`: at least
-    /// `min_cos` similar, in another passage, sharing a subject word, and
-    /// not in an `excluded` note (superseded or past `valid_until`).
-    /// `raw` notes are only ever the other side, never the subject: callers
-    /// don't ask for candidates of a raw claim.
     pub fn candidates(&self, claim: &ClaimRef, vector: &[f32], min_cos: f32, excluded: &HashSet<NotePath>) -> Vec<(&ClaimRef, f32)> {
         let v = unit(vector.to_vec());
         let subject = subject_terms(claim);
@@ -140,18 +112,14 @@ impl ClaimIndex {
     }
 }
 
-/// A claim with what the judge needs to see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgeSide<'a> {
     pub text: &'a str,
-    /// The sentence(s) around the claim in its note.
     pub context: &'a str,
     pub title: &'a str,
-    /// `2026-11-03`, or empty.
     pub modified: &'a str,
 }
 
-/// The judge request for a pair.
 pub fn judge_request(a: &JudgeSide<'_>, b: &JudgeSide<'_>) -> ChatRequest {
     let side = |n: &str, s: &JudgeSide<'_>| {
         format!(
@@ -193,7 +161,6 @@ pub struct Judgement {
 }
 
 impl Judgement {
-    /// Whether this pair belongs in the Inbox, and as what.
     pub fn verdict(&self) -> Option<Relation> {
         match self.relation {
             Relation::Contradiction if self.confidence >= CONTRADICTION_MIN => Some(Relation::Contradiction),
@@ -203,7 +170,6 @@ impl Judgement {
     }
 }
 
-/// The judgement in a model's reply, read leniently.
 pub fn parse_judgement(reply: &str) -> Option<Judgement> {
     let v = crate::json::first_object(reply)?;
     let relation = match v.get("relation")?.as_str()?.trim().to_ascii_lowercase().as_str() {
@@ -223,12 +189,10 @@ pub fn parse_judgement(reply: &str) -> Option<Judgement> {
     Some(Judgement { relation, confidence, why })
 }
 
-/// The cache key of a judge: model and prompt version.
 pub fn judge_key(model: &str) -> String {
     crate::claims::extractor_key(model).replace("@p", &format!("@j{PROMPT_VERSION}p"))
 }
 
-/// The sorted pair of claim ids, so (a, b) and (b, a) are one entry.
 pub fn pair(a: &str, b: &str) -> (String, String) {
     if a <= b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }
 }
@@ -242,7 +206,6 @@ struct Line {
     judgement: Judgement,
 }
 
-/// Judgements of one judge, loaded once and appended to.
 pub struct JudgeCache {
     vault: Vault,
     file: NotePath,

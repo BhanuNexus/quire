@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Natural-language dates: `@today`, `@tomorrow`, `@next friday`, `@in 3 days`,
-//! `@2 weeks ago`, `@dec 25`, `@2026-12-25`.
 
 use quire_base::dates::{self, Date, Span, Weekday, from_monday};
 
@@ -47,7 +45,6 @@ fn number(s: &str) -> Option<i64> {
     })
 }
 
-/// Parse a phrase (without the `@`) relative to `today`.
 pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
     let p = phrase.trim().to_lowercase();
     let words: Vec<&str> = p.split_whitespace().collect();
@@ -61,7 +58,6 @@ pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
             dates::add_days(today, if delta == 0 { 7 } else { delta })
         }
         ["next", w] if weekday(w).is_some() => {
-            // "next friday" = the friday of next week.
             let target = weekday(w)?;
             let monday_next = dates::add_days(today, 7 - from_monday(today.weekday()))?;
             dates::add_days(monday_next, from_monday(target))
@@ -83,14 +79,10 @@ pub fn parse_natural_date(phrase: &str, today: Date) -> Option<Date> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateMatch {
-    /// Char offset of the `@` within the line.
     pub start_char: usize,
     pub date: Date,
 }
 
-/// Find the longest `@phrase` (up to three words) that ends exactly at the end
-/// of `before_caret` and parses as a date. Call this when the user types a
-/// space or presses Enter.
 pub fn trailing_date_phrase(before_caret: &str, today: Date) -> Option<DateMatch> {
     let at = before_caret.rfind('@')?;
     let phrase = &before_caret[at + 1..];
@@ -112,7 +104,7 @@ mod tests {
 
     #[test]
     fn parses_phrases() {
-        let sun = d(2026, 11, 1); // a Sunday
+        let sun = d(2026, 11, 1);
         assert_eq!(parse_natural_date("today", sun), Some(sun));
         assert_eq!(parse_natural_date("Tomorrow", sun), Some(d(2026, 11, 2)));
         assert_eq!(parse_natural_date("friday", sun), Some(d(2026, 11, 6)));

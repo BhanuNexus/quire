@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Which notes may be out of date (`docs/design/0.9.md` §C.6). Deterministic and offline.
-//!
-//! ```text
-//! age      = days since max(last human edit, `reviewed:` date)
-//! half     = `review_every:` | per folder | 180 days
-//! s_age    = clamp(age/half − 1, 0, 1)
-//! s_links  = clamp(½ · Σ over links whose target changed after this note's last edit of min(1, changed/lines), 0, 1)
-//! s_terms  = clamp(0.25 · time-bound phrases, 0, 1)
-//! hard     = 1 if `valid_until` is past or `superseded_by` is set
-//! score    = max(hard, 0.45·s_age + 0.35·s_links + 0.20·s_terms); flagged at 0.6
-//! ```
 
 use quire_base::dates::{self, Date};
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,52 +7,30 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const DEFAULT_HALF_DAYS: u32 = 180;
 pub const FLAG_AT: f32 = 0.6;
 
-/// Why a note looks stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
-    /// Not edited or reviewed for this many days.
-    Age {
-        days: u32,
-    },
-    /// A linked note changed a lot since this one was edited.
-    LinkedChanged {
-        target: String,
-    },
-    /// "currently" (and how often).
-    TimeBound {
-        phrase: String,
-        count: u32,
-    },
-    ValidUntil {
-        date: String,
-    },
-    Superseded {
-        by: String,
-    },
+    Age { days: u32 },
+    LinkedChanged { target: String },
+    TimeBound { phrase: String, count: u32 },
+    ValidUntil { date: String },
+    Superseded { by: String },
 }
 
-/// A link of the note and how much its target changed since the note's last edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkChange {
     pub target: String,
-    /// Lines of the target added or removed since then (0 if it didn't change).
     pub changed_lines: u32,
-    /// The target's length in lines now.
     pub lines: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Input<'a> {
     pub today: Date,
-    /// The last edit by a person (agents' edits don't count).
     pub last_edit: Option<Date>,
-    /// `reviewed:` in front matter.
     pub reviewed: Option<Date>,
-    /// `review_every:` in front matter, or the folder's setting, in days.
     pub half_days: Option<u32>,
     pub valid_until: Option<Date>,
     pub superseded_by: Option<String>,
-    /// The note's prose.
     pub text: &'a str,
     pub links: Vec<LinkChange>,
 }
@@ -76,7 +43,6 @@ pub struct Score {
     pub s_links: f32,
     pub s_terms: f32,
     pub hard: bool,
-    /// The strongest reasons first.
     pub reasons: Vec<Reason>,
 }
 
@@ -86,7 +52,6 @@ impl Score {
     }
 }
 
-/// `90d`, `12w`, `6m`, `1y` or a plain number of days.
 pub fn parse_days(s: &str) -> Option<u32> {
     let s = s.trim().to_ascii_lowercase();
     let (num, unit) = s.find(|c: char| !c.is_ascii_digit()).map_or((s.as_str(), "d"), |i| (&s[..i], s[i..].trim()));
@@ -101,7 +66,6 @@ pub fn parse_days(s: &str) -> Option<u32> {
     (n > 0).then(|| n.saturating_mul(mult))
 }
 
-/// A `YYYY-MM-DD` date (times after it are ignored).
 pub fn parse_date(s: &str) -> Option<Date> {
     dates::parse_ymd_prefix(s.trim())
 }
@@ -124,7 +88,6 @@ const PHRASES: &[&str] = &[
     "next year",
 ];
 
-/// Words that make a sentence present tense, for dated statements.
 const PRESENT: &[&str] = &["am", "are", "has", "have", "is", "remains", "remain", "stays", "uses", "costs", "runs", "lives", "works"];
 
 fn phrase_count(lower: &str, p: &str) -> u32 {
@@ -143,8 +106,6 @@ fn phrase_count(lower: &str, p: &str) -> u32 {
     n
 }
 
-/// Time-bound phrases in `text` with their counts:
-/// the list above, plus a year at least a year ago in a present-tense sentence.
 pub fn time_bound(text: &str, today: Date) -> Vec<(String, u32)> {
     let lower = text.to_lowercase();
     let mut out: Vec<(String, u32)> = PHRASES.iter().map(|p| ((*p).to_string(), phrase_count(&lower, p))).filter(|(_, n)| *n > 0).collect();
@@ -167,7 +128,6 @@ pub fn time_bound(text: &str, today: Date) -> Vec<(String, u32)> {
     out
 }
 
-/// The staleness score of a note.
 pub fn score(input: &Input<'_>) -> Score {
     let mut reasons = Vec::new();
     let since = match (input.last_edit, input.reviewed) {
@@ -183,7 +143,6 @@ pub fn score(input: &Input<'_>) -> Score {
     let phrases = time_bound(input.text, input.today);
     let n_phrases: u32 = phrases.iter().map(|p| p.1).sum();
     let s_terms = (0.25 * n_phrases as f32).clamp(0.0, 1.0);
-    // Reviewed after it expired: the person has seen it (Mark reviewed).
     let expired = input.valid_until.filter(|d| *d < input.today && input.reviewed.is_none_or(|r| r < *d));
     let hard = expired.is_some() || input.superseded_by.is_some();
     if let Some(by) = &input.superseded_by {
@@ -197,7 +156,6 @@ pub fn score(input: &Input<'_>) -> Score {
     }
     let mut changed: Vec<&LinkChange> = input.links.iter().filter(|l| l.changed_lines > 0 && l.lines > 0).collect();
     changed.sort_by(|a, b| (b.changed_lines * a.lines.max(1)).cmp(&(a.changed_lines * b.lines.max(1))));
-    // Only links that changed noticeably are worth naming.
     for l in changed.into_iter().filter(|l| l.changed_lines as f32 / l.lines as f32 >= 0.2).take(3) {
         reasons.push(Reason::LinkedChanged { target: l.target.clone() });
     }
@@ -208,7 +166,6 @@ pub fn score(input: &Input<'_>) -> Score {
     Score { score: if hard { 1.0 } else { soft }, s_age, s_links, s_terms, hard, reasons }
 }
 
-/// The reason in a sentence, for the Inbox.
 pub fn describe(r: &Reason) -> String {
     match r {
         Reason::Age { days } => {
@@ -263,18 +220,15 @@ mod tests {
     fn the_formula() {
         let fresh = score(&input("Ropes are trees."));
         assert!(fresh.score.abs() < 1e-6 && fresh.reasons.is_empty());
-        // 540 days old with a 180-day half life: s_age = 2 → clamped to 1.
         let old = Input { last_edit: Some(d("2025-05-12")), ..input("Ropes are trees.") };
         let s = score(&old);
         assert!((s.s_age - 1.0).abs() < 1e-6);
         assert!((s.score - 0.45).abs() < 1e-6);
         assert_eq!(s.reasons, [Reason::Age { days: 540 }]);
-        // 270 days with review_every: 90d → s_age = 2 → 1; reviewed recently → 0.
         let reviewed = Input { last_edit: Some(d("2026-02-06")), reviewed: Some(d("2026-10-30")), half_days: Some(90), ..input("x") };
         assert!(score(&reviewed).s_age.abs() < 1e-6);
         let half = Input { last_edit: Some(d("2026-02-06")), half_days: Some(180), ..input("x") };
         assert!((score(&half).s_age - 0.5).abs() < 1e-6, "270/180 − 1");
-        // Links: two targets, one fully rewritten, one half: ½·(1 + 0.5) = 0.75.
         let links = Input {
             links: vec![
                 LinkChange { target: "Pricing".into(), changed_lines: 40, lines: 20 },
@@ -286,16 +240,13 @@ mod tests {
         let s = score(&links);
         assert!((s.s_links - 0.75).abs() < 1e-6);
         assert_eq!(s.reasons[0], Reason::LinkedChanged { target: "Pricing".into() });
-        // Terms: "currently" ×3, "as of" ×1 → 4 × 0.25 = 1.
         let terms = input("We currently use X. Currently Y. It is currently Z. As of now, fine.");
         let s = score(&terms);
         assert!((s.s_terms - 1.0).abs() < 1e-6);
         assert!(describe(&s.reasons[0]).contains("“currently” 3 times"), "{:?}", s.reasons);
-        // All three at once: 0.45 + 0.35·0.75 + 0.2 = 0.9125 → flagged.
         let all = Input { last_edit: Some(d("2024-01-01")), ..Input { text: terms.text, ..links } };
         let s = score(&all);
         assert!((s.score - 0.9125).abs() < 1e-4 && s.flagged(FLAG_AT));
-        // Hard rules.
         let gone = Input { valid_until: Some(d("2026-01-01")), ..input("x") };
         assert!((score(&gone).score - 1.0).abs() < 1e-6);
         let sup = Input { superseded_by: Some("[[New]]".into()), ..input("x") };

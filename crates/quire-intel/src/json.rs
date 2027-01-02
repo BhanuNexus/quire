@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reading JSON out of model replies, leniently: models wrap it in prose or
-//! code fences, so take the first value that parses.
 
 use serde_json::Value;
 
-/// The first JSON value starting with `open` (`{` or `[`) that parses.
 fn first(text: &str, open: char) -> Option<Value> {
     let mut from = 0;
     while let Some(i) = text[from..].find(open) {
@@ -19,12 +16,10 @@ fn first(text: &str, open: char) -> Option<Value> {
     None
 }
 
-/// The first JSON object in `text`.
 pub fn first_object(text: &str) -> Option<Value> {
     first(text, '{').filter(Value::is_object)
 }
 
-/// The first JSON array in `text`.
 pub fn first_array(text: &str) -> Option<Vec<Value>> {
     match first(text, '[')? {
         Value::Array(a) => Some(a),

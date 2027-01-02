@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Inline calculator (Heynote / Soulver style).
-//!
-//! * `2 * (3 + 4) =`       → `= 14`
-//! * `rent = 1200`         defines a variable
-//! * `rent * 12 =`         → `= 14,400`
-//! * `ans / 4 =`           uses the previous result
-//! * `20% * 150 =`, `2^10 =`, `sqrt(2) =`, `max(3, 9) =`
-//!
-//! A precedence-climbing parser; anything that doesn't parse completely is
-//! simply not math, so prose with an `=` is left alone.
 
 use std::collections::HashMap;
 
@@ -39,7 +29,6 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
             ' ' | '\t' => i += 1,
             '0'..='9' | '.' => {
                 let st = i;
-                // `,` is a thousands separator only when exactly three digits follow.
                 let thousands = |i: usize| {
                     cs[i] == ','
                         && (1..=3).all(|k| cs.get(i + k).is_some_and(char::is_ascii_digit))
@@ -82,7 +71,7 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
                 out.push(Tok::Comma);
                 i += 1;
             }
-            '$' | '₹' | '€' | '£' => i += 1, // currency symbols are decoration
+            '$' | '₹' | '€' | '£' => i += 1,
             _ => return None,
         }
     }
@@ -215,7 +204,6 @@ fn is_ident(s: &str) -> bool {
     cs.next().is_some_and(|c| c.is_alphabetic() || c == '_') && cs.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// Drop a list or quote marker so `- 2 + 2 =` works inside lists.
 fn strip_marker(line: &str) -> &str {
     let t = line.trim();
     for m in ["- ", "* ", "+ ", "> "] {
@@ -226,7 +214,6 @@ fn strip_marker(line: &str) -> &str {
     t
 }
 
-/// Group thousands with `,` and keep up to 10 significant decimals.
 pub fn format_number(x: f64) -> String {
     if !x.is_finite() {
         return if x.is_nan() {
@@ -260,7 +247,6 @@ impl Calculator {
         Self::default()
     }
 
-    /// Evaluate an expression, without side effects.
     pub fn eval(&self, expr: &str) -> Option<f64> {
         let toks = lex(expr)?;
         if toks.is_empty() {
@@ -271,8 +257,6 @@ impl Calculator {
         (p.pos == toks.len()).then_some(v)
     }
 
-    /// Process one line. Returns the value for lines of the form `expr =`
-    /// or `name = expr` (the latter also defines `name`).
     pub fn line(&mut self, line: &str) -> Option<f64> {
         let t = strip_marker(line);
         if let Some(expr) = t.strip_suffix('=') {
@@ -291,8 +275,6 @@ impl Calculator {
         Some(v)
     }
 
-    /// Feed every line before the caret so variables and `ans` are defined.
-    /// Lines already completed (`expr = 14`) are re-evaluated as `expr =`.
     pub fn prime<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for l in lines {
             let t = strip_marker(l);
@@ -308,7 +290,6 @@ impl Calculator {
         }
     }
 
-    /// Evaluate a trailing-`=` line and return the text to append (`" 14"`).
     pub fn completion_for(&mut self, line: &str) -> Option<String> {
         if !line.trim_end().ends_with('=') {
             return None;

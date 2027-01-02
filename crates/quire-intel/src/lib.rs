@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Intelligence that runs on-device, deterministically, in milliseconds.
-//!
-//! The on-device parts need no network or model download. An
-//! [`llm::LanguageModel`] port adds generative features when the person
-//! configures a provider; the providers (and `embed`) are behind the
-//! `remote-llm` feature, which both apps turn on.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests build fixtures with std directly"))]
 

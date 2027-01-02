@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Extractive summary: pick the most central sentences, keep original order.
-//!
-//! Sentences are scored by the document frequency of their content words
-//! (Luhn-style), normalised by sqrt(length) so long sentences don't win by
-//! size alone, with a small bonus for early sentences.
 
 use std::collections::HashMap;
 
@@ -31,7 +26,6 @@ pub fn summarize(plain: &str, max_sentences: usize) -> Vec<String> {
             let toks: Vec<String> = content_tokens(s).collect();
             let sum: f32 = toks.iter().map(|t| freq[t] - 1.0).sum();
             let position = 1.0 + 0.3 * (1.0 - i as f32 / n);
-            // Headings and fragments rarely make good summary sentences.
             let complete = if s.ends_with(['.', '!', '?', '…']) { 1.0 } else { 0.5 };
             (i, sum / (toks.len().max(1) as f32).sqrt() * position * complete)
         })

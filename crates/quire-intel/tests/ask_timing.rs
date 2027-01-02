@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What `ask` costs to retrieve its passages on 10,000 notes with the
-//! meaning model on (each keyword candidate gets its stored vector). Run by
-//! hand: `cargo test --release -p quire-intel --test ask_timing -- --ignored --nocapture`.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,7 +14,6 @@ use std::time::Instant;
 use quire_index::IndexService;
 use quire_vault::Vault;
 
-/// A note of a few sections of words from a 3,000-word vocabulary, with topics.
 fn note(i: usize) -> String {
     let mut x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut next = |n: u64| {
@@ -60,8 +56,6 @@ fn ask_retrieval_on_ten_thousand_notes() {
     }
     times.sort();
     eprintln!("ask retrieval, {n} notes: median {:?}, p95 {:?}", times[times.len() / 2], times[times.len() * 95 / 100]);
-    // One passage's stored vector: through the note → rows map, and by a scan of every row
-    // (how `vector_of` found it before Fable's review of I2a, S3).
     let places: Vec<(quire_vault::NotePath, usize)> =
         sem.passages().step_by(97).take(200).map(|(_, p)| (p.path.clone(), p.range.start)).collect();
     let t = Instant::now();

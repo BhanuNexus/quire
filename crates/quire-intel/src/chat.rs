@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Chat with tools: the port every model sits behind in 0.9 (cloud
-//! providers, a local server, the on-device engine, and [`ScriptedChat`] in
-//! tests). See `docs/design/0.9.md` §2.5 and §D.4.
-//!
-//! A model streams [`ChatEvent`]s into a sink. The older one-shot
-//! [`LanguageModel`] port stays for the assist features; [`LanguageModelChat`]
-//! adapts any of its providers to [`ChatModel`] (text only, no tools) until
-//! the providers have native tool use and streaming.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +48,6 @@ impl ChatMessage {
         Self { role: Role::Assistant, parts: vec![Part::text(text)] }
     }
 
-    /// The text parts joined (tool calls and results left out).
     pub fn text(&self) -> String {
         self.parts
             .iter()
@@ -69,7 +60,6 @@ impl ChatMessage {
     }
 }
 
-/// A tool the model may call. `input_schema` is a JSON Schema object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDef {
     pub name: String,
@@ -84,12 +74,10 @@ pub struct ChatRequest {
     pub tools: Vec<ToolDef>,
     pub max_tokens: u32,
     pub temperature: f32,
-    /// Ask for a JSON reply (providers that support a JSON mode use it).
     pub json: bool,
 }
 
 impl ChatRequest {
-    /// A single-turn request with no tools.
     pub fn simple(system: impl Into<String>, user: impl Into<String>, max_tokens: u32) -> Self {
         Self {
             system: system.into(),
@@ -121,28 +109,12 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ChatEvent {
-    /// A piece of the reply (streamed providers send many).
-    Text {
-        text: String,
-    },
-    ToolUse {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    Done {
-        stop: StopReason,
-        usage: Usage,
-    },
-    /// The model has read `done` of the prompt's `total` tokens (on-device
-    /// models report this while they read a long prompt).
-    Reading {
-        done: u32,
-        total: u32,
-    },
+    Text { text: String },
+    ToolUse { id: String, name: String, input: Value },
+    Done { stop: StopReason, usage: Usage },
+    Reading { done: u32, total: u32 },
 }
 
-/// Where a model runs, shown in the UI ("cloud", "this computer").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Locality {
@@ -151,7 +123,6 @@ pub enum Locality {
     LocalServer,
 }
 
-/// Shared stop button: set once, seen by every holder.
 #[derive(Debug, Clone, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
 
@@ -169,18 +140,13 @@ impl CancelFlag {
     }
 }
 
-/// A model that chats, optionally with tools.
 pub trait ChatModel: Send + Sync {
     fn name(&self) -> &str;
     fn locality(&self) -> Locality;
     fn supports_tools(&self) -> bool;
-    /// Run one turn, sending events to `sink` as they arrive and ending
-    /// with exactly one `Done`. Returns early with `LlmError::Cancelled`
-    /// when `cancel` is set.
     fn chat(&self, req: &ChatRequest, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError>;
 }
 
-/// Run a turn and collect its text and how it stopped.
 pub fn chat_text(model: &dyn ChatModel, req: &ChatRequest, cancel: &CancelFlag) -> Result<(String, StopReason), LlmError> {
     let mut text = String::new();
     let mut stop = StopReason::EndTurn;
@@ -192,10 +158,6 @@ pub fn chat_text(model: &dyn ChatModel, req: &ChatRequest, cancel: &CancelFlag) 
     Ok((text, stop))
 }
 
-// ------------------------------------------------------------------ test double
-
-/// Replays a script: each `chat` call emits the next turn's events (a
-/// `Done` is added if the turn has none) and records the request.
 #[derive(Debug, Default)]
 pub struct ScriptedChat {
     name: String,
@@ -209,7 +171,6 @@ impl ScriptedChat {
         Self { name: "Scripted".into(), tools: true, turns: Mutex::new(turns.into()), requests: Mutex::default() }
     }
 
-    /// Each turn replies with one text.
     pub fn texts<S: Into<String>>(replies: impl IntoIterator<Item = S>) -> Self {
         Self::new(replies.into_iter().map(|t| vec![ChatEvent::Text { text: t.into() }]).collect())
     }
@@ -220,12 +181,10 @@ impl ScriptedChat {
         self
     }
 
-    /// Every request received so far.
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// Turns not played yet.
     pub fn remaining(&self) -> usize {
         self.turns.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }
@@ -263,10 +222,6 @@ impl ChatModel for ScriptedChat {
     }
 }
 
-// ------------------------------------------------------------------ adapter
-
-/// Any [`LanguageModel`] as a text-only [`ChatModel`]: the conversation is
-/// flattened into one prompt and the reply arrives as one `Text` event.
 pub struct LanguageModelChat {
     inner: Arc<dyn LanguageModel>,
     locality: Locality,
@@ -278,7 +233,6 @@ impl LanguageModelChat {
     }
 }
 
-/// The conversation as one prompt. A single user message is passed as it is.
 fn flatten(messages: &[ChatMessage]) -> String {
     if let [only] = messages
         && only.role == Role::User
@@ -332,8 +286,6 @@ impl ChatModel for LanguageModelChat {
     }
 }
 
-/// Any [`ChatModel`] as a one-shot [`LanguageModel`], for the assist
-/// features (summarize, rewrite…) when the model is the on-device one.
 pub struct ChatLanguageModel {
     inner: Arc<dyn ChatModel>,
 }
@@ -398,7 +350,6 @@ mod tests {
         let m = LanguageModelChat::new(Arc::new(crate::llm::LocalModel), Locality::Device);
         assert!(!m.supports_tools());
         let req = ChatRequest::simple("sys", "x", 10);
-        // The offline model can't answer questions; the error passes through.
         assert!(matches!(chat_text(&m, &req, &CancelFlag::new()), Err(LlmError::Unsupported(_))));
         assert_eq!(flatten(&[ChatMessage::user("hi")]), "hi");
         assert_eq!(flatten(&[ChatMessage::user("hi"), ChatMessage::assistant("yo")]), "User:\nhi\n\nAssistant:\nyo");

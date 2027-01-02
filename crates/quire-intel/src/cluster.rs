@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Evidence clusters for ask-before-tell (`docs/design/0.9.md` §C.4).
-//!
-//! The retrieved passages grouped by meaning, each group named by its most
-//! distinctive words, so the person sees what the notes say before the
-//! answer does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,16 +9,12 @@ use quire_index::tokenize::content_tokens;
 
 use crate::ask::Source;
 
-/// Passages at least this similar (average cosine) end up together.
 pub const MIN_SIM: f32 = 0.5;
-/// Never more groups than this.
 pub const MAX_CLUSTERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cluster {
-    /// Up to three words that set this group apart.
     pub label: Vec<String>,
-    /// Indices into the sources, best-ranked first.
     pub members: Vec<usize>,
 }
 
@@ -41,11 +32,6 @@ fn unit(mut v: Vec<f32>) -> Vec<f32> {
     v
 }
 
-/// Average-linkage agglomerative clustering of unit vectors.
-///
-/// Merges the closest pair while it is at least `min_sim` similar or there
-/// are more than `max` groups. Groups keep their members in input order and
-/// come out ordered by their first member.
 pub fn agglomerate(vectors: &[Vec<f32>], min_sim: f32, max: usize) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = (0..vectors.len()).map(|i| vec![i]).collect();
     let link = |a: &[usize], b: &[usize]| -> f32 {
@@ -74,12 +60,10 @@ pub fn agglomerate(vectors: &[Vec<f32>], min_sim: f32, max: usize) -> Vec<Vec<us
     groups
 }
 
-/// Group the sources of an answer and name each group.
 pub fn evidence_clusters(question: &str, sources: &[Source], semantic: Option<&SemanticIndex>, ix: &Index) -> Vec<Cluster> {
     if sources.is_empty() {
         return Vec::new();
     }
-    // Vectors: the semantic index's, or word counts when there is none.
     let vocab: Vec<String> = {
         let mut v: Vec<String> = sources.iter().flat_map(|s| content_tokens(s.body())).collect::<HashSet<_>>().into_iter().collect();
         v.sort();

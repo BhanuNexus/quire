@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Neural embeddings from any OpenAI-compatible `/v1/embeddings` endpoint.
-//! With Ollama and `nomic-embed-text` this is fully local.
 
 use quire_index::semantic::Embedder;
 
