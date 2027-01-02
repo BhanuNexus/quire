@@ -295,4 +295,12 @@ mod tests {
             assert_eq!(crate::outline(note), e.headings);
         }
     }
+    #[test]
+    fn prose_keeps_text_around_code_and_front_matter_and_joins_wrapped_lines() {
+        let note = "---\ntitle: Hidden\n---\n\nA wrapped\nline.  \nBroken.\n\n```\nhidden\n```\n\nAfter code.\n\nMarked. ^an-id\n\n- [ ] A wrapped\n  task\n";
+        let e = extract(note);
+        assert_eq!(e.plain, "A wrapped line. Broken.\nAfter code.\nMarked.\nA wrapped task\n");
+        assert_eq!(prose(note), e.plain);
+        assert_eq!(e.tasks[0].text, "A wrapped task");
+    }
 }
