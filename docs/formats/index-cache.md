@@ -13,7 +13,7 @@ Owner: index (`quire_index::store`).
 | `r-<16 hex>.seg` | 3, records segment | once; never changed in place |
 
 Each file but the lock is one [cache container](cache-container.md) with
-`format` 4 and `builder` = `quire_index::store::DERIVE_VERSION` (2): the
+`format` 1 and `builder` = `quire_index::store::DERIVE_VERSION` (1): the
 version of what derives a record from a note (`extract`, the tokenizer and
 stemmer, the BM25 weights). A golden test (`crates/quire-index/tests/derive_version.rs`)
 fails when the derivation changes until the version is bumped; any other

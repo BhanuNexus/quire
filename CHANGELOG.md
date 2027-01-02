@@ -4,6 +4,16 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+**Upgrading:** Quire no longer carries code for data made by earlier versions. Your notes, their history and your settings stay; sync has to be set up again.
+- **Sync:** update every device and the server together. Turn sync off on each device, delete the vault's `.quire/sync` folder, and set sync up again as a new vault from one device, then join it from the others. A sync server needs a new database file, and a reverse proxy in front of it must forward `/sync/v1` instead of `/v1`.
+- **On-device AI:** download the engine again when Quire asks.
+- **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
+
+### Changed
+- **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
+- **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
+- A shortcut you set yourself is used exactly as you set it on every platform.
+
 ## [0.15.0] - 2027-01-02
 
 Quire 0.15 shows where each sentence in your notes came from, and helps you take a false one back. Mark a sentence false and Quire finds every sentence written from it, flags them and tells your agents. A shield marks sentences that rest on an outside page nobody has checked, and `quire-cli guard` records and undoes what Claude Code does to a folder of Markdown files. Search finds misspelled words and other forms of a word, large vaults open faster, and the macOS download is about half the size.
@@ -152,7 +162,6 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
   | `append_to_note` | `append` |
   | `replace_in_note` | `str_replace` with `all: true` |
 
-  What differs between each pair is in [docs/agents.md](docs/agents.md#removed-tool-names).
 
 ### Fixed
 - **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.

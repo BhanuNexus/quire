@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::fs::Options;
 
-pub const MAGIC: [u8; 8] = *b"QUIRECA2";
+pub const MAGIC: [u8; 8] = *b"QCACHE01";
 
 const HASH_LEN: usize = 32;
 const RESERVED_FLAGS: std::ops::Range<usize> = 18..22;
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(write(&p, K, 3, 7, b"").unwrap(), Written::Written);
         assert_eq!(read(&p, K, 3, 7).as_deref(), Some(&b""[..]));
         assert_eq!(fs::read(&p).unwrap().len(), HEADER_LEN);
-        assert_eq!(&fs::read(&p).unwrap()[..8], b"QUIRECA2");
+        assert_eq!(&fs::read(&p).unwrap()[..8], b"QCACHE01");
         assert_eq!(names(&dir.path().join("cache")), ["thing"], "no temporary file left");
     }
 

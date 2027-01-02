@@ -7,7 +7,7 @@ Owner: architecture (`quire_base::cache`). The other caches
 
 ```
 offset  size  field      value
-0       8     magic      "QUIRECA2"
+0       8     magic      "QCACHE01"
 8       2     kind       u16, which cache (table below)
 10      4     format     u32, the layout of this cache's body
 14      4     builder    u32, the version of the code that derived the body

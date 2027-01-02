@@ -11,7 +11,7 @@ Review the diff against these questions. For each one that applies, look in the 
 - Do the new bytes depend on what the code read? Then it needs `Storage::write_bytes_if` (compare-and-swap), not read then write.
 - Does a failed listing or read turn into "empty" or "all deleted" anywhere, especially in sync (`crates/quire-sync/src/engine.rs`, `crates/quire-app/src/vault_sync/`)?
 - Do quit, close, Escape and lock keep unsaved text? Look at the close paths of the changed dialog or editor.
-- Persisted format changed? Old data must still load, unknown fields kept, a note in `docs/formats/`, a fixture of the old format in the test.
+- Format, argument or protocol changed? The old one is gone in the same change: send back migrations, old-format readers, aliases and deprecations. Is the format number raised, are unknown fields kept, is `docs/formats/` updated, and does data this build can't read give a clear error instead of reading as empty or deleted?
 
 ## UI (P9)
 - Is there work in `show`/`ui` that grows with the vault (index locks, `exists()`, listing, formatting per cell)? Cache it. The `perf` job checks startup only.

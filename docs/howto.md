@@ -13,7 +13,7 @@ One short section per job: where the code goes, what to register, which test mus
 
 ## Add a setting
 
-- A table in `crates/quire-app/src/settings/<table>.rs`, off or unchanged by default. Keep unknown keys when saving (P3) and rename keys only with a migration in `settings/compat.rs`.
+- A table in `crates/quire-app/src/settings/<table>.rs`, off or unchanged by default. Keep unknown keys when saving (P3).
 - Write the file with the atomic writer (P4): `quire_base::fs::write_atomic` with `Options::STATE` (`Options::SECRET` for keys and tokens).
 - List the keys in `docs/formats/settings.md`. A preference that belongs to one vault goes in `.quire/shared/vault.toml` instead (`docs/formats/vault-prefs.md`).
 - Its tab goes in `SETTINGS_TABS` (`apps/quire-desktop/src/registry.rs`); `layout_check` builds every tab.
@@ -36,19 +36,20 @@ One short section per job: where the code goes, what to register, which test mus
 - Bound every list. Take `limit` with its default and maximum stated in the schema; if the result can exceed `DEFAULT_MAX_TOKENS`, also take `max_tokens` and a cursor (`bounds.rs`).
 - Filter every returned path or title with `common::visible` (hidden folders, deny zones, locked folders). A count or title from a denied note is a leak. `crates/quire-mcp/tests/visibility.rs` calls every read tool of the registry against a vault with hidden notes; a ranked list must rank only visible notes (`retrieve_where`, `*_where` in `quire-index`), not filter after taking the top k.
 - Set the access class: `Annotations::READ`, `WRITE` or `CREATE`; write tools are not listed to read-only clients.
-- Update the lists agents read: `skills/quire/SKILL.md`, `docs/agents.md`, `instructions.rs`. Do not add names to `legacy`, whose names are frozen.
+- Update the lists agents read: `skills/quire/SKILL.md`, `docs/agents.md`, `instructions.rs`.
 
 ## Change a file format
 
-- Old data must still load; keep unknown fields; a reader never rewrites a file of a newer format (P3).
-- Update the note in `docs/formats/`. If there is none (for example `.quire/sync/state.json`), write one.
-- Add a fixture of the old format to the test, and an "Upgrading" line in the changelog when an older device is affected.
+- Change it freely: no migration, no reader for the old shape, no alias for an old name. Raise the format number so that a build with the other shape refuses the file with a clear error, or sets it aside; keep unknown fields and never rewrite a file of a newer format (P3).
+- Update the note in `docs/formats/`. If there is none (for example `.quire/sync/state.d/`), write one.
+- Say in an "Upgrading" line of the changelog what a person has to set up again. Notes themselves always stay readable.
 - Formats do not depend on the edition (P5): the Lite build must read and write the same bytes.
 
 ## Change sync
 
 - Never drop text. Edits beat deletes. A failed listing or read is an error, never a set of deletes (tests: `a_listing_that_lost_a_folder_is_retried_then_refused` in `crates/quire-vault/src/storage.rs` and the held-deletes tests).
 - The wire format is `docs/formats/sync-protocol.md`; the engine is `crates/quire-sync/src/engine.rs` (read `crates/quire-sync/AGENTS.md` first); the app side is `crates/quire-app/src/vault_sync/`.
+- There is one format and no fallback. A change raises the matching number (`PROTOCOL`, `VAULT_FORMAT`, `DATABASE_FORMAT`, `REVISION_VERSION` or the config format), so the other side refuses it and says what to update.
 - State files are written with the atomic writer, not `fs::write`.
 - The randomised folder tests (`crates/quire-sync/tests/folder_sync.rs`) are the guard: 150 seeds by default, `SYNC_SEEDS=<n>` to change. They must pass on Linux, macOS and Windows; do not weaken them to go faster, and do not loop them on a small machine.
 - File names Windows cannot store are handled in `quire_sync::names`.

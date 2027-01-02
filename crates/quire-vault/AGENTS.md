@@ -67,5 +67,5 @@ The rules, the format and the order of each conversion: `docs/formats/locked-fol
 - A new storage operation: a `Storage` method with a default, then `LocalFs`, `MemFs` and `SingleFile`, then the test doubles in
   `lock/tests.rs`, `changes/tests.rs` and `crates/quire-app/src/secure_state/tests.rs`.
 - The Windows retry code (`retry_unlocked`, `replacing_a_file_that_is_open_for_reading`) runs only in CI on Windows.
-- Anything under `.quire/`, or a key file: update `docs/formats/`, and old data stays loadable (P3).
+- Anything under `.quire/`, or a key file: update `docs/formats/`, and raise the format number; no migration (root `AGENTS.md`).
 - Background: `docs/design/0.11-secure.md` (current), `docs/design/0.13.2-store.md` (record: the code wins).

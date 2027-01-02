@@ -84,16 +84,16 @@ F0 is the foundation step, after which its files are frozen).
 | `<config>/session.json` (`positions`) | JSON | [editor-state.md](editor-state.md#sessionjson) | WS-F | written |
 | `.quire/shared/vault.toml` `[sort]`, `[order]`, `[icons]`, `[tags]`, `[git]` | TOML sections | [editor-state.md](editor-state.md#vaulttoml-sections) | WS-F | read and written |
 | `<data_dir>/models/…` (`installed.toml`), the catalog, `cache/vectors-<model>.f16`, `cache/ocr/` | TOML format 1, binary, JSON format 1 | [model-catalog.md](model-catalog.md) | WS-D | written |
-| engine stdio | JSON lines, protocol 2 | [engine-protocol.md](engine-protocol.md) | WS-D | in use |
+| engine stdio | JSON lines, protocol 1 | [engine-protocol.md](engine-protocol.md) | WS-D | in use |
 | `.quire/agent/conversations/<id>.json` | JSON, format 1 | [conversations.md](conversations.md) | WS-D | written |
 | `wiki/index.md` (between `quire:index` markers), `wiki/log.md` | Markdown | [wiki-index-log.md](wiki-index-log.md) | WS-D | written |
 | `<config>/mcp/tokens.json`, `<config>/mcp/consent/<id>.json` | JSON, format 1 | [mcp.md](mcp.md) | WS-B | written |
 | `<config>/vaults/<key>/mrtr.key` | 32 random bytes | [mcp.md](mcp.md#configvaultsvault-keymrtrkey) | WS-B | written |
 | Quire Sync: the server's protocol, sealed revisions, `vault.json`, `.quire/sync/config.json` | protocol 1, vault format 1, config format 1 | [sync-protocol.md](sync-protocol.md) | sync | in use; anything else is refused with what to do |
 | `.quire/cache/**` | rebuildable; formats are private to their job | — | the job's owner | — |
-| the header of the manifest and index files in `.quire/cache/` | binary, `QUIRECA2` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each of them |
-| `.quire/cache/manifest` | cache container, kind 1, format 2 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |
-| `.quire/cache/index/` (`records.idx`, `r-*.seg`, `writer.lock`) | cache container, kinds 2 and 3, format 2 | [index-cache.md](index-cache.md) | 0.14 index | written by the index worker of the one process holding `writer.lock` |
+| the header of the manifest and index files in `.quire/cache/` | binary, `QCACHE01` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each of them |
+| `.quire/cache/manifest` | cache container, kind 1, format 1 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |
+| `.quire/cache/index/` (`records.idx`, `r-*.seg`, `writer.lock`) | cache container, kinds 2 and 3, format 1 | [index-cache.md](index-cache.md) | 0.14 index | written by the index worker of the one process holding `writer.lock` |
 | `.quire/sync/state.d/`: checkpoint, journal, base packs | JSON format 1, JSONL, binary | [sync-state.md](sync-state.md) | sync | written and read |
 | `<folder>/quire-lock.json`, `*.qenc`, `.quire/history/<fnv>/<ms>.md.gz.qenc` | JSON format 1; binary, version 1 | [locked-folders.md](locked-folders.md) | 0.11 security | written (locked folders) |
 | `.quire/shared/locked-folders.json`, `<config>/vaults/<key>/locked-folders.json` | JSON, format 1 | [locked-folders.md](locked-folders.md#remembered-locked-folders) | 0.11 security | written and read |

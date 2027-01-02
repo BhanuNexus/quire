@@ -7,7 +7,7 @@ one scan that reads every file, never a result. Design:
 [../design/0.14-architecture.md](../design/0.14-architecture.md) §2.
 Owner: architecture (`quire_vault::changes`).
 
-The file is one [cache container](cache-container.md): `kind` 1, `format` 2,
+The file is one [cache container](cache-container.md): `kind` 1, `format` 1,
 `builder` 1. The body, all integers little-endian, varints unsigned LEB128:
 
 ```
