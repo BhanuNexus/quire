@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crossbeam_channel::Receiver;
+use quire_ai::catalog::CatalogEntry;
+use quire_ai::readiness::EngineReadiness;
 use quire_intel::chat::CancelFlag;
 use quire_vault::NotePath;
 
@@ -86,14 +88,38 @@ fn host(url: &str) -> &str {
 }
 
 pub fn unavailable_reason(settings: &Settings) -> Option<&'static str> {
+    unavailable_reason_with(settings, crate::ai::installed, crate::ai::engine_readiness)
+}
+
+impl Workspace {
+    pub fn transcription_unavailable_reason(&mut self) -> Option<&'static str> {
+        let engine = self.engine_readiness();
+        let ai = &self.features.ai;
+        unavailable_reason_with(&self.settings, |model| ai.is_here(model), || engine)
+    }
+}
+
+fn unavailable_reason_with(
+    settings: &Settings,
+    is_here: impl FnOnce(&CatalogEntry) -> bool,
+    engine: impl FnOnce() -> EngineReadiness,
+) -> Option<&'static str> {
     match settings.voice.transcribe.as_str() {
         "device" if !settings.ai_local.on_device() => {
             Some("Transcription on this computer is experimental: turn it on in Settings → AI → On this computer → Advanced.")
         }
         "device" => {
             let model = crate::ai::catalog().get(&settings.voice.device_model);
-            (!model.is_some_and(crate::ai::installed) || !crate::ai::engine_installed())
-                .then_some("Download the speech model in Settings → AI → On this computer first.")
+            if !model.is_some_and(is_here) {
+                return Some("Download the speech model in Settings → AI → On this computer first.");
+            }
+            match engine() {
+                EngineReadiness::Ready(_) => None,
+                EngineReadiness::NeverDownloaded => Some("Download the on-device AI engine in Settings → AI → On this computer first."),
+                EngineReadiness::FromAnotherVersion => {
+                    Some("Quire was updated: download the on-device AI engine again in Settings → AI → On this computer first.")
+                }
+            }
         }
         "provider" if settings.ai_provider != "openai" => {
             Some("Transcription through a provider needs an OpenAI-compatible provider in Settings → AI.")

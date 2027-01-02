@@ -34,6 +34,11 @@ are zero based, and a column counts chars.
 - `line_changes` is cut down to the chars that differ, so caret, selection, folds and undo survive a background write, such
   as a timer's. [test] `line_changes_keep_selections_in_changed_lines`
 
+### `diff`
+- The only user of `similar`: its functions are generic, so each crate that calls them compiles a copy of every algorithm.
+  Items become numbers and only Myers is compiled. The result is that of `TextDiff::from_lines`.
+  [test] `a_line_diff_is_the_one_similar_makes_on_random_texts_of_every_size_it_treats_differently`
+
 ## `vim` (design: `docs/design/0.9.md` §F.1)
 - `VimState` is a pure state machine: the same keys on the same buffer give the same `Outcome`, and it never edits the
   document. A command gives at most one `Transaction`, so it is one undo step.

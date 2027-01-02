@@ -172,7 +172,7 @@ impl OnboardingOverlay {
                             res.then = Some(Overlay::Settings(Box::new(crate::dialogs::SettingsState::feature_tab("ai"))));
                         }
                         Some(Choice::Device) => {
-                            res.then = Some(Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::from_onboarding())));
+                            res.then = Some(Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::from_onboarding(ws))));
                         }
                         None => {}
                     }

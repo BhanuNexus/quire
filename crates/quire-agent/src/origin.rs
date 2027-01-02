@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use base64::Engine as _;
+use quire_text::diff::{DiffTag, diff_items};
 use serde::{Deserialize, Serialize};
-use similar::DiffTag;
 
 use crate::actor::{SourceRef, Trust};
 use crate::statement::{BULK_PREFIX_BYTES, Statement, StatementId, statements, words};
@@ -230,11 +230,12 @@ fn replaced_parts<'a>(old: &'a [Statement], new: &'a [Statement]) -> Vec<Replace
     let ids = |v: &'a [Statement]| v.iter().map(|s| &s.id).collect::<Vec<_>>();
     let (old_ids, new_ids) = (ids(old), ids(new));
     let (still_there, there_before): (HashSet<_>, HashSet<_>) = (new_ids.iter().copied().collect(), old_ids.iter().copied().collect());
+    let as_text = |ids: &[&'a StatementId]| ids.iter().map(|id| id.as_str()).collect::<Vec<_>>();
     let part = |o: Range<usize>, n: Range<usize>| Replaced {
         old: old[o].iter().filter(|s| !still_there.contains(&s.id)).collect(),
         new: new[n].iter().filter(|s| !there_before.contains(&s.id)).collect(),
     };
-    similar::capture_diff_slices(similar::Algorithm::Myers, &old_ids, &new_ids)
+    diff_items(&as_text(&old_ids), &as_text(&new_ids))
         .iter()
         .filter(|op| op.tag() != DiffTag::Equal)
         .map(|op| part(op.old_range(), op.new_range()))

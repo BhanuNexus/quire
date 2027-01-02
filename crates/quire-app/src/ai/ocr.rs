@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use quire_ai::engine::Engine;
 use quire_ai::local::{LocalOcr, LocalSetup, ocr_cache_path, ocr_text, read_ocr_cache, write_ocr_cache};
+use quire_ai::readiness::EngineReadiness;
 use quire_index::attach::{AttachmentKind, AttachmentText, TextSource};
 use quire_intel::chat::CancelFlag;
 use quire_vault::{NotePath, VaultEvent};
@@ -43,18 +45,59 @@ const PAGES_AHEAD: usize = 4;
 const FAILURES_BEFORE_A_REST: u32 = 3;
 const REST_AFTER_FAILURES: Duration = Duration::from_mins(10);
 const EMPTY_QUEUE_WAIT: Duration = Duration::from_secs(5);
+const WAIT_FOR_THE_ENGINE: Duration = Duration::from_secs(5);
 
 fn wants(p: &NotePath) -> bool {
     let s = p.as_str().to_ascii_lowercase();
     crate::attach::is_image(&s) && !std::path::Path::new(&s).extension().is_some_and(|x| x.eq_ignore_ascii_case("svg"))
 }
 
-fn enabled(ws: &Workspace) -> bool {
-    let a = &ws.settings.ai_local;
-    a.ocr_on()
-        && super::catalog().of(quire_ai::catalog::Purpose::Ocr).next().is_some_and(super::installed)
-        && super::engine_installed()
-        && ws.vault_root().is_some()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanReading {
+    Reads,
+    TurnedOff,
+    NeedsModel,
+    NeedsEngine(EngineReadiness),
+}
+
+impl ScanReading {
+    fn of(is_on: bool, model_is_here: bool, engine: EngineReadiness) -> Self {
+        match (is_on, model_is_here) {
+            (false, _) => Self::TurnedOff,
+            (true, false) => Self::NeedsModel,
+            (true, true) if engine.is_ready() => Self::Reads,
+            (true, true) => Self::NeedsEngine(engine),
+        }
+    }
+
+    pub const fn words_for_a_page(self) -> &'static str {
+        match self {
+            Self::Reads => "(a scanned page: its text appears here once Quire has read it)",
+            Self::TurnedOff => "(a scanned page: Quire doesn't read its text, because reading text in pictures is off. See Settings → AI.)",
+            Self::NeedsModel => {
+                "(a scanned page: Quire can't read its text until you download “Text in images and scanned PDFs” in Settings → AI)"
+            }
+            Self::NeedsEngine(EngineReadiness::FromAnotherVersion) => {
+                "(a scanned page: Quire was updated and can't read its text until you download the on-device AI engine again in Settings → AI)"
+            }
+            Self::NeedsEngine(_) => {
+                "(a scanned page: Quire can't read its text until you download the on-device AI engine in Settings → AI)"
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub fn scan_reading(&mut self) -> ScanReading {
+        let Some(model) = super::catalog().of(quire_ai::catalog::Purpose::Ocr).next() else { return ScanReading::TurnedOff };
+        let is_on = self.settings.ai_local.ocr_on();
+        let here = self.features.ai.files_here();
+        ScanReading::of(is_on, here.of(&model.id).installed, here.engine)
+    }
+}
+
+fn enabled(ws: &mut Workspace) -> bool {
+    ws.settings.ai_local.ocr_on() && ws.vault_root().is_some() && !ws.deferred_start && ws.scan_reading() == ScanReading::Reads
 }
 
 pub(crate) fn tick(ws: &mut Workspace) {
@@ -85,10 +128,12 @@ pub(crate) fn tick(ws: &mut Workspace) {
             return;
         };
         ws.features.ai.ocr.running = true;
+        let engine = super::engine(&ws.settings);
         let job = OcrJob {
             queue: Arc::clone(&ws.features.ai.ocr.queue),
             pages: ws.features.ai.ocr.pages_tx.clone(),
-            ocr: LocalOcr::new(super::engine(&ws.settings), &entry, &setup),
+            ocr: LocalOcr::new(engine.clone(), &entry, &setup),
+            engine,
             model: entry.id.clone(),
             root,
             _setup: setup,
@@ -120,6 +165,7 @@ struct OcrJob {
     queue: Queue,
     pages: Sender<(OcrRequest, String)>,
     ocr: LocalOcr,
+    engine: Engine,
     model: String,
     root: PathBuf,
     _setup: LocalSetup,
@@ -137,6 +183,9 @@ impl Job for OcrJob {
     }
 
     fn step(&mut self, cx: &JobCx) -> Step {
+        if !self.engine.is_installed() {
+            return Step::Idle(WAIT_FOR_THE_ENGINE);
+        }
         let Some(item) = lock(&self.queue).pop_front() else { return Step::Idle(EMPTY_QUEUE_WAIT) };
         let cancel = CancelFlag::new();
         let path = match item {
@@ -194,5 +243,25 @@ impl OcrJob {
             return Step::Idle(REST_AFTER_FAILURES);
         }
         Step::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scanned_page_promises_its_text_only_when_it_can_be_read() {
+        let ready = EngineReadiness::Ready(quire_ai::engine::EngineSource::Downloaded);
+        assert_eq!(ScanReading::of(true, true, ready), ScanReading::Reads);
+        for (on, model, engine) in [
+            (false, true, ready),
+            (true, false, ready),
+            (true, true, EngineReadiness::NeverDownloaded),
+            (true, true, EngineReadiness::FromAnotherVersion),
+        ] {
+            let words = ScanReading::of(on, model, engine).words_for_a_page();
+            assert!(!words.contains("appears here") && words.contains("Settings → AI"), "{words}");
+        }
     }
 }

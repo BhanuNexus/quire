@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use axum::http::{Method, StatusCode, header};
 use quire_app::index::Index;
+use quire_app::text::diff::{ChangeTag, LineDiff};
 use quire_app::vault::{ContentHash, NotePath};
 use serde_json::json;
 
@@ -851,23 +852,19 @@ Your changes and the other ones don't overlap, so both are combined below. Nothi
             out.push_str(
                 "<h2>What differs</h2><p class=\"muted\">Lines only in the saved version are marked −, lines only in yours +.</p><pre class=\"diff\">",
             );
-            let diff = similar::TextDiff::from_lines(current, mine);
-            for (i, group) in diff.grouped_ops(2).iter().enumerate() {
+            let diff = LineDiff::between(current, mine);
+            for (i, group) in diff.hunks(2).iter().enumerate() {
                 if i > 0 {
                     out.push_str("<span class=\"gap\">⋯</span>\n");
                 }
                 for op in group {
-                    for change in diff.iter_changes(op) {
-                        let (class, sign) = match change.tag() {
-                            similar::ChangeTag::Delete => ("del", "−"),
-                            similar::ChangeTag::Insert => ("ins", "+"),
-                            similar::ChangeTag::Equal => ("eq", " "),
+                    for (tag, line) in diff.lines_of(op) {
+                        let (class, sign) = match tag {
+                            ChangeTag::Delete => ("del", "−"),
+                            ChangeTag::Insert => ("ins", "+"),
+                            ChangeTag::Equal => ("eq", " "),
                         };
-                        let _ = writeln!(
-                            out,
-                            "<span class=\"{class}\">{sign} {}</span>",
-                            esc(change.as_str().unwrap_or_default().trim_end_matches('\n'))
-                        );
+                        let _ = writeln!(out, "<span class=\"{class}\">{sign} {}</span>", esc(line.trim_end_matches('\n')));
                     }
                 }
             }

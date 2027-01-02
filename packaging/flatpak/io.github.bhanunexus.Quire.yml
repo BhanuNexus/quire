@@ -23,6 +23,8 @@ modules:
       env:
         CARGO_HOME: /run/build/quire/cargo
         CARGO_NET_OFFLINE: "true"
+        CARGO_PROFILE_RELEASE_LTO: fat
+        RUSTFLAGS: -C link-arg=-Wl,-z,pack-relative-relocs
     build-commands:
       - rustc --version
       - cargo --offline fetch --locked --manifest-path Cargo.toml --verbose

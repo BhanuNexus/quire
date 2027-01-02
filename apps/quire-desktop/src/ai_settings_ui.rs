@@ -63,9 +63,10 @@ fn experimental_switch(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
 }
 
 fn device_off(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette, out: &mut PanelOut) {
+    let engine_is_ready = ws.engine_readiness().is_ready();
     let (text, can) = s
         .off
-        .get_or_insert_with(|| ai::pack::off_text(&ai::pack::offer(catalog(), quire_app::onboarding::memory_gb(), ai::engine_installed())))
+        .get_or_insert_with(|| ai::pack::off_text(&ai::pack::offer(catalog(), quire_app::onboarding::memory_gb(), engine_is_ready)))
         .clone();
     ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.text)).wrap());
     ui.add_space(space::TIGHT);
@@ -223,7 +224,7 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
     let state = ws.model_state(id);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(entry.display_name()).color(pal.strong));
-        let bundled = entry.purpose == ai::Purpose::Engine && ai::engine_source() == Some(ai::EngineSource::Bundled);
+        let bundled = id == ai::ENGINE_ID && ws.engine_readiness() == ai::EngineReadiness::Ready(ai::EngineSource::Bundled);
         if !bundled {
             ui.label(RichText::new(size_text(id)).size(font::SMALL).color(pal.muted));
         }
@@ -242,6 +243,12 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
         }
         ModelState::NotInstalled => {
             ui.label(RichText::new("Not installed").color(pal.muted));
+            if ui.button("Download").clicked() {
+                ws.ai_download(id);
+            }
+        }
+        ModelState::FromAnotherVersion => {
+            ui.label(RichText::new("From another version of Quire").color(pal.warn));
             if ui.button("Download").clicked() {
                 ws.ai_download(id);
             }
@@ -289,7 +296,10 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
         }
         ModelState::Ready => {
             ui.label(RichText::new("✓ Ready").color(pal.accent));
-            let source = if id == ai::ENGINE_ID { ai::engine_source() } else { None };
+            let source = match ws.engine_readiness() {
+                ai::EngineReadiness::Ready(source) if id == ai::ENGINE_ID => Some(source),
+                _ => None,
+            };
             if source == Some(ai::EngineSource::Bundled) {
                 ui.label(RichText::new("· Included with Quire").size(font::SMALL).color(pal.muted));
             } else if source == Some(ai::EngineSource::Override) {
@@ -308,8 +318,8 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
             }
         }
         ModelState::Failed(e) => {
-            ui.label(RichText::new("Error").color(pal.danger)).on_hover_text(e);
-            ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).truncate());
+            ui.label(RichText::new("Error").color(pal.danger));
+            ui.add(egui::Label::new(RichText::new(e).size(font::SMALL).color(pal.danger)).wrap());
             if ui.button("Retry").clicked() {
                 ws.ai_download(id);
             }
@@ -333,7 +343,7 @@ fn capability_frame(ui: &mut egui::Ui, pal: &Palette, on: bool, add: impl FnOnce
 }
 
 fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette) {
-    ui.label(RichText::new("Small models that run here, in a separate engine process. They download once (from Hugging Face; the engine from Quire's GitHub releases), are checked against hashes built into Quire, and then work offline.").size(font::SMALL).color(pal.muted));
+    ui.label(RichText::new("Small models that run here, in a separate engine process. The models download once from Hugging Face; the engine comes from Quire's GitHub releases, one for each version of Quire. All are checked against hashes built into Quire, and then work offline.").size(font::SMALL).color(pal.muted));
     ui.add_space(space::SNUG);
     let on = ws.settings.ai_local.embeddings;
     capability_frame(ui, pal, on, |ui| {
@@ -403,6 +413,9 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
     });
     capability_frame(ui, pal, false, |ui| {
         ui.label(RichText::new("Engine").strong());
+        if let Some(need) = ws.engine_need() {
+            ui.add(egui::Label::new(RichText::new(need.words()).size(font::SMALL).color(pal.warn)).wrap());
+        }
         model_row(ui, ws, s, pal, "engine");
         engine_status(ui, ws, pal);
     });
@@ -530,7 +543,7 @@ fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pale
         }
         _ => {}
     }
-    if let Some(why) = quire_app::voice::unavailable_reason(&ws.settings) {
+    if let Some(why) = ws.transcription_unavailable_reason() {
         ui.add(egui::Label::new(RichText::new(why).size(font::SMALL).color(pal.warn)).wrap());
     }
     if !ws.settings.voice.transcribe.is_empty() {
@@ -572,7 +585,7 @@ fn engine_status(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
 
 fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut PanelOut) {
     let has_provider = ws.trust_chat().is_some_and(|c| c.locality() != quire_app::intel::chat::Locality::Device);
-    let has_device = ai::device_chat(&ws.settings).is_some();
+    let has_device = ws.can_write_on_this_computer();
     let agent_tab = format!("Show the Agent tab{}", crate::commands_ui::keys_paren(ws, Command::ToggleAgentPanel));
     field(ui, pal, "Agent panel", |ui| {
         ui.checkbox(&mut ws.settings.agent_panel.enabled, agent_tab);

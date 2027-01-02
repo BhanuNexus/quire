@@ -348,9 +348,12 @@ mod tests {
         assert_eq!(list.len(), 1);
         let p = agent.proposal(&list[0].id).unwrap();
         let new_text = p.changes.iter().find_map(|c| c.new_text.clone()).expect("an edit");
-        let diff = similar::TextDiff::from_lines(BOARD, &new_text);
-        let changed: Vec<String> =
-            diff.iter_all_changes().filter(|c| c.tag() != similar::ChangeTag::Equal).map(|c| c.value().trim().to_string()).collect();
+        let diff = quire_app::text::diff::LineDiff::between(BOARD, &new_text);
+        let changed: Vec<String> = diff
+            .all_lines()
+            .filter(|(tag, _)| *tag != quire_app::text::diff::ChangeTag::Equal)
+            .map(|(_, line)| line.trim().to_string())
+            .collect();
         assert_eq!(changed.len(), 3, "one node a line, so the hunks are whole nodes: {changed:?}");
         assert!(changed.iter().all(|l| l.starts_with("{\"id\":")), "{changed:?}");
     }

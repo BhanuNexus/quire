@@ -35,7 +35,9 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         let busy = ws.docs().iter().any(|d| d.path.as_ref().is_some_and(|p| p.as_str() == wiki::INDEX) && d.is_dirty());
         h.set_index_open_dirty(busy);
     }
-    ws.ai_tick()
+    let downloads_changed = ws.ai_tick();
+    crate::ai::engine_need::tick(ws);
+    downloads_changed
 }
 
 pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {

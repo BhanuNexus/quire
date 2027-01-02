@@ -131,6 +131,9 @@ jobs:
           echo "$(sha "dist/quire-ai-engine-$TARGET.gz") $size $(sha "$bin")" > "pins/engine.sha256.$TARGET"
           cat "pins/engine.sha256.$TARGET"
           packaging/check-size.sh "dist/quire-ai-engine-$TARGET.gz" engine
+      - name: The engine needs no Visual C++ runtime, which a new Windows lacks
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: packaging/windows/check-no-runtime-needed.sh "target/$TARGET/release/quire-ai-engine.exe"
       - name: Smoke-test the engine
         if: matrix.target != 'x86_64-apple-darwin'
         run: |
@@ -181,16 +184,9 @@ jobs:
           path: crates/quire-ai
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.edition == 'full'
         with:
           name: quire-engine-${{ matrix.arch }}-unknown-linux-gnu
           path: ${{ runner.temp }}/engine
-      - name: Unpack the engine to bundle (full edition)
-        if: matrix.edition == 'full'
-        run: |
-          engine="$(packaging/unpack-engine.sh "$RUNNER_TEMP/engine/quire-ai-engine-$ARCH-unknown-linux-gnu.gz" \
-            "$ARCH-unknown-linux-gnu" "$RUNNER_TEMP/engine/quire-ai-engine")"
-          echo "ENGINE_BIN=$engine" >> "$GITHUB_ENV"
       - name: ALSA headers (the full edition records voice notes through cpal)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Install the pinned toolchain
@@ -222,32 +218,22 @@ jobs:
             server=("$RUNNER_TEMP"/quire-sync-server-*-linux-x86_64)
             "${server[0]}/quire-sync-server" --version
           fi
-      - name: The full edition includes the engine and refuses a changed one, Quire Lite has none
+      - name: No package carries the AI engine; the built app takes this version's download and refuses a changed one
         run: |
-          dpkg-deb -c dist/Quire-*-linux-"$DEB_ARCH".deb > "$RUNNER_TEMP/deb.txt"
-          tar -tJf dist/Quire-*-linux-"$ARCH".tar.xz > "$RUNNER_TEMP/tar.txt"
           appimage=(dist/Quire-*-linux-"$ARCH".AppImage)
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/${appimage[0]}" --appimage-extract > /dev/null)
-          appdir="$RUNNER_TEMP/squashfs-root"
-          tardir="$(echo "$RUNNER_TEMP"/Quire-*-linux-"$ARCH")"
-          if [ "$EDITION" = full ]; then
-            grep -q ' \./usr/bin/quire-ai-engine$' "$RUNNER_TEMP/deb.txt"
-            grep -q '^Quire-[^/]*/quire-ai-engine$' "$RUNNER_TEMP/tar.txt"
-            for engine in /usr/bin/quire-ai-engine "$tardir/quire-ai-engine" "$appdir/usr/bin/quire-ai-engine"; do
-              "$engine" --version
-            done
-            export QUIRE_EXPERIMENTAL_ON_DEVICE=1
-            quire-cli ai engine | tee "$RUNNER_TEMP/engine.txt"
-            grep -q '^/usr/bin/quire-ai-engine ' "$RUNNER_TEMP/engine.txt"
-            "$tardir/quire-cli" ai engine
-            printf x >> "$tardir/quire-ai-engine"
-            if "$tardir/quire-cli" ai engine 2> "$RUNNER_TEMP/refused.txt"; then exit 1; fi
-            grep -q "Reinstall Quire" "$RUNNER_TEMP/refused.txt"
-          else
-            if grep -q quire-ai-engine "$RUNNER_TEMP/deb.txt" "$RUNNER_TEMP/tar.txt"; then exit 1; fi
-            test ! -e /usr/bin/quire-ai-engine
-            test ! -e "$appdir/usr/bin/quire-ai-engine"
-          fi
+          test ! -e "$RUNNER_TEMP/squashfs-root/usr/bin/quire-ai-engine"
+          test ! -e /usr/bin/quire-ai-engine
+          extracted=("$RUNNER_TEMP"/Quire-*-linux-"$ARCH")
+          test ! -e "${extracted[0]}/quire-ai-engine"
+          export QUIRE_EXPERIMENTAL_ON_DEVICE=1
+          quire-cli ai install "$RUNNER_TEMP/engine/quire-ai-engine-$ARCH-unknown-linux-gnu.gz"
+          quire-cli ai engine | tee "$RUNNER_TEMP/engine.txt"
+          installed="$(find "$HOME" -path '*/engine/quire-ai-engine' -type f)"
+          test -n "$installed"
+          printf x >> "$installed"
+          if quire-cli ai engine 2> "$RUNNER_TEMP/refused.txt"; then exit 1; fi
+          grep -q "won't run it" "$RUNNER_TEMP/refused.txt"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.IS_RELEASE == 'true'
         with:
@@ -295,23 +281,6 @@ jobs:
           pattern: pins-*
           path: crates/quire-ai
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.edition == 'full'
-        with:
-          pattern: quire-engine-*-apple-darwin
-          path: ${{ runner.temp }}/engine
-          merge-multiple: true
-      - name: Unpack the engines and make the universal one to bundle (full edition)
-        if: matrix.edition == 'full'
-        run: |
-          for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            packaging/unpack-engine.sh "$RUNNER_TEMP/engine/quire-ai-engine-$t.gz" "$t" "$RUNNER_TEMP/engine/$t/quire-ai-engine"
-          done
-          lipo -create -output "$RUNNER_TEMP/engine/quire-ai-engine" \
-            "$RUNNER_TEMP/engine/aarch64-apple-darwin/quire-ai-engine" "$RUNNER_TEMP/engine/x86_64-apple-darwin/quire-ai-engine"
-          lipo -info "$RUNNER_TEMP/engine/quire-ai-engine"
-          "$RUNNER_TEMP/engine/quire-ai-engine" --version
-          echo "ENGINE_BIN=$RUNNER_TEMP/engine/quire-ai-engine" >> "$GITHUB_ENV"
       - name: Install the pinned toolchain and targets
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -328,24 +297,27 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" build.keychain
           rm "$RUNNER_TEMP/cert.p12"
-      - run: packaging/macos/package.sh
+      - name: Build the Apple Silicon and Intel disk images
+        run: |
+          ARCH=arm64 packaging/macos/package.sh
+          ARCH=x86_64 packaging/macos/package.sh
+      - name: Each app is built for its own chip and nothing else
+        run: |
+          test "$(lipo -archs dist/Quire*-macos-apple-silicon/Quire.app/Contents/MacOS/quire)" = arm64
+          test "$(lipo -archs dist/Quire*-macos-intel/Quire.app/Contents/MacOS/quire)" = x86_64
+          apple_silicon=(dist/Quire*-macos-apple-silicon/Quire.app/Contents/MacOS)
+          "${apple_silicon[0]}/quire-cli" --version
       - name: The app isn't offered for .md files in Finder (until the open-file event is handled)
         run: |
-          plutil -p dist/Quire.app/Contents/Info.plist > "$RUNNER_TEMP/plist.txt"
+          plutil -p dist/Quire*-macos-apple-silicon/Quire.app/Contents/Info.plist > "$RUNNER_TEMP/plist.txt"
           if grep -q -e CFBundleDocumentTypes -e UTImportedTypeDeclarations "$RUNNER_TEMP/plist.txt"; then
             echo "::error::Info.plist lists document types; Finder would offer Quire for .md and fail to open the file"
             exit 1
           fi
-      - name: The full edition includes the engine, Quire Lite doesn't
+      - name: No app carries the AI engine, which downloads when on-device AI is turned on
         run: |
-          engine=dist/Quire.app/Contents/MacOS/quire-ai-engine
-          if [ "$EDITION" = full ]; then
-            lipo "$engine" -verify_arch arm64 x86_64
-            "$engine" --version
-            QUIRE_EXPERIMENTAL_ON_DEVICE=1 dist/Quire.app/Contents/MacOS/quire-cli ai engine
-          else
-            test ! -e "$engine"
-          fi
+          find dist -name quire-ai-engine > "$RUNNER_TEMP/engines.txt"
+          test ! -s "$RUNNER_TEMP/engines.txt"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.IS_RELEASE == 'true'
         with:
@@ -384,17 +356,6 @@ jobs:
           pattern: pins-*
           path: crates/quire-ai
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.edition == 'full'
-        with:
-          name: quire-engine-x86_64-pc-windows-msvc
-          path: ${{ runner.temp }}/engine
-      - name: Unpack the engine to bundle (full edition)
-        if: matrix.edition == 'full'
-        run: |
-          engine="$(packaging/unpack-engine.sh "$RUNNER_TEMP/engine/quire-ai-engine-x86_64-pc-windows-msvc.gz" \
-            x86_64-pc-windows-msvc "$RUNNER_TEMP/engine/quire-ai-engine.exe")"
-          echo "ENGINE_BIN=$engine" >> "$GITHUB_ENV"
       - name: Install the pinned toolchain and target
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -413,17 +374,14 @@ jobs:
           echo "WINDOWS_CERT_PFX=$(cygpath -w "$RUNNER_TEMP/cert.pfx")" >> "$GITHUB_ENV"
           echo "WINDOWS_CERT_PASSWORD=$WINDOWS_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
       - run: packaging/windows/package.sh msvc
-      - name: The full edition includes the engine, Quire Lite doesn't
+      - name: No package carries the AI engine, and both programs start
         run: |
           python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" dist/*-portable.zip | tr -d "\r" > "$RUNNER_TEMP/zip.txt"
           cat "$RUNNER_TEMP/zip.txt"
-          if [ "$EDITION" = full ]; then
-            grep -qx 'quire-ai-engine\.exe' "$RUNNER_TEMP/zip.txt"
-            dist/windows-stage/quire-ai-engine.exe --version
-            QUIRE_EXPERIMENTAL_ON_DEVICE=1 dist/windows-stage/quire-cli.exe ai engine
-          elif grep -q quire-ai-engine "$RUNNER_TEMP/zip.txt"; then
-            exit 1
-          fi
+          if grep -q quire-ai-engine "$RUNNER_TEMP/zip.txt"; then exit 1; fi
+          dist/windows-stage/quire-cli.exe --version
+      - name: The programs need no Visual C++ runtime, which a new Windows lacks
+        run: packaging/windows/check-no-runtime-needed.sh dist/windows-stage/*.exe
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.IS_RELEASE == 'true'
         with:

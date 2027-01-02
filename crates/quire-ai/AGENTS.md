@@ -28,6 +28,10 @@ Design: `docs/design/0.9.md` §D, `docs/design/0.14-local-ai.md`. Formats: `docs
 - `LocalSetup::verify_files` is on in the app. Turn it off only for test engines whose models are not files. [review only]
 
 ## Downloads
+- The engine is pinned to one version of Quire, so after an update the one on disk is not ready (`EngineReadiness`) and
+  downloading it again replaces it. [test] `downloading_the_engine_again_replaces_the_one_from_another_version`
+- A download that fails for want of a network says so without the system's error text, which stays in `cause`.
+  [test] `a_download_while_offline_says_so_in_plain_words`
 - A 404 or 410 is not retried: the remedy is a release with a new pin. [test] `a_file_gone_at_its_source_stops_at_once_with_one_message`
 - A 416 means the server thinks the part is complete; the hash check decides.
 - The time limit grows with the file's size, so a server that trickles a byte now and then is given up on too. What

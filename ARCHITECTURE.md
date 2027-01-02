@@ -112,7 +112,7 @@ The layers (and the order of rows) go from the bottom up. The drawing in §2 is 
 |---|---|---|---|---|
 | 0 | `quire-base` | `crates/quire-base` | shared helpers every crate may use: atomic file writer, random bytes, path rules, HTTP client builder (the `net` feature), encodings, hashes, dates | none |
 | 1 | `quire-canvas` | `crates/quire-canvas` | JSON Canvas model and serializer, ink SVG, Excalidraw | none |
-| 1 | `quire-text` | `crates/quire-text` | rope buffer, changes, transactions, undo tree (no I/O) | none |
+| 1 | `quire-text` | `crates/quire-text` | rope buffer, changes, transactions, undo tree, line diffs (no I/O) | none |
 | 1 | `quire-typeset` | `crates/quire-typeset` | math, Mermaid and PDF export through Typst (the full edition only) | quire-base |
 | 2 | `quire-markdown` | `crates/quire-markdown` | Markdown syntax, front matter, extraction, rendering, smart edits | quire-base, quire-text |
 | 3 | `quire-plan` | `crates/quire-plan` | tasks, recurrence, agenda, reminders, periodic notes, flashcards | quire-base, quire-markdown |
@@ -122,7 +122,7 @@ The layers (and the order of rows) go from the bottom up. The drawing in §2 is 
 | 4 | `quire-index` | `crates/quire-index` | full-text, fuzzy and semantic search, link graph (actor thread) | quire-base, quire-markdown, quire-plan, quire-vault |
 | 4 | `quire-pdf` | `crates/quire-pdf` | PDF text with positions, page rendering, annotation notes | quire-base, quire-markdown, quire-vault |
 | 4 | `quire-spell` | `crates/quire-spell` | Markdown-aware spell checking (Hunspell dictionaries) | quire-base, quire-markdown, quire-vault |
-| 5 | `quire-intel` | `crates/quire-intel` | related notes, link and tag suggestions, summaries, calculator, LLM port | quire-base, quire-index, quire-markdown, quire-vault |
+| 5 | `quire-intel` | `crates/quire-intel` | related notes, link and tag suggestions, summaries, calculator, LLM port | quire-base, quire-index, quire-markdown, quire-text, quire-vault |
 | 6 | `quire-agent` | `crates/quire-agent` | agent store: actors, zones, policy, proposals, approvals, ledger | quire-base, quire-intel, quire-markdown, quire-text, quire-vault |
 | 6 | `quire-ai` | `crates/quire-ai` | on-device AI client: model catalog, downloads, engine process and its protocol | quire-base, quire-index, quire-intel |
 | 7 | `quire-app` | `crates/quire-app` | UI-agnostic application layer: Workspace, documents, commands, settings, sessions, sync glue | quire-agent, quire-ai, quire-base, quire-canvas, quire-import, quire-index, quire-intel, quire-markdown, quire-pdf, quire-plan, quire-sync, quire-text, quire-typeset, quire-vault |

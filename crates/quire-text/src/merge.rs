@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use similar::{Algorithm, DiffOp, capture_diff_slices};
-
 use crate::Change;
+use crate::diff::{DiffOp, diff_items};
 
 pub const MINE: &str = "<<<<<<< This device";
 pub const SEPARATOR: &str = "=======";
@@ -41,7 +40,7 @@ fn lines(s: &str) -> Vec<&str> {
 
 fn hunks<'a>(base: &[&str], other: &[&'a str], side: Side) -> Vec<Hunk<'a>> {
     let mut out: Vec<Hunk<'a>> = Vec::new();
-    for op in capture_diff_slices(Algorithm::Myers, base, other) {
+    for op in diff_items(base, other) {
         let (start, end, new) = match op {
             DiffOp::Equal { .. } => continue,
             DiffOp::Delete { old_index, old_len, .. } => (old_index, old_index + old_len, 0..0),
@@ -244,7 +243,7 @@ pub fn line_changes(old: &str, new: &str) -> Vec<Change> {
     }
     line_starts_and_end.push(at);
     let mut out = Vec::new();
-    for op in capture_diff_slices(Algorithm::Myers, &lo, &ln) {
+    for op in diff_items(&lo, &ln) {
         let (s, e, new_range) = match op {
             DiffOp::Equal { .. } => continue,
             DiffOp::Delete { old_index, old_len, .. } => (old_index, old_index + old_len, 0..0),
@@ -269,7 +268,7 @@ pub fn merge2(mine: &str, theirs: &str) -> MergeResult {
     let (lm, lt) = (lines(mine), lines(theirs));
     let mut out = String::with_capacity(mine.len().max(theirs.len()));
     let mut conflicts = 0;
-    for op in capture_diff_slices(Algorithm::Myers, &lm, &lt) {
+    for op in diff_items(&lm, &lt) {
         match op {
             DiffOp::Equal { old_index, len, .. } => push_all(&mut out, &lm[old_index..old_index + len]),
             DiffOp::Delete { old_index, old_len, .. } => push_all_and_end_the_line(&mut out, &lm[old_index..old_index + old_len]),
@@ -296,7 +295,7 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> MergeResult {
 
 pub fn distance(a: &str, b: &str) -> usize {
     let (la, lb) = (lines(a), lines(b));
-    capture_diff_slices(Algorithm::Myers, &la, &lb)
+    diff_items(&la, &lb)
         .iter()
         .map(|op| match *op {
             DiffOp::Equal { .. } => 0,

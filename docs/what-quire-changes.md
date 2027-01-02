@@ -32,7 +32,7 @@ Guard runs on your computer and sends nothing. Claude Code itself sends what it 
 |---|---|
 | Linux `~/.config/quire`, macOS `~/Library/Application Support/dev.Quire.Quire`, Windows `%APPDATA%\Quire\Quire` | Settings, the open tabs, the scratchpad's text, your themes and dictionary, recent folders, and `crashes.log` |
 | Linux `~/.local/share/io.github.bhanunexus.quire`, macOS `~/Library/Application Support/io.github.bhanunexus.Quire`, Windows `%APPDATA%\io.github.bhanunexus.Quire` | The size and place of the window and its panels |
-| Linux `~/.local/share/quire`; the folders above on macOS and Windows | Models, only if you turn on on-device AI |
+| Linux `~/.local/share/quire`; the folders above on macOS and Windows | Models and the engine that runs them, only if you turn on on-device AI |
 | The system's keychain | API keys and sync secrets. Without a keychain, a file in the settings folder that only you can read |
 
 `crashes.log` says when and where in its own code Quire crashed, for the last 30 places. It never holds the crash message, because that

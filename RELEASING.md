@@ -5,7 +5,7 @@ Every release is built by GitHub Actions from a tag. It's published as an immuta
 | Platform | Files | Built by |
 |---|---|---|
 | Windows 10/11 x64 | `Quire-<v>-windows-x64-setup.exe` (per-user installer, no admin), `Quire-<v>-windows-x64-portable.zip` | `packaging/windows/package.sh msvc` |
-| macOS 11+ (Apple Silicon + Intel) | `Quire-<v>-macos-universal.dmg` | `packaging/macos/package.sh` |
+| macOS 11+ | `Quire-<v>-macos-apple-silicon.dmg`, `Quire-<v>-macos-intel.dmg` | `packaging/macos/package.sh`, once for each chip |
 | Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.xz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
 | Flatpak, x86_64 and ARM64 | `Quire-<v>-linux-<arch>.flatpak` (the full edition only) | `packaging/flatpak/io.github.bhanunexus.Quire.yml`, with `flatpak-builder`, from source and offline |
 | All | `SHA256SUMS`, `Quire-<v>-sbom.spdx.json`, and the on-device AI engine downloads `quire-ai-engine-<target>.gz` | release workflow |
@@ -28,7 +28,7 @@ Every edition also has a Quire Lite file (`Quire-Lite-<v>-…`) for Windows, mac
 4. `.github/workflows/release.yml` then:
    1. `preflight` checks that the tag matches `Cargo.toml` and that the changelog has a section for it, and checks that the on-device models are pinned (`packaging/pin-models.py --check`: the OCR models must be pinned; `MODELS_ALLOWED_UNPINNED` at the top of the workflow lists the rows that ship unavailable). `check` runs beside the builds, not before them, and nothing is assembled or published unless it passed. On a tag it does **not** re-run the tests: it proves, with `packaging/check-ci-green.sh`, that the `CI` and `CodeQL` push runs of the tagged commit succeeded (seconds; a tag on a commit CI never passed fails here, and so does a hand-pushed tag the Tag release guard did not see). On a dry run from a branch no guard ran, so it runs the whole workspace test suite (about 22 minutes);
    2. builds the on-device AI engine per target, uploads it as a release asset (`quire-ai-engine-<target>.gz`) and pins its SHA-256 into the app builds (`engine.sha256.<target>`);
-   3. builds Linux (x86_64 on `ubuntu-22.04`, ARM64 on `ubuntu-22.04-arm`, natively), macOS and Windows in parallel, from clean (no build caches), both editions. The Flatpak is built from source on both architectures (`flatpak-sources`, then `flatpak`; full edition only), in a builder image pinned by digest: `flatpak-image` stops the run, dry run or not, if the tag no longer resolves to the recorded digest. The full edition's packages include the engine next to the app: each job unpacks the engine assets for its target, checks them against their pins (`packaging/unpack-engine.sh`; on macOS the two are joined with `lipo`), and passes the file as `ENGINE_BIN` to the packaging script, which signs it (macOS, Windows), writes its SHA-256 to `crates/quire-ai/engine.bundled.sha256` (a generated file that is git-ignored, so it is not in a checkout) and builds the app with it, so the app refuses an engine next to it that isn't that file. Quire Lite's packages have no engine; it downloads the asset when on-device AI is turned on. A smoke test checks each package has (or hasn't) the engine and, for the full edition, that `quire-cli ai engine` starts it;
+   3. builds Linux (x86_64 on `ubuntu-22.04`, ARM64 on `ubuntu-22.04-arm`, natively), macOS and Windows in parallel, from clean (no build caches), both editions. The Flatpak is built from source on both architectures (`flatpak-sources`, then `flatpak`; full edition only), in a builder image pinned by digest: `flatpak-image` stops the run, dry run or not, if the tag no longer resolves to the recorded digest. No package but the Flatpak has the engine: each app knows the SHA-256 of its version's download and gets it when on-device AI is turned on. A smoke test on Linux installs the engine just built, starts it, and checks that a changed one is refused;
    4. creates a build-provenance attestation for every file (the Flatpak bundles in `flatpak-attest`, which first checks that they are exactly the expected two);
    5. generates an SPDX SBOM;
    6. `assemble` collects every release file, writes `SHA256SUMS` and checks it with `packaging/release-files.sh`: the file names are exactly those of `packaging/release-files.txt`, `sha256sum -c` passes, `SHA256SUMS` has no line for itself and none with the hash of an empty file;
@@ -109,7 +109,7 @@ packaging/windows/package.sh gnu           # Windows, cross from Linux (mingw-w6
 packaging/macos/package.sh                 # macOS (on a Mac)
 ```
 
-Files land in `dist/`. Without `ENGINE_BIN` the full edition is packaged without the on-device AI engine (it then downloads it, like Lite). To include one, build it and pass it (on macOS, a universal binary made with `lipo`):
+Files land in `dist/`. Without `ENGINE_BIN` the full edition is packaged without the on-device AI engine (it then downloads it, like Lite). To include one, build it and pass it:
 
 ```bash
 cargo build --release --locked -p quire-ai-engine --bin quire-ai-engine

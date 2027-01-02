@@ -231,6 +231,7 @@ pub(crate) const EDITOR_BANNERS: &[BannerDef] = &[
         show: crate::sentence_origin_ui::banner,
     },
     BannerDef { id: "read-log", available: Workspace::read_log_notice_is_due, show: crate::read_log_ui::notice },
+    BannerDef { id: "ai-engine", available: Workspace::engine_notice_is_due, show: crate::engine_notice_ui::notice },
     BannerDef { id: "citations", available: crate::trust_ui::banner_available, show: crate::trust_ui::banner },
     BannerDef { id: "canvas-review", available: crate::canvas_ui::banner_available, show: crate::canvas_ui::banner },
     BannerDef { id: "drawing", available: crate::drawing_ui::banner_available, show: crate::drawing_ui::banner },

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use quire_ai::catalog::{Catalog, human_size};
 use quire_ai::download::{Control, Downloader, Installed1, Progress, install_from_files_if};
 use quire_app::agent::{Actor, AgentStore, SystemClock, Via};
-use quire_app::ai::installed as every_file_is_installed;
+use quire_app::ai::{ENGINE_ID, EngineReadiness, installed as every_file_is_installed};
 use quire_app::intel::chat::{CancelFlag, Locality};
 use quire_app::vault::NotePath;
 use quire_assistant::wiki::{Ingest, IngestEvent, estimate, ingest};
@@ -113,6 +113,8 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             for e in &catalog.models {
                 let state = if every_file_is_installed(e) {
                     "installed"
+                } else if e.id == ENGINE_ID && quire_app::ai::engine_readiness() == EngineReadiness::FromAnotherVersion {
+                    "from another version of Quire: download it again"
                 } else if !e.is_pinned() {
                     "not available in this build"
                 } else if m.models.contains_key(&e.id) || quire_ai::download::partial_bytes(&dir, e) > 0 {
@@ -154,6 +156,9 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             }
             choose_installed(e)?;
             println!("{} is installed and verified.", e.display_name());
+            if !quire_app::ai::engine_readiness().is_ready() {
+                println!("It needs the engine made for this version of Quire too: `quire-cli ai download engine`");
+            }
             Ok(())
         }
         Some("install") => {
@@ -192,7 +197,13 @@ fn run_ai(args: &[String]) -> Result<(), String> {
             let settings = super::load_settings();
             let e = quire_app::ai::engine(&settings);
             let Some(path) = e.path() else {
-                return Err("the engine isn't installed: `quire-cli ai download engine`".into());
+                return Err(match quire_app::ai::engine_readiness() {
+                    EngineReadiness::FromAnotherVersion => {
+                        "the engine on this computer came with another version of Quire: get this version's with `quire-cli ai download engine`"
+                    }
+                    _ => "the engine isn't installed: `quire-cli ai download engine`",
+                }
+                .into());
             };
             let h = e.hello(std::time::Duration::from_secs(20)).map_err(|err| err.to_string())?;
             println!(

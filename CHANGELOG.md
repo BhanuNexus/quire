@@ -6,7 +6,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 **Upgrading:** Quire no longer carries code for data made by earlier versions. Your notes, their history and your settings stay; sync has to be set up again.
 - **Sync:** update every device and the server together. Turn sync off on each device, delete the vault's `.quire/sync` folder, and set sync up again as a new vault from one device, then join it from the others. A sync server needs a new database file, and a reverse proxy in front of it must forward `/sync/v1` instead of `/v1`.
-- **On-device AI:** download the engine again when Quire asks.
+- **On-device AI:** the engine is no longer part of the download (the Flatpak still has it). If you use on-device AI, press Download when Quire asks.
+- **macOS:** the download is now two files: `macos-apple-silicon` for Macs with an Apple chip, `macos-intel` for the others.
 - **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
 
 ### Security
@@ -17,6 +18,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 - **Empty trash:** the command "Empty trash…" shows how much room your deleted notes and files take and, once you confirm, deletes them for good. Quire never empties the trash on its own.
 - **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
+- **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and gets it when you press Download. A download that fails because you are offline says so, and scanned pages in Quire Lite say what is missing.
 
 ### Changed
 
@@ -30,6 +32,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
 - **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
 - A shortcut you set yourself is used exactly as you set it on every platform.
+- **Smaller downloads:** Quire for Windows and Linux is 12 to 19% smaller to download, as the on-device AI engine now comes only when you turn on-device AI on.
+- **macOS:** the download is about half the size or less (25 MB instead of 64 on Apple chips), as it holds Quire for your Mac's chip alone.
 
 ### Fixed
 
@@ -37,6 +41,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
 - **Locked folders:** when Quire's list of locked folders is damaged or comes from a newer Quire, the vault no longer opens as if nothing were locked, which could save a new note there unencrypted. Quire now names the file, says what to do and leaves it as it is.
 - **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault.
+- **Windows:** Quire starts on a PC that has no Microsoft Visual C++ runtime.
 
 ## [0.15.0] - 2027-01-02
 

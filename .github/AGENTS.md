@@ -45,8 +45,8 @@ Releasing step by step: `RELEASING.md`. Design notes: `docs/design/0.14-health-c
 - A dry run does everything except attest and `publish`. Upload to a draft and publish last: a published release can't be changed.
 - Restore no build caches, so that a poisoned one can't reach a shipped binary. Slower is fine.
 - `engine` is first because each app embeds the SHA-256 of the engine it may download. Hash it from stdin: `sha256sum` marks or
-  escapes some file names. On macOS each thin engine is checked against its pin before `lipo`; joining and signing change the
-  bytes, so `package.sh` signs the universal engine and builds both slices with that file's hash.
+  escapes some file names. No app but the Flatpak carries it; the `linux` job installs the one just built, the way a person's
+  download would, and starts it.
 - Linux builds natively on 22.04, the oldest runner, for glibc 2.35. The sync server is x86_64 only.
 - In `bash -e` steps, `! grep` does not fail the step, and `grep -q` closing a pipe early does (pipefail): use `if grep ...; then
   exit 1; fi`, and list into a file first.

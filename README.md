@@ -49,7 +49,7 @@ Download from [Releases](https://github.com/BhanuNexus/quire/releases). Each rel
 | Editor, links, search, sync, graph, callouts, spelling, capture… | ✓ | ✓ |
 | Math and Mermaid diagrams drawn in place | ✓ | shown as their source |
 | Export as PDF | ✓ | — |
-| On-device AI engine (about 18 MB) | included | downloaded when you turn on-device AI on |
+| On-device AI engine (7 MB) | downloaded when you turn on-device AI on (included in the Flatpak) | downloaded when you turn on-device AI on |
 | Voice notes (record from the microphone) | ✓ | — |
 | App size (Linux x86-64) | ~71 MiB | ~46 MiB |
 | File names | `Quire-<version>-…` | `Quire-Lite-<version>-…` |
@@ -60,7 +60,7 @@ Sizes are measured on the released Linux x86-64 binary and rounded up. A release
 
 
 - **Windows 10/11:** `Quire-<version>-windows-x64-setup.exe` (no admin needed), or the portable zip.
-- **macOS 11+:** `Quire-<version>-macos-universal.dmg` (Apple Silicon and Intel).
+- **macOS 11+:** `Quire-<version>-macos-apple-silicon.dmg` for a Mac with an Apple chip (M1 or later), or `Quire-<version>-macos-intel.dmg` for an Intel one. The Apple menu → About This Mac says which you have.
 - **Linux (x86_64 and ARM64):** pick one. On an ARM64 machine (Raspberry Pi 5, Apple Silicon running Linux, Ampere and Graviton servers) take the `arm64` and `aarch64` files:
   - `Quire-<version>-linux-amd64.deb` / `-linux-arm64.deb` for Debian and Ubuntu: `sudo apt install ./Quire-<version>-linux-amd64.deb`
   - `Quire-<version>-linux-x86_64.AppImage` / `-linux-aarch64.AppImage`: make it executable and run it (needs FUSE 2, or set `APPIMAGE_EXTRACT_AND_RUN=1`)

@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crossbeam_channel::{Sender, bounded, unbounded};
+use quire_text::diff::{ChangeTag, LineDiff};
 use quire_text::{EditKind, Selection, Transaction};
 use quire_vault::{NotePath, Snapshot, Vault};
-use similar::{ChangeTag, TextDiff};
 
 use crate::workspace::{NoticeLevel, Workspace};
 
@@ -175,20 +175,20 @@ pub(crate) fn tick(ws: &mut Workspace, _now: std::time::Instant) -> bool {
 }
 
 pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
-    let d = TextDiff::from_lines(old, new);
+    let d = LineDiff::between(old, new);
     let mut out = Vec::new();
-    for group in d.grouped_ops(context) {
+    for group in d.hunks(context) {
         if !out.is_empty() {
             out.push(DiffLine { kind: DiffKind::Gap, text: "⋯".into() });
         }
         for op in group {
-            for change in d.iter_changes(&op) {
-                let kind = match change.tag() {
+            for (tag, line) in d.lines_of(&op) {
+                let kind = match tag {
                     ChangeTag::Equal => DiffKind::Same,
                     ChangeTag::Insert => DiffKind::Added,
                     ChangeTag::Delete => DiffKind::Removed,
                 };
-                out.push(DiffLine { kind, text: change.value().trim_end_matches('\n').to_string() });
+                out.push(DiffLine { kind, text: line.trim_end_matches('\n').to_string() });
             }
         }
     }
@@ -196,8 +196,8 @@ pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
 }
 
 pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
-    let d = TextDiff::from_lines(old, new);
-    d.iter_all_changes().fold((0, 0), |(a, r), c| match c.tag() {
+    let d = LineDiff::between(old, new);
+    d.all_lines().fold((0, 0), |(a, r), (tag, _)| match tag {
         ChangeTag::Insert => (a + 1, r),
         ChangeTag::Delete => (a, r + 1),
         ChangeTag::Equal => (a, r),

@@ -10,6 +10,7 @@ use std::time::Instant;
 use quire_base::dates;
 pub use quire_markdown::linter;
 use quire_markdown::linter::{Cx, Options, Outcome};
+use quire_text::diff::{ChangeTag, LineDiff};
 use quire_vault::{NotePath, Vault, VaultEvent, VaultPrefs};
 use serde::{Deserialize, Serialize};
 
@@ -172,11 +173,7 @@ const DIFF_CONTEXT_LINES: usize = 2;
 
 pub fn unified_diff(path: &NotePath, before: &str, after: &str) -> String {
     let name = path.as_str();
-    similar::TextDiff::from_lines(before, after)
-        .unified_diff()
-        .context_radius(DIFF_CONTEXT_LINES)
-        .header(&format!("a/{name}"), &format!("b/{name}"))
-        .to_string()
+    LineDiff::between(before, after).unified(DIFF_CONTEXT_LINES, &format!("a/{name}"), &format!("b/{name}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,24 +183,23 @@ pub struct DiffRow {
 }
 
 pub fn diff_rows(before: &str, after: &str, max: usize) -> Vec<DiffRow> {
-    use similar::ChangeTag;
-    let diff = similar::TextDiff::from_lines(before, after);
+    let diff = LineDiff::between(before, after);
     let mut rows = Vec::new();
-    for (i, group) in diff.grouped_ops(DIFF_CONTEXT_LINES).iter().enumerate() {
+    for (i, group) in diff.hunks(DIFF_CONTEXT_LINES).iter().enumerate() {
         if i > 0 {
             rows.push(DiffRow { tag: '~', text: String::new() });
         }
         for op in group {
-            for change in diff.iter_changes(op) {
+            for (tag, line) in diff.lines_of(op) {
                 if rows.len() >= max {
                     return rows;
                 }
-                let tag = match change.tag() {
+                let tag = match tag {
                     ChangeTag::Equal => ' ',
                     ChangeTag::Delete => '-',
                     ChangeTag::Insert => '+',
                 };
-                rows.push(DiffRow { tag, text: change.value().trim_end_matches(['\n', '\r']).to_string() });
+                rows.push(DiffRow { tag, text: line.trim_end_matches(['\n', '\r']).to_string() });
             }
         }
     }

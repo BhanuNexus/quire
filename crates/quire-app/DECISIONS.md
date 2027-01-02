@@ -49,6 +49,8 @@ Read the section for the area you change. Each line is one decision, tagged by w
 ## On-device AI (`ai.rs`, `ai/`)
 - Nothing on this computer runs or downloads until the person turned the capability on and its model is installed. The engine starts on the first request. [test] `on_device_ai_is_off_until_the_experimental_switch`, `nothing_on_device_without_opt_in`
 - The engine file is checked by hash each time it is found: a downloaded one against the catalog, a packaged one against the hash in the build. [review only]
+- Whether the engine can run has one answer, `EngineReadiness`: a downloaded engine counts only when it is the one this build pins; a packaged one, `QUIRE_AI_ENGINE` and builds without a pin count as they are. Code with a `Workspace` asks `Workspace::engine_readiness`, which is cached, as Settings draws every frame. [test] `an_engine_downloaded_for_another_version_is_not_ready`
+- A feature that is on with its model here but no engine is told in a banner, until it is hidden or the next start; nothing downloads without a press. [test] `a_missing_engine_is_told_once_per_start_and_downloads_nothing_by_itself`
 - A vault's "AI off" wins over the settings: no chat model, no embedder, no ingest. Read the key store only when a provider is configured: the system may ask the person for a password. [review only]
 - A model this build has no hash for is not offered. Folders no pinned model names are listed and deleted only on a click. [test] `unpinned_rows_are_not_offered`, `stray_model_folders_are_listed_not_deleted`
 - `pack_turn_on` saves the settings before it queues a download, and downloads nothing if they can't be saved. Unknown free space passes: the download itself ends on a full disk. [review only]
