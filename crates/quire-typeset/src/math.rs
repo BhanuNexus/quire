@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! LaTeX math -> Typst math (via `mitex`) -> SVG (via Typst).
 
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -11,15 +10,11 @@ use crate::cache::{Cache, hash_of};
 use crate::world::{MATH_FONT, TypesetWorld};
 use crate::{Rendered, TypesetError, typst_string};
 
-/// Longest formula we try to typeset.
 const MAX_LATEX_LEN: usize = 20_000;
 
-/// How a formula is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MathStyle {
-    /// Font size in points.
     pub size_pt: f32,
-    /// Text colour as RGBA.
     pub color: [u8; 4],
 }
 
@@ -33,11 +28,6 @@ type MathKey = (String, bool, u32, [u8; 4]);
 
 static MATH_CACHE: Cache<MathKey, Result<Rendered, TypesetError>> = Cache::new();
 
-/// Renders LaTeX math to an SVG sized to the formula.
-///
-/// The SVG has zero margin and a transparent background; `display` selects
-/// display style (`$$…$$`). Results, including errors, are cached, so calling
-/// this every frame is cheap.
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "by reference so the style can grow without an API change")]
 pub fn math_svg(latex: &str, display: bool, opts: &MathStyle) -> Result<Rendered, TypesetError> {
     if !opts.size_pt.is_finite() || !(1.0..=1000.0).contains(&opts.size_pt) {
@@ -76,7 +66,6 @@ fn render(latex: &str, display: bool, opts: MathStyle) -> Result<Rendered, Types
     Ok(Rendered { svg, width_pt: width as f32, height_pt: height as f32, baseline_pt: baseline as f32 })
 }
 
-/// Distance from the top of `frame` to the first baseline inside it.
 fn find_baseline(frame: &Frame, top: f64) -> Option<f64> {
     for (pos, item) in frame.items() {
         match item {
@@ -89,7 +78,6 @@ fn find_baseline(frame: &Frame, top: f64) -> Option<f64> {
                     return Some(found);
                 }
             }
-            // Text runs are positioned at their baseline.
             FrameItem::Text(_) => return Some(top + pos.y.to_pt()),
             _ => {}
         }
@@ -97,7 +85,6 @@ fn find_baseline(frame: &Frame, top: f64) -> Option<f64> {
     None
 }
 
-/// Converts LaTeX math to Typst math code for `mitex-math`.
 pub(crate) fn latex_to_typst(latex: &str) -> Result<String, TypesetError> {
     let latex = latex.trim();
     if latex.is_empty() {
@@ -123,13 +110,9 @@ fn tidy_mitex_error(message: &str) -> String {
     }
 }
 
-/// Text-mode constructs that make no sense in a formula (and some of which
-/// crash `mitex` when malformed), plus `\iftypst`, which would pass raw Typst
-/// code through.
 const REJECTED_COMMANDS: &[&str] = &["includegraphics", "caption", "iftypst", "item", "input", "include"];
 const REJECTED_ENVS: &[&str] = &["figure", "table", "tabular", "itemize", "enumerate", "quote", "abstract"];
 
-/// Removes `\label{…}` and rejects unsupported commands, before `mitex` sees them.
 fn sanitize(latex: &str) -> Result<String, TypesetError> {
     let mut out = String::with_capacity(latex.len());
     let mut rest = latex;
@@ -138,7 +121,6 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
         let after = &rest[i + 1..];
         let name_len = after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len());
         if name_len == 0 {
-            // A control symbol such as `\\` or `\{`: keep it and the next char.
             let next = after.chars().next().map_or(0, char::len_utf8);
             out.push_str(&rest[i..i + 1 + next]);
             rest = &after[next..];
@@ -153,8 +135,6 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
             rest = &tail[group_len..];
             continue;
         }
-        // mitex reads only `\xrightarrow{above}`; LaTeX also has an optional
-        // `[below]`: rewrite to `\underset{below}{\xrightarrow{above}}`.
         if name.starts_with('x')
             && X_ARROWS.contains(&name)
             && let Some((below, above, consumed)) = optional_then_braced(tail)
@@ -179,7 +159,6 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
             }
         }
         out.push('\\');
-        // mitex has no `\mathscr`; script capitals are the closest Typst has.
         out.push_str(if name == "mathscr" { "mathcal" } else { name });
         rest = tail;
     }
@@ -187,7 +166,6 @@ fn sanitize(latex: &str) -> Result<String, TypesetError> {
     Ok(out)
 }
 
-/// Extensible arrows that take an optional `[below]` argument in LaTeX.
 const X_ARROWS: &[&str] = &[
     "xleftarrow",
     "xrightarrow",
@@ -210,7 +188,6 @@ const X_ARROWS: &[&str] = &[
     "xtofrom",
 ];
 
-/// For `s` = `[below]{above}…`: (below, above, bytes consumed).
 fn optional_then_braced(s: &str) -> Option<(&str, &str, usize)> {
     let start = s.len() - s.trim_start().len();
     let inner = s[start..].strip_prefix('[')?;
@@ -222,7 +199,6 @@ fn optional_then_braced(s: &str) -> Option<(&str, &str, usize)> {
     Some((below, above, after + group))
 }
 
-/// Length of leading whitespace plus one balanced `{…}` group, if `s` starts with one.
 fn braced_group_len(s: &str) -> Option<usize> {
     let start = s.len() - s.trim_start().len();
     let mut depth = 0usize;
@@ -250,9 +226,6 @@ fn braced_group_len(s: &str) -> Option<usize> {
     None
 }
 
-/// Symbol names `mitex` 0.2 emits that Typst 0.14/0.15 renamed. A rename
-/// also applies to longer names it prefixes (`sect` covers `sect.big`), so
-/// more specific entries come first.
 const RENAMES: &[(&str, &str)] = &[
     ("dot.circle", "dot.o"),
     ("plus.circle", "plus.o"),
@@ -280,8 +253,6 @@ fn renamed(ident: &str) -> Option<String> {
     })
 }
 
-/// Applies [`RENAMES`] to (dotted) identifiers in math, leaving the text of
-/// `#textmath[…]` and friends alone.
 fn rename_symbols(code: &str) -> String {
     #[derive(PartialEq)]
     enum Mode {
@@ -289,7 +260,6 @@ fn rename_symbols(code: &str) -> String {
         Math,
     }
     let mut out = String::with_capacity(code.len());
-    // Empty stack: top-level math.
     let mut modes: Vec<Mode> = Vec::new();
     let mut chars = code.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
@@ -380,12 +350,6 @@ mod tests {
         }
     }
 
-    /// Note text never becomes Typst code. The converted formula is run by
-    /// `eval(…, mode: "math")` (mitex.typ), where a `#` starts code, so the
-    /// converter must escape every `#` that came from the note. This is what
-    /// keeps `#bibliography(style: bytes(…))`, which would hand a
-    /// note-supplied CSL file to `quick-xml` (RUSTSEC-2026-0194/0195), out of
-    /// reach. The only unescaped `#` are the calls mitex itself writes.
     #[test]
     fn formula_text_never_becomes_typst_code() {
         let allowed: Vec<&str> = include_str!("mitex-defs.typ")
