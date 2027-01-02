@@ -286,6 +286,8 @@ fn a_source_named_for_some_words_is_recorded_for_those_words() {
     assert_eq!(missing["result"]["structuredContent"]["error"], "not_found", "{missing}");
     let misquoted = create("Misquoted", json!([{"source": "raw/page.md", "quote": "Refunds take 3 days."}]));
     assert_eq!(misquoted["result"]["structuredContent"]["error"], "no_match", "{misquoted}");
+    let unsupported = create("Unsupported", json!([{"source": "raw/page.md", "for": "takes 3 days"}]));
+    assert_eq!(unsupported["result"]["structuredContent"]["error"], "no_match", "{unsupported}");
     let made = create("Refunds", json!([{"source": "raw/page", "quote": "Refunds take 999 days.", "for": "takes 999 days"}]));
     assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
 

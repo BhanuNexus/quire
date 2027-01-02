@@ -149,10 +149,10 @@ the client; reads link the note as a `resource_link`.
 * **What it rests on.** `create`, `append`, `insert`, `str_replace` and
   `edit_section` take `based_on`:
   `[{"source": "raw/page.md", "quote": "…", "for": "…"}]`. `source` is a note's
-  path or a URL, `quote` the words in it, and `for` your words that rest on it
-  (without `for`, all of them). Quire then knows which sentence came from where
-  when a source turns out to be wrong. A source that doesn't exist or a quote
-  that isn't in it is an error, never dropped. Naming a source doesn't make
+  path or a URL, `quote` the words in it, and `for` your words that rest on it:
+  one of the sentences you send, or words within one (without `for`, all of them). Quire then knows which sentence came from where
+  when a source turns out to be wrong. A source that doesn't exist, a quote
+  that isn't in it, and a `for` that isn't in your text are errors, never dropped. Naming a source doesn't make
   text trusted.
 * **Who wrote it.** `last_actor` and `actor` are `unknown` when no record says
   who wrote the text: typed in Quire, or written by another program. A
@@ -251,10 +251,7 @@ skills and templates are always reviewed in Quire.
 
 An agent often runs on a server (`quire-cli serve`, [serve.md](serve.md))
 while you review on your desktop. With "Also sync vault settings and review
-history" on (Settings → Sync, or `quire-cli agent revert <vault> --session S [--write]   what changed outside Quire during a session
-quire-cli agent session start <vault> --agent NAME [--id S]
-quire-cli agent session end <vault> <S>          what changed, and how to undo it
-quire-cli sync share <vault> on`), each
+history" on (Settings → Sync, or `quire-cli sync share <vault> on`), each
 device publishes its agents' suggestions, what was decided on it and its
 run history under `.quire/shared/agent/`, and takes in the other devices'
 ([format](formats/shared-review.md)):
@@ -395,6 +392,9 @@ quire-cli agent show <vault> <id>                one, with its diff
 quire-cli agent accept|reject <vault> <id> [--hunks h1,h2]
 quire-cli agent log <vault> [--actor ID] [--since 2h]   every device's, with shared review history
 quire-cli agent revert <vault> --actor ID [--since 2h] [--write]
+quire-cli agent revert <vault> --session S [--write]   what changed outside Quire during a session
+quire-cli agent session start <vault> --agent NAME [--id S]
+quire-cli agent session end <vault> <S>          what changed, and how to undo it
 quire-cli sync share <vault> on|off               share suggestions and runs between devices
 quire-cli agents-md init <vault>                 a starter AGENTS.md
 quire-cli skill print | install ~/.claude/skills/quire

@@ -33,13 +33,20 @@ pub(super) fn based_on_arg(cx: &ToolCx<'_>, a: &Value) -> Result<Vec<SourceRef>,
     let Some(items) = named.as_array() else {
         return Err(ToolOutput::error("invalid_args", "`based_on` must be a list of {source, quote, for}."));
     };
-    items.iter().map(|item| based_on_source(cx, item)).collect()
+    let written = ["content", "text", "new_str"].iter().find_map(|name| opt(a, name)).unwrap_or_default();
+    items.iter().map(|item| based_on_source(cx, item, &written)).collect()
 }
 
-fn based_on_source(cx: &ToolCx<'_>, item: &Value) -> Result<SourceRef, ToolOutput> {
+fn based_on_source(cx: &ToolCx<'_>, item: &Value, written: &str) -> Result<SourceRef, ToolOutput> {
     let named = req(item, "source")?;
     let quote = opt(item, "quote");
     let supports = opt(item, "for");
+    if supports.as_deref().is_some_and(|words| !quire_agent::has_a_statement_with(written, words)) {
+        return Err(ToolOutput::error(
+            "no_match",
+            "`based_on`: `for` isn't in the text you are writing. Copy one of its sentences, or words within one, or leave it out.",
+        ));
+    }
     if named.starts_with("http://") || named.starts_with("https://") {
         return Ok(SourceRef { supports, quote, ..SourceRef::uri(named) });
     }

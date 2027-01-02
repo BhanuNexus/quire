@@ -51,7 +51,7 @@ pub use ids::{BatchId, ProposalId, RunId};
 pub use inbox::{InboxItem, InboxStore};
 pub use ledger::{LedgerEntry, LedgerQuery};
 pub use ops::{DecideError, EXPIRE_AFTER_MS, PURGE_AFTER_MS, ResolveReport};
-pub use origin::{How, Link, Made, OriginRecord};
+pub use origin::{How, Link, Made, OriginRecord, has_a_statement_with};
 pub use origin_index::{CheckReceipt, Dependent, KnownSource, StatementOrigin, StatementTrust};
 pub use policy::{Mode, OpKind, Policy};
 pub use proposal::{
