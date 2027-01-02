@@ -6,7 +6,8 @@ use quire_app::Workspace;
 use quire_app::keymap::{Action, Keymap};
 use quire_app::settings::ToolbarItem;
 
-use crate::design::tokens::{font, inset, radius, space, stroke};
+use crate::design::access::Access;
+use crate::design::tokens::{font, inset, radius, space};
 use crate::theme::Palette;
 
 pub(crate) const HEADING_MENU: &str = "menu:headings";
@@ -195,16 +196,13 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
             } else if resp.hovered() {
                 ui.painter().rect_filled(rect, radius::CHIP, pal.hover);
             }
-            if resp.has_focus() {
-                ui.painter().rect_stroke(rect, radius::CHIP, egui::Stroke::new(stroke::REGULAR, pal.accent), egui::StrokeKind::Inside);
-            }
             ui.painter().galley(rect.center() - galley.size() / 2.0, galley, pal.text);
         }
         if resp.has_focus() {
             resp.show_tooltip_text(&tip);
         }
         let by_keyboard = resp.has_focus();
-        let resp = resp.on_hover_text(tip);
+        let resp = resp.pressable(ui, &tip, pal).on_hover_text(tip);
         if resp.clicked()
             && let Some(a) = known
         {

@@ -14,6 +14,7 @@ use quire_app::trust_jobs::{action, widget_action};
 use quire_app::vault::NotePath;
 use quire_app::workspace::NoticeLevel;
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::registry::{FeatureUi, InboxAct};
@@ -454,7 +455,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
                 }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Requests per day (cloud models)").size(font::SMALL));
-                    changed |= ui.add(egui::DragValue::new(&mut ws.settings.trust.claims_daily_cap).range(10..=5_000).speed(5)).changed();
+                    changed |= ui.add(egui::DragValue::new(&mut ws.settings.trust.claims_daily_cap).range(10..=5_000).speed(5)).named("Requests per day").changed();
                 });
                 if ws.settings.trust.contradictions {
                     let s = ws.features.trust.shared.claims.lock().map_or_default(|s| s.clone());

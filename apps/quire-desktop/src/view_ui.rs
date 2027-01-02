@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use egui::{Id, RichText, Sense, Ui};
+use egui::{Id, RichText, Ui};
 use quire_app::DocId;
 use quire_app::Workspace;
 use quire_app::index::views::{Layout, ViewResult, ViewSpec};
@@ -10,6 +10,7 @@ use quire_app::properties::parse_input;
 use quire_app::vault::NotePath;
 use quire_base::dates;
 
+use crate::design::access::{Access, text_button};
 use crate::design::parts::close_button;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
@@ -36,7 +37,12 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
     let id = key.with(("cell", path.as_str(), field));
     if matches!(cell, "true" | "false") {
         let mut on = cell == "true";
-        if ui.checkbox(&mut on, "").on_hover_text(format!("{field} of {}", path.stem())).changed() {
+        if ui
+            .checkbox(&mut on, "")
+            .named(&format!("{field} of {}", path.stem()))
+            .on_hover_text(format!("{field} of {}", path.stem()))
+            .changed()
+        {
             *act = Some(ViewAction::Edit { path: path.clone(), field: field.to_string(), text: on.to_string() });
         }
         return;
@@ -49,8 +55,7 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
         None => {
             let shown =
                 if cell.is_empty() { RichText::new("—").color(pal.muted) } else { RichText::new(cell_shown.as_str()).color(pal.text) };
-            let r = ui
-                .add(egui::Label::new(shown.size(font::BODY)).truncate().sense(Sense::click()))
+            let r = text_button(ui, egui::Label::new(shown.size(font::BODY)).truncate(), pal)
                 .on_hover_cursor(egui::CursorIcon::Text)
                 .on_hover_text(format!("Click to edit {field}"));
             if r.clicked() {
@@ -59,9 +64,14 @@ pub(crate) fn editable_cell(ui: &mut Ui, pal: &Palette, key: Id, path: &NotePath
             }
         }
         Some(mut draft) => {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut draft).id(id.with("edit")).desired_width(ui.available_width()).font(egui::TextStyle::Body),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .id(id.with("edit"))
+                        .desired_width(ui.available_width())
+                        .font(egui::TextStyle::Body),
+                )
+                .named(field);
             let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             if escape {
                 ui.data_mut(|d| d.remove::<String>(id));
@@ -94,7 +104,7 @@ fn header(ui: &mut Ui, pal: &Palette, label: &str, r: &ViewResult) {
 }
 
 fn title_link(ui: &mut Ui, pal: &Palette, title: &str, path: &NotePath, act: &mut Option<ViewAction>) {
-    let r = ui.add(egui::Label::new(RichText::new(title).color(pal.accent)).truncate().sense(Sense::click()));
+    let r = text_button(ui, egui::Label::new(RichText::new(title).color(pal.accent)).truncate(), pal);
     if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(path.as_str()).clicked() {
         *act = Some(ViewAction::Open(path.clone()));
     }
@@ -332,7 +342,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
                     let w = (ui.available_width() - 48.0).max(60.0);
                     let id = base.with(("draft", path.join(".")));
                     let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(w));
+                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(w)).named(&name);
                     if r.has_focus() {
                         ui.data_mut(|d| d.insert_temp(id, draft.clone()));
                     } else {
@@ -359,7 +369,7 @@ pub(crate) fn properties(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, doc: Do
             let w = (ui.available_width() - 48.0).max(60.0);
             if p.kind == Kind::Bool {
                 let mut on = current == "true";
-                if ui.checkbox(&mut on, "").changed() {
+                if ui.checkbox(&mut on, "").named(&p.key).changed() {
                     set = Some((p.key.clone(), quire_app::markdown::Value::Str(on.to_string())));
                 }
                 ui.add_space(w - 24.0);

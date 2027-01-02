@@ -11,6 +11,7 @@ use quire_app::links_state::{self, NoteRelations, RelGroup, TreeRow};
 use quire_app::markdown::fields::FieldStyle;
 use quire_app::vault::NotePath;
 
+use crate::design::access::{Access, text_button};
 use crate::design::tokens::{font, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::panels::PanelOut;
@@ -33,7 +34,7 @@ pub(crate) fn trail(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, 
                 if last {
                     ui.label(RichText::new(title).size(font::SMALL).color(pal.strong));
                 } else {
-                    let r = ui.add(egui::Label::new(RichText::new(title).size(font::SMALL).color(pal.link)).sense(Sense::click()));
+                    let r = text_button(ui, egui::Label::new(RichText::new(title).size(font::SMALL).color(pal.link)), pal);
                     if r.on_hover_text(p.as_str()).clicked() {
                         open = Some(p.clone());
                     }
@@ -73,7 +74,7 @@ pub(crate) fn insights_groups(ui: &mut egui::Ui, rel: &NoteRelations, pal: &Pale
                 let (arrow, tip) = item_hint(i);
                 let text = if arrow.is_empty() { i.title.clone() } else { format!("{arrow} {}", i.title) };
                 let color = if i.implied { pal.muted } else { pal.link };
-                let r = ui.add(egui::Label::new(RichText::new(text).color(color)).sense(Sense::click()));
+                let r = text_button(ui, egui::Label::new(RichText::new(text).color(color)), pal);
                 if r.on_hover_text(tip).clicked() {
                     open = Some(i.path.clone());
                 }
@@ -210,7 +211,8 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
                     vec![c + egui::vec2(-2.0, -4.0), c + egui::vec2(3.0, 0.0), c + egui::vec2(-2.0, 4.0)]
                 };
                 ui.painter().add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
-                if r.on_hover_text(if expanded { "Collapse" } else { "Expand" }).clicked() {
+                let name = if expanded { "Collapse" } else { "Expand" };
+                if r.pressable(ui, &format!("{name} {}", row.title), pal).on_hover_text(name).clicked() {
                     toggle = Some(row.path.clone());
                 }
             }
@@ -222,7 +224,7 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
             }
             let label = if row.repeat { format!("{} (again)", row.title) } else { row.title.clone() };
             let color = if here { pal.strong } else { pal.text };
-            let g = egui::WidgetText::from(RichText::new(label).color(color)).into_galley(
+            let g = egui::WidgetText::from(RichText::new(&label).color(color)).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Truncate),
                 text_rect.width() - 4.0,
@@ -230,7 +232,7 @@ pub(crate) fn hierarchy(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureU
             );
             ui.painter().galley(egui::pos2(text_rect.left() + 2.0, text_rect.center().y - g.size().y / 2.0), g, color);
             let tip = if row.repeat { "Already above in this branch (a cycle)".to_string() } else { row.path.to_string() };
-            if r.on_hover_text(tip).clicked() {
+            if r.choice(ui, &label, here, pal).on_hover_text(tip).clicked() {
                 open = Some(row.path.clone());
             }
         }
@@ -530,7 +532,9 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
                 ui.selectable_value(&mut cfg.trail, TrailMode::Auto, "when the vault has hierarchy fields");
                 ui.selectable_value(&mut cfg.trail, TrailMode::On, "always");
                 ui.selectable_value(&mut cfg.trail, TrailMode::Off, "never");
-            });
+            })
+            .response
+            .named("Show the breadcrumbs trail");
     });
     ui.add_space(space::BASE);
     ui.label(RichText::new("Dotted note names").strong());
@@ -539,9 +543,10 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
         let mut commit = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Separator");
-            commit |= ui.add(TextEdit::singleline(&mut st.delimiter).desired_width(36.0)).lost_focus();
+            commit |= ui.add(TextEdit::singleline(&mut st.delimiter).desired_width(36.0)).named("Separator").lost_focus();
             ui.label("Child's field");
-            commit |= ui.add(TextEdit::singleline(&mut st.dendron_field).hint_text("up").desired_width(90.0)).lost_focus();
+            commit |=
+                ui.add(TextEdit::singleline(&mut st.dendron_field).hint_text("up").desired_width(90.0)).named("Child's field").lost_focus();
         });
         if commit && !st.delimiter.is_empty() && !st.dendron_field.trim().is_empty() {
             cfg.dendron.delimiter.clone_from(&st.delimiter);

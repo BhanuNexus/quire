@@ -9,7 +9,8 @@ use quire_canvas::ojson::Json;
 
 use super::tool::Tool;
 use super::{DrawingEditor, LinkDraft};
-use crate::design::tokens::{font, radius, space, stroke};
+use crate::design::access::Access;
+use crate::design::tokens::{font, height, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
@@ -160,7 +161,7 @@ impl DrawingEditor {
             }
             label(ui, "Opacity");
             let mut op = get_n("opacity", self.style.opacity);
-            if ui.add(egui::Slider::new(&mut op, 0.0..=100.0).step_by(10.0).integer()).changed() {
+            if ui.add(egui::Slider::new(&mut op, 0.0..=100.0).step_by(10.0).integer()).named("Opacity").changed() {
                 set = Some(("opacity", Json::num(op.round())));
             }
             if let Some((k, v)) = set {
@@ -229,7 +230,7 @@ impl DrawingEditor {
                     self.link_draft = Some(LinkDraft { element: id, saved: cur.clone(), typed: cur.clone() });
                 }
                 let Some(LinkDraft { typed: buf, .. }) = self.link_draft.as_mut() else { return };
-                let r = ui.add(egui::TextEdit::singleline(buf).hint_text("[[Note]]").desired_width(f32::INFINITY));
+                let r = ui.add(egui::TextEdit::singleline(buf).hint_text("[[Note]]").desired_width(f32::INFINITY)).named("Link");
                 if r.lost_focus() {
                     let v = buf.trim().to_string();
                     self.link_draft = None;
@@ -246,7 +247,7 @@ impl DrawingEditor {
 }
 
 fn swatch(ui: &mut egui::Ui, c: &str, on: bool, pal: &Palette) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(height::SMALLEST_TARGET), Sense::click());
     let col = excalidraw::Rgba::parse(c).map_or(Color32::TRANSPARENT, |c| {
         let [r, g, b, a] = c.0;
         Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -262,5 +263,5 @@ fn swatch(ui: &mut egui::Ui, c: &str, on: bool, pal: &Palette) -> egui::Response
         Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.border }),
         StrokeKind::Outside,
     );
-    resp.on_hover_text(c)
+    resp.choice(ui, &format!("Colour {c}"), on, pal).on_hover_text(c)
 }

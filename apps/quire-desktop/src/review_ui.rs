@@ -10,6 +10,7 @@ use quire_app::decor::{ActionId, WidgetId};
 use quire_app::{Command, Owner};
 use quire_base::dates::{self, Strftime};
 
+use crate::design::access::Access;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -140,7 +141,10 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
             });
         });
     });
-    if !current && clicked.is_none() && resp.response.interact(egui::Sense::click()).clicked() {
+    if !current
+        && clicked.is_none()
+        && resp.response.interact(egui::Sense::click()).pressable(ui, &format!("Suggestion {}", k + 1), pal).clicked()
+    {
         clicked = Some(act(gen_, k, HunkAct::Select));
     }
     (resp.response.rect.height() + 8.0, clicked)
@@ -159,6 +163,7 @@ fn edit_box(ui: &mut egui::Ui, r: &ReviewSession, gen_: u64, k: usize, size: f32
                 .font(egui::FontId::proportional(size))
                 .return_key(Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))),
         )
+        .named("Suggested text")
     };
     if r.edit_focus.replace(false) {
         resp.request_focus();

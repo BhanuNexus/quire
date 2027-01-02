@@ -32,7 +32,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Preview:** text in the preview has the size you chose for the editor, and headings stand out.
 - **First steps:** the start screen and the tour show which button comes next, and titles are bold across the app.
 - **Insights:** the text around backlinks and mentions reads as words, without Markdown signs such as `[[` and `**`.
-- **Screen readers and keyboard:** list rows, tabs and icon buttons now announce their names and show which one has the keyboard focus.
+- **Screen readers and keyboard:** list rows, tabs, icon buttons, text fields, lists to choose from, colours and calendar days now announce what they are, and the ones Quire draws itself show which has the keyboard focus.
 - **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 - **Agent tools:** an argument a tool doesn't know, or a value of the wrong type, is refused with the nearest right name. Before, it was ignored, so a mistyped `folder` searched the whole vault.
