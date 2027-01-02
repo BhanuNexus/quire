@@ -6,7 +6,7 @@ use std::time::Instant;
 use quire_app::Workspace;
 use quire_app::drawings::{self, Saved};
 use quire_app::vault::{NotePath, Vault};
-use quire_app::workspace::NoticeLevel;
+use quire_app::workspace::{NotSaved, NoticeLevel};
 
 use super::{CanvasSurface, loader};
 
@@ -189,8 +189,8 @@ impl CanvasSurface {
                 self.dirty = true;
                 self.last_edit = Instant::now();
                 if !self.save_failed {
-                    ws.notify(
-                        NoticeLevel::Error,
+                    ws.notify_not_saved(
+                        NotSaved::File(self.path.clone()),
                         format!(
                             "Couldn't save {name}: {m}. Your changes are still here and Quire tries again; closing the tab or quitting asks you first."
                         ),
@@ -198,7 +198,11 @@ impl CanvasSurface {
                 }
                 self.save_failed = true;
             }
-            None => self.save_failed = false,
+            None if self.save_failed => {
+                self.save_failed = false;
+                ws.saved_after_all(&NotSaved::File(self.path.clone()));
+            }
+            None => {}
         }
     }
 

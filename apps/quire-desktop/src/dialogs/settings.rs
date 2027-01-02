@@ -20,6 +20,7 @@ use crate::theme::Palette;
 pub(crate) struct SettingsState {
     tab: SettingsTab,
     sync: SyncForm,
+    problem_details: std::cell::OnceCell<String>,
     #[cfg(test)]
     force_tab: bool,
     features: crate::registry::FeatureUi,
@@ -140,7 +141,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
                         match st.tab {
                             SettingsTab::Editor => editor_settings(ui, ws),
                             SettingsTab::Sync => sync_settings(ui, &mut st.sync, ws, pal),
-                            SettingsTab::About => about(ui, ws, pal),
+                            SettingsTab::About => about(ui, &st.problem_details, ws, pal),
                             SettingsTab::Feature(id) => {
                                 if let Some(t) = crate::registry::SETTINGS_TABS.iter().find(|t| t.id == id) {
                                     let out = (t.show)(ui, ws, &mut st.features, pal);

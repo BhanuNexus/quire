@@ -9,7 +9,14 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **On-device AI:** download the engine again when Quire asks.
 - **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
 
+### Added
+
+- **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
+
 ### Changed
+
+- **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
+- **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 - **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
 - **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
 - A shortcut you set yourself is used exactly as you set it on every platform.
