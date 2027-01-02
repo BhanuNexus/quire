@@ -20,6 +20,7 @@ mod base_surface;
 #[cfg(feature = "bench")]
 mod bench;
 mod board_ui;
+mod bookmarks_ui;
 mod calendar_ui;
 mod canvas_ui;
 mod capture_key;
@@ -45,6 +46,7 @@ mod inbox_ui;
 mod layout_check;
 mod links_out;
 // 0.12: typed links, trail, hierarchy.
+mod link_preview_ui;
 mod links_ui;
 mod lint_ui;
 mod lock_ui;

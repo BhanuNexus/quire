@@ -9,12 +9,15 @@ use std::rc::Rc;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, RichText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use quire_app::bookmarks::Bookmark;
 use quire_app::index::HybridHit;
 use quire_app::intel::llm::Assist;
+use quire_app::link_preview::LinkTarget;
 use quire_app::markdown::render::{for_preview, parse_note_url};
 use quire_app::vault::NotePath;
 use quire_app::{Command, Workspace};
 
+use crate::bookmarks_ui::{BookmarksUi, toggle_in_menu};
 use crate::design::icon::Icon;
 use crate::design::parts::{
     Tab, close_button, disclosure, document_tab, empty_state, icon_button, icon_tabs, panel_title, search_opener, section_title,
@@ -35,6 +38,7 @@ pub(crate) enum SidebarTab {
 
 #[derive(Default)]
 pub(crate) struct SidebarState {
+    bookmarks: BookmarksUi,
     pub tab: SidebarTab,
     pub query: String,
     pub focus_query: bool,
@@ -141,6 +145,7 @@ enum NoteAction {
     Rename,
     Move,
     History,
+    Bookmark,
     CopyLink,
     CopyHtml,
     Reveal,
@@ -148,9 +153,12 @@ enum NoteAction {
 }
 
 /// Right-click menu shared by sidebar entries and tabs.
-fn note_menu(resp: &egui::Response) -> Option<NoteAction> {
+fn note_menu(resp: &egui::Response, ws: &Workspace, path: &NotePath) -> Option<NoteAction> {
     let mut act = None;
     resp.context_menu(|ui| {
+        if toggle_in_menu(ui, ws, &Bookmark::Note(path.clone())) {
+            act = Some(NoteAction::Bookmark);
+        }
         for (label, a) in [
             ("Open to the side", NoteAction::OpenSide),
             ("Rename…", NoteAction::Rename),
@@ -177,6 +185,7 @@ fn note_menu(resp: &egui::Response) -> Option<NoteAction> {
 fn apply_note_action(ctx: &egui::Context, ws: &mut Workspace, path: &NotePath, act: NoteAction, out: &mut PanelOut) {
     match act {
         NoteAction::OpenSide => out.open_side = Some(path.clone()),
+        NoteAction::Bookmark => ws.toggle_bookmark(&Bookmark::Note(path.clone())),
         NoteAction::CopyHtml => out.copy_html = Some(path.clone()),
         NoteAction::CopyLink => {
             ctx.copy_text(format!("[[{}]]", path.stem()));
@@ -271,7 +280,7 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crat
                             pin = Some(d.id);
                         } else if r.double_clicked() {
                             tab_action = Some((i, p.clone(), NoteAction::Rename));
-                        } else if let Some(a) = note_menu(&r) {
+                        } else if let Some(a) = note_menu(&r, ws, p) {
                             tab_action = Some((i, p.clone(), a));
                         }
                     }
@@ -348,6 +357,7 @@ struct FileEvents {
     reorder: Option<(String, Vec<NotePath>, NotePath, Option<NotePath>)>,
     /// (folder, icon or "" to remove it).
     icon: Option<(String, String)>,
+    bookmark: Option<Bookmark>,
 }
 
 /// Icons offered for folders.
@@ -434,7 +444,7 @@ fn note_row_events(ui: &egui::Ui, ws: &Workspace, r: &egui::Response, p: &NotePa
     {
         ev.pin = Some(d.id);
     }
-    if let Some(a) = note_menu(r) {
+    if let Some(a) = note_menu(r, ws, p) {
         ev.file_action = Some((p.clone(), a));
     }
 }
@@ -448,6 +458,9 @@ fn folder_menu(ui: &mut egui::Ui, ws: &Workspace, folder: &str, shown: &[NotePat
     if ui.button("New project…").clicked() {
         ev.folder_action = Some((folder.to_string(), Command::NewProject));
         ui.close();
+    }
+    if !folder.is_empty() && toggle_in_menu(ui, ws, &Bookmark::Folder(folder.to_string())) {
+        ev.bookmark = Some(Bookmark::Folder(folder.to_string()));
     }
     ui.separator();
     let current = quire_app::nav::sort_mode(ws, folder);
@@ -759,7 +772,7 @@ pub(crate) fn sidebar(
                     }
                 }
             });
-            ui.add_space(space::TIGHT);
+            st.bookmarks.show(ui, ws, pal);
             // Files with an editor of their own (`.base`, `.canvas`, `.pdf`) next to the notes.
             let others: Vec<NotePath> = ws.other_files().into_iter().filter(crate::registry::has_surface).collect();
             let mut ev = FileEvents::default();
@@ -814,6 +827,9 @@ pub(crate) fn sidebar(
             {
                 ws.notify(quire_app::workspace::NoticeLevel::Error, format!("Couldn't save the order: {e}"));
             }
+            if let Some(bookmark) = ev.bookmark {
+                ws.toggle_bookmark(&bookmark);
+            }
             if let Some((folder, icon)) = ev.icon
                 && let Err(e) = quire_app::themes::set_folder_icon(ws, &folder, &icon)
             {
@@ -821,7 +837,20 @@ pub(crate) fn sidebar(
             }
         }
         SidebarTab::Search => {
-            panel_title(ui, "Search", pal, |_| {});
+            let search = Bookmark::Search(st.query.trim().to_string());
+            panel_title(ui, "Search", pal, |ui| {
+                if st.query.trim().is_empty() {
+                    return;
+                }
+                let (icon, name) = if ws.is_bookmarked(&search) {
+                    (Icon::BookmarkFilled, "Remove this search from the bookmarks")
+                } else {
+                    (Icon::Bookmark, "Bookmark this search")
+                };
+                if icon_button(ui, icon, name, false, pal).clicked() {
+                    ws.toggle_bookmark(&search);
+                }
+            });
             let r =
                 ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("rope \"undo tree\" #tag -draft").desired_width(f32::INFINITY));
             if std::mem::take(&mut st.focus_query) {
@@ -1245,9 +1274,10 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
     let mut add_tag = None;
 
     let doc_id = doc.id;
-    let has_path = doc.path.is_some();
+    let note_path = doc.path.clone();
+    let mut bookmark = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        if has_path {
+        if note_path.is_some() {
             let n = ws.active_properties().len();
             egui::CollapsingHeader::new(RichText::new(format!("Properties · {n}")).size(font::SMALL).color(pal.muted).strong())
                 .icon(disclosure)
@@ -1267,8 +1297,17 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                     egui::pos2(rect.left() + indent, rect.top() + row_h * i as f32),
                     egui::pos2(rect.right(), rect.top() + row_h * (i + 1) as f32),
                 );
-                if text_row(ui, r, egui::Id::unique(("quire-outline-row", i)), RichText::new(&h.text).color(pal.text), pal.text).clicked() {
+                let shown = text_row(ui, r, egui::Id::unique(("quire-outline-row", i)), RichText::new(&h.text).color(pal.text), pal.text);
+                if shown.clicked() {
                     jump_byte = Some(h.offset);
+                }
+                if let Some(note) = &note_path {
+                    let heading = Bookmark::Heading { note: note.clone(), heading: h.text.clone() };
+                    shown.context_menu(|ui| {
+                        if toggle_in_menu(ui, ws, &heading) {
+                            bookmark = Some(heading);
+                        }
+                    });
                 }
             }
         }
@@ -1335,8 +1374,9 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
                 }
                 let color = if resolved.is_some() { pal.accent } else { pal.muted };
                 let id = egui::Id::unique(("quire-outgoing-link", i));
-                let tip = if resolved.is_some() { "Open" } else { "Not created yet — click to create" };
-                if text_row(ui, r, id, RichText::new(target).color(color), color).on_hover_text(tip).clicked() {
+                let link = text_row(ui, r, id, RichText::new(target).color(color), color);
+                crate::link_preview_ui::preview_on_hover(&link, ws, &LinkTarget { note: target.clone(), heading: None }, pal);
+                if link.clicked() {
                     open_link = Some((target.clone(), None));
                 }
             }
@@ -1451,6 +1491,9 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
         ui.add_space(space::LOOSE);
     });
 
+    if let Some(bookmark) = bookmark {
+        ws.toggle_bookmark(&bookmark);
+    }
     if let Some(b) = jump_byte {
         ws.jump_to_byte(b);
         out.jumped = true;

@@ -15,8 +15,9 @@ use quire_app::vault::NotePath;
 use quire_app::workspace::UiRequest;
 use quire_app::{Command, Workspace};
 
+use crate::bookmarks_ui::{bookmark_row, icon_row};
 use crate::design::icon::Icon;
-use crate::design::parts::{card, hint, row, section_title};
+use crate::design::parts::{card, hint, section_title};
 use crate::design::tokens::{font, height, space};
 use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
@@ -109,14 +110,7 @@ fn note_rows(ui: &mut Ui, pal: &Palette, id: &str, notes: &[HomeNote], open: &mu
     rows(ui, id, notes.len(), |ui, i| {
         let n = &notes[i];
         let title = if n.title.is_empty() { n.path.stem() } else { n.title.as_str() };
-        let opened = row(ui, title, false, ROW_H, pal, |painter, rect| {
-            Icon::Note.paint(painter, rect.left_center() + egui::vec2(space::BASE, 0.0), font::LEAD, pal.muted);
-            let text_from = space::SECTION;
-            let text = egui::text::LayoutJob::simple_singleline(title.to_string(), egui::FontId::proportional(font::BODY), pal.text);
-            let text = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(rect.width() - text_from), ..text };
-            let text = painter.layout_job(text);
-            painter.galley(rect.left_center() + egui::vec2(text_from, -text.size().y / 2.0), text, pal.text);
-        });
+        let opened = icon_row(ui, Icon::Note, title, pal);
         if opened.on_hover_text(n.path.as_str()).clicked() {
             *open = Some(n.path.clone());
         }
@@ -147,6 +141,7 @@ fn show_page(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, st: &mut HomeUi) ->
     let cfg = &prefs.home;
     let data = ws.home_data();
     let mut open: Option<NotePath> = None;
+    let mut bookmark = None;
     let mut capture = false;
     let mut random = false;
     let capture_id = Id::unique(CAPTURE_ID);
@@ -173,20 +168,19 @@ fn show_page(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, st: &mut HomeUi) ->
                             });
                         }
                         "pinned" => {
-                            section(ui, pal, "Pinned", |ui| {
+                            section(ui, pal, "Bookmarks", |ui| {
                                 if data.pinned.is_empty() && data.missing_pins.is_empty() {
-                                    ui.label(
-                                        RichText::new(
-                                            "Pin a note with “Pin to Home” in the command palette, or list paths in [home] pinned.",
-                                        )
-                                        .color(pal.muted),
-                                    );
+                                    ui.label(RichText::new("Right-click a note, a folder or a heading to bookmark it.").color(pal.muted));
                                 }
-                                note_rows(ui, pal, "pinned", &data.pinned, &mut open);
+                                rows(ui, "bookmarks", data.pinned.len(), |ui, i| {
+                                    if bookmark_row(ui, &data.pinned[i], pal).clicked() {
+                                        bookmark = Some(data.pinned[i].bookmark.clone());
+                                    }
+                                });
                                 if !data.missing_pins.is_empty() {
                                     ui.label(
                                         RichText::new(format!(
-                                            "{} pinned notes no longer exist: {}",
+                                            "{} bookmarked notes no longer exist: {}",
                                             data.missing_pins.len(),
                                             data.missing_pins.join(", ")
                                         ))
@@ -316,6 +310,9 @@ fn show_page(ui: &mut Ui, ws: &mut Workspace, pal: &Palette, st: &mut HomeUi) ->
             Some(p) => open = Some(p),
             None => ws.notify(quire_app::workspace::NoticeLevel::Info, "No other notes to pick from"),
         }
+    }
+    if let Some(bookmark) = bookmark {
+        ws.open_bookmark(&bookmark);
     }
     if let Some(p) = open {
         ws.request_ui(UiRequest::OpenFile(p));
@@ -451,9 +448,9 @@ pub(crate) fn settings_tab(ui: &mut Ui, ws: &mut Workspace, fui: &mut FeatureUi,
         ui.label(RichText::new("Formulas and summaries in a base aren't computed on Home.").size(font::SMALL).color(pal.muted));
     }
     ui.add_space(space::BASE);
-    ui.label(RichText::new("Pinned").strong());
+    ui.label(RichText::new("Bookmarks").strong());
     if cfg.pinned.is_empty() {
-        ui.label(RichText::new("None. Use “Pin to Home” on a note.").size(font::SMALL).color(pal.muted));
+        ui.label(RichText::new("None yet. Right-click a note, a folder or a heading to bookmark it.").size(font::SMALL).color(pal.muted));
     }
     let mut unpin: Option<usize> = None;
     for (i, p) in cfg.pinned.iter().enumerate() {

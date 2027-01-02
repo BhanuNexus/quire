@@ -85,9 +85,9 @@ writes `[lint.format]` from Settings → Linter, keeping the other keys. See
 
 ## `[home]` (0.12 switching tools)
 
-The Home page: its sections, pinned notes, the view, the daily word goal and
+The Home page: its sections, the bookmarks, the view, the daily word goal and
 whether it opens at start. Read, and written by Settings → Linter & Home and
-"Pin to Home". See [home.md](home.md).
+"Bookmark this note". See [home.md](home.md).
 
 ## `[citations]` (WS-G)
 

@@ -165,6 +165,11 @@ impl QuireApp {
         app
     }
 
+    #[cfg(test)]
+    pub(crate) const fn workspace(&mut self) -> &mut Workspace {
+        &mut self.ws
+    }
+
     pub(crate) fn with_workspace(ctx: &egui::Context, fonts: FontSupport, ws: Workspace) -> Self {
         egui_extras::install_image_loaders(ctx);
         // Quire sketches (`*-ink-*.svg`) as pictures in notes, both editions.
@@ -426,6 +431,11 @@ impl QuireApp {
                 self.ws.focus_mode = false;
                 self.sidebar.tab = SidebarTab::Search;
                 self.sidebar.focus_query = true;
+                return;
+            }
+            UiRequest::SearchFor(query) => {
+                self.sidebar.query = query;
+                self.request(UiRequest::Search);
                 return;
             }
             UiRequest::Rename => match self.ws.active_doc() {

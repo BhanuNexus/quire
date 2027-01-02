@@ -570,7 +570,7 @@ commands! {
     LintNote,         "Note",   "Tidy this note (lint)",          [], true;
     LintFolder,       "Note",   "Tidy notes in a folder…",        [], false;
     OpenHome,         "Go",     "Home",                           [], false;
-    PinToHome,        "Note",   "Pin to Home (or unpin)",         [], true;
+    PinToHome,        "Note",   "Bookmark this note (or remove)",         [], true;
     UndoImport,       "Note",   "Undo the last import",           [], false;
     // ---- 0.13 Excalidraw: no default keys (Settings → Commands binds them).
     NewDrawing,       "Note",   "New drawing (Excalidraw)",       [], false;

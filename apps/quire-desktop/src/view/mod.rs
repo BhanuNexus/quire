@@ -1561,6 +1561,8 @@ impl FastEditor {
                 let byte = buf.char_to_byte(at) - buf.char_to_byte(buf.line_to_char(line));
                 if let Some(tip) = crate::registry::hover_tip(ws, text, byte.min(text.len())) {
                     resp.clone().on_hover_text_at_pointer(tip);
+                } else if let Some(link) = quire_app::link_preview::link_under(text, byte) {
+                    crate::link_preview_ui::preview_on_hover(&resp, ws, &link, pal);
                 }
             }
             // Screen readers: a multi-line text input named after the note,

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egui::{Event, Pos2, RawInput, Rect, Vec2};
+use quire_app::bookmarks::Bookmark;
 use quire_app::vault::{NotePath, Vault};
 use quire_app::{Command, Settings, Theme, Workspace};
 
@@ -14,6 +15,7 @@ use crate::overlays::Overlay;
 use crate::theme;
 
 const WINDOW: Vec2 = Vec2::new(1280.0, 820.0);
+const LINK_IN_ROPE_NOTES: Pos2 = Pos2::new(540.0, 569.0);
 const SETTLING_FRAMES: usize = 6;
 
 const CANVAS: &str = r##"{"nodes":[
@@ -161,6 +163,19 @@ type Prepare = fn(&mut Window);
 
 const NOTE_SCENES: &[(&str, &str, Prepare)] = &[
     ("note", "Rope Notes.md", |_| {}),
+    ("bookmarks", "Rope Notes.md", |w| {
+        for bookmark in [
+            Bookmark::Note("Projects/Quire Roadmap.md".into()),
+            Bookmark::Heading { note: "Rope Notes.md".into(), heading: "Alternatives".into() },
+            Bookmark::Folder("Projects".into()),
+            Bookmark::Search("#editors undo".into()),
+        ] {
+            w.app.workspace().toggle_bookmark(&bookmark);
+        }
+    }),
+    ("link-preview", "Rope Notes.md", |w| {
+        w.frame(vec![Event::PointerMoved(LINK_IN_ROPE_NOTES)]);
+    }),
     ("welcome-note", "Welcome.md", |_| {}),
     ("roadmap", "Projects/Quire Roadmap.md", |_| {}),
     ("preview", "Rope Notes.md", |w| w.run(Command::TogglePreview)),

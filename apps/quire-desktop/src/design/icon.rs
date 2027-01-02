@@ -10,6 +10,8 @@ pub(crate) enum Icon {
     Activity,
     Agenda,
     Agent,
+    Bookmark,
+    BookmarkFilled,
     Branch,
     Calendar,
     Check,
@@ -17,6 +19,7 @@ pub(crate) enum Icon {
     ChevronRight,
     Close,
     Files,
+    Folder,
     Help,
     Hierarchy,
     History,
@@ -53,6 +56,8 @@ enum Mark {
 
 use Mark::{Dot, Frame, Loop, Path, Ring, Solid};
 
+const RIBBON: &[(f32, f32)] = &[(4.0, 2.2), (12.0, 2.2), (12.0, 13.8), (8.0, 10.8), (4.0, 13.8)];
+
 impl Icon {
     const fn marks(self) -> &'static [Mark] {
         match self {
@@ -66,6 +71,10 @@ impl Icon {
                 Path(&[(6.0, 12.0), (11.0, 12.0)]),
             ],
             Self::Agent => &[Loop(&[(8.0, 1.6), (9.6, 6.4), (14.4, 8.0), (9.6, 9.6), (8.0, 14.4), (6.4, 9.6), (1.6, 8.0), (6.4, 6.4)])],
+            Self::Bookmark => &[Loop(RIBBON)],
+            Self::BookmarkFilled => {
+                &[Solid(&[(4.0, 2.2), (8.0, 2.2), (8.0, 10.8), (4.0, 13.8)]), Solid(&[(8.0, 2.2), (12.0, 2.2), (12.0, 13.8), (8.0, 10.8)])]
+            }
             Self::Branch => &[
                 Ring(4.5, 3.5, 1.7),
                 Ring(4.5, 12.5, 1.7),
@@ -88,6 +97,7 @@ impl Icon {
                 Path(&[(10.4, 2.0), (10.4, 5.0), (13.4, 5.0)]),
                 Path(&[(2.6, 4.6), (2.6, 14.2), (10.6, 14.2)]),
             ],
+            Self::Folder => &[Loop(&[(1.8, 3.4), (6.2, 3.4), (7.8, 5.2), (14.2, 5.2), (14.2, 12.8), (1.8, 12.8)])],
             Self::Help => &[
                 Ring(8.0, 8.0, 6.3),
                 Path(&[(6.0, 6.4), (6.5, 5.1), (8.0, 4.6), (9.5, 5.1), (9.9, 6.3), (9.2, 7.4), (8.0, 8.2), (8.0, 9.2)]),

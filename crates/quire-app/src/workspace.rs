@@ -69,6 +69,7 @@ pub enum UiRequest {
     QuickOpen,
     CommandPalette,
     Search,
+    SearchFor(String),
     Rename,
     PickTemplate,
     OpenVault,
@@ -1187,6 +1188,7 @@ impl Workspace {
     fn apply_path_change(&mut self, vault: &Vault, report: &quire_vault::RenameReport) -> usize {
         // 0.11: a running timer follows its note.
         self.timer_path_moved(&report.old_path, &report.new_path);
+        self.keep_bookmarks_of_moved_note(&report.old_path, &report.new_path);
         for r in &mut self.recent {
             if *r == report.old_path {
                 r.clone_from(&report.new_path);
