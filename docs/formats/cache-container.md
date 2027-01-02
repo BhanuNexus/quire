@@ -1,9 +1,9 @@
-# Cache container: every file under `.quire/cache/` from 0.14
+# Cache container: the header of files under `.quire/cache/`
 
-One header in front of every 0.14 cache file, so one rule decides when a cache
+One header in front of a cache file, so one rule decides when a cache
 is thrown away. Design: [../design/0.14-architecture.md](../design/0.14-architecture.md) §3.
-Owner: architecture (`quire_base::cache`). Caches written before 0.14
-(`pdf-text/`, `claims/`, `served/`, `vectors-<model>.f16`) keep their own formats.
+Owner: architecture (`quire_base::cache`). The caches
+`pdf-text/`, `claims/`, `served/` and `vectors-<model>.f16` have their own formats.
 
 ```
 offset  size  field      value

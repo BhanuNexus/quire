@@ -45,8 +45,6 @@ order.(none): [Projects/Idea.md]
 * Dropping a card writes that one column's `order.` line, listing the
   column's cards as they show; dropping it back where it was writes
   nothing. The other lines of the block keep their bytes.
-* Older Quire versions report `order.…`, `color.…` and `swimlanes` as
-  unknown keys; the view still shows there without them.
 
 ## In an Obsidian `.base` file
 

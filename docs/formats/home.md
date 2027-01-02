@@ -47,7 +47,7 @@ The sidebar shows the same bookmarks above the files, whether or not Home is use
 | `Projects/` (ends in `/`) | the folder, in the sidebar |
 | `search:#idea -draft` | the search |
 
-"Bookmark this note (or remove)", and "Bookmark" in the menu of a note, a folder or a heading in the outline, edit the list; the Search panel has a button for the search. Renaming or moving a note in Quire updates its entries. Code: `quire_app::bookmarks`. Quire 0.14 and older read only the first kind and list the others as missing; they keep them when they save.
+"Bookmark this note (or remove)", and "Bookmark" in the menu of a note, a folder or a heading in the outline, edit the list; the Search panel has a button for the search. Renaming or moving a note in Quire updates its entries. Code: `quire_app::bookmarks`.
 
 "Words today" is the vault's word count now minus its count the first time
 Home was drawn that day on this device (kept in `<config>/vaults/<key>/home-stats.json`,
