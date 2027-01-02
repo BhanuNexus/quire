@@ -7,6 +7,7 @@ use crate::workspace::Workspace;
 
 const LONGEST_PREVIEW_IN_BLOCKS: usize = 10;
 const LONGEST_PREVIEW_IN_CHARS: usize = 700;
+const TALLEST_BLOCK_IN_LINES: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LinkTarget {
@@ -29,6 +30,12 @@ pub enum PreviewBlock {
 }
 
 impl PreviewBlock {
+    fn cut_at(mut self, end: usize) -> Self {
+        let (Self::Heading(text) | Self::Paragraph(text) | Self::Item(text) | Self::Code(text)) = &mut self;
+        text.truncate(end);
+        self
+    }
+
     const fn text(&self) -> &String {
         match self {
             Self::Heading(text) | Self::Paragraph(text) | Self::Item(text) | Self::Code(text) => text,
@@ -71,18 +78,28 @@ fn section_named<'a>(source: &'a str, heading: Option<&str>) -> &'a str {
 
 fn opening_blocks(section: &str, title: &str) -> (Vec<PreviewBlock>, bool) {
     let mut blocks = Vec::new();
-    let mut chars = 0;
+    let mut chars_left = LONGEST_PREVIEW_IN_CHARS;
     for block in blocks_of(section) {
         if blocks.is_empty() && matches!(&block, PreviewBlock::Heading(text) if text == title) {
             continue;
         }
-        if blocks.len() == LONGEST_PREVIEW_IN_BLOCKS || chars >= LONGEST_PREVIEW_IN_CHARS {
+        if blocks.len() == LONGEST_PREVIEW_IN_BLOCKS || chars_left == 0 {
             return (blocks, true);
         }
-        chars += block.text().chars().count();
+        if let Some(end) = end_of_what_fits(block.text(), chars_left) {
+            blocks.push(block.cut_at(end));
+            return (blocks, true);
+        }
+        chars_left -= block.text().chars().count();
         blocks.push(block);
     }
     (blocks, false)
+}
+
+fn end_of_what_fits(text: &str, chars_left: usize) -> Option<usize> {
+    let by_length = text.char_indices().nth(chars_left).map(|(at, _)| at);
+    let by_height = text.match_indices('\n').nth(TALLEST_BLOCK_IN_LINES - 1).map(|(at, _)| at);
+    by_length.into_iter().chain(by_height).min()
 }
 
 fn blocks_of(section: &str) -> impl Iterator<Item = PreviewBlock> + '_ {
@@ -180,5 +197,14 @@ mod tests {
             panic!("the note is previewed");
         };
         assert!(shortened && blocks.len() == LONGEST_PREVIEW_IN_BLOCKS);
+    }
+
+    #[test]
+    fn one_long_or_tall_block_is_cut() {
+        for (code, shown) in
+            [("é".repeat(5000), "é".repeat(LONGEST_PREVIEW_IN_CHARS)), (["x"; 300].join("\n"), ["x"; TALLEST_BLOCK_IN_LINES].join("\n"))]
+        {
+            assert_eq!(opening_blocks(&format!("```\n{code}\n```\n"), "Log"), (vec![PreviewBlock::Code(shown)], true));
+        }
     }
 }
