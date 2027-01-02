@@ -4,6 +4,11 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
+- Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
+
 ### Changed
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 

@@ -93,6 +93,7 @@ quire/
 │   │            view/ mod.rs (fast virtualized editor)  heights.rs
 │   └── quire-cli/             # headless frontend: index, search, export, bench
 │       └── src/ main.rs
+├── extension/                 # the browser extension of the web clipper (no build step)
 └── sample-vault/              # demo notes used by tests and screenshots
 ```
 

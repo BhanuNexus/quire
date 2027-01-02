@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use egui_commonmark::CommonMarkCache;
+use quire_app::app_links::Place;
 use quire_app::keymap::{Action, Keymap};
 use quire_app::vault::NotePath;
 use quire_app::workspace::{NoticeLevel, UiRequest};
 use quire_app::{Command, DocId, Session, Settings, Theme, Workspace};
 
+use crate::app_links_ui::{AppLinks, Follow, StartWith};
 use crate::editor::EditorState;
 use crate::overlays::{self, Mode, Overlay};
 use crate::panels::{self, PanelOut, SidebarState, SidebarTab, WelcomeAction};
@@ -52,6 +54,7 @@ pub(crate) struct QuireApp {
     /// stops retrying after it couldn't be.
     capture_key: Option<crate::capture_key::CaptureKey>,
     capture_key_failed: bool,
+    app_links: AppLinks,
     sidebar: SidebarState,
     preview_cache: CommonMarkCache,
     overlay: Option<Overlay>,
@@ -100,7 +103,12 @@ fn write_sample(dir: &Path) -> std::io::Result<()> {
 }
 
 impl QuireApp {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, vault_arg: Option<PathBuf>) -> Self {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, start_with: StartWith) -> Self {
+        let (vault_arg, link) = match start_with {
+            StartWith::Nothing => (None, None),
+            StartWith::Path(path) => (Some(path), None),
+            StartWith::Link(link) => (None, Some(link)),
+        };
         let fonts = theme::install_fonts(&cc.egui_ctx);
         let (settings, settings_problem) = Settings::load_reporting();
         let session = Session::path().map_or_default(|p| Session::load_from(&p));
@@ -170,6 +178,7 @@ impl QuireApp {
             html_board: None,
             capture_key: None,
             capture_key_failed: false,
+            app_links: AppLinks::starting_with(link),
             sidebar: SidebarState::default(),
             preview_cache: CommonMarkCache::default(),
             overlay: None,
@@ -237,6 +246,25 @@ impl QuireApp {
             self.surfaces.open(s);
         } else {
             self.ws.notify(NoticeLevel::Info, format!("Quire can't open {} files", path.as_str().rsplit('.').next().unwrap_or("these")));
+        }
+    }
+
+    fn follow_app_link(&mut self) {
+        match self.app_links.follow(&mut self.ws, self.overlay.is_some()) {
+            Some(Follow::ShowNote { path, place }) => {
+                self.open_file(&path);
+                match place {
+                    Some(Place::Section(heading)) => self.ws.jump_to_heading(&heading),
+                    Some(Place::Line(line)) => self.ws.jump_to_line(line),
+                    None => {}
+                }
+                self.reveal_caret();
+            }
+            Some(Follow::Search(words)) => {
+                self.request(UiRequest::Search);
+                self.sidebar.query = words;
+            }
+            None => {}
         }
     }
 
@@ -811,8 +839,12 @@ impl eframe::App for QuireApp {
             self.ws.start_deferred();
         } else {
             self.first_frame_shown = true;
+            self.app_links.listen(ctx);
+            crate::clipper_ui::refresh_in_background();
             ctx.request_repaint();
         }
+        self.app_links.receive(ctx);
+        self.app_links.remember_vault(&mut self.ws);
         crate::drawing_ui::set_vault_root(self.ws.vault().and_then(|v| v.storage().absolute(&NotePath::new(""))));
         let now = Instant::now();
         let changed = self.ws.tick(now);
@@ -973,6 +1005,7 @@ impl QuireApp {
         self.ws.jobs.set_modal_open(self.overlay.is_some());
         self.handle_shortcuts(&ctx);
         self.take_ui_requests();
+        self.follow_app_link();
         // 0.13: a drawing note opened as a note opens in the drawing editor
         // (not while a dialog acts on it, such as Rename), and drawings not
         // shown autosave.

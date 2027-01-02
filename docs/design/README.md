@@ -24,6 +24,7 @@ Status here follows what a note *is* (the design of a shipped feature, a record 
 | Editor, commands, tasks | [0.11-editor.md](0.11-editor.md), [0.11-tasks.md](0.11-tasks.md), [0.10-human.md](0.10-human.md) (Vim, reminders, canvas cards, Bases) |
 | Links | [0.12-links.md](0.12-links.md), [0.13-links.md](0.13-links.md) |
 | Import | [0.12-switch.md](0.12-switch.md) |
+| Clipper, links from other apps | [0.15-clipper.md](0.15-clipper.md) |
 | Drawings | [0.13-excalidraw.md](0.13-excalidraw.md) |
 | Packaging | [0.13-pack.md](0.13-pack.md); the release pipeline since 0.13.2 is in [0.13.2-pipe.md](0.13.2-pipe.md) and [../../RELEASING.md](../../RELEASING.md) |
 

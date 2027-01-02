@@ -98,6 +98,15 @@ Section "Quire" SecApp
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" 20000
 SectionEnd
 
+; quire:// links open Quire (they only show a note or a search:
+; crates/quire-app/src/app_links.rs).
+Section "Open quire:// links" SecLinks
+  WriteRegStr HKCU "Software\Classes\quire" "" "URL:Quire link"
+  WriteRegStr HKCU "Software\Classes\quire" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\quire\DefaultIcon" "" "$INSTDIR\quire.exe,0"
+  WriteRegStr HKCU "Software\Classes\quire\shell\open\command" "" '"$INSTDIR\quire.exe" "%1"'
+SectionEnd
+
 ; "Open with Quire" for .md files (0.13). Registers Quire as a program a file
 ; can be opened with, and in Settings → Default apps; it never makes Quire
 ; the default (Windows keeps whatever the person chose, and 10/11 only let
@@ -130,12 +139,15 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "The Quire app and quire-cli (search, import and the MCP server for AI assistants)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAssoc} "List Quire under Open with for .md files. It doesn't become the default: you choose that in Windows."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecLinks} "Links such as quire://note/Plan.md in other apps open that note in Quire."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Add a Quire shortcut to the desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /IM quire.exe /F'
   nsExec::Exec 'taskkill /IM quire-ai-engine.exe /F'
+  ; The web clipper: what connecting browsers added.
+  nsExec::Exec '"$INSTDIR\quire-cli.exe" clipper off'
   Delete "$INSTDIR\quire.exe"
   Delete "$INSTDIR\quire-cli.exe"
   Delete "$INSTDIR\quire-ai-engine.exe"
@@ -148,6 +160,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST_KEY}"
   ; Only what the installer added: another program's .md choices and the
   ; default stay as they are.
+  DeleteRegKey HKCU "Software\Classes\quire"
   DeleteRegKey HKCU "Software\Classes\Quire.Markdown"
   DeleteRegKey HKCU "Software\Classes\Applications\quire.exe"
   DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "Quire.Markdown"

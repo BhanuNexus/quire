@@ -10,6 +10,7 @@ mod ai;
 mod bench;
 mod cache;
 mod capture;
+mod clipper;
 #[cfg(feature = "eval")]
 mod eval;
 mod format;
@@ -29,6 +30,7 @@ mod serve;
 mod sync;
 mod tasks;
 
+pub(crate) use clipper::answer_browser;
 use std::time::Instant;
 
 use quire_app::index::{CacheWrites, Index, IndexService};
@@ -52,6 +54,7 @@ pub(crate) fn all() -> Vec<&'static CliCommand> {
         cache::COMMANDS,
         notes::COMMANDS,
         capture::COMMANDS,
+        clipper::COMMANDS,
         tasks::COMMANDS,
         remind::COMMANDS,
         mcp::COMMANDS,

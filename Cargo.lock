@@ -5888,6 +5888,7 @@ dependencies = [
  "directories",
  "flate2",
  "keyring",
+ "notify",
  "notify-rust",
  "png",
  "quire-agent",
