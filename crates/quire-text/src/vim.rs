@@ -1,28 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Vim keys (`docs/design/0.9.md` §F.1): a pure state machine over a [`Buffer`].
-//!
-//! The editor feeds keys to [`VimState::handle`] with the current buffer and
-//! selection and gets an [`Outcome`] back: at most one [`Transaction`] (so
-//! every Normal-mode command is one undo step), a new selection, undo or
-//! redo requests, a `:` command for the editor, or text for the clipboard.
-//! Nothing here touches the document; the same keys on the same buffer
-//! always give the same outcome, which is what the test table checks.
-//!
-//! Insert mode is the editor's own typing: keys come back as not
-//! [`Outcome::consumed`]. [`Group`] marks where an insert session starts and
-//! ends so the editor can make it one undo step.
-//!
-//! Supported: motions `h j k l w b e W B E ge 0 ^ $ gg G { } % f F t T ; ,
-//! gj gk + - _ n N`, counts, operators `d c y > < gu gU g~` with text objects
-//! (`iw aw iW aW i" a" i' a' i( a( i[ a[ i{ a{ i< a< ip ap it at`),
-//! `x X s S r R o O a A i I p P J gJ u Ctrl-r . ~ D C Y v V gv`, `/ ? n N`,
-//! `:w :q :wq :x :{n} :s :%s :d :y`, registers `"a`–`"z` (`"A` appends),
-//! `"0`–`"9`, `"-`, `"_` and `"+` (the system clipboard), macros (`q{reg}`
-//! … `q`, `@{reg}`, `@@`, with counts; one undo step a run), marks (`m{a-z}`,
-//! `` `a `` `'a` `''` `` `. ``) and Visual-block mode (`Ctrl-v` with `I A c
-//! C d D y p r ~ u U $ o O`, on the editor's multiple cursors). Not
-//! supported: a vimrc.
 
 mod block;
 mod ex;
@@ -44,17 +21,14 @@ use crate::{Buffer, Selection, Transaction};
 use motions as m;
 use parse::{Act, Cmd, Motion, ObjKind, Op, Parsed, Simple, Target, TextObj};
 
-/// A key as the state machine sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
-    /// A typed character (letters, digits, punctuation, space).
     Char(char),
     Esc,
     Enter,
     Backspace,
     Delete,
     Tab,
-    /// Ctrl plus a lowercase letter or `[`.
     Ctrl(char),
     Left,
     Right,
@@ -67,7 +41,6 @@ pub enum Key {
 }
 
 impl Key {
-    /// Keys from Vim notation: `"d2w"`, `"ihello<Esc>"`, `"<C-r>"`, `"<CR>"`.
     pub fn parse_seq(s: &str) -> Vec<Self> {
         let mut out = Vec::new();
         let mut rest = s;
@@ -108,7 +81,6 @@ impl Key {
     }
 }
 
-/// The editing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
@@ -126,62 +98,41 @@ impl Mode {
     }
 }
 
-/// Where an insert session (one undo step) starts and ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Group {
     #[default]
     None,
-    /// Remember the text before this outcome's edit: everything until
-    /// [`Group::End`] becomes one undo step.
     Begin,
-    /// The session is over (this outcome's edit belongs to it).
     End,
 }
 
-/// A put from the system clipboard (`"+p`). The editor reads the clipboard
-/// and calls [`VimState::put_clipboard`] with its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paste {
     pub before: bool,
     pub count: usize,
 }
 
-/// What the editor should do after a key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// False: the editor handles the key itself (typing in Insert mode).
     pub consumed: bool,
-    /// One edit, with the selection to set after it.
     pub edit: Option<Transaction>,
-    /// Set this selection before applying [`Outcome::edit`]: it's where undo
-    /// puts the cursor back (Vim returns to the line's start after `dd`).
     pub before: Option<Selection>,
-    /// The new selection when there's no edit.
     pub selection: Option<Selection>,
     pub undo: usize,
     pub redo: usize,
     pub group: Group,
     pub ex: Option<Ex>,
-    /// Put this on the system clipboard (a yank or delete into `"+`).
     pub clipboard: Option<String>,
-    /// Read the system clipboard and put it (`"+p`).
     pub paste_clipboard: Option<Paste>,
-    /// More selections besides the main one: the rows of a Visual block,
-    /// or one cursor a row for a block insert. `Some(vec![])` clears them.
     pub extra: Option<Vec<Selection>>,
 }
 
-/// Editor services the state machine can't compute from the text alone.
 pub trait Host {
-    /// `gj`/`gk`: the position one display row down (or up) from `pos` in
-    /// wrapped text, or `None` to move by lines.
     fn display_row(&mut self, buf: &Buffer, pos: usize, down: bool) -> Option<usize> {
         let _ = (buf, pos, down);
         None
     }
 
-    /// Where `pattern` next matches after (or before) `from`, wrapping
-    /// around the buffer. The default finds the text as it is.
     fn search(&mut self, buf: &Buffer, pattern: &str, from: usize, backward: bool) -> Option<usize> {
         if pattern.is_empty() {
             return None;
@@ -189,7 +140,6 @@ pub trait Host {
         let text = buf.to_string();
         let from_b = buf.char_to_byte(from);
         let hit = if backward {
-            // Matches that start before `from` (they may run past it).
             let mut end = (from_b + pattern.len()).saturating_sub(1).min(text.len());
             while !text.is_char_boundary(end) {
                 end -= 1;
@@ -202,13 +152,10 @@ pub trait Host {
         Some(buf.byte_to_char(hit))
     }
 
-    /// Lines a page down or up moves.
     fn page_lines(&self) -> usize {
         20
     }
 
-    /// `:s` inside a macro: the text after the substitution, or `None` when
-    /// nothing matched. The default replaces the pattern as plain text.
     fn substitute(&mut self, buf: &Buffer, s: &Substitute) -> Option<String> {
         let mut hit = false;
         let lines: Vec<String> = buf
@@ -227,7 +174,6 @@ pub trait Host {
     }
 }
 
-/// A [`Host`] for plain text: lines, not display rows, and literal search.
 pub struct PlainHost;
 
 impl Host for PlainHost {}
@@ -236,44 +182,29 @@ impl Host for PlainHost {}
 struct Register {
     text: String,
     linewise: bool,
-    /// Yanked from a Visual block: one row a line.
     block: bool,
 }
 
-/// The selection a Visual-mode change acted on, for `.`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
-    /// Lines below the first, and the last line's column (chars on one line).
-    Chars(usize, usize),
-    Lines(usize),
-    /// Lines below the first and columns right of the first (`None`: to the end).
-    Block(usize, Option<usize>),
+    Chars { lines_below: usize, last_col: usize },
+    Lines { lines_below: usize },
+    Block { lines_below: usize, cols_right: Option<usize> },
 }
 
-/// A change `.` can repeat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Recorded {
     cmd: Cmd,
-    /// What was typed in the insert session the command started.
     insert: Option<String>,
-    /// For a Visual-mode change: the selection's shape.
     visual: Option<Shape>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InsertKind {
     Plain,
-    Open {
-        below: bool,
-    },
+    Open { below: bool },
     Replace,
-    /// Typing at one cursor a row of a Visual block. `top` is where the
-    /// first row's insert starts; Escape puts the cursor at `ret` (or, for
-    /// `c`, after what was typed).
-    Block {
-        top: usize,
-        ret: Option<usize>,
-    },
+    Block { top: usize, cursor_after: Option<usize> },
 }
 
 #[derive(Debug, Clone)]
@@ -285,20 +216,16 @@ struct InsertSession {
     rec: Option<Recorded>,
 }
 
-/// Edits made while carrying out one command, composed into one
-/// [`Transaction`] against the buffer the command started from.
 struct Scratch {
     orig: Buffer,
     work: Buffer,
-    /// (start, end in `orig`, end in `work`) of the changed region.
-    span: Option<(usize, usize, usize)>,
-    /// The marks already follow these edits (a macro ran them one by one).
-    marks_done: bool,
+    changed: Option<(usize, usize, usize)>,
+    marks_already_follow: bool,
 }
 
 impl Scratch {
     fn new(buf: &Buffer) -> Self {
-        Self { orig: buf.clone(), work: buf.clone(), span: None, marks_done: false }
+        Self { orig: buf.clone(), work: buf.clone(), changed: None, marks_already_follow: false }
     }
 
     fn replace(&mut self, r: Range<usize>, text: &str) {
@@ -309,7 +236,7 @@ impl Scratch {
         let tx = Transaction::replace(a, b, text);
         let _ = tx.apply(&mut self.work);
         let delta = text.chars().count() as isize - (b - a) as isize;
-        self.span = Some(match self.span {
+        self.changed = Some(match self.changed {
             None => (a, b, (b as isize + delta) as usize),
             Some((s, oe, ce)) => {
                 let end_before = ce.max(b);
@@ -319,20 +246,18 @@ impl Scratch {
     }
 
     fn finish(self) -> Option<Transaction> {
-        let (s, oe, ce) = self.span?;
+        let (s, oe, ce) = self.changed?;
         let new = self.work.slice(s..ce);
         (self.orig.slice(s..oe) != new).then(|| Transaction::replace(s, oe, new))
     }
 }
 
-/// What an operator works on: characters, or whole lines (first, last).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Span {
     Chars(Range<usize>),
     Lines(usize, usize),
 }
 
-/// How a motion's range is taken by an operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Exclusive,
@@ -340,18 +265,11 @@ enum Kind {
     Linewise,
 }
 
-/// Where Vim puts the cursor after an undo or redo.
-///
-/// `before` became `after`; the cursor goes to the first changed line, in
-/// the column it had before the change (`uh`, line and column) when that is
-/// the line, else to its first non-blank.
 pub fn undo_cursor(before: &Buffer, after: &Buffer, uh: (usize, usize)) -> usize {
     let (p, end_before, end_after) = diff_span(before, after);
     let mut l = if p == end_before && p == end_after {
         0
     } else {
-        // Lines before the one holding the first difference are the same,
-        // and so is that line when the difference starts at its line break.
         let l = after.char_to_line(p);
         let ends_here = |b: &Buffer| l < b.len_lines() && b.line_range(l).end == p;
         if ends_here(before) && ends_here(after) { l + 1 } else { l }
@@ -360,10 +278,11 @@ pub fn undo_cursor(before: &Buffer, after: &Buffer, uh: (usize, usize)) -> usize
     if uh.0 + 1 == l && l > 0 {
         l -= 1;
     }
-    if uh.0 == l { m::at_col(after, l, uh.1, false) } else { m::first_non_blank(after, l) }
+    if uh.0 == l { m::at_col(after, l, uh.1) } else { m::first_non_blank(after, l) }
 }
 
-/// The Vim state of one editor.
+const AT_LINE_END: usize = usize::MAX;
+
 #[derive(Debug, Clone, Default)]
 pub struct VimState {
     mode: Mode,
@@ -372,7 +291,6 @@ pub struct VimState {
     last_change: Option<Recorded>,
     last_find: Option<(FindKind, char)>,
     last_search: Option<(String, bool)>,
-    /// The column `j`/`k` keep (`usize::MAX`: the end of the line).
     want_col: Option<usize>,
     anchor: usize,
     cursor: usize,
@@ -381,47 +299,32 @@ pub struct VimState {
     replaced: Vec<Option<char>>,
     replace_typed: String,
     cmdline: Option<(char, String)>,
-    /// Text `.` inserts when it repeats an insert session.
     replay: Option<String>,
     message: Option<String>,
-    /// One level of indentation for `>` and `<`.
     pub indent: String,
-    /// Display columns between tab stops (Visual-block columns).
     pub tabstop: usize,
-    /// This note's marks.
     pub marks: Marks,
-    /// The text the marks were last placed in (edits since then move them).
-    seen: Option<Buffer>,
-    /// `q{reg}`: the register and the keys so far.
+    marks_placed_in: Option<Buffer>,
     recording: Option<(char, Vec<Key>)>,
-    /// The macro `@@` runs again.
     last_macro: Option<char>,
-    /// Macros running inside each other.
-    depth: usize,
-    /// A command failed (a motion that can't move, a mark not set): a
-    /// running macro stops.
-    error: bool,
-    /// Visual block reaches the end of every line (`$`).
-    dollar: bool,
-    /// Visual block: the display column `j` and `k` keep.
+    macro_depth: usize,
+    failed: bool,
+    to_line_ends: bool,
     block_col: usize,
-    /// Extra selections were handed to the editor (they need clearing).
-    shown_extra: bool,
-    /// Where the last change was, when a command knows better than its edit.
-    change_at: Option<marks::Pos>,
+    editor_has_extra: bool,
+    changed_at: Option<marks::Pos>,
 }
 
-/// Motions that are jumps: `''` goes back to where they started.
 fn is_jump(mo: &Motion) -> bool {
     matches!(
         mo,
         Motion::GotoFirst
             | Motion::GotoLast
-            | Motion::SearchNext(_)
+            | Motion::SearchNext { .. }
             | Motion::ParaFwd
             | Motion::ParaBack
             | Motion::MatchPair
-            | Motion::Mark(..)
+            | Motion::Mark { .. }
     )
 }
 
@@ -452,15 +355,11 @@ fn leading_ws(buf: &Buffer, line: usize) -> String {
     buf.slice(m::line_start(buf, line)..m::first_non_blank(buf, line))
 }
 
-/// The text typed in an insert session: what `cur` has that `base` didn't,
-/// found by trimming the common start and end.
 fn typed_text(base: &Buffer, cur: &Buffer) -> String {
     let (p, _, end) = diff_span(base, cur);
     cur.slice(p..end)
 }
 
-/// Bytes `x` and `y` have in common, from the start (or from the end with
-/// `rev`), comparing whole chunks where they line up.
 fn common_bytes<'a>(mut x: impl Iterator<Item = &'a str>, mut y: impl Iterator<Item = &'a str>, rev: bool) -> usize {
     let (mut xa, mut ya): (&[u8], &[u8]) = (b"", b"");
     let mut n = 0;
@@ -500,17 +399,13 @@ fn common_bytes<'a>(mut x: impl Iterator<Item = &'a str>, mut y: impl Iterator<I
     }
 }
 
-/// Where two texts differ: `(start, end in a, end in b)` in chars, after
-/// trimming what they share at the start and the end.
 pub fn diff_span(a: &Buffer, b: &Buffer) -> (usize, usize, usize) {
     let (ra, rb) = (a.rope(), b.rope());
-    // The char holding the first differing byte starts the difference.
     let pb = common_bytes(ra.chunks(), rb.chunks(), false);
     let p = a.byte_to_char(pb.min(a.len_bytes()));
     let p_byte = a.char_to_byte(p);
     let room = a.len_bytes().min(b.len_bytes()) - p_byte;
     let sb = common_bytes(ra.chunks_at_byte(ra.len_bytes()).0.reversed(), rb.chunks_at_byte(rb.len_bytes()).0.reversed(), true).min(room);
-    // The shared end starts at a char boundary at or after the cut.
     let boundary = |buf: &Buffer, at: usize| {
         let c = buf.byte_to_char(at);
         if buf.char_to_byte(c) < at { c + 1 } else { c }
@@ -527,12 +422,10 @@ impl VimState {
         self.mode
     }
 
-    /// The `:` or `/` line being typed, with its prompt character.
     pub fn cmdline(&self) -> Option<String> {
         self.cmdline.as_ref().map(|(c, s)| format!("{c}{s}"))
     }
 
-    /// Keys of a command that isn't finished (`2d`, `"a`).
     pub fn pending(&self) -> String {
         self.keys
             .iter()
@@ -544,7 +437,6 @@ impl VimState {
             .collect()
     }
 
-    /// What the status bar shows: `-- INSERT --`, `:s/a/b`, `2d`…
     pub fn status(&self) -> String {
         if let Some(c) = self.cmdline() {
             return c;
@@ -569,57 +461,48 @@ impl VimState {
         out
     }
 
-    /// The register a macro is being recorded into.
     pub fn recording(&self) -> Option<char> {
         self.recording.as_ref().map(|(r, _)| *r)
     }
 
-    /// Text the editor typed itself in Insert mode, for a macro being recorded.
     pub fn typed(&mut self, text: &str) {
-        if self.depth == 0
+        if self.macro_depth == 0
             && let Some((_, keys)) = self.recording.as_mut()
         {
             keys.extend(text.chars().map(|c| if c == '\n' { Key::Enter } else { Key::Char(c) }));
         }
     }
 
-    /// This note's marks, to keep while another note is open; the state
-    /// machine starts over with `next`.
     pub fn swap_marks(&mut self, next: Marks) -> Marks {
-        self.seen = None;
+        self.marks_placed_in = None;
         std::mem::replace(&mut self.marks, next)
     }
 
-    /// Move the marks along with edits made since the last key.
     fn track(&mut self, buf: &Buffer) {
-        match &self.seen {
+        match &self.marks_placed_in {
             Some(old) if old.rope() == buf.rope() => {}
             Some(old) => {
                 let old = old.clone();
                 self.marks.edited(&old, buf);
-                self.seen = Some(buf.clone());
+                self.marks_placed_in = Some(buf.clone());
             }
-            None => self.seen = Some(buf.clone()),
+            None => self.marks_placed_in = Some(buf.clone()),
         }
     }
 
-    /// A message for the status bar (an error, "Pattern not found"), once.
     pub fn take_message(&mut self) -> Option<String> {
         self.message.take()
     }
 
-    /// Whether the editor's own key handling applies (Insert mode).
     pub const fn typing(&self) -> bool {
         matches!(self.mode, Mode::Insert)
     }
 
-    /// Back to Normal mode without finishing anything (the note was
-    /// switched or Vim keys turned off).
     pub fn reset(&mut self) {
         if self.mode.visual() {
             self.last_visual = Some((self.mode, self.anchor, self.cursor));
         }
-        self.dollar = false;
+        self.to_line_ends = false;
         self.mode = Mode::Normal;
         self.keys.clear();
         self.insert = None;
@@ -627,7 +510,6 @@ impl VimState {
         self.replaced.clear();
     }
 
-    /// Where the cursor block is drawn for a selection the state machine set.
     pub fn cursor_pos(&self, buf: &Buffer, sel: Selection) -> usize {
         match self.mode {
             Mode::VisualBlock => self.cursor.min(buf.len_chars()),
@@ -637,9 +519,6 @@ impl VimState {
         }
     }
 
-    /// The selection to show when the editor's selection doesn't fit the
-    /// mode (a mouse drag starts Visual mode; the Normal-mode cursor can't
-    /// sit past a line's last character). `None` when it fits.
     pub fn observe(&mut self, buf: &Buffer, sel: Selection) -> Option<Selection> {
         self.sync(buf, sel);
         let want = match self.mode {
@@ -669,7 +548,6 @@ impl VimState {
         if c >= a { Selection::new(a, (c + 1).min(len)) } else { Selection::new((a + 1).min(len), c) }
     }
 
-    /// Take in changes made outside: a selection made with the mouse.
     fn sync(&mut self, buf: &Buffer, sel: Selection) {
         let len = buf.len_chars();
         match self.mode {
@@ -701,14 +579,12 @@ impl VimState {
         }
     }
 
-    /// Handle one key.
     pub fn handle(&mut self, key: Key, buf: &Buffer, sel: Selection, host: &mut dyn Host) -> Outcome {
         self.track(buf);
         self.sync(buf, sel);
-        if self.depth == 0
+        if self.macro_depth == 0
             && let Some((reg, keys)) = self.recording.as_mut()
         {
-            // `q` ends the recording (and isn't part of it).
             if key == Key::Char('q') && self.keys.is_empty() && self.cmdline.is_none() && !matches!(self.mode, Mode::Insert | Mode::Replace)
             {
                 let (reg, keys) = (*reg, std::mem::take(keys));
@@ -747,7 +623,6 @@ impl VimState {
         }
     }
 
-    /// Put text read from the system clipboard (after [`Outcome::paste_clipboard`]).
     pub fn put_clipboard(&mut self, text: &str, paste: Paste, buf: &Buffer, sel: Selection) -> Outcome {
         self.sync(buf, sel);
         let mut out = Outcome { consumed: true, ..Outcome::default() };
@@ -778,7 +653,6 @@ impl VimState {
         out
     }
 
-    /// Turn the scratch edits and the new cursor into the outcome.
     fn finish(&mut self, sx: Scratch, pos: usize, out: &mut Outcome) {
         let buf = sx.work.clone();
         let sel = match self.mode {
@@ -791,31 +665,29 @@ impl VimState {
         };
         if self.mode == Mode::VisualBlock {
             out.extra = Some(self.block_rows(&buf).1);
-            self.shown_extra = true;
+            self.editor_has_extra = true;
         } else if out.extra.as_ref().is_some_and(|e| !e.is_empty()) {
-            self.shown_extra = true;
-        } else if self.shown_extra && out.extra.is_none() {
+            self.editor_has_extra = true;
+        } else if self.editor_has_extra && out.extra.is_none() {
             out.extra = Some(Vec::new());
-            self.shown_extra = false;
+            self.editor_has_extra = false;
         }
-        let span = sx.span.filter(|_| !sx.marks_done);
+        let span = sx.changed.filter(|_| !sx.marks_already_follow);
         let orig = sx.orig.clone();
         match sx.finish() {
             Some(tx) => {
                 if let Some((s, oe, ce)) = span {
                     self.marks.edited_at(&orig, &buf, (s, oe, ce));
-                    let at = self.change_at.take().unwrap_or_else(|| buf.line_col(s.min(buf.len_chars())));
+                    let at = self.changed_at.take().unwrap_or_else(|| buf.line_col(s.min(buf.len_chars())));
                     self.marks.set('.', at);
                 }
-                self.seen = Some(buf);
+                self.marks_placed_in = Some(buf);
                 out.edit = Some(tx.with_selection(sel));
             }
             None => out.selection = Some(sel),
         }
-        self.change_at = None;
+        self.changed_at = None;
     }
-
-    // ------------------------------------------------------------ registers
 
     fn store(&mut self, reg: Option<char>, text: String, linewise: bool, yank: bool, out: &mut Outcome) {
         self.store_reg(reg, Register { text, linewise, block: false }, yank, out);
@@ -867,8 +739,6 @@ impl VimState {
         self.registers.insert('"', r);
     }
 
-    // ------------------------------------------------------------ motions
-
     fn motion(
         &mut self,
         buf: &Buffer,
@@ -898,7 +768,7 @@ impl VimState {
         let vertical = |s: &mut Self, target: usize| -> usize {
             let col = s.want_col.unwrap_or_else(|| m::col_of(buf, pos));
             s.want_col = Some(col);
-            if col == usize::MAX { m::line_last(buf, target) } else { m::at_col(buf, target, col, false) }
+            if col == AT_LINE_END { m::line_last(buf, target) } else { m::at_col(buf, target, col) }
         };
         Some(match mo {
             Motion::Left => {
@@ -949,7 +819,7 @@ impl VimState {
                         let Some(t) = t else { break };
                         let col = self.want_col.unwrap_or_else(|| m::col_of(buf, pos));
                         self.want_col = Some(col);
-                        p = m::at_col(buf, t, col, false);
+                        p = m::at_col(buf, t, col);
                     }
                 }
                 if p == pos {
@@ -957,27 +827,27 @@ impl VimState {
                 }
                 (p, Kind::Exclusive)
             }
-            Motion::WordFwd(big) => {
+            Motion::WordFwd { big } => {
                 let t = m::word_fwd(buf, pos, n, *big, op);
                 if t == pos {
                     return None;
                 }
                 (t, Kind::Exclusive)
             }
-            Motion::WordBack(big) => {
+            Motion::WordBack { big } => {
                 let t = m::word_back(buf, pos, n, *big);
                 if t == pos {
                     return None;
                 }
                 (t, Kind::Exclusive)
             }
-            Motion::WordEnd(big) => (m::word_end(buf, pos, n, *big, false), Kind::Inclusive),
-            Motion::WordEndBack(big) => (m::word_end_back(buf, pos, n, *big), Kind::Inclusive),
+            Motion::WordEnd { big } => (m::word_end(buf, pos, n, *big, false), Kind::Inclusive),
+            Motion::WordEndBack { big } => (m::word_end_back(buf, pos, n, *big), Kind::Inclusive),
             Motion::LineStart => (m::line_start(buf, line), Kind::Exclusive),
             Motion::FirstNonBlank => (m::first_non_blank(buf, line), Kind::Exclusive),
             Motion::LineEnd => {
                 let l = (line + n - 1).min(last);
-                self.want_col = Some(usize::MAX);
+                self.want_col = Some(AT_LINE_END);
                 if m::line_is_empty(buf, l) {
                     (m::line_start(buf, l), if l == line { Kind::Exclusive } else { Kind::Inclusive })
                 } else {
@@ -999,10 +869,7 @@ impl VimState {
             Motion::LineFirst => (m::first_non_blank(buf, (line + n - 1).min(last)), Kind::Linewise),
             Motion::GotoFirst => (m::first_non_blank(buf, count.map_or(0, |c| c - 1).min(last)), Kind::Linewise),
             Motion::GotoLast => (m::first_non_blank(buf, count.map_or(last, |c| c - 1).min(last)), Kind::Linewise),
-            Motion::ParaFwd | Motion::ParaBack => {
-                let (p, incl) = m::paragraph(buf, pos, n, *mo == Motion::ParaFwd)?;
-                (p, if incl { Kind::Inclusive } else { Kind::Exclusive })
-            }
+            Motion::ParaFwd | Motion::ParaBack => m::paragraph(buf, pos, n, *mo == Motion::ParaFwd)?,
             Motion::MatchPair => match count {
                 Some(c) if c <= 100 => {
                     let l = ((c * (last + 1)).div_ceil(100)).saturating_sub(1);
@@ -1016,13 +883,13 @@ impl VimState {
                 let t = m::find_char(buf, pos, n, *k, *c, false)?;
                 (t, if k.forward() { Kind::Inclusive } else { Kind::Exclusive })
             }
-            Motion::RepeatFind(rev) => {
+            Motion::RepeatFind { reversed: rev } => {
                 let (k, c) = self.last_find?;
                 let k = if *rev { k.reversed() } else { k };
                 let t = m::find_char(buf, pos, n, k, c, true)?;
                 (t, if k.forward() { Kind::Inclusive } else { Kind::Exclusive })
             }
-            Motion::Mark(c, exact) => {
+            Motion::Mark { name: c, exact } => {
                 let at = match c {
                     '<' | '>' => self.last_visual.map(|(_, a, b)| {
                         let (a, b) = (a.min(buf.len_chars()), b.min(buf.len_chars()));
@@ -1039,9 +906,9 @@ impl VimState {
                     self.message = Some("E20: Mark not set".into());
                     return None;
                 }
-                if *exact { (m::at_col(buf, l, col, false), Kind::Exclusive) } else { (m::first_non_blank(buf, l), Kind::Linewise) }
+                if *exact { (m::at_col(buf, l, col), Kind::Exclusive) } else { (m::first_non_blank(buf, l), Kind::Linewise) }
             }
-            Motion::SearchNext(rev) => {
+            Motion::SearchNext { reversed: rev } => {
                 let Some((pat, back)) = self.last_search.clone() else {
                     self.message = Some("No previous search".into());
                     return None;
@@ -1060,7 +927,6 @@ impl VimState {
         })
     }
 
-    /// What an operator works on, from the cursor and a motion's end.
     fn motion_span(buf: &Buffer, pos: usize, to: usize, kind: Kind) -> Span {
         let (a, b) = (pos.min(to), pos.max(to));
         match kind {
@@ -1068,10 +934,10 @@ impl VimState {
             Kind::Inclusive => Span::Chars(a..(b + 1).min(buf.len_chars())),
             Kind::Exclusive => {
                 let (la, lb) = (m::line_of(buf, a), m::line_of(buf, b));
-                // Ending in column 0 of a later line: stop at the end of the line
-                // before (and take whole lines when starting in the indent).
-                if lb > la && b == m::line_start(buf, lb) {
-                    if a <= m::first_non_blank(buf, la) {
+                let ends_in_column_0_of_a_later_line = lb > la && b == m::line_start(buf, lb);
+                let starts_in_the_indent = a <= m::first_non_blank(buf, la);
+                if ends_in_column_0_of_a_later_line {
+                    if starts_in_the_indent {
                         return Span::Lines(la, lb - 1);
                     }
                     return Span::Chars(a..m::line_end(buf, lb - 1));
@@ -1098,9 +964,6 @@ impl VimState {
         }
     }
 
-    // ------------------------------------------------------------ operators
-
-    /// Apply `op` to `span`. Returns the new cursor.
     fn apply_op(&mut self, op: Op, span: Span, times: usize, cmd: &Cmd, sx: &mut Scratch, pos: usize, out: &mut Outcome) -> usize {
         let buf = sx.work.clone();
         let (r, linewise, l0, l1) = match span {
@@ -1125,12 +988,12 @@ impl VimState {
                 if linewise {
                     out.before = Some(Selection::cursor(m::line_start(&buf, m::line_of(&buf, pos))));
                     let mut range = line_range(&buf, l0, l1);
-                    // The last line has no line break after it: take the one before.
-                    if l1 == m::last_line(&buf) && l0 > 0 {
+                    let only_the_break_before_is_left = l1 == m::last_line(&buf) && l0 > 0;
+                    if only_the_break_before_is_left {
                         range.start -= 1;
                     }
                     sx.replace(range, "");
-                    self.change_at = Some((l0, 0));
+                    self.changed_at = Some((l0, 0));
                     let l = l0.min(m::last_line(&sx.work));
                     m::first_non_blank(&sx.work, l)
                 } else {
@@ -1153,11 +1016,7 @@ impl VimState {
             }
             Op::Yank => {
                 self.store(cmd.reg, reg_text(), linewise, true, out);
-                if linewise {
-                    if m::line_of(&buf, pos) == l0 { pos } else { m::at_col(&buf, l0, m::col_of(&buf, pos), false) }
-                } else {
-                    r.start
-                }
+                if linewise { if m::line_of(&buf, pos) == l0 { pos } else { m::at_col(&buf, l0, m::col_of(&buf, pos)) } } else { r.start }
             }
             Op::Indent | Op::Outdent => {
                 let unit = if self.indent.is_empty() { "\t".to_string() } else { self.indent.clone() };
@@ -1192,12 +1051,9 @@ impl VimState {
         }
     }
 
-    // ------------------------------------------------------------ insert sessions
-
     fn begin_insert(&mut self, sx: &mut Scratch, at: usize, count: usize, kind: InsertKind, cmd: Option<Cmd>, out: &mut Outcome) -> usize {
         let rec = cmd.map(|cmd| Recorded { cmd, insert: None, visual: None });
         if let Some(text) = self.replay.clone() {
-            // `.`: type what was typed last time, without entering Insert mode.
             let end = Self::insert_text(sx, at, &text, count, kind);
             let ls = m::line_start(&sx.work, m::line_of(&sx.work, end));
             return if end > ls { end - 1 } else { end };
@@ -1208,8 +1064,6 @@ impl VimState {
         at
     }
 
-    /// Insert `text` at `at`, `count` times (each on a new line for `o`/`O`).
-    /// Returns the position after the text.
     fn insert_text(sx: &mut Scratch, at: usize, text: &str, count: usize, kind: InsertKind) -> usize {
         if kind == InsertKind::Replace {
             let line_end = m::line_end(&sx.work, m::line_of(&sx.work, at));
@@ -1245,7 +1099,7 @@ impl VimState {
             return out;
         };
         let block = match s.kind {
-            InsertKind::Block { top, ret } => Some((top, ret)),
+            InsertKind::Block { top, cursor_after } => Some((top, cursor_after)),
             _ => None,
         };
         let typed = match (kind, block) {
@@ -1267,9 +1121,7 @@ impl VimState {
             }
             return out;
         }
-        if block.is_some() {
-            // `c` on a block: the cursor goes where it would after typing on one line.
-        } else if s.count > 1 && !typed.is_empty() {
+        if block.is_none() && s.count > 1 && !typed.is_empty() {
             pos = match s.kind {
                 InsertKind::Open { .. } => {
                     let e = m::line_end(buf, m::line_of(buf, pos));
@@ -1285,14 +1137,13 @@ impl VimState {
         if pos > ls {
             pos -= 1;
         }
-        // `'.` is where the cursor rests after Escape.
-        let change = (!typed.is_empty()).then(|| sx.work.line_col(pos));
+        let rests_after_escape = (!typed.is_empty()).then(|| sx.work.line_col(pos));
         if let Some(mut rec) = s.rec {
             rec.insert = Some(typed);
             self.last_change = Some(rec);
         }
         self.finish(sx, pos, &mut out);
-        if let Some(at) = change {
+        if let Some(at) = rests_after_escape {
             self.marks.set('.', at);
         }
         out
@@ -1344,8 +1195,6 @@ impl VimState {
         out
     }
 
-    // ------------------------------------------------------------ the command line
-
     fn cmdline_key(&mut self, key: Key, buf: &Buffer, sel: Selection, host: &mut dyn Host) -> Outcome {
         let mut out = Outcome { consumed: true, ..Outcome::default() };
         let Some((prompt, mut text)) = self.cmdline.take() else { return out };
@@ -1374,7 +1223,7 @@ impl VimState {
     fn search(&mut self, pattern: &str, backward: bool, buf: &Buffer, pos: usize, host: &mut dyn Host) -> usize {
         let to = self.search_to(pattern, backward, buf, pos, host);
         if to == pos {
-            self.error = true;
+            self.failed = true;
         } else {
             self.marks.set('\'', buf.line_col(pos));
         }
@@ -1392,7 +1241,7 @@ impl VimState {
             pattern.to_string()
         };
         self.last_search = Some((pat, backward));
-        self.motion(buf, pos, &Motion::SearchNext(false), None, false, host).map_or(pos, |(p, _)| p)
+        self.motion(buf, pos, &Motion::SearchNext { reversed: false }, None, false, host).map_or(pos, |(p, _)| p)
     }
 
     fn ex(&mut self, text: &str, sx: &mut Scratch, pos: usize, out: &mut Outcome) -> usize {
@@ -1430,14 +1279,11 @@ impl VimState {
         }
     }
 
-    // ------------------------------------------------------------ Normal mode
-
     fn normal(&mut self, cmd: &Cmd, sx: &mut Scratch, pos: usize, host: &mut dyn Host, out: &mut Outcome) -> usize {
         let n = cmd.n();
         let buf = sx.work.clone();
         let line = m::line_of(&buf, pos);
         let last = m::last_line(&buf);
-        // A change `.` can repeat (insert sessions record theirs at Escape).
         let record = |s: &mut Self| {
             if s.replay.is_none() {
                 s.last_change = Some(Recorded { cmd: cmd.clone(), insert: None, visual: None });
@@ -1445,9 +1291,8 @@ impl VimState {
         };
         match &cmd.act {
             Act::Move(mo) => match self.motion(&buf, pos, mo, cmd.count, false, host) {
-                // `w` and `e` at the end of the note can't move: that fails (a macro stops).
-                Some((p, _)) if matches!(mo, Motion::WordFwd(_) | Motion::WordEnd(_)) && Self::clamp(&buf, p) == pos => {
-                    self.error = true;
+                Some((p, _)) if matches!(mo, Motion::WordFwd { .. } | Motion::WordEnd { .. }) && Self::clamp(&buf, p) == pos => {
+                    self.failed = true;
                     pos
                 }
                 Some((p, _)) => {
@@ -1457,7 +1302,7 @@ impl VimState {
                     p
                 }
                 None => {
-                    self.error = true;
+                    self.failed = true;
                     pos
                 }
             },
@@ -1465,8 +1310,8 @@ impl VimState {
             Act::Op(op, target) => {
                 let span = match target {
                     Target::Lines => {
-                        // Like Vim, `2dd` on the last line does nothing.
-                        if n > 1 && line == last {
+                        let vim_does_nothing = n > 1 && line == last;
+                        if vim_does_nothing {
                             return pos;
                         }
                         Span::Lines(line, (line + n - 1).min(last))
@@ -1475,14 +1320,13 @@ impl VimState {
                         Some(obj) => Self::object_span(obj),
                         None => return pos,
                     },
-                    // `cw` on a word changes to its end, not up to the next word.
-                    Target::Motion(Motion::WordFwd(big)) if *op == Op::Change && m::cls(&buf, pos, *big) != 0 => {
+                    Target::Motion(Motion::WordFwd { big }) if *op == Op::Change && m::cls(&buf, pos, *big) != m::Class::Blank => {
                         let e = m::word_end(&buf, pos, n, *big, true);
                         Self::motion_span(&buf, pos, e, Kind::Inclusive)
                     }
                     Target::Motion(mo) => {
                         let Some((to, kind)) = self.motion(&buf, pos, mo, cmd.count, true, host) else {
-                            self.error = true;
+                            self.failed = true;
                             return pos;
                         };
                         Self::motion_span(&buf, pos, to, kind)
@@ -1592,7 +1436,7 @@ impl VimState {
                 }
                 let Some(r) = self.registers.get(&reg).cloned() else {
                     self.message = Some(format!("Nothing in register {reg}"));
-                    self.error = true;
+                    self.failed = true;
                     return pos;
                 };
                 rec(self);
@@ -1600,7 +1444,7 @@ impl VimState {
                     return self.put_block(sx, pos, &r.text, before, n);
                 }
                 if r.linewise {
-                    self.change_at = Some((line + usize::from(!before), 0));
+                    self.changed_at = Some((line + usize::from(!before), 0));
                 }
                 Self::put_text(sx, pos, &r.text, r.linewise, before, n)
             }
@@ -1627,7 +1471,7 @@ impl VimState {
                     _ => Mode::VisualBlock,
                 };
                 self.anchor = pos;
-                self.dollar = false;
+                self.to_line_ends = false;
                 self.block_col = block::vcols(&buf, pos, self.tabstop).0;
                 pos
             }
@@ -1636,14 +1480,14 @@ impl VimState {
                     self.mode = mode;
                     self.anchor = a.min(buf.len_chars());
                     let c = c.min(buf.len_chars());
-                    self.dollar = false;
+                    self.to_line_ends = false;
                     self.block_col = block::vcols(&buf, c, self.tabstop).0;
                     c
                 }
                 None => pos,
             },
             Simple::Record(r) => {
-                if self.depth == 0 {
+                if self.macro_depth == 0 {
                     self.recording = Some((r, Vec::new()));
                 }
                 pos
@@ -1667,9 +1511,12 @@ impl VimState {
                 self.cmdline = Some((c, String::new()));
                 pos
             }
-            Simple::Escape | Simple::Swap | Simple::VisualOp(..) | Simple::BlockInsert { .. } | Simple::BlockEol(_) | Simple::SwapSide => {
-                pos
-            }
+            Simple::Escape
+            | Simple::Swap
+            | Simple::VisualOp { .. }
+            | Simple::BlockInsert { .. }
+            | Simple::BlockToLineEnds(_)
+            | Simple::SwapToOtherSideOfRow => pos,
             Simple::WriteQuit => {
                 out.ex = Some(Ex::WriteQuit);
                 pos
@@ -1681,7 +1528,6 @@ impl VimState {
         }
     }
 
-    /// `J`: join `joins` following lines onto `line`.
     fn join(sx: &mut Scratch, line: usize, joins: usize, spaces: bool) -> usize {
         let mut at = m::line_end(&sx.work, line);
         for _ in 0..joins {
@@ -1700,8 +1546,8 @@ impl VimState {
                 " "
             };
             sx.replace(e..cut_end, sep);
-            // The cursor goes where the lines met (on the space, if one was put there).
-            at = e;
+            let where_the_lines_met = e;
+            at = where_the_lines_met;
         }
         at
     }
@@ -1752,12 +1598,12 @@ impl VimState {
             self.anchor = pos;
             let last = m::last_line(&buf);
             (self.mode, self.cursor) = match shape {
-                Shape::Lines(lines) => (Mode::VisualLine, m::line_start(&buf, (line + lines).min(last))),
-                Shape::Chars(0, chars) => (Mode::Visual, (pos + chars).min(m::line_last(&buf, line))),
-                Shape::Chars(lines, chars) => (Mode::Visual, m::at_col(&buf, (line + lines).min(last), chars, false)),
-                Shape::Block(lines, cols) => {
+                Shape::Lines { lines_below: lines } => (Mode::VisualLine, m::line_start(&buf, (line + lines).min(last))),
+                Shape::Chars { lines_below: 0, last_col: chars } => (Mode::Visual, (pos + chars).min(m::line_last(&buf, line))),
+                Shape::Chars { lines_below: lines, last_col: chars } => (Mode::Visual, m::at_col(&buf, (line + lines).min(last), chars)),
+                Shape::Block { lines_below: lines, cols_right: cols } => {
                     let col = block::vcols(&buf, pos, self.tabstop).0;
-                    self.dollar = cols.is_none();
+                    self.to_line_ends = cols.is_none();
                     self.block_col = col;
                     let l = (line + lines).min(last);
                     (Mode::VisualBlock, block::at_vcol(&buf, l, col + cols.unwrap_or(0), self.tabstop))
@@ -1769,7 +1615,6 @@ impl VimState {
             self.normal(&rec.cmd, sx, pos, host, out)
         };
         self.replay = None;
-        // A repeated change never leaves an insert session open.
         if matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.mode = Mode::Normal;
             self.insert = None;
@@ -1777,8 +1622,6 @@ impl VimState {
         out.group = Group::None;
         p
     }
-
-    // ------------------------------------------------------------ Visual mode
 
     fn visual(&mut self, cmd: &Cmd, sx: &mut Scratch, pos: usize, host: &mut dyn Host, out: &mut Outcome) -> usize {
         if self.mode == Mode::VisualBlock {
@@ -1796,8 +1639,11 @@ impl VimState {
             s.last_visual = Some((s.mode, s.anchor, s.cursor));
             s.mode = Mode::Normal;
         };
-        // What `.` needs to select the same shape again.
-        let shape = if lines { Shape::Lines(l1 - l0) } else { Shape::Chars(l1 - l0, if l1 == l0 { hi - lo } else { m::col_of(&buf, hi) }) };
+        let shape = if lines {
+            Shape::Lines { lines_below: l1 - l0 }
+        } else {
+            Shape::Chars { lines_below: l1 - l0, last_col: if l1 == l0 { hi - lo } else { m::col_of(&buf, hi) } }
+        };
         let record = |s: &mut Self| {
             if s.replay.is_none() {
                 s.last_change = Some(Recorded { cmd: cmd.clone(), insert: None, visual: Some(shape) });
@@ -1806,7 +1652,7 @@ impl VimState {
         match &cmd.act {
             Act::Move(mo) => {
                 let (p, _) = self.motion(&buf, c, mo, cmd.count, false, host).unwrap_or_else(|| {
-                    self.error = true;
+                    self.failed = true;
                     (c, Kind::Exclusive)
                 });
                 if is_jump(mo) && p != c {
@@ -1823,9 +1669,8 @@ impl VimState {
                     return c;
                 }
                 if let Some((a, b)) = obj.lines {
-                    // Like Vim, the start keeps its column.
                     self.mode = Mode::VisualLine;
-                    self.anchor = m::at_col(&buf, a, m::col_of(&buf, self.anchor.min(len)), false);
+                    self.anchor = m::at_col(&buf, a, m::col_of(&buf, self.anchor.min(len)));
                     return m::line_start(&buf, b);
                 }
                 self.anchor = obj.range.start;
@@ -1833,8 +1678,8 @@ impl VimState {
             }
             Act::Op(..) => c,
             Act::Do(s) => match *s {
-                Simple::VisualOp(op, force_lines) => {
-                    let lw = lines || force_lines;
+                Simple::VisualOp { op, whole_lines } => {
+                    let lw = lines || whole_lines;
                     let span = if lw { Span::Lines(l0, l1) } else { Span::Chars(char_range) };
                     if op != Op::Yank {
                         record(self);
@@ -1872,9 +1717,8 @@ impl VimState {
                         return lo;
                     };
                     record(self);
-                    // The replaced text goes to the unnamed register.
-                    let del = Cmd { reg: None, ..cmd.clone() };
-                    let p = self.apply_op(Op::Delete, span, 1, &del, sx, lo, out);
+                    let to_the_unnamed_register = Cmd { reg: None, ..cmd.clone() };
+                    let p = self.apply_op(Op::Delete, span, 1, &to_the_unnamed_register, sx, lo, out);
                     if !lines {
                         if r.linewise {
                             let body = r.text.trim_end_matches('\n');
@@ -1884,9 +1728,8 @@ impl VimState {
                         sx.replace(p..p, &r.text);
                         return (p + r.text.chars().count()).saturating_sub(1).max(p);
                     }
-                    // Whole lines were replaced: the text goes where they were.
                     let body = r.text.trim_end_matches('\n');
-                    if sx.work.len_chars() == 0 {
+                    if sx.work.is_empty() {
                         sx.replace(0..0, body);
                         0
                     } else if l1 == m::last_line(&buf) && l0 > 0 {
@@ -1915,7 +1758,7 @@ impl VimState {
                 }
                 Simple::VisualBlock => {
                     self.mode = Mode::VisualBlock;
-                    self.dollar = false;
+                    self.to_line_ends = false;
                     self.block_col = block::vcols(&buf, c, self.tabstop).0;
                     c
                 }

@@ -19,6 +19,35 @@ rest of the sync design is in `docs/design/sync.md`.
   `426` with `{"error": "…", "min": 2}`. Servers keep it in the
   `space_settings` table.
 
+## The server's routes
+
+| Method and path | What it does |
+|---|---|
+| `GET /health` | `ok` (no token needed) |
+| `GET /v1/info` | The protocols it speaks, its version and its `features` (no token needed) |
+| `GET /v1/spaces` | List spaces (`space`, `created` in Unix seconds, `revisions`), so a new device can pick one |
+| `POST /v1/spaces` | Create a space with its wrapped key |
+| `GET /v1/spaces/{space}/key` | The wrapped key, so a new device can join |
+| `PUT /v1/spaces/{space}/key` | Replace it (passphrase change) |
+| `GET /v1/spaces/{space}/changes?after=N&limit=M` | Revisions after `N`, at most 1,000; `latest` may be past the last one returned |
+| `GET /v1/spaces/{space}/files/{file}` | One file's revisions, oldest first, for history and restore |
+| `POST /v1/spaces/{space}/revisions` | Push one revision: `200` accepted, `409` with the current head |
+| `POST /v1/spaces/{space}/revisions/batch` | Push up to 1,000 revisions in one transaction (0.14, below) |
+| `GET /v1/spaces/{space}/wait?after=N&timeout=S` | Long-poll until the log passes `N`, at most 55 seconds |
+| `PUT /v1/spaces/{space}/min_protocol` | `{"min": 2}`: refuse older clients for this space |
+| `GET /v1/spaces/{space}/min_protocol` | `{"min": N}` (0.13) |
+| `POST /v1/spaces/{space}/devices` | `{"device": id}` gives `{"token": "…"}`, a token for one device (server token only; 0.13) |
+| `GET /v1/spaces/{space}/devices` | Devices: enrolled, removed, newest revision (`last_seq`), their own record (0.13) |
+| `PUT /v1/spaces/{space}/devices/{device}/record` | A device's record about itself (sealed name, public key, version), by that device (0.13) |
+| `DELETE /v1/spaces/{space}/devices/{device}` | Remove a device: its token stops working (0.13) |
+| `GET /v1/spaces/{space}/keys` | The vault's key records, oldest first (0.13) |
+| `PUT /v1/spaces/{space}/keys/{epoch}` | Add the next key record; `409` if another came first (0.13) |
+
+Every `/v1` request except `info` needs `Authorization: Bearer <token>`: the
+server's token, or (0.13) a device token for that space. A space at protocol 3
+takes device tokens only, except to make one; a removed device's token gets
+`403`.
+
 ## Batch push (0.14)
 
 A server that takes many revisions in one request says so in `GET /v1/info`;

@@ -6,26 +6,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
 quire-base.workspace = true
 quire-markdown.workspace = true
 quire-vault.workspace = true
-# 0.11: task notes (TaskNotes names, time entries) in `from: tasks` views.
 quire-plan.workspace = true
 nucleo-matcher.workspace = true
 crossbeam-channel.workspace = true
 unicode-segmentation.workspace = true
 unicode-normalization.workspace = true
-# 0.11: background threads at the lowest priority.
 thread-priority.workspace = true
-# 0.12: the `[links]` section of vault.toml.
 serde.workspace = true
-# 0.13: `toml::Table` keeps `[links]` keys this version doesn't know.
 toml.workspace = true
-# 0.14: the startup cache deflates its segments (`docs/design/0.14-index-startup.md` §3.6).
 flate2.workspace = true
 
 [lints]

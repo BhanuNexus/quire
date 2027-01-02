@@ -46,6 +46,31 @@ release workflow before the app is built: `"<sha256 of the .gz> <size> <sha256 o
 Development builds have no pin and use `QUIRE_AI_ENGINE=/path` or an engine
 next to the app instead.
 
+An engine packaged with the app (the full edition) has its own pin,
+`crates/quire-ai/engine.bundled.sha256`, written by the packaging scripts: the
+SHA-256 of the exact file next to the app, taken after `lipo` and signing, which
+change its bytes on macOS and Windows.
+
+**Where `ram_mb` comes from.** Language models: the engine's memory on x86-64 with
+a prompt of about 2,000 tokens, from the measurements below. That is the file plus
+the KV cache (0.23 MB a token for 0.6B and 1.7B, 0.29 MB for 4B); Qwen3 4B is
+estimated from the same breakdown, and the Qwen 3.5 rows are the design's estimate,
+rounded up, until they are measured. Whisper: the peak for one 30-second window
+decoded to the 224-token limit. `min_ram_gb` leaves room for the app, the system and
+other programs.
+
+**Where the models come from.** The Qwen3 sizes share one tokenizer, and their chat
+template and tool-call format are built into the engine. No official GGUF of Qwen 3.5
+4B or 9B exists, so those files are unsloth's Q4_K_M, pinned only after they pass the
+reference check against Qwen's own weights (`packaging/model-checks/`, enforced by
+`pin-models.py`); their tokenizer comes from Qwen's repository, and no vision encoder is
+downloaded. Whisper (OpenAI, MIT) is the multilingual f32 safetensors.
+
+**The OCR models' licence** was checked on 2026-11-03 in `LICENSE.md` of
+github.com/robertknight/ocrs-models: the code is MIT/Apache-2.0, but the trained models
+inherit CC BY-SA 4.0 from the HierText dataset, so the attribution must be shown. Quire
+does not redistribute them: each computer downloads them from the author's host.
+
 ## Memory and speed (0.10)
 
 Measured on the build VM (2 shared vCPUs, Intel Xeon 2.1 GHz with AVX-512
@@ -155,9 +180,9 @@ set a program's environment can already run code as that person:
   changed or was removed. An update of Quire will fix this." Pause keeps the `.part`; Cancel
   deletes it.
 * The engine's `.gz` is unpacked to `engine/quire-ai-engine` (`.exe` on
-  Windows), checked against the binary hash and made executable. Before
-  the first start in each session the app hashes the binary again; a
-  changed file is not run.
+  Windows), checked against the binary hash and made executable. The app
+  hashes the binary again before every start of the engine; a changed file is not
+  run.
 * A mirror URL replaces the scheme and host and keeps the path and hash.
 * "Install from file…" hashes each picked file, matches it to a catalog
   file (or the engine binary) and copies it in.

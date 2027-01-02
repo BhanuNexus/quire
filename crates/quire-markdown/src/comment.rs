@@ -1,31 +1,18 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Machine data kept next to readable text in HTML comments:
-//! `<!-- quire:KIND BODY -->` (design P1).
-//!
-//! `KIND` is a word that may contain `:` and `-` (`cite`, `index:start`,
-//! `pdf-anchor`). `BODY` is free text, usually `key=value` pairs
-//! ([`parse_args`]) or JSON. Any `-->` inside a body is written as `--&gt;`
-//! so the comment can't end early. See docs/formats/comments.md.
 
 use std::ops::Range;
 
-/// One `<!-- quire:… -->` comment in a source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuireComment {
-    /// `cite`, `index:start`, `pdf-anchor`…
     pub kind: String,
-    /// The body with escapes undone; empty when there is none.
     pub body: String,
-    /// Byte range of the whole comment, `<!--` to `-->`.
     pub range: Range<usize>,
 }
 
 const OPEN: &str = "<!-- quire:";
 const CLOSE: &str = "-->";
 
-/// Every Quire comment in `src`, in order. Comments inside code are not
-/// excluded; callers that care check [`crate::verbatim_ranges`].
 pub fn find_all(src: &str) -> Vec<QuireComment> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -44,12 +31,10 @@ pub fn find_all(src: &str) -> Vec<QuireComment> {
     out
 }
 
-/// The Quire comments of one kind.
 pub fn find(src: &str, kind: &str) -> Vec<QuireComment> {
     find_all(src).into_iter().filter(|c| c.kind == kind).collect()
 }
 
-/// `<!-- quire:KIND BODY -->` (or `<!-- quire:KIND -->` for an empty body).
 pub fn format(kind: &str, body: &str) -> String {
     if body.trim().is_empty() { format!("{OPEN}{kind} {CLOSE}") } else { format!("{OPEN}{kind} {} {CLOSE}", escape(body.trim())) }
 }
@@ -62,8 +47,6 @@ fn unescape(body: &str) -> String {
     body.replace("--&gt;", "-->")
 }
 
-/// `key=value` pairs, space separated. Values may be double-quoted, with
-/// `\"`, `\\` and `\n` escapes: `v=1 l=3-3 p="## Undo\n"`.
 pub fn parse_args(body: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut chars = body.chars().peekable();
@@ -101,8 +84,6 @@ pub fn parse_args(body: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The inverse of [`parse_args`]: values with spaces, quotes, `=` or
-/// newlines are quoted.
 pub fn format_args(args: &[(&str, &str)]) -> String {
     let parts: Vec<String> = args
         .iter()

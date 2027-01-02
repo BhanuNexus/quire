@@ -1,75 +1,42 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Obsidian Bases expressions: formulas (`formula.x: 'price * qty'`),
-//! filters and custom summaries.
-//!
-//! A small parser and evaluator, no scripting: arithmetic, comparisons,
-//! `&&` `||` `!`, strings, lists, `if()`, `date()`, `now()`, `today()`,
-//! `duration()`, `file.*` fields and methods, note properties
-//! (`price`, `note.price`, `note["my price"]`), other formulas
-//! (`formula.total`), and the string, number, date, list and duration
-//! methods Obsidian documents. Anything else evaluates to an error that the
-//! table shows in the cell ("`foo()` isn't supported").
-//!
-//! The note a row stands for is a [`Row`]; the app supplies it.
 
 use std::collections::BTreeMap;
 
 use quire_base::dates::{self, DateTime, Time};
 
-/// A value in an expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
     Null,
     Bool(bool),
     Num(f64),
     Str(String),
-    /// A date, and whether it has a time of day.
     Date(DateTime, bool),
-    /// Milliseconds.
     Dur(i64),
     List(Vec<Self>),
 }
 
-/// The note an expression is evaluated for.
 pub trait Row {
-    /// A front-matter property (`price`, `author.name`), `None` when missing.
     fn property(&self, name: &str) -> Option<Val>;
-    /// `file.name`, `file.basename`, `file.path`, `file.folder`, `file.ext`,
-    /// `file.size`, `file.ctime`, `file.mtime`, `file.tags`, `file.links`.
     fn file(&self, field: &str) -> Option<Val>;
-    /// Does the note have this tag (or a tag under it)?
     fn has_tag(&self, tag: &str) -> bool;
-    /// Does the note link to this note?
     fn has_link(&self, target: &str) -> bool;
 }
 
-/// Where "now" is, so results are the same for every row of a table.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
     pub now: DateTime,
 }
 
-/// An expression's error, shown in the cell.
 pub type Error = String;
 
-/// How far an expression may go (0.10.1 security review #8): a `.base` file
-/// can come from another device, and is evaluated for every row on the
-/// desktop's UI thread. Past these, the cell shows an error.
 pub mod limits {
-    /// An expression's text, in bytes.
     pub const MAX_SOURCE: usize = 64 * 1024;
-    /// Tokens in one expression.
     pub const MAX_TOKENS: usize = 8_192;
-    /// Brackets and prefix operators inside each other, while parsing.
     pub const MAX_NESTING: usize = 64;
-    /// Depth of the parsed expression (a long `a + b + …` chain counts too).
     pub const MAX_DEPTH: usize = 256;
-    /// Evaluation steps for one cell, formulas it uses included.
     pub const MAX_STEPS: u64 = 1_000_000;
-    /// Evaluation depth, through formulas that use other formulas.
     pub const MAX_EVAL_DEPTH: usize = 512;
-    /// A value's size: text bytes, plus a little for each list item.
     pub const MAX_VALUE: usize = 16 << 20;
 }
 
@@ -78,21 +45,20 @@ const TOO_LONG: &str = "the expression is too long";
 const TOO_SLOW: &str = "the expression takes too many steps";
 const TOO_BIG: &str = "the result is too large";
 
-/// About how many bytes a value takes.
-fn weight(v: &Val) -> usize {
+const VALUE_OVERHEAD: usize = 24;
+
+fn approximate_bytes(v: &Val) -> usize {
     match v {
-        Val::Str(s) => 24 + s.len(),
-        Val::List(l) => l.iter().fold(24, |n, x| n.saturating_add(weight(x))),
-        _ => 24,
+        Val::Str(s) => VALUE_OVERHEAD + s.len(),
+        Val::List(l) => l.iter().fold(VALUE_OVERHEAD, |n, x| n.saturating_add(approximate_bytes(x))),
+        _ => VALUE_OVERHEAD,
     }
 }
 
-/// `Err` when a value of about `bytes` bytes would be over the limit.
-fn room(bytes: usize) -> Result<(), Error> {
+fn within_max_value(bytes: usize) -> Result<(), Error> {
     if bytes > limits::MAX_VALUE { Err(TOO_BIG.into()) } else { Ok(()) }
 }
 
-/// The depth of `e`, stopping as soon as it is over `limit`.
 fn deeper_than(e: &Expr, limit: usize) -> bool {
     if limit == 0 {
         return true;
@@ -110,22 +76,15 @@ fn deeper_than(e: &Expr, limit: usize) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Lit(Val),
-    /// A bare name: a property, or `file`/`note`/`formula`/`values`.
     Name(String),
     List(Vec<Self>),
     Unary(char, Box<Self>),
     Bin(Box<Self>, &'static str, Box<Self>),
-    /// `a.b`
     Field(Box<Self>, String),
-    /// `a[b]`
     Index(Box<Self>, Box<Self>),
-    /// `f(args)` (a global function)
     Call(String, Vec<Self>),
-    /// `a.f(args)` (a method)
     Method(Box<Self>, String, Vec<Self>),
 }
-
-// ---------------------------------------------------------------- parsing
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
@@ -183,8 +142,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, Error> {
         if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                // `1.round()`: a dot followed by a letter ends the number.
-                if chars[i] == '.' && !chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+                let dot_before_a_method = chars[i] == '.' && !chars.get(i + 1).is_some_and(char::is_ascii_digit);
+                if dot_before_a_method {
                     break;
                 }
                 i += 1;
@@ -219,7 +178,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, Error> {
 struct Parser {
     toks: Vec<Tok>,
     i: usize,
-    /// Brackets and prefix operators open right now.
     nesting: usize,
 }
 
@@ -255,7 +213,6 @@ impl Parser {
         self.nested(|p| p.binary(&["||"], Self::and))
     }
 
-    /// One more level of nesting, refused past [`limits::MAX_NESTING`].
     fn nested(&mut self, f: impl FnOnce(&mut Self) -> Result<Expr, Error>) -> Result<Expr, Error> {
         if self.nesting >= limits::MAX_NESTING {
             return Err(TOO_DEEP.into());
@@ -359,7 +316,6 @@ impl Parser {
     }
 }
 
-/// Parse an expression.
 pub fn parse(src: &str) -> Result<Expr, Error> {
     let toks = lex(src)?;
     if toks.len() > limits::MAX_TOKENS {
@@ -385,9 +341,6 @@ fn tok_text(t: &Tok) -> String {
     }
 }
 
-// ---------------------------------------------------------------- values
-
-/// A string as the value it looks like: `true`, `3.5`, `2026-11-05`.
 pub fn infer(s: &str) -> Val {
     let t = s.trim();
     match t {
@@ -424,20 +377,17 @@ fn parse_date(s: &str) -> Option<(DateTime, bool)> {
     (s.len() == 10).then(|| (d.to_datetime(Time::midnight()), false))
 }
 
-/// What date and duration arithmetic says when its result doesn't fit (a
-/// date before year -9999 or after 9999, a duration past `i64`
-/// milliseconds). Without the checks a release build wrapped to a wrong
-/// value, and a debug build panicked.
 const OUT_OF_RANGE: &str = "the result is out of range";
 
-/// `"7d"`, `"1 week"`, `"2h 30m"` as milliseconds; months and years count
-/// as 30 and 365 days. `None` when it isn't one, or doesn't fit.
+const MS_PER_DAY: f64 = 86_400_000.0;
+const DAYS_IN_A_MONTH_DURATION: f64 = 30.0;
+const DAYS_IN_A_YEAR_DURATION: f64 = 365.0;
+const FIRST_F64_ABOVE_I64: f64 = i64::MAX as f64;
+
 fn parse_duration(s: &str) -> Option<i64> {
     duration_of(s)?.ok()
 }
 
-/// [`parse_duration`], telling the two apart: `None` when `s` isn't a
-/// duration, [`OUT_OF_RANGE`] when it is one too large to hold.
 fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
     let mut total = Some(0i64);
     let mut rest = s.trim();
@@ -456,10 +406,10 @@ fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
         let unit = &rest[..u_len];
         rest = rest[u_len..].trim_start_matches([' ', ',']);
         let ms: f64 = match unit {
-            "y" | "yr" | "yrs" | "year" | "years" => 365.0 * 86_400_000.0,
-            "M" | "month" | "months" => 30.0 * 86_400_000.0,
-            "w" | "week" | "weeks" => 7.0 * 86_400_000.0,
-            "d" | "day" | "days" => 86_400_000.0,
+            "y" | "yr" | "yrs" | "year" | "years" => DAYS_IN_A_YEAR_DURATION * MS_PER_DAY,
+            "M" | "month" | "months" => DAYS_IN_A_MONTH_DURATION * MS_PER_DAY,
+            "w" | "week" | "weeks" => 7.0 * MS_PER_DAY,
+            "d" | "day" | "days" => MS_PER_DAY,
             "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
             "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
             "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
@@ -467,16 +417,13 @@ fn duration_of(s: &str) -> Option<Result<i64, &'static str>> {
             _ => return None,
         };
         let part = n * ms;
-        // `as` would saturate a part too large for i64 (and the sum could still overflow).
-        total = total.and_then(|t| (part.is_finite() && part < i64::MAX as f64).then(|| t.checked_add(sign * part as i64)).flatten());
+        total = total.and_then(|t| (part.is_finite() && part < FIRST_F64_ABOVE_I64).then(|| t.checked_add(sign * part as i64)).flatten());
         any = true;
     }
     any.then_some(total.ok_or(OUT_OF_RANGE))
 }
 
-/// Add a duration to a date. Whole months and years move by the calendar.
-/// `None` when the date it gives is out of range.
-fn shift(d: DateTime, text: Option<&str>, ms: i64) -> Option<DateTime> {
+fn shift_by_calendar_or_ms(d: DateTime, text: Option<&str>, ms: i64) -> Option<DateTime> {
     if let Some(t) = text {
         let t = t.trim();
         let (sign, body) = t.strip_prefix('-').map_or((1, t), |r| (-1, r.trim_start()));
@@ -540,7 +487,6 @@ impl Val {
         }
     }
 
-    /// The value as the table shows it.
     pub fn show(&self) -> String {
         match self {
             Self::Null => String::new(),
@@ -581,7 +527,6 @@ fn fmt_duration(ms: i64) -> String {
     format!("{sign}{}", parts.join(" "))
 }
 
-/// Moment.js-style tokens (`YYYY-MM-DD HH:mm`) for a date.
 fn format_date(d: DateTime, fmt: &str) -> String {
     const TOKENS: [(&str, &str); 16] = [
         ("YYYY", "%Y"),
@@ -605,10 +550,9 @@ fn format_date(d: DateTime, fmt: &str) -> String {
     let mut rest = fmt;
     'outer: while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix('[') {
-            // `[literal]`
-            let end = r.find(']').unwrap_or(r.len());
-            out.push_str(&r[..end].replace('%', "%%"));
-            rest = r.get(end + 1..).unwrap_or("");
+            let literal_end = r.find(']').unwrap_or(r.len());
+            out.push_str(&r[..literal_end].replace('%', "%%"));
+            rest = r.get(literal_end + 1..).unwrap_or("");
             continue;
         }
         for (t, f) in TOKENS {
@@ -626,11 +570,9 @@ fn format_date(d: DateTime, fmt: &str) -> String {
         }
         rest = &rest[c.len_utf8()..];
     }
-    // A pattern that can't be written gives nothing, as chrono's did.
     dates::fmt_naive(d, &out)
 }
 
-/// Milliseconds from `a` to `b` (chrono's `(b - a).num_milliseconds()`).
 fn ms_between(a: DateTime, b: DateTime) -> i64 {
     dates::ms_at_offset(b, 0).unwrap_or(0) - dates::ms_at_offset(a, 0).unwrap_or(0)
 }
@@ -649,29 +591,24 @@ fn relative(d: DateTime, now: DateTime) -> String {
     if past { format!("{text} ago") } else { format!("in {text}") }
 }
 
-// ---------------------------------------------------------------- evaluation
-
-/// Evaluates expressions for rows of one base.
 pub struct Eval<'a> {
-    /// Formulas by name (`formula.x` refers to them).
     pub formulas: &'a BTreeMap<String, Result<Expr, Error>>,
     pub clock: Clock,
 }
 
+const MAX_FORMULAS_IN_A_CHAIN: usize = 32;
+
 struct Scope<'r> {
     row: &'r dyn Row,
-    /// Formulas being evaluated (a formula that uses itself is an error).
-    stack: Vec<String>,
-    /// `value` and `index` inside `filter()` and `map()`; `values` in summaries.
+    formulas_running: Vec<String>,
     vars: Vec<(String, Val)>,
-    /// Steps taken, and how deep evaluation is now ([`limits`]).
     steps: u64,
     depth: usize,
 }
 
 impl<'r> Scope<'r> {
     fn new(row: &'r dyn Row, vars: Vec<(String, Val)>) -> Self {
-        Self { row, stack: Vec::new(), vars, steps: 0, depth: 0 }
+        Self { row, formulas_running: Vec::new(), vars, steps: 0, depth: 0 }
     }
 }
 
@@ -680,17 +617,14 @@ fn unsupported(what: &str) -> Error {
 }
 
 impl Eval<'_> {
-    /// One expression for one row.
     pub fn eval(&self, e: &Expr, row: &dyn Row) -> Result<Val, Error> {
         self.eval_in(e, &mut Scope::new(row, Vec::new()))
     }
 
-    /// A formula by name for one row.
     pub fn formula(&self, name: &str, row: &dyn Row) -> Result<Val, Error> {
         self.formula_in(name, &mut Scope::new(row, Vec::new()))
     }
 
-    /// A custom summary: the expression with `values` bound to a column.
     pub fn summary(&self, e: &Expr, values: Vec<Val>, row: &dyn Row) -> Result<Val, Error> {
         self.eval_in(e, &mut Scope::new(row, vec![("values".into(), Val::List(values))]))
     }
@@ -698,16 +632,15 @@ impl Eval<'_> {
     fn formula_in(&self, name: &str, sc: &mut Scope<'_>) -> Result<Val, Error> {
         let Some(f) = self.formulas.get(name) else { return Err(format!("there is no formula “{name}”")) };
         let e = f.as_ref().map_err(Clone::clone)?;
-        if sc.stack.iter().any(|s| s == name) || sc.stack.len() > 32 {
+        if sc.formulas_running.iter().any(|s| s == name) || sc.formulas_running.len() > MAX_FORMULAS_IN_A_CHAIN {
             return Err(format!("the formula “{name}” uses itself"));
         }
-        sc.stack.push(name.to_string());
+        sc.formulas_running.push(name.to_string());
         let v = self.eval_in(e, sc);
-        sc.stack.pop();
+        sc.formulas_running.pop();
         v
     }
 
-    /// One step: counted, depth-limited, and a value it builds size-checked.
     fn eval_in(&self, e: &Expr, sc: &mut Scope<'_>) -> Result<Val, Error> {
         sc.steps += 1;
         if sc.steps > limits::MAX_STEPS {
@@ -721,7 +654,7 @@ impl Eval<'_> {
         sc.depth -= 1;
         let v = r?;
         if matches!(e, Expr::Bin(..) | Expr::Method(..) | Expr::Call(..) | Expr::List(_)) {
-            room(weight(&v))?;
+            within_max_value(approximate_bytes(&v))?;
         }
         Ok(v)
     }
@@ -731,11 +664,11 @@ impl Eval<'_> {
             Expr::Lit(v) => Ok(v.clone()),
             Expr::List(items) => {
                 let mut out = Vec::with_capacity(items.len());
-                let mut size = 24usize;
+                let mut size = VALUE_OVERHEAD;
                 for i in items {
                     let v = self.eval_in(i, sc)?;
-                    size = size.saturating_add(weight(&v));
-                    room(size)?;
+                    size = size.saturating_add(approximate_bytes(&v));
+                    within_max_value(size)?;
                     out.push(v);
                 }
                 Ok(Val::List(out))
@@ -863,7 +796,7 @@ impl Eval<'_> {
             return Ok(acc);
         }
         let mut out = Vec::new();
-        let mut size = 24usize;
+        let mut size = VALUE_OVERHEAD;
         for (i, item) in items.iter().enumerate() {
             sc.vars.push(("value".into(), item.clone()));
             sc.vars.push(("index".into(), Val::Num(i as f64)));
@@ -877,8 +810,8 @@ impl Eval<'_> {
             } else {
                 continue;
             };
-            size = size.saturating_add(weight(&kept));
-            room(size)?;
+            size = size.saturating_add(approximate_bytes(&kept));
+            within_max_value(size)?;
             out.push(kept);
         }
         Ok(Val::List(out))
@@ -965,8 +898,6 @@ fn field(v: &Val, f: &str) -> Result<Val, Error> {
     })
 }
 
-/// `d` plus (or, `neg`, minus) the duration `r`: `None` when `r` is no
-/// duration, an error when the date it gives is out of range.
 fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Result<Val, Error>> {
     let (ms, text) = match r {
         Val::Dur(ms) => (*ms, None),
@@ -978,19 +909,16 @@ fn add_dur(d: DateTime, t: bool, r: &Val, neg: bool) -> Option<Result<Val, Error
     };
     let text = text.map(|s| if neg { format!("-{s}") } else { s.to_string() });
     let ms = if neg { ms.checked_neg() } else { Some(ms) };
-    let Some(moved) = ms.and_then(|ms| shift(d, text.as_deref(), ms)) else { return Some(Err(OUT_OF_RANGE.into())) };
+    let Some(moved) = ms.and_then(|ms| shift_by_calendar_or_ms(d, text.as_deref(), ms)) else { return Some(Err(OUT_OF_RANGE.into())) };
     Some(Ok(Val::Date(moved, t || moved.time() != Time::midnight())))
 }
 
-/// A duration of `ms` milliseconds, or the out-of-range error.
 fn dur(ms: Option<i64>) -> Result<Val, Error> {
     ms.map(Val::Dur).ok_or_else(|| OUT_OF_RANGE.into())
 }
 
-/// `ms` scaled by `x` (a product or a quotient), if it fits.
-fn scaled(x: f64) -> Option<i64> {
-    // i64::MAX as f64 rounds up to 2^63, which doesn't fit.
-    (x.is_finite() && x >= i64::MIN as f64 && x < i64::MAX as f64).then_some(x as i64)
+fn whole_ms_if_it_fits(x: f64) -> Option<i64> {
+    (x.is_finite() && x >= i64::MIN as f64 && x < FIRST_F64_ABOVE_I64).then_some(x as i64)
 }
 
 fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
@@ -1017,14 +945,14 @@ fn binary(l: &Val, op: &str, r: &Val) -> Result<Val, Error> {
         (Val::Date(a, _), "-", Val::Date(b, _)) => Ok(Val::Dur(ms_between(*b, *a))),
         (Val::Dur(a), "+", Val::Dur(b)) => dur(a.checked_add(*b)),
         (Val::Dur(a), "-", Val::Dur(b)) => dur(a.checked_sub(*b)),
-        (Val::Dur(a), "*" | "/", Val::Num(n)) => dur(scaled(if op == "*" { *a as f64 * n } else { *a as f64 / n })),
+        (Val::Dur(a), "*" | "/", Val::Num(n)) => dur(whole_ms_if_it_fits(if op == "*" { *a as f64 * n } else { *a as f64 / n })),
         (Val::Str(a), "+", b) => {
-            room(a.len().saturating_add(weight(b)))?;
+            within_max_value(a.len().saturating_add(approximate_bytes(b)))?;
             Ok(Val::Str(format!("{a}{}", b.show())))
         }
         (a, "+", Val::Str(b)) if !matches!(a, Val::Num(_)) || b.trim().parse::<f64>().is_err() => Ok(Val::Str(format!("{}{b}", a.show()))),
         (Val::List(a), "+", Val::List(b)) => {
-            room(weight(l).saturating_add(weight(r)))?;
+            within_max_value(approximate_bytes(l).saturating_add(approximate_bytes(r)))?;
             Ok(Val::List(a.iter().chain(b).cloned().collect()))
         }
         _ => {
@@ -1052,7 +980,6 @@ fn equal(l: &Val, r: &Val) -> bool {
     }
 }
 
-/// Sort order of two values (numbers, dates, text); empty values go last.
 pub fn compare(l: &Val, r: &Val) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (l, r) {
@@ -1088,7 +1015,6 @@ fn round_to(n: f64, digits: f64) -> f64 {
 }
 
 fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error> {
-    // Methods every type has.
     match name {
         "isEmpty" => {
             return Ok(Val::Bool(match v {
@@ -1128,12 +1054,12 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 "replace" => {
                     let to = arg_str(args, 1);
                     let hits = if a0.is_empty() { s.chars().count() + 1 } else { s.matches(a0.as_str()).count() };
-                    room(s.len().saturating_add(hits.saturating_mul(to.len())))?;
+                    within_max_value(s.len().saturating_add(hits.saturating_mul(to.len())))?;
                     Val::Str(s.replace(&a0, &to))
                 }
                 "repeat" => {
                     let n = arg_num(args, 0).unwrap_or(1.0).clamp(0.0, 10_000.0) as usize;
-                    room(s.len().saturating_mul(n))?;
+                    within_max_value(s.len().saturating_mul(n))?;
                     Val::Str(s.repeat(n))
                 }
                 "reverse" => Val::Str(s.chars().rev().collect()),
@@ -1144,7 +1070,7 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 }
                 "split" => {
                     let parts = if a0.is_empty() { s.chars().count() } else { s.matches(a0.as_str()).count() + 1 };
-                    room(s.len().saturating_add(parts.saturating_mul(48)))?;
+                    within_max_value(s.len().saturating_add(parts.saturating_mul(48)))?;
                     let parts: Vec<Val> = if a0.is_empty() {
                         s.chars().map(|c| Val::Str(c.to_string())).collect()
                     } else {
@@ -1180,7 +1106,7 @@ fn method(v: &Val, name: &str, args: &[Val], clock: Clock) -> Result<Val, Error>
                 "containsAny" => Val::Bool(args.iter().any(|a| l.iter().any(|x| equal(x, a)))),
                 "join" => {
                     let sep = if args.is_empty() { ", ".into() } else { arg_str(args, 0) };
-                    room(weight(v).saturating_add(l.len().saturating_mul(sep.len())))?;
+                    within_max_value(approximate_bytes(v).saturating_add(l.len().saturating_mul(sep.len())))?;
                     Val::Str(l.iter().map(Val::show).collect::<Vec<_>>().join(&sep))
                 }
                 "reverse" => Val::List(l.iter().rev().cloned().collect()),
@@ -1238,9 +1164,6 @@ fn median(n: &[f64]) -> Option<f64> {
     Some(if v.len().is_multiple_of(2) { v[m - 1].midpoint(v[m]) } else { v[m] })
 }
 
-// ---------------------------------------------------------------- summaries
-
-/// The summaries Obsidian offers by name.
 pub const SUMMARIES: [&str; 14] = [
     "Average",
     "Min",
@@ -1258,7 +1181,6 @@ pub const SUMMARIES: [&str; 14] = [
     "Unique",
 ];
 
-/// A named summary of a column's values; `None` when the name isn't one of [`SUMMARIES`].
 pub fn summarize(name: &str, values: &[Val]) -> Option<Result<Val, Error>> {
     let key = name.to_lowercase();
     let filled: Vec<&Val> = values.iter().filter(|v| !matches!(v, Val::Null) && !matches!(v, Val::Str(s) if s.is_empty())).collect();
@@ -1359,9 +1281,6 @@ mod tests {
         }
     }
 
-    /// Date and duration arithmetic that doesn't fit is an error, not a
-    /// panic (debug) or a wrapped, wrong value (release). The first is the
-    /// input in `fuzz/regressions/obsidian_expr`.
     #[test]
     fn date_and_duration_overflow_is_an_error() {
         let err = |src: &str| {
@@ -1369,7 +1288,6 @@ mod tests {
             assert!(got.starts_with("error:"), "{src} gave {got}");
         };
         err("due-'8111111111111111111111110066h'");
-        // A duration too large to hold is out of range, not "not a duration".
         for src in [
             "due-'8111111111111111111111110066h'",
             "due + '9000000000000000000ms 9000000000000000000ms'",
@@ -1387,23 +1305,20 @@ mod tests {
         err(&format!("{span} / 0"));
         err(&format!("{span} * 5000000000 + {span} * 5000000000"));
         err(&format!("-({span} * 5000000000) - {span} * 5000000000"));
-        // In range, as before.
-        assert_eq!(run("due + '1 year'"), "2027-11-20");
+        assert_eq!(run("due + '1 year'"), "2027-11-20", "in range");
         assert_eq!(run(&format!("{span} * 2 - {span}")), run(span));
         assert_eq!(fmt_duration(i64::MIN), "-106751991167d 7h 12m 55s");
         assert_eq!(fmt_duration(0), "0s");
-        // Years move by the calendar, not by 365 days (2028 is a leap year).
-        assert_eq!(run("date('2027-03-01') + '1 year'"), "2028-03-01");
+        assert_eq!(run("date('2027-03-01') + '1 year'"), "2028-03-01", "by the calendar, not by 365 days: 2028 is a leap year");
         assert_eq!(run(&format!("{span} / 2 * 2")), run(span));
-        assert_eq!((scaled(1.9), scaled(-1.9)), (Some(1), Some(-1)));
+        assert_eq!((whole_ms_if_it_fits(1.9), whole_ms_if_it_fits(-1.9)), (Some(1), Some(-1)));
         for x in [f64::NAN, f64::INFINITY, -1e30, 1e30, i64::MAX as f64] {
-            assert_eq!(scaled(x), None, "{x}");
+            assert_eq!(whole_ms_if_it_fits(x), None, "{x}");
         }
-        assert_eq!(scaled(i64::MIN as f64), Some(i64::MIN));
+        assert_eq!(whole_ms_if_it_fits(i64::MIN as f64), Some(i64::MIN));
         assert_eq!(parse_duration("1d 2h"), Some(93_600_000));
         assert_eq!(parse_duration("1e300y"), None);
-        // 2^63 ms is one past the largest duration (i64::MAX as f64 rounds up to it).
-        assert_eq!(parse_duration("9223372036854775808ms"), None);
+        assert_eq!(parse_duration("9223372036854775808ms"), None, "one past the largest duration");
         assert_eq!(parse_duration("9223372036854774784ms"), Some(9_223_372_036_854_774_784));
     }
 
@@ -1453,20 +1368,16 @@ mod tests {
         assert_eq!(run("(due - today()).days"), "15");
         assert_eq!(run("due + \"1 week\""), "2026-11-27");
         assert_eq!(run("date(\"2026-01-31\") + \"1M\""), "2026-02-28", "months follow the calendar");
-        // Months move the month itself (not only from January), by the count given.
-        assert_eq!(run("date(\"2026-05-15\") + \"1M\""), "2026-06-15");
+        assert_eq!(run("date(\"2026-05-15\") + \"1M\""), "2026-06-15", "months move the month itself, not only from January");
         assert_eq!(run("date(\"2026-05-15\") + \"2 months\""), "2026-07-15");
         assert_eq!(run("date(\"2026-05-15 08:30\") - \"3M\""), "2026-02-15 08:30");
-        // Subtracting moves back; a time a duration adds to a plain date is shown.
         assert_eq!(run("date(\"2026-11-05 10:00\") - \"1h\""), "2026-11-05 09:00");
-        assert_eq!(run("date(\"2026-11-05\") + \"1h\""), "2026-11-05 01:00");
+        assert_eq!(run("date(\"2026-11-05\") + \"1h\""), "2026-11-05 01:00", "a time added to a plain date is shown");
         assert_eq!(run("date(\"2026-11-05\") + \"1d\""), "2026-11-06");
-        // The parts of a date, down to the millisecond.
         assert_eq!(run("(date(\"2026-11-05 10:20:30\") + \"1500ms\").second"), "31");
         assert_eq!(run("(date(\"2026-11-05 10:20:30\") + \"1500ms\").millisecond"), "500");
         assert_eq!(run("date(\"2026-11-05 10:20:30\").millisecond"), "0");
-        // `.date()` drops the time, `.time()` gives it.
-        assert_eq!(run("date(\"2026-11-05 10:20:30\").date()"), "2026-11-05");
+        assert_eq!(run("date(\"2026-11-05 10:20:30\").date()"), "2026-11-05", "`.date()` drops the time");
         assert_eq!(run("date(\"2026-11-05 10:20:30\").time()"), "10:20:30");
         assert_eq!(run("due.format(\"DD MMM YYYY\")"), "20 Nov 2026");
         assert_eq!(run("due.year * 100 + due.month"), "202611");
@@ -1488,8 +1399,6 @@ mod tests {
         assert!(run("price ** 2").starts_with("error:"));
     }
 
-    /// 0.10.1 security review #8: a synced `.base` can't crash or hang the
-    /// app; each runaway expression is a cell error.
     #[test]
     fn runaway_expressions_are_cell_errors() {
         let deep = format!("{}1{}", "(".repeat(50_000), ")".repeat(50_000));
@@ -1507,7 +1416,6 @@ mod tests {
             format!("error: {TOO_BIG}")
         );
         assert_eq!(run("\"ab\".repeat(3).length"), "6");
-        // Formulas that use each other twice over: 2^30 steps without a budget.
         let mut formulas = BTreeMap::new();
         formulas.insert("f0".to_string(), parse("1"));
         for i in 1..=30 {

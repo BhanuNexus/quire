@@ -6,8 +6,6 @@ use ropey::Rope;
 
 use crate::change::Change;
 
-/// The document text. A thin, intention-revealing wrapper over [`ropey::Rope`]:
-/// O(log n) edits, cheap clones via structural sharing, and fast line lookups.
 #[derive(Debug, Clone, Default)]
 pub struct Buffer {
     rope: Rope,
@@ -38,7 +36,6 @@ impl Buffer {
         self.rope.len_chars() == 0
     }
 
-    /// Text in a char range as an owned `String`.
     pub fn slice(&self, range: Range<usize>) -> String {
         self.rope.slice(range).to_string()
     }
@@ -63,12 +60,10 @@ impl Buffer {
         self.rope.byte_to_char(byte_idx.min(self.len_bytes()))
     }
 
-    /// Char range of `line`, excluding its line terminator.
     pub fn line_range(&self, line: usize) -> Range<usize> {
         let start = self.line_to_char(line);
         let slice = self.rope.line(line.min(self.len_lines().saturating_sub(1)));
         let mut len = slice.len_chars();
-        // Trim "\n" or "\r\n".
         if len > 0 && slice.char(len - 1) == '\n' {
             len -= 1;
             if len > 0 && slice.char(len - 1) == '\r' {
@@ -78,12 +73,10 @@ impl Buffer {
         start..start + len
     }
 
-    /// Line text without its terminator.
     pub fn line(&self, line: usize) -> String {
         self.slice(self.line_range(line))
     }
 
-    /// (line, column) for a char index, both zero based. Column is in chars.
     pub fn line_col(&self, char_idx: usize) -> (usize, usize) {
         let line = self.char_to_line(char_idx);
         (line, char_idx.min(self.len_chars()) - self.line_to_char(line))

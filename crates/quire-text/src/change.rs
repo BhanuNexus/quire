@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use crate::{Buffer, Selection};
 
-/// Replace the char range `start..end` (in the *original* document) with `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub start: usize,
@@ -45,7 +44,6 @@ impl std::fmt::Display for TransactionError {
 
 impl std::error::Error for TransactionError {}
 
-/// Lines `start_line .. start_line + old_lines` were replaced by `new_lines` lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineDelta {
     pub start_line: usize,
@@ -53,16 +51,12 @@ pub struct LineDelta {
     pub new_lines: usize,
 }
 
-/// Which side a mapped position sticks to when text is inserted exactly at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assoc {
     Before,
     After,
 }
 
-/// An atomic, invertible edit: a set of non-overlapping changes expressed in
-/// the coordinates of the document *before* the edit, plus an optional
-/// selection to set afterwards.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Transaction {
     changes: Vec<Change>,
@@ -70,7 +64,6 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Build from arbitrary changes. They are sorted and validated.
     pub fn new(mut changes: Vec<Change>) -> Result<Self, TransactionError> {
         changes.retain(|c| !(c.start == c.end && c.text.is_empty()));
         changes.sort_by_key(|c| (c.start, c.end));
@@ -118,7 +111,6 @@ impl Transaction {
         self.changes.is_empty()
     }
 
-    /// Validate against a buffer without applying.
     pub fn check(&self, buf: &Buffer) -> Result<(), TransactionError> {
         let len = buf.len_chars();
         match self.changes.last() {
@@ -127,7 +119,6 @@ impl Transaction {
         }
     }
 
-    /// Apply to `buf`. Changes are applied back to front so earlier offsets stay valid.
     pub fn apply(&self, buf: &mut Buffer) -> Result<(), TransactionError> {
         self.check(buf)?;
         for c in self.changes.iter().rev() {
@@ -136,8 +127,6 @@ impl Transaction {
         Ok(())
     }
 
-    /// The transaction that undoes `self`, computed against the buffer state
-    /// *before* `self` is applied.
     #[must_use]
     pub fn invert(&self, before: &Buffer) -> Self {
         let mut shift: isize = 0;
@@ -151,7 +140,6 @@ impl Transaction {
         Self { changes: inverse, selection: None }
     }
 
-    /// Map a position in the old document to the new one.
     pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize {
         let mut shift: isize = 0;
         for c in &self.changes {
@@ -159,7 +147,6 @@ impl Transaction {
                 break;
             }
             if pos < c.end {
-                // Inside a replaced range: snap to the edge of the replacement.
                 let base = (c.start as isize + shift) as usize;
                 return match assoc {
                     Assoc::Before => base,
@@ -175,9 +162,6 @@ impl Transaction {
         Selection::new(self.map_pos(sel.anchor, Assoc::After), self.map_pos(sel.head, Assoc::After))
     }
 
-    /// How this transaction changes the line structure, computed against the
-    /// buffer *before* it is applied. Entries are ordered back to front so a
-    /// per-line table can be spliced in sequence without index shifting.
     pub fn line_deltas(&self, before: &Buffer) -> Vec<LineDelta> {
         let mut merged: Vec<LineDelta> = Vec::new();
         for c in &self.changes {
@@ -205,7 +189,6 @@ impl Transaction {
         merged
     }
 
-    /// Net change in document length.
     pub fn len_delta(&self) -> isize {
         self.changes.iter().map(Change::delta).sum()
     }
@@ -219,12 +202,7 @@ mod tests {
     fn apply_and_invert_round_trip() {
         let original = "The quick brown fox";
         let mut buf = Buffer::from(original);
-        let tx = Transaction::new(vec![
-            Change::new(4, 9, "slow"),     // quick -> slow
-            Change::new(16, 19, "turtle"), // fox -> turtle
-            Change::new(0, 0, ">> "),
-        ])
-        .unwrap();
+        let tx = Transaction::new(vec![Change::new(4, 9, "slow"), Change::new(16, 19, "turtle"), Change::new(0, 0, ">> ")]).unwrap();
         let inv = tx.invert(&buf);
         tx.apply(&mut buf).unwrap();
         assert_eq!(buf.to_string(), ">> The slow brown turtle");
@@ -255,10 +233,10 @@ mod tests {
     fn line_deltas_describe_structure_changes() {
         let b = Buffer::from("a\nb\nc\nd");
         let tx = Transaction::new(vec![Change::new(0, 0, "x\ny\n"), Change::new(4, 7, "")]).unwrap();
-        // "b\nc" (lines 2..3 → 1 line) and an insert of two breaks on line 0.
         assert_eq!(
             tx.line_deltas(&b),
-            vec![LineDelta { start_line: 2, old_lines: 2, new_lines: 1 }, LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }]
+            vec![LineDelta { start_line: 2, old_lines: 2, new_lines: 1 }, LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }],
+            "back to front: two lines became one, and two breaks came in on line 0"
         );
         let same_line = Transaction::new(vec![Change::new(0, 0, "\n"), Change::new(1, 1, "\n")]).unwrap();
         assert_eq!(same_line.line_deltas(&Buffer::from("ab")), vec![LineDelta { start_line: 0, old_lines: 1, new_lines: 3 }]);

@@ -38,13 +38,8 @@ edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/BhanuNexus/quire"
-homepage = "https://github.com/BhanuNexus/quire"
-readme = "README.md"
-keywords = ["markdown", "notes", "editor", "local-first", "egui"]
-categories = ["text-editors"]
 # Not on crates.io (yet); the crates ship together as the Quire app.
 publish = false
-authors = ["The Quire contributors"]
 
 [workspace.dependencies]
 # The bottom crate: shared helpers (atomic writes, random bytes, path rules,
@@ -216,6 +211,12 @@ empty_drop = "warn"
 fn_to_numeric_cast_any = "warn"
 large_include_file = "warn"
 mixed_read_write_in_expression = "warn"
+error_impl_error = "warn"
+redundant_test_prefix = "warn"
+pathbuf_init_then_push = "warn"
+non_zero_suggestions = "warn"
+unneeded_field_pattern = "warn"
+pub_without_shorthand = "warn"
 
 # Deliberately off, with reasons:
 must_use_candidate = "allow"         # would add #[must_use] to ~200 internal fns; we use it where ignoring a result is a real bug

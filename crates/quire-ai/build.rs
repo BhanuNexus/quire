@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Embeds the engine's pins (`docs/design/0.9.md` §D.3).
-//!
-//! * `engine.sha256.<target>`: the release workflow builds `quire-ai-engine`
-//!   first and writes `"<sha256> <size> <binary-sha256>"` (the `.gz` asset's
-//!   hash and size, and the unpacked binary's hash) next to this file. The
-//!   app downloads that asset on demand.
-//! * `engine.bundled.sha256`: written by the packaging scripts when the
-//!   engine ships inside the package (the full edition). It is the SHA-256
-//!   of the exact file next to the app, after `lipo` and signing, which
-//!   change its bytes on macOS and Windows.
-//!
-//! Development builds have neither; they use `QUIRE_AI_ENGINE` or an engine
-//! next to the app unchecked instead of downloading one.
 
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();

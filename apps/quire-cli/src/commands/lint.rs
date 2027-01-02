@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli lint <vault> [--json]` (`docs/design/0.9.md` §A.8): the vault checks the app
-//! runs in the background, printed (or as JSON).
 
 use std::fmt::Write as _;
 
@@ -19,7 +17,6 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
 }];
 
 fn run(args: &[String]) -> Result<(), String> {
-    // Through the locked-folder gate, as every vault the CLI opens (D3).
     let vault = super::open_vault(arg(args, 1)?)?;
     let json = super::has_flag(args, "--json");
     let store = AgentStore::open(&vault, quire_app::device::this_device(), std::sync::Arc::new(SystemClock));
@@ -37,7 +34,6 @@ fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// One section per check, one line per finding.
 pub(crate) fn to_text(findings: &[Finding], notes: usize) -> String {
     let mut s = String::new();
     if findings.is_empty() {
@@ -64,7 +60,6 @@ pub(crate) fn to_text(findings: &[Finding], notes: usize) -> String {
     s
 }
 
-/// `{"notes": n, "findings": [{check, level, path, detail, fix}]}`.
 pub(crate) fn to_json(findings: &[Finding], notes: usize) -> String {
     let mut s = quire_agent::lint::to_json(findings, notes);
     s.push('\n');

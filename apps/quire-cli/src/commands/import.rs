@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli import <source> <vault> [--from KIND] [--into Folder] [--write]`:
-//! a dry run unless `--write`. `--list <vault>` shows what was imported,
-//! `--undo <id|last> <vault>` moves what an import created (and nobody
-//! edited since) to the trash.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -25,8 +21,7 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     run: command,
 }];
 
-/// The arguments that aren't flags or flag values.
-fn positional(args: &[String]) -> Vec<&str> {
+fn neither_flags_nor_their_values(args: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
     let mut skip = false;
     for (i, a) in args.iter().enumerate().skip(1) {
@@ -48,7 +43,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 fn command(args: &[String]) -> Result<(), String> {
-    let pos = positional(args);
+    let pos = neither_flags_nor_their_values(args);
     if super::has_flag(args, "--list") {
         return list(pos.first().copied().ok_or_else(|| bad_usage(args))?);
     }
@@ -97,13 +92,8 @@ pub(crate) fn print_plan(plan: &ImportPlan, vault: Option<&quire_app::vault::Vau
 
 pub(crate) fn run(source: &str, vault: &str, from: Option<Source>, folder: &str, write: bool) -> Result<(), String> {
     let plan = quire_import::plan_as(Path::new(source), from, &quire_import::Limits::default())?;
-    // Importing into a new vault is a documented workflow, and making the
-    // vault's folder is this command's job (only with --write: a dry run
-    // writes nothing, and plans without clash checks against a folder that
-    // isn't there yet).
     let root = Path::new(vault);
     if write && !root.exists() {
-        // One level only: a missing parent is an unplugged drive or a typo, not something to make.
         #[expect(clippy::create_dir, reason = "one level only: a missing parent is an unplugged drive or a typo, not something to make")]
         if let Err(e) = std::fs::create_dir(root) {
             return Err(quire_mcp::require_folder(root)

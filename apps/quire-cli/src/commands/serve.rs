@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli serve` (Beta, for self-hosters): one HTTP server for a vault,
-//! with the web app for people and MCP (with its OAuth sign-in) for agents
-//! on the same port (`docs/design/0.10-serve.md` §2). `--sync` keeps the vault synced
-//! in the same process. The server reads the plain notes, so it holds a
-//! decrypted copy of what it syncs; it is not "Quire on the web" (a later,
-//! end-to-end encrypted browser app).
-//!
-//! Sign-in is always needed, even on 127.0.0.1. Quire terminates no TLS:
-//! for use from other computers, put a reverse proxy (Caddy, nginx) or a
-//! tunnel in front and pass `--public-url https://…` (docs/serve.md).
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -18,7 +8,7 @@ use std::time::Duration;
 use quire_app::vault_sync::{SyncEvent, SyncStatus, SyncWorker};
 use quire_mcp::{Server, ServerConfig};
 
-use super::sync::{prompt_hidden, read_secret, shutdown_signal};
+use super::sync::{prompt_without_echo, read_secret, shutdown_signal};
 use super::{CliCommand, arg};
 
 pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
@@ -46,7 +36,6 @@ fn now() -> i64 {
     quire_app::history_ops::now_ms()
 }
 
-/// `quire-cli serve --help`.
 pub(crate) const HELP: &str = "\
 quire-cli serve (Beta, for self-hosters): your agents and your browser, on a server you own.
 
@@ -76,8 +65,8 @@ Setup guide: docs/serve.md";
 
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
-    // `--help` and `-h` are answered before this runs (main); `help` is the word.
-    if first == "help" {
+    let asks_for_help = first == "help";
+    if asks_for_help {
         println!("{HELP}");
         return Ok(());
     }
@@ -94,7 +83,7 @@ fn passwd(args: &[String]) -> Result<(), String> {
     let pass =
         read_secret(&format!("New web passphrase ({} characters or more)", quire_web::auth::MIN_PASSPHRASE), "QUIRE_WEB_PASSPHRASE", file)?;
     if !from_env && file.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        let again = prompt_hidden("Type it again: ")?;
+        let again = prompt_without_echo("Type it again: ")?;
         if again != pass {
             return Err("The passphrases differ; nothing changed.".into());
         }
@@ -129,8 +118,6 @@ fn serve(vault: &Path, args: &[String]) -> Result<(), String> {
 
     let stop = shutdown_signal()?;
     let root = vault.to_str().ok_or("the vault's path isn't valid UTF-8")?;
-    // Over HTTP, an agent's writes depend on its token's scopes and the
-    // vault's agent policy; --read-only allows none.
     let srv = Server::open_with(
         root,
         ServerConfig {
@@ -147,7 +134,6 @@ fn serve(vault: &Path, args: &[String]) -> Result<(), String> {
     web.read_only = read_only;
     web.hide = flags(args, "--hide");
     if let Some(c) = &sync_cfg {
-        // Web edits are recorded as made on this server, under its sync name.
         web.device.name.clone_from(&c.device_name);
     }
     let mut cfg = quire_mcp::http::HttpConfig::local(port).ok_or("no config folder on this system")?;

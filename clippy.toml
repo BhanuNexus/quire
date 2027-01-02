@@ -37,7 +37,7 @@ disallowed-methods = [
   { path = "tempfile::NamedTempFile::persist_noclobber", reason = "use quire_base::fs::replace_file (or write_new_private for a file that must be new)" },
   { path = "tempfile::TempPath::persist", reason = "use quire_base::fs::replace_file" },
   # P4/P3: a vault on disk is opened through the gate that remembers locked folders.
-  { path = "quire_vault::Vault::open_local", reason = "open a vault with quire_app::secure_state::open_vault, which keeps locked folders locked when a key file is missing" },
+  { path = "quire_vault::Vault::open_local", reason = "open a vault with quire_app::secure_state::open_vault, which keeps locked folders locked when a key file is missing", allow-invalid = true },
   # 0.13.1-parse: every YAML parse goes through the depth check.
   { path = "yaml_rust2::YamlLoader::load_from_str", reason = "use quire_markdown::frontmatter::load_yaml (refuses nesting deeper than 64)" },
   # P6: HTTP clients are configured in one place.

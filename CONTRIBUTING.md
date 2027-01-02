@@ -32,17 +32,18 @@ cargo clippy -p quire-desktop -p quire-cli --no-default-features --all-targets -
 cargo test --workspace --locked
 cargo test -p quire-desktop -p quire-cli --no-default-features --locked                                  # Quire Lite
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo xtask comments # no new code comments
 cargo deny check     # licences and advisories (cargo install cargo-deny)
 typos                # spelling (cargo install typos-cli, or pip install typos)
 ```
 
 With `CI` set in the environment (some packaging and CI systems set it), the real S3 and WebDAV sync test fails instead of skipping: set `QUIRE_SYNC_REAL_SERVERS=skip` to skip it, as Quire's own CI does.
 
-CI runs the same checks (the tests on Linux x86-64 and ARM64, macOS and Windows) and more: [AGENTS.md](AGENTS.md) has the whole list. The lints are strict: clippy's pedantic and nursery groups, no `unwrap()` outside tests, and every `#[allow]` must give a `reason = "…"`. If you think a lint is wrong for a piece of code, allow it locally with a reason, or propose switching it off in `Cargo.toml`.
+CI runs the same checks (the tests on Linux x86-64 and ARM64, macOS and Windows) and more: [AGENTS.md](AGENTS.md) has the whole list. The lints are strict: clippy's pedantic and nursery groups, no `unwrap()` outside tests, and a lint is turned off with `#[expect(lint, reason = "…")]`, never `#[allow]`. If you think a lint is wrong for a piece of code, expect it there with a reason, or propose switching it off in `Cargo.toml`.
 
 - Keep PRs focused, one change per PR. Add tests for behaviour changes.
 - A user-visible change gets one bullet under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (Added, Changed, Fixed or Security): at most two sentences, about what a person sees, not what the code does. Detail goes in the design note. Good: "On a slow disk, one save no longer holds up every other save while it is flushed to disk." There are no fragment files. CI warns on a pull request that changes source under `crates/` or `apps/` without a `CHANGELOG.md` change; if no line is due, label the pull request `no-changelog`.
-- Write no new code comments. Quire is moving what its comments say into names, types and tests, and CI fails when a crate gains a comment line (`cargo xtask comments`). [AGENTS.md](AGENTS.md) says where each kind of explanation goes.
+- Write no new code comments. Quire is moving what its comments say into names, types and tests, and CI fails when a crate gains a comment line (`cargo xtask comments`). [AGENTS.md](AGENTS.md) says where each kind of explanation goes, and how Quire names and organizes code.
 - UI changes: include a before/after screenshot.
 - Commit messages: imperative mood, e.g. "Add kanban column limits".
 

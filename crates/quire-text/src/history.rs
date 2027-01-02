@@ -1,23 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Branching undo history.
-//!
-//! Each node stores the forward transactions that lead to it from its parent
-//! and their inverses. Undo walks to the parent; redo walks to the most
-//! recently visited child, so undoing and then typing never destroys the
-//! abandoned branch (it is still reachable with [`History::switch_branch`]).
 
 use std::time::{Duration, Instant};
 
 use crate::{Selection, Transaction};
 
-/// What kind of edit produced a step. Consecutive steps of the same
-/// coalescable kind typed in quick succession merge into one undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKind {
     Insert,
     Delete,
-    /// Paste, smart edits, refactors… never coalesced.
     Other,
 }
 
@@ -25,8 +16,7 @@ pub enum EditKind {
 struct Node {
     parent: usize,
     children: Vec<usize>,
-    /// Child to follow on redo.
-    last_child: Option<usize>,
+    redo_child: Option<usize>,
     forward: Vec<Transaction>,
     inverse: Vec<Transaction>,
     sel_before: Selection,
@@ -35,12 +25,13 @@ struct Node {
     at: Instant,
 }
 
-/// Transactions to apply (in order) plus the selection to restore.
 #[derive(Debug, Clone)]
 pub struct UndoStep {
     pub transactions: Vec<Transaction>,
     pub selection: Selection,
 }
+
+const ONE_BURST_OF_TYPING: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub struct History {
@@ -51,7 +42,7 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        Self::new(Duration::from_millis(500))
+        Self::new(ONE_BURST_OF_TYPING)
     }
 }
 
@@ -60,7 +51,7 @@ impl History {
         let root = Node {
             parent: 0,
             children: Vec::new(),
-            last_child: None,
+            redo_child: None,
             forward: Vec::new(),
             inverse: Vec::new(),
             sel_before: Selection::default(),
@@ -71,7 +62,6 @@ impl History {
         Self { nodes: vec![root], current: 0, coalesce_window }
     }
 
-    /// Record an applied transaction and its inverse.
     pub fn commit(
         &mut self,
         forward: Transaction,
@@ -99,7 +89,7 @@ impl History {
         self.nodes.push(Node {
             parent: self.current,
             children: Vec::new(),
-            last_child: None,
+            redo_child: None,
             forward: vec![forward],
             inverse: vec![inverse],
             sel_before,
@@ -109,11 +99,10 @@ impl History {
         });
         let parent = &mut self.nodes[self.current];
         parent.children.push(id);
-        parent.last_child = Some(id);
+        parent.redo_child = Some(id);
         self.current = id;
     }
 
-    /// Break coalescing so the next edit starts a fresh undo step.
     pub fn seal(&mut self) {
         if self.current != 0 {
             self.nodes[self.current].kind = EditKind::Other;
@@ -125,7 +114,7 @@ impl History {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.nodes[self.current].last_child.is_some()
+        self.nodes[self.current].redo_child.is_some()
     }
 
     pub fn undo(&mut self) -> Option<UndoStep> {
@@ -135,32 +124,30 @@ impl History {
         let node = &self.nodes[self.current];
         let step = UndoStep { transactions: node.inverse.iter().rev().cloned().collect(), selection: node.sel_before };
         let (parent, me) = (node.parent, self.current);
-        self.nodes[parent].last_child = Some(me);
+        self.nodes[parent].redo_child = Some(me);
         self.current = parent;
         Some(step)
     }
 
     pub fn redo(&mut self) -> Option<UndoStep> {
-        let child = self.nodes[self.current].last_child?;
+        let child = self.nodes[self.current].redo_child?;
         let node = &self.nodes[child];
         let step = UndoStep { transactions: node.forward.clone(), selection: node.sel_after };
         self.current = child;
         Some(step)
     }
 
-    /// Number of alternative futures from the current state.
     pub fn branches(&self) -> usize {
         self.nodes[self.current].children.len()
     }
 
-    /// Choose which child `redo` follows (wraps around).
     pub fn switch_branch(&mut self) {
         let node = &mut self.nodes[self.current];
         if node.children.len() < 2 {
             return;
         }
-        let idx = node.last_child.and_then(|c| node.children.iter().position(|&x| x == c)).unwrap_or(0);
-        node.last_child = Some(node.children[(idx + 1) % node.children.len()]);
+        let idx = node.redo_child.and_then(|c| node.children.iter().position(|&x| x == c)).unwrap_or(0);
+        node.redo_child = Some(node.children[(idx + 1) % node.children.len()]);
     }
 
     pub fn len(&self) -> usize {
@@ -251,6 +238,6 @@ mod tests {
         d.undo();
         d.hist.switch_branch();
         d.redo();
-        assert_eq!(d.buf.to_string(), "xA");
+        assert_eq!(d.buf.to_string(), "xA", "the abandoned branch is still there");
     }
 }

@@ -1,63 +1,35 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Excalidraw drawings as pictures (read-only).
-//!
-//! Reads `.excalidraw` files (Excalidraw's JSON) and Obsidian's
-//! `.excalidraw.md` notes, whose `## Drawing` section holds the same JSON,
-//! plain (```` ```json ````) or LZ-string compressed (```` ```compressed-json ````),
-//! with pictures listed under `## Embedded Files`.
-//!
-//! The drawing becomes a list of [`Op`]s (paths, text, images) in a clean
-//! style (straight lines, no hand-drawn wobble); [`to_svg`] writes them as
-//! SVG for export, and the desktop draws the same ops to pixels.
-//! Element types: rectangle, ellipse, diamond, line, arrow, freedraw,
-//! text, image and frame.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
-/// The drawing, read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Scene {
     pub elements: Vec<Element>,
-    /// `appState.viewBackgroundColor` (white when missing).
     pub background: Option<Rgba>,
-    /// Pictures by file id: a `data:` URL, or a vault path (`.excalidraw.md`).
     pub files: BTreeMap<String, FileRef>,
 }
 
-/// What a drawing may hold before Quire shows "too large" instead
-/// (0.10.1 security review #7): a drawing comes from another device or an
-/// agent, and is drawn each time a note that embeds it is shown.
 pub mod limits {
-    /// The drawing's text (JSON, or the note), in bytes.
     pub const MAX_TEXT: usize = 32 << 20;
-    /// UTF-16 units a compressed drawing may unpack to (32 MiB).
     pub const MAX_UNPACKED: usize = 16 << 20;
-    /// Entries in the decompression dictionary.
     pub const MAX_DICT: usize = 1 << 20;
-    /// Elements in one drawing.
     pub const MAX_ELEMENTS: usize = 50_000;
-    /// Points in all the drawing's lines, arrows and freehand strokes.
     pub const MAX_POINTS: usize = 1_000_000;
-    /// Pictures (files) in one drawing.
     pub const MAX_FILES: usize = 1_000;
 }
 
-/// The error for a drawing over the [`limits`].
 pub const TOO_LARGE: &str = "drawing too large to show";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileRef {
-    /// `data:image/png;base64,…`
     DataUrl(String),
-    /// `[[picture.png]]` in a note's `## Embedded Files`.
     Vault(String),
 }
 
-/// A colour with alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgba(pub [u8; 4]);
 
@@ -65,7 +37,6 @@ impl Rgba {
     pub const BLACK: Self = Self([30, 30, 30, 255]);
     pub const WHITE: Self = Self([255, 255, 255, 255]);
 
-    /// `#rgb`, `#rrggbb`, `#rrggbbaa`; `transparent` and anything else is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         let h = s.trim().strip_prefix('#')?;
         let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
@@ -94,7 +65,6 @@ impl Rgba {
     }
 }
 
-/// One element, with the fields Quire draws.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Element {
     pub kind: String,
@@ -103,33 +73,25 @@ pub struct Element {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-    /// Radians, clockwise, around the element's centre.
     pub angle: f64,
     pub stroke: Option<Rgba>,
     pub fill: Option<Rgba>,
-    /// `solid`, `hachure`, `cross-hatch`, `zigzag`.
     pub fill_style: String,
     pub stroke_width: f64,
-    /// `solid`, `dashed`, `dotted`.
     pub stroke_style: String,
-    /// 0–1.
     pub opacity: f64,
     pub rounded: bool,
-    /// Lines, arrows and freedraw: points relative to (x, y).
     pub points: Vec<(f64, f64)>,
     pub start_arrow: Option<String>,
     pub end_arrow: Option<String>,
     pub text: String,
     pub font_size: f64,
-    /// 1 Virgil (hand), 2 Helvetica, 3 Cascadia (code), 5 Excalifont, …
     pub font_family: i64,
     pub text_align: String,
     pub vertical_align: String,
     pub line_height: f64,
     pub file_id: Option<String>,
-    /// Frames: their name.
     pub name: Option<String>,
-    /// The element's link (an embeddable's page).
     pub link: Option<String>,
 }
 
@@ -141,7 +103,6 @@ fn text(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-/// One element of a drawing's JSON; `None` for a deleted one.
 pub fn element(v: &Value) -> Option<Element> {
     if v.get("isDeleted").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -186,7 +147,6 @@ pub fn element(v: &Value) -> Option<Element> {
     })
 }
 
-/// Read Excalidraw JSON (the `.excalidraw` file, or a note's drawing).
 pub fn parse_json(json: &str) -> Result<Scene, String> {
     if json.len() > limits::MAX_TEXT {
         return Err(TOO_LARGE.into());
@@ -210,7 +170,6 @@ pub fn parse_json(json: &str) -> Result<Scene, String> {
     Ok(Scene { elements: elements.iter().filter_map(element).collect(), background, files })
 }
 
-/// The fenced block after `## Drawing` in an `.excalidraw.md` note: (language, body).
 fn drawing_block(md: &str) -> Option<(&str, String)> {
     let at = md.find("## Drawing")?;
     let rest = &md[at..];
@@ -223,7 +182,6 @@ fn drawing_block(md: &str) -> Option<(&str, String)> {
     Some((lang, body[..close].to_string()))
 }
 
-/// Read a `.excalidraw.md` note or a `.excalidraw` file.
 pub fn parse(text: &str) -> Result<Scene, String> {
     if text.len() > limits::MAX_TEXT {
         return Err(TOO_LARGE.into());
@@ -241,7 +199,6 @@ pub fn parse(text: &str) -> Result<Scene, String> {
         _ => body,
     };
     let mut scene = parse_json(&json)?;
-    // `## Embedded Files`: `<id>: [[picture.png]]`.
     if let Some(at) = text.find("## Embedded Files") {
         for line in text[at..].lines().skip(1) {
             let line = line.trim();
@@ -262,31 +219,21 @@ pub fn parse(text: &str) -> Result<Scene, String> {
     Ok(scene)
 }
 
-/// Is this a drawing, by its name?
 pub fn is_drawing(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.ends_with(".excalidraw") || p.ends_with(".excalidraw.md") || p.ends_with(".excalidraw.json")
 }
 
-// ---------------------------------------------------------------- LZ-string
-
-/// Why a compressed drawing wasn't unpacked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lz {
-    /// Not LZ-string data.
     Invalid,
-    /// Over [`limits::MAX_UNPACKED`] or [`limits::MAX_DICT`].
     TooLarge,
 }
 
-/// LZ-string's `decompressFromBase64` (what Excalidraw and its Obsidian
-/// plugin use); whitespace in the input is ignored. `None` when it can't be
-/// read or is over the [`limits`].
 pub fn lz_decompress_base64(input: &str) -> Option<String> {
     lz_unpack_base64(input).ok()
 }
 
-/// [`lz_decompress_base64`], saying why it failed.
 pub fn lz_unpack_base64(input: &str) -> Result<String, Lz> {
     const KEY: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
     let vals: Vec<u32> = input
@@ -302,10 +249,6 @@ pub fn lz_unpack_base64(input: &str) -> Result<String, Lz> {
     String::from_utf16(&units).map_err(|_| Lz::Invalid)
 }
 
-/// A dictionary entry: the entry it extends (`NONE` for one unit), its
-/// last unit, its first unit and its length. Entries are never copied, so
-/// the dictionary grows by a few bytes per code however long they get
-/// (it used to hold a full copy of each, which grew quadratically).
 #[derive(Clone, Copy)]
 struct Entry {
     prefix: u32,
@@ -314,16 +257,16 @@ struct Entry {
     len: u32,
 }
 
-const NONE: u32 = u32::MAX;
+const NO_PREFIX: u32 = u32::MAX;
+const MARKER_CODES: usize = 3;
 
-/// Append entry `i` to `out`.
 fn spell(dict: &[Entry], i: usize, out: &mut Vec<u16>) {
     let start = out.len();
     let mut at = i;
     loop {
         let e = dict[at];
         out.push(e.last);
-        if e.prefix == NONE {
+        if e.prefix == NO_PREFIX {
             break;
         }
         at = e.prefix as usize;
@@ -357,10 +300,9 @@ fn lz_decompress(data: &[u32], reset: u32) -> Result<Vec<u16>, Lz> {
             bits
         }
     }
-    let single = |v: u16| Entry { prefix: NONE, last: v, first: v, len: 1 };
+    let single = |v: u16| Entry { prefix: NO_PREFIX, last: v, first: v, len: 1 };
     let mut bits = Bits { data, val: data[0], pos: reset, index: 1, reset };
-    // Codes 0, 1 and 2 are markers, not entries.
-    let mut dict: Vec<Entry> = vec![single(0); 3];
+    let mut dict: Vec<Entry> = vec![single(0); MARKER_CODES];
     let mut enlarge: u32 = 4;
     let mut num_bits: u32 = 3;
     let first = match bits.read(2) {
@@ -390,26 +332,24 @@ fn lz_decompress(data: &[u32], reset: u32) -> Result<Vec<u16>, Lz> {
             enlarge = 1 << num_bits;
             num_bits += 1;
         }
-        let we = dict[w];
-        // The entry for `c`, and its first unit.
+        let previous = dict[w];
+        let is_the_entry_pushed_below = c == dict.len();
         let (len, first) = match c.cmp(&dict.len()) {
-            std::cmp::Ordering::Less if c >= 3 => (dict[c].len, dict[c].first),
-            // KwKwK: w followed by w's first unit.
-            std::cmp::Ordering::Equal => (we.len + 1, we.first),
+            std::cmp::Ordering::Less if c >= MARKER_CODES => (dict[c].len, dict[c].first),
+            std::cmp::Ordering::Equal => (previous.len + 1, previous.first),
             _ => return Err(Lz::Invalid),
         };
         if out.len() + len as usize > limits::MAX_UNPACKED || dict.len() + 2 > limits::MAX_DICT {
             return Err(Lz::TooLarge);
         }
-        if c == dict.len() {
+        if is_the_entry_pushed_below {
             spell(&dict, w, &mut out);
-            out.push(we.first);
+            out.push(previous.first);
         } else {
             spell(&dict, c, &mut out);
         }
-        dict.push(Entry { prefix: w as u32, last: first, first: we.first, len: we.len + 1 });
+        dict.push(Entry { prefix: w as u32, last: first, first: previous.first, len: previous.len + 1 });
         enlarge -= 1;
-        // For KwKwK the entry pushed now is `c` itself.
         w = c;
         if enlarge == 0 {
             enlarge = 1 << num_bits;
@@ -418,11 +358,6 @@ fn lz_decompress(data: &[u32], reset: u32) -> Result<Vec<u16>, Lz> {
     }
 }
 
-/// LZ-string's `compressToBase64` (lz-string 1.5.0).
-///
-/// What Excalidraw and its Obsidian plugin use, over the UTF-16 units of
-/// `input`. The output is the same, character for character, as the
-/// JavaScript library's.
 pub fn lz_compress_base64(input: &str) -> String {
     use std::collections::{HashMap, HashSet};
     const KEY: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
@@ -456,12 +391,10 @@ pub fn lz_compress_base64(input: &str) -> String {
             *num_bits += 1;
         }
     }
-    // Words as (code of the word without its last unit, last unit).
     let mut singles: HashMap<u16, u32> = HashMap::new();
-    let mut words: HashMap<(u32, u16), u32> = HashMap::new();
+    let mut words_by_prefix_and_last: HashMap<(u32, u16), u32> = HashMap::new();
     let mut to_create: HashSet<u16> = HashSet::new();
     let (mut enlarge, mut size, mut num_bits) = (2u32, 3u32, 2u32);
-    // The current word: its code, and its unit when it is one unit long.
     let mut w: Option<(u32, Option<u16>)> = None;
     let mut out = Out { data: String::new(), val: 0, pos: 0 };
     let emit = |w: (u32, Option<u16>), out: &mut Out, to_create: &mut HashSet<u16>, enlarge: &mut u32, num_bits: &mut u32| {
@@ -492,11 +425,11 @@ pub fn lz_compress_base64(input: &str) -> String {
         match w {
             None => w = Some((code, Some(c))),
             Some(cur) => {
-                if let Some(&next) = words.get(&(cur.0, c)) {
+                if let Some(&next) = words_by_prefix_and_last.get(&(cur.0, c)) {
                     w = Some((next, None));
                 } else {
                     emit(cur, &mut out, &mut to_create, &mut enlarge, &mut num_bits);
-                    words.insert((cur.0, c), size);
+                    words_by_prefix_and_last.insert((cur.0, c), size);
                     size += 1;
                     w = Some((code, Some(c)));
                 }
@@ -521,17 +454,14 @@ pub fn lz_compress_base64(input: &str) -> String {
     out.data
 }
 
-/// [`lz_compress_base64`] the way the Obsidian plugin writes it in a note:
-/// lines of 256 characters with a blank line between them.
+const PLUGIN_LINE_LEN: usize = 256;
+
 pub fn lz_compress_note(input: &str) -> String {
     let packed = lz_compress_base64(input);
-    let chunks: Vec<&str> = packed.as_bytes().chunks(256).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    let chunks: Vec<&str> = packed.as_bytes().chunks(PLUGIN_LINE_LEN).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
     chunks.join("\n\n")
 }
 
-// ---------------------------------------------------------------- drawing ops
-
-/// A path command, in drawing units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Seg {
     Move(f64, f64),
@@ -540,37 +470,13 @@ pub enum Seg {
     Close,
 }
 
-/// What to draw, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
-    Path {
-        segs: Vec<Seg>,
-        fill: Option<Rgba>,
-        stroke: Option<Rgba>,
-        width: f64,
-        /// Dash and gap lengths; empty for a solid line.
-        dash: Vec<f64>,
-    },
-    Text {
-        /// Each line's text and the point its baseline starts from (or is
-        /// centred on / ends at, by `anchor`).
-        lines: Vec<(String, f64, f64)>,
-        size: f64,
-        color: Rgba,
-        /// `start`, `middle`, `end`.
-        anchor: &'static str,
-        mono: bool,
-    },
-    Image {
-        file_id: String,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-    },
+    Path { segs: Vec<Seg>, fill: Option<Rgba>, stroke: Option<Rgba>, width: f64, dash: Vec<f64> },
+    Text { lines: Vec<(String, f64, f64)>, size: f64, color: Rgba, anchor: &'static str, mono: bool },
+    Image { file_id: String, x: f64, y: f64, w: f64, h: f64 },
 }
 
-/// The area the drawing covers: (min x, min y, max x, max y).
 pub fn bounds(scene: &Scene) -> Option<(f64, f64, f64, f64)> {
     let mut b: Option<(f64, f64, f64, f64)> = None;
     let mut add = |x: f64, y: f64| {
@@ -592,7 +498,6 @@ pub fn bounds(scene: &Scene) -> Option<(f64, f64, f64, f64)> {
     b
 }
 
-/// Rotate a point around a centre.
 fn rot(p: (f64, f64), c: (f64, f64), a: f64) -> (f64, f64) {
     if a == 0.0 {
         return p;
@@ -666,7 +571,6 @@ fn dash_for(e: &Element) -> Vec<f64> {
     }
 }
 
-/// Fill strength for Excalidraw's fill styles, drawn flat.
 fn fill_for(e: &Element) -> Option<Rgba> {
     let a = match e.fill_style.as_str() {
         "hachure" => 0.35,
@@ -719,7 +623,6 @@ fn arrowhead(kind: &str, tip: (f64, f64), from: (f64, f64), width: f64, color: R
     })
 }
 
-/// The drawing as ops, in drawing units (elements' own coordinates).
 pub fn ops(scene: &Scene) -> Vec<Op> {
     let mut out = Vec::new();
     for e in &scene.elements {
@@ -728,7 +631,6 @@ pub fn ops(scene: &Scene) -> Vec<Op> {
     out
 }
 
-/// One element's ops, appended to `out`.
 pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
     {
         let c = (e.x + e.width / 2.0, e.y + e.height / 2.0);
@@ -765,7 +667,6 @@ pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
                     mono: false,
                 });
             }
-            // 0.13: a web page in a drawing: a box with its address (not loaded).
             "embeddable" | "iframe" => {
                 push_path(
                     rect(e.x, e.y, e.width, e.height, 8.0),
@@ -820,13 +721,13 @@ pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
                     "right" => ("end", e.x + e.width),
                     _ => ("start", e.x),
                 };
-                // The baseline sits about 0.8 of the font size below each line's top.
                 let lines = e
                     .text
                     .lines()
                     .enumerate()
                     .map(|(i, l)| {
-                        let p = rot((ax, top + lh * i as f64 + (lh - e.font_size) / 2.0 + e.font_size * 0.8), c, e.angle);
+                        let p =
+                            rot((ax, top + lh * i as f64 + (lh - e.font_size) / 2.0 + e.font_size * BASELINE_BELOW_LINE_TOP), c, e.angle);
                         (l.to_string(), p.0, p.1)
                     })
                     .collect();
@@ -842,7 +743,7 @@ pub fn element_ops(e: &Element, out: &mut Vec<Op>) {
     }
 }
 
-/// Margin around the drawing in pictures.
+const BASELINE_BELOW_LINE_TOP: f64 = 0.8;
 pub const PAD: f64 = 16.0;
 
 fn esc(s: &str) -> String {
@@ -862,8 +763,6 @@ fn path_d(segs: &[Seg]) -> String {
     d
 }
 
-/// The drawing as an SVG document. `image` gives a picture's `href` (a
-/// `data:` URL) by file id; pictures without one are left out.
 pub fn to_svg(scene: &Scene, image: &dyn Fn(&str) -> Option<String>) -> String {
     let (x0, y0, x1, y1) = bounds(scene).unwrap_or((0.0, 0.0, 100.0, 60.0));
     let (x0, y0, w, h) = (x0 - PAD, y0 - PAD, x1 - x0 + 2.0 * PAD, y1 - y0 + 2.0 * PAD);
@@ -953,14 +852,12 @@ mod tests {
     }
 
     #[test]
-    fn lz_string_round_trips_reference_output() {
-        // `LZString.compressToBase64("Hello, Quire! ☃")` from lz-string 1.5.0.
+    fn lz_reads_what_lz_string_1_5_0_wrote() {
         assert_eq!(lz_decompress_base64("BIUwNmD2A0AECKBXAlgJxAQloYDIg===").as_deref(), Some("Hello, Quire! ☃"));
         assert_eq!(lz_decompress_base64(""), Some(String::new()));
         assert_eq!(lz_decompress_base64("!!"), None);
     }
 
-    /// A small fixed-seed generator for the property tests.
     struct Rng(u64);
     impl Rng {
         fn next(&mut self) -> u64 {
@@ -971,8 +868,6 @@ mod tests {
         }
     }
 
-    /// Property: whatever LZ-string packs, the (memory-bounded) unpacker
-    /// gives back, including runs that use `KwKwK` codes.
     #[test]
     fn lz_unpacks_whatever_lz_string_packs() {
         assert_eq!(lz_compress_base64("Hello, Quire! ☃"), "BIUwNmD2A0AECKBXAlgJxAQloYDIg===");
@@ -998,8 +893,6 @@ mod tests {
         assert_eq!(lz_decompress_base64(&lz_compress_base64(&run)), Some(run));
     }
 
-    /// 0.10.1 security review #7: a small compressed drawing that unpacks to
-    /// more than the limit is refused as "too large", without unpacking it.
     #[test]
     fn a_compressed_drawing_bomb_is_too_large_to_show() {
         let n = limits::MAX_UNPACKED + 1_000;
@@ -1010,7 +903,6 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         let note = format!("# Excalidraw Data\n\n## Drawing\n```compressed-json\n{bomb}\n```\n");
         assert_eq!(parse(&note).unwrap_err(), TOO_LARGE);
-        // Too many elements or points.
         let many = format!("{{\"elements\": [{}]}}", vec!["{\"type\":\"rectangle\"}"; limits::MAX_ELEMENTS + 1].join(","));
         assert_eq!(parse(&many).unwrap_err(), TOO_LARGE);
         let pts = format!("{{\"elements\": [{{\"type\":\"line\",\"points\":[{}]}}]}}", vec!["[0,0]"; limits::MAX_POINTS + 1].join(","));
@@ -1028,8 +920,7 @@ mod tests {
         assert!(svg.contains("stroke-dasharray"), "the dashed ellipse");
         assert!(svg.contains("fill=\"#fff9db\""), "the background");
         assert!(svg.contains(">Plan</text>") && svg.contains(">ship it</text>"));
-        // Rectangle, ellipse, diamond, line, arrow (+ head), freedraw, frame.
-        assert_eq!(svg.matches("<path").count(), 8);
+        assert_eq!(svg.matches("<path").count(), 8, "one for each shape, line and frame, and one for the arrow's head");
         let (x0, y0, x1, y1) = bounds(&s).unwrap();
         assert!(x0 <= 0.0 && y0 < 0.0 && x1 >= 420.0 && y1 >= 260.0, "{x0} {y0} {x1} {y1}");
     }

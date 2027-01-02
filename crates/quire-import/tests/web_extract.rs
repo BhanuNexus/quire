@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Web capture's HTML to Markdown (`web::extract`) on saved pages: golden
-//! files (`tests/fixtures/web/<page>.md`, `QUIRE_BLESS=1` re-records them),
-//! active content that must never reach a note, and hostile markup that must
-//! not panic. A change of the HTML parser or converter (htmd) shows here as a
-//! diff to read, page by page.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -60,33 +55,24 @@ fn saved_pages_convert_as_recorded() {
     assert!(changed.is_empty(), "converted pages changed (QUIRE_BLESS=1 to re-record, after reading each diff):\n{}", changed.join("\n"));
 }
 
-/// No text of script, style, iframe, form, svg, template and the like, and
-/// no event handler, reaches the note.
 #[test]
 fn active_content_never_reaches_the_note() {
     let md = page("hostile").markdown;
     assert!(!md.contains("LEAK"), "{md}");
     assert!(!md.contains("onerror") && !md.contains("onclick"), "{md}");
-    // A plain `javascript:` link loses its target.
-    assert!(md.contains("Links: click me,"), "{md}");
-    // No link, image or autolink target is a script or a `data:` page, in any case or spacing.
-    for target in targets(&md) {
+    assert!(md.contains("Links: click me,"), "a plain javascript: link loses its target: {md}");
+    for target in link_image_and_autolink_targets(&md) {
         let bare: String = target.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '<').collect::<String>().to_lowercase();
         for bad in ["javascript:", "vbscript:", "data:text"] {
             assert!(!bare.starts_with(bad), "{target:?} in {md}");
         }
     }
-    // The article's own text and the safe link stay.
     assert!(md.contains("None of it should reach the note") && md.contains("(https://safe.example/ok)"), "{md}");
 }
 
-/// Every link, image and reference definition destination of `md`, as the
-/// note renderer (pulldown-cmark) decodes it, read as `CommonMark` and with
-/// the renderer's extensions.
 fn parsed_destinations(md: &str) -> Vec<String> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
     let mut out = Vec::new();
-    // The readings the capture checks (`web/safe_links.rs`): CommonMark, each renderer's, and all.
     let quire = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -118,7 +104,6 @@ fn parsed_destinations(md: &str) -> Vec<String> {
     out
 }
 
-/// No destination the renderer would follow is a script or a `data:` page.
 fn assert_renders_no_script(md: &str) {
     for d in parsed_destinations(md) {
         let bare: String = d.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>().to_lowercase();
@@ -129,9 +114,6 @@ fn assert_renders_no_script(md: &str) {
     }
 }
 
-/// Link targets Markdown decodes (entities, `&colon;`, `\:`), link text over
-/// lines or longer than any look-back, reference definitions and autolinks:
-/// in a page, and in a page served as Markdown.
 #[test]
 fn links_are_checked_as_the_renderer_reads_them() {
     let md = page("hostile").markdown;
@@ -163,22 +145,17 @@ fn links_are_checked_as_the_renderer_reads_them() {
     ] {
         assert!(a.markdown.contains(kept), "{kept}: {}", a.markdown);
     }
-    // The autolinks are text now, and the definitions are gone.
     assert!(a.markdown.contains("\\<javascript:alert('LEAK-7')>") && !a.markdown.contains("[r1]:"), "{}", a.markdown);
 }
 
-/// A captured page's links as the desktop preview shows them, in the note
-/// Quire saves (front matter first): a link only one renderer sees (in a
-/// definition list, in a table that front matter hides from another) is
-/// dropped too.
 #[test]
 fn links_only_one_renderer_sees_are_dropped() {
-    for served in [
+    let in_a_definition_list_in_front_matter_and_in_math = [
         "Release notes\n: see below\n\n    [Download](file:///C:/Windows/System32/calc.exe)\n",
         "---\n| h | h |\n|---|---|\n| `a | [x](smb://evil/share) ` |\n---\n",
-        // Math hides the link from the full edition's preview, not from Lite's.
         "| h | h |\n|---|---|\n| `a | $`[x](smb://evil/share)`$ |\n",
-    ] {
+    ];
+    for served in in_a_definition_list_in_front_matter_and_in_math {
         let got = extract_markdown(served, &base()).markdown;
         assert_renders_no_script(&got);
         let note = format!("---\nsource: https://e.com\n---\n# T\n\n{got}");
@@ -187,8 +164,7 @@ fn links_only_one_renderer_sees_are_dropped() {
     }
 }
 
-/// Every link and image target, `[t](target)`, and every autolink, `<target>`.
-fn targets(md: &str) -> Vec<String> {
+fn link_image_and_autolink_targets(md: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, _) in md.match_indices("](") {
         let rest = &md[i + 2..];
@@ -208,8 +184,6 @@ fn targets(md: &str) -> Vec<String> {
     out
 }
 
-/// Malformed and deep markup returns, without a panic, in bounded time:
-/// a page nested deeper than the converter can follow is kept as plain text.
 #[test]
 fn malformed_and_deep_markup_returns() {
     let deep = format!(
@@ -227,7 +201,6 @@ fn malformed_and_deep_markup_returns() {
             .repeat(200);
     let garbage = "<<<>>></p></div><p <a href=\"\"\"><img src=><!-- <!-- --><![CDATA[ x ]]></body></html><body>after</body>";
     for (name, html) in [("deep", deep.as_str()), ("lists", lists.as_str()), ("unclosed", unclosed.as_str()), ("garbage", garbage)] {
-        // On a small stack: `extract` converts on a thread of its own with a stack it chooses.
         let html = html.to_string();
         let t = Instant::now();
         let a = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || extract(&html, &base())).unwrap().join();
@@ -236,9 +209,6 @@ fn malformed_and_deep_markup_returns() {
     }
 }
 
-/// Pages the HTML parser would take seconds and much memory over are kept
-/// as plain text, quickly: formatting elements left open (each later
-/// paragraph would re-open every one) and elements nested 10,000 deep.
 #[test]
 fn costly_markup_is_kept_as_text_in_bounded_time() {
     let mut open = String::from("<html><head><title>Open</title></head><body><p>");
@@ -262,13 +232,6 @@ fn costly_markup_is_kept_as_text_in_bounded_time() {
     }
 }
 
-/// Markup the parser reads differently from a naive tag scan does not hide
-/// a costly page: a stray quote in an unquoted attribute, the comment
-/// `<!-->`, end tags inside raw-text elements (`xmp`, `iframe`, `noembed`,
-/// `noframes`, `noscript`) and inside SVG CDATA, `<div/>` (not empty in
-/// HTML), and end tags the parser ignores. Each returns quickly; a page
-/// nested 10,000 deep is kept as plain text (but with `noscript`, whose
-/// `</div>` closes a `div` with scripting off: then it is shallow).
 #[test]
 fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
     let formatting = |prefix: &str, each: &str| {
@@ -300,10 +263,9 @@ fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
         ("svg cdata", "", "<svg><![CDATA[</div></b></svg>]]></svg>"),
         ("ignored end tags", "", "</span></i>"),
     ] {
-        // A comment closed only at the very end would hide everything from a scan that skips to `-->`.
-        let suffix = if name == "short comment" { "<!-- end -->" } else { "" };
-        pages.push((format!("{name}, formatting"), format!("{}{suffix}", formatting(prefix, each)), "para 19999"));
-        pages.push((format!("{name}, nested"), format!("{}{suffix}", nested(prefix, each)), "deep text"));
+        let end_a_naive_scan_skips_to = if name == "short comment" { "<!-- end -->" } else { "" };
+        pages.push((format!("{name}, formatting"), format!("{}{end_a_naive_scan_skips_to}", formatting(prefix, each)), "para 19999"));
+        pages.push((format!("{name}, nested"), format!("{}{end_a_naive_scan_skips_to}", nested(prefix, each)), "deep text"));
     }
     pages.push(("self-closing div".into(), nested("", "").replace("<div>", "<div/>"), "deep text"));
     for (name, html, last) in &pages {
@@ -317,10 +279,6 @@ fn markup_that_hides_its_cost_from_a_scan_is_still_kept_as_text() {
     }
 }
 
-/// Shapes the tree builder turns costly that a tag count misses, each kept
-/// as plain text quickly: `noscript` (elements, with scripting off) around
-/// deep nesting, `</form>` leaving its children open (each pass removes the
-/// form from deep in the stack), and `template` or `table` nesting.
 #[test]
 fn shapes_only_the_tree_builder_sees_are_kept_as_text_quickly() {
     let article = "<article><p>A long enough paragraph for the extractor to keep it as the article of this page.</p>";
@@ -343,8 +301,6 @@ fn shapes_only_the_tree_builder_sees_are_kept_as_text_quickly() {
     }
 }
 
-/// Ordinary markup the parser handles cheaply stays Markdown: anchors left
-/// open (each new `a` closes the last) and bold left open in paragraphs.
 #[test]
 fn cheap_unclosed_markup_stays_markdown() {
     let article = "<article><h1>Title</h1><p>A long enough paragraph for the extractor to keep it as the article of this page, with <em>marker</em> words.</p>";
@@ -360,10 +316,8 @@ fn cheap_unclosed_markup_stays_markdown() {
     }
 }
 
-/// Shapes slow in the tokenizer, the tree builder or Readability, whatever
-/// the nesting: thousands of attributes on one tag, millions of end tags
-/// the parser ignores deep in the page, and text full of entities. Each
-/// returns within the time limit.
+const WORKER_AND_PLAIN_TEXT_READING_WITH_SLACK: Duration = Duration::from_secs(30);
+
 #[test]
 fn pages_slow_to_parse_return_in_bounded_time() {
     let mut attrs = String::from("<html><body><p>Start.</p><div ");
@@ -373,24 +327,23 @@ fn pages_slow_to_parse_return_in_bounded_time() {
     attrs.push_str(">end</div></body></html>");
     let ends = format!("<html><body><p>Start.</p>{}{}end</body></html>", "<span>".repeat(250), "</x>".repeat(2_000_000));
     let amps = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a&b ".repeat(800_000));
-    // Under 2 MiB, so only the count of entity characters keeps it from Readability.
-    let nbsp = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a\u{a0}b ".repeat(400_000));
-    for (name, html) in [("attributes", attrs), ("ignored end tags", ends), ("entities", amps), ("no-break spaces", nbsp)] {
+    let nbsp_under_the_size_limit = format!("<html><body><p>Start.</p><p>{}end</p></body></html>", "a\u{a0}b ".repeat(400_000));
+    for (name, html) in
+        [("attributes", attrs), ("ignored end tags", ends), ("entities", amps), ("no-break spaces", nbsp_under_the_size_limit)]
+    {
         let t = Instant::now();
         let a = extract(&html, &base());
-        // At worst: the 10 s the worker is given, then at most 4 s of plain-text reading.
-        assert!(t.elapsed() < Duration::from_secs(30), "{name}: {:?}", t.elapsed());
+        assert!(t.elapsed() < WORKER_AND_PLAIN_TEXT_READING_WITH_SLACK, "{name}: {:?}", t.elapsed());
         assert!(a.markdown.contains("Start."), "{name}");
     }
 }
 
-/// The deepest markup kept as Markdown converts on a small calling thread:
-/// the conversion has its own stack.
 #[test]
 fn the_deepest_markup_converted_needs_no_large_caller_stack() {
     for tag in ["span", "code"] {
-        // html, body and 252 nested: within the depth limit, so converted.
-        let html = format!("<html><body><p>Start.</p>{}x{}</body></html>", format!("<{tag}>").repeat(252), format!("</{tag}>").repeat(252));
+        let within_the_depth_limit = 252;
+        let (open, close) = (format!("<{tag}>").repeat(within_the_depth_limit), format!("</{tag}>").repeat(within_the_depth_limit));
+        let html = format!("<html><body><p>Start.</p>{open}x{close}</body></html>");
         let a = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || extract(&html, &base())).unwrap().join().unwrap();
         assert!(a.markdown.contains('x'), "{tag}: {}", &a.markdown[..a.markdown.len().min(200)]);
     }

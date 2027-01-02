@@ -1,34 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Callouts (`> [!note] Title`) and paragraph ids (`… ^id`), as Obsidian
-//! writes them.
-//!
-//! A callout is a block quote whose first line starts with `[!type]`,
-//! optionally followed by `+` or `-` (foldable, open or closed) and a title.
-//! Types are case-insensitive and have aliases (`[!tldr]` is an abstract);
-//! unknown types look like a note, titled with the type's name.
-//!
-//! A paragraph id is ` ^id` at the end of a paragraph or list item; a link to
-//! `[[Note#^id]]` goes to that paragraph.
 
 use std::ops::Range;
 
-/// One kind of callout and how it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalloutKind {
-    /// Canonical type name (lowercase).
     pub id: &'static str,
-    /// Title shown when the callout has none.
     pub label: &'static str,
-    /// Accent colour, sRGB.
     pub color: [u8; 3],
-    /// A one-character icon, drawn on the accent colour.
     pub glyph: char,
-    /// Other names for the same kind.
     pub aliases: &'static [&'static str],
 }
 
-/// Every built-in kind, as in Obsidian.
 pub const KINDS: &[CalloutKind] = &[
     CalloutKind { id: "note", label: "Note", color: [0x44, 0x8a, 0xff], glyph: 'i', aliases: &[] },
     CalloutKind { id: "abstract", label: "Abstract", color: [0x00, 0xb0, 0xc8], glyph: '¶', aliases: &["summary", "tldr"] },
@@ -43,35 +26,25 @@ pub const KINDS: &[CalloutKind] = &[
     CalloutKind { id: "bug", label: "Bug", color: [0xe5, 0x48, 0x4d], glyph: '●', aliases: &[] },
     CalloutKind { id: "example", label: "Example", color: [0x8b, 0x5c, 0xf6], glyph: '◆', aliases: &[] },
     CalloutKind { id: "quote", label: "Quote", color: [0x8a, 0x8f, 0x98], glyph: '“', aliases: &["cite"] },
-    // Quire's own: marks text an AI wrote (saved answers, ingest summaries).
     CalloutKind { id: "ai", label: "AI", color: [0x7c, 0x5c, 0xd6], glyph: '✦', aliases: &[] },
 ];
 
-/// The kind for a type name; unknown names look like a note.
 pub fn kind(name: &str) -> &'static CalloutKind {
     let n = name.to_ascii_lowercase();
     KINDS.iter().find(|k| k.id == n || k.aliases.contains(&n.as_str())).unwrap_or(&KINDS[0])
 }
 
-/// The first line of a callout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalloutHeader<'a> {
     pub kind: &'static CalloutKind,
-    /// The type as written (`tldr`, `Warning`, `my-custom`).
     pub type_name: &'a str,
-    /// The title as written, trimmed; empty if none.
     pub title: &'a str,
-    /// `Some(true)` for `+` (folded open), `Some(false)` for `-` (folded shut).
     pub fold: Option<bool>,
-    /// Byte range of the `>` markers, `[!type]`, fold sign and the spaces after it.
     pub marker: Range<usize>,
-    /// Byte range of the title within the line (empty if none).
     pub title_range: Range<usize>,
 }
 
 impl CalloutHeader<'_> {
-    /// What to show as the heading: the title, or the kind's label (for an
-    /// unknown type, its name with a capital).
     pub fn display_title(&self) -> String {
         if !self.title.is_empty() {
             return self.title.to_string();
@@ -89,14 +62,12 @@ impl CalloutHeader<'_> {
     }
 }
 
-/// Parse a line as a callout's first line: `> [!type]±? title`. Nested
-/// quotes (`> > [!note]`) count; the line must start with `>`.
+const MAX_QUOTE_INDENT: usize = 3;
+
 pub fn parse_header(line: &str) -> Option<CalloutHeader<'_>> {
     let bytes = line.as_bytes();
     let mut i = 0;
-    // Up to three spaces of indent, then one or more `>` (each optionally
-    // followed by a space).
-    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+    while i < bytes.len() && i < MAX_QUOTE_INDENT && bytes[i] == b' ' {
         i += 1;
     }
     let mut quoted = false;
@@ -127,8 +98,8 @@ pub fn parse_header(line: &str) -> Option<CalloutHeader<'_>> {
         }
         _ => None,
     };
-    // A title needs a space before it; `[!note]x` isn't a callout.
-    if j < bytes.len() && !bytes[j].is_ascii_whitespace() {
+    let title_runs_into_the_bracket = j < bytes.len() && !bytes[j].is_ascii_whitespace();
+    if title_runs_into_the_bracket {
         return None;
     }
     while j < bytes.len() && bytes[j].is_ascii_whitespace() {
@@ -138,8 +109,6 @@ pub fn parse_header(line: &str) -> Option<CalloutHeader<'_>> {
     Some(CalloutHeader { kind: kind(type_name), type_name, title: &line[j..end], fold, marker: 0..j, title_range: j..end })
 }
 
-/// The ` ^id` at the end of a line, if any: (byte range including the space
-/// before it, the id). Ids are letters, digits and `-`.
 pub fn block_id(line: &str) -> Option<(Range<usize>, &str)> {
     let t = line.trim_end();
     let caret = t.rfind('^')?;
@@ -147,17 +116,15 @@ pub fn block_id(line: &str) -> Option<(Range<usize>, &str)> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return None;
     }
-    // Must stand alone: start of line or after whitespace (not `x^2`).
     let before = &t[..caret];
-    if !(before.is_empty() || before.ends_with([' ', '\t'])) {
+    let stands_alone = before.is_empty() || before.ends_with([' ', '\t']);
+    if !stands_alone {
         return None;
     }
     let start = before.trim_end().len();
     Some((start..t.len(), id))
 }
 
-/// Byte ranges where a trailing `^x` isn't a paragraph id: fenced and
-/// indented code, front matter and display math (`$$ x ^2 $$`). Sorted and merged.
 pub fn non_prose(src: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
     let mut out = crate::blocks::verbatim_blocks(src);
@@ -179,8 +146,6 @@ pub fn non_prose(src: &str) -> Vec<Range<usize>> {
     crate::scan::merge(out)
 }
 
-/// Where paragraph `id` is in `src`: the byte range of its block (the
-/// paragraph or list item that ends with ` ^id`), outside code, math and front matter.
 pub fn find_block(src: &str, id: &str) -> Option<Range<usize>> {
     let verbatim = non_prose(src);
     let mut overlap = crate::scan::Overlap::new(&verbatim);
@@ -211,16 +176,14 @@ pub fn find_block(src: &str, id: &str) -> Option<Range<usize>> {
         if let Some((_, found)) = block_id(text)
             && found == id
         {
-            // A line that's only `^id` names the block above it.
-            let from = if text.trim().starts_with('^') && start > 0 { prev_block_start(src, start) } else { para_start };
+            let names_the_block_above = text.trim().starts_with('^') && start > 0;
+            let from = if names_the_block_above { prev_block_start(src, start) } else { para_start };
             return Some(from..start + text.len());
         }
     }
     None
 }
 
-/// Start of the non-blank block that ends just before `line_start`
-/// (blank lines may hold spaces; line ends may be `\r\n`).
 fn prev_block_start(src: &str, line_start: usize) -> usize {
     let mut starts: Vec<usize> = Vec::new();
     let mut at = 0;
@@ -232,7 +195,6 @@ fn prev_block_start(src: &str, line_start: usize) -> usize {
         let end = starts.get(i + 1).copied().unwrap_or(line_start);
         src[starts[i]..end].trim().is_empty()
     };
-    // Skip the blank lines right above, then take the block above them.
     let mut i = starts.len();
     while i > 0 && blank(i - 1) {
         i -= 1;
@@ -243,14 +205,14 @@ fn prev_block_start(src: &str, line_start: usize) -> usize {
     starts.get(i).copied().unwrap_or(0)
 }
 
-/// A new paragraph id: six lowercase letters and digits, not already in `src`.
+const NEW_BLOCK_ID_LEN: usize = 6;
+
 pub fn new_block_id(src: &str, seed: u64) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut x = seed | 1;
     loop {
-        let mut id = String::with_capacity(6);
-        for _ in 0..6 {
-            // xorshift64
+        let mut id = String::with_capacity(NEW_BLOCK_ID_LEN);
+        for _ in 0..NEW_BLOCK_ID_LEN {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -262,8 +224,6 @@ pub fn new_block_id(src: &str, seed: u64) -> String {
     }
 }
 
-/// The functions as they were before the range cursor (a scan of every range for every
-/// line), kept as the oracle for the new ones.
 #[cfg(test)]
 pub(crate) mod oracle {
     use super::*;
@@ -318,7 +278,6 @@ pub(crate) mod oracle {
             if let Some((_, found)) = block_id(text)
                 && found == id
             {
-                // A line that's only `^id` names the block above it.
                 let from = if text.trim().starts_with('^') && start > 0 { prev_block_start(src, start) } else { para_start };
                 return Some(from..start + text.len());
             }
@@ -368,11 +327,12 @@ mod tests {
         assert_eq!(&src[find_block(src, "li").unwrap()], "- item one ^li");
         assert_eq!(&src[find_block(src, "after").unwrap()], "Para\n\n^after");
         assert!(find_block(src, "nope").is_none());
-        // Windows line ends and a blank line with spaces in it.
-        let crlf = "# T\r\n\r\nPara one\r\n  \r\nPara two\r\n^after";
-        assert_eq!(&crlf[find_block(crlf, "after").unwrap()], "Para two\r\n^after");
-        // Display math isn't a paragraph.
-        assert!(find_block("$$\nx = y ^2\n$$\n", "2").is_none());
+        let crlf_and_a_blank_line_with_spaces = "# T\r\n\r\nPara one\r\n  \r\nPara two\r\n^after";
+        assert_eq!(
+            &crlf_and_a_blank_line_with_spaces[find_block(crlf_and_a_blank_line_with_spaces, "after").unwrap()],
+            "Para two\r\n^after"
+        );
+        assert!(find_block("$$\nx = y ^2\n$$\n", "2").is_none(), "display math is no paragraph");
         assert!(find_block(src, "missing").is_none());
         let id = new_block_id(src, 42);
         assert_eq!(id.len(), 6);
@@ -384,7 +344,6 @@ mod tests {
         use proptest::prelude::*;
         let check = |src: &str| {
             let new = non_prose(src);
-            // The new list is the old one sorted and merged: the same bytes.
             let covered = |v: &[Range<usize>], at: usize| v.iter().any(|r| r.contains(&at));
             let old = oracle::non_prose(src);
             assert!(new.windows(2).all(|w| w[0].end < w[1].start), "sorted and merged: {src:?}");
