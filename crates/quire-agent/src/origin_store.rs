@@ -34,6 +34,24 @@ pub(crate) struct Given {
     pub recorded: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SourcesRead(HashMap<String, Vec<Given>>);
+
+impl SourcesRead {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn of(&self, actor: &Actor) -> Self {
+        Self(self.0.get(&actor.id).map(|read| (actor.id.clone(), read.clone())).into_iter().collect())
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct OriginCache {
     here: LogStamp,
@@ -99,6 +117,19 @@ impl AgentStore {
     pub fn erase_read_log(&self) -> usize {
         self.given().values_mut().for_each(|list| list.retain(|g| !g.source.trust.is_trusted()));
         self.ledger().erase_reads()
+    }
+
+    pub fn sources_read(&self) -> SourcesRead {
+        let mut read = self.given().clone();
+        read.retain(|_, list| {
+            list.retain(|g| !(g.recorded && g.source.trust.is_trusted()));
+            !list.is_empty()
+        });
+        SourcesRead(read)
+    }
+
+    pub fn carry_on_from(&self, earlier: SourcesRead) {
+        self.given().extend(earlier.0);
     }
 
     fn given(&self) -> MutexGuard<'_, HashMap<String, Vec<Given>>> {

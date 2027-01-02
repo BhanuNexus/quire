@@ -92,6 +92,7 @@ F0 is the foundation step, after which its files are frozen).
 | `.quire/agent/conversations/<id>.json` | JSON, format 1 | [conversations.md](conversations.md) | WS-D | written |
 | `wiki/index.md` (between `quire:index` markers), `wiki/log.md` | Markdown | [wiki-index-log.md](wiki-index-log.md) | WS-D | written |
 | `<config>/mcp/tokens.json`, `<config>/mcp/consent/<id>.json` | JSON, format 1 | [mcp.md](mcp.md) | WS-B | written |
+| `<config>/run/<name>.sock`, `<config>/run/<name>.lock` | socket, process id | [mcp.md](mcp.md) | WS-B | written |
 | `<config>/vaults/<key>/mrtr.key` | 32 random bytes | [mcp.md](mcp.md#configvaultsvault-keymrtrkey) | WS-B | written |
 | Quire Sync: the server's protocol, sealed revisions, `vault.json`, `.quire/sync/config.json` | protocol 1, vault format 1, config format 1 | [sync-protocol.md](sync-protocol.md) | sync | in use; anything else is refused with what to do |
 | `.quire/cache/**` | rebuildable; formats are private to their job | — | the job's owner | — |

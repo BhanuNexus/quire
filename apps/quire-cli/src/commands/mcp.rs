@@ -5,17 +5,24 @@ use std::fmt::Write as _;
 use std::net::IpAddr;
 
 use quire_mcp::consent::ConsentStore;
+#[cfg(unix)]
+use quire_mcp::shared::{MeetingPoint, Relay};
 use quire_mcp::tokens::{Kind, Scopes, TokenStore, parse_expiry};
 use quire_mcp::{Server, ServerConfig, ToolRegistry};
 use serde_json::{Value, json};
 
 use super::{CliCommand, arg};
 
+const SHARED_SERVER: &str = "shared-server";
+#[cfg(unix)]
+const SHARED_SERVER_STAYS_FOR: std::time::Duration = std::time::Duration::from_mins(1);
+
 pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     name: "mcp",
     rank: 14,
-    usage: "  quire-cli mcp       <vault> [--allow-write] [--client KEY]  MCP server on stdio for AI assistants (read-only by default;
-                      with --allow-write, writes follow the vault's agent policy: direct in wiki/, suggestions elsewhere)
+    usage: "  quire-cli mcp       <vault> [--allow-write] [--client KEY] [--own-server]  MCP server on stdio for AI assistants (read-only by default;
+                      with --allow-write, writes follow the vault's agent policy: direct in wiki/, suggestions elsewhere);
+                      sessions on one vault share a server in the background, which --own-server turns off for this one
   quire-cli mcp tools [<tool>]                        the tools as JSON: names and what each does, or one with its arguments
   quire-cli mcp call  <vault> <tool> ['{…}' | -] [--text] [--allow-write] [--client KEY]   one tool call, its result as JSON;
                       the arguments are a JSON object, or - to read it from stdin
@@ -40,11 +47,13 @@ fn now() -> i64 {
 fn run(args: &[String]) -> Result<(), String> {
     let first = arg(args, 1)?;
     let a_vault_folder_has_that_name = std::path::Path::new(first).is_dir();
-    let sub = matches!(first, "serve-http" | "approve" | "deny" | "requests" | "token" | "tools" | "call") && !a_vault_folder_has_that_name;
+    let sub = matches!(first, SHARED_SERVER | "serve-http" | "approve" | "deny" | "requests" | "token" | "tools" | "call")
+        && !a_vault_folder_has_that_name;
     if !sub {
         return stdio(args);
     }
     match first {
+        SHARED_SERVER => host_shared_server(args),
         "serve-http" => serve_http(args),
         "tools" => tools(args),
         "call" => call(args),
@@ -77,25 +86,95 @@ fn tokens() -> Result<TokenStore, String> {
 }
 
 fn stdio(args: &[String]) -> Result<(), String> {
-    let srv = server_on_this_computer(args, arg(args, 1)?)?;
+    let vault = arg(args, 1)?;
+    #[cfg(unix)]
+    if let Some(place) = meeting_point(args, vault) {
+        return through_the_shared_server(args, vault, place);
+    }
+    let srv = server_on_this_computer(args, vault)?;
     srv.start_pump();
     let stdin = std::io::stdin();
     srv.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string())
 }
 
-fn server_on_this_computer(args: &[String], vault: &str) -> Result<Server, String> {
-    let client_key = flag(args, "--client").map(str::to_string);
-    if let Some(k) = &client_key {
-        quire_mcp::server::client_actor_id(k)?;
+#[cfg(unix)]
+fn meeting_point(args: &[String], vault: &str) -> Option<MeetingPoint> {
+    let needs_its_own = has(args, "--own-server") || has(args, "--allow-private-urls") || super::no_cache();
+    let root = std::path::Path::new(vault);
+    let would_gain_writing = || has(args, "--allow-write") && !quire_base::fs::can_write_in(root);
+    if needs_its_own || would_gain_writing() {
+        return None;
     }
+    MeetingPoint::of_this_program(root).ok()
+}
+
+#[cfg(unix)]
+fn through_the_shared_server(args: &[String], vault: &str, place: MeetingPoint) -> Result<(), String> {
+    let program = super::this_command_line()?;
+    let root = std::path::Path::new(vault).canonicalize().map_err(|e| e.to_string())?;
+    let meeting_name = place.name().to_string();
+    let relay = Relay {
+        place,
+        allow_write: has(args, "--allow-write"),
+        client_key: client_key(args)?,
+        start_server: || start_shared_server(&program, &root, &meeting_name),
+        open_own_server: || server_on_this_computer(args, vault),
+    };
+    relay.run(|| std::io::stdin().lock(), std::io::stdout()).map_err(|e| format!("quire mcp: {e}"))
+}
+
+#[cfg(unix)]
+fn start_shared_server(program: &std::path::Path, root: &std::path::Path, meeting_name: &str) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Quire's own program, which serves the agent sessions the person started and ends after them"
+    )]
+    Command::new(program)
+        .args(["mcp", SHARED_SERVER])
+        .arg(root)
+        .arg(meeting_name)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+#[cfg(unix)]
+fn host_shared_server(args: &[String]) -> Result<(), String> {
+    let vault = arg(args, 2)?;
+    let place = MeetingPoint::of_this_program(std::path::Path::new(vault)).map_err(|e| e.to_string())?;
+    if place.name() != arg(args, 3)? {
+        return Err("quire-cli mcp: this isn't the Quire that asked for a shared server".into());
+    }
+    let open = || Server::open_with(vault, local_config());
+    quire_mcp::shared::host(&place, open, || quire_app::ai::chat_model(&super::load_settings()), SHARED_SERVER_STAYS_FOR)
+}
+
+#[cfg(not(unix))]
+fn host_shared_server(_: &[String]) -> Result<(), String> {
+    Err("quire-cli mcp: each session has its own server on this system".into())
+}
+
+fn client_key(args: &[String]) -> Result<Option<String>, String> {
+    let key = flag(args, "--client");
+    key.map(quire_mcp::server::client_actor_id).transpose()?;
+    Ok(key.map(str::to_string))
+}
+
+fn local_config() -> ServerConfig {
+    ServerConfig { prompts: quire_assistant::prompts::mcp_defs(), index_cache: !super::no_cache(), ..ServerConfig::default() }
+}
+
+fn server_on_this_computer(args: &[String], vault: &str) -> Result<Server, String> {
     let cfg = ServerConfig {
         allow_write: has(args, "--allow-write"),
-        client_key,
+        client_key: client_key(args)?,
         allow_private_urls: has(args, "--allow-private-urls"),
-        prompts: quire_assistant::prompts::mcp_defs(),
         chat: quire_app::ai::chat_model(&super::load_settings()),
-        index_cache: !super::no_cache(),
-        ..ServerConfig::default()
+        ..local_config()
     };
     let srv = Server::open_with(vault, cfg)?;
     match srv.refusal() {

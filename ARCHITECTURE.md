@@ -433,7 +433,7 @@ Scope comes from the v3 part of the roadmap of November 2026 (in this repository
 * JSON-RPC 2.0 over stdio implementing MCP `initialize`, `tools/list`, `tools/call`, `ping`.
 * Read tools: `search` (sections, hybrid), `view`, `list` (folder, tags, `where`, time), `neighbors`, `ask` (retrieval + cited sources), `tags`, and the rest of the table in `docs/agents.md`.
 * Write tools, only offered with `--allow-write`: `create`, `str_replace`, `append`, `edit_section` and the rest. Every write snapshots history first, so an AI edit is always reversible.
-* Scope is one vault per process. There's nothing to turn off because nothing runs unless the user adds `quire-cli mcp <vault>` to their MCP client, unlike Bear's default-on CLI.
+* Scope is one vault per process. On Linux and macOS each `quire-cli mcp` is a relay to one background server per vault, which holds the index once for all sessions, starts with the first and ends a minute after the last (`crates/quire-mcp/src/shared/`). There's nothing to turn off because nothing runs unless the user adds `quire-cli mcp <vault>` to their MCP client, unlike Bear's default-on CLI.
 
 ### 12.4 Importers (`crates/quire-import`)
 

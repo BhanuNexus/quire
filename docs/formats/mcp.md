@@ -90,3 +90,11 @@ logged; on unless `false`). The file and its writer belong to WS-A.
 The texts served to agents, gzipped and named by their content hash, so an
 edit made against an older version can be merged three-way. At most 2,000
 entries or 64 MB, 7 days each; safe to delete.
+
+## `<config>/run/<name>.sock`, `<config>/run/<name>.lock`
+
+Where the sessions of `quire-cli mcp` on one vault find the server they
+share (Linux and macOS). The folder has mode 0700. `<name>` is a hash of the
+vault, the program and the settings in its environment. The server holds the
+lock while it runs and writes its process id there. Both files can be deleted
+when no agent is connected.

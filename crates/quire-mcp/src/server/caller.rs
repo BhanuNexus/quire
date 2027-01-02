@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::sync::{Arc, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Arc, MutexGuard, PoisonError};
 
-use quire_agent::{Actor, AgentStore, ClientInfo, Mode, Via};
+use quire_agent::{Actor, AgentStore, ClientInfo, Mode, SourcesRead, Via};
 use quire_app::vault::{ContentHash, NotePath};
 use serde_json::Value;
 
-use super::{Conn, Core, Principal};
+use super::{Conn, Core, FirstReport, LocalSession, Principal, SessionMemory, StoreKey};
 use crate::protocol::{Era, META_CLIENT_CAPS, META_CLIENT_INFO};
 use crate::subs::UriVisibility;
 use crate::tools::Grant;
@@ -33,10 +34,9 @@ impl Core {
         let mut client =
             client_info(meta.and_then(|m| m.get(META_CLIENT_INFO).or_else(|| m.get("clientInfo")))).or_else(|| conn.client.clone());
         let mut a = match &conn.principal {
-            Principal::Stdio => {
-                if let Some(key) = &self.config.client_key {
+            Principal::Local(session) => {
+                if let Some((key, id)) = session.client_key.as_ref().zip(session.actor_id()) {
                     let label = client.as_ref().map_or_else(|| key.clone(), |c| c.name.clone());
-                    let id = client_actor_id(key).unwrap_or_else(|_| format!("mcp:{key}"));
                     Actor::agent(id, label, Via::McpStdio, &self.device.id)
                 } else {
                     let mut pinned = self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner);
@@ -67,7 +67,7 @@ impl Core {
 
     pub(super) fn grant(&self, conn: &Conn) -> Grant {
         match &conn.principal {
-            Principal::Stdio => Grant::stdio(self.config.allow_write && !self.config.read_only),
+            Principal::Local(session) => Grant::stdio(session.allow_write && !self.config.read_only),
             Principal::Token(t) if self.config.read_only => Grant { write: false, network: false, ..t.scopes.grant() },
             Principal::Token(t) => t.scopes.grant(),
         }
@@ -75,16 +75,18 @@ impl Core {
 
     pub(super) fn cap(&self, conn: &Conn) -> Option<Mode> {
         match &conn.principal {
-            Principal::Stdio => (!self.config.allow_write || self.config.read_only).then_some(Mode::Read),
+            Principal::Local(session) => (!session.allow_write || self.config.read_only).then_some(Mode::Read),
             Principal::Token(_) if self.config.read_only => Some(Mode::Read),
             Principal::Token(t) => t.scopes.cap(),
         }
     }
 
-    pub(super) fn store(&self, actor: &Actor, cap: Option<Mode>) -> AgentStore {
+    pub(super) fn store(&self, conn: &Conn, actor: &Actor) -> AgentStore {
+        let cap = self.cap(conn);
+        let local_conn = matches!(conn.principal, Principal::Local(_)).then_some(conn.id);
         let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
         stores
-            .entry((actor.id.clone(), cap))
+            .entry(StoreKey { local_conn, actor: actor.id.clone(), cap })
             .or_insert_with(|| {
                 let s = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
                 if let Some(d) = &self.config.state_dir {
@@ -93,14 +95,53 @@ impl Core {
                 if let Some(c) = cap {
                     s.set_cap(&actor.id, c);
                 }
+                if let Some(earlier) = local_conn.and_then(|id| self.earlier_sources().get(&id).map(|read| read.of(actor))) {
+                    s.carry_on_from(earlier);
+                }
                 s
             })
             .clone()
     }
 
+    fn earlier_sources(&self) -> MutexGuard<'_, HashMap<u64, SourcesRead>> {
+        self.earlier_sources.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn memory_of(&self, conn: u64) -> SessionMemory {
+        let first_report = match self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner).get(&conn) {
+            None => FirstReport::NotYet,
+            Some(None) => FirstReport::Nameless,
+            Some(Some(client)) => FirstReport::Named(client.clone()),
+        };
+        let mut sources_read = self.earlier_sources().get(&conn).cloned().unwrap_or_default();
+        let stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, store) in stores.iter().filter(|(key, _)| key.local_conn == Some(conn)) {
+            sources_read.join(store.sources_read());
+        }
+        SessionMemory { first_report, sources_read }
+    }
+
+    pub(super) fn carry_on_from(&self, conn: u64, earlier: SessionMemory) {
+        let first = match earlier.first_report {
+            FirstReport::NotYet => None,
+            FirstReport::Nameless => Some(None),
+            FirstReport::Named(client) => Some(Some(client)),
+        };
+        if let Some(client) = first {
+            self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner).insert(conn, client);
+        }
+        self.earlier_sources().insert(conn, earlier.sources_read);
+    }
+
+    pub(super) fn forget_conn(&self, conn: u64) {
+        self.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&conn);
+        self.earlier_sources().remove(&conn);
+        self.stores.lock().unwrap_or_else(PoisonError::into_inner).retain(|key, _| key.local_conn != Some(conn));
+    }
+
     pub(super) fn visibility(&self, conn: &Conn, params: &Value) -> UriVisibility {
         let actor = self.actor(conn, params);
-        let store = self.store(&actor, self.cap(conn));
+        let store = self.store(conn, &actor);
         UriVisibility(Arc::new(move |uri: &str| resources::uri_visible(&store, &actor, uri)))
     }
 
@@ -121,8 +162,8 @@ impl Core {
         tagged.iter().filter(|(p, tags)| vis.allows_with_tags(p, tags)).count()
     }
 
-    pub(crate) fn refusal(&self) -> Option<String> {
-        let id = self.config.client_key.as_deref().map(|k| client_actor_id(k).unwrap_or_else(|_| format!("mcp:{k}")));
+    pub(crate) fn refusal(&self, session: &LocalSession) -> Option<String> {
+        let id = session.actor_id();
         let store = AgentStore::open(&self.vault, self.device.clone(), Arc::clone(&self.config.clock));
         if let Some(d) = &self.config.state_dir {
             store.set_state_dir(Some(d.clone()));

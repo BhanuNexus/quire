@@ -44,6 +44,7 @@ pub use ledger::{LedgerEntry, LedgerQuery};
 pub use ops::{DecideError, EXPIRE_AFTER_MS, PURGE_AFTER_MS, ResolveReport};
 pub use origin::{How, Link, Made, OriginRecord, has_a_statement_with};
 pub use origin_index::{CheckReceipt, Dependent, KnownSource, RestsBy, StatementOrigin, StatementTrust};
+pub use origin_store::SourcesRead;
 pub use policy::{Mode, OpKind, Policy};
 pub use proposal::{
     ChangeOp, ChangeState, Decided, Hunk, HunkAction, HunkDecision, Proposal, ProposalFilter, ProposalStatus, ProposalSummary, Review,

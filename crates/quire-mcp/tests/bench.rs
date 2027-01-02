@@ -49,7 +49,7 @@ fn read_tools_meet_their_budget_on_10k_notes() {
         None,
         ServerConfig { device: Some(DeviceInfo { id: "d".into(), name: "b".into() }), ..ServerConfig::default() },
     );
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     let mut view = Vec::new();
     let mut search = Vec::new();
     for i in 0..50 {

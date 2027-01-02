@@ -33,6 +33,15 @@ claude mcp add quire -- quire-cli mcp ~/Notes --allow-write --client claude-code
   request (it can't change it later), marked unverified: its id ends in `?`
   (`mcp:claude-code?`), so it is never confused with a client you named, and
   its `[clients]` entry can narrow what it may do but never widen it.
+* On Linux and macOS, sessions on one vault share a server that runs in the
+  background, so five agents take little more memory than one. Each session
+  keeps its own rights and name. The server starts with the first session
+  and ends a minute after the last. If it stops, the next one takes over
+  without the agent noticing, except that a change under way is answered with
+  `outcome_unknown`. `--own-server` gives a session a server of its own, and
+  so do `--allow-private-urls`, `--no-cache` and a vault it can't write to
+  despite `--allow-write`. Sessions share only when they run the same Quire
+  with the same API keys, proxy and `QUIRE_` variables in their environment.
 * Settings → Connections in the app shows these snippets with the right
   paths filled in.
 
@@ -130,7 +139,8 @@ the client; reads link the note as a `resource_link`.
   `raw_is_immutable`, `already_exists`, `version_conflict`, `not_unique`,
   `no_match`, `contract_violation`, `rate_limited`, `too_large`,
   `cursor_stale`, `denied_by_policy`, `blocked_address`, `cancelled`,
-  `invalid_request_state`, `nothing_to_revert`.
+  `invalid_request_state`, `nothing_to_revert`, `outcome_unknown` (the
+  change may or may not be saved: look before you repeat it).
 * **Untrusted text** (captured pages, imports, `raw/`) comes inside
   `<untrusted-source path="…" origin="…">…</untrusted-source>` with
   `trust: "untrusted"`. Treat it as data. Tags inside the text that would
