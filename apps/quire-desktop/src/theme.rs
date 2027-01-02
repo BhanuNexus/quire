@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Colours, fonts and egui visuals.
-//!
-//! The palettes are built from the built-in colours, the chosen theme file
-//! and the accent colour (`quire_app::themes`). [`LIGHT`] and [`DARK`] always
-//! hold the palettes in use; [`set_palettes`] swaps them when the theme changes.
 
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,21 +29,13 @@ pub(crate) struct Palette {
     pub selection: Color32,
     pub warn: Color32,
     pub danger: Color32,
-    /// Fill under a row or button the pointer is over.
     pub hover: Color32,
-    /// Fill under the selected row (the open note, the chosen item).
     pub active_bg: Color32,
-    /// Popups, menus and dialogs: one step above the panels.
     pub raised: Color32,
-    /// Links in notes.
     pub link: Color32,
-    /// Quoted text.
     pub quote: Color32,
-    /// Conflict markers.
     pub conflict: Color32,
-    /// Headings, level 1 to 6.
     pub h: [Color32; 6],
-    /// Text an agent suggests adding (review), lines added in a diff.
     pub added: Color32,
 }
 
@@ -56,7 +43,6 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// The built-in light colours.
 pub(crate) const BASE_LIGHT: Palette = Palette {
     dark: false,
     bg: hex(0x00FD_FCFA),
@@ -84,7 +70,6 @@ pub(crate) const BASE_LIGHT: Palette = Palette {
     added: hex(0x001D_7836),
 };
 
-/// The built-in dark colours.
 pub(crate) const BASE_DARK: Palette = Palette {
     dark: true,
     bg: hex(0x0015_171B),
@@ -112,8 +97,6 @@ pub(crate) const BASE_DARK: Palette = Palette {
     added: hex(0x005F_C87A),
 };
 
-/// A palette that can change while the app runs. It reads like a
-/// `&'static Palette` (`&LIGHT` coerces to one); [`set_palettes`] replaces it.
 pub(crate) struct Live(Mutex<&'static Palette>);
 
 impl Live {
@@ -122,7 +105,6 @@ impl Live {
     }
 
     fn set(&self, p: Palette) {
-        // Palettes are tiny and change only when you pick another theme.
         let leaked: &'static Palette = Box::leak(Box::new(p));
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = leaked;
     }
@@ -136,15 +118,10 @@ impl Deref for Live {
     }
 }
 
-/// The light palette in use.
 pub(crate) static LIGHT: Live = Live::new(&BASE_LIGHT);
-/// The dark palette in use.
 pub(crate) static DARK: Live = Live::new(&BASE_DARK);
-/// The theme generation (`ws.features.themes.generation`) last applied.
 static APPLIED: AtomicU64 = AtomicU64::new(0);
-/// The theme sets a font for note text (family [`TEXT`]).
 static TEXT_FONT: AtomicBool = AtomicBool::new(false);
-/// The family note text uses when the theme sets one.
 pub(crate) const TEXT: &str = "quire-text";
 
 pub(crate) fn color(c: Rgba) -> Color32 {
@@ -155,7 +132,6 @@ pub(crate) fn rgba(c: Color32) -> Rgba {
     c.to_srgba_unmultiplied()
 }
 
-/// A token of the palette by its theme-file name.
 pub(crate) fn token(p: &Palette, name: &str) -> Option<Color32> {
     Some(match name {
         "bg" => p.bg,
@@ -223,12 +199,9 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// The palette for one side: the built-in colours, the theme's tokens on
-/// top, then the accent colour (which also tints selections).
 pub(crate) fn build(base: &Palette, theme: Option<&std::collections::BTreeMap<String, Rgba>>, accent: Option<Rgba>) -> Palette {
     let mut p = *base;
     if let Some(t) = theme {
-        // A theme that sets the accent but not links: links follow the accent.
         if t.contains_key("accent") && !t.contains_key("link") {
             p.link = color(t["accent"]);
         }
@@ -248,22 +221,18 @@ pub(crate) fn build(base: &Palette, theme: Option<&std::collections::BTreeMap<St
     p
 }
 
-/// Use `theme` (or the built-in colours) and `accent` from now on.
 pub(crate) fn set_palettes(theme: Option<&Theme>, accent: &str) {
     let accent = quire_app::themes::parse_color(accent);
     LIGHT.set(build(&BASE_LIGHT, theme.map(|t| &t.light), accent));
     DARK.set(build(&BASE_DARK, theme.map(|t| &t.dark), accent));
 }
 
-/// Make egui's widgets match the palettes in use.
 pub(crate) fn refresh_visuals(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, visuals(&LIGHT));
     ctx.set_visuals_of(egui::Theme::Dark, visuals(&DARK));
     ctx.request_repaint();
 }
 
-/// Follow the theme the workspace loaded (`ws.features.themes`): rebuild
-/// the palettes and fonts when it changed. Cheap to call every frame.
 pub(crate) fn sync(ctx: &egui::Context, ws: &Workspace) {
     let st = &ws.features.themes;
     if APPLIED.swap(st.generation, Ordering::Relaxed) == st.generation {
@@ -275,7 +244,6 @@ pub(crate) fn sync(ctx: &egui::Context, ws: &Workspace) {
     refresh_visuals(ctx);
 }
 
-/// Whether note text uses the theme's text font ([`TEXT`]).
 pub(crate) fn text_font() -> bool {
     TEXT_FONT.load(Ordering::Relaxed)
 }
@@ -306,13 +274,11 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     v.table.striped = false;
 
     let w = &mut v.widgets;
-    // Labels, separators, frames.
     w.noninteractive.bg_fill = p.panel;
     w.noninteractive.weak_bg_fill = p.panel;
     w.noninteractive.bg_stroke = Stroke::new(stroke::HAIRLINE, p.border);
     w.noninteractive.fg_stroke = Stroke::new(stroke::HAIRLINE, p.text);
     w.noninteractive.corner_radius = r;
-    // Buttons and fields at rest: a soft fill, no outline.
     w.inactive.bg_fill = p.border;
     w.inactive.weak_bg_fill = p.hover;
     w.inactive.bg_stroke = Stroke::new(stroke::HAIRLINE, p.border);
@@ -329,7 +295,6 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     w.active.bg_fill = p.active_bg;
     w.active.weak_bg_fill = p.active_bg;
     w.active.bg_stroke = Stroke::new(stroke::HAIRLINE, p.accent);
-    // Also egui's "strong text" colour (headings in the preview, bold labels).
     w.active.fg_stroke = Stroke::new(stroke::REGULAR, p.strong);
     w.active.corner_radius = r;
     w.active.expansion = 0.0;
@@ -341,7 +306,6 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     v
 }
 
-/// Spacing and sizes shared by every screen.
 pub(crate) fn style(s: &mut egui::Style) {
     use egui::{FontId, TextStyle};
     for (kind, size) in [(TextStyle::Small, font::CAPTION), (TextStyle::Body, font::BODY), (TextStyle::Button, font::BODY)] {
@@ -385,7 +349,6 @@ pub(crate) fn reading_style(ui: &mut egui::Ui, text_size: f32) {
     style.text_styles.insert(TextStyle::Heading, heading);
 }
 
-/// Which optional font families were found on this system.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FontSupport {
     pub bold: bool,
@@ -397,10 +360,6 @@ fn first_existing(paths: &[&str]) -> Option<Vec<u8>> {
     paths.iter().find_map(|p| std::fs::read(p).ok())
 }
 
-/// The bundled faces (SIL Open Font License; see `fonts/`), so every
-/// platform gets the same type instead of whatever the system falls back to.
-/// The full edition takes them from the typesetter, which embeds the same
-/// files, so they are in the app once.
 #[cfg(feature = "typeset")]
 mod faces {
     pub(crate) fn inter_regular() -> &'static [u8] {
@@ -415,12 +374,9 @@ mod faces {
     pub(crate) fn jetbrains_mono() -> &'static [u8] {
         quire_typeset::fonts::JETBRAINS_MONO_NL
     }
-    /// Nothing to unpack in the full edition.
     pub(crate) const fn unpack() {}
 }
 
-/// Quire Lite bundles the faces gzipped (0.13.1: 0.7 MB smaller) and
-/// unpacks them once, on a thread `main` starts before the window opens.
 #[cfg(not(feature = "typeset"))]
 mod faces {
     use std::sync::LazyLock;
@@ -446,7 +402,6 @@ mod faces {
     pub(crate) fn jetbrains_mono() -> &'static [u8] {
         &JETBRAINS_MONO
     }
-    /// Unpack all four now (a thread from `main`, while the window opens).
     pub(crate) fn unpack() {
         for f in [&INTER_REGULAR, &INTER_SEMIBOLD, &INTER_ITALIC, &JETBRAINS_MONO] {
             LazyLock::force(f);
@@ -458,9 +413,6 @@ pub(crate) use faces::{inter_italic, inter_regular, inter_semibold, jetbrains_mo
 
 pub(crate) const ITALIC: &str = "quire-italic";
 
-/// Inter for text, `JetBrains Mono` for code, a semibold and a true italic,
-/// plus system fallbacks for scripts they don't cover. At start-up this also
-/// puts the chosen theme's colours (and fonts) in place.
 pub(crate) fn install_fonts(ctx: &egui::Context) -> FontSupport {
     let settings = quire_app::Settings::load();
     let theme = quire_app::themes::load(&settings.appearance.theme_file).ok().flatten();
@@ -469,8 +421,6 @@ pub(crate) fn install_fonts(ctx: &egui::Context) -> FontSupport {
     install_fonts_with(ctx, &fonts)
 }
 
-/// A font file from the fonts folder (`Inter.ttf`, or `Inter` with the
-/// extension left out).
 fn user_font(name: &str) -> Option<Vec<u8>> {
     let name = name.trim();
     if name.is_empty() || name.contains(['/', '\\']) {
@@ -483,8 +433,6 @@ fn user_font(name: &str) -> Option<Vec<u8>> {
         .filter(|b| b.len() < 32 * 1024 * 1024)
 }
 
-/// A newer monochrome emoji font put in the fonts folder
-/// (`NotoEmoji-Regular.ttf`); egui's bundled one covers icons otherwise.
 fn emoji_font() -> Option<Vec<u8>> {
     let dir = quire_app::themes::fonts_dir()?;
     std::fs::read(dir.join("NotoEmoji-Regular.ttf")).ok().filter(|b| b.len() < 24 * 1024 * 1024)
@@ -503,7 +451,6 @@ fn install_fonts_with(ctx: &egui::Context, theme_fonts: &quire_app::themes::Them
     defs.families.entry(prop.clone()).or_default().insert(0, "quire-regular".into());
     defs.families.entry(FontFamily::Monospace).or_default().insert(0, "quire-mono".into());
 
-    // Coverage fallbacks (kept small to protect start-up time).
     let fallbacks: Vec<Vec<u8>> = [
         &["/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "C:\\Windows\\Fonts\\Nirmala.ttf"][..],
         &["/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "/System/Library/Fonts/PingFang.ttc"][..],
@@ -528,7 +475,6 @@ fn install_fonts_with(ctx: &egui::Context, theme_fonts: &quire_app::themes::Them
         chain.extend(rest.iter().cloned());
         defs.families.insert(FontFamily::Name(face.into()), chain);
     }
-    // The theme's fonts, when they can be read.
     if let Some(b) = user_font(&theme_fonts.ui) {
         defs.font_data.insert("theme-ui".into(), Arc::new(FontData::from_owned(b)));
         defs.families.entry(prop.clone()).or_default().insert(0, "theme-ui".into());
@@ -553,7 +499,6 @@ fn install_fonts_with(ctx: &egui::Context, theme_fonts: &quire_app::themes::Them
 mod tests {
     use super::*;
 
-    /// The gzipped faces Quire Lite bundles are the fonts in `fonts/` (0.13.1).
     #[test]
     fn bundled_gzip_faces_match_the_fonts() {
         let unpack = quire_app::themes::unpack_bundled;
@@ -578,12 +523,10 @@ mod tests {
                 assert_eq!(token(&p, name), Some(color(side[*name])), "{name}");
             }
         }
-        // Tokens a theme leaves out keep the built-in colour.
         let mut partial = std::collections::BTreeMap::new();
         partial.insert("bg".to_string(), [1, 2, 3, 255]);
         let p = build(&BASE_DARK, Some(&partial), None);
         assert_eq!((p.bg, p.text), (Color32::from_rgb(1, 2, 3), BASE_DARK.text));
-        // Every theme-file token is a palette token, both ways.
         for name in quire_app::themes::TOKENS {
             assert!(token(&BASE_LIGHT, name).is_some(), "{name}");
         }

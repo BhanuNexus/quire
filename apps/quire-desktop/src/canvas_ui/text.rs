@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Markdown in canvas cards: a light renderer to an egui `LayoutJob`
-//! (headings, lists, tasks, quotes, code, bold, italic, links, tags,
-//! highlights). Galleys are cached by the caller.
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId};
@@ -44,7 +41,6 @@ fn format(st: Style, pal: &Palette) -> TextFormat {
     f
 }
 
-/// Inline Markdown of one line into `job`.
 fn inline(job: &mut LayoutJob, text: &str, base: Style, pal: &Palette) {
     let mut st = base;
     let mut buf = String::new();
@@ -128,8 +124,6 @@ fn inline(job: &mut LayoutJob, text: &str, base: Style, pal: &Palette) {
     flush(job, &mut buf, st);
 }
 
-/// A card's Markdown as a layout job, wrapping at `width` (screen points),
-/// with body text at `size`.
 pub(crate) fn markdown_job(src: &str, width: f32, size: f32, pal: &Palette) -> LayoutJob {
     let mut job = LayoutJob { wrap: egui::text::TextWrapping { max_width: width.max(10.0), ..Default::default() }, ..Default::default() };
     let base = Style { size, bold: false, italic: false, code: false, color: pal.text, mark: false };
@@ -184,12 +178,6 @@ pub(crate) fn markdown_job(src: &str, width: f32, size: f32, pal: &Palette) -> L
     job
 }
 
-/// Draw Markdown with the note preview's renderer (`egui_commonmark`) at
-/// canvas zoom `zoom`, `width` points wide, and keep what it painted: a
-/// card's picture as shapes placed at (0, 0). Nothing is shown while this
-/// runs (the shapes are taken from a layer of their own). A table measures
-/// itself the first time and asks egui to run the frame again
-/// (`will_discard`); don't keep that picture.
 pub(crate) fn render_markdown(
     ui: &egui::Ui,
     cache: &mut egui_commonmark::CommonMarkCache,
@@ -211,8 +199,6 @@ pub(crate) fn render_markdown(
     CardPicture { shapes, links, complete: !pending }
 }
 
-/// A card as drawn: its shapes at (0, 0), where its links are, and
-/// whether everything in it was ready (math still being typeset isn't).
 #[derive(Default)]
 pub(crate) struct CardPicture {
     pub shapes: Vec<egui::Shape>,
@@ -220,15 +206,12 @@ pub(crate) struct CardPicture {
     pub complete: bool,
 }
 
-/// A link in a card (0.11): where it goes and where it is, from the card's
-/// top-left at the zoom it was drawn at.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CardLink {
     pub url: String,
     pub rect: egui::Rect,
 }
 
-/// `[text](url)` links in Markdown, in order: (text without emphasis marks, url).
 fn md_links(md: &str) -> Vec<(String, String)> {
     let chars: Vec<char> = md.chars().collect();
     let mut out = Vec::new();
@@ -269,9 +252,6 @@ fn md_links(md: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Where the links are among a card's shapes. Each link is a text shape
-/// in the link colour, in reading order, so the n-th is the n-th link of
-/// the Markdown; a link whose text matches a later one skips ahead.
 fn card_links(shapes: &[egui::Shape], md: &str, link_color: Color32) -> Vec<CardLink> {
     fn texts(s: &egui::Shape, color: Color32, out: &mut Vec<(String, egui::Rect)>) {
         match s {
@@ -306,7 +286,6 @@ fn card_links(shapes: &[egui::Shape], md: &str, link_color: Color32) -> Vec<Card
     out
 }
 
-/// Returns true when math in it is still being typeset.
 fn draw_markdown(
     ui: &egui::Ui,
     cache: &mut egui_commonmark::CommonMarkCache,
@@ -331,7 +310,6 @@ fn draw_markdown(
         st.spacing.icon_spacing *= zoom;
     }
     child.set_clip_rect(rect);
-    // 0.11: `$math$` and `$$math$$` in cards, as in the preview.
     let pending = std::rc::Rc::new(std::cell::Cell::new(false));
     let (color, size) = (ui.visuals().text_color(), child.style().text_styles[&egui::TextStyle::Body].size);
     let flag = std::rc::Rc::clone(&pending);
@@ -364,7 +342,6 @@ fn draw_markdown(
     pending.get()
 }
 
-/// A shape moved by `d` (text keeps its laid-out galley).
 pub(crate) fn moved(s: &egui::Shape, d: egui::Vec2) -> egui::Shape {
     match s {
         egui::Shape::Text(t) => {
@@ -381,7 +358,6 @@ pub(crate) fn moved(s: &egui::Shape, d: egui::Vec2) -> egui::Shape {
     }
 }
 
-/// The Mermaid source when a card is just a diagram.
 pub(crate) fn mermaid(src: &str) -> Option<&str> {
     let t = src.trim();
     let body = t.strip_prefix("```mermaid")?.strip_suffix("```")?;
@@ -412,7 +388,6 @@ mod tests {
             out.textures_delta.clear();
             egui::Shape::Text(egui::epaint::TextShape::new(egui::pos2(0.0, y), g.expect("laid out"), Color32::BLUE))
         };
-        // The first "Plan" link wasn't drawn as a link (say it was cut off): text decides.
         let found = card_links(&[link("the site", 0.0), link("Plan", 20.0)], md, Color32::BLUE);
         assert_eq!(found.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://x.org", "quire://note/Plan2"]);
         assert!(found[1].rect.top() >= 20.0);

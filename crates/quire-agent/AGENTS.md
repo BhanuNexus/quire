@@ -54,12 +54,12 @@ quire-assistant, quire-cli. Edition: both (P5).
   reason = "...")]` saying why losing it is right. Only `VaultError::NotFound` becomes `WriteError::NotFound` (`WriteError::from`).
   [lint] `#![warn(clippy::let_underscore_must_use, clippy::map_err_ignore)]` in `lib.rs`
 - Decide where front matter ends yourself: `quire_markdown::frontmatter::fences` (contracts measure the body with it).
-- Add a second path check or a second "is this hidden" test; extend `canonical_path` or `quire_base::path::Rule` instead.
+- Add a second path check or a second "is this hidden" test; extend `canonical_path` (`vault_path.rs`) or `quire_base::path::Rule` instead.
 - Let a proposal or shared file change `AGENTS.md`, `CLAUDE.md`, skills or `.quire/**` without a person accepting it (P8): these are
   suggestions only (`policy.rs` hard rules). [test] `hard_rules_grants_and_bad_paths`
 
 ## Where things go
-- A new zone mode or hard rule: `policy.rs` and `docs/formats/policy.md`. A new change kind: `change.rs`, `store.rs` (`plan_one`),
+- A new zone mode or hard rule: `policy.rs` and `docs/formats/policy.md`. A new change kind: `change.rs`, `submit.rs` (`plan_one`),
   `proposal.rs`, `revert.rs`. A new ledger or state file: `docs/formats/agent-state.md` or `proposals.md`.
 - A caller that takes a note name from an agent calls `AgentStore::guard` first and `OpKind` says what it wants to do.
 
@@ -68,5 +68,6 @@ quire-assistant, quire-cli. Edition: both (P5).
   `cargo test -p quire-mcp --locked` when a signature or an error code changes.
 
 ## Read first (only when changing that area)
+- `DECISIONS.md`: why paths, policy, writing, review, undo and sharing between devices work as they do.
 - `docs/design/0.9.md` §A.2 to §A.4 (zones, trust, proposals; current), `docs/design/0.10-agentsync.md` and `docs/formats/shared-review.md` (shared review),
   `docs/design/0.11-secure.md` (connections, locked folders), `docs/design/0.15-origins.md` (statements, trust, checks, sessions).

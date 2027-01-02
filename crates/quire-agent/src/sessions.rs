@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use quire_vault::{ContentHash, NotePath, VaultError};
 use serde::{Deserialize, Serialize};
 
-use crate::actor::{Actor, Op, Provenance, Trust, Via};
+use crate::actor::{Actor, DAY_MS, Op, Provenance, Trust, Via};
 use crate::ledger::LedgerEntry;
 use crate::origin::{Basis, OriginRecord, record_typing};
 use crate::origin_index::VersionLeft;
@@ -14,7 +14,7 @@ use crate::origin_store::Recorded;
 use crate::store::AgentStore;
 
 const SESSIONS_DIR: &str = ".quire/agent/sessions";
-const ABANDONED_AFTER_MS: i64 = 24 * 3_600_000;
+const ABANDONED_AFTER_MS: i64 = DAY_MS;
 pub(crate) const DURING: &str = "during";
 const PHASE: &str = "phase";
 

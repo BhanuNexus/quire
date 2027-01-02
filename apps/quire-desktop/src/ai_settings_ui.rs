@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → AI (`docs/design/0.9.md` §7.2), replacing 0.8's "AI & search" tab:
-//!
-//! * **Provider** — the cloud or server model (0.8's form, with Test connection);
-//! * **On this computer** — one row per capability with its state, progress,
-//!   Pause, Cancel, Delete, "Install from file…", advanced options and the
-//!   engine's status;
-//! * **Features** — which model the agent panel uses, meaning search, and
-//!   the trust features (Ask style, contradictions, staleness, citations);
-//! * **Background work** — what the jobs are doing.
-//!
-//! Registered as the `"ai"` Settings tab.
 
 use crossbeam_channel::Receiver;
 use egui::{RichText, Stroke};
@@ -25,21 +14,16 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 #[derive(Default)]
 pub(crate) struct AiSettingsUi {
     key_input: String,
     test: Option<Receiver<Result<String, String>>>,
     test_result: Option<Result<String, String>>,
     confirm_delete: Option<String>,
-    /// Folders in the models folder no pinned row names (read once per visit).
     strays: Option<Vec<(String, u64)>>,
-    /// While the pack is off: the sentence and whether it can be turned on,
-    /// from `pack::off_text` (worked out once per visit: it stats the engine).
     pub(crate) off: Option<(String, bool)>,
 }
 
-/// Always offered.
 pub(crate) const fn available(_ws: &Workspace) -> bool {
     true
 }
@@ -59,7 +43,6 @@ fn section_badge(ui: &mut egui::Ui, pal: &Palette, title: &str, badge: Option<&s
     ui.add_space(space::TIGHT);
 }
 
-/// A small amber label such as "Experimental".
 pub(crate) fn experimental_label(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::NONE.stroke(Stroke::new(stroke::HAIRLINE, pal.warn)).corner_radius(radius::CHIP).inner_margin(inset::CHIP).show(
         ui,
@@ -69,7 +52,6 @@ pub(crate) fn experimental_label(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     );
 }
 
-/// The experimental switch (Settings → AI → On this computer → Advanced).
 fn experimental_switch(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
     ui.checkbox(&mut ws.settings.ai_local.experimental, "Experimental: voice transcription on this computer, and older models");
     if !ws.settings.ai_local.experimental && ws.settings.ai_local.on_device() {
@@ -79,8 +61,6 @@ fn experimental_switch(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
     }
 }
 
-/// While the pack is off: what this build offers here, one button, and the
-/// switch under Advanced.
 fn device_off(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette, out: &mut PanelOut) {
     let (text, can) = s
         .off
@@ -128,7 +108,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     }
     section(ui, pal, "Features");
     features(ui, ws, pal, &mut out);
-    // Ask, citations, staleness and contradictions (the trust settings).
     if crate::trust_ui::settings_available(ws) {
         let trust = crate::trust_ui::settings_tab(ui, ws, st, pal);
         out.run = out.run.or(trust.run);
@@ -143,7 +122,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, pa
     out
 }
 
-/// A label above its control, so the tab works at any width.
 fn field(ui: &mut egui::Ui, pal: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(space::TIGHT);
     ui.label(RichText::new(label).size(font::SMALL).color(pal.muted));
@@ -238,13 +216,11 @@ fn eta(remaining: u64, rate: f64) -> String {
     if secs < 60 { format!(" · {secs} s left") } else { format!(" · {} min left", secs.div_ceil(60)) }
 }
 
-/// One downloadable model: state, progress and actions.
 fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette, id: &str) {
     let Some(entry) = catalog().get(id).cloned() else { return };
     let state = ws.model_state(id);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(entry.display_name()).color(pal.strong));
-        // A bundled engine downloads nothing, so its size says nothing.
         let bundled = entry.purpose == ai::Purpose::Engine && ai::engine_source() == Some(ai::EngineSource::Bundled);
         if !bundled {
             ui.label(RichText::new(size_text(id)).size(font::SMALL).color(pal.muted));
@@ -311,8 +287,6 @@ fn model_row(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &
         }
         ModelState::Ready => {
             ui.label(RichText::new("✓ Ready").color(pal.accent));
-            // An engine packaged with Quire (the full edition) or set with
-            // QUIRE_AI_ENGINE isn't Quire's to delete.
             let source = if id == ai::ENGINE_ID { ai::engine_source() } else { None };
             if source == Some(ai::EngineSource::Bundled) {
                 ui.label(RichText::new("· Included with Quire").size(font::SMALL).color(pal.muted));
@@ -359,7 +333,6 @@ fn capability_frame(ui: &mut egui::Ui, pal: &Palette, on: bool, add: impl FnOnce
 fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette) {
     ui.label(RichText::new("Small models that run here, in a separate engine process. They download once (from Hugging Face; the engine from Quire's GitHub releases), are checked against hashes built into Quire, and then work offline.").size(font::SMALL).color(pal.muted));
     ui.add_space(space::SNUG);
-    // Meaning search.
     let on = ws.settings.ai_local.embeddings;
     capability_frame(ui, pal, on, |ui| {
         let mut v = ws.settings.ai_local.embeddings;
@@ -385,7 +358,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             model_row(ui, ws, s, pal, &id);
         }
     });
-    // Writing and agent.
     let on = ws.settings.ai_local.llm;
     capability_frame(ui, pal, on, |ui| {
         let mut v = ws.settings.ai_local.llm;
@@ -401,7 +373,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
                 for (id, name) in [("qwen3.5-4b-q4km", "Qwen 3.5 4B"), ("qwen3.5-9b-q4km", "Qwen 3.5 9B")] {
                     ui.radio_value(m, id.to_string(), name).on_hover_text(crate::onboarding_ui::ram_text(id));
                 }
-                // The Qwen3 models stay for testing builds only.
                 if experimental {
                     for (id, name) in [("qwen3-0.6b-q8", "Qwen3 0.6B"), ("qwen3-1.7b-q4km", "Qwen3 1.7B"), ("qwen3-4b-q4km", "Qwen3 4B")] {
                         ui.radio_value(m, id.to_string(), name).on_hover_text(crate::onboarding_ui::ram_text(id));
@@ -412,7 +383,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             model_row(ui, ws, s, pal, &id);
         }
     });
-    // OCR.
     let on = ws.settings.ai_local.ocr;
     capability_frame(ui, pal, on, |ui| {
         let mut v = ws.settings.ai_local.ocr;
@@ -429,7 +399,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
             model_row(ui, ws, s, pal, "ocrs");
         }
     });
-    // The engine.
     capability_frame(ui, pal, false, |ui| {
         ui.label(RichText::new("Engine").strong());
         model_row(ui, ws, s, pal, "engine");
@@ -445,7 +414,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
     }
     if let Some(dir) = ai::models_dir() {
         ui.add(egui::Label::new(RichText::new(format!("Stored in {}", dir.display())).size(font::CAPTION).color(pal.muted)).wrap());
-        // Files no model of this version uses (a test build's, an older model's): listed, deleted only on a click.
         let strays = s.strays.get_or_insert_with(|| ai::pack::stray_folders(&dir, catalog())).clone();
         for (name, bytes) in strays {
             ui.horizontal_wrapped(|ui| {
@@ -504,7 +472,6 @@ fn device(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Pal
     });
 }
 
-/// Voice notes (0.10): where recordings are transcribed, if anywhere.
 fn voice(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &Palette) {
     let muted = |t: &str| RichText::new(t.to_string()).size(font::SMALL).color(pal.muted);
     if crate::voice_ui::CAN_RECORD {
@@ -601,7 +568,6 @@ fn engine_status(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) {
 }
 
 fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut PanelOut) {
-    // The cached model (provider first), not a keychain read every frame.
     let has_provider = ws.trust_chat().is_some_and(|c| c.locality() != quire_app::intel::chat::Locality::Device);
     let has_device = ai::device_chat(&ws.settings).is_some();
     let agent_tab = format!("Show the Agent tab{}", crate::commands_ui::keys_paren(ws, Command::ToggleAgentPanel));
@@ -639,7 +605,6 @@ fn features(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, out: &mut Pane
                 s.ai_local.engine = true;
             }
         } else if s.embeddings == "local" {
-            // Kept for when on-device AI is on; the built-in index is used meanwhile.
             ui.label(RichText::new("Using the built-in index until on-device AI is available.").size(font::SMALL).color(pal.muted));
         }
         ui.radio_value(&mut s.embeddings, "endpoint".to_string(), "From a server (/v1/embeddings)");

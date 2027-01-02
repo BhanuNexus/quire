@@ -1,54 +1,35 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Token bounds and cursors (`docs/design/0.9.md` §B.1).
-//!
-//! Results are bounded by an estimate that over-counts for prose:
-//! `ceil(utf8 bytes / 3)` (prose is closer to 4 characters a token). A
-//! result that doesn't fit is cut and carries `next_cursor`: base64 of
-//! `{"o": offset, "v": version}`. A cursor for a version that has changed
-//! since is refused with `cursor_stale` and the new version.
-//!
-//! Lists with a total order page by key (`docs/design/0.14-agent-tools.md` §3.3):
-//! the cursor also carries the last row's key (`"k"`), and the next page starts
-//! after it, so a row added or removed between two pages makes
-//! none repeat or go missing. `v` is then a fingerprint of the arguments.
-//! A cursor without `k` (made before keys) still reads as an offset.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
-/// Default bound for one result.
 pub const DEFAULT_MAX_TOKENS: usize = 4_000;
-/// No result is ever larger than this.
+const MIN_MAX_TOKENS: usize = 100;
 pub const HARD_MAX_TOKENS: usize = 20_000;
+pub(crate) const EST_BYTES_PER_TOKEN: usize = 3;
+const MAX_U64_DIGITS: usize = 20;
 
-/// The estimated token count of `s`.
 pub const fn est_tokens(s: &str) -> usize {
-    s.len().div_ceil(3)
+    s.len().div_ceil(EST_BYTES_PER_TOKEN)
 }
 
-/// The caller's `max_tokens`, clamped to `[100, HARD_MAX_TOKENS]`.
 pub fn max_tokens(args: &Value, default: usize) -> usize {
     args.get("max_tokens")
         .and_then(Value::as_u64)
         .map_or(default, |n| usize::try_from(n).unwrap_or(HARD_MAX_TOKENS))
-        .clamp(100, HARD_MAX_TOKENS)
+        .clamp(MIN_MAX_TOKENS, HARD_MAX_TOKENS)
 }
 
-/// A position in a versioned result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
-    /// Where to continue (a line, a hit, a row).
     pub offset: usize,
-    /// What the offset refers to: a note version or a query fingerprint.
     pub version: String,
-    /// For a list paged by key: the last row's key; the next page starts after it.
     pub key: Option<String>,
 }
 
 impl Cursor {
-    /// An offset cursor.
     pub fn at(offset: usize, version: impl Into<String>) -> Self {
         Self { offset, version: version.into(), key: None }
     }
@@ -72,8 +53,6 @@ impl Cursor {
     }
 }
 
-/// The fingerprint of a list call: its tool and its arguments without
-/// `cursor`, so a cursor made for other arguments is stale.
 pub fn fingerprint(tool: &str, args: &Value) -> String {
     let mut key = args.clone();
     if let Some(o) = key.as_object_mut() {
@@ -82,52 +61,36 @@ pub fn fingerprint(tool: &str, args: &Value) -> String {
     format!("{tool}:{}", quire_app::vault::ContentHash::of(&key.to_string()).hex())
 }
 
-/// [`fingerprint`] with old argument names folded into the canonical ones.
-///
-/// `drop` names the old keys, `set` gives the canonical keys their parsed values. A cursor made with
-/// `max_rows: 3` is then good for `limit: 3`.
-pub fn fingerprint_canonical(tool: &str, args: &Value, drop: &[&str], set: &[(&str, Value)]) -> String {
+pub fn fingerprint_canonical(tool: &str, args: &Value, old_names: &[&str], canonical: &[(&str, Value)]) -> String {
     let mut key = args.clone();
     if let Some(o) = key.as_object_mut() {
-        for d in drop {
-            o.remove(*d);
+        for name in old_names {
+            o.remove(*name);
         }
-        for (k, v) in set {
+        for (k, v) in canonical {
             o.insert((*k).to_string(), v.clone());
         }
     }
     fingerprint(tool, &key)
 }
 
-/// One page of a list sorted by a key ([`keyset`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
-    /// The rows shown: `rows[range]`.
     pub range: std::ops::Range<usize>,
-    /// Each shown row as `render` made it.
     pub items: Vec<Value>,
-    /// Rows in the whole list (after filtering).
     pub total: usize,
-    /// More rows follow the page.
     pub truncated: bool,
     pub next_cursor: Option<String>,
 }
 
 impl Page {
-    /// How many rows follow the page.
     pub const fn more(&self) -> usize {
         self.total - self.range.end
     }
 }
 
-/// The page of `rows` that `args.cursor` asks for.
-///
-/// The rows after the cursor's key, at most `limit` of them and as many as
-/// fit in `budget` tokens (at least one), each rendered by `render`. `rows`
-/// must be sorted by `key`, ascending, with no two equal keys. `None`: the
-/// cursor is stale.
 pub fn keyset<T>(
-    rows: &[T],
+    rows_sorted_by_unique_key: &[T],
     key: impl Fn(&T) -> String,
     render: impl Fn(&T) -> Value,
     args: &Value,
@@ -135,11 +98,11 @@ pub fn keyset<T>(
     limit: usize,
     budget: usize,
 ) -> Option<Page> {
+    let rows = rows_sorted_by_unique_key;
     let start = match args.get("cursor").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         None => 0,
         Some(c) => match Cursor::decode(c) {
             Some(Cursor { version: v, key: Some(k), .. }) if v == version => rows.partition_point(|r| key(r) <= k),
-            // A cursor from before keys: an offset into the same list.
             Some(Cursor { version: v, key: None, offset }) if v == version => offset.min(rows.len()),
             _ => return None,
         },
@@ -154,23 +117,21 @@ pub fn keyset<T>(
     Some(Page { range: start..end, items: candidates.into_iter().take(n).collect(), total: rows.len(), truncated, next_cursor })
 }
 
-/// The order-keeping key of a number for [`keyset`]: fixed width, so text
-/// order is number order.
-pub fn num_key(n: u64) -> String {
-    format!("{n:020}")
+pub fn sortable_number(n: u64) -> String {
+    format!("{n:0MAX_U64_DIGITS$}")
 }
 
-/// What a cursor argument says about where to start.
+pub fn newest_first(unix_ms: i64) -> String {
+    sortable_number(u64::MAX - u64::try_from(unix_ms).unwrap_or(0))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
-    /// No cursor.
     Beginning,
     At(usize),
-    /// Unreadable, or made for another version.
     Stale,
 }
 
-/// Where `args.cursor` says to start, given the current `version`.
 pub fn start(args: &Value, version: &str) -> Start {
     match args.get("cursor").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         None => Start::Beginning,
@@ -181,8 +142,6 @@ pub fn start(args: &Value, version: &str) -> Start {
     }
 }
 
-/// Take items while their estimated tokens fit in `budget`; always at least one.
-/// Returns how many fit.
 pub fn fit<'a>(items: impl IntoIterator<Item = &'a str>, budget: usize) -> usize {
     let mut used = 0;
     let mut n = 0;
@@ -227,7 +186,6 @@ mod tests {
         assert_eq!(Cursor::decode(&old), Some(Cursor::at(3, "l:ab")));
     }
 
-    /// A row added or removed between two pages makes none repeat or go missing.
     #[test]
     fn keyset_pages_survive_inserts_and_deletes() {
         let page = |rows: &[&str], cursor: Option<&str>, limit: usize| {
@@ -237,17 +195,15 @@ mod tests {
         let rows = ["a", "b", "c", "d", "e"];
         let first = page(&rows, None, 2);
         assert_eq!((first.items.clone(), first.total, first.truncated), (vec![json!("a"), json!("b")], 5, true));
-        // "b" is deleted and "bb" added before the second page.
-        let changed = ["a", "bb", "c", "d", "e"];
-        let second = page(&changed, first.next_cursor.as_deref(), 2);
+        let without_b_with_bb = ["a", "bb", "c", "d", "e"];
+        let second = page(&without_b_with_bb, first.next_cursor.as_deref(), 2);
         assert_eq!(second.items, vec![json!("bb"), json!("c")]);
-        let third = page(&changed, second.next_cursor.as_deref(), 2);
+        let third = page(&without_b_with_bb, second.next_cursor.as_deref(), 2);
         assert_eq!((third.items.clone(), third.truncated, third.next_cursor), (vec![json!("d"), json!("e")], false, None));
         assert!(keyset(&rows, |r| (*r).to_string(), |r| json!(r), &json!({"cursor": first.next_cursor}), "w", 2, 100).is_none(), "stale");
-        // A huge row still makes a page of one.
         let x = "x".repeat(900);
         let big = keyset(&[x.as_str(), "y"], |r| (*r).to_string(), |r| json!(r), &json!({}), "v", 10, 100).unwrap();
-        assert_eq!((big.items.len(), big.truncated), (1, true));
+        assert_eq!((big.items.len(), big.truncated), (1, true), "a huge row still makes a page of one");
         assert_eq!(page(&[], None, 3).items, Vec::<String>::new());
     }
 

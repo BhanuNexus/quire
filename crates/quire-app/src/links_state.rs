@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links and hierarchy: the entry module.
-//!
-//! What the desktop shows for typed links, worked out once per index
-//! version and note and then shared (`Rc`): the Insights groups
-//! ("Parents", "Children", "Supports"…), the breadcrumbs trail, the
-//! hierarchy tree's rows. Commands: "Add typed link…" (a dialog in the
-//! desktop), "Go to parent", "Go to next/previous sibling" and "Show
-//! hierarchy". The edges themselves are in the index
-//! (`quire_index::relations`), built with the backlinks.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,45 +15,31 @@ use crate::decor::{Decoration, DecorationEvent, StatusItem};
 use crate::document::Document;
 use crate::workspace::{NoticeLevel, UiRequest, Workspace};
 
-/// One related note in a group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelItem {
     pub path: NotePath,
     pub title: String,
-    /// The field it comes through (`parent`, `supports`).
     pub field: String,
-    /// Implied by the other note's link (A `up` B shows on B as a child).
     pub implied: bool,
-    /// The other note links here (`←`), rather than this note to it.
     pub incoming: bool,
-    /// Made from a tag, folder, list or Dendron note (0.13), not a link in a note.
     pub derived: bool,
 }
 
-/// Notes related one way: "Parents", "Supports"…
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelGroup {
     pub label: String,
-    /// The hierarchy kind, for hierarchy groups.
     pub hier: Option<Hier>,
     pub items: Vec<RelItem>,
 }
 
-/// Everything typed about the active note.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NoteRelations {
-    /// Hierarchy groups first (Parents, Children, Siblings, Previous,
-    /// Next), then Supports, Contradicts, then other types by name.
     pub groups: Vec<RelGroup>,
-    /// Paths from a top note down to this one, as (path, title).
     pub trails: Vec<Vec<(NotePath, String)>>,
-    /// The trail is turned on for this vault (`[links] trail`, or `auto`
-    /// with hierarchy fields in the vault).
     pub trail_on: bool,
 }
 
 impl NoteRelations {
-    /// Whether to draw the trail above the note.
     pub fn show_trail(&self) -> bool {
         self.trail_on && !self.trails.is_empty()
     }
@@ -72,14 +49,12 @@ impl NoteRelations {
     }
 }
 
-/// A row of the hierarchy tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRow {
     pub path: NotePath,
     pub title: String,
     pub depth: usize,
     pub has_children: bool,
-    /// Already shown above it in this branch (a cycle): not expandable.
     pub repeat: bool,
 }
 
@@ -87,30 +62,26 @@ type RelCache = RefCell<Option<(((u64, u64), Option<NotePath>), Rc<NoteRelations
 
 #[derive(Default)]
 pub struct LinksState {
-    /// vault.toml was read once since the vault opened (the index read `[links]` on load).
     prefs_seen: bool,
-    /// The settings last saved or read, until the index has them too (it
-    /// applies them on its own thread, which can take a while on a big vault).
     settings: Option<LinkConfig>,
     cache: RelCache,
 }
 
-/// Most trails shown above a note, and their longest length.
 const MAX_TRAILS: usize = 4;
 const MAX_TRAIL_DEPTH: usize = 32;
+const MAX_TREE_ROWS: usize = 100_000;
+const MAX_QUERY_CHARS: usize = 60;
 
 fn title_of(ix: &Joined<'_>, p: &NotePath) -> String {
     ix.get(p).map_or_else(|| p.stem().to_string(), |r| r.title.clone())
 }
 
-/// `supports` → "Supports", `see-also` → "See also".
 pub fn type_label(field: &str) -> String {
     let words = field.replace(['-', '_'], " ");
     let mut c = words.chars();
     c.next().map_or_default(|f| f.to_uppercase().chain(c).collect())
 }
 
-/// Sort key of a free-form group: Supports, Contradicts, then by name.
 fn free_rank(field: &str) -> (u8, String) {
     match field {
         "supports" => (0, String::new()),
@@ -119,21 +90,14 @@ fn free_rank(field: &str) -> (u8, String) {
     }
 }
 
-/// The groups and trails of `p` in the vault index alone.
 pub fn relations_of(ix: &Index, p: &NotePath) -> NoteRelations {
     relations_in(&Joined::main_only(ix), p)
 }
 
-/// The groups and trails of `p` over the vault index and, while a locked
-/// folder is unlocked, its notes (memory only).
 pub fn relations_in(ix: &Joined<'_>, p: &NotePath) -> NoteRelations {
     relations_where(ix, p, &|_| true)
 }
 
-/// [`relations_in`] for a reader who sees only the notes `keep` accepts.
-///
-/// Other notes appear nowhere (the web app, published sites): not in the
-/// groups, not in a trail, and a trail doesn't pass through them.
 pub fn relations_where(ix: &Joined<'_>, p: &NotePath, keep: &dyn Fn(&NotePath) -> bool) -> NoteRelations {
     let rel = ix.relations();
     let cfg = ix.link_config();
@@ -172,7 +136,6 @@ pub fn relations_where(ix: &Joined<'_>, p: &NotePath, keep: &dyn Fn(&NotePath) -
         }
     }
     for e in rel.incoming(p).iter().filter(|e| e.visible(keep)) {
-        // Hierarchy links into here already show as implied edges.
         if e.hier.is_some() && cfg.implied {
             continue;
         }
@@ -194,12 +157,10 @@ pub fn relations_where(ix: &Joined<'_>, p: &NotePath, keep: &dyn Fn(&NotePath) -
         _ => 4,
     });
     free.sort_by_key(|(k, _)| free_rank(k));
-    // A note's own links keep their written order; implied and incoming ones
-    // follow by title, so the order doesn't depend on how the index was built.
     for g in hier.iter_mut().chain(free.iter_mut().map(|(_, g)| g)) {
         g.items.sort_by_cached_key(|i| {
-            let derived = i.implied || i.incoming || i.derived;
-            (derived, if derived { i.title.to_lowercase() } else { String::new() })
+            let not_written_here = i.implied || i.incoming || i.derived;
+            (not_written_here, if not_written_here { i.title.to_lowercase() } else { String::new() })
         });
     }
     let groups = hier.into_iter().chain(free.into_iter().map(|(_, g)| g)).collect();
@@ -216,12 +177,10 @@ pub fn relations_where(ix: &Joined<'_>, p: &NotePath, keep: &dyn Fn(&NotePath) -
     NoteRelations { groups, trails, trail_on }
 }
 
-/// The top of each hierarchy: notes with children and no parents, by title.
 pub fn tree_roots(ix: &Index) -> Vec<(NotePath, String)> {
     tree_roots_in(&Joined::main_only(ix))
 }
 
-/// [`tree_roots`] over both sides.
 pub fn tree_roots_in(ix: &Joined<'_>) -> Vec<(NotePath, String)> {
     let rel = ix.relations();
     let mut v: Vec<(NotePath, String)> = ix
@@ -237,15 +196,10 @@ pub fn tree_roots_in(ix: &Joined<'_>) -> Vec<(NotePath, String)> {
     v
 }
 
-/// The tree under `roots` as rows, with the notes in `open` expanded.
-///
-/// Only expanded branches are walked, so the cost follows what is shown;
-/// a note already on the branch above (a cycle) isn't expanded again.
 pub fn tree_rows<S: std::hash::BuildHasher>(ix: &Index, roots: &[NotePath], open: &std::collections::HashSet<NotePath, S>) -> Vec<TreeRow> {
     tree_rows_in(&Joined::main_only(ix), roots, open)
 }
 
-/// [`tree_rows`] over both sides.
 pub fn tree_rows_in<S: std::hash::BuildHasher>(
     ix: &Joined<'_>,
     roots: &[NotePath],
@@ -263,7 +217,7 @@ pub fn tree_rows_in<S: std::hash::BuildHasher>(
         let repeat = path.contains(p);
         let mut kids: Vec<&NotePath> = rel.children(p);
         out.push(TreeRow { path: p.clone(), title: title_of(ix, p), depth, has_children: !kids.is_empty() && !repeat, repeat });
-        if repeat || !open.contains(p) || out.len() > 100_000 {
+        if repeat || !open.contains(p) || out.len() > MAX_TREE_ROWS {
             return;
         }
         kids.sort_by_key(|k| title_of(ix, k).to_lowercase());
@@ -280,13 +234,10 @@ pub fn tree_rows_in<S: std::hash::BuildHasher>(
     out
 }
 
-/// Field names to offer: the hierarchy names in the settings, then every
-/// other field that holds links in this vault, most used first.
 pub fn field_names(ix: &Index) -> Vec<String> {
     field_names_in(&Joined::main_only(ix))
 }
 
-/// [`field_names`] over both sides.
 pub fn field_names_in(ix: &Joined<'_>) -> Vec<String> {
     let cfg = ix.link_config();
     let mut v: Vec<String> = Hier::ALL.iter().map(|h| cfg.field_for(*h)).collect();
@@ -303,11 +254,6 @@ pub fn field_names_in(ix: &Joined<'_>) -> Vec<String> {
     v
 }
 
-/// The text typed into an inline field's value, when the caret is there.
-///
-/// `parent:: Ro` or `- [up:: [[A]], Ro` → (`parent`, char column of
-/// `Ro`, `Ro`). `before` is the line up to the caret. `None` once the
-/// value being typed has a bracket in it (`[[` has its own suggestions).
 pub fn field_value_query(before: &str) -> Option<(String, usize, String)> {
     let sep = before.rfind("::")?;
     let head = &before[..sep];
@@ -315,10 +261,9 @@ pub fn field_value_query(before: &str) -> Option<(String, usize, String)> {
     let part_at = value.rfind(',').map_or(0, |i| i + 1);
     let part = &value[part_at..];
     let query = part.trim_start();
-    if query.contains(['[', ']', '(', ')']) || query.chars().count() > 60 {
+    if query.contains(['[', ']', '(', ')']) || query.chars().count() > MAX_QUERY_CHARS {
         return None;
     }
-    // The key: after an open `[` or `(` (bracketed field), else the line's text after list or quote markers.
     let key = match head.rfind(['[', '(']) {
         Some(open) if fields::is_field_name(&head[open + 1..]) => &head[open + 1..],
         _ => head.trim_start().trim_start_matches(['>', ' ']).trim_start_matches(['-', '*', '+']).trim_start(),
@@ -331,12 +276,10 @@ pub fn field_value_query(before: &str) -> Option<(String, usize, String)> {
 }
 
 impl Workspace {
-    /// Whether `field` holds links: a hierarchy field or a type used in the vault.
     pub fn is_link_field(&self, field: &str) -> bool {
         self.with_notes(|ix| ix.link_config().kind(field).is_some() || field_names_in(ix).iter().any(|f| f == field))
     }
 
-    /// Typed links of the active note, cached per index version. Cheap to call every frame.
     pub fn note_relations(&self) -> Rc<NoteRelations> {
         let path = self.active_doc().and_then(|d| d.path.clone());
         let key = (self.notes_version(), path);
@@ -347,8 +290,6 @@ impl Workspace {
             return Rc::clone(v);
         }
         let Some(p) = key.1.as_ref() else { return Rc::default() };
-        // Never wait for the index worker on a frame: keep the last result
-        // (or nothing) until it has finished its batch.
         let Some(rc) = self.try_with_notes(|ix| Rc::new(relations_in(ix, p))) else {
             return st.cache.borrow().as_ref().filter(|(k, _)| k.1 == key.1).map_or_default(|(_, v)| Rc::clone(v));
         };
@@ -356,8 +297,6 @@ impl Workspace {
         rc
     }
 
-    /// Add a typed link from the active note to `target`, in the style the
-    /// note already uses (front matter or inline field). An undoable edit.
     pub fn add_typed_link(&mut self, field: &str, target: &NotePath) -> bool {
         if !fields::is_field_name(field) {
             self.notify(NoticeLevel::Warn, "A link type is a word or words: letters, digits, “-” and “_”");
@@ -388,8 +327,6 @@ impl Workspace {
         apply_edit(doc, &edit)
     }
 
-    /// How to name `target` in a link from `from`: its name, or its path
-    /// when the name alone would find another note.
     fn link_name(&self, target: &NotePath, from: Option<&NotePath>) -> String {
         self.with_notes(|ix| {
             if ix.resolve(target.stem(), from).as_ref() == Some(target) {
@@ -400,12 +337,10 @@ impl Workspace {
         })
     }
 
-    /// Open the active note's first parent ("Go to parent").
     fn go_to_parent(&mut self) {
         let Some(p) = self.active_doc().and_then(|d| d.path.clone()) else { return };
         let parent = self.with_notes(|ix| {
             let rel = ix.relations();
-            // The parent on the first trail, so it matches what the trail shows.
             rel.trails(&p, 1, MAX_TRAIL_DEPTH)
                 .first()
                 .and_then(|t| t.iter().rev().nth(1).cloned())
@@ -432,15 +367,10 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The vault's `[links]` settings: the last saved or read, else what the index has
-    /// (never waits for the index: busy means the defaults for now).
     pub fn link_settings(&self) -> LinkConfig {
         self.features.links.settings.clone().unwrap_or_else(|| self.index.try_read().map_or_default(|ix| ix.link_config().clone()))
     }
 
-    /// Save the `[links]` section of vault.toml and give the settings to
-    /// the index, which rebuilds the edges on its own thread. Comments,
-    /// unknown keys and every other byte of the file stay as they were.
     pub fn set_link_settings(&mut self, cfg: &LinkConfig) -> Result<(), String> {
         let vault = self.vault().cloned().ok_or("No vault is open")?;
         let mut file = VaultPrefs::load(&vault);
@@ -453,8 +383,6 @@ impl Workspace {
     }
 }
 
-/// Apply a front-matter-style edit (byte range and text) to a document as
-/// one undoable step, keeping the caret on the same text.
 fn apply_edit(doc: &mut Document, edit: &quire_markdown::frontmatter::Edit) -> bool {
     let buf = doc.buffer();
     let (s, e) = (buf.byte_to_char(edit.range.start), buf.byte_to_char(edit.range.end));
@@ -464,14 +392,10 @@ fn apply_edit(doc: &mut Document, edit: &quire_markdown::frontmatter::Edit) -> b
     doc.apply(Transaction::replace(s, e, edit.text.clone()).with_selection(Selection::cursor(caret)), EditKind::Other).is_ok()
 }
 
-/// How a note writes its typed links (for the "Add typed link" dialog's hint).
 pub fn style_of(ws: &Workspace) -> Option<FieldStyle> {
     ws.active_doc().map(|d| fields::preferred_style(&d.text()))
 }
 
-/// vault.toml changed (or was first read): use its `[links]` section. The
-/// first read after a vault opens is skipped: the index read the section
-/// itself when it loaded the vault, off the UI thread.
 pub(crate) fn read_prefs(ws: &mut Workspace, prefs: &VaultPrefs) {
     if !std::mem::replace(&mut ws.features.links.prefs_seen, true) {
         return;

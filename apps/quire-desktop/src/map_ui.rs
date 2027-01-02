@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The map view (0.11): notes with a place as pins on an offline world
-//! outline (Natural Earth 1:110m land, bundled). Drag to pan, scroll or
-//! pinch (or + and −) to zoom, click a pin to open its note. Nothing is
-//! fetched from the network.
 
 use std::fmt::Write as _;
 
@@ -16,7 +12,6 @@ use quire_app::vault::NotePath;
 use crate::design::tokens::{font, radius, stroke};
 use crate::theme::Palette;
 
-/// Where the map looks: centre (lng, lat) and degrees of longitude per point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Camera {
     lng: f64,
@@ -24,8 +19,6 @@ struct Camera {
     deg_per_px: f64,
 }
 
-/// Equirectangular, with latitude stretched by 1/cos(centre) so the area
-/// in view looks right.
 fn project(c: &Camera, rect: Rect, lng: f64, lat: f64) -> Pos2 {
     let k = 1.0 / c.lat.to_radians().cos().clamp(0.3, 1.0);
     let x = f64::from(rect.center().x) + (lng - c.lng) / c.deg_per_px;
@@ -40,7 +33,6 @@ fn unproject(c: &Camera, rect: Rect, p: Pos2) -> (f64, f64) {
     (lng, lat)
 }
 
-/// The camera that shows `bounds` in `rect`.
 fn fit(bounds: (f64, f64, f64, f64), rect: Rect) -> Camera {
     let (w, s, e, n) = bounds;
     let lat = f64::midpoint(s, n);
@@ -50,7 +42,6 @@ fn fit(bounds: (f64, f64, f64, f64), rect: Rect) -> Camera {
     Camera { lng: f64::midpoint(w, e), lat, deg_per_px: dx.max(dy).max(1e-4) }
 }
 
-/// Draw the pins of `r`'s rows. Returns a note to open.
 pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, r: &ViewResult, key: Id) -> Option<NotePath> {
     let pins = geo::pins(ws, &r.rows);
     let missing = r.rows.len().saturating_sub(pins.len());
@@ -64,7 +55,6 @@ pub(crate) fn show(ui: &mut Ui, ws: &Workspace, pal: &Palette, r: &ViewResult, k
     map(ui, pal, &pins, key)
 }
 
-/// The map itself, over `pins`.
 pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<NotePath> {
     let w = ui.available_width().max(200.0);
     let h = (w * 0.55).clamp(220.0, 520.0);
@@ -73,7 +63,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     let mut cam: Camera = ui
         .data(|d| d.get_temp::<(f64, f64, f64)>(mem))
         .map_or_else(|| fit(geo::bounds(pins), rect), |(lng, lat, d)| Camera { lng, lat, deg_per_px: d });
-    // Pan.
     if resp.dragged() {
         let d = resp.drag_delta();
         let (lng0, lat0) = unproject(&cam, rect, rect.center());
@@ -81,7 +70,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
         cam.lng += lng1 - lng0;
         cam.lat = (cam.lat + lat1 - lat0).clamp(-80.0, 80.0);
     }
-    // Zoom about the pointer.
     let mut zoom = 1.0f64;
     if resp.hovered() {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -95,7 +83,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
     let land_fill = if pal.dark { Color32::from_rgb(0x2a, 0x30, 0x36) } else { Color32::from_rgb(0xf6, 0xf3, 0xea) };
     let coast = if pal.dark { Color32::from_rgb(0x55, 0x60, 0x6b) } else { Color32::from_rgb(0xa8, 0xb4, 0xbf) };
     painter.rect_filled(rect, radius::CONTROL, sea);
-    // Graticule every 30°.
     for g in (-150..=180).step_by(30) {
         let a = project(&cam, rect, f64::from(g), -85.0);
         let b = project(&cam, rect, f64::from(g), 85.0);
@@ -106,7 +93,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
         let b = project(&cam, rect, 180.0, f64::from(g));
         painter.line_segment([a, b], Stroke::new(stroke::HAIRLINE, coast.gamma_multiply(0.35)));
     }
-    // Land: triangles (worked out once), then the coast.
     let (pts, idx) = geo::land_mesh();
     let mut mesh = egui::Mesh::default();
     for (x, y) in pts {
@@ -120,7 +106,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
             painter.add(Shape::line(pts, Stroke::new(stroke::HAIRLINE, coast)));
         }
     }
-    // Pins.
     let pointer = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
     let mut hovered: Option<&Pin> = None;
     for p in pins {
@@ -143,7 +128,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
         let text = format!("{}  ({:.2}, {:.2})", p.title, p.lat, p.lng);
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(font::SMALL), pal.text);
         let size = galley.size() + Vec2::new(10.0, 6.0);
-        // Left of the pin when it would run off the map.
         let dx = if at.x + 10.0 + size.x > rect.right() { -10.0 - size.x } else { 10.0 };
         let bg = Rect::from_min_size(at + Vec2::new(dx, -34.0), size);
         painter.rect(bg, 4.0, pal.raised, Stroke::new(stroke::HAIRLINE, pal.border), egui::StrokeKind::Inside);
@@ -153,7 +137,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
             open = Some(p.path.clone());
         }
     }
-    // Zoom buttons, and the credit.
     let btn = |ui: &mut Ui, at: Pos2, label: &str| {
         let r = Rect::from_min_size(at - Vec2::new(10.0, 0.0), Vec2::new(32.0, 22.0));
         ui.put(r, egui::Button::new(RichText::new(label).size(font::CAPTION)).small()).clicked()
@@ -178,7 +161,6 @@ pub(crate) fn map(ui: &mut Ui, pal: &Palette, pins: &[Pin], key: Id) -> Option<N
         let anchor = pointer.unwrap_or_else(|| rect.center());
         let (alng, alat) = unproject(&cam, rect, anchor);
         cam.deg_per_px = (cam.deg_per_px / zoom).clamp(0.0005, 1.0);
-        // Keep the point under the pointer still.
         let (blng, blat) = unproject(&cam, rect, anchor);
         cam.lng += alng - blng;
         cam.lat = (cam.lat + alat - blat).clamp(-80.0, 80.0);

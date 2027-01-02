@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The linter's UI (0.12): Settings → Linter, and "Tidy notes in a folder…".
-//!
-//! The folder dialog reads and tidies every note on a thread (nothing is
-//! written), lists the notes that would change with a diff of each, and
-//! writes the ones you leave ticked in small steps, so the window stays
-//! alive. The result is one batch in the activity list: "Undo" puts every
-//! note back (a note you edited since is merged or left alone, never lost).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -27,10 +20,8 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// Text being typed in Settings → Linter, kept until the box is left.
 #[derive(Default)]
 pub(crate) struct SwitchUi {
-    /// Home's view box (see `home_ui`).
     pub view: Option<String>,
     lint: Option<LintBuf>,
 }
@@ -211,7 +202,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
             o.date_format = buf.format.trim().to_string();
         }
     }
-    // What the rules do, on a small note.
     ui.add_space(space::ROOMY);
     ui.label(RichText::new("Example").strong());
     let path: NotePath = "Example.md".into();
@@ -230,7 +220,6 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, fui: &mut Feat
     out
 }
 
-/// The enums' choice lists, under short names.
 mod quire_markdown_choices {
     use quire_app::switch_state::linter::{
         Emphasis, HeadingStyle, LineEndings, ListIndent, ListMarker, Sort, TagsCase, TagsFormat, TwoSpace,
@@ -246,8 +235,6 @@ mod quire_markdown_choices {
     pub(super) const TAGS_CASE: &[(TagsCase, &str)] = TagsCase::ALL;
 }
 
-// ------------------------------------------------------------------ the folder dialog
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Choose,
@@ -257,7 +244,6 @@ enum Stage {
     Done,
 }
 
-/// "Tidy notes in a folder…".
 pub(crate) struct LintFolderDialog {
     stage: Stage,
     folder: String,
@@ -274,7 +260,6 @@ pub(crate) struct LintFolderDialog {
 
 impl LintFolderDialog {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
-        // The open note's folder is the likely one.
         let folder = ws
             .active_doc()
             .and_then(|d| d.path.as_ref())
@@ -361,7 +346,6 @@ impl OverlayView for LintFolderDialog {
             self.stage = Stage::Review;
         }
         if self.stage == Stage::Writing {
-            // A few notes a frame, so the window keeps drawing.
             if ws.lint_apply_step(&self.to_write, 20) {
                 self.batch = ws.last_lint_batch().map(|(id, _)| id);
                 self.stage = Stage::Done;
@@ -371,7 +355,6 @@ impl OverlayView for LintFolderDialog {
         if self.rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        // Enter in the folder box previews.
         let mut go_read = self.stage == Stage::Choose && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut go_write = false;
         let mut undo = false;
@@ -514,8 +497,6 @@ impl LintFolderDialog {
         });
         let n = plan.files.len();
         let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        // The list above, the diff of the chosen note below: side by side
-        // the list's scroll area measured wider than its column.
         let list_h = (body_h * 0.4).max(56.0);
         let diff_h = (body_h - list_h - 22.0).max(40.0);
         egui::ScrollArea::vertical().id_salt("quire-lint-files").max_height(list_h).auto_shrink([false, false]).show_rows(

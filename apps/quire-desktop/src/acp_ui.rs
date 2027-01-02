@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Connecting an external agent over ACP (`docs/design/0.9.md` §D.6): the warning dialog,
-//! which must be acknowledged before anything is started, and the
-//! permission dialog shown when the agent asks to do something.
-//!
-//! Included by `agent_panel_ui.rs`.
 
 use egui::{RichText, Stroke};
 use quire_app::{Command, Workspace};
@@ -15,7 +10,6 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::overlays::{OverlayResult, OverlayView};
 use crate::theme::Palette;
 
-/// "Connect an external agent (ACP)…".
 pub(crate) struct ConnectOverlay {
     preset: Option<usize>,
     command: String,
@@ -24,7 +18,6 @@ pub(crate) struct ConnectOverlay {
 }
 
 impl ConnectOverlay {
-    /// For `registry::UiTarget::Overlay` (`Command::ConnectExternalAgent`).
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
         let p = &ws.settings.agent_panel;
         let preset = PRESETS.iter().position(|(_, c)| *c == p.acp_command);
@@ -132,7 +125,6 @@ fn kind_words(kind: &str) -> &'static str {
     }
 }
 
-/// The permission question as a dialog; true when answered (or stopped).
 pub(crate) fn permission_modal(ctx: &egui::Context, p: &mut Pending, pal: &Palette) -> bool {
     let mut answer: Option<Choice> = None;
     let default = p.req.default_option().map(|o| o.id.clone());
@@ -159,15 +151,11 @@ pub(crate) fn permission_modal(ctx: &egui::Context, p: &mut Pending, pal: &Palet
     false
 }
 
-/// What the person answered in the permission dialog.
 enum Choice {
-    /// One of the agent's options, by id.
     Option(String),
-    /// Escape, or no option to choose: the agent is told the request was cancelled.
     Cancelled,
 }
 
-/// The dialog's content; returns the person's answer once they give one.
 fn permission_body(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -224,7 +212,6 @@ fn permission_body(
     answer
 }
 
-/// The permission dialog as a stand-alone overlay (for `layout_check`).
 #[cfg(test)]
 pub(crate) struct PermissionOverlay(pub(crate) PermissionRequest);
 

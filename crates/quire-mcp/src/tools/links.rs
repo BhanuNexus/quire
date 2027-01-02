@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links for agents.
-//!
-//! `links` (a note's links and backlinks with their types), `hierarchy`
-//! (ancestors, descendants and siblings, depth limited) and `add_link` (a
-//! typed link through the normal write path: applied in agent zones, a
-//! suggestion the person reviews elsewhere).
-//!
-//! The note an agent names passes the policy guard (`existing`); every note
-//! these tools reach from it passes the caller's `Visibility` (`shown`): a
-//! note the client may not see is never listed, and walks never pass through
-//! it, so a hidden note can't show up as a gap in a chain either.
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -22,6 +11,9 @@ use serde_json::{Value, json};
 use super::common::{existing, int, list, note_link, outcome_schema, req, s, tool};
 use super::{Access, Annotations, CallExt, Tool, ToolCx, ToolOutput};
 use crate::edit::EditOp;
+
+const MAX_TRAIL_DEPTH: usize = 8;
+const MAX_TRAILS: usize = 32;
 
 pub fn tools() -> Vec<Box<dyn Tool>> {
     let r = Annotations::READ;
@@ -94,7 +86,6 @@ fn title(ix: &Index, p: &NotePath) -> String {
     ix.get(p).map_or_else(|| p.stem().to_string(), |r| r.title.clone())
 }
 
-/// Types the caller asked for (`None`: all). `"untyped"` stands for plain links.
 fn wanted(a: &Value) -> Option<HashSet<String>> {
     let v: HashSet<String> =
         list(a, "type").iter().map(|t| quire_app::markdown::fields::normalize_key(t)).filter(|t| !t.is_empty()).collect();
@@ -116,7 +107,6 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let types = wanted(a);
     let keep = |t: Option<&str>| types.as_ref().is_none_or(|w| w.contains(t.unwrap_or("untyped")));
     let ix = cx.index.read();
-    // Made now: `shown` runs under the index's read lock below.
     cx.visibility_in(&ix);
     let rel = ix.relations();
     let mut rows: Vec<Value> = Vec::new();
@@ -133,7 +123,6 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         for e in rel.of(&p).iter().filter(|e| e.visible(&|q| shown(cx, q))) {
             push(&mut rows, false, Some(&e.field), e.hier, e.implied, &e.to);
         }
-        // Plain links out.
         for o in ix.graph().outgoing(&p) {
             let plain = ix.backlinks(o).iter().any(|b| b.from == p && b.link.field.is_none());
             if plain {
@@ -147,7 +136,6 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
             push(&mut rows, true, b.link.field.as_deref(), hier, false, &b.from);
         }
     }
-    // By direction, path and type: the cursor's key.
     let key = |r: &Value| {
         format!(
             "{}\u{0}{}\u{0}{}",
@@ -162,16 +150,15 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let Some(page) = crate::bounds::keyset(&rows, key, Value::clone, a, &fingerprint, limit, budget) else {
         return super::read::stale_cursor(&fingerprint);
     };
-    // Types in notes the caller may see (a hidden note's field names stay hidden too).
-    let mut all_types: Vec<String> = Vec::new();
+    let mut types_in_visible_notes: Vec<String> = Vec::new();
     for r in ix.records().filter(|r| cx.visibility_in(&ix).allows_with_tags(&r.path, &r.tags)) {
         for f in r.links.iter().filter_map(|l| l.field.as_ref()) {
-            if !all_types.contains(f) {
-                all_types.push(f.clone());
+            if !types_in_visible_notes.contains(f) {
+                types_in_visible_notes.push(f.clone());
             }
         }
     }
-    all_types.sort();
+    types_in_visible_notes.sort();
     let mut text = format!("Links of {p} ({}):\n", page.total);
     for r in &page.items {
         let arrow = if r["direction"] == "in" { "←" } else { "→" };
@@ -183,18 +170,14 @@ fn links(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         write!(text, "… {} more; call links again with cursor=\"{c}\"", page.more()).expect("a String takes any text");
     }
     let notes = page.items.iter().filter_map(|r| r["path"].as_str()).map(|q| note_link(&NotePath::new(q))).collect();
-    let st = json!({"path": p, "links": page.items, "types": all_types, "total": page.total, "truncated": page.truncated, "next_cursor": page.next_cursor});
+    let st = json!({"path": p, "links": page.items, "types": types_in_visible_notes, "total": page.total, "truncated": page.truncated, "next_cursor": page.next_cursor});
     ToolOutput::ok(text.trim_end().to_string(), st).with_links(notes)
 }
 
-/// Whether the caller may see `q`, a note the index's links reached: the
-/// call's [`ToolCx::visibility`], made before the index was read for the walk.
 fn shown(cx: &ToolCx<'_>, q: &NotePath) -> bool {
     cx.visibility().allows(q)
 }
 
-/// Notes reached from `start` along `h`, through visible notes only: the first `limit` of them,
-/// and how many there are.
 fn walk(cx: &ToolCx<'_>, ix: &Index, start: &NotePath, h: Hier, depth: usize, limit: usize) -> (Vec<Value>, usize) {
     let rel = ix.relations();
     let mut seen: HashSet<NotePath> = HashSet::from([start.clone()]);
@@ -219,7 +202,6 @@ fn walk(cx: &ToolCx<'_>, ix: &Index, start: &NotePath, h: Hier, depth: usize, li
     (out, total)
 }
 
-/// The first rows of `rows` that fit in `budget` tokens (at least one), and the tokens they take.
 fn fit_rows(rows: &mut Vec<Value>, budget: usize) -> usize {
     let texts: Vec<String> = rows.iter().map(Value::to_string).collect();
     let n = crate::bounds::fit(texts.iter().map(String::as_str), budget);
@@ -227,9 +209,6 @@ fn fit_rows(rows: &mut Vec<Value>, budget: usize) -> usize {
     texts.iter().take(n).map(|t| crate::bounds::est_tokens(t) + 1).sum()
 }
 
-/// Siblings of `p` the caller may know about: its explicit `same` links, then the
-/// other children of its *visible* parents. Two notes that share only a parent the
-/// caller can't see aren't reported as siblings (that would reveal the parent).
 fn visible_siblings(cx: &ToolCx<'_>, rel: &Relations, p: &NotePath) -> Vec<NotePath> {
     let mut v: Vec<NotePath> = rel.related_where(p, Hier::Same, &|q| shown(cx, q)).into_iter().cloned().collect();
     for parent in rel.related_where(p, Hier::Up, &|q| shown(cx, q)) {
@@ -244,8 +223,6 @@ fn visible_siblings(cx: &ToolCx<'_>, rel: &Relations, p: &NotePath) -> Vec<NoteP
     v
 }
 
-/// The note before or after `p`: its explicit `prev`/`next` link, else its neighbour
-/// by name under its first visible parent (hidden notes aren't counted).
 fn visible_step(cx: &ToolCx<'_>, rel: &Relations, p: &NotePath, forward: bool) -> Option<NotePath> {
     let h = if forward { Hier::Next } else { Hier::Prev };
     if let Some(n) = rel.related_where(p, h, &|q| shown(cx, q)).first() {
@@ -269,7 +246,6 @@ fn hierarchy(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let include = list(a, "include");
     let want = |k: &str| include.is_empty() || include.iter().any(|i| i == k);
     let ix = cx.index.read();
-    // Made now: `shown` runs under the index's read lock below.
     cx.visibility_in(&ix);
     let rel = ix.relations();
     let mut st = json!({"path": p, "title": title(&ix, &p)});
@@ -304,8 +280,7 @@ fn hierarchy(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         st["next"] = json!(step(true));
     }
     if want("trails") {
-        // Only paths every note of which the caller may see.
-        let trails: Vec<Vec<NotePath>> = rel.trails_where(&p, 8, 32, &|q| shown(cx, q));
+        let trails: Vec<Vec<NotePath>> = rel.trails_where(&p, MAX_TRAIL_DEPTH, MAX_TRAILS, &|q| shown(cx, q));
         for t in &trails {
             writeln!(text, "trail: {}", t.iter().map(NotePath::stem).collect::<Vec<_>>().join(" › ")).expect("a String takes any text");
         }
@@ -325,7 +300,6 @@ fn add_link(cx: &ToolCx<'_>, ext: &CallExt<'_>, a: &Value) -> ToolOutput {
         Ok(p) => p,
         Err(e) => return e,
     };
-    // The target must be a note the caller may see (a hidden one reads as missing).
     let to = match existing(cx, &json!({"target": target}), "target") {
         Ok(p) => p,
         Err(e) => return e,

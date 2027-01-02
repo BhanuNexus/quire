@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Thinking timeline tab: claims on a time axis for a topic (`docs/design/0.9.md` §C.7).
-//!
-//! A topic is a tag, a note or words; each claim found in
-//! the notes' saved versions sits on a vertical axis by day: ● when it
-//! appeared, ○ when it was taken out, ⚡ when another note contradicted it.
-//! Clicking a claim opens its note there. A Preview: claims come from the
-//! AI model's cache where it has seen the text, else from sentences
-//! ("approximate").
 
 use egui::{Color32, RichText, Sense, Stroke, Vec2};
 use quire_app::Workspace;
@@ -20,13 +12,11 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
-/// UI state kept between frames (in [`FeatureUi`]).
 #[derive(Default)]
 pub(crate) struct TimelineUi {
     focus: bool,
 }
 
-/// Whether the tab is offered.
 pub(crate) const fn available(ws: &Workspace) -> bool {
     ws.agent_store().is_some()
 }
@@ -66,13 +56,11 @@ fn start(ws: &mut Workspace, backfill: bool) {
     let Some(vault) = ws.vault().cloned() else { return };
     let model = if backfill { ws.trust_chat() } else { None };
     let cache_model = ws.trust_chat().map(|m| m.name().to_string());
-    // The state borrows the index only to pick the notes; the build runs on its own thread.
     let mut state = std::mem::take(&mut ws.features.trust.timeline);
     state.start(vault, ws.index(), topic, model, cache_model);
     ws.features.trust.timeline = state;
 }
 
-/// Where a claim's text is in its note, to open it there.
 fn find_in(ws: &Workspace, item: &Item) -> Option<usize> {
     let ix = ws.index().read();
     let src = ix.source(&item.path)?;

@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The 0.9 read tools (`docs/design/0.9.md` §4.2, rows 1–16).
-//!
-//! One file per tool, each holding its definition and its handler. `shared`
-//! holds what several of them use. [`tools_before_canvas`] lists them in the
-//! design's order, which the tool-list order test and the recorded MCP sessions
-//! rely on.
-//!
-//! Bounded by tokens, with cursors, versions, `quire://` links and trust
-//! labels. Notes in `deny` zones don't exist for agents: they are never
-//! listed, counted or read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -54,7 +44,6 @@ pub use shared::own_pending;
 pub(crate) use shared::stale as stale_cursor;
 use shared::{more_line, stale, window};
 
-/// The read tools, in the design's order (before the canvas tools).
 pub fn tools_before_canvas() -> Vec<Box<dyn Tool>> {
     vec![
         vault_info::register(),

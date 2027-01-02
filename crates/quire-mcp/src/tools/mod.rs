@@ -1,24 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The note tools (`docs/design/0.9.md` §2.5, §4.2): one registry shared by MCP, the agent
-//! panel and ACP, so every agent sees the same tools with the same limits.
-//!
-//! A tool is a [`ToolSpec`] (name, schema, annotations, what access it
-//! needs) and a `call` that returns a [`ToolOutput`]. The registry keeps
-//! tools in a fixed order ([`ToolRegistry::standard`]), never sorted at
-//! runtime; write tools are left out for clients without a write grant.
-//!
-//! Each module registers its tools in `standard()`, in its own line:
-//! the 0.9 read tools, `canvas`, the 0.9 write tools, the 0.12 links.
-//!
-//! The MCP server calls [`Tool::call_with`], which also passes what only a
-//! protocol session knows ([`CallExt`]: the served-version cache, whether
-//! the client can approve changes itself, the caller's grants). `call`
-//! works without it, with defaults that never widen access.
 
 pub mod canvas;
 pub mod common;
-// 0.12: typed links and hierarchy.
 pub mod links;
 pub mod read;
 pub mod write;
@@ -34,7 +18,6 @@ use serde_json::{Value, json};
 use crate::mrtr::Sealer;
 use crate::served::ServedCache;
 
-/// MCP tool annotations (hints for the client's UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Annotations {
     pub read_only: Option<bool>,
@@ -44,16 +27,11 @@ pub struct Annotations {
 }
 
 impl Annotations {
-    /// R: reads the vault only.
     pub const READ: Self = Self { read_only: Some(true), destructive: None, idempotent: None, open_world: Some(false) };
-    /// W: changes notes.
     pub const WRITE: Self = Self { read_only: Some(false), destructive: Some(true), idempotent: Some(false), open_world: Some(false) };
-    /// W, but doing it twice is the same as once (`set_properties`).
     pub const WRITE_IDEMPOTENT: Self =
         Self { read_only: Some(false), destructive: Some(true), idempotent: Some(true), open_world: Some(false) };
-    /// C: only creates.
     pub const CREATE: Self = Self { read_only: Some(false), destructive: Some(false), idempotent: Some(false), open_world: Some(false) };
-    /// N + C: fetches from the web and creates a note.
     pub const NETWORK_CREATE: Self =
         Self { read_only: Some(false), destructive: Some(false), idempotent: Some(false), open_world: Some(true) };
 
@@ -73,15 +51,11 @@ impl Annotations {
     }
 }
 
-/// What a tool needs to be offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
-    /// Needs a write grant (`--allow-write`, `notes:propose`).
     Write,
-    /// Spends the user's AI provider (`notes:ask`).
     Ask,
-    /// Reaches the network (URL capture); also needs a write grant.
     Network,
 }
 
@@ -96,7 +70,6 @@ pub struct ToolSpec {
     pub access: Access,
 }
 
-/// A `resource_link` content item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceLink {
     pub uri: String,
@@ -106,26 +79,12 @@ pub struct ResourceLink {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutput {
-    Ok {
-        text: String,
-        structured: Value,
-        links: Vec<ResourceLink>,
-    },
-    /// `code` is a stable error code (`not_found`, `version_conflict`…).
-    Err {
-        code: &'static str,
-        message: String,
-        structured: Value,
-    },
-    /// Ask the client first (MRTR, `docs/design/0.9.md` §4.5).
-    InputRequired {
-        requests: Value,
-        state: String,
-    },
+    Ok { text: String, structured: Value, links: Vec<ResourceLink> },
+    Err { code: &'static str, message: String, structured: Value },
+    InputRequired { requests: Value, state: String },
 }
 
 impl ToolOutput {
-    /// Plain text, no structured content.
     pub fn text(s: impl Into<String>) -> Self {
         Self::Ok { text: s.into(), structured: Value::Null, links: Vec::new() }
     }
@@ -134,7 +93,6 @@ impl ToolOutput {
         Self::Err { code, message: message.into(), structured: Value::Null }
     }
 
-    /// Text plus structured content.
     pub fn ok(text: impl Into<String>, structured: Value) -> Self {
         Self::Ok { text: text.into(), structured, links: Vec::new() }
     }
@@ -152,22 +110,14 @@ impl ToolOutput {
     }
 }
 
-/// What a tool call may use. One per call.
 pub struct ToolCx<'a> {
     pub vault: &'a Vault,
     pub index: &'a IndexService,
     pub agent: &'a AgentStore,
-    /// Who is calling (`mcp:claude-code`, `panel:anthropic`).
     pub actor: &'a Actor,
     pub cancel: &'a CancelFlag,
-    /// The caller may write (subject to policy).
     pub allow_write: bool,
-    /// Which indexed notes the caller may read, made on first use and kept
-    /// for the rest of the call ([`Self::visibility`]).
     visibility: OnceLock<Arc<Visibility>>,
-    /// With an index shared across vaults: the vault binding the call began
-    /// under ([`IndexService::bound_to`]). The call's own index updates
-    /// apply only while it holds ([`Self::upsert`]).
     epoch: Option<u64>,
 }
 
@@ -183,35 +133,20 @@ impl<'a> ToolCx<'a> {
         Self { vault, index, agent, actor, cancel, allow_write, visibility: OnceLock::new(), epoch: None }
     }
 
-    /// The vault binding this call began under, for an index shared across
-    /// vaults (the in-app server, the agent panel).
     #[must_use]
     pub const fn with_epoch(mut self, epoch: Option<u64>) -> Self {
         self.epoch = epoch;
         self
     }
 
-    /// Index a note this call wrote, unless the index holds another vault by
-    /// the time the update's turn comes (the file went to this call's vault,
-    /// whose next load reads it).
     pub fn upsert(&self, path: NotePath, source: String) {
         self.index.upsert_bound(path, source, self.epoch);
     }
 
-    /// Take a note out of the index (see [`Self::upsert`]).
     pub fn remove(&self, path: NotePath) {
         self.index.remove_bound(path, self.epoch);
     }
 
-    /// Which indexed notes the caller may read, for this call: the rules of
-    /// its policy and grant, and the locked folders as they are now (checked
-    /// once per folder, so a lock made by another process applies to the next
-    /// call). For paths that came out of the index or the vault listing only:
-    /// a path an agent named goes through [`common::existing`] or the store's
-    /// guard.
-    ///
-    /// Takes the index's read lock the first time; inside a closure that runs
-    /// under that lock, use [`Self::visibility_in`] taken before.
     pub fn visibility(&self) -> &Arc<Visibility> {
         if let Some(v) = self.visibility.get() {
             return v;
@@ -220,36 +155,28 @@ impl<'a> ToolCx<'a> {
         self.visibility_in(&ix)
     }
 
-    /// [`Self::visibility`] with the index already read.
     pub fn visibility_in(&self, ix: &Index) -> &Arc<Visibility> {
         self.visibility.get_or_init(|| {
             let mut folders: Vec<&str> = ix.records().filter_map(|r| r.path.as_str().rsplit_once('/').map(|(f, _)| f)).collect();
             folders.sort_unstable();
             folders.dedup();
             let vis = self.agent.visibility(self.actor, folders);
-            // A client with a tag allow list is judged by the index's tags (`docs/design/0.14-agent-tools.md` §3.5).
             let vis = if vis.needs_tags() { vis.with_tags(ix.records().map(|r| (r.path.clone(), r.tags.clone())).collect()) } else { vis };
             Arc::new(vis)
         })
     }
 }
 
-/// What a caller was granted, beyond the vault's policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grant {
-    /// Write tools (proposals or direct writes, per policy).
     pub write: bool,
-    /// `ask` in `model` mode may spend the user's AI provider.
     pub ask: bool,
-    /// `capture_url` may fetch web pages.
     pub network: bool,
 }
 
 impl Grant {
     pub const READ: Self = Self { write: false, ask: false, network: false };
 
-    /// stdio: `--allow-write` grants writing and capture; asking the provider
-    /// is the user's own configuration, so it's allowed.
     pub const fn stdio(allow_write: bool) -> Self {
         Self { write: allow_write, ask: true, network: allow_write }
     }
@@ -264,31 +191,21 @@ impl Grant {
     }
 }
 
-/// What only the protocol session knows, for one call.
 pub struct CallExt<'a> {
     pub served: &'a ServedCache,
     pub grant: Grant,
-    /// The client declared `elicitation` and the policy lets it approve changes.
     pub approve_in_client: bool,
-    /// The retry of an `input_required` result: `inputResponses` and `requestState`.
     pub input_responses: Option<&'a Value>,
     pub request_state: Option<&'a str>,
     pub sealer: Option<&'a Sealer>,
-    /// The user's AI provider, for `ask` in `model` mode.
     pub chat: Option<Arc<dyn ChatModel>>,
-    /// URL capture may fetch private and loopback addresses (tests, intranets).
     pub allow_private_urls: bool,
-    /// The protocol method (`tools/call`), bound into MRTR states.
     pub method: &'a str,
-    /// This device's folder for the vault (`<config>/vaults/<key>/`): approvals.
     pub state_dir: Option<&'a std::path::Path>,
-    /// `(done, total)` while the server is still reading the vault's PDFs
-    /// at start-up: `search` says its PDF hits may be incomplete.
     pub pdf_indexing: Option<(usize, usize)>,
 }
 
 impl<'a> CallExt<'a> {
-    /// Defaults for callers without a protocol session (the panel, ACP).
     pub const fn basic(served: &'a ServedCache, allow_write: bool) -> Self {
         Self {
             served,
@@ -310,14 +227,12 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> &ToolSpec;
     fn call(&self, cx: &ToolCx<'_>, args: &Value) -> ToolOutput;
 
-    /// Call with the session's extras. Tools that don't need them use `call`.
     fn call_with(&self, cx: &ToolCx<'_>, ext: &CallExt<'_>, args: &Value) -> ToolOutput {
         let _ = ext;
         self.call(cx, args)
     }
 }
 
-/// A tool made of a spec and a function.
 pub struct FnTool {
     pub spec: ToolSpec,
     pub run: fn(&ToolCx<'_>, &Value) -> ToolOutput,
@@ -333,7 +248,6 @@ impl Tool for FnTool {
     }
 }
 
-/// A tool whose function also takes the session's extras.
 pub struct ExtTool {
     pub spec: ToolSpec,
     pub run: fn(&ToolCx<'_>, &CallExt<'_>, &Value) -> ToolOutput,
@@ -354,65 +268,56 @@ impl Tool for ExtTool {
     }
 }
 
-/// `{"type": "object", "properties": …, "required": […]}`.
 pub fn schema(props: &Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-/// The 0.8 tool names removed in 0.14 (`docs/design/0.14-agent-tools.md` §3.4).
-///
-/// Each is the old name, the tool to use instead, and what differs. Nothing lists these;
-/// a call to one gets [`removed_tool`]'s answer, over MCP and in the agent panel.
-pub const REMOVED_TOOLS: &[(&str, &str, &str)] = &[
-    ("search_notes", "search", "ranks sections, not notes; each hit has a line range for `view`"),
-    ("read_note", "view", "takes `path`; long notes come in pages (`max_tokens`, `cursor`)"),
-    ("list_notes", "list", "`folder`, `tags`, `where`, `sort`, `limit`, `cursor`"),
-    ("backlinks", "neighbors", "with `direction: \"in\"`; each edge has the linking line as `context` (or use `links`)"),
-    ("ask_notes", "ask", ""),
-    ("list_tags", "tags", ""),
-    ("create_note", "create", "`path` is `folder/title.md`; it refuses to overwrite"),
-    ("append_to_note", "append", ""),
-    ("replace_in_note", "str_replace", "with `all: true` to replace every occurrence; there is no regex form"),
+pub struct RemovedTool {
+    pub old: &'static str,
+    pub use_instead: &'static str,
+}
+
+pub const REMOVED_TOOLS: &[RemovedTool] = &[
+    RemovedTool { old: "search_notes", use_instead: "search" },
+    RemovedTool { old: "read_note", use_instead: "view" },
+    RemovedTool { old: "list_notes", use_instead: "list" },
+    RemovedTool { old: "backlinks", use_instead: "neighbors" },
+    RemovedTool { old: "ask_notes", use_instead: "ask" },
+    RemovedTool { old: "list_tags", use_instead: "tags" },
+    RemovedTool { old: "create_note", use_instead: "create" },
+    RemovedTool { old: "append_to_note", use_instead: "append" },
+    RemovedTool { old: "replace_in_note", use_instead: "str_replace" },
 ];
 
-/// The answer to a call for a removed 0.8 name: `not_found`, naming the tool to use instead.
 pub fn removed_tool(name: &str) -> Option<ToolOutput> {
-    let (old, new, _) = REMOVED_TOOLS.iter().find(|(old, ..)| *old == name)?;
+    let RemovedTool { old, use_instead } = REMOVED_TOOLS.iter().find(|t| t.old == name)?;
     Some(ToolOutput::Err {
         code: "not_found",
         message: format!(
-            "No tool called “{old}”: it was removed in Quire 0.14. Use `{new}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
+            "No tool called “{old}”: it was removed in Quire 0.14. Use `{use_instead}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
         ),
-        structured: json!({ "removed": old, "use": new }),
+        structured: json!({ "removed": old, "use": use_instead }),
     })
 }
 
-/// Every tool, in the order clients see them.
 pub struct ToolRegistry {
     tools: Vec<Box<dyn Tool>>,
 }
 
 impl ToolRegistry {
-    /// The tools Quire offers, in their fixed order.
     pub fn standard() -> Self {
         let mut tools: Vec<Box<dyn Tool>> = Vec::new();
-        // ---- the 0.9 read tools, in the table's order.
         tools.extend(read::tools_before_canvas());
-        // ---- canvas
         tools.extend(canvas::tools());
-        // ---- the 0.9 write tools, after the canvas tools (`docs/design/0.9.md` §4.2).
         tools.extend(write::tools());
-        // ---- 0.12 typed links
         tools.extend(links::tools());
         Self { tools }
     }
 
-    /// Tools offered to a caller: write tools only with a write grant.
     pub fn offered(&self, allow_write: bool) -> impl Iterator<Item = &dyn Tool> {
         self.offered_for(Grant::stdio(allow_write))
     }
 
-    /// Tools offered to a caller with `grant`.
     pub fn offered_for(&self, grant: Grant) -> impl Iterator<Item = &dyn Tool> {
         self.tools.iter().map(AsRef::as_ref).filter(move |t| grant.allows(t.spec().access))
     }
@@ -421,7 +326,6 @@ impl ToolRegistry {
         self.tools.iter().map(AsRef::as_ref).find(|t| t.spec().name == name)
     }
 
-    /// Every tool, whatever the grant.
     pub fn all(&self) -> impl Iterator<Item = &dyn Tool> {
         self.tools.iter().map(AsRef::as_ref)
     }

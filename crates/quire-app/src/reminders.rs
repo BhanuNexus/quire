@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Task reminders while Quire runs (`docs/design/0.9.md` §E.2).
-//!
-//! The schedule is rebuilt from the index when it changes. A reminder that
-//! comes due shows in the app (a notice and the Agenda) and, where the
-//! system allows, as a desktop notification with "Open" and "Snooze 10
-//! min". Snoozes are kept on this device for the session. Reminders missed
-//! in the last week while Quire was closed are listed once at start.
-//!
-//! Kept in `ws.features.tasks.reminders`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,18 +10,15 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// How long "Snooze" waits.
 pub const SNOOZE_MINUTES: i64 = 10;
+const SPREADS_OVER_BOTH_HALVES: u64 = 0x0001_0000_0001;
 
-/// A reminder that came due this session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fired {
     pub reminder: Reminder,
-    /// When it showed (it may have been snoozed first).
     pub at: DateTime,
 }
 
-/// What the person did with a desktop notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Reply {
     Open(String),
@@ -40,53 +28,43 @@ enum Reply {
 #[derive(Debug)]
 pub struct RemindersState {
     pub schedule: Vec<Reminder>,
-    version: Option<u64>,
-    /// Up to when reminders have been fired.
+    schedule_version: Option<u64>,
     checked: Option<DateTime>,
-    /// Shown this session, newest last.
     pub fired: Vec<Fired>,
-    /// Missed while Quire was closed (listed once at start).
     pub missed: Vec<Reminder>,
-    missed_done: bool,
+    missed_listed: bool,
     snoozed: HashMap<String, (DateTime, Reminder)>,
     pub dismissed: HashSet<String>,
     replies: (Sender<Reply>, Receiver<Reply>),
-    /// 0.12: reminders of notes in unlocked folders seen this session
-    /// (memory only; never in the fired list on disk).
-    locked_seen: HashSet<String>,
-    /// 0.12: reminders of locked notes already shown this session (fired, or
-    /// listed as missed), by note and time only: not the task's words, and
-    /// they survive lock and unlock and edits to the task's text. Memory only.
-    locked_done: HashSet<String>,
+    locked_keys_seen: HashSet<String>,
+    locked_shown: HashSet<String>,
 }
 
 impl Default for RemindersState {
     fn default() -> Self {
         Self {
             schedule: Vec::new(),
-            version: None,
+            schedule_version: None,
             checked: None,
             fired: Vec::new(),
             missed: Vec::new(),
-            missed_done: false,
+            missed_listed: false,
             snoozed: HashMap::new(),
             dismissed: HashSet::new(),
             replies: unbounded(),
-            locked_seen: HashSet::new(),
-            locked_done: HashSet::new(),
+            locked_keys_seen: HashSet::new(),
+            locked_shown: HashSet::new(),
         }
     }
 }
 
 impl RemindersState {
-    /// The next time something is due (a reminder or a snooze ending).
     pub fn next_due(&self, now: DateTime) -> Option<DateTime> {
         let next = reminders::next_after(&self.schedule, now).map(|r| r.at);
         let snooze = self.snoozed.values().map(|(t, _)| *t).filter(|t| *t > now).min();
         next.into_iter().chain(snooze).min()
     }
 
-    /// Reminders shown this session or missed, not yet dismissed, newest first.
     pub fn active(&self) -> Vec<&Reminder> {
         let mut v: Vec<&Reminder> =
             self.fired.iter().map(|f| &f.reminder).chain(&self.missed).filter(|r| !self.dismissed.contains(&r.key())).collect();
@@ -95,22 +73,17 @@ impl RemindersState {
         v
     }
 
-    /// Reminders count as checked up to `at` (tests: time passes).
     #[cfg(test)]
     pub(crate) const fn checked_for_test(&mut self, at: DateTime) {
         self.checked = Some(at);
     }
 
-    /// Which of `unlocked` (reminders of notes in unlocked folders now) came
-    /// due unseen: not seen before this unlock, and not already shown this
-    /// session. Remembers them all as seen.
-    fn take_new_locked(&mut self, unlocked: &[Reminder], now: DateTime) -> Vec<Reminder> {
-        let fresh: Vec<Reminder> = unlocked.iter().filter(|r| !self.locked_seen.contains(&r.key())).cloned().collect();
-        let new: Vec<Reminder> = fresh.iter().filter(|r| !self.locked_done.contains(&shown_key(r))).cloned().collect();
-        self.locked_seen.extend(fresh.iter().map(Reminder::key));
+    fn take_missed_while_locked(&mut self, unlocked: &[Reminder], now: DateTime) -> Vec<Reminder> {
+        let fresh: Vec<Reminder> = unlocked.iter().filter(|r| !self.locked_keys_seen.contains(&r.key())).cloned().collect();
+        let new: Vec<Reminder> = fresh.iter().filter(|r| !self.locked_shown.contains(&note_and_time(r))).cloned().collect();
+        self.locked_keys_seen.extend(fresh.iter().map(Reminder::key));
         let missed: Vec<Reminder> = reminders::missed(&new, now, None).into_iter().cloned().collect();
-        // What is listed now is shown; what isn't due yet fires later and is marked then.
-        self.locked_done.extend(missed.iter().map(shown_key));
+        self.locked_shown.extend(missed.iter().map(note_and_time));
         missed
     }
 
@@ -120,22 +93,14 @@ impl RemindersState {
     }
 }
 
-/// A locked reminder's identity for "already shown": its note and time.
-fn shown_key(r: &Reminder) -> String {
+fn note_and_time(r: &Reminder) -> String {
     format!("{}\u{1f}{}", r.path, dates::fmt_naive(r.at, "%Y-%m-%d %H:%M"))
 }
 
-/// Desktop notifications are off in tests and when `QUIRE_NO_NOTIFICATIONS` is set.
 fn desktop_allowed() -> bool {
     !cfg!(test) && std::env::var_os("QUIRE_NO_NOTIFICATIONS").is_none()
 }
 
-/// Show a desktop notification on its own thread (the system call can
-/// block); the answer comes back on `tx`.
-///
-/// `locked`: the task is in a locked folder. The system may keep its
-/// notifications on disk, so it gets only the note's name (visible on disk
-/// anyway), never the task's text.
 fn notify_desktop(r: &Reminder, tx: Sender<Reply>, locked: bool) {
     let note = r.path.trim_end_matches(".md").to_string();
     let (key, text) = (r.key(), if locked { "A reminder in a locked note".to_string() } else { r.text.clone() });
@@ -160,43 +125,35 @@ fn notify_desktop(r: &Reminder, tx: Sender<Reply>, locked: bool) {
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         {
-            // Actions need a reply channel these platforms don't give us
-            // here; the in-app notice carries Open and Snooze.
             let _ = (n.show(), tx, key);
         }
     });
 }
 
-/// Per-frame reminder work; true when something changed.
 pub(crate) fn tick(ws: &mut Workspace) -> bool {
     let now = dates::now_local().datetime();
     let mut changed = false;
     let version = ws.index.version();
     let ready = !ws.index.status().busy && version > 0;
-    // 0.12: tasks of notes in unlocked folders have reminders too, from the
-    // in-memory overlay; they leave the schedule when the folder locks.
-    let (_, overlay) = ws.notes_version();
-    let key = version.wrapping_mul(0x0001_0000_0001) ^ overlay.rotate_left(32);
-    if ws.features.tasks.reminders.version != Some(key) && ready {
+    let (_, unlocked_version) = ws.notes_version();
+    let key = version.wrapping_mul(SPREADS_OVER_BOTH_HALVES) ^ unlocked_version.rotate_left(32);
+    if ws.features.tasks.reminders.schedule_version != Some(key) && ready {
         let schedule = ws.with_notes(|ix| {
             let tasks: Vec<(String, quire_markdown::Task)> =
                 ix.records().flat_map(|r| r.tasks.iter().map(|t| (r.path.as_str().to_string(), t.clone()))).collect();
             reminders::schedule(tasks.iter().map(|(p, t)| (p.as_str(), t)))
         });
         forget_locked_reminders(ws);
-        let in_locked: Vec<Reminder> = schedule.iter().filter(|r| locked(ws, r)).cloned().collect();
+        let in_locked: Vec<Reminder> = schedule.iter().filter(|r| is_in_a_locked_folder(ws, r)).cloned().collect();
         let st = &mut ws.features.tasks.reminders;
         st.schedule = schedule;
-        st.version = Some(key);
-        // A folder was unlocked: its reminders missed in the last week (while it was
-        // locked, or Quire closed) are listed, once a session: never again after a
-        // lock and unlock, or an edit to the task's words.
-        let missed = st.take_new_locked(&in_locked, now);
-        if st.missed_done {
+        st.schedule_version = Some(key);
+        let missed = st.take_missed_while_locked(&in_locked, now);
+        if st.missed_listed {
             st.missed.extend(missed);
         }
-        if !st.missed_done {
-            st.missed_done = true;
+        if !st.missed_listed {
+            st.missed_listed = true;
             st.missed = reminders::missed(&st.schedule, now, None).into_iter().cloned().collect();
             st.checked = Some(now);
             let n = st.missed.len();
@@ -209,10 +166,9 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         }
         changed = true;
     }
-    if !ws.features.tasks.reminders.missed_done {
+    if !ws.features.tasks.reminders.missed_listed {
         return changed;
     }
-    // Replies from desktop notifications.
     while let Ok(reply) = ws.features.tasks.reminders.replies.1.try_recv() {
         changed = true;
         let find =
@@ -235,14 +191,8 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         return changed;
     }
     let root = ws.vault_root().map(std::path::Path::to_path_buf);
-    let st = &mut ws.features.tasks.reminders;
-    let due = reminders::due_in(&st.schedule, after, now).into_iter().cloned();
-    // 0.12: a reminder of a note in an unlocked folder never goes into the
-    // fired list on disk (it holds the task's text); `quire-cli remind`
-    // can't read such notes, so it never shows one either.
-    let (in_locked, plain): (Vec<Reminder>, Vec<Reminder>) =
-        due.partition(|r| ws.vault.as_ref().is_some_and(|v| v.locked_folder(&NotePath::new(&r.path)).is_some()));
-    // 0.10: `quire-cli remind` may have shown some already (and learns of these).
+    let due = reminders::due_in(&ws.features.tasks.reminders.schedule, after, now).into_iter().cloned();
+    let (in_locked, plain): (Vec<Reminder>, Vec<Reminder>) = due.partition(|r| is_in_a_locked_folder(ws, r));
     let mut due = crate::remind_bg::not_yet_shown(root.as_deref(), plain, now);
     due.extend(in_locked);
     let st = &mut ws.features.tasks.reminders;
@@ -254,16 +204,15 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
         }
     }
     st.checked = Some(now);
-    // Reminders of notes in locked folders fire only while the folder is unlocked.
-    due.retain(|r| !locked(ws, r) || ws.in_unlocked_folder(&NotePath::new(&r.path)));
+    due.retain(|r| !is_in_a_locked_folder(ws, r) || ws.in_unlocked_folder(&NotePath::new(&r.path)));
     if due.is_empty() {
         return changed;
     }
     let desktop = ws.settings.tasks.reminders && desktop_allowed();
     for r in due {
-        let in_locked = locked(ws, &r);
+        let in_locked = is_in_a_locked_folder(ws, &r);
         if in_locked {
-            ws.features.tasks.reminders.locked_done.insert(shown_key(&r));
+            ws.features.tasks.reminders.locked_shown.insert(note_and_time(&r));
         }
         ws.features.tasks.reminders.fired.push(Fired { reminder: r.clone(), at: now });
         ws.notify(NoticeLevel::Info, format!("Reminder: {} ({})", r.text, r.path.trim_end_matches(".md")));
@@ -274,15 +223,12 @@ pub(crate) fn tick(ws: &mut Workspace) -> bool {
     true
 }
 
-/// Whether `r` is a task of a note in a locked folder (unlocked or not).
-fn locked(ws: &Workspace, r: &Reminder) -> bool {
+fn is_in_a_locked_folder(ws: &Workspace, r: &Reminder) -> bool {
     ws.vault().is_some_and(|v| v.locked_folder(&NotePath::new(&r.path)).is_some())
 }
 
-/// Reminders of notes in folders that are locked now leave memory: shown,
-/// missed and snoozed ones (they hold the task's text).
 fn forget_locked_reminders(ws: &mut Workspace) {
-    let gone = |ws: &Workspace, r: &Reminder| locked(ws, r) && !ws.in_unlocked_folder(&NotePath::new(&r.path));
+    let gone = |ws: &Workspace, r: &Reminder| is_in_a_locked_folder(ws, r) && !ws.in_unlocked_folder(&NotePath::new(&r.path));
     let fired: Vec<bool> = ws.features.tasks.reminders.fired.iter().map(|f| gone(ws, &f.reminder)).collect();
     let missed: Vec<bool> = ws.features.tasks.reminders.missed.iter().map(|r| gone(ws, r)).collect();
     let snoozed: Vec<String> =
@@ -291,14 +237,14 @@ fn forget_locked_reminders(ws: &mut Workspace) {
         .features
         .tasks
         .reminders
-        .locked_seen
+        .locked_keys_seen
         .iter()
         .filter(|k| k.split('\u{1f}').next().is_none_or(|p| !ws.in_unlocked_folder(&NotePath::new(p))))
         .cloned()
         .collect();
     let st = &mut ws.features.tasks.reminders;
     for k in seen {
-        st.locked_seen.remove(&k);
+        st.locked_keys_seen.remove(&k);
     }
     let mut i = 0;
     st.fired.retain(|_| {
@@ -313,11 +259,10 @@ fn forget_locked_reminders(ws: &mut Workspace) {
     for k in snoozed {
         st.snoozed.remove(&k);
         st.dismissed.remove(&k);
-        st.locked_seen.remove(&k);
+        st.locked_keys_seen.remove(&k);
     }
 }
 
-/// Open the note of a reminder at its task.
 pub fn open_reminder(ws: &mut Workspace, r: &Reminder) {
     let path = NotePath::new(&r.path);
     if ws.open_note(&path).is_some() {
@@ -326,13 +271,11 @@ pub fn open_reminder(ws: &mut Workspace, r: &Reminder) {
 }
 
 impl Workspace {
-    /// Snooze a reminder for ten minutes.
     pub fn snooze_reminder(&mut self, r: &Reminder) {
         let now = dates::now_local().datetime();
         self.features.tasks.reminders.snooze(r, now);
     }
 
-    /// Hide a reminder from the Agenda's list.
     pub fn dismiss_reminder(&mut self, r: &Reminder) {
         self.features.tasks.reminders.dismissed.insert(r.key());
     }
@@ -357,7 +300,6 @@ mod tests {
         assert_eq!(st.schedule.len(), 2);
         assert_eq!(st.missed.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Call Bo"]);
         assert!(w.notices.iter().any(|n| n.text.contains("came due while Quire was closed")));
-        // Pretend time passed: everything up to now+2min is due.
         w.features.tasks.reminders.checked = Some(dates::plus_seconds_dt(dates::now_local().datetime(), -120));
         w.features.tasks.reminders.schedule[1].at = dates::plus_seconds_dt(dates::now_local().datetime(), -60);
         assert!(tick(&mut w));
@@ -369,28 +311,20 @@ mod tests {
         assert!(w.features.tasks.reminders.next_due(dates::now_local().datetime()).is_some());
     }
 
-    /// 0.12 review M8: a locked note's reminder that was shown is not listed as "came due
-    /// while Quire was closed" after its folder locks and unlocks, or after its text is edited.
     #[test]
     fn a_shown_locked_reminder_is_not_announced_again() {
         let at = reminders::parse_at("2026-11-10 09:00").unwrap();
         let now = reminders::parse_at("2026-11-10 12:00").unwrap();
         let r = Reminder { at, path: "Journal/Day.md".into(), offset: 6, text: "call the clinic".into() };
         let mut st = RemindersState::default();
-        // Unlocked for the first time: it came due while locked, so it is listed once.
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), vec![r.clone()]);
-        // Unlocked again: still seen, nothing new.
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&r), now), []);
-        // The folder locked: what it kept is dropped (as `forget_locked_reminders` does).
-        st.locked_seen.clear();
-        assert!(st.take_new_locked(std::slice::from_ref(&r), now).is_empty(), "not announced again after lock and unlock");
-        // The task's words changed (another key, same note and time): not again.
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&r), now), vec![r.clone()], "listed at the first unlock");
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&r), now), [], "listed once");
+        st.locked_keys_seen.clear();
+        assert!(st.take_missed_while_locked(std::slice::from_ref(&r), now).is_empty(), "not announced again after lock and unlock");
         let edited = Reminder { text: "call the clinic at noon".into(), offset: 9, ..r.clone() };
-        assert_eq!(st.take_new_locked(&[edited], now), []);
-        // A different time is a new reminder.
+        assert_eq!(st.take_missed_while_locked(&[edited], now), [], "other words, same note and time");
         let later = Reminder { at: reminders::parse_at("2026-11-10 10:00").unwrap(), ..r };
-        assert_eq!(st.take_new_locked(std::slice::from_ref(&later), now), vec![later]);
-        // Shown_key holds no words.
-        assert!(st.locked_done.iter().all(|k| !k.contains("clinic")));
+        assert_eq!(st.take_missed_while_locked(std::slice::from_ref(&later), now), vec![later], "another time is another reminder");
+        assert!(st.locked_shown.iter().all(|k| !k.contains("clinic")), "what survives locking holds no words of the task");
     }
 }

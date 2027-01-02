@@ -1,7 +1,7 @@
 # AGENTS.md: quire-assistant
 
 The in-app assistant: the agent panel's loop over Quire's tools (`runner.rs`), its saved conversations (`conversation.rs`),
-external agents over the Agent Client Protocol (`acp.rs`), "Ingest into wiki…" (`wiki.rs`), and every instruction Quire gives a
+external agents over the Agent Client Protocol (`acp/`), "Ingest into wiki…" (`wiki.rs`), and every instruction Quire gives a
 model (`prompts.rs`). Depends on: quire-base, quire-agent, quire-app, quire-mcp, quire-ai. Edition: both (P5).
 
 ## Invariants
@@ -55,3 +55,11 @@ model (`prompts.rs`). Depends on: quire-base, quire-agent, quire-app, quire-mcp,
 - `tests/acp.rs` runs its scripted agent over pipes and as a real process: the test binary, started again with
   `QUIRE_ACP_TEST_AGENT` set. libtest's own lines are not JSON-RPC and the client skips them.
 - `tests/panel_e2e.rs` talks to a loopback OpenAI-compatible server, which is why `quire-intel` is a dev-dependency.
+
+## External agents (`acp/`)
+- The agent is a program with the person's permissions: Quire controls only what it asks of Quire, so connecting one is opt-in, behind `WARNING`. [review only]
+- Reads and writes pass the store's path guard and policy; a write is submitted as `acp:<name>`, the same actor as its MCP calls. [test] `a_scripted_agent_over_pipes`
+- Untrusted notes reach it in a data block, and a block written back is unwrapped. [test] `untrusted_notes_are_fenced_and_links_are_resolved`
+- `execute`, `fetch`, `delete` and unknown kinds start on Deny; "Allow always" exists only for `read`, `search` and `think`, and an option Quire didn't offer is no answer. [test] `risky_kinds_never_get_allow_always_and_start_on_deny`
+- Terminals are not offered: Quire runs no command for an agent. [test] `a_scripted_agent_over_pipes`
+- On Windows `/etc/x` has a root but no drive, so `is_absolute` is false: check `has_root` too before taking a path as vault-relative. [review only]

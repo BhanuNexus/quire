@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hunk review in the editor (`docs/design/0.9.md` §7.3): the widget under each
-//! suggested change, the bar under a note's title when suggestions wait,
-//! and the review banner above the note (`registry::EDITOR_BANNERS`).
-//!
-//! The lines a hunk replaces are tinted and struck through by the editor
-//! (decorations from `quire_app::agent_state`); this file draws what goes
-//! under them: the agent's lines, **✓ Accept · × Reject · Edit**, the
-//! conflict warning, and the inline editor.
 
 use egui::{Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, RichText, Stroke};
 use quire_app::Workspace;
@@ -22,7 +14,6 @@ use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::panels::PanelOut;
 use crate::theme::Palette;
 
-/// Proposed text: the theme's `added` colour.
 pub(crate) const fn added(pal: &Palette) -> Color32 {
     pal.added
 }
@@ -39,12 +30,10 @@ fn act(gen_: u64, k: usize, a: HunkAct) -> ActionId {
     ActionId { owner: Owner::Agent, id: encode(gen_, k, a) }
 }
 
-/// A small text button with a hover hint (and its keys).
 fn tool_button(ui: &mut egui::Ui, label: &str, color: Color32, hint: &str) -> bool {
     ui.add(egui::Button::new(RichText::new(label).size(font::SMALL).color(color)).corner_radius(radius::CHIP)).on_hover_text(hint).clicked()
 }
 
-/// Draw the review widget `id` under a line. Returns its height and a clicked action.
 pub(crate) fn paint_widget(ui: &mut egui::Ui, ws: &Workspace, id: WidgetId, pal: &Palette) -> (f32, Option<ActionId>) {
     if id.id & 0xFFFF_0000 == TITLE_WIDGET && id.id >> 32 == 0 {
         return title_bar(ui, ws, id.id, pal);
@@ -57,7 +46,6 @@ pub(crate) fn paint_widget(ui: &mut egui::Ui, ws: &Workspace, id: WidgetId, pal:
     hunk_widget(ui, ws, r, gen_, k, pal)
 }
 
-/// The bar under a note's first line: an agent suggested changes here.
 fn title_bar(ui: &mut egui::Ui, ws: &Workspace, id: u64, pal: &Palette) -> (f32, Option<ActionId>) {
     let i = usize::try_from(id & 0xFFFF).unwrap_or(usize::MAX);
     let Some(p) = ws.features.agent.inbox.pending.get(i) else { return (0.0, None) };
@@ -81,7 +69,6 @@ fn title_bar(ui: &mut egui::Ui, ws: &Workspace, id: u64, pal: &Palette) -> (f32,
     (r.rect.height() + 10.0, clicked)
 }
 
-/// One hunk: the agent's lines and the toolbar (or the inline editor).
 fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, k: usize, pal: &Palette) -> (f32, Option<ActionId>) {
     let Some(h) = r.hunks.get(k) else { return (0.0, None) };
     let current = r.current == k;
@@ -159,8 +146,6 @@ fn hunk_widget(ui: &mut egui::Ui, ws: &Workspace, r: &ReviewSession, gen_: u64, 
     (resp.response.rect.height() + 8.0, clicked)
 }
 
-/// The inline editor: Enter accepts the edited text, Shift+Enter starts a
-/// new line, Escape cancels.
 fn edit_box(ui: &mut egui::Ui, r: &ReviewSession, gen_: u64, k: usize, size: f32, pal: &Palette, clicked: &mut Option<ActionId>) {
     let rows = r.edit_text.borrow().lines().count().clamp(1, 12);
     let te_id = egui::Id::unique(("quire-hunk-edit", gen_, k));
@@ -197,7 +182,6 @@ fn edit_box(ui: &mut egui::Ui, r: &ReviewSession, gen_: u64, k: usize, size: f32
     });
 }
 
-/// What one change of a proposal is, in words.
 pub(crate) fn change_words(c: &quire_app::agent::proposal::ProposalChange) -> String {
     let name = |p: Option<&quire_app::vault::NotePath>| p.map_or_else(String::new, |p| p.as_str().to_string());
     match c.op {
@@ -208,7 +192,6 @@ pub(crate) fn change_words(c: &quire_app::agent::proposal::ProposalChange) -> St
     }
 }
 
-/// The agent's reason, shown as plain text, never interpreted (P8).
 pub(crate) fn rationale(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
     if p.rationale.trim().is_empty() {
         return;
@@ -224,7 +207,6 @@ pub(crate) fn rationale(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
     });
 }
 
-/// The red chip on suggestions based on untrusted content.
 pub(crate) fn untrusted_chip(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
     let Some(src) = &p.untrusted_source else { return };
     let instructions = p.changes.iter().any(|c| {
@@ -240,11 +222,8 @@ pub(crate) fn untrusted_chip(ui: &mut egui::Ui, p: &Proposal, pal: &Palette) {
     });
 }
 
-/// Something to do with the workspace after drawing.
 type Later = Box<dyn FnOnce(&mut Workspace)>;
 
-/// Whether the review banner shows: a suggestion is under review in the
-/// note on screen (or only its new notes, renames and deletions are left).
 pub(crate) fn banner_available(ws: &Workspace) -> bool {
     let active = ws.active_doc().map(|a| a.id);
     ws.features.agent.review.as_ref().is_some_and(|r| match r.doc {
@@ -253,9 +232,6 @@ pub(crate) fn banner_available(ws: &Workspace) -> bool {
     })
 }
 
-/// The review banner above the note while a suggestion is under review:
-/// who and why, where you are, Accept all / Reject all / Done, and the
-/// suggestion's other changes (new notes, renames, deletions).
 pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::registry::FeatureUi, pal: &Palette) -> PanelOut {
     let out = PanelOut::default();
     let preview = &mut st.inbox.preview;
@@ -370,7 +346,6 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut crate::regi
     out
 }
 
-/// A new note's text, read-only.
 pub(crate) fn create_preview(ui: &mut egui::Ui, text: &str, pal: &Palette) {
     egui::Frame::NONE
         .fill(pal.bg)
@@ -385,7 +360,6 @@ pub(crate) fn create_preview(ui: &mut egui::Ui, text: &str, pal: &Palette) {
         });
 }
 
-/// How a group of suggestions is introduced: "Claude Code · 14:02".
 pub(crate) fn group_line(g: &inbox::Group<'_>) -> String {
     match g.device_id {
         Some(id) => {
@@ -400,9 +374,6 @@ pub(crate) fn group_line(g: &inbox::Group<'_>) -> String {
     }
 }
 
-/// Who suggested `p`: "Claude", or "Claude · on “home server”
-/// (self-reported name, device d_…)" when its agent ran on another device
-/// (shared review history; the name is what that device says it is).
 pub(crate) fn who(p: &Proposal) -> String {
     match p.origin() {
         Some((id, name)) => format!("{} · on {}", p.actor.label, quire_app::agent::device_label(id, name)),
@@ -410,7 +381,6 @@ pub(crate) fn who(p: &Proposal) -> String {
     }
 }
 
-/// "14:02" today, "Mon 14:02" this week, else the date.
 pub(crate) fn short_time(ms: i64) -> String {
     let Some(t) = dates::local_from_ms(ms) else { return String::new() };
     let days = dates::days_between(t.date(), dates::today());

@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Excalidraw drawings: pictures in exports (`![[Plan.excalidraw]]` becomes
-//! an SVG, 0.10), and (0.13) reading and saving them for the desktop's
-//! drawing editor, and the "New drawing" commands.
-//!
-//! The editor saves through [`save_drawing`]: written only over the text it
-//! last read (a change made elsewhere meanwhile is reported, never written
-//! over), encrypted in a locked folder, kept in version history, and a
-//! drawing note's `## Text Elements` reindexed for links and backlinks.
 
 use base64::Engine as _;
 use quire_base::dates;
@@ -16,7 +8,6 @@ use quire_vault::{NotePath, Vault};
 
 use crate::Workspace;
 
-/// Picture types a drawing may embed from the vault.
 const PICTURES: &[(&str, &str)] = &[
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -27,15 +18,11 @@ const PICTURES: &[(&str, &str)] = &[
     ("bmp", "image/bmp"),
 ];
 
-/// The picture type of `p` by its extension, if it is one a drawing may embed.
 pub fn picture_type(p: &str) -> Option<&'static str> {
     let ext = p.rsplit_once('.')?.1.to_ascii_lowercase();
     PICTURES.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
 }
 
-/// Where a drawing's `[[rel]]` may point, nearest first: next to the
-/// drawing, then each folder above it up to the vault (how Excalidraw
-/// finds `[[attachments/x.png]]`). Never outside the vault.
 pub fn candidates(drawing: &NotePath, rel: &str) -> Vec<NotePath> {
     let mut out = Vec::new();
     let mut folder = drawing.folder();
@@ -49,15 +36,6 @@ pub fn candidates(drawing: &NotePath, rel: &str) -> Vec<NotePath> {
     out
 }
 
-/// The file a drawing at `drawing` embeds as `[[rel]]`, if Quire may show it.
-///
-/// A vault path (0.10.1 security fix). It goes through the same
-/// check as every other file the app or a published site shows: a
-/// picture type, canonical (relative, no `..`, no drive or root, no
-/// control characters), outside hidden folders (`.quire`, `.trash`,
-/// `.git`…), and through symlinks it must stay inside the vault and
-/// outside hidden folders. `allow` is the caller's own rule (folders hidden
-/// from the web), asked for both the path as named and where it leads.
 pub fn embedded_file(vault: &Vault, drawing: &NotePath, rel: &str, allow: &dyn Fn(&NotePath) -> bool) -> Option<NotePath> {
     picture_type(rel)?;
     candidates(drawing, rel).into_iter().find_map(|p| {
@@ -66,8 +44,6 @@ pub fn embedded_file(vault: &Vault, drawing: &NotePath, rel: &str, allow: &dyn F
     })
 }
 
-/// [`embedded_file`] for a vault folder on disk (the desktop's picture
-/// loader, which has paths rather than a [`Vault`]). Returns the file.
 pub fn embedded_file_at(root: &std::path::Path, drawing: &NotePath, rel: &str) -> Option<std::path::PathBuf> {
     picture_type(rel)?;
     candidates(drawing, rel).into_iter().find_map(|p| {
@@ -77,13 +53,10 @@ pub fn embedded_file_at(root: &std::path::Path, drawing: &NotePath, rel: &str) -
     })
 }
 
-/// The drawing at `path` as SVG, with its pictures inside as `data:` URLs.
-/// `allow` is the caller's rule for files it may show ([`embedded_file`]).
 pub fn svg(vault: &Vault, path: &NotePath, allow: &dyn Fn(&NotePath) -> bool) -> Option<String> {
     let text = vault.read(path).ok()?;
     let scene = match excalidraw::parse(&text) {
         Ok(s) => s,
-        // Over the size limits: a picture that says so (0.10.1 security review #7).
         Err(e) if e == excalidraw::TOO_LARGE => return Some(notice_svg("Drawing too large to show")),
         Err(_) => return None,
     };
@@ -101,27 +74,17 @@ pub fn svg(vault: &Vault, path: &NotePath, allow: &dyn Fn(&NotePath) -> bool) ->
     Some(excalidraw::to_svg(&scene, &href))
 }
 
-// ---------------------------------------------------------------- editing (0.13)
-
-/// What [`save_drawing`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Saved {
-    /// Written; the new text on disk.
     Written,
-    /// The file changed elsewhere since `base` was read: not written. Its
-    /// text now (`None`: it is gone).
     ChangedElsewhere(Option<String>),
-    /// It couldn't be written (a locked folder that is locked, a disk error).
     Failed(String),
 }
 
-/// Read a drawing to edit: a plain file, or (0.13) one in an unlocked
-/// locked folder, decrypted in memory.
 pub fn read_drawing(ws: &Workspace, path: &NotePath) -> Result<String, String> {
     read_drawing_in(ws.vault().ok_or("No vault is open")?, path)
 }
 
-/// [`read_drawing`] from `vault`, the one an editor was opened from.
 pub fn read_drawing_in(vault: &Vault, path: &NotePath) -> Result<String, String> {
     vault.read(path).map_err(|e| match e {
         quire_vault::VaultError::Locked(_) => "This drawing is in a locked folder: unlock the folder to edit it.".to_string(),
@@ -129,25 +92,15 @@ pub fn read_drawing_in(vault: &Vault, path: &NotePath) -> Result<String, String>
     })
 }
 
-/// Save a drawing the editor changed, only over `base`.
-///
-/// `base` is the text the editor last read or wrote. The write goes through
-/// the vault's checked write (encrypted in a locked folder), with version
-/// history; a drawing note is reindexed.
 pub fn save_drawing(ws: &Workspace, path: &NotePath, base: &str, text: &str) -> Saved {
     let Some(vault) = ws.vault().cloned() else { return Saved::Failed("No vault is open".into()) };
     save_drawing_in(ws, &vault, path, base, text)
 }
 
-/// Keep `theirs`, the version of `path` that changed elsewhere, in version
-/// history (in `vault`, which may not be the open one: a surface saves into
-/// the vault it was opened from).
 pub fn keep_their_version(ws: &Workspace, vault: &Vault, path: &NotePath, theirs: &str) {
     ws.history.keep(vault, path, theirs, crate::history_ops::now_ms(), true);
 }
 
-/// [`save_drawing`] into `vault`, which the editor was opened from, whatever
-/// vault is open now: a surface never writes into another vault.
 pub fn save_drawing_in(ws: &Workspace, vault: &Vault, path: &NotePath, base: &str, text: &str) -> Saved {
     let vault = vault.clone();
     let now = crate::history_ops::now_ms();
@@ -155,7 +108,6 @@ pub fn save_drawing_in(ws: &Workspace, vault: &Vault, path: &NotePath, base: &st
     let written = if exists { vault.write_if(path, Some(base), text) } else { vault.write(path, text).map(|()| true) };
     match written {
         Ok(true) => {
-            // The version before the first edit, then this one.
             ws.history.keep_first(&vault, path, base, now - 1);
             ws.history.keep(&vault, path, text, now, false);
             if path.is_markdown() {
@@ -167,7 +119,6 @@ pub fn save_drawing_in(ws: &Workspace, vault: &Vault, path: &NotePath, base: &st
         Ok(false) => {
             let theirs = vault.read(path).ok();
             if let Some(t) = &theirs {
-                // Their version is a version too.
                 ws.history.keep(&vault, path, t, now, true);
             }
             Saved::ChangedElsewhere(theirs)
@@ -177,8 +128,6 @@ pub fn save_drawing_in(ws: &Workspace, vault: &Vault, path: &NotePath, base: &st
     }
 }
 
-/// A drawing's name without its extension, and the extension
-/// (`.excalidraw.md`, `.excalidraw.json`, `.excalidraw`).
 pub fn split_name(path: &NotePath) -> (&str, &str) {
     let name = path.file_name();
     let lower = name.to_ascii_lowercase();
@@ -186,12 +135,10 @@ pub fn split_name(path: &NotePath) -> (&str, &str) {
     name.split_at(name.len() - n)
 }
 
-/// A free path for a copy of a drawing (`Plan (changed elsewhere).excalidraw.md`).
 pub fn copy_path(ws: &Workspace, path: &NotePath, what: &str) -> Option<NotePath> {
     copy_path_in(ws.vault()?, path, what)
 }
 
-/// [`copy_path`] in `vault`, the one an editor was opened from.
 pub fn copy_path_in(vault: &Vault, path: &NotePath, what: &str) -> Option<NotePath> {
     let (stem, ext) = split_name(path);
     (1..1000)
@@ -202,11 +149,6 @@ pub fn copy_path_in(vault: &Vault, path: &NotePath, what: &str) -> Option<NotePa
         .find(|p| !vault.exists(p))
 }
 
-/// Make an empty drawing note. Returns its path.
-///
-/// The Obsidian plugin's form, so Obsidian opens it too, named
-/// `Drawing YYYY-MM-DD HH.MM.SS` like the plugin's, in the active note's
-/// folder, or the vault's top folder.
 pub fn new_drawing(ws: &Workspace) -> Result<NotePath, String> {
     let vault = ws.vault().ok_or("No vault is open")?;
     let folder = ws.active_doc().and_then(|d| d.path.as_ref()).map_or_default(|p| p.folder().to_string());
@@ -222,8 +164,6 @@ pub fn new_drawing(ws: &Workspace) -> Result<NotePath, String> {
     Ok(path)
 }
 
-/// Make an empty drawing and embed it at the caret (`![[Drawing ….excalidraw]]`,
-/// as the plugin writes it). Returns its path.
 pub fn embed_new_drawing(ws: &mut Workspace) -> Result<NotePath, String> {
     ws.active_doc().and_then(|d| d.path.as_ref()).ok_or("Open a note first")?;
     let path = new_drawing(ws)?;
@@ -236,7 +176,6 @@ pub fn embed_new_drawing(ws: &mut Workspace) -> Result<NotePath, String> {
     Ok(path)
 }
 
-/// A small picture with a line of text, in place of a drawing.
 fn notice_svg(text: &str) -> String {
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"48\" viewBox=\"0 0 320 48\">\
@@ -245,7 +184,6 @@ fn notice_svg(text: &str) -> String {
     )
 }
 
-/// SVG as a `data:` URL for an `<img>`.
 pub fn data_url(svg: &str) -> String {
     format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
 }
@@ -269,7 +207,6 @@ mod tests {
         assert!(html.contains("<img src=\"data:image/svg+xml;base64,"), "{html}");
     }
 
-    /// The test drawing with its picture pointing at `target`.
     fn drawing_to(target: &str) -> String {
         include_str!("../../quire-canvas/testdata/excalidraw/Plain.excalidraw.md")
             .replace("[[attachments/dot.png]]", &format!("[[{target}]]"))
@@ -279,9 +216,6 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(s)
     }
 
-    /// 0.10.1 security review #1: every file a drawing embeds passes the
-    /// vault's path checks; hidden folders, `.quire`, symlinks out of the
-    /// vault and folders the caller hides are never read.
     #[test]
     fn drawing_embeds_pass_the_path_guard() {
         let dir = tempfile::tempdir().unwrap();
@@ -314,7 +248,6 @@ mod tests {
         ] {
             assert!(!svg_of(target, &all).contains(&b64(marker)), "{target} must not be embedded");
         }
-        // A folder the caller hides (the web's `--hide Journal`), any letter case.
         let no_journal = |p: &NotePath| !p.as_str().to_lowercase().starts_with("journal/");
         assert!(svg_of("attachments/dot.png", &no_journal).contains(&b64("VISIBLE-PICTURE")));
         assert!(!svg_of("Journal/diary.png", &no_journal).contains(&b64("TOPSECRET-JOURNAL")));
@@ -334,9 +267,6 @@ mod tests {
         }
     }
 
-    /// 0.13: the editor's save writes only over what it read, keeps
-    /// history, reindexes a drawing note's links, and refuses to overwrite
-    /// a change made elsewhere.
     #[test]
     fn saving_a_drawing_is_checked_and_kept_in_history() {
         let mut ws = Workspace::new(crate::Settings::default());
@@ -358,7 +288,6 @@ mod tests {
         assert!(back.iter().any(|b| b.from == p), "the drawing links to Note");
         ws.history.flush();
         assert!(ws.vault().unwrap().history(&p).len() >= 2, "the first version and this one");
-        // Changed elsewhere: not written over.
         ws.vault().unwrap().write(&p, "elsewhere").unwrap();
         assert_eq!(save_drawing(&ws, &p, &text, &text), Saved::ChangedElsewhere(Some("elsewhere".into())));
         assert_eq!(read_drawing(&ws, &p).unwrap(), "elsewhere");
@@ -366,7 +295,6 @@ mod tests {
             copy_path(&ws, &p, "changed elsewhere").unwrap().as_str(),
             p.as_str().replace(".excalidraw.md", " (changed elsewhere).excalidraw.md")
         );
-        // Embedding a new drawing writes the plugin's embed.
         let end = ws.active_doc().unwrap().buffer().len_chars();
         ws.active_doc_mut().unwrap().set_selection(quire_text::Selection::cursor(end));
         let q = embed_new_drawing(&mut ws).unwrap();
@@ -382,8 +310,6 @@ mod tests {
         assert!(s.contains("Drawing too large to show"), "{s}");
     }
 
-    /// Absolute and drive paths never leave the vault (parsing only: on
-    /// Windows `root.join("C:/…")` would replace the vault's folder).
     #[test]
     fn drawing_embeds_refuse_absolute_and_drive_paths() {
         let v = Vault::in_memory(&[("C:/Users/me/x.png", "X"), ("a/C:/x.png", "X")]);

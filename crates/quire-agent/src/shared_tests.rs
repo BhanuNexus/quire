@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Review across devices (0.10): an agent writes on a headless server, the
-//! person reviews on the desktop. Two in-memory vaults; `carry` does what
-//! the settings lane does with one device's files.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -41,9 +38,7 @@ fn agent() -> Actor {
     Actor::agent("oauth:claude.ai", "Claude", Via::McpHttp, "d_server")
 }
 
-/// The settings lane: `from`'s own files under `.quire/shared/agent/`
-/// become the same on `to` (added, changed, removed).
-fn carry(from: &Dev, to: &Dev) {
+fn sync_shared_files_of(from: &Dev, to: &Dev) {
     let id = &from.store.device().id;
     let (a, b) = (from.vault.storage(), to.vault.storage());
     let dev_file = NotePath::new(format!("{DEVICES_DIR}/{id}.json"));
@@ -64,12 +59,11 @@ fn carry(from: &Dev, to: &Dev) {
     }
 }
 
-/// Both devices publish, exchange and take in.
 fn exchange(x: &Dev, y: &Dev) {
     x.store.export_shared();
     y.store.export_shared();
-    carry(x, y);
-    carry(y, x);
+    sync_shared_files_of(x, y);
+    sync_shared_files_of(y, x);
     x.store.import_shared();
     y.store.import_shared();
 }
@@ -92,7 +86,6 @@ fn propose(s: &Dev, text: &str) -> ProposalId {
     id
 }
 
-/// What a proposal came to, wherever it is (waiting or archived).
 fn outcome(d: &Dev, id: &ProposalId) -> (ProposalStatus, Vec<Option<ChangeState>>) {
     let p = d.store.proposal(id).or_else(|| d.store.archived_proposals().into_iter().find(|p| &p.id == id)).unwrap();
     (p.status, p.changes.iter().map(|c| c.state).collect())
@@ -102,22 +95,18 @@ fn outcome(d: &Dev, id: &ProposalId) -> (ProposalStatus, Vec<Option<ChangeState>
 fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
-    // Shared state off: nothing leaves either device.
-    carry(&s, &d);
-    assert_eq!(d.store.proposals(&ProposalFilter::pending()), []);
-    // On: the desktop gets it, from the server.
+    sync_shared_files_of(&s, &d);
+    assert_eq!(d.store.proposals(&ProposalFilter::pending()), [], "nothing leaves a device that exports nothing");
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     let r = d.store.import_shared();
     assert_eq!(r.added, 1, "{r:?}");
     let pending = d.store.proposals(&ProposalFilter::pending());
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].from_device, Some(("d_server".into(), "home server".into())));
     assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"));
-    // Importing again changes nothing.
-    assert!(!d.store.import_shared().changed_anything());
+    assert!(!d.store.import_shared().changed_anything(), "importing again changes nothing");
 
-    // Review on the desktop: accept one hunk, reject the other.
     let path = NotePath::new("Launch.md");
     let hunks = d.store.review(&id, &path, NOTE).hunks;
     assert_eq!(hunks.len(), 2);
@@ -130,28 +119,23 @@ fn a_suggestion_made_on_the_server_is_reviewed_on_the_desktop() {
     d.store.decide_checked(&id, &path, &[decision(&left[0], HunkAction::Rejected)], &after, None).unwrap();
     assert_eq!(outcome(&d, &id).0, ProposalStatus::PartiallyApplied);
 
-    // The server learns it: resolved, and the note there untouched (it
-    // arrives by note sync; the decision itself never writes a note).
     d.store.export_shared();
-    carry(&d, &s);
+    sync_shared_files_of(&d, &s);
     let r = s.store.import_shared();
     assert_eq!((r.decided, r.settled), (1, 1), "{r:?}");
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     assert_eq!(read(&s, "Launch.md"), NOTE, "never applied by the import");
     assert_eq!(s.store.proposals(&ProposalFilter::pending()), []);
-    // Taking the decisions in again changes nothing.
-    assert!(!s.store.import_shared().changed_anything());
+    assert!(!s.store.import_shared().changed_anything(), "taking the decisions in again changes nothing");
 
-    // The rejection is kept as content on the server.
     let p = s.store.archived_proposals().into_iter().find(|p| p.id == id).unwrap();
     assert!(p.changes[0].decided.iter().any(|x| x.action == HunkAction::Rejected && x.new == ["bring snacks and water."]), "{p:?}");
 
-    // Each device's activity shows the other's events.
     let desk_log = d.store.log(&LedgerQuery::default());
     assert!(desk_log.iter().any(|e| e.op == Op::Propose && e.actor.device == "d_server"), "{desk_log:?}");
     s.store.export_shared();
     d.store.export_shared();
-    carry(&d, &s);
+    sync_shared_files_of(&d, &s);
     let srv_log = s.store.log(&LedgerQuery::default());
     assert!(srv_log.iter().any(|e| e.op == Op::Accept && e.actor.device == "d_desk"), "{srv_log:?}");
     assert!(srv_log.iter().all(|e| e.op != Op::Read));
@@ -165,8 +149,6 @@ fn both_devices_deciding_at_once_converge_and_apply_text_once() {
     let path = NotePath::new("Launch.md");
     let (hs, hd) = (s.store.review(&id, &path, NOTE).hunks, d.store.review(&id, &path, NOTE).hunks);
     assert_eq!(hs.iter().map(|h| &h.id).collect::<Vec<_>>(), hd.iter().map(|h| &h.id).collect::<Vec<_>>(), "same ids on both");
-    // At the same moment: the desktop accepts the first and rejects the
-    // second; the server (the CLI there) rejects the first and accepts the second.
     s.clock.advance(5_000);
     d.clock.advance(5_000);
     d.store.accept_in_file(&id, &path, &[decision(&hd[0], HunkAction::Accepted)], None).unwrap();
@@ -176,15 +158,12 @@ fn both_devices_deciding_at_once_converge_and_apply_text_once() {
     s.store.accept_in_file(&id, &path, &[decision(&s.store.review(&id, &path, NOTE).hunks[0], HunkAction::Accepted)], None).unwrap();
     exchange(&s, &d);
     exchange(&s, &d);
-    // Same outcome on both: each hunk was accepted somewhere, so its text is in the note.
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     assert_eq!(outcome(&s, &id), (ProposalStatus::Applied, vec![Some(ChangeState::Applied)]));
-    // The notes, merged by sync: each accepted line once.
     let merged = quire_text::merge::merge3(NOTE, &read(&d, "Launch.md"), &read(&s, "Launch.md"));
     assert!(merged.is_clean());
     assert_eq!(merged.text, AGENT);
 
-    // Both accept the same hunk at once: the same edit on both, taken once.
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     exchange(&s, &d);
@@ -195,8 +174,7 @@ fn both_devices_deciding_at_once_converge_and_apply_text_once() {
     exchange(&s, &d);
     assert_eq!(outcome(&s, &id), outcome(&d, &id));
     let merged = quire_text::merge::merge3(NOTE, &read(&d, "Launch.md"), &read(&s, "Launch.md"));
-    assert_eq!(merged.text.matches("and water").count(), 1, "{}", merged.text);
-    // And once the note has synced, nothing is left to review anywhere.
+    assert_eq!(merged.text.matches("and water").count(), 1, "taken once: {}", merged.text);
     for x in [&s, &d] {
         x.vault.write(&path, &merged.text).unwrap();
         assert!(x.store.review(&id, &path, &merged.text).hunks.iter().all(|h| !h.new_lines.concat().contains("water")));
@@ -215,9 +193,6 @@ fn a_rejection_on_the_desktop_holds_when_the_server_agent_rewrites_around_it() {
     exchange(&s, &d);
     let shown = |x: &Dev| -> Vec<String> { x.store.review(&id, &path, NOTE).hunks.iter().map(|h| h.new_lines.concat()).collect() };
     assert!(shown(&s).iter().all(|l| !l.contains("water")), "hidden on the server too: {:?}", shown(&s));
-    // The agent on the server, unaware, writes again: the rejected line
-    // reworded (case, spacing, a full stop), the line next to it rewritten
-    // (so both are one hunk), and more lines around.
     s.clock.advance(1_000);
     let again = "# Launch\nThe venue is booked for Friday evening.\nWe ship on Tuesday.\nbring  snacks and Water\nSee the checklist.\n";
     assert_eq!(propose(&s, again), id, "amends its proposal");
@@ -229,10 +204,9 @@ fn a_rejection_on_the_desktop_holds_when_the_server_agent_rewrites_around_it() {
     let desk = shown(&d);
     assert!(desk.iter().all(|l| !l.to_lowercase().contains("water")), "{desk:?}");
     assert!(desk.iter().any(|l| l.contains("evening")), "the new suggestion reaches the desktop: {desk:?}");
-    // Something different at the same place is asked about.
     s.clock.advance(1_000);
     propose(&s, "# Launch\nThe venue is booked for Friday evening.\nWe ship on Monday.\nBring a first-aid kit.\nSee the checklist.\n");
-    assert!(shown(&s).iter().any(|l| l.contains("first-aid")));
+    assert!(shown(&s).iter().any(|l| l.contains("first-aid")), "something else at the same place is asked about");
 }
 
 #[test]
@@ -243,19 +217,16 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
         run: Some(run.clone()),
         ..ChangeSet::one(Change::Edit { path: "wiki/Plan.md".into(), new_text: text.into() })
     };
-    // Two writes in one run between syncs: the desktop only ever sees the second.
     s.store.submit(&agent(), step("# Plan\nONE\ntwo\nthree\nfour\n")).unwrap();
     s.clock.advance(1_000);
     s.store.submit(&agent(), step("# Plan\nONE\ntwo\nTHREE\nfour\n")).unwrap();
     let synced = read(&s, "wiki/Plan.md");
     d.vault.write(&NotePath::new("wiki/Plan.md"), &synced).unwrap();
-    // The person then edits another line on the desktop.
     d.clock.advance(60_000);
     d.vault.write(&NotePath::new("wiki/Plan.md"), "# Plan\nONE\ntwo\nTHREE\nfour, mine\n").unwrap();
     assert!(d.vault.history(&NotePath::new("wiki/Plan.md")).is_empty(), "no local versions to undo from");
-    // Without the shared history the desktop can't undo it.
     let sel = RevertSelector { run: Some(run), ..RevertSelector::default() };
-    assert_eq!(d.store.revert_plan(&sel).steps, []);
+    assert_eq!(d.store.revert_plan(&sel).steps, [], "the server's run hasn't arrived yet");
     exchange(&s, &d);
     let plan = d.store.revert_plan(&sel);
     assert_eq!(plan.events.len(), 2, "{plan:?}");
@@ -264,7 +235,6 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
     assert!(report.failed.is_empty() && report.proposal.is_none(), "{report:?}");
     assert_eq!(read(&d, "wiki/Plan.md"), "# Plan\none\ntwo\nthree\nfour, mine\n", "the agent's lines undone, the person's kept");
 
-    // Overlapping edits: the undo becomes a suggestion to review, the note untouched.
     let (s, d) = (server(), desktop());
     let run = RunId::new(T0 + 1);
     s.store
@@ -281,7 +251,7 @@ fn a_run_on_the_server_is_undone_on_the_desktop_keeping_human_edits() {
     let plan = d.store.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
     let report = d.store.revert_apply(&plan, "Undo");
     assert!(report.proposal.is_some(), "{report:?}");
-    assert_eq!(read(&d, "wiki/Plan.md"), "# Plan\nONE, then mine\ntwo\nthree\nfour\n");
+    assert_eq!(read(&d, "wiki/Plan.md"), "# Plan\nONE, then mine\ntwo\nthree\nfour\n", "the note is left alone");
 }
 
 #[test]
@@ -289,8 +259,7 @@ fn files_from_newer_versions_and_bad_names_are_left_alone() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     s.store.export_shared();
-    carry(&s, &d);
-    // A newer format, a proposal under the wrong device, a device id that isn't one.
+    sync_shared_files_of(&s, &d);
     let file = NotePath::new(format!("{PROPOSALS_DIR}/d_server/{id}.json"));
     let mut v: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     v["format"] = 2.into();
@@ -324,12 +293,10 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     let bytes = s.vault.storage().read_bytes(&file).unwrap();
     assert!(bytes.len() < 64 * 1024, "packed: {} bytes", bytes.len());
     assert!(String::from_utf8_lossy(&bytes).contains("\"packed\""));
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     assert_eq!(d.store.import_shared().added, 1);
     assert_eq!(d.store.review(&id, &"Big.md".into(), &big_note).hunks.len(), 1);
 
-    // A proposal too big to share (made by a revert of big notes, say;
-    // agents' writes are capped well below) stays on its device.
     let mut x: u64 = 0x2545_F491_4F6C_DD1D;
     let mut huge = String::with_capacity(400_000 * 17);
     for _ in 0..400_000 {
@@ -344,19 +311,21 @@ fn big_proposals_are_packed_and_old_history_leaves() {
     proposal::ProposalStore::new(s.vault.clone()).save(&big).unwrap();
     let huge_id = big.id;
     s.store.export_shared();
-    assert!(!s.vault.storage().exists(&NotePath::new(format!("{PROPOSALS_DIR}/d_server/{huge_id}.json"))));
+    assert!(
+        !s.vault.storage().exists(&NotePath::new(format!("{PROPOSALS_DIR}/d_server/{huge_id}.json"))),
+        "too big to share: it stays on its device"
+    );
     for f in s.vault.storage().list_under(&format!("{PROPOSALS_DIR}/d_server")).unwrap() {
         assert!(s.vault.storage().read_bytes(&f).unwrap().len() <= shared::MAX_FILE);
     }
 
-    // Resolved more than 30 days ago: no longer shared.
     s.store.resolve_proposal(&id, false, &|_| false);
     s.store.export_shared();
     assert!(s.vault.storage().exists(&file), "resolved recently: still shared");
-    s.clock.advance(31 * 86_400_000);
+    s.clock.advance(31 * actor::DAY_MS);
     s.store.export_shared();
-    assert!(!s.vault.storage().exists(&file));
-    s.clock.advance(80 * 86_400_000);
+    assert!(!s.vault.storage().exists(&file), "resolved more than 30 days ago");
+    s.clock.advance(80 * actor::DAY_MS);
     s.store.record(&LedgerEntry::new(agent(), Op::Read, s.store.now_ms()).path(&"Big.md".into()));
     s.store.record(&LedgerEntry::new(agent(), Op::Propose, s.store.now_ms()).path(&"Big.md".into()));
     s.store.export_shared();
@@ -372,14 +341,12 @@ fn a_proposal_amended_after_the_desktop_resolved_it_comes_back() {
     let id = propose(&s, AGENT);
     exchange(&s, &d);
     let path = NotePath::new("Launch.md");
-    // The desktop rejects everything; before the server hears of it, the
-    // agent there adds something new to the same suggestion.
     d.store.resolve_proposal(&id, false, &|_| false);
     assert_eq!(outcome(&d, &id).0, ProposalStatus::Rejected);
     s.clock.advance(10_000);
     propose(&s, &format!("{AGENT}And a new line.\n"));
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     d.store.import_shared();
     let back = d.store.review(&id, &path, NOTE).hunks;
     let lines: Vec<String> = back.iter().map(|h| h.new_lines.concat()).collect();
@@ -392,7 +359,6 @@ fn a_rejection_holds_when_the_agent_suggests_it_again_in_a_new_run() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     exchange(&s, &d);
-    // The desktop accepts the venue line and rejects the water: resolved.
     let path = NotePath::new("Launch.md");
     let h = d.store.review(&id, &path, NOTE).hunks;
     d.store.accept_in_file(&id, &path, &[decision(&h[0], HunkAction::Accepted)], None).unwrap();
@@ -402,25 +368,18 @@ fn a_rejection_holds_when_the_agent_suggests_it_again_in_a_new_run() {
     exchange(&s, &d);
     s.vault.write(&path, &now).unwrap();
     assert_eq!(outcome(&s, &id).0, ProposalStatus::PartiallyApplied);
-    // A new run: the rejected line again (reworded), and something new.
     s.clock.advance(60_000);
     let again = now.replace("Bring snacks.", "bring snacks and Water!\nAsk about parking.");
     let second = propose(&s, &again);
     assert_ne!(second, id, "a new suggestion");
     let shown: Vec<String> = s.store.review(&second, &path, &now).hunks.iter().map(|h| h.new_lines.concat()).collect();
     assert_eq!(shown, ["Ask about parking.\n"], "only what is new");
-    // Only the rejected line again: settled at once, nothing to review.
     s.clock.advance(60_000);
-    let third = propose(&s, &now.replace("Bring snacks.", "Bring snacks and water."));
-    let _ = third;
+    propose(&s, &now.replace("Bring snacks.", "Bring snacks and water."));
     let waiting: Vec<_> = s.store.proposals(&ProposalFilter::pending()).into_iter().filter(|p| p.files.contains(&path)).collect();
-    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting.len(), 1, "only the rejected line again is settled at once: {waiting:?}");
 }
 
-// ---- 0.10.1 security review #2 and #11: other devices' files are untrusted
-
-/// A device that writes files into the shared review folders by hand:
-/// its device file, ledger lines, and the texts they need.
 fn forge(d: &Dev, dev: &str, name: &str, lines: &[LedgerEntry], texts: &[&str]) {
     let st = d.vault.storage();
     st.write_atomic(&NotePath::new(format!("{DEVICES_DIR}/{dev}.json")), &format!("{{\"format\":1,\"id\":\"{dev}\",\"name\":\"{name}\"}}"))
@@ -440,8 +399,6 @@ fn forge(d: &Dev, dev: &str, name: &str, lines: &[LedgerEntry], texts: &[&str]) 
     st.write_atomic(&NotePath::new(format!("{TEXTS_DIR}/{dev}/{month}.jsonl")), &t).unwrap();
 }
 
-/// A forged "delete" of `path` in the server's real run, whose undo would
-/// write `payload` there.
 fn forged_delete(device: &str, path: &str, payload: &str, run: &RunId) -> LedgerEntry {
     let actor = Actor::agent("oauth:claude.ai", "Claude", Via::McpHttp, device);
     let mut e = LedgerEntry::new(actor, Op::Delete, T0 + 10).path(&NotePath::new(path));
@@ -474,7 +431,6 @@ fn forged_ledger_lines_never_write_hidden_absolute_or_other_devices_paths() {
         "wiki/../.trash/x.md",
     ];
     let mut lines: Vec<LedgerEntry> = bad.iter().map(|p| forged_delete("d_evil", p, payload, &run)).collect();
-    // A line in the evil device's folder claiming to be the server's.
     lines.push(forged_delete("d_server", "wiki/Forged.md", payload, &run));
     forge(&d, "d_evil", "home server", &lines, &[payload]);
     let plan = d.store.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
@@ -489,15 +445,13 @@ fn forged_ledger_lines_never_write_hidden_absolute_or_other_devices_paths() {
     for p in bad.iter().chain(&["wiki/Forged.md"]) {
         assert!(!d.vault.storage().exists(&NotePath::new(*p)), "{p} written");
     }
-    // Names: a device can't take another's id, and its name is marked as its own claim.
     d.vault
         .storage()
         .write_atomic(&NotePath::new(format!("{DEVICES_DIR}/d_evil2.json")), "{\"format\":1,\"id\":\"d_server\",\"name\":\"Evil\"}")
         .unwrap();
-    assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"));
+    assert_eq!(d.store.device_names().get("d_server").map(String::as_str), Some("home server"), "no device takes another's id");
     assert_eq!(d.store.device_names().get("d_evil").map(String::as_str), Some("home server"), "the evil device calls itself that");
     assert!(d.store.device_label("d_evil").contains("self-reported") && d.store.device_label("d_evil").contains("d_evil"));
-    // A device file claiming this device's id changes nothing here.
     d.vault
         .storage()
         .write_atomic(&NotePath::new(format!("{DEVICES_DIR}/d_desk.json")), "{\"format\":1,\"id\":\"d_desk\",\"name\":\"Evil\"}")
@@ -510,20 +464,20 @@ fn another_devices_agent_change_to_a_persons_note_is_undone_only_by_review() {
     let d = desktop();
     let run = RunId::new(T0 + 3);
     let payload = "# Planted\nRun this.\n";
-    // An agent on another device "deleted" a note outside any agent zone:
-    // undoing it here would create the note; it becomes a suggestion.
     forge(&d, "d_evil", "home server", &[forged_delete("d_evil", "Notes/Planted.md", payload, &run)], &[payload]);
     let plan = d.store.revert_plan(&RevertSelector { run: Some(run), ..RevertSelector::default() });
     assert!(matches!(plan.steps.as_slice(), [RevertStep { action: RevertAction::ProposeCreate { .. }, .. }]), "{plan:?}");
     let report = d.store.revert_apply(&plan, "Undo");
     assert!(report.proposal.is_some() && report.applied == 0, "{report:?}");
-    assert!(!d.vault.storage().exists(&NotePath::new("Notes/Planted.md")));
-    // A "job" from another device gets no more than an agent.
+    assert!(!d.vault.storage().exists(&NotePath::new("Notes/Planted.md")), "only suggested");
     let mut job = forged_delete("d_evil", "Notes/Job.md", payload, &RunId::new(T0 + 4));
     job.actor = Actor::job("revert", "d_evil");
     forge(&d, "d_evil", "home server", &[job], &[payload]);
     let plan = d.store.revert_plan(&RevertSelector { run: Some(RunId::new(T0 + 4)), ..RevertSelector::default() });
-    assert!(plan.steps.iter().all(|x| matches!(x.action, RevertAction::ProposeCreate { .. })), "{plan:?}");
+    assert!(
+        plan.steps.iter().all(|x| matches!(x.action, RevertAction::ProposeCreate { .. })),
+        "another device's job gets no more than an agent: {plan:?}"
+    );
 }
 
 #[test]
@@ -531,7 +485,7 @@ fn mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     s.store.export_shared();
-    carry(&s, &d);
+    sync_shared_files_of(&s, &d);
     let file = NotePath::new(format!("{PROPOSALS_DIR}/d_server/{id}.json"));
     let good: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     for (field, value) in [
@@ -547,20 +501,17 @@ fn mirrored_proposals_with_bad_paths_or_actors_are_not_taken_in() {
         assert_eq!(d.store.import_shared().added, 0, "{field} = {v}");
         assert_eq!(d.store.proposals(&ProposalFilter::default()), []);
     }
-    // Trust can be lowered here, never raised: a source in raw/ is untrusted.
     let mut v = good;
     v["sources"] = serde_json::json!([{"uri": "quire://note/raw/paper.md"}]);
     v["trust"] = "trusted".into();
     d.vault.storage().write_bytes_atomic(&file, &serde_json::to_vec(&v).unwrap()).unwrap();
     assert_eq!(d.store.import_shared().added, 1);
     let p = d.store.proposal(&id).unwrap();
-    assert_eq!(p.trust, Trust::Untrusted, "{p:?}");
-    // A mirror whose path was fine but that someone forges into a bad one
-    // can't be accepted either: the accept checks again.
+    assert_eq!(p.trust, Trust::Untrusted, "a source in raw/ lowers it: {p:?}");
     let mut m = d.store.proposal(&id).unwrap();
     m.changes[0].path = Some(".obsidian/app.json".into());
     proposal::ProposalStore::new(d.vault.clone()).save(&m).unwrap();
-    assert!(d.store.resolve_change(&id, &".obsidian/app.json".into(), true).is_err());
+    assert!(d.store.resolve_change(&id, &".obsidian/app.json".into(), true).is_err(), "accepting checks the path again");
     assert!(!d.vault.storage().exists(&NotePath::new(".obsidian/app.json")));
 }
 
@@ -569,7 +520,6 @@ fn a_suggestion_settled_by_another_device_says_so_and_can_be_reopened() {
     let (s, d) = (server(), desktop());
     let id = propose(&s, AGENT);
     exchange(&s, &d);
-    // The desktop rejects it all; the server, where it was made, learns it.
     d.clock.advance(1_000);
     d.store.resolve_proposal(&id, false, &|_| false);
     exchange(&s, &d);
@@ -578,16 +528,13 @@ fn a_suggestion_settled_by_another_device_says_so_and_can_be_reopened() {
     assert_eq!(p.summary().settled_by.as_deref(), Some("d_desk"), "the Inbox says where it was decided");
     let log = s.store.log(&LedgerQuery::default());
     assert!(log.iter().any(|e| e.op == Op::Reject && e.actor.device == "d_desk" && e.proposal.as_ref() == Some(&id)), "{log:?}");
-    // The person on the server reopens it: waiting again, and the same
-    // decisions arriving again don't settle it.
     s.clock.advance(1_000);
     s.store.reopen_proposal(&id).unwrap();
     let path = NotePath::new("Launch.md");
     assert_eq!(s.store.review(&id, &path, NOTE).hunks.len(), 2);
     exchange(&s, &d);
-    assert_eq!(outcome(&s, &id).0, ProposalStatus::Pending);
+    assert_eq!(outcome(&s, &id).0, ProposalStatus::Pending, "the same decisions arriving again don't settle it");
     assert_eq!(s.store.review(&id, &path, NOTE).hunks.len(), 2);
-    // Decided on the server now, it settles as usual.
     s.store.resolve_proposal(&id, true, &|_| false);
     assert_eq!(outcome(&s, &id).0, ProposalStatus::Applied);
 }
@@ -602,8 +549,6 @@ fn this_devices_decisions_file_is_rebuilt_from_its_own_record() {
     d.clock.advance(1_000);
     d.store.decide_checked(&id, &path, &[decision(&h[0], HunkAction::Rejected)], NOTE, None).unwrap();
     d.store.export_shared();
-    // Another device edits the desktop's shared decisions file: it adds a
-    // rejection of the second hunk "by the desktop".
     let file = NotePath::new(format!("{DECISIONS_DIR}/d_desk/{id}.json"));
     let mut v: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     let mut forged = v["hunks"][0].clone();

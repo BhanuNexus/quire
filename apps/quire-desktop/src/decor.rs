@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Painting the decorations features put on a note (`Workspace::decorations`):
-//! tinted and struck-through lines, ghost lines with action buttons, and
-//! feature widgets under a line. The editor view calls these per visible
-//! line; clicks come back as `DecorationEvent`s.
-//!
-//! The review code owns the look of ghost lines and their toolbar; the
-//! editor code owns the hook lines in `view/mod.rs`.
 
 use egui::{Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use quire_app::Workspace;
@@ -24,7 +17,6 @@ pub(crate) fn tone_color(tone: Tone, pal: &Palette) -> Color32 {
     }
 }
 
-/// The tint of `line`, if a decoration tints it (the last one wins).
 pub(crate) fn tint(decos: &[Decoration], line: usize) -> Option<Tone> {
     decos.iter().rev().find_map(|d| match d.kind {
         DecorationKind::Tint(t) if d.lines.contains(&line) => Some(t),
@@ -36,7 +28,6 @@ pub(crate) fn struck(decos: &[Decoration], line: usize) -> bool {
     decos.iter().any(|d| matches!(d.kind, DecorationKind::Strike) && d.lines.contains(&line))
 }
 
-/// Strike every row of a laid-out line.
 pub(crate) fn paint_strike(painter: &egui::Painter, galley: &egui::Galley, pos: Pos2, pal: &Palette) {
     for row in &galley.rows {
         let r = row.rect().translate(pos.to_vec2());
@@ -47,7 +38,6 @@ pub(crate) fn paint_strike(painter: &egui::Painter, galley: &egui::Galley, pos: 
     }
 }
 
-/// Where decorations after a line go: left edge, top, text width, font size.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place {
     pub x0: f32,
@@ -56,8 +46,6 @@ pub(crate) struct Place {
     pub size: f32,
 }
 
-/// Draw the ghost lines and widgets anchored after `line`, starting at
-/// `at.top`. Returns the height used and a clicked action, if any.
 pub(crate) fn paint_after(
     ui: &mut egui::Ui,
     ws: &Workspace,
@@ -93,7 +81,6 @@ pub(crate) fn paint_after(
     (h, clicked)
 }
 
-/// One block of ghost lines: read-only text on a tint, buttons below.
 fn ghost(
     ui: &mut egui::Ui,
     lines: &[String],

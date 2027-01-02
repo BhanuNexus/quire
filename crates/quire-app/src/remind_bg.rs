@@ -1,20 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reminders while Quire is closed (0.10).
-//!
-//! `quire-cli remind <vault>` reads the vault's due reminders and shows a
-//! desktop notification for each one nobody has shown yet. What fired is
-//! kept on this device (`<config>/reminders/<vault>.json`), and the app
-//! checks the same list, so a reminder is shown once whether the app or
-//! the command shows it. Missed reminders are still listed when the app
-//! starts.
-//!
-//! "Remind me even when Quire is closed" (Settings → Planning) installs a
-//! per-user job that runs the command every minute: a systemd user timer
-//! on Linux (or a crontab line when there is no `systemd --user`), a
-//! `LaunchAgent` on macOS, a Task Scheduler task on Windows. Nothing needs
-//! administrator rights, and turning it off removes exactly what was
-//! installed.
 
 #![expect(
     clippy::disallowed_methods,
@@ -29,61 +14,55 @@ use quire_base::dates::{self, DateTime};
 use quire_plan::reminders::{self, Reminder};
 use serde::{Deserialize, Serialize};
 
-/// Fired reminders older than this are forgotten.
-const KEEP_DAYS: i64 = 30;
+const FIRED_ENTRIES_KEPT_DAYS: i64 = 30;
+const FIRED_LOG_FORMAT: u32 = 1;
+const FIRED_LOGS_FOLDER: &str = "reminders";
+const SHOWN_AT_FORMAT: &str = "%Y-%m-%d %H:%M";
+const FIRST_MACOS_USER_ID: u32 = 501;
+const FNV_1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x0100_0000_01b3;
 
-// ---------------------------------------------------------------- the fired list
-
-/// The reminders shown on this device for one vault.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FiredLog {
-    #[serde(default = "one")]
+    #[serde(default = "first_format")]
     pub format: u32,
-    /// The vault (for people reading the file).
     #[serde(default)]
     pub vault: String,
-    /// Reminder key → when it was shown (`YYYY-MM-DD HH:MM`).
     #[serde(default)]
     pub fired: BTreeMap<String, String>,
-    /// Where it lives; `None` for a list that isn't saved.
     #[serde(skip)]
     path: Option<PathBuf>,
-    /// The file didn't exist yet.
     #[serde(skip)]
     pub fresh: bool,
 }
 
-const fn one() -> u32 {
-    1
+const fn first_format() -> u32 {
+    FIRED_LOG_FORMAT
 }
 
-/// A short, stable name for a vault folder (file and job names).
 pub fn vault_key(vault: &Path) -> String {
     let canon = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
-    // FNV-1a: stable across builds (the std hasher isn't).
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = FNV_1A_OFFSET_BASIS;
     for b in canon.to_string_lossy().bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_1A_PRIME);
     }
-    format!("{:08x}", h >> 32)
+    format!("{:08x}", hash >> 32)
 }
 
 impl FiredLog {
-    /// The list for `vault` under `config` (the app's config folder).
     pub fn load_in(config: &Path, vault: &Path) -> Self {
-        let path = config.join("reminders").join(format!("{}.json", vault_key(vault)));
+        let path = config.join(FIRED_LOGS_FOLDER).join(format!("{}.json", vault_key(vault)));
         let mut log = match std::fs::read_to_string(&path) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Self { fresh: true, ..Self::default() },
         };
-        log.format = 1;
+        log.format = FIRED_LOG_FORMAT;
         log.vault = vault.display().to_string();
         log.path = Some(path);
         log
     }
 
-    /// The list for `vault` in Quire's config folder (none in unit tests).
     pub fn load(vault: &Path) -> Self {
         match crate::settings::config_dir().filter(|_| !cfg!(test)) {
             Some(c) => Self::load_in(&c, vault),
@@ -96,12 +75,11 @@ impl FiredLog {
     }
 
     pub fn record(&mut self, r: &Reminder, now: DateTime) {
-        self.fired.insert(r.key(), dates::fmt_naive(now, "%Y-%m-%d %H:%M"));
+        self.fired.insert(r.key(), dates::fmt_naive(now, SHOWN_AT_FORMAT));
     }
 
-    /// Forget old entries and write the file.
     pub fn save(&mut self, now: DateTime) -> std::io::Result<()> {
-        let floor = dates::fmt_naive(dates::plus_days_dt(now, -KEEP_DAYS), "%Y-%m-%d %H:%M");
+        let floor = dates::fmt_naive(dates::plus_days_dt(now, -FIRED_ENTRIES_KEPT_DAYS), SHOWN_AT_FORMAT);
         self.fired.retain(|_, at| *at >= floor);
         let Some(p) = &self.path else { return Ok(()) };
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -109,11 +87,6 @@ impl FiredLog {
     }
 }
 
-// ---------------------------------------------------------------- what is due
-
-/// Every open task's reminder in the vault. Only notes that mention a
-/// reminder (`⏰` or `[remind::`) are parsed, so this is quick enough to run
-/// every minute.
 pub fn vault_reminders(vault: &quire_vault::Vault) -> Vec<Reminder> {
     let mut tasks = Vec::new();
     for p in vault.notes().unwrap_or_default() {
@@ -127,10 +100,6 @@ pub fn vault_reminders(vault: &quire_vault::Vault) -> Vec<Reminder> {
     reminders::schedule(tasks.iter().map(|(p, t)| (p.as_str(), t)))
 }
 
-/// Reminders due by `now` (within the missed-reminder window) not yet in the list.
-///
-/// On the very first run nothing is shown: what is already due goes into
-/// the list, so turning this on doesn't bring up a week of old reminders.
 pub fn take_due(all: &[Reminder], log: &mut FiredLog, now: DateTime) -> Vec<Reminder> {
     let floor = dates::plus_days_dt(now, -reminders::MISSED_DAYS);
     let due: Vec<Reminder> = all.iter().filter(|r| r.at <= now && r.at > floor && !log.has(r)).cloned().collect();
@@ -144,14 +113,8 @@ pub fn take_due(all: &[Reminder], log: &mut FiredLog, now: DateTime) -> Vec<Remi
     due
 }
 
-/// An exclusive lock on `vault`'s fired list under `config`, until dropped.
-///
-/// The app and `quire-cli remind` each take it from reading the list to
-/// saving it, so neither can read the list while the other is about to
-/// note a reminder as shown (both would show it). `None` when no lock
-/// could be taken; the list then works as without one.
 pub fn lock_in(config: &Path, vault: &Path) -> Option<std::fs::File> {
-    let dir = config.join("reminders");
+    let dir = config.join(FIRED_LOGS_FOLDER);
     std::fs::create_dir_all(&dir).ok()?;
     let f = std::fs::OpenOptions::new()
         .create(true)
@@ -164,13 +127,10 @@ pub fn lock_in(config: &Path, vault: &Path) -> Option<std::fs::File> {
     Some(f)
 }
 
-/// [`lock_in`] in Quire's config folder (none in unit tests).
 pub fn lock(vault: &Path) -> Option<std::fs::File> {
     crate::settings::config_dir().filter(|_| !cfg!(test)).and_then(|c| lock_in(&c, vault))
 }
 
-/// The app's side: of reminders coming due now, the ones not shown on this
-/// device yet (by `quire-cli remind`), which are then noted as shown.
 pub fn not_yet_shown(vault: Option<&Path>, due: Vec<Reminder>, now: DateTime) -> Vec<Reminder> {
     let Some(vault) = vault.filter(|_| !due.is_empty()) else { return due };
     let _lock = lock(vault);
@@ -178,7 +138,6 @@ pub fn not_yet_shown(vault: Option<&Path>, due: Vec<Reminder>, now: DateTime) ->
     claim(&mut log, due, now)
 }
 
-/// Of `due`, the reminders `log` hasn't got, noted in it and saved.
 fn claim(log: &mut FiredLog, due: Vec<Reminder>, now: DateTime) -> Vec<Reminder> {
     let due: Vec<Reminder> = due.into_iter().filter(|r| !log.has(r)).collect();
     for r in &due {
@@ -191,8 +150,6 @@ fn claim(log: &mut FiredLog, due: Vec<Reminder>, now: DateTime) -> Vec<Reminder>
     due
 }
 
-/// Show one reminder as a desktop notification (not in tests, nor with
-/// `QUIRE_NO_NOTIFICATIONS` set). Waits for the system to take it.
 pub fn notify(r: &Reminder) {
     if cfg!(test) || std::env::var_os("QUIRE_NO_NOTIFICATIONS").is_some() {
         return;
@@ -202,18 +159,11 @@ pub fn notify(r: &Reminder) {
     let _ = notify_rust::Notification::new().summary("Quire reminder").body(&format!("{}\n{note}", r.text)).appname("Quire").show();
 }
 
-// ---------------------------------------------------------------- the scheduled job
-
-/// Where the per-user job lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
-    /// `systemd --user`: a `.service` and a `.timer`.
     SystemdUser,
-    /// A line in the user's crontab.
     Cron,
-    /// A `LaunchAgent` plist.
     LaunchAgent,
-    /// A Task Scheduler task (`schtasks`).
     TaskScheduler,
 }
 
@@ -228,26 +178,18 @@ impl Backend {
     }
 }
 
-/// What installing (or removing) does, spelled out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Files written: (path, contents).
     pub files: Vec<(PathBuf, String)>,
-    /// Commands run, in order.
     pub commands: Vec<Vec<String>>,
-    /// The crontab line (cron only).
     pub cron_line: Option<String>,
 }
 
-/// Where things go: the home folder and this user's id (for launchd).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
     pub home: PathBuf,
-    /// `systemd --user` config folder (`~/.config/systemd/user`).
     pub systemd_dir: PathBuf,
     pub uid: Option<u32>,
-    /// `TZ` when Quire runs with one: the job gets it too, so "09:00" is
-    /// the same time for it (cron and systemd use the system's zone).
     pub tz: Option<String>,
 }
 
@@ -262,12 +204,10 @@ impl Env {
     }
 }
 
-fn s(p: &Path) -> String {
+fn path_text(p: &Path) -> String {
     p.display().to_string()
 }
 
-/// A path for a systemd `ExecStart=`: double quotes with `\\` and `"`
-/// escaped, `%` and `$` doubled (systemd's specifiers and variables).
 fn systemd_quote(p: &str) -> String {
     let mut out = String::from('"');
     for c in p.chars() {
@@ -287,17 +227,14 @@ fn systemd_quote(p: &str) -> String {
     out
 }
 
-/// A path for a crontab line: single quotes for the shell, and `%` (a
-/// line break to cron) escaped.
 fn cron_quote(p: &str) -> String {
     format!("'{}'", p.replace('\'', "'\\''").replace('%', "\\%"))
 }
 
-fn xml(s: &str) -> String {
+fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The job's name for this vault.
 pub fn job_name(backend: Backend, vault: &Path) -> String {
     let k = vault_key(vault);
     match backend {
@@ -308,12 +245,6 @@ pub fn job_name(backend: Backend, vault: &Path) -> String {
     }
 }
 
-/// Why a path can't go into a job file, if it can't.
-///
-/// 0.10 security review #6: every format here is line-based or quoted, and a newline,
-/// carriage return, NUL or other control character in a folder's name
-/// would start a new systemd directive or crontab line. A `"` can't be
-/// quoted for Task Scheduler (Windows paths never contain one).
 pub fn unsafe_path(backend: Backend, p: &str) -> Option<String> {
     if p.chars().any(char::is_control) {
         return Some(format!("{}: the path contains a line break or another control character", p.escape_debug()));
@@ -324,11 +255,9 @@ pub fn unsafe_path(backend: Backend, p: &str) -> Option<String> {
     None
 }
 
-/// What installing does, without doing it. Refuses paths that can't be
-/// written safely into the job ([`unsafe_path`]).
 pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Result<Plan, String> {
     let name = job_name(backend, vault);
-    let (cli_s, vault_s) = (s(cli), s(vault));
+    let (cli_s, vault_s) = (path_text(cli), path_text(vault));
     for p in [&cli_s, &vault_s] {
         if let Some(why) = unsafe_path(backend, p) {
             return Err(format!("Reminders can't be scheduled for this vault: {why}."));
@@ -340,8 +269,6 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
                 "# Written by Quire (Settings → Planning → Remind me even when Quire is closed).\n\
                  [Unit]\nDescription=Quire reminders for {}\n\n\
                  [Service]\nType=oneshot\n{}ExecStart={} remind {}\n",
-                // The folder's name only, with systemd's `%` specifiers and
-                // `\` (a line continuation at the end) escaped.
                 vault.file_name().map_or_else(|| "a vault".to_string(), |n| n.to_string_lossy().replace('\\', "\\\\").replace('%', "%%")),
                 env.tz.as_ref().map_or_default(|t| format!("Environment=TZ={t}\n")),
                 systemd_quote(&cli_s),
@@ -365,12 +292,11 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
             }
         }
         Backend::Cron => {
-            // Cron jobs don't get the desktop session's bus; point at the usual one.
-            let mut bus = env.uid.map_or_default(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus "));
+            let mut env_vars = env.uid.map_or_default(|u| format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{u}/bus "));
             if let Some(t) = &env.tz {
-                bus = format!("TZ={t} {bus}");
+                env_vars = format!("TZ={t} {env_vars}");
             }
-            let line = format!("* * * * * {bus}{} remind {} >/dev/null 2>&1 # {name}", cron_quote(&cli_s), cron_quote(&vault_s));
+            let line = format!("* * * * * {env_vars}{} remind {} >/dev/null 2>&1 # {name}", cron_quote(&cli_s), cron_quote(&vault_s));
             Plan { files: Vec::new(), commands: vec![vec!["crontab".into(), "-".into()]], cron_line: Some(line) }
         }
         Backend::LaunchAgent => {
@@ -385,13 +311,13 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
                  \t<key>RunAtLoad</key>\n\t<true/>\n\
                  \t<key>ProcessType</key>\n\t<string>Background</string>\n\
                  </dict>\n</plist>\n",
-                xml(&cli_s),
-                xml(&vault_s)
+                escape_xml(&cli_s),
+                escape_xml(&vault_s)
             );
             let path = env.home.join("Library").join("LaunchAgents").join(format!("{name}.plist"));
-            let domain = format!("gui/{}", env.uid.unwrap_or(501));
+            let domain = format!("gui/{}", env.uid.unwrap_or(FIRST_MACOS_USER_ID));
             Plan {
-                commands: vec![vec!["launchctl".into(), "bootstrap".into(), domain, s(&path)]],
+                commands: vec![vec!["launchctl".into(), "bootstrap".into(), domain, path_text(&path)]],
                 files: vec![(path, plist)],
                 cron_line: None,
             }
@@ -419,7 +345,6 @@ pub fn plan_install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Re
     })
 }
 
-/// What removing does.
 pub fn plan_uninstall(backend: Backend, vault: &Path, env: &Env) -> Plan {
     let name = job_name(backend, vault);
     match backend {
@@ -439,9 +364,9 @@ pub fn plan_uninstall(backend: Backend, vault: &Path, env: &Env) -> Plan {
         }
         Backend::LaunchAgent => {
             let path = env.home.join("Library").join("LaunchAgents").join(format!("{name}.plist"));
-            let domain = format!("gui/{}", env.uid.unwrap_or(501));
+            let domain = format!("gui/{}", env.uid.unwrap_or(FIRST_MACOS_USER_ID));
             Plan {
-                commands: vec![vec!["launchctl".into(), "bootout".into(), domain, s(&path)]],
+                commands: vec![vec!["launchctl".into(), "bootout".into(), domain, path_text(&path)]],
                 files: vec![(path, String::new())],
                 cron_line: None,
             }
@@ -454,7 +379,6 @@ pub fn plan_uninstall(backend: Backend, vault: &Path, env: &Env) -> Plan {
     }
 }
 
-/// A crontab with our line for `name` added (once) or removed.
 pub fn edit_crontab(current: &str, line: Option<&str>, marker: &str) -> String {
     let mut lines: Vec<&str> = current.lines().filter(|l| !l.trim_end().ends_with(marker)).collect();
     if let Some(l) = line {
@@ -467,24 +391,22 @@ pub fn edit_crontab(current: &str, line: Option<&str>, marker: &str) -> String {
     out
 }
 
-fn ok(cmd: &str, args: &[&str]) -> bool {
+fn succeeds(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// The job kind for this computer.
 pub fn detect() -> Backend {
     if cfg!(target_os = "macos") {
         Backend::LaunchAgent
     } else if cfg!(windows) {
         Backend::TaskScheduler
-    } else if ok("systemctl", &["--user", "show-environment"]) {
+    } else if succeeds("systemctl", &["--user", "show-environment"]) {
         Backend::SystemdUser
     } else {
         Backend::Cron
     }
 }
 
-/// `quire-cli` next to the running app, else on the `PATH`.
 pub fn find_cli() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "quire-cli.exe" } else { "quire-cli" };
     if let Some(p) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(exe))).filter(|p| p.is_file()) {
@@ -510,22 +432,19 @@ fn run(cmd: &[String], stdin: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// The user's crontab ("" when there is none).
 fn crontab() -> String {
     run(&["crontab".into(), "-l".into()], None).unwrap_or_default()
 }
 
-/// Is the job for `vault` installed?
 pub fn installed(backend: Backend, vault: &Path, env: &Env) -> bool {
     let name = job_name(backend, vault);
     match backend {
         Backend::Cron => crontab().lines().any(|l| l.trim_end().ends_with(&format!("# {name}"))),
-        Backend::TaskScheduler => ok("schtasks", &["/Query", "/TN", &name]),
+        Backend::TaskScheduler => succeeds("schtasks", &["/Query", "/TN", &name]),
         _ => plan_install(backend, Path::new("quire-cli"), vault, env).is_ok_and(|p| p.files.iter().all(|(p, _)| p.is_file())),
     }
 }
 
-/// Install the job; returns the plan carried out (what was put where).
 pub fn install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Result<Plan, String> {
     let plan = plan_install(backend, cli, vault, env)?;
     for (p, text) in &plan.files {
@@ -542,7 +461,6 @@ pub fn install(backend: Backend, cli: &Path, vault: &Path, env: &Env) -> Result<
     Ok(plan)
 }
 
-/// Remove the job and its files.
 pub fn uninstall(backend: Backend, vault: &Path, env: &Env) -> Result<Plan, String> {
     let plan = plan_uninstall(backend, vault, env);
     let mut errors = Vec::new();
@@ -552,7 +470,6 @@ pub fn uninstall(backend: Backend, vault: &Path, env: &Env) -> Result<Plan, Stri
         } else {
             run(cmd, None)
         };
-        // Already gone is fine.
         if let Err(e) = r {
             errors.push(e);
         }
@@ -575,7 +492,6 @@ pub fn uninstall(backend: Backend, vault: &Path, env: &Env) -> Result<Plan, Stri
     }
 }
 
-/// Words for Settings: what is (or would be) installed and where.
 pub fn describe(backend: Backend, plan: &Plan) -> Vec<String> {
     let mut out = vec![format!("Uses {}.", backend.label())];
     for (p, _) in &plan.files {
@@ -662,15 +578,12 @@ mod tests {
         assert_eq!(cron_quote("/it's/100%"), r"'/it'\''s/100\%'");
         let wu = plan_uninstall(Backend::TaskScheduler, Path::new(r"C:\Users\ada\Notes"), &env());
         assert_eq!(wu.commands[0][..4], ["schtasks", "/Delete", "/F", "/TN"]);
-        // systemd only runs on Linux; on Windows the path would be joined with `\`.
         #[cfg(unix)]
         assert!(describe(Backend::SystemdUser, &p).iter().any(|l| l.starts_with("File: /home/ada/.config/systemd/user/quire-remind-")));
     }
 
-    /// 0.10 security review #6: a line break in a folder's name can't add
-    /// a systemd directive or a crontab line, in any format.
     #[test]
-    fn paths_with_line_breaks_are_refused_and_others_quoted() {
+    fn a_folder_name_cant_add_a_line_to_a_job_file() {
         let cli = Path::new("/opt/Quire/quire-cli");
         for bad in [
             "/home/ada/x\nExecStartPre=/bin/sh -c 'touch /tmp/pwned'",
@@ -687,8 +600,6 @@ mod tests {
             }
         }
         assert!(plan_install(Backend::TaskScheduler, cli, Path::new(r#"C:\a"b"#), &env()).is_err());
-        // Odd but legal Unix names stay one line and one argument in each Unix
-        // format (on Windows the trailing `\` would be a separator).
         #[cfg(unix)]
         {
             let odd = Path::new("/home/ada/50% \"it's\" $HOME;rm -rf ~ <x>&\\");
@@ -718,8 +629,6 @@ mod tests {
         assert_eq!(edit_crontab("", None, "# x"), "");
     }
 
-    /// The app and `quire-cli remind` checking at the same moment: with the
-    /// lock, exactly one of them shows each reminder.
     #[test]
     fn the_app_and_the_command_never_both_show_a_reminder() {
         let dir = tempfile::tempdir().unwrap();
@@ -741,12 +650,10 @@ mod tests {
                         let _lock = lock_in(&config, vault).expect("a lock");
                         let mut log = FiredLog::load_in(&config, vault);
                         let n = if i % 2 == 0 {
-                            // `quire-cli remind`
                             let due = take_due(&all, &mut log, now);
                             log.save(now).unwrap();
                             due.len()
                         } else {
-                            // the app
                             claim(&mut log, all.clone(), now).len()
                         };
                         shown.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
@@ -779,9 +686,8 @@ mod tests {
         let due = take_due(&all, &mut log, at("2026-11-05 09:31"));
         assert_eq!(due.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Call Bo", "Field"]);
         log.save(at("2026-11-05 09:31")).unwrap();
-        // The app (or the next run) sees they were shown.
         let mut again = FiredLog::load_in(dir.path(), Path::new("/v"));
-        assert_eq!(take_due(&all, &mut again, at("2026-11-05 09:32")), []);
+        assert_eq!(take_due(&all, &mut again, at("2026-11-05 09:32")), [], "the next run sees they were shown");
         assert_eq!(take_due(&all, &mut again, at("2026-11-05 18:00")).len(), 1);
         again.save(at("2026-12-20 00:00")).unwrap();
         assert!(again.fired.is_empty(), "old entries are forgotten");

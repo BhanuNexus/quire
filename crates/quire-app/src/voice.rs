@@ -1,18 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Voice notes (0.10): a recording saved as a WAV attachment, embedded in
-//! the note, with a transcript when the person chose where transcription
-//! runs (`[voice] transcribe`).
-//!
-//! * Nothing records until the person presses Record (the desktop app owns
-//!   the microphone; this module only sees the samples it hands over).
-//! * Nothing is transcribed unless `[voice] transcribe` is `device` or
-//!   `provider`. `device` runs Whisper in the on-device engine and is
-//!   offered only while on-device AI is (experimental, as models are
-//!   unpinned). `provider` sends the recording to the OpenAI-compatible
-//!   provider set in Settings → AI (`/v1/audio/transcriptions`).
-//! * The recording stays in the vault either way; the transcript is text the
-//!   person can edit like any other.
 
 use quire_base::dates::{self, Zoned};
 use std::fmt::Write as _;
@@ -26,31 +13,23 @@ use quire_vault::NotePath;
 use crate::settings::Settings;
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// What the voice note command needs to know (in `ws.features.ai.voice`).
 #[derive(Debug, Default)]
 pub struct VoiceState {
-    /// This build can record (the desktop's `voice` feature); the command is
-    /// offered only then.
     pub can_record: bool,
-    /// The next recording goes to today's note (started from quick capture).
     pub to_capture: bool,
 }
 
-/// Where a transcription runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Device,
     Provider,
 }
 
-/// Turns a WAV file into text (or says why it couldn't).
 type RunFn = dyn Fn(&Path, &CancelFlag) -> Result<String, String> + Send + Sync;
 
-/// A way to turn a WAV file into text, and what to tell the person about it.
 #[derive(Clone)]
 pub struct Transcription {
     pub place: Place,
-    /// "Whisper base on this computer", "whisper-1 at api.openai.com".
     pub label: String,
     run: Arc<RunFn>,
 }
@@ -62,7 +41,6 @@ impl std::fmt::Debug for Transcription {
 }
 
 impl Transcription {
-    /// A stand-in (tests and UI checks).
     pub fn custom(
         place: Place,
         label: impl Into<String>,
@@ -71,7 +49,6 @@ impl Transcription {
         Self { place, label: label.into(), run: Arc::new(run) }
     }
 
-    /// Transcribe on a background thread.
     pub fn start(&self, wav: PathBuf) -> TranscribeJob {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let cancel = CancelFlag::new();
@@ -86,7 +63,6 @@ impl Transcription {
     }
 }
 
-/// A transcription in progress.
 #[derive(Debug)]
 pub struct TranscribeJob {
     rx: Receiver<Result<String, String>>,
@@ -95,7 +71,6 @@ pub struct TranscribeJob {
 }
 
 impl TranscribeJob {
-    /// The result once it is there.
     pub fn poll(&self) -> Option<Result<String, String>> {
         self.rx.try_recv().ok()
     }
@@ -105,14 +80,11 @@ impl TranscribeJob {
     }
 }
 
-/// The host of a base URL, for "at api.openai.com".
 fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?']).next().unwrap_or(rest)
 }
 
-/// Why transcription isn't available with these settings (`None`: it is,
-/// or it is off by choice).
 pub fn unavailable_reason(settings: &Settings) -> Option<&'static str> {
     match settings.voice.transcribe.as_str() {
         "device" if !settings.ai_local.on_device() => {
@@ -130,8 +102,6 @@ pub fn unavailable_reason(settings: &Settings) -> Option<&'static str> {
     }
 }
 
-/// How recordings are transcribed with these settings, or `None` (off, or
-/// not available: see [`unavailable_reason`]).
 pub fn transcription(settings: &Settings) -> Option<Transcription> {
     if unavailable_reason(settings).is_some() {
         return None;
@@ -174,14 +144,11 @@ fn provider_transcription(settings: &Settings, language: &str) -> Transcription 
     })
 }
 
-/// `0:42`, `12:05`.
 pub fn duration_label(seconds: f32) -> String {
     let s = seconds.max(0.0).round() as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// What goes into the note: the recording's embed, then the transcript (if
-/// any) in an `ai` callout that says what wrote it.
 pub fn voice_note_markdown(file_name: &str, seconds: f32, transcript: Option<(&str, &str)>) -> String {
     let mut out = format!("![[{file_name}]]\n");
     if let Some((text, by)) = transcript.filter(|(t, _)| !t.trim().is_empty()) {
@@ -195,13 +162,11 @@ pub fn voice_note_markdown(file_name: &str, seconds: f32, transcript: Option<(&s
     out
 }
 
-/// The file name for a recording made now.
 pub fn recording_name(now: &Zoned) -> String {
     format!("Voice note {}.wav", dates::fmt_zoned(now, "%Y-%m-%d %H%M%S"))
 }
 
 impl Workspace {
-    /// Save a recording (mono samples at `rate`) as a 16 kHz WAV attachment.
     pub fn save_recording(&mut self, samples: &[f32], rate: u32) -> Option<NotePath> {
         let vault = self.vault.clone()?;
         let pcm = quire_ai::wav::resample(samples, rate, quire_ai::wav::VOICE_RATE);
@@ -218,9 +183,7 @@ impl Workspace {
         }
     }
 
-    /// Transcribe a saved attachment with the configured transcription.
     pub fn transcribe_attachment(&self, path: &NotePath) -> Option<TranscribeJob> {
-        // 0.11: nothing goes to a provider or on-device AI from a vault with AI off.
         if crate::secure_state::ai_off(self) {
             return None;
         }
@@ -229,11 +192,8 @@ impl Workspace {
         Some(t.start(file))
     }
 
-    /// Put a voice note at the caret of the active note, or append it to the
-    /// daily capture when no note is open. Returns where it went.
     pub fn insert_voice_note(&mut self, markdown: &str) -> Option<NotePath> {
         if let Some(p) = self.active_doc().and_then(|d| d.path.clone()) {
-            // Its own block: a blank line before and after when text touches it.
             let (before, text_follows) = self.active_doc().map_or(("", false), |d| {
                 let s = d.selection().start();
                 let at = |i: usize| d.buffer().char_at(i);

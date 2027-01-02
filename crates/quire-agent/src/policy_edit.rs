@@ -1,14 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Changing `agent-policy.toml` from Settings → Agents without losing what
-//! the person wrote by hand: comments, order and unknown keys survive
-//! (`toml_edit`, `docs/design/0.9.md` §2.4).
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::policy::{Mode, ZoneRole};
 
-/// The file Settings starts from when the vault has none.
 pub const STARTER: &str = "\
 # What AI agents may do in this vault. Quire's Settings → Agents edits this
 # file; a change made elsewhere takes effect on a device only after it is
@@ -28,7 +24,6 @@ role = \"raw\"
 mode = \"create-only\"
 ";
 
-/// An editable policy file.
 pub struct PolicyDoc {
     doc: DocumentMut,
 }
@@ -38,7 +33,6 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 impl PolicyDoc {
-    /// The file's text, or the starter when there is none.
     pub fn parse(text: Option<&str>) -> Result<Self, String> {
         let doc = text.unwrap_or(STARTER).parse::<DocumentMut>().map_err(|e| e.to_string())?;
         Ok(Self { doc })
@@ -59,7 +53,6 @@ impl PolicyDoc {
         self.doc["zone"].as_array_of_tables_mut().unwrap_or_else(|| unreachable!("just set"))
     }
 
-    /// Add a zone, or change the one with this path.
     pub fn set_zone(&mut self, path: &str, role: ZoneRole, mode: Mode) {
         let zones = self.zones();
         if let Some(t) = zones.iter_mut().find(|t| t.get("path").and_then(Item::as_str).is_some_and(|p| same_path(p, path))) {
@@ -101,7 +94,6 @@ impl PolicyDoc {
         clients[key].as_table_mut().unwrap_or_else(|| unreachable!("just set"))
     }
 
-    /// Cap a client (`None`: no cap of its own).
     pub fn set_client_default(&mut self, key: &str, mode: Option<Mode>) {
         let c = self.client(key);
         match mode {
@@ -121,8 +113,6 @@ impl PolicyDoc {
         }
     }
 
-    /// Revoke a client (0.11): denied everything, and its reads logged
-    /// from now on. `false` gives its access back (a widening).
     pub fn set_revoked(&mut self, key: &str, on: bool) {
         let c = self.client(key);
         if on {
@@ -133,7 +123,6 @@ impl PolicyDoc {
         }
     }
 
-    /// Limit a client to tags and folders (`None`: no limit of that kind).
     pub fn set_allow(&mut self, key: &str, tags: Option<&[String]>, folders: Option<&[String]>) {
         let c = self.client(key);
         for (k, v) in [("allow_tags", tags), ("allow_folders", folders)] {
@@ -152,7 +141,6 @@ impl PolicyDoc {
         }
     }
 
-    /// "AI off" for the vault.
     pub fn set_ai_off(&mut self, off: bool) {
         if off {
             self.doc["ai"] = value("off");

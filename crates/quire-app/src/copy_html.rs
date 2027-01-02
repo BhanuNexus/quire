@@ -1,27 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Copy as HTML" and `quire-cli html` (issue #17).
-//!
-//! A note, or the selected part of one, is rendered by the same pipeline as
-//! published sites and the web app ([`crate::publish::render_note`]:
-//! callouts, wikilinks and embeds, citations, views, Excalidraw drawings),
-//! with math and Mermaid diagrams as SVG pictures in the full edition
-//! (Quire Lite keeps their source, as everywhere).
-//!
-//! The HTML is meant to be pasted into an email or a document, so:
-//!
-//! * **Images, recordings and other files** in the vault get absolute
-//!   `file://` URLs. A relative path means nothing once pasted, and a
-//!   `file://` URL lets a desktop mail app or word processor on this
-//!   computer pick the picture up. Links to other sites, `data:` pictures
-//!   (drawings, math, diagrams) and in-page `#anchors` stay as they are.
-//! * **Links to other notes** become their text: a note has no address a
-//!   reader elsewhere could open. Tags stay text too.
-//! * **Callouts** get inline styles (a coloured bar and title), because
-//!   mail apps and online editors drop `<style>` sheets on paste.
-//!
-//! The plain-text form that goes with it on the clipboard is the Markdown
-//! itself, without the properties block.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -33,25 +11,16 @@ use quire_vault::{NotePath, Vault};
 use crate::citations::Library;
 use crate::publish::{Links, render_note};
 
-/// What "Copy as HTML" puts on the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopiedHtml {
-    /// The HTML fragment.
     pub html: String,
-    /// The Markdown, for apps that take plain text only.
     pub text: String,
-    /// The selection was copied, not the whole note.
     pub selection: bool,
 }
 
-/// `src` (the note at `path`, or part of it) as an HTML fragment for the
-/// clipboard or `quire-cli html`: see the module.
 pub fn render(vault: &Vault, ix: &Index, library: &Library, path: &NotePath, src: &str) -> String {
-    // Files are linked relative to the note's folder, the way a Markdown
-    // image is written, so both kinds become `file://` URLs the same way below.
     let up = "../".repeat(path.folder().split('/').filter(|s| !s.is_empty()).count());
     let relative = |p: &NotePath| Some(format!("{up}{}", encode_url(p.as_str())));
-    // A drawing note (`.excalidraw.md`) is drawn in place; other notes are text.
     let note = |p: &NotePath| quire_canvas::excalidraw::is_drawing(p.as_str()).then(|| relative(p)).flatten();
     let tag = |_: &str| None;
     let r = render_note(vault, ix, library, path, src, &Links { note: &note, file: &relative, tag: &tag });
@@ -60,23 +29,16 @@ pub fn render(vault: &Vault, ix: &Index, library: &Library, path: &NotePath, src
     inline_callout_styles(&html)
 }
 
-/// The same for text with no vault around it (a scratchpad): no links to
-/// resolve, nothing to embed.
 pub fn render_without_vault(src: &str) -> String {
     let html = crate::sanitize::note_html(&render::to_html(src, &|_| None));
     inline_callout_styles(&crate::publish::typeset(&html))
 }
 
-/// The Markdown that goes with the HTML as plain text: `src` without its
-/// properties block.
 pub fn plain_text(src: &str) -> String {
     let body = quire_markdown::frontmatter::parse(src).map_or(src, |fm| &src[fm.range.end..]);
     body.trim_start_matches(['\r', '\n']).to_string()
 }
 
-/// Relative `src` and `href` values (files next to the note, or reached
-/// with `../`) as absolute `file://` URLs. Values that leave the vault,
-/// and everything that isn't a relative path, are left as they are.
 fn absolute_file_urls(html: &str, from: &NotePath, abs: &dyn Fn(&NotePath) -> Option<std::path::PathBuf>) -> String {
     let mut out = String::with_capacity(html.len() + 64);
     let mut rest = html;
@@ -101,7 +63,6 @@ fn absolute_file_urls(html: &str, from: &NotePath, abs: &dyn Fn(&NotePath) -> Op
     out
 }
 
-/// The next ` src="` or ` href="`: (where it starts, its length).
 fn next_attr(s: &str) -> Option<(usize, usize)> {
     let a = s.find(" src=\"").map(|i| (i, 6));
     let b = s.find(" href=\"").map(|i| (i, 7));
@@ -111,8 +72,6 @@ fn next_attr(s: &str) -> Option<(usize, usize)> {
     }
 }
 
-/// A relative URL (as written in the HTML) as the vault file it points at,
-/// with its `#fragment`.
 fn resolve(from: &NotePath, value: &str) -> Option<(NotePath, String)> {
     let raw = value.replace("&amp;", "&");
     if raw.is_empty() || raw.starts_with(['/', '#', '\\']) || raw.contains(':') {
@@ -135,7 +94,6 @@ fn resolve(from: &NotePath, value: &str) -> Option<(NotePath, String)> {
 
 use quire_base::enc::percent_decode_strict as percent_decode;
 
-/// `file:///home/me/Notes/pics/a%20b.png`, `file:///C:/Users/me/…` on Windows.
 pub fn file_url(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut s = path.to_string_lossy().replace('\\', "/");
@@ -145,7 +103,6 @@ pub fn file_url(path: &Path) -> String {
     format!("file://{}", quire_base::enc::percent_encode(&s, b"/:"))
 }
 
-/// A callout's colour (`r,g,b`), as in [`render::CALLOUT_CSS`].
 fn callout_rgb(kind: &str) -> &'static str {
     match kind {
         "abstract" => "0,176,200",
@@ -160,7 +117,6 @@ fn callout_rgb(kind: &str) -> &'static str {
     }
 }
 
-/// Callouts styled inline: pasted HTML keeps `style` attributes, not sheets.
 fn inline_callout_styles(html: &str) -> String {
     const OPEN: &str = "<div class=\"callout\" data-callout=\"";
     const TITLE: &str = "<div class=\"callout-title\">";
@@ -180,7 +136,6 @@ fn inline_callout_styles(html: &str) -> String {
             "<div style=\"margin:1em 0;padding:.6em 1em;border-left:3px solid rgb({rgb});background-color:rgba({rgb},.08);border-radius:4px\" class=\"callout\" data-callout=\""
         ).expect("a String takes any text");
         rest = after;
-        // Its title comes right after the opening tag.
         if let Some(t) = rest.find(TITLE).filter(|t| !rest[..*t].contains(OPEN)) {
             out.push_str(&rest[..t]);
             write!(out, "<div style=\"font-weight:600;color:rgb({rgb})\" class=\"callout-title\">").expect("a String takes any text");
@@ -229,19 +184,15 @@ mod tests {
         let root = file_url(&std::fs::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf()));
         let root_plain = file_url(dir.path());
         let has = |s: &str| html.contains(&s.replace("ROOT", &root)) || html.contains(&s.replace("ROOT", &root_plain));
-        // Callouts, styled inline.
         assert!(html.contains("class=\"callout\" data-callout=\"warning\""), "{html}");
         assert!(html.contains("border-left:3px solid rgb(232,122,0)"), "{html}");
         assert!(html.contains("color:rgb(232,122,0)\" class=\"callout-title\""), "{html}");
-        // Links to notes and tags are text.
         assert!(html.contains("Other</span>") && !html.contains("Other.md"), "{html}");
         assert!(html.contains("<span class=\"tag\">#todo</span>"), "{html}");
         assert!(html.contains("<mark>now</mark>"), "{html}");
-        // Files are absolute `file://` URLs, wherever they're embedded from.
         assert!(has("<img src=\"ROOT/pics/a%20b.png\""), "{html}");
         assert!(has("src=\"ROOT/Projects/voice.wav\""), "{html}");
         assert_eq!(html.matches("/pics/a%20b.png\"").count(), 2, "{html}");
-        // Other sites and anchors stay; the properties don't show.
         assert!(html.contains("href=\"https://example.com/x?a=1&amp;b=2\""), "{html}");
         assert!(html.contains("href=\"#plan\""), "{html}");
         assert!(!html.contains("goal: 10"), "{html}");
@@ -271,7 +222,6 @@ mod tests {
             assert!(html.contains("<img class=\"math\" src=\"data:image/svg+xml;base64,"), "{html}");
             assert!(html.contains("<figure class=\"diagram\"><img src=\"data:image/svg+xml;base64,"), "{html}");
         } else {
-            // Quire Lite: the source, as everywhere.
             assert!(html.contains("x^2"), "{html}");
             assert!(html.contains("A--&gt;B"), "{html}");
         }
@@ -294,7 +244,6 @@ mod tests {
         assert!(part.selection);
         assert_eq!(part.html.trim(), "<p>First <strong>one</strong>.</p>");
         assert_eq!(part.text, "First **one**.");
-        // From a note's menu: that note, whatever is selected in the open one.
         let other = ws.copy_as_html(Some(&NotePath::new("Other.md"))).unwrap();
         assert_eq!((other.html.trim(), other.selection), ("<p>x</p>", false));
         assert!(ws.copy_as_html(Some(&NotePath::new("Missing.md"))).is_none());

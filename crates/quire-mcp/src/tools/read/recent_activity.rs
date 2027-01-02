@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The read tool `recent_activity`: what changed lately, and who changed it.
-//!
-//! Its definition (name, schema, description) and its handler sit together.
 
 use super::*;
 
@@ -59,18 +56,15 @@ fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput
         .log(&LedgerQuery { since: Some(since), actor: actor.clone(), run: None })
         .into_iter()
         .filter(|e| !matches!(e.op, Op::Read | Op::Batch | Op::Carry | Op::Session))
-        // Both paths of an event: a rename into a hidden place names it in `to`.
         .filter(|e| e.path.as_ref().is_none_or(|p| visible(cx, p)) && e.to.as_ref().is_none_or(|p| visible(cx, p)))
         .map(|e| {
             let v = json!({"at": iso(e.at), "actor": e.actor.id, "op": op_kind(e.op), "path": e.path, "to": e.to, "proposal": e.proposal, "after": e.after});
             (e.at, v)
         })
         .collect();
-    // Changes no record says who made: typed in Quire, or written by another program.
     if actor.as_deref().is_none_or(|x| x == "human" || x == UNKNOWN_ACTOR) {
         let ix = cx.index.read();
         let vis = cx.visibility_in(&ix);
-        // The index knows each note's time: no file is read for a note older than `since`.
         for r in ix.records() {
             let Some(ms) = modified_ms(cx, ix.modified(&r.path), &r.path) else { continue };
             if ms >= since
@@ -83,11 +77,9 @@ fn recent_activity(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput
     }
     events.retain(|(at, _)| *at <= until);
     events.retain(|(_, v)| kinds.is_empty() || kinds.iter().any(|k| v["op"] == k.as_str()));
-    // Newest first, then by who, what and where (the cursor's key), so an event logged between
-    // pages makes none repeat.
     let key = |(at, v): &(i64, Value)| {
         let part = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        let newest_first = bounds::num_key(u64::MAX - u64::try_from(*at).unwrap_or(0));
+        let newest_first = bounds::newest_first(*at);
         [newest_first, part("actor"), part("op"), part("path"), part("to"), part("proposal"), part("after")].join("\u{0}")
     };
     events.sort_by_cached_key(key);

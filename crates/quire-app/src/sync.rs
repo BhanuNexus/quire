@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sync safety: resolving merges that need a decision, and the conflict
-//! copies that sync tools leave next to a note.
-//!
-//! Folder-sync tools (Dropbox, Syncthing, Nextcloud…) don't merge text. When
-//! two devices change a note, one version is renamed to a "conflicted copy".
-//! Quire spots those copies and merges them back three-way, using version
-//! history to find the version both sides started from.
 
 use quire_text::merge::{self, MergeResult};
 use quire_vault::NotePath;
@@ -14,33 +7,23 @@ use quire_vault::NotePath;
 use crate::DocId;
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// How to settle a note whose outside change conflicted with unsaved edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
-    /// Keep this device's text and overwrite the file (the other version
-    /// stays in version history).
     KeepMine,
-    /// Replace this device's text with the other version (undoable).
     TakeTheirs,
-    /// Put both versions in the note with conflict markers to edit by hand.
     MergeWithMarkers,
 }
 
-/// A sync tool's conflict copy and the note it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictCopy {
     pub copy: NotePath,
     pub original: NotePath,
-    /// Which tool's naming it matched, for display.
     pub tool: &'static str,
 }
 
-/// If `path` is a sync tool's conflict copy, the original's file name stem.
-///
-/// * Dropbox: `Note (conflicted copy 2026-11-01).md`, `Note (Asha's conflicted copy 2026-11-01).md`
-/// * Nextcloud / ownCloud: `Note (conflicted copy 2026-11-01 101500).md`
-/// * Syncthing: `Note.sync-conflict-20261101-101500-ABCDEFG.md`
-/// * Quire Sync: `Note (conflict from laptop 2026-11-01).md`
+const SNAPSHOTS_TRIED_AS_BASE: usize = 50;
+const DIGITS_IN_A_DATE: usize = 8;
+
 pub fn conflict_original(stem: &str) -> Option<(String, &'static str)> {
     if let Some(i) = stem.find(".sync-conflict-") {
         let tail = &stem[i + ".sync-conflict-".len()..];
@@ -50,26 +33,22 @@ pub fn conflict_original(stem: &str) -> Option<(String, &'static str)> {
     let open = stem.rfind(" (")?;
     let inner = stem[open + 2..].strip_suffix(')')?;
     if let Some(rest) = inner.strip_prefix("conflict from ") {
-        // Ends with a date, maybe followed by a counter: "laptop 2026-11-01 2".
         let looks_dated =
             rest.split_whitespace().rev().take(2).any(|w| w.len() == 10 && w.as_bytes()[4] == b'-' && w.as_bytes()[7] == b'-');
         return looks_dated.then(|| (stem[..open].to_string(), "Quire Sync"));
     }
     if inner.contains("conflicted copy") {
-        let tool = if inner.chars().filter(char::is_ascii_digit).count() > 8 { "Nextcloud" } else { "Dropbox" };
+        let tool = if inner.chars().filter(char::is_ascii_digit).count() > DIGITS_IN_A_DATE { "Nextcloud" } else { "Dropbox" };
         return Some((stem[..open].to_string(), tool));
     }
     None
 }
 
-/// Pick the version-history snapshot closest to both sides as the common
-/// ancestor (none when there is no history).
 fn best_base<'a>(snapshots: &'a [String], a: &str, b: &str) -> Option<&'a str> {
     snapshots.iter().min_by_key(|s| merge::distance(s, a) + merge::distance(s, b)).map(String::as_str)
 }
 
 impl Workspace {
-    /// Settle a pending merge on an open note.
     pub fn resolve_merge(&mut self, id: DocId, how: Resolution) -> bool {
         let Some(i) = self.docs.iter().position(|d| d.id == id) else { return false };
         let Some(pending) = self.docs[i].pending_merge.take() else { return false };
@@ -92,7 +71,6 @@ impl Workspace {
         saved
     }
 
-    /// How many conflict copies the vault has (cached per index version).
     pub fn conflict_copy_count(&self) -> usize {
         let v = self.index.version();
         if let Some((cv, n)) = self.conflict_count_cache.get()
@@ -105,7 +83,6 @@ impl Workspace {
         n
     }
 
-    /// Conflict copies in the vault whose original note exists.
     pub fn conflict_copies(&self) -> Vec<ConflictCopy> {
         let ix = self.index.read();
         let mut out = Vec::new();
@@ -120,19 +97,16 @@ impl Workspace {
         out
     }
 
-    /// Preview merging a conflict copy into its original.
     pub fn preview_copy_merge(&self, c: &ConflictCopy) -> Option<MergeResult> {
         let vault = self.vault.as_ref()?;
         let mine = self.doc_text_or_file(&c.original)?;
         let theirs = vault.read(&c.copy).ok()?;
         self.history.flush();
-        let snapshots: Vec<String> = vault.history(&c.original).iter().take(50).filter_map(|s| vault.read_snapshot(s).ok()).collect();
+        let snapshots: Vec<String> =
+            vault.history(&c.original).iter().take(SNAPSHOTS_TRIED_AS_BASE).filter_map(|s| vault.read_snapshot(s).ok()).collect();
         Some(merge::merge(best_base(&snapshots, &mine, &theirs), &mine, &theirs))
     }
 
-    /// Merge a conflict copy into its original, then move the copy to the
-    /// trash. Conflicts are written with markers. Returns the number of
-    /// conflicts.
     pub fn merge_conflict_copy(&mut self, c: &ConflictCopy) -> Result<usize, String> {
         let r = self.preview_copy_merge(c).ok_or("couldn't read the notes")?;
         self.write_note_text(&c.original, &r.text)?;
@@ -140,7 +114,6 @@ impl Workspace {
         Ok(r.conflicts)
     }
 
-    /// Move a conflict copy to the vault's trash (recoverable).
     pub fn discard_conflict_copy(&mut self, c: &ConflictCopy) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("no vault")?;
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&c.copy)) {
@@ -159,8 +132,6 @@ impl Workspace {
         }
     }
 
-    /// Replace a note's text: an undoable edit if it's open, otherwise a
-    /// versioned write.
     fn write_note_text(&mut self, p: &NotePath, text: &str) -> Result<(), String> {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(p)) {
             self.docs[i].replace_minimally(text);
@@ -211,7 +182,6 @@ mod tests {
         let mut w = ws(&[("Trip.md", base)]);
         let v = w.vault().expect("vault").clone();
         let t = NotePath::new("Trip.md");
-        // The version both devices started from is in history.
         v.snapshot(&t, base, 1_000, true).expect("snapshot");
         v.write(&t, "# Trip\n- flights (booked)\n- hotel\n").expect("write");
         let copy = NotePath::new("Trip (conflicted copy 2026-11-01).md");
@@ -232,11 +202,9 @@ mod tests {
         let mut w = ws(&[("N.md", "# N\none\ntwo\nthree\n")]);
         let p = NotePath::new("N.md");
         let id = w.open_note(&p).expect("open");
-        // Unsaved edit here: change "one", caret at the end of the note.
         w.active_doc_mut().expect("doc").replace_minimally("# N\nONE\ntwo\nthree\n");
         let end = w.active_doc().expect("doc").buffer().len_chars();
         w.active_doc_mut().expect("doc").set_selection(quire_text::Selection::cursor(end));
-        // Meanwhile a phone edits "three" and the file changes on disk.
         let theirs = "# N\none\ntwo\nthree (phone)\n";
         w.vault().expect("vault").write(&p, theirs).expect("write");
         assert!(!w.absorb_external_change(&p, theirs));
@@ -246,14 +214,10 @@ mod tests {
         assert!(doc.is_dirty() && !doc.conflict && doc.pending_merge.is_none());
         assert!(w.save(id));
         assert_eq!(w.vault().expect("vault").read(&p).expect("read"), "# N\nONE\ntwo\nthree (phone)\n");
-        // Undo takes the merged-in change back out.
         w.active_doc_mut().expect("doc").undo();
-        assert_eq!(&*w.active_doc().expect("doc").text(), "# N\nONE\ntwo\nthree\n");
+        assert_eq!(&*w.active_doc().expect("doc").text(), "# N\nONE\ntwo\nthree\n", "undo takes the merged change out");
     }
 
-    /// Review finding 6: the app opens its startup vault deferred; a note
-    /// sync (or anything else) changed before the watcher ran is merged into
-    /// the restored tab, never overwritten by its autosave.
     #[test]
     fn a_change_before_the_deferred_watcher_starts_is_merged() {
         let dir = tempfile::tempdir().expect("dir");
@@ -262,7 +226,6 @@ mod tests {
         w.open_vault_deferred(dir.path()).expect("open");
         let p = NotePath::new("Plan.md");
         let id = w.open_note(&p).expect("open note");
-        // The phone's edit arrives before the first frame is drawn.
         std::fs::write(dir.path().join("Plan.md"), "# Plan\none\n").expect("write");
         w.start_deferred();
         w.insert_text("typed ");
@@ -270,8 +233,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("Plan.md")).expect("read"), "typed # Plan\none\n");
     }
 
-    /// A save never replaces a change on disk it hasn't taken in (a watcher
-    /// event missed or not handled yet): the change is merged first.
     #[test]
     fn a_save_never_overwrites_a_change_it_has_not_seen() {
         let mut w = ws(&[("N.md", "# N\none\ntwo\nthree\n")]);
@@ -292,7 +253,6 @@ mod tests {
         let p = NotePath::new("N.md");
         let id = w.open_note(&p).expect("open");
         w.active_doc_mut().expect("doc").replace_minimally("a\nmine\n");
-        // The file changed on disk (what the watcher reports).
         w.vault().expect("vault").write(&p, "a\ntheirs\n").expect("write");
         assert!(!w.absorb_external_change(&p, "a\ntheirs\n"));
         let doc = w.active_doc().expect("doc");
@@ -301,15 +261,13 @@ mod tests {
         assert_eq!(&*doc.text(), "a\nmine\n", "nothing changes until the user decides");
         assert!(w.resolve_merge(id, Resolution::TakeTheirs));
         assert_eq!(&*w.active_doc().expect("doc").text(), "a\ntheirs\n");
-        // Our echo is recognised and ignored.
-        assert!(w.absorb_external_change(&p, "a\ntheirs\n"));
+        assert!(w.absorb_external_change(&p, "a\ntheirs\n"), "our own write is recognised");
     }
 
     #[test]
     fn resolving_a_pending_merge() {
         let mut w = ws(&[("N.md", "a\nb\n")]);
         let id = w.open_note(&NotePath::new("N.md")).expect("open");
-        // Simulate: we edited line b, the file changed b differently elsewhere.
         w.active_doc_mut().expect("doc").replace_minimally("a\nmine\n");
         w.vault().expect("vault").write(&NotePath::new("N.md"), "a\ntheirs\n").expect("write");
         let r = merge::merge3("a\nb\n", "a\nmine\n", "a\ntheirs\n");

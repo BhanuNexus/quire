@@ -1,19 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! File → Import…: a wizard in five steps (0.12 switching tools).
-//!
-//! 1. **Source**: what kind of export (or "find out"), and the file or folder.
-//! 2. **Preview**: a dry run, read on a thread: counts, warnings, name
-//!    clashes in the target folder and a few converted notes to look at.
-//!    Nothing is written.
-//! 3. **Folder**: where the notes go (a new folder is the default, so the
-//!    whole import is one folder you can look at or trash).
-//! 4. **Importing**: written on a thread, with progress and Cancel.
-//! 5. **Report**: what was made, what was renamed or refused, and "Undo
-//!    import", which moves what the import created (and nobody edited) to the
-//!    trash (`quire_app::import_run`).
-//!
-//! Reading and writing never run on the UI thread; each frame only polls.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +46,6 @@ type PlanMsg = Result<ImportPlan, String>;
 type ClashMsg = (String, Vec<(String, String)>);
 type RunMsg = Result<(ImportReport, ImportRecord), String>;
 
-/// An import being written.
 struct Running {
     rx: Receiver<RunMsg>,
     cancel: Arc<AtomicBool>,
@@ -68,17 +53,14 @@ struct Running {
     total: Arc<AtomicUsize>,
 }
 
-/// The five-step import wizard.
 pub(crate) struct ImportWizard {
     step: Step,
-    /// `None`: find out what the export is.
     kind: Option<Source>,
     typed: String,
     folder: String,
     reading: Option<Receiver<PlanMsg>>,
     plan: Option<Arc<ImportPlan>>,
     error: Option<String>,
-    /// Name clashes in `clash_folder`, worked out on a thread.
     clashes: Vec<(String, String)>,
     clash_folder: Option<String>,
     clash_rx: Option<Receiver<ClashMsg>>,
@@ -86,7 +68,6 @@ pub(crate) struct ImportWizard {
     running: Option<Running>,
     result: Option<RunMsg>,
     undone: Option<UndoPlan>,
-    /// Layout samples show a fixed progress.
     fake_progress: Option<(usize, usize)>,
 }
 
@@ -115,7 +96,6 @@ impl ImportWizard {
         }
     }
 
-    /// Each step in a state worth checking, for `layout_check`.
     #[cfg(test)]
     pub(crate) fn sample(n: usize) -> Self {
         let mut w = Self::new();
@@ -232,7 +212,6 @@ impl ImportWizard {
         self.step = Step::Importing;
     }
 
-    /// Take in what the threads have sent.
     fn poll(&mut self, ctx: &egui::Context, ws: &mut Workspace) {
         if let Some(rx) = &self.reading {
             match rx.try_recv() {
@@ -291,7 +270,6 @@ impl ImportWizard {
                 }
             }
         }
-        // The folder changed: look for clashes there (one thread at a time).
         let want = self.folder.trim().trim_matches('/').to_string();
         if self.plan.is_some()
             && self.clash_rx.is_none()
@@ -424,7 +402,6 @@ impl ImportWizard {
         if avail_h >= 530.0 {
             ui.label(RichText::new("A few converted notes").color(pal.muted));
         }
-        // Up to six, spread over the list.
         let n = plan.notes.len();
         let picks: Vec<usize> = if n <= 6 { (0..n).collect() } else { (0..6).map(|i| i * (n - 1) / 5).collect() };
         ui.horizontal_wrapped(|ui| {
@@ -624,7 +601,6 @@ impl OverlayView for ImportWizard {
             ui.heading("Import notes");
             self.steps_bar(ui, pal);
             ui.separator();
-            // One step's content in a box of its own, so the buttons stay put.
             match self.step {
                 Step::Source => self.source_step(ui, pal),
                 Step::Preview => self.preview_step(ui, pal, ctx.content_rect().height() - inset::DIALOG.sum().y),
@@ -701,7 +677,6 @@ impl OverlayView for ImportWizard {
         }
         res.close = close && self.running.is_none();
         if close && let Some(r) = &self.running {
-            // Closing mid-import stops it (what was written can be undone).
             r.cancel.store(true, Ordering::Relaxed);
         }
         res

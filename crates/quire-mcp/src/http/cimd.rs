@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! OAuth Client ID Metadata Documents (`docs/design/0.9.md` §4.6): a client's `client_id`
-//! is an `https://` URL whose JSON says its name and redirect URIs.
-//!
-//! The document is fetched with a 5 s timeout, at most 64 KB and no
-//! redirects; hosts that resolve to private, loopback or link-local
-//! addresses are refused. It must name the same `client_id`, list
-//! `redirect_uris`, and use `token_endpoint_auth_method: "none"`. Documents
-//! are cached as `Cache-Control` allows, at most a day. `logo_uri` is never
-//! loaded (it would tell the client when its consent screen is shown).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,58 +10,52 @@ use serde_json::Value;
 
 const MAX_DOC: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+const CACHE_WITHOUT_MAX_AGE: Duration = Duration::from_mins(5);
 const MAX_CACHE: Duration = Duration::from_hours(24);
+const MAX_NAME_CHARS: usize = 80;
 
-/// How documents may be fetched.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// Tests only: accept `http://` documents on loopback addresses.
     pub allow_http_loopback: bool,
 }
 
-/// A validated client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::struct_field_names, reason = "`client_id` is OAuth's name for it")]
 pub struct Client {
     pub client_id: String,
-    /// As the client names itself (shown with the host, never trusted alone).
     pub name: String,
-    /// The `client_id`'s host, with its port when it isn't the default:
-    /// exactly whose document this is, shown prominently on the consent screen.
     pub host: String,
-    /// `host/path`, for the actor id `oauth:<host/path>`.
     pub host_path: String,
     pub redirect_uris: Vec<String>,
 }
 
 impl Client {
-    /// The actor id agents using this client act as.
     pub fn actor(&self) -> String {
         format!("oauth:{}", self.host_path)
     }
 
-    /// Whether `uri` is one of the client's redirect URIs: exactly, or a
-    /// loopback `http` URI that differs only in its port (RFC 8252 §7.3).
     pub fn allows_redirect(&self, uri: &str) -> bool {
         if self.redirect_uris.iter().any(|r| r == uri) {
             return true;
         }
         let Ok(asked) = HttpUrl::parse(uri) else { return false };
-        let loopback = |u: &HttpUrl| !u.https && matches!(u.host.as_str(), "127.0.0.1" | "::1" | "localhost");
-        loopback(&asked)
+        is_loopback_http(&asked)
             && self
                 .redirect_uris
                 .iter()
                 .filter_map(|r| HttpUrl::parse(r).ok())
-                .any(|r| loopback(&r) && r.host == asked.host && r.rest == asked.rest)
+                .any(|registered| is_loopback_http(&registered) && registered.host == asked.host && registered.rest == asked.rest)
     }
 }
 
-/// Fetched documents by `client_id`.
 #[derive(Debug)]
 pub struct Cache {
     policy: Policy,
     entries: Mutex<HashMap<String, (Client, Instant)>>,
+}
+
+fn is_loopback_http(url: &HttpUrl) -> bool {
+    !url.https && matches!(url.host.as_str(), "127.0.0.1" | "::1" | "localhost")
 }
 
 fn max_age(cache_control: &str) -> Duration {
@@ -80,7 +65,7 @@ fn max_age(cache_control: &str) -> Duration {
     }
     cc.split(',')
         .find_map(|d| d.trim().strip_prefix("max-age=").and_then(|n| n.trim().parse::<u64>().ok()))
-        .map_or(Duration::from_mins(5), Duration::from_secs)
+        .map_or(CACHE_WITHOUT_MAX_AGE, Duration::from_secs)
         .min(MAX_CACHE)
 }
 
@@ -89,7 +74,6 @@ impl Cache {
         Self { policy, entries: Mutex::new(HashMap::new()) }
     }
 
-    /// The client behind `client_id`, fetched and checked. Blocking.
     pub fn get(&self, client_id: &str) -> Result<Client, String> {
         if let Some((c, until)) = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(client_id)
             && Instant::now() < *until
@@ -97,7 +81,7 @@ impl Cache {
             return Ok(c.clone());
         }
         let url = HttpUrl::parse(client_id).map_err(|e| format!("client_id must be an https URL ({e})"))?;
-        let loopback_http = self.policy.allow_http_loopback && !url.https && matches!(url.host.as_str(), "127.0.0.1" | "localhost" | "::1");
+        let loopback_http = self.policy.allow_http_loopback && is_loopback_http(&url);
         if !url.https && !loopback_http {
             return Err("client_id must be an https URL".into());
         }
@@ -105,7 +89,6 @@ impl Cache {
         if path == "/" || url.rest.contains('#') {
             return Err("client_id must name a document (a URL with a path and no fragment)".into());
         }
-        // The consent screen shows the host as it is: no look-alike letters.
         if !url.host.is_ascii() || url.host.ends_with('.') {
             return Err("client_id's host must be written in ASCII (punycode for international names), without a trailing dot".into());
         }
@@ -130,7 +113,7 @@ impl Cache {
         let name = doc
             .get("client_name")
             .and_then(Value::as_str)
-            .map(|n| n.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+            .map(|n| n.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect::<String>())
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| host.clone());
         let client = Client { client_id: client_id.to_string(), name, host, host_path: format!("{}{path}", url.host), redirect_uris };

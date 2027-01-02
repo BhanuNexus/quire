@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Periodic notes and the calendar (`docs/design/0.9.md` §E.4).
-//!
-//! `[periodic]` in `.quire/shared/vault.toml` says where daily, weekly,
-//! monthly and yearly notes go, how they're named and which template they
-//! use; the daily settings drive "Open today's daily note" too. The
-//! calendar marks each day: a daily note exists, tasks are due, and how
-//! many words that day's note has.
-//!
-//! Kept in `ws.features.periodic`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,31 +12,26 @@ use quire_vault::{NotePath, VaultPrefs};
 use crate::document::DocId;
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// What the calendar shows for one day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DayMark {
-    /// A daily note exists.
     pub note: bool,
-    /// Open tasks due that day.
     pub due: usize,
-    /// Words in that day's daily note.
     pub words: usize,
 }
 
-/// Day marks per month, for the index version they were worked out at.
-type MonthCache = RefCell<HashMap<(i32, u32), (u64, Rc<Vec<DayMark>>)>>;
+const MONTHS_CACHED: usize = 24;
 
-/// State for this feature.
+type IndexVersion = u64;
+type MonthCache = RefCell<HashMap<(i32, u32), (IndexVersion, Rc<Vec<DayMark>>)>>;
+
 #[derive(Debug, Default)]
 pub struct PeriodicState {
     pub prefs: PeriodicPrefs,
     loaded: bool,
-    /// The file was made by a newer Quire or can't be read: show, don't save.
     pub read_only: Option<String>,
     month_cache: MonthCache,
 }
 
-/// Read `[periodic]` and point "today's daily note" at it.
 pub(crate) fn load(ws: &mut Workspace) {
     let Some(vault) = ws.vault.as_ref() else { return };
     let prefs = VaultPrefs::load(vault);
@@ -70,7 +56,6 @@ impl Workspace {
         &self.features.periodic.prefs
     }
 
-    /// Save `[periodic]` (comments and other sections in vault.toml stay).
     pub fn set_periodic_prefs(&mut self, prefs: PeriodicPrefs) -> Result<(), String> {
         let vault = self.vault.clone().ok_or("Open a vault first")?;
         let mut file = VaultPrefs::load(&vault);
@@ -81,7 +66,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Open (or make) the note for the period holding `date`.
     pub fn open_period(&mut self, p: Period, date: Date) -> Option<DocId> {
         let prefs = &self.features.periodic.prefs;
         let path = NotePath::new(prefs.path_for(p, date));
@@ -102,7 +86,6 @@ impl Workspace {
         id
     }
 
-    /// Open the next (`+1`) or previous (`-1`) note of the active periodic note's kind.
     pub fn step_period(&mut self, n: i32) -> bool {
         let Some(path) = self.active_doc().and_then(|d| d.path.clone()) else { return false };
         let Some((p, date)) = self.features.periodic.prefs.identify(path.as_str()) else { return false };
@@ -110,13 +93,11 @@ impl Workspace {
         let existed = self.vault().is_some_and(|v| v.exists(&target));
         let ok = self.open_period(p, p.step(date, n)).is_some();
         if ok && existed {
-            // Say where we are: the note changed under the caret.
             self.notify(NoticeLevel::Info, target.stem().to_string());
         }
         ok
     }
 
-    /// Marks for every day of a month (index 0 is the 1st). Cached until the index changes.
     pub fn calendar_month(&self, year: i32, month: u32) -> Rc<Vec<DayMark>> {
         let version = self.index.version();
         if let Some((v, m)) = self.features.periodic.month_cache.borrow().get(&(year, month))
@@ -150,26 +131,23 @@ impl Workspace {
         drop(ix);
         let marks = Rc::new(marks);
         let mut cache = self.features.periodic.month_cache.borrow_mut();
-        if cache.len() > 24 {
+        if cache.len() > MONTHS_CACHED {
             cache.clear();
         }
         cache.insert((year, month), (version, Rc::clone(&marks)));
         marks
     }
 
-    /// The note for `p` holding today: its path.
     pub fn period_path(&self, p: Period, date: Date) -> NotePath {
         NotePath::new(self.features.periodic.prefs.path_for(p, date))
     }
 }
 
-/// Year and month `n` months after `(y, m)`.
 pub fn add_months(y: i32, m: u32, n: i32) -> (i32, u32) {
-    let k = y * 12 + m as i32 - 1 + n;
-    (k.div_euclid(12), k.rem_euclid(12) as u32 + 1)
+    let months_since_year_0 = y * 12 + m as i32 - 1 + n;
+    (months_since_year_0.div_euclid(12), months_since_year_0.rem_euclid(12) as u32 + 1)
 }
 
-/// Monday-first weekday of the 1st of a month, 0–6.
 pub fn first_weekday(y: i32, m: u32) -> u32 {
     dates::ymd_opt(y, m, 1).map_or(0, |d| dates::from_monday(d.weekday()) as u32)
 }

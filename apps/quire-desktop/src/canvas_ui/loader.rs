@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sketches (`*.svg` with Quire ink) as pictures in notes and the preview:
-//! an egui image loader that draws them itself, in both editions (no SVG
-//! renderer needed). Other SVG files are left to other loaders.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -11,7 +8,6 @@ use std::time::SystemTime;
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
 use egui::{ColorImage, Context};
 
-/// Pixels per sketch unit (sharp on high-density screens).
 const SCALE: f32 = 2.0;
 
 type Cache = HashMap<String, (Option<SystemTime>, Arc<ColorImage>)>;
@@ -21,12 +17,10 @@ pub(crate) struct SketchLoader {
     cache: Mutex<Cache>,
 }
 
-/// Install the loader (once, at start).
 pub(crate) fn install(ctx: &Context) {
     ctx.add_image_loader(Arc::new(SketchLoader::default()));
 }
 
-/// Make pictures of this sketch be drawn again (after it was saved).
 pub(crate) fn forget(ctx: &Context, abs: &std::path::Path) {
     ctx.forget_image(&format!("file://{}", abs.display()));
 }
@@ -48,7 +42,6 @@ impl ImageLoader for SketchLoader {
             return Ok(ImagePoll::Ready { image: Arc::clone(img) });
         }
         let text = std::fs::read_to_string(path).map_err(|e| LoadError::Loading(e.to_string()))?;
-        // Only Quire's sketches; other SVGs go to other loaders (or show their name).
         if !text.contains("data-quire-sketch") && !text.contains("data-quire-tool") && !text.contains("data-quire-shape") {
             return Err(LoadError::NotSupported);
         }

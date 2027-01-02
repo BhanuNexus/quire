@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The vault's agent instructions: `AGENTS.md` or `CLAUDE.md` at the root
-//! (`docs/design/0.9.md` §A.6).
-//!
-//! They tell agents how this vault works. Like the policy, they travel with
-//! the vault, so agents see a changed file only after the person approves
-//! it on this device; until then MCP serves [`PENDING_MESSAGE`]. Agents
-//! can only suggest changes to them.
 
 use std::fmt::Write as _;
 
@@ -15,45 +8,34 @@ use quire_vault::{ContentHash, NotePath, Vault};
 use crate::policy::{Mode, Policy, ZoneRole};
 use crate::store::AgentStore;
 
-/// What agents are told while the instructions wait for approval.
 pub const PENDING_MESSAGE: &str = "Vault instructions changed outside Quire on this device and await review";
 
-/// The file names, in the order they are looked for.
 pub const NAMES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
-/// The vault's instructions file: the first of `AGENTS.md`, `CLAUDE.md` at
-/// the root, matched without regard to case.
 pub fn find(vault: &Vault) -> Option<NotePath> {
     let root: Vec<NotePath> = vault.storage().list().unwrap_or_default().into_iter().filter(|p| p.folder().is_empty()).collect();
     NAMES.iter().find_map(|n| root.iter().find(|p| p.as_str().eq_ignore_ascii_case(n)).cloned())
 }
 
-/// Whether `path` is the vault's instructions file (by name; it may not exist).
 pub fn is_instructions_name(path: &NotePath) -> bool {
     path.folder().is_empty() && NAMES.iter().any(|n| path.as_str().eq_ignore_ascii_case(n))
 }
 
-/// The instructions as this device sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instructions {
     pub path: NotePath,
     pub text: String,
     pub hash: ContentHash,
-    /// Approved on this device as they are now.
     pub approved: bool,
-    /// What was approved before, if anything (for the difference).
     pub approved_text: Option<String>,
 }
 
 impl Instructions {
-    /// What MCP serves as `instructions` (the first 8 KB) and as
-    /// `quire://vault/instructions`: the approved text, or the notice.
     pub fn served(&self) -> &str {
         if self.approved { &self.text } else { PENDING_MESSAGE }
     }
 }
 
-/// The text of a new `AGENTS.md` for a vault with `policy`.
 pub fn starter(policy: &Policy) -> String {
     let zones =
         |role: ZoneRole| -> Vec<String> { policy.zones.iter().filter(|z| z.role == role).map(|z| format!("`{}`", z.path)).collect() };
@@ -93,7 +75,6 @@ pub fn starter(policy: &Policy) -> String {
 }
 
 impl AgentStore {
-    /// The vault's agent instructions and whether this device approved them.
     pub fn instructions(&self) -> Option<Instructions> {
         let path = find(self.vault())?;
         let text = self.vault().read(&path).ok()?;
@@ -108,8 +89,6 @@ impl AgentStore {
         })
     }
 
-    /// Write the starter `AGENTS.md` (as the person) and approve it here.
-    /// Refuses when the vault already has instructions.
     pub fn create_instructions(&self) -> Result<NotePath, String> {
         if let Some(p) = find(self.vault()) {
             return Err(format!("This vault already has agent instructions: {p}"));

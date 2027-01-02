@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The map view's world (0.11): an offline land outline and the pins.
-//!
-//! The outline is Natural Earth's 1:110m land polygons (public domain),
-//! bundled as 21 KB (`assets/README.md`). Nothing is fetched: no tiles, no
-//! network. Pins come from notes' `lat`/`lng` or `location: [lat, lng]`.
 
 use std::sync::OnceLock;
 
@@ -12,7 +7,9 @@ use quire_vault::NotePath;
 
 const LAND: &[u8] = include_bytes!("../assets/ne_110m_land.bin");
 
-/// Land rings as (longitude, latitude) in degrees.
+const OUTLINE_MAGIC: &[u8; 4] = b"QNE1";
+const OUTLINE_STEPS_PER_DEGREE: f32 = 100.0;
+
 pub fn land() -> &'static [Vec<(f32, f32)>] {
     static RINGS: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
     RINGS.get_or_init(|| decode(LAND).unwrap_or_default())
@@ -21,7 +18,7 @@ pub fn land() -> &'static [Vec<(f32, f32)>] {
 fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
     let u32_at = |at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
     let i16_at = |at: usize| b.get(at..at + 2).map(|s| i16::from_le_bytes([s[0], s[1]]));
-    if b.get(..4)? != b"QNE1" {
+    if b.get(..OUTLINE_MAGIC.len())? != OUTLINE_MAGIC {
         return None;
     }
     let rings = u32_at(4)?;
@@ -33,7 +30,7 @@ fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
         let mut ring = Vec::with_capacity(n);
         for _ in 0..n {
             let (x, y) = (i16_at(at)?, i16_at(at + 2)?);
-            ring.push((f32::from(x) / 100.0, f32::from(y) / 100.0));
+            ring.push((f32::from(x) / OUTLINE_STEPS_PER_DEGREE, f32::from(y) / OUTLINE_STEPS_PER_DEGREE));
             at += 4;
         }
         out.push(ring);
@@ -41,12 +38,8 @@ fn decode(b: &[u8]) -> Option<Vec<Vec<(f32, f32)>>> {
     (at == b.len()).then_some(out)
 }
 
-/// Points and triangle indices.
 pub type Mesh = (Vec<(f32, f32)>, Vec<u32>);
 
-/// The land as triangles (worked out once): points as (longitude,
-/// latitude) and indices, three per triangle. The map's projection is
-/// linear in each, so the triangles stay right on screen.
 pub fn land_mesh() -> &'static Mesh {
     static MESH: OnceLock<Mesh> = OnceLock::new();
     MESH.get_or_init(|| {
@@ -71,7 +64,6 @@ fn cross(o: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
 }
 
-/// Ear clipping of a simple polygon: triangles as indices into `poly`.
 pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
     let n = poly.len();
     if n < 3 {
@@ -105,7 +97,6 @@ pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
             break;
         }
         if !clipped {
-            // Not simple here (a pinch point): fan out what's left.
             guard += 1;
             let first = v[0];
             for w in v[1..].windows(2) {
@@ -120,7 +111,6 @@ pub fn triangulate(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
     out
 }
 
-/// A note on the map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pin {
     pub path: NotePath,
@@ -129,9 +119,7 @@ pub struct Pin {
     pub lng: f64,
 }
 
-/// The pins of a view's rows (notes without a place are left out).
 pub fn pins(ws: &crate::Workspace, rows: &[quire_index::views::ViewRow]) -> Vec<Pin> {
-    // 0.12: a row may be a note of an unlocked folder.
     let mut out: Vec<Pin> = ws.with_notes(|ix| {
         rows.iter()
             .filter_map(|r| {
@@ -145,11 +133,14 @@ pub fn pins(ws: &crate::Workspace, rows: &[quire_index::views::ViewRow]) -> Vec<
     out
 }
 
-/// The view that shows every pin with a margin: (west, south, east, north)
-/// in degrees; the whole world without pins.
+const INHABITED_WORLD: (f64, f64, f64, f64) = (-180.0, -60.0, 180.0, 85.0);
+const ROOM_AROUND_PINS: f64 = 1.4;
+const MIN_HALF_WIDTH_DEGREES: f64 = 10.0;
+const MIN_HALF_HEIGHT_DEGREES: f64 = 6.0;
+
 pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
     if pins.is_empty() {
-        return (-180.0, -60.0, 180.0, 85.0);
+        return INHABITED_WORLD;
     }
     let (mut w, mut s, mut e, mut n) = (180.0f64, 90.0f64, -180.0f64, -90.0f64);
     for p in pins {
@@ -158,10 +149,9 @@ pub fn bounds(pins: &[Pin]) -> (f64, f64, f64, f64) {
         s = s.min(p.lat);
         n = n.max(p.lat);
     }
-    // At least 20° across, and a fifth more on each side.
     let (cx, cy) = (f64::midpoint(w, e), f64::midpoint(s, n));
-    let half_w = ((e - w) / 2.0 * 1.4).max(10.0);
-    let half_h = ((n - s) / 2.0 * 1.4).max(6.0);
+    let half_w = ((e - w) / 2.0 * ROOM_AROUND_PINS).max(MIN_HALF_WIDTH_DEGREES);
+    let half_h = ((n - s) / 2.0 * ROOM_AROUND_PINS).max(MIN_HALF_HEIGHT_DEGREES);
     ((cx - half_w).max(-180.0), (cy - half_h).max(-90.0), (cx + half_w).min(180.0), (cy + half_h).min(90.0))
 }
 
@@ -188,11 +178,10 @@ mod tests {
         let tri: f64 = idx.chunks(3).map(|t| area(&[pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]])).sum();
         let rings: f64 = land().iter().map(|r| area(&r[..r.len() - 1])).sum();
         assert!((tri - rings).abs() / rings < 0.01, "{tri} vs {rings}");
-        // A concave L.
-        let l = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
-        let t = triangulate(&l);
+        let concave = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
+        let t = triangulate(&concave);
         assert_eq!(t.len(), 4);
-        assert!((t.iter().map(|t| area(&[l[t[0]], l[t[1]], l[t[2]]])).sum::<f64>() - 3.0).abs() < 1e-6);
+        assert!((t.iter().map(|t| area(&[concave[t[0]], concave[t[1]], concave[t[2]]])).sum::<f64>() - 3.0).abs() < 1e-6);
     }
 
     #[test]

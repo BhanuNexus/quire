@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Browsing the vault: sort order per folder (with a manual order you drag
-//! into shape), links to folders, and display titles (`docs/design/0.9.md` §F.3, §E.1).
-//!
-//! Sort modes and manual order live in the vault, so they travel with it:
-//! `[sort] "Projects/" = "manual"` and `[order."Projects/"] = ["Plan.md", …]`
-//! in `.quire/shared/vault.toml` (`"/"` is the vault's top folder).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,16 +7,12 @@ use quire_vault::{NotePath, VaultPrefs};
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// How a folder's notes are ordered in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortMode {
     #[default]
     Name,
-    /// Most recently changed first.
     Modified,
-    /// Newest first.
     Created,
-    /// The order you dragged them into.
     Manual,
 }
 
@@ -52,13 +42,11 @@ impl SortMode {
     }
 }
 
-/// The vault.toml key for a folder: `"Projects/"`, or `"/"` for the top.
 fn folder_key(folder: &str) -> String {
     let f = folder.trim_matches('/');
     if f.is_empty() { "/".into() } else { format!("{f}/") }
 }
 
-/// Modified and created times (Unix ms) of notes, for one index version.
 #[derive(Debug, Default)]
 pub(crate) struct TimesCache {
     version: u64,
@@ -82,7 +70,6 @@ pub fn sort_mode(ws: &Workspace, folder: &str) -> SortMode {
     ws.features.nav.sort.get(&folder_key(folder)).map_or_default(|s| SortMode::from_key(s))
 }
 
-/// Choose how a folder is sorted. Choosing manual keeps the order shown now.
 pub fn set_sort_mode(ws: &mut Workspace, folder: &str, mode: SortMode, shown: &[NotePath]) -> Result<(), String> {
     let key = folder_key(folder);
     let order: Vec<String> = shown.iter().map(|p| p.file_name().to_string()).collect();
@@ -104,7 +91,6 @@ pub fn set_sort_mode(ws: &mut Workspace, folder: &str, mode: SortMode, shown: &[
     })
 }
 
-/// Modified and created times (Unix ms) of `notes`, cached per index version.
 pub fn note_times(ws: &mut Workspace, notes: &[NotePath]) -> HashMap<NotePath, (i64, i64)> {
     let version = ws.index().version();
     let Some(vault) = ws.vault().cloned() else { return HashMap::new() };
@@ -125,15 +111,15 @@ pub fn note_times(ws: &mut Workspace, notes: &[NotePath]) -> HashMap<NotePath, (
     notes.iter().filter_map(|p| cache.map.get(p).map(|t| (p.clone(), *t))).collect()
 }
 
-/// Sort a folder's notes as the folder asks.
 pub fn sorted(ws: &mut Workspace, folder: &str, notes: &mut [NotePath]) {
     let by_name = |a: &NotePath, b: &NotePath| a.stem().to_lowercase().cmp(&b.stem().to_lowercase()).then_with(|| a.cmp(b));
     match sort_mode(ws, folder) {
         SortMode::Name => notes.sort_by(by_name),
         mode @ (SortMode::Modified | SortMode::Created) => {
-            let t = note_times(ws, notes);
-            let pick = |p: &NotePath| t.get(p).map_or(0, |(m, c)| if mode == SortMode::Modified { *m } else { *c });
-            notes.sort_by(|a, b| pick(b).cmp(&pick(a)).then_with(|| by_name(a, b)));
+            let times = note_times(ws, notes);
+            let time =
+                |p: &NotePath| times.get(p).map_or(0, |(modified, created)| if mode == SortMode::Modified { *modified } else { *created });
+            notes.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| by_name(a, b)));
         }
         SortMode::Manual => {
             let order = ws.features.nav.order.get(&folder_key(folder)).cloned().unwrap_or_default();
@@ -143,8 +129,6 @@ pub fn sorted(ws: &mut Workspace, folder: &str, notes: &mut [NotePath]) {
     }
 }
 
-/// Manual order: put `note` just before `before` (or last), in the order
-/// `shown` (the folder's notes as listed now). The folder becomes manual.
 pub fn move_note_in_order(
     ws: &mut Workspace,
     folder: &str,
@@ -168,16 +152,12 @@ pub fn move_note_in_order(
     })
 }
 
-/// What a note is called in lists and tabs: its title (`title:` or first
-/// heading) with display titles on, else its file name.
 pub fn display_name(ws: &Workspace, path: &NotePath) -> String {
-    // 0.11: a locked folder's note, by its plain name, with its lock.
     if let Some(plain) = quire_vault::lock::plain_name(path).filter(NotePath::is_markdown) {
-        let open = ws.locked_folder_cached(&plain).is_some_and(|f| ws.is_unlocked(&f));
-        return format!("{} {}", if open { "🔓" } else { "🔒" }, plain.stem());
+        let unlocked = ws.locked_folder_cached(&plain).is_some_and(|f| ws.is_unlocked(&f));
+        return format!("{} {}", if unlocked { "🔓" } else { "🔒" }, plain.stem());
     }
     if !path.is_markdown() {
-        // A `.base`, canvas or PDF: the file name tells it from a note of the same name.
         return path.file_name().to_string();
     }
     if ws.settings.editing.display_titles
@@ -189,7 +169,6 @@ pub fn display_name(ws: &Workspace, path: &NotePath) -> String {
     path.stem().to_string()
 }
 
-/// The note that stands for a folder: `Projects/Projects.md` or `Projects/index.md`.
 pub fn folder_note(ws: &Workspace, folder: &str) -> Option<NotePath> {
     let f = folder.trim_matches('/');
     let vault = ws.vault()?;
@@ -197,17 +176,12 @@ pub fn folder_note(ws: &Workspace, folder: &str) -> Option<NotePath> {
     [format!("{f}/{last}.md"), format!("{f}/index.md"), format!("{f}/Index.md")].into_iter().map(NotePath::new).find(|p| vault.exists(p))
 }
 
-/// Where a `[[Projects/]]` link goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderLink {
-    /// The folder's own note.
     Note(NotePath),
-    /// No folder note: show the folder in the sidebar.
     Folder(String),
 }
 
-/// Follow a link to a folder (`target` ends in `/`). `None` when `target`
-/// isn't a folder link; a folder that doesn't exist says so.
 pub fn folder_link(ws: &mut Workspace, target: &str) -> Option<FolderLink> {
     let t = target.trim();
     if !t.ends_with('/') || t.trim_matches('/').is_empty() {
@@ -244,7 +218,6 @@ mod tests {
         assert_eq!(sort_mode(&ws, "P/"), SortMode::Manual);
         sorted(&mut ws, "P", &mut notes);
         assert_eq!(notes.iter().map(NotePath::stem).collect::<Vec<_>>(), ["C", "a", "b"]);
-        // It's in the vault's preferences, readable by hand.
         let text = ws.vault().unwrap().storage().read(&NotePath::new(quire_vault::prefs::VAULT_PREFS_PATH)).unwrap();
         assert!(text.contains("[order]") && text.contains("\"P/\" = [\"C.md\", \"a.md\", \"b.md\"]"), "{text}");
         assert!(text.contains("[sort]") && text.contains("\"P/\" = \"manual\""), "{text}");

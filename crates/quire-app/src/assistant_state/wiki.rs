@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The wiki's `index.md` and `log.md` (`docs/design/0.9.md` §D.7), made without a model:
-//!
-//! * [`index_block`] lists every page in `wiki/` between
-//!   `<!-- quire:index:start -->` and `<!-- quire:index:end -->`, grouped by
-//!   front-matter `type`, then by folder, one line per page with its
-//!   `description` (or its first sentence). Text outside the markers is the
-//!   person's and is kept byte for byte ([`with_index`]).
-//! * [`log_line`] is one line of `log.md`, appended where quick capture
-//!   would put it ([`crate::capture::placement`]).
-//!
-//! Both are pure functions of their inputs, so the same vault always gives
-//! the same files, and a run that rewrote them can be reverted exactly.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -24,13 +12,11 @@ pub const LOG: &str = "wiki/log.md";
 pub const START: &str = "<!-- quire:index:start -->";
 pub const END: &str = "<!-- quire:index:end -->";
 
-/// Whether a path is a page the index lists (in `wiki/`, not the index or log).
 pub fn is_page(p: &NotePath) -> bool {
     let s = p.as_str();
     p.is_markdown() && s.starts_with(WIKI) && s != INDEX && s != LOG
 }
 
-/// The heading for a `type`, in the order groups appear.
 fn group_of(kind: &str) -> (u8, String) {
     match kind {
         "source" => (0, "Sources".into()),
@@ -46,9 +32,6 @@ fn group_of(kind: &str) -> (u8, String) {
     }
 }
 
-/// One sentence describing a page: its `description`, else the first
-/// sentence of its first paragraph of prose (headings, quotes and callouts,
-/// footnotes and comments skipped), at most 120 characters.
 pub fn describe(src: &str) -> String {
     let fm = quire_markdown::extract(src).front_matter;
     if let Some(d) = fm.as_ref().and_then(|f| f.get("description")).and_then(|v| v.as_str()).map(str::trim).filter(|d| !d.is_empty()) {
@@ -77,7 +60,6 @@ pub fn describe(src: &str) -> String {
     String::new()
 }
 
-/// `text[^1]` → `text`.
 fn strip_footnote_refs(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -94,33 +76,31 @@ fn strip_footnote_refs(s: &str) -> String {
     out
 }
 
+const MAX_DESCRIPTION_CHARS: usize = 120;
+const SHORTEST_CLIP_AT_A_WORD: usize = MAX_DESCRIPTION_CHARS / 2;
+
 fn clip(s: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() <= 120 {
+    if s.chars().count() <= MAX_DESCRIPTION_CHARS {
         return s;
     }
-    let mut out: String = s.chars().take(119).collect();
-    if let Some(i) = out.rfind(' ').filter(|&i| i > 60) {
+    let mut out: String = s.chars().take(MAX_DESCRIPTION_CHARS - 1).collect();
+    if let Some(i) = out.rfind(' ').filter(|&i| i > SHORTEST_CLIP_AT_A_WORD) {
         out.truncate(i);
     }
     out.push('…');
     out
 }
 
-/// The listing that goes between the markers.
-///
-/// `pages` are (path, text) of wiki pages; `all` is every note path in the vault, to tell when a page's
-/// name alone would be ambiguous (then the link names its folder).
-/// Folder → [(sort key, line)] within one index group.
-type Folders = BTreeMap<String, Vec<(String, String)>>;
+type SortKeyAndLine = (String, String);
+type LinesByFolder = BTreeMap<String, Vec<SortKeyAndLine>>;
 
 pub fn index_block(pages: &[(NotePath, String)], all: &[NotePath]) -> String {
     let mut stems: HashMap<String, usize> = HashMap::new();
     for p in all {
         *stems.entry(p.stem().to_lowercase()).or_default() += 1;
     }
-    // group → folder → [(sort key, line)]
-    let mut groups: BTreeMap<(u8, String), Folders> = BTreeMap::new();
+    let mut groups: BTreeMap<(u8, String), LinesByFolder> = BTreeMap::new();
     for (path, src) in pages.iter().filter(|(p, _)| is_page(p)) {
         let fm = quire_markdown::extract(src).front_matter;
         let kind = fm.as_ref().and_then(|f| f.get("type")).and_then(|v| v.as_str()).unwrap_or_default().trim().to_lowercase();
@@ -158,28 +138,25 @@ pub fn index_block(pages: &[(NotePath, String)], all: &[NotePath]) -> String {
     out
 }
 
-/// `existing` (the current `index.md`, if any) with `block` between the
-/// markers. Without markers, they are added at the end; without a file, a
-/// new one is started.
+fn last_marked_block(text: &str) -> Option<std::ops::Range<usize>> {
+    text.rmatch_indices(START).find_map(|(at, _)| {
+        let inner = at + START.len();
+        text[inner..].find(END).map(|len| inner..inner + len)
+    })
+}
+
 pub fn with_index(existing: Option<&str>, block: &str) -> String {
     let Some(text) = existing else {
         return format!(
             "# Wiki index\n\nQuire keeps the list below up to date. Write anything you like outside the markers.\n\n{START}\n{block}{END}\n"
         );
     };
-    // The last START with an END after it: the person's text may mention
-    // either marker (a note about the format) before the real block.
-    let pair = text.rmatch_indices(START).find_map(|(s, _)| {
-        let inner = s + START.len();
-        text[inner..].find(END).map(|k| (s, inner + k))
-    });
-    if let Some((s, e)) = pair {
-        let inner = s + START.len();
+    if let Some(old_block) = last_marked_block(text) {
         let mut out = String::with_capacity(text.len() + block.len());
-        out.push_str(&text[..inner]);
+        out.push_str(&text[..old_block.start]);
         out.push('\n');
         out.push_str(block);
-        out.push_str(&text[e..]);
+        out.push_str(&text[old_block.end..]);
         return out;
     }
     let mut out = text.to_string();
@@ -190,13 +167,11 @@ pub fn with_index(existing: Option<&str>, block: &str) -> String {
     out
 }
 
-/// The new `index.md` for this vault, or `None` when it is already current.
 pub fn regenerate(existing: Option<&str>, pages: &[(NotePath, String)], all: &[NotePath]) -> Option<String> {
     let next = with_index(existing, &index_block(pages, all));
     (existing != Some(next.as_str())).then_some(next)
 }
 
-/// One line of `log.md`: `- 2026-11-02 14:05 · ingest · [[raw/Paper]] → 7 pages · Claude Sonnet (run r_…)`.
 pub fn log_line(at: &str, what: &str, detail: &str, by: &str, run: Option<&str>) -> String {
     let mut s = format!("- {at} · {what}");
     if !detail.is_empty() {
@@ -213,7 +188,6 @@ pub fn log_line(at: &str, what: &str, detail: &str, by: &str, run: Option<&str>)
     s
 }
 
-/// `log.md` with `line` appended (a new file starts with a heading).
 pub fn append_log(existing: Option<&str>, line: &str) -> String {
     let base = existing.unwrap_or("# Wiki log\n\nWhat agents and Quire did in the wiki, newest last.\n");
     crate::capture::append_entry(base, line)
@@ -265,14 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn review_malformed_markers_never_grow_the_index() {
-        // The person's text mentions the END marker above the block.
+    fn markers_mentioned_in_the_persons_text_never_grow_the_index() {
         let mine = format!("# My wiki\nThe block ends at {END}.\n");
         let once = with_index(Some(&mine), "\n- [[A]]\n\n");
         let twice = with_index(Some(&once), "\n- [[A]]\n\n");
         assert_eq!(once, twice, "regenerating twice adds nothing");
         assert_eq!(twice.matches(START).count(), 1);
-        // And a START mentioned after the block.
         let tail = format!("{twice}Remember: {START} starts it.\n");
         assert_eq!(with_index(Some(&tail), "\n- [[B]]\n\n").matches(START).count(), 2, "the block and the mention; no new block");
         let next = with_index(Some(&tail), "\n- [[B]]\n\n");
