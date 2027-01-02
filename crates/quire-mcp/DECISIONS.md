@@ -65,7 +65,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Results and versions (`bounds.rs`, `served.rs`, `protocol.rs`)
 - Tokens are estimated as bytes / 3, which counts too many for prose, so a result never exceeds its bound. [review only]
-- `keyset` needs rows sorted by a key no two rows share. A cursor made before keys is read as an offset. [test] `keyset_pages_survive_inserts_and_deletes`, `keyed_cursors_round_trip_and_old_ones_still_read`
+- `keyset` needs rows sorted by a key no two rows share. A cursor by key and one by place are never read as each other. [test] `keyset_pages_survive_inserts_and_deletes`, `a_cursor_by_key_round_trips_and_is_never_mixed_with_one_by_place`
 - A saved view has its own order, which its rows don't carry, so its cursor holds a position. A grouped view has no cursor. [review only]
 - A bare number shorter than 13 digits is refused as a time: `7` has no unit, and ten digits look like Unix seconds. In `until`, a date takes in that whole UTC day. [test] `times`, `until_a_date_means_the_end_of_that_day`
 - The served cache never stores an empty entry: it would give a later merge a wrong base. [review only]
