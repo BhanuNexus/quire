@@ -166,8 +166,11 @@ fn provider(ui: &mut egui::Ui, ws: &mut Workspace, s: &mut AiSettingsUi, pal: &P
                 }
                 s.key_input.clear();
             }
-            if has && ui.button("Remove").clicked() {
-                let _ = ws.save_api_key(&provider, "");
+            if has
+                && ui.button("Remove").clicked()
+                && let Err(e) = ws.save_api_key(&provider, "")
+            {
+                ws.notify(NoticeLevel::Error, format!("Couldn't remove the key, so it is still stored: {e}"));
             }
         });
         let note = if provider == "openai" { " · not needed for local servers" } else { "" };

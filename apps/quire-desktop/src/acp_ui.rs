@@ -100,7 +100,7 @@ impl OverlayView for ConnectOverlay {
                         p.acp_args = self.args.split_whitespace().map(str::to_string).collect();
                         p.acp_risk_ack = true;
                         p.enabled = true;
-                        let _ = ws.settings.save();
+                        ws.save_settings();
                         res.close = true;
                         res.run = Some(Command::ToggleAgentPanel);
                     }

@@ -132,7 +132,7 @@ impl OverlayView for OnboardingOverlay {
         if !self.decided && !ws.settings.onboarding.ai_done {
             ws.settings.onboarding.ai_done = true;
             ws.settings.onboarding.upgrade_card_done = true;
-            let _ = ws.settings.save();
+            ws.save_settings();
         }
     }
 }

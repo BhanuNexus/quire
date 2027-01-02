@@ -168,7 +168,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
         ws.apply_ai_settings();
     }
     if ws.settings != before {
-        let _ = ws.settings.save();
+        ws.save_settings();
     }
     (close, run)
 }

@@ -1158,7 +1158,7 @@ impl QuireApp {
             let res = overlays::show(&ctx, ov, &mut self.ws, pal);
             if res.close && was_tour && !self.ws.settings.tour_done {
                 self.ws.settings.tour_done = true;
-                let _ = self.ws.settings.save();
+                self.ws.save_settings();
             }
             if let Some(next) = res.then {
                 self.set_overlay(Some(next));

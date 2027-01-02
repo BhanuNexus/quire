@@ -474,7 +474,7 @@ pub(crate) fn settings_tab(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut Featu
         }
     });
     if changed {
-        let _ = ws.settings.save();
+        ws.save_settings();
     }
     out
 }
