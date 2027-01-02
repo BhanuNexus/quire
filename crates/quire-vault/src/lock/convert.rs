@@ -151,9 +151,7 @@ pub fn lock_folder(vault: &Vault, folder: &str, passphrase: Option<&str>, kdf: K
     if vault.storage().exists(&journal_path(id)) {
         vault.storage().remove(&journal_path(id))?;
     }
-    for note in vault.locked_notes(&folder).into_iter().chain(vault.history_paths_under(&folder)?) {
-        report.history += vault.rehome_history(&note, &note)?;
-    }
+    report.history += rehome_all_history(vault, &folder)?;
     report.conflicts.sort();
     report.conflicts.dedup();
     Ok(report)
@@ -265,6 +263,12 @@ pub fn keep_both(vault: &Vault, folder: &str) -> Result<Vec<NotePath>> {
     Ok(out)
 }
 
+fn rehome_all_history(vault: &Vault, folder: &str) -> Result<usize> {
+    let notes_there_now = vault.locked_notes(folder);
+    let notes_with_history = vault.history_paths_under(folder)?;
+    notes_there_now.iter().chain(&notes_with_history).map(|note| vault.rehome_history(note, note)).sum()
+}
+
 pub fn unlock_folder_permanently(vault: &Vault, folder: &str, passphrase: Option<&str>) -> Result<ConvertReport> {
     let folder = folder.trim().trim_matches('/').to_string();
     let (f, kf) = vault.key_file(&folder)?;
@@ -281,10 +285,7 @@ pub fn unlock_folder_permanently(vault: &Vault, folder: &str, passphrase: Option
         vault.storage().rename(&NotePath::join(&folder, KEY_FILE), &unlocking)?;
     }
     let mut report = ConvertReport::default();
-    let notes = vault.locked_notes(&folder);
-    for note in &notes {
-        report.history += vault.rehome_history(note, note)?;
-    }
+    report.history += rehome_all_history(vault, &folder)?;
     let encrypted: Vec<NotePath> = stored_files(vault, &folder)?.into_iter().filter(|p| is_encrypted_name(p.as_str())).collect();
     for enc in &encrypted {
         let Some(plain) = plain_name(enc) else { continue };

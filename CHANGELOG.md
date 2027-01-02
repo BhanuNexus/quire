@@ -31,6 +31,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Tasks:** a repeat rule with accented or non-Latin text no longer closes Quire.
 - **Time tracking:** a quoted description keeps its commas, `#` and quotation marks.
 - **Spelling:** adding a word no longer removes the `#` comment lines you wrote in your own word list.
+- **Locked folders:** unlocking a folder for good now also decrypts the old versions of notes you deleted or renamed there. Until now they stayed encrypted after the key was moved to the trash.
 - **PDF:** a very small PDF with extra bytes before its header opens.
 - **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.

@@ -649,6 +649,19 @@ fn locking_encrypts_the_history_of_notes_deleted_or_renamed_before() {
 }
 
 #[test]
+fn unlocking_for_good_decrypts_the_history_of_notes_deleted_before() {
+    let (v, fs) = vault_with(&journal());
+    let deleted = np("Journal/Old.md");
+    v.write(&deleted, "x").unwrap();
+    v.snapshot(&deleted, "# Old\nthe last copy\n", 10, true).unwrap();
+    fs.remove(&deleted).unwrap();
+    lock(&v);
+    unlock_folder_permanently(&v, "Journal", Some(PASS)).unwrap();
+    let without_the_key = Vault::new(Arc::clone(&fs) as Arc<dyn Storage>);
+    assert!(without_the_key.read_snapshot(&without_the_key.history(&deleted)[0]).unwrap().contains("the last copy"));
+}
+
+#[test]
 fn hidden_folders_inside_a_locked_folder_are_part_of_it() {
     let (v, fs) = vault_with(&journal());
     lock(&v);
