@@ -205,6 +205,20 @@ fn turning_it_on_and_off_keeps_the_settings_that_were_there() {
 }
 
 #[test]
+fn the_record_stays_out_of_git_in_a_linked_worktree_and_in_a_submodule() {
+    let f = Folder::with(&[("worktree/A.md", "One.\n"), ("outer/submodule/B.md", "Two.\n")]);
+    f.write("main/.git/worktrees/worktree/commondir", "../..\n");
+    f.write("worktree/.git", &format!("gitdir: {}\n", f.path().join("main/.git/worktrees/worktree").display()));
+    f.write("outer/.git/modules/submodule/HEAD", "ref: refs/heads/main\n");
+    f.write("outer/submodule/.git", "gitdir: ../.git/modules/submodule\n");
+    for (folder, excluded_by) in [("worktree", "main/.git/info/exclude"), ("outer/submodule", "outer/.git/modules/submodule/info/exclude")]
+    {
+        turn_on(&f.path().join(folder)).unwrap();
+        assert!(f.read(excluded_by).contains("**/.quire/*\n"), "{folder}");
+    }
+}
+
+#[test]
 fn a_place_names_a_note_and_a_line() {
     assert_eq!(note_and_line("a:b/C.md:12", "guard why"), Ok(("a:b/C.md", 12)));
     for wrong in ["C.md", "C.md:0", "C.md:x"] {

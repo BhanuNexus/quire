@@ -859,3 +859,53 @@ fn a_change_the_ledger_cant_record_is_told_once() {
     store.submit(&agent, edit("wiki/A.md", "three\n")).unwrap();
     assert!(vault.take_history_trouble().is_none(), "once");
 }
+
+#[test]
+fn a_note_unreadable_at_the_start_is_never_taken_for_one_the_session_made() {
+    for readable_again_during_the_command in [false, true] {
+        let mine = NotePath::new("Mine.md");
+        let storage = Arc::new(Unreadable {
+            inner: quire_vault::MemFs::with_files([("Mine.md", "My own old note.\n"), ("Rope.md", "a\n")]),
+            failing: std::sync::Mutex::new(Some(mine.clone())),
+            no_append: false,
+        });
+        let vault = Vault::new(Arc::<Unreadable>::clone(&storage));
+        let clock = FixedClock::new(T0);
+        let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+        let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+        let session = store.start_session("claude-code", Some("abc")).unwrap();
+        let command = |id: &str, does: &dyn Fn()| {
+            clock.advance(1_000);
+            store.tool_starts(&session, id, ToolCall::RunsACommand).unwrap();
+            does();
+            clock.advance(1_000);
+            store.tool_ended(&agent, &session, id, &ToolCall::RunsACommand, &ToolEnd::default());
+        };
+        let make_readable = || *storage.failing.lock().unwrap() = None;
+        if !readable_again_during_the_command {
+            make_readable();
+        }
+        command("first", &make_readable);
+        assert_eq!(store.session_changes(&session), []);
+
+        command("second", &|| vault.storage().write_atomic(&mine, "Changed by the command.\n").unwrap());
+        let everything = RevertSelector { session: Some(session.id.clone()), also_by_anyone: true, ..Default::default() };
+        store.revert_apply(&store.revert_plan(&everything), "undo");
+        assert_eq!(read(&vault, "Mine.md"), "My own old note.\n");
+    }
+}
+
+#[test]
+fn a_session_whose_list_of_notes_is_damaged_takes_no_note_for_new() {
+    let vault = Vault::in_memory(&[("Mine.md", "My own old note.\n")]);
+    let clock = FixedClock::new(T0);
+    let store = AgentStore::open(&vault, DeviceInfo { id: "d_test".into(), name: "Test".into() }, Arc::<FixedClock>::clone(&clock));
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, "d_test");
+    let session = store.start_session("claude-code", Some("abc")).unwrap();
+    vault.storage().write_atomic(&".quire/agent/sessions/abc.notes".into(), "{ cut off").unwrap();
+    clock.advance(1_000);
+    store.tool_starts(&session, "one", ToolCall::RunsACommand).unwrap();
+    store.tool_ended(&agent, &session, "one", &ToolCall::RunsACommand, &ToolEnd::default());
+    assert_eq!(store.session_changes(&session), []);
+    assert!(vault.take_history_trouble().is_some(), "the person is told");
+}

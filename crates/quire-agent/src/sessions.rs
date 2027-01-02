@@ -33,7 +33,14 @@ pub struct SessionReport {
     pub changes: Vec<NoteChange>,
 }
 
-pub(crate) type NotesAtStart = BTreeMap<NotePath, ContentHash>;
+pub(crate) type NotesAtStart = BTreeMap<NotePath, NoteAtStart>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum NoteAtStart {
+    Read(ContentHash),
+    Unreadable,
+}
 
 fn session_file(id: &str) -> NotePath {
     NotePath::new(format!("{SESSIONS_DIR}/{id}.json"))
@@ -69,15 +76,20 @@ impl AgentStore {
         let now = self.now_ms();
         let mut notes = NotesAtStart::new();
         for path in self.vault().notes().map_err(|e| e.to_string())? {
-            let Some(text) = self.vault().read(&path).ok().filter(|_| !self.is_locked(&path)) else { continue };
-            self.keep_if_new(&path, &text, now)?;
-            notes.insert(path, ContentHash::of(&text));
+            match self.text_now(&path) {
+                Ok(Some(text)) if !self.is_locked(&path) => {
+                    self.keep_if_new(&path, &text, now)?;
+                    notes.insert(path, NoteAtStart::Read(ContentHash::of(&text)));
+                }
+                Ok(None) => {}
+                Ok(Some(_)) | Err(_) => drop(notes.insert(path, NoteAtStart::Unreadable)),
+            }
         }
         Ok(notes)
     }
 
     pub fn keep_every_note(&self) -> Result<usize, String> {
-        self.versions_of_every_note().map(|notes| notes.len())
+        self.versions_of_every_note().map(|notes| notes.values().filter(|n| **n != NoteAtStart::Unreadable).count())
     }
 
     pub fn end_session(&self, id: &str) -> Result<SessionReport, String> {
@@ -85,7 +97,7 @@ impl AgentStore {
             return Err(format!("no session “{id}” is open in this vault"));
         };
         self.forget_running_tools(&session);
-        let at_start = self.notes_at_start(id).ok_or("the session's list of notes can't be read")?;
+        let at_start = self.notes_at_start(id)?;
         let notes = self.vault().notes().map_err(|e| e.to_string())?;
         let all: BTreeSet<NotePath> = notes.into_iter().chain(at_start.keys().cloned()).collect();
         for path in &all {
@@ -97,8 +109,26 @@ impl AgentStore {
         Ok(SessionReport { session, changes })
     }
 
-    pub(crate) fn notes_at_start(&self, id: &str) -> Option<NotesAtStart> {
-        self.read_json(&notes_file(id))
+    pub(crate) fn notes_at_start(&self, id: &str) -> Result<NotesAtStart, String> {
+        let file = notes_file(id);
+        let mut notes: NotesAtStart = self.read_json(&file).ok_or("the session's list of notes can't be read")?;
+        if self.take_up_notes_readable_by_now(&mut notes) {
+            self.write_json(&file, &notes)?;
+        }
+        Ok(notes)
+    }
+
+    fn take_up_notes_readable_by_now(&self, notes: &mut NotesAtStart) -> bool {
+        let now = self.now_ms();
+        let mut took_one_up = false;
+        for (path, note) in notes.iter_mut().filter(|(_, note)| **note == NoteAtStart::Unreadable) {
+            let Some(text) = self.text_now(path).ok().flatten().filter(|_| !self.is_locked(path)) else { continue };
+            if self.keep_if_new(path, &text, now).is_ok() {
+                *note = NoteAtStart::Read(ContentHash::of(&text));
+                took_one_up = true;
+            }
+        }
+        took_one_up
     }
 
     pub(crate) fn notice_change_since_start(
@@ -109,7 +139,7 @@ impl AgentStore {
         by_commands_of: &[Session],
     ) {
         let Ok(now) = self.text_now(path) else { return };
-        let known = self.known_version(session, at_start, path);
+        let Some(known) = self.known_version(session, at_start, path) else { return };
         if VersionLeft::from(now.as_deref().map(ContentHash::of)) != known {
             let before = self.text_of(path, &known);
             if by_commands_of.is_empty() {
@@ -120,8 +150,12 @@ impl AgentStore {
         }
     }
 
-    pub(crate) fn known_version(&self, session: &Session, at_start: &NotesAtStart, path: &NotePath) -> VersionLeft {
-        self.logged_version(path, session.started).unwrap_or_else(|| at_start.get(path).cloned().into())
+    pub(crate) fn known_version(&self, session: &Session, at_start: &NotesAtStart, path: &NotePath) -> Option<VersionLeft> {
+        self.logged_version(path, session.started).or_else(|| match at_start.get(path) {
+            Some(NoteAtStart::Read(hash)) => Some(VersionLeft::Text(hash.clone())),
+            Some(NoteAtStart::Unreadable) => None,
+            None => Some(VersionLeft::NoNote),
+        })
     }
 
     pub(crate) fn text_of(&self, path: &NotePath, version: &VersionLeft) -> Option<String> {

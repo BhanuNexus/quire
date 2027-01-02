@@ -93,7 +93,8 @@ A statement's name is made from its words: [statements.md](statements.md).
 | `session` | an agent's session began or ended (`phase`: `start`, `end`) |
 
 A session under way is `.quire/agent/sessions/<id>.json` (`id`, `agent`,
-`started`) and `<id>.notes` (each note's path and content hash at the start).
+`started`) and `<id>.notes` (each note's path and content hash at the start, or
+`null` for a note that couldn't be read; its first readable text replaces that).
 Beside them, when the agent's tools are watched:
 
 | File | Holds |

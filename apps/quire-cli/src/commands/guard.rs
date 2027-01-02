@@ -152,11 +152,30 @@ fn turn_off(folder: &Path) -> Result<String, String> {
     })
 }
 
+fn folder_git_shares_between_worktrees(git: &Path) -> Result<PathBuf, String> {
+    if git.is_dir() {
+        return Ok(git.to_path_buf());
+    }
+    let named_in = |file: &Path| std::fs::read_to_string(file).map(|text| text.trim_end_matches(['\r', '\n']).to_string());
+    let link = named_in(git).map_err(|e| format!("{}: {e}", git.display()))?;
+    let Some(own) = link.strip_prefix("gitdir: ") else {
+        return Err(format!("{}: this doesn't say where Git keeps its files, so Guard can't keep its record out of Git", git.display()));
+    };
+    let own = git.parent().unwrap_or(git).join(own);
+    let commondir = own.join("commondir");
+    match named_in(&commondir) {
+        Ok(shared) => Ok(own.join(shared)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(own),
+        Err(e) => Err(format!("{}: {e}", commondir.display())),
+    }
+}
+
 fn keep_out_of_git(root: &Path) -> Result<(), String> {
     const OURS: [&str; 3] = ["**/.quire/*", "!**/.quire/shared/", "**/.claude/settings.local.json"];
-    let Some(info) = root.ancestors().map(|a| a.join(".git")).find(|git| git.is_dir()).map(|git| git.join("info")) else {
+    let Some(git) = root.ancestors().map(|a| a.join(".git")).find(|git| git.exists()) else {
         return Ok(());
     };
+    let info = folder_git_shares_between_worktrees(&git)?.join("info");
     let file = info.join("exclude");
     let mut text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
