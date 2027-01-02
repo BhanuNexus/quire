@@ -54,8 +54,8 @@ quire-canvas.workspace = true
 quire-pdf.workspace = true
 # 0.10 people: Excalidraw pictures drawn with egui's own 2D renderer and font reader.
 # Keep both on the versions epaint uses (0.38: vello_cpu 0.4, skrifa 0.49), so each is linked once.
-vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
-skrifa = { version = "0.49", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 base64 = "0.23"
 # "Copy as HTML" (#17): egui's clipboard takes text only.
 arboard.workspace = true
