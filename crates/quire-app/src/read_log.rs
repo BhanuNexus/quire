@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use quire_agent::{LedgerEntry, LedgerQuery, Op};
+use quire_agent::LedgerEntry;
 use quire_base::dates;
 use quire_vault::NotePath;
 
@@ -64,8 +64,7 @@ impl Workspace {
     pub fn load_read_log(&self, into: &mut Bg<Vec<NoteRead>>) {
         let Some(agent) = self.agent_store().cloned() else { return };
         into.start(move || {
-            let query = LedgerQuery { since: Some(start_of_log()), ..LedgerQuery::default() };
-            let mut reads: Vec<LedgerEntry> = agent.log_here(&query).into_iter().filter(|entry| entry.op == Op::Read).collect();
+            let mut reads = agent.read_log(start_of_log());
             reads.reverse();
             reads_by_day(&reads)
         });
@@ -78,10 +77,7 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
         return;
     }
     let Some(agent) = ws.agent_store().cloned() else { return };
-    ws.features.read_log_notice.agents_have_read.start(move || {
-        let query = LedgerQuery { since: Some(start_of_log()), ..LedgerQuery::default() };
-        agent.device_state().read_log && agent.log_here(&query).iter().any(|entry| entry.op == Op::Read)
-    });
+    ws.features.read_log_notice.agents_have_read.start(move || agent.device_state().read_log && !agent.read_log(start_of_log()).is_empty());
 }
 
 pub(crate) fn tick(ws: &mut Workspace) -> bool {
@@ -97,7 +93,40 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quire_agent::{Actor, Via};
+    use crate::Settings;
+    use quire_agent::{Actor, Op, Via};
+    use quire_vault::Vault;
+
+    fn wait_for<T: Send + 'static>(background: &mut Bg<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(result) = background.poll() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "no result");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_note_an_agent_read_is_listed_and_announced_until_erased() {
+        let mut ws = Workspace::new(Settings::default());
+        ws.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
+        let agent = ws.agent_store().unwrap().clone();
+        let reader = Actor::agent("mcp:reader", "Reader", Via::McpStdio, &agent.device().id);
+        agent.gave(&reader, &"A.md".into(), "# A\n");
+
+        let mut loading = Bg::default();
+        ws.load_read_log(&mut loading);
+        let rows = wait_for(&mut loading);
+        assert_eq!(rows.iter().map(|row| (row.agent.as_str(), row.note.as_str())).collect::<Vec<_>>(), [("Reader", "A.md")]);
+        vault_opened(&mut ws);
+        assert!(wait_for(&mut ws.features.read_log_notice.agents_have_read));
+
+        ws.erase_read_log().unwrap();
+        vault_opened(&mut ws);
+        assert!(!wait_for(&mut ws.features.read_log_notice.agents_have_read));
+    }
 
     #[test]
     fn reads_of_one_note_on_one_day_are_one_row() {
