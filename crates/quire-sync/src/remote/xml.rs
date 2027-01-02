@@ -1,14 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The XML that S3 and WebDAV servers send: listings and errors.
-//!
-//! Parsed with `roxmltree`, which rejects any DTD (so no entity expansion
-//! or external entities) and is given a node limit here. Every name read
-//! from a listing is checked again by the caller before it's used.
 
 use super::{Entry, StoreError};
 
-/// Nodes in one reply, at most (a page of 1000 S3 keys is about 10 000).
 const NODES_LIMIT: u32 = 400_000;
 
 fn parse(body: &[u8]) -> Result<roxmltree::Document<'_>, StoreError> {
@@ -22,7 +16,6 @@ fn child_text<'a>(n: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
     n.children().find(|c| c.is_element() && c.tag_name().name() == name).and_then(|c| c.text())
 }
 
-/// `<Error><Code>…</Code><Message>…</Message></Error>`.
 pub fn s3_error(body: &[u8]) -> Option<(String, String)> {
     let doc = parse(body).ok()?;
     let root = doc.root_element();
@@ -39,8 +32,6 @@ pub struct S3Page {
     pub next: Option<String>,
 }
 
-/// One page of `ListObjectsV2` with `delimiter=/`, for keys under `prefix`.
-/// Names are what follows `prefix`; anything not under it is dropped.
 pub fn s3_list(body: &[u8], prefix: &str) -> Result<S3Page, StoreError> {
     let doc = parse(body)?;
     let root = doc.root_element();
@@ -79,17 +70,10 @@ pub fn s3_list(body: &[u8], prefix: &str) -> Result<S3Page, StoreError> {
     Ok(page)
 }
 
-/// Decode `%xx` escapes; `None` for broken ones or bytes that aren't UTF-8.
 pub use quire_base::enc::percent_decode_strict as percent_decode;
 
 const DAV: &str = "DAV:";
 
-/// The entries of a WebDAV folder listing.
-///
-/// `body` is a `207 Multi-Status` reply to `PROPFIND` with `Depth: 1` on
-/// the collection at `dir_path` (its URL path, decoded, ending in `/`) of
-/// `host`. Entries directly inside it are returned; the collection itself,
-/// other hosts and anything deeper are dropped.
 pub fn dav_list(body: &[u8], host: &str, dir_path: &str) -> Result<Vec<Entry>, StoreError> {
     let doc = parse(body)?;
     let root = doc.root_element();
@@ -102,8 +86,8 @@ pub fn dav_list(body: &[u8], host: &str, dir_path: &str) -> Result<Vec<Entry>, S
     for resp in root.children().filter(|n| is(n, "response")) {
         let Some(href) = resp.children().find(|n| is(n, "href")).and_then(|n| n.text()) else { continue };
         let href = href.trim();
-        // An absolute URL must be this server; a path is taken as is.
-        let path = if href.starts_with("http://") || href.starts_with("https://") {
+        let is_absolute = href.starts_with("http://") || href.starts_with("https://");
+        let path = if is_absolute {
             let Ok(u) = href.parse::<ureq::http::Uri>() else { continue };
             if !u.host().is_some_and(|h| h.eq_ignore_ascii_case(host)) {
                 continue;
@@ -118,12 +102,11 @@ pub fn dav_list(body: &[u8], host: &str, dir_path: &str) -> Result<Vec<Entry>, S
         if name.is_empty() || name.contains('/') {
             continue;
         }
-        // Properties from the `200 OK` propstat only.
         let mut dir = rest.ends_with('/');
         let (mut etag, mut stamp, mut size) = (String::new(), String::new(), None);
         for ps in resp.children().filter(|n| is(n, "propstat")) {
-            let ok = ps.children().find(|n| is(n, "status")).and_then(|n| n.text()).is_none_or(|s| s.contains(" 200"));
-            let Some(prop) = ps.children().find(|n| is(n, "prop")).filter(|_| ok) else { continue };
+            let was_found = ps.children().find(|n| is(n, "status")).and_then(|n| n.text()).is_none_or(|s| s.contains(" 200"));
+            let Some(prop) = ps.children().find(|n| is(n, "prop")).filter(|_| was_found) else { continue };
             for p in prop.children().filter(roxmltree::Node::is_element) {
                 match p.tag_name().name() {
                     "resourcetype" => dir |= p.children().any(|c| is(&c, "collection")),
@@ -164,8 +147,7 @@ mod tests {
         assert!(page.truncated);
         assert_eq!(page.next.as_deref(), Some("tok=="));
         let names: Vec<(&str, bool)> = page.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        // `..` is returned as a name; the transport only ever accepts ids.
-        assert_eq!(names, [("space.json", false), ("devices", true), ("..", true)]);
+        assert_eq!(names, [("space.json", false), ("devices", true), ("..", true)], "`..` is a name here: the transport accepts only ids");
         assert_eq!((page.entries[0].etag.as_str(), page.entries[0].stamp.as_str()), ("\"abc\"", "12|"));
         assert_eq!(page.entries[0].size, Some(12));
         let err = br"<Error><Code>SignatureDoesNotMatch</Code><Message>nope</Message></Error>";

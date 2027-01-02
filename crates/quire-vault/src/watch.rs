@@ -12,33 +12,21 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use crate::storage::is_hidden;
 use crate::{NotePath, Result, VaultError};
 
-/// Changes made to the vault by something other than Quire (sync, git, another editor).
-/// Quire's own writes also arrive here; consumers compare content to ignore echoes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultEvent {
-    /// A Markdown note was created or changed.
     Changed(NotePath),
-    /// A Markdown note was removed (or renamed away).
     Removed(NotePath),
-    /// Any other visible file (PDF, image, canvas…) was created or changed.
     AttachmentChanged(NotePath),
-    /// Any other visible file was removed.
     AttachmentRemoved(NotePath),
 }
 
 impl VaultEvent {
-    /// Classify a filesystem event for a vault-relative path; `None` for
-    /// hidden paths (`.quire/`, `.git/`, temp files) and other event kinds.
-    pub(crate) fn from_fs(rel: NotePath, kind: EventKind, exists: bool) -> Option<Self> {
+    pub(crate) fn from_fs(rel: NotePath, kind: EventKind, there_now: bool) -> Option<Self> {
         if is_hidden(rel.as_str()) {
             return None;
         }
-        // Whether the file is there now decides, whatever the event says:
-        // events can be merged or arrive late (macOS FSEvents reports a file
-        // deleted and made again, as by git or a safe-save, as created then
-        // removed), and a rename away looks like a change.
         let removed = match kind {
-            EventKind::Remove(_) | EventKind::Create(_) | EventKind::Modify(_) => !exists,
+            EventKind::Remove(_) | EventKind::Create(_) | EventKind::Modify(_) => !there_now,
             _ => return None,
         };
         Some(match (rel.is_markdown(), removed) {
@@ -49,13 +37,6 @@ impl VaultEvent {
         })
     }
 
-    /// The one rule for a change read through the watcher: a `Changed` (or
-    /// `AttachmentChanged`) path that is not a regular file below regular
-    /// folders ([`crate::Vault::is_regular_file`]: a symlink, a file below a
-    /// symlinked folder, a missing file) becomes a removal, so a consumer
-    /// never reads through a link and a note swapped for one leaves the
-    /// index. Every consumer that upserts from events calls this first (the
-    /// MCP server, the agent panel's tool host, the workspace).
     #[must_use]
     pub fn regular(self, vault: &crate::Vault) -> Self {
         match self {
@@ -65,7 +46,6 @@ impl VaultEvent {
         }
     }
 
-    /// The path the event is about.
     pub fn path(&self) -> &NotePath {
         match self {
             Self::Changed(p) | Self::Removed(p) | Self::AttachmentChanged(p) | Self::AttachmentRemoved(p) => p,
@@ -73,11 +53,20 @@ impl VaultEvent {
     }
 }
 
-/// What the watcher last knew of a file: its modification time and size.
-type Seen = HashMap<NotePath, (Option<SystemTime>, u64)>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LastSeen {
+    modified: Option<SystemTime>,
+    size: u64,
+}
 
-/// Every visible file under `root`, with what [`Seen`] keeps. A folder
-/// that goes away meanwhile is skipped.
+impl LastSeen {
+    fn of(m: &std::fs::Metadata) -> Self {
+        Self { modified: m.modified().ok(), size: m.len() }
+    }
+}
+
+type Seen = HashMap<NotePath, LastSeen>;
+
 fn scan(root: &Path) -> Seen {
     let mut out = Seen::new();
     let mut todo = vec![root.to_path_buf()];
@@ -94,8 +83,8 @@ fn scan(root: &Path) -> Seen {
                 Ok(t) if t.is_dir() => todo.push(p),
                 #[expect(clippy::filetype_is_file, reason = "a symlinked note is skipped, as the vault listing skips it")]
                 Ok(t) if t.is_file() => {
-                    let m = e.metadata().ok();
-                    out.insert(NotePath::new(rel), (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())));
+                    let seen = e.metadata().map_or(LastSeen { modified: None, size: 0 }, |m| LastSeen::of(&m));
+                    out.insert(NotePath::new(rel), seen);
                 }
                 _ => {}
             }
@@ -104,8 +93,6 @@ fn scan(root: &Path) -> Seen {
     out
 }
 
-/// The events that turn `before` into `now`: files new or changed (by time
-/// or size), and files gone.
 fn differences(before: &Seen, now: &Seen) -> Vec<VaultEvent> {
     let mut out: Vec<VaultEvent> = now
         .iter()
@@ -122,22 +109,14 @@ fn differences(before: &Seen, now: &Seen) -> Vec<VaultEvent> {
     out
 }
 
-/// Looks over the whole vault again when the watcher may have missed
-/// events (a full event queue, a watcher error), and reports what changed
-/// since the watcher last knew: on its own thread, at most one at a time,
-/// and one for a burst of reasons.
 struct Rescanner {
     root: PathBuf,
     tx: Sender<VaultEvent>,
-    /// Every file as last seen (by the first scan, events, and rescans).
     seen: Mutex<Option<Seen>>,
-    /// A rescan is asked for and hasn't started yet.
     pending: AtomicBool,
-    /// Rescans run one at a time.
     running: Mutex<()>,
 }
 
-/// How long a rescan waits for more reasons to come in before it starts.
 const RESCAN_SETTLE: Duration = Duration::from_millis(300);
 
 impl Rescanner {
@@ -145,32 +124,30 @@ impl Rescanner {
         Arc::new(Self { root, tx, seen: Mutex::new(None), pending: AtomicBool::new(false), running: Mutex::new(()) })
     }
 
-    /// Learn the vault as it is now, in the background (what a rescan compares with).
     fn start(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        // Without this first scan, the first rescan reports every file as changed: more work, nothing lost.
-        #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: without this first scan, the first rescan reports every file as changed, and nothing is lost"
+        )]
         let _ = std::thread::Builder::new().name("quire-watch-scan".into()).spawn(move || {
             let _one = me.running.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = scan(&me.root);
+            let mut merged = scan(&me.root);
             let mut seen = me.seen.lock().unwrap_or_else(PoisonError::into_inner);
-            // Events that came in meanwhile are newer than the scan.
-            let mut merged = now;
-            if let Some(s) = seen.take() {
-                merged.extend(s);
+            if let Some(from_events_since_the_scan) = seen.take() {
+                merged.extend(from_events_since_the_scan);
             }
             *seen = Some(merged);
         });
     }
 
-    /// Note what an event said about `rel`.
     fn saw(&self, rel: &NotePath, path: &Path) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let seen = seen.get_or_insert_with(Seen::new);
         match std::fs::symlink_metadata(path) {
             #[expect(clippy::filetype_is_file, reason = "a symlinked note is skipped, as the vault listing skips it")]
             Ok(m) if m.file_type().is_file() => {
-                seen.insert(rel.clone(), (m.modified().ok(), m.len()));
+                seen.insert(rel.clone(), LastSeen::of(&m));
             }
             _ => {
                 seen.remove(rel);
@@ -178,7 +155,6 @@ impl Rescanner {
         }
     }
 
-    /// Ask for a rescan; several asks before it starts make one.
     fn ask(self: &Arc<Self>) {
         if self.pending.swap(true, Ordering::SeqCst) {
             return;
@@ -188,30 +164,26 @@ impl Rescanner {
             std::thread::sleep(RESCAN_SETTLE);
             me.rescan_now();
         });
-        if started.is_err() {
-            // No thread now: a later ask tries again, instead of waiting forever for this one.
+        let a_later_ask_must_try_again = started.is_err();
+        if a_later_ask_must_try_again {
             self.pending.store(false, Ordering::SeqCst);
         }
     }
 
     fn rescan_now(&self) {
         let _one = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        // Asks from here on need another rescan: this one may be too early for them.
         self.pending.store(false, Ordering::SeqCst);
         let now = scan(&self.root);
         let before = self.seen.lock().unwrap_or_else(PoisonError::into_inner).replace(now.clone()).unwrap_or_default();
         for ev in differences(&before, &now) {
-            if self.tx.send(ev).is_err() {
-                break; // the watcher was dropped
+            let the_watcher_was_dropped = self.tx.send(ev).is_err();
+            if the_watcher_was_dropped {
+                break;
             }
         }
     }
 }
 
-/// The event for one path a notify event names. Links are not followed (one
-/// `symlink_metadata`, as [`scan`] does): a folder is no event, and a
-/// symlinked file counts as gone, so it is never read and a note replaced by
-/// a link is removed.
 fn event_for(root: &Path, p: &Path, kind: EventKind) -> Option<VaultEvent> {
     let rel = NotePath::new(p.strip_prefix(root).ok()?.to_string_lossy());
     let meta = std::fs::symlink_metadata(p);
@@ -223,11 +195,6 @@ fn event_for(root: &Path, p: &Path, kind: EventKind) -> Option<VaultEvent> {
     VaultEvent::from_fs(rel, kind, regular)
 }
 
-/// Observer over the vault folder. Drop it to stop watching.
-///
-/// When the system says events were lost (an overflowing event queue, the
-/// `Rescan` flag, or an error), the whole vault is looked over again in the
-/// background and what changed is reported as ordinary events.
 pub struct VaultWatcher {
     _inner: notify::RecommendedWatcher,
     pub events: Receiver<VaultEvent>,
@@ -285,13 +252,13 @@ mod tests {
         assert_eq!(ev(".quire/history/x/1.md.gz", create, true), None);
         assert_eq!(ev("notes/.tmpA1b2", create, true), None);
         assert_eq!(ev("A.md", EventKind::Access(notify::event::AccessKind::Any), true), None);
-        // Reliability scan item 9: a removal of a file that is there again
-        // (deleted and made again, events merged) is a change.
-        assert_eq!(ev("A.md", EventKind::Remove(RemoveKind::File), true), Some(VaultEvent::Changed("A.md".into())));
+        assert_eq!(
+            ev("A.md", EventKind::Remove(RemoveKind::File), true),
+            Some(VaultEvent::Changed("A.md".into())),
+            "deleted and made again"
+        );
     }
 
-    /// Reliability scan item 9: after lost events, a rescan reports what
-    /// changed since the watcher last knew, as ordinary events.
     #[test]
     fn a_rescan_reports_what_the_lost_events_would_have() {
         let dir = tempfile::tempdir().unwrap();
@@ -309,8 +276,7 @@ mod tests {
         let (tx, rx) = unbounded();
         let r = Rescanner::new(root.clone(), tx);
         r.rescan_now();
-        // The first look reports every file (nothing was known before).
-        assert_eq!(rx.try_iter().count(), 4);
+        assert_eq!(rx.try_iter().count(), 4, "nothing was known before, so every file is new");
         write("Edited.md", "one, then more");
         std::fs::remove_file(root.join("Gone.md")).unwrap();
         write("New/Note.md", "n");
@@ -326,12 +292,10 @@ mod tests {
                 VaultEvent::AttachmentRemoved("pic.png".into()),
             ]
         );
-        // An event the watcher did see is not reported again.
         write("Kept.md", "changed, and seen");
         r.saw(&NotePath::new("Kept.md"), &root.join("Kept.md"));
         r.rescan_now();
-        assert_eq!(rx.try_iter().count(), 0);
-        // Many asks at once make one rescan.
+        assert_eq!(rx.try_iter().count(), 0, "an event the watcher saw is not reported again");
         write("Kept.md", "changed again, not seen");
         for _ in 0..20 {
             r.ask();
@@ -339,11 +303,9 @@ mod tests {
         let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(first, VaultEvent::Changed("Kept.md".into()));
         std::thread::sleep(RESCAN_SETTLE * 2);
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(rx.try_iter().count(), 0, "many asks make one rescan");
     }
 
-    /// A symlinked note is not a note: the notify callback reports it as gone (so a note swapped
-    /// for a link leaves the index), whatever it points at; a regular one is a change.
     #[cfg(unix)]
     #[test]
     fn a_symlinked_file_is_reported_as_gone() {
@@ -361,14 +323,11 @@ mod tests {
         assert_eq!(ev("Notes/link.md"), Some(VaultEvent::Removed("Notes/link.md".into())));
         assert_eq!(ev("Notes/dangling.md"), Some(VaultEvent::Removed("Notes/dangling.md".into())));
         assert_eq!(ev("Notes"), None, "a folder is not an event");
-        // A regular note replaced by a link: gone.
         std::fs::remove_file(root.join("Notes/a.md")).unwrap();
         std::os::unix::fs::symlink(root.join("Private/diary.md"), root.join("Notes/a.md")).unwrap();
         assert_eq!(ev("Notes/a.md"), Some(VaultEvent::Removed("Notes/a.md".into())));
     }
 
-    /// [`VaultEvent::regular`]: a change to a path that is not a regular file below regular
-    /// folders becomes a removal, at every consumer.
     #[cfg(unix)]
     #[test]
     fn changes_to_links_become_removals() {
@@ -389,12 +348,10 @@ mod tests {
             assert_eq!(changed(p), VaultEvent::Removed(p.into()), "{p}");
         }
         assert_eq!(VaultEvent::Removed("Notes/a.md".into()).regular(&vault), VaultEvent::Removed("Notes/a.md".into()));
-        // Reading: only a regular file's text, never a link's target.
         assert_eq!(vault.read_regular(&"Notes/a.md".into()).unwrap().as_deref(), Some("a"));
         assert_eq!(vault.read_regular(&"Notes/to-deny.md".into()).unwrap(), None);
         assert_eq!(vault.read_regular(&"Alias/diary.md".into()).unwrap(), None);
-        // A vault in memory has no links.
         let mem = crate::Vault::in_memory(&[("A.md", "a")]);
-        assert_eq!(VaultEvent::Changed("A.md".into()).regular(&mem), VaultEvent::Changed("A.md".into()));
+        assert_eq!(VaultEvent::Changed("A.md".into()).regular(&mem), VaultEvent::Changed("A.md".into()), "a vault in memory has no links");
     }
 }

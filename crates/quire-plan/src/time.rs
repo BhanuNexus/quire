@@ -81,11 +81,71 @@ pub fn entry_yaml(e: &TimeEntry, style: Style) -> String {
 
 fn unquote(v: &str) -> String {
     let v = v.trim();
-    if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) {
-        v[1..v.len() - 1].to_string()
+    if let Some(inner) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        without_yaml_escapes(inner)
+    } else if let Some(inner) = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        inner.replace("''", "'")
     } else {
         v.to_string()
     }
+}
+
+fn without_yaml_escapes(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            ('\\', Some('n')) => out.push('\n'),
+            ('\\', Some('t')) => out.push('\t'),
+            ('\\', Some(quoted @ ('"' | '\\'))) => out.push(quoted),
+            (_, unknown) => {
+                out.push(c);
+                out.extend(unknown);
+            }
+        }
+    }
+    out
+}
+
+fn quoted_len(text: &str) -> Option<usize> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' && quote == '"' {
+            chars.next();
+        } else if c == quote {
+            if quote == '\'' && chars.next_if(|(_, next)| *next == quote).is_some() {
+                continue;
+            }
+            return Some(at + quote.len_utf8());
+        }
+    }
+    None
+}
+
+fn without_yaml_comment(value: &str) -> &str {
+    let after_quotes = quoted_len(value).unwrap_or(0);
+    value[after_quotes..].find(" #").map_or(value, |at| value[..after_quotes + at].trim_end())
+}
+
+fn flow_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let (mut start, mut at, mut value_may_start) = (0, 0, true);
+    while let Some(c) = text[at..].chars().next() {
+        if value_may_start && let Some(len) = quoted_len(&text[at..]) {
+            at += len;
+            value_may_start = false;
+            continue;
+        }
+        if c == ',' {
+            items.push(&text[start..at]);
+            start = at + 1;
+        }
+        value_may_start = matches!(c, ',' | ':') || (value_may_start && c.is_whitespace());
+        at += c.len_utf8();
+    }
+    items.push(&text[start..]);
+    items
 }
 
 fn item_pairs(lines: &[&str]) -> Vec<(String, String)> {
@@ -93,14 +153,12 @@ fn item_pairs(lines: &[&str]) -> Vec<(String, String)> {
     for l in lines {
         let t = l.trim();
         let flow = t.strip_prefix('{').and_then(|t| t.strip_suffix('}'));
-        let parts: Vec<&str> = flow.map_or_else(|| vec![t], |f| f.split(',').collect());
+        let parts: Vec<&str> = flow.map_or_else(|| vec![t], flow_items);
         for part in parts {
             let part = part.trim();
             let at = part.find(": ").or_else(|| part.ends_with(':').then(|| part.len() - 1));
             if let Some(at) = at {
-                let v = part[at + 1..].trim();
-                let without_comment = v.find(" #").map_or(v, |c| v[..c].trim_end());
-                out.push((unquote(&part[..at]), unquote(without_comment)));
+                out.push((unquote(&part[..at]), unquote(without_yaml_comment(part[at + 1..].trim()))));
             }
         }
     }
@@ -321,6 +379,24 @@ mod tests {
         let e = parse_entries(whole_field, off(2));
         assert_eq!(e[0].start, at("2026-11-06T10:00:00+02:00"));
         assert_eq!(e[0].minutes(&at("2027-01-01T00:00:00Z")), 45);
+    }
+
+    #[test]
+    fn a_quoted_description_keeps_its_commas_hashes_and_quotes() {
+        let described = |raw: &str| parse_entries(raw, off(0)).first().and_then(|e| e.description.clone());
+        assert_eq!(
+            described("- start: 2026-11-06 10:00\n  description: \"call #12, then lunch\" # note").as_deref(),
+            Some("call #12, then lunch")
+        );
+        assert_eq!(described("- {start: 2026-11-06T10:00:00Z, description: \"a, b: #c\"}").as_deref(), Some("a, b: #c"));
+        assert_eq!(described("- {description: it's late, start: 2026-11-06T10:00:00Z}").as_deref(), Some("it's late"));
+        assert_eq!(described("- start: 2026-11-06 10:00\n  description: 'it''s #1'").as_deref(), Some("it's #1"));
+        for text in ["say \"hi\", then #leave", "C:\\new", "plain"] {
+            let mut entry = session(at("2026-11-06T10:00:00Z"), at("2026-11-06T10:25:00Z"));
+            entry.description = Some(text.to_owned());
+            let raw = format!("- {}", entry_yaml(&entry, Style::Quire).replace('\n', "\n  "));
+            assert_eq!(parse_entries(&raw, off(0)), vec![entry], "{raw}");
+        }
     }
 
     #[test]

@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Keys and encryption. Everything the server stores passes through here.
-//!
-//! * A vault has one random 256-bit [`VaultKey`]. Subkeys for content and for
-//!   blob ids are derived from it with HKDF-SHA256.
-//! * Records are sealed with XChaCha20-Poly1305 and a random 192-bit nonce.
-//!   The associated data binds a ciphertext to where it belongs (space, file,
-//!   revision), so the server can't move it elsewhere undetected.
-//! * The vault key is stored on the server wrapped by a key derived from the
-//!   user's sync passphrase with Argon2id, so a new device can join.
-//! * The [`RecoveryKey`] is the vault key itself, written for humans.
 
 use chacha20poly1305::aead::{Aead, Error as AeadError, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -18,15 +8,13 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// Format version written in front of every sealed record.
 pub const SEALED_V1: u8 = 1;
-/// 0.13: a record sealed under one key epoch of the vault.
-///
-/// `[2][epoch, u32 little-endian][nonce][ciphertext]`. Readers before 0.13 refuse it
-/// ([`CryptoError::UnknownVersion`]), which only happens in a vault whose
-/// minimum reader already keeps them out.
 pub const SEALED_V2: u8 = 2;
 const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
+const VERSION_LEN: usize = 1;
+const EPOCH_LEN: usize = size_of::<u32>();
+const SEALED_V2_HEADER_LEN: usize = VERSION_LEN + EPOCH_LEN;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CryptoError {
@@ -52,7 +40,6 @@ pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     quire_base::rand::bytes().map_err(|quire_base::rand::NoRandomness| CryptoError::NoRandomness)
 }
 
-/// The secret that encrypts a vault. Wiped from memory when dropped.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct VaultKey([u8; 32]);
 
@@ -62,13 +49,10 @@ impl std::fmt::Debug for VaultKey {
     }
 }
 
-/// Keys derived from a [`VaultKey`] for each purpose.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Keys {
     content: [u8; 32],
     blob_id: [u8; 32],
-    /// Authenticates sync metadata that isn't a revision (0.13: snapshots,
-    /// device records, key records).
     mac: [u8; 32],
 }
 
@@ -92,8 +76,6 @@ impl VaultKey {
         Keys { content: expand(b"content"), blob_id: expand(b"blob-id"), mac: expand(b"mac") }
     }
 
-    /// The raw key, for a format that derives its own subkeys from a key
-    /// written as a recovery key (Quire's locked folders).
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -108,40 +90,34 @@ impl VaultKey {
 }
 
 impl Keys {
-    /// Encrypt `plain`, bound to `aad` (where the record belongs).
     pub fn seal(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
         seal_with(&self.content, plain, aad)
     }
 
     pub fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        open_with(&self.content, sealed, aad).map_err(|e| if e == CryptoError::WrongPassphrase { CryptoError::Tampered } else { e })
+        open_with(&self.content, sealed, aad).map_err(without_a_passphrase)
     }
 
-    /// Encrypt `plain` as a [`SEALED_V2`] record of key epoch `epoch`. The
-    /// epoch is in the clear (readers need it to pick the key), so `aad`
-    /// must name it too.
     pub fn seal_epoch(&self, epoch: u32, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let inner = seal_with(&self.content, plain, aad)?;
-        let mut out = Vec::with_capacity(inner.len() + 4);
+        let sealed_v1 = seal_with(&self.content, plain, aad)?;
+        let mut out = Vec::with_capacity(sealed_v1.len() + EPOCH_LEN);
         out.push(SEALED_V2);
         out.extend_from_slice(&epoch.to_le_bytes());
-        out.extend_from_slice(&inner[1..]);
+        out.extend_from_slice(&sealed_v1[VERSION_LEN..]);
         Ok(out)
     }
 
-    /// Open a [`SEALED_V2`] record (the caller picked these keys by its epoch).
     pub fn open_epoch(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let rest = sealed.get(5..).ok_or(CryptoError::Truncated)?;
+        let rest = sealed.get(SEALED_V2_HEADER_LEN..).ok_or(CryptoError::Truncated)?;
         if sealed.first() != Some(&SEALED_V2) {
             return Err(CryptoError::UnknownVersion(sealed.first().copied().unwrap_or(0)));
         }
-        let mut v1 = Vec::with_capacity(rest.len() + 1);
-        v1.push(SEALED_V1);
-        v1.extend_from_slice(rest);
-        self.open(&v1, aad)
+        let mut sealed_v1 = Vec::with_capacity(VERSION_LEN + rest.len());
+        sealed_v1.push(SEALED_V1);
+        sealed_v1.extend_from_slice(rest);
+        self.open(&sealed_v1, aad)
     }
 
-    /// An HMAC-SHA256 of `data` for `purpose`, with this vault key's MAC subkey.
     pub fn mac(&self, purpose: &str, data: &[u8]) -> [u8; 32] {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.mac).unwrap_or_else(|_| unreachable!("HMAC takes any key length"));
         mac.update(purpose.as_bytes());
@@ -150,7 +126,6 @@ impl Keys {
         mac.finalize().into_bytes().into()
     }
 
-    /// Whether `tag` is [`Self::mac`] of `data` (in constant time).
     pub fn verify_mac(&self, purpose: &str, data: &[u8], tag: &[u8]) -> bool {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.mac).unwrap_or_else(|_| unreachable!("HMAC takes any key length"));
         mac.update(purpose.as_bytes());
@@ -159,7 +134,6 @@ impl Keys {
         mac.verify_slice(tag).is_ok()
     }
 
-    /// A content id for an attachment that reveals nothing about its bytes.
     pub fn blob_id(&self, plain: &[u8]) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.blob_id).unwrap_or_else(|_| unreachable!("HMAC takes any key length"));
         mac.update(plain);
@@ -167,42 +141,37 @@ impl Keys {
     }
 }
 
-/// A public label that keeps Quire's key derivations apart: the HKDF salt
-/// (RFC 5869 §3.1 allows a non-secret, non-random one; the secret is the
-/// input key material).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Domain(&'static str);
+pub(crate) struct HkdfSalt(&'static str);
 
-/// The vault key's subkeys (content, blob ids, metadata MACs).
-pub(crate) const VAULT_KEYS: Domain = Domain("quire-sync v1");
-/// 0.13: the key that seals a vault key for one device.
-pub(crate) const KEY_BOX: Domain = Domain("quire-sync key box v1");
+pub(crate) const VAULT_KEYS: HkdfSalt = HkdfSalt("quire-sync v1");
+pub(crate) const KEY_BOX: HkdfSalt = HkdfSalt("quire-sync key box v1");
 
-/// A 32-byte key for `info`, derived from the secret `ikm` with HKDF-SHA256
-/// (RFC 5869) in `domain`. The bytes are those Quire 0.5 to 0.13 derived
-/// (known answers below; recorded vaults in `tests/harden*.rs`).
-pub(crate) fn derive32(domain: Domain, ikm: &[u8], info: &[u8]) -> [u8; 32] {
+pub(crate) fn derive32(salt: HkdfSalt, ikm: &[u8], info: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    hkdf::Hkdf::<Sha256>::new(Some(domain.0.as_bytes()), ikm)
+    hkdf::Hkdf::<Sha256>::new(Some(salt.0.as_bytes()), ikm)
         .expand(info, &mut out)
         .unwrap_or_else(|_| unreachable!("32 bytes is a valid HKDF-SHA256 output length"));
     out
 }
 
-/// The key epoch a sealed record names: 0 for [`SEALED_V1`] records.
 pub fn sealed_epoch(sealed: &[u8]) -> Option<u32> {
     match *sealed.first()? {
         SEALED_V1 => Some(0),
-        SEALED_V2 => Some(u32::from_le_bytes(sealed.get(1..5)?.try_into().ok()?)),
+        SEALED_V2 => Some(u32::from_le_bytes(sealed.get(VERSION_LEN..SEALED_V2_HEADER_LEN)?.try_into().ok()?)),
         _ => None,
     }
+}
+
+pub(crate) fn without_a_passphrase(e: CryptoError) -> CryptoError {
+    if e == CryptoError::WrongPassphrase { CryptoError::Tampered } else { e }
 }
 
 pub(crate) fn seal_with(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let nonce: [u8; NONCE_LEN] = random_bytes()?;
     let cipher = XChaCha20Poly1305::new(key.into());
     let ct = cipher.encrypt(&XNonce::from(nonce), Payload { msg: plain, aad }).map_err(|AeadError| CryptoError::Tampered)?;
-    let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
+    let mut out = Vec::with_capacity(VERSION_LEN + NONCE_LEN + ct.len());
     out.push(SEALED_V1);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
@@ -214,18 +183,15 @@ pub(crate) fn open_with(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Result<Vec
     if version != SEALED_V1 {
         return Err(CryptoError::UnknownVersion(version));
     }
-    if rest.len() < NONCE_LEN + 16 {
+    if rest.len() < NONCE_LEN + TAG_LEN {
         return Err(CryptoError::Truncated);
     }
     let (nonce, ct) = rest.split_at(NONCE_LEN);
     let cipher = XChaCha20Poly1305::new(key.into());
-    // A nonce of the wrong length is the only way `try_from` fails.
     let nonce = XNonce::try_from(nonce).ok().ok_or(CryptoError::Truncated)?;
     cipher.decrypt(&nonce, Payload { msg: ct, aad }).map_err(|AeadError| CryptoError::WrongPassphrase)
 }
 
-/// Argon2id settings for deriving a key from a passphrase. Stored next to the
-/// wrapped key so they can be raised later without breaking old vaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
     pub memory_kib: u32,
@@ -234,14 +200,10 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// 64 MiB, 3 passes: about half a second on a laptop.
     pub const DEFAULT: Self = Self { memory_kib: 64 * 1024, iterations: 3, parallelism: 1 };
-    /// Fast settings for tests only.
     pub const TEST: Self = Self { memory_kib: 64, iterations: 1, parallelism: 1 };
 }
 
-/// The vault key, encrypted with a passphrase-derived key. Safe to store on
-/// the server: without the passphrase it's useless.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WrappedKey {
     pub kdf: KdfParams,
@@ -252,16 +214,13 @@ pub struct WrappedKey {
 }
 
 fn passphrase_key(passphrase: &str, salt: &[u8], p: KdfParams) -> Result<[u8; 32], CryptoError> {
-    // Parameters or a salt Argon2 refuses came with the wrapped key: damaged
-    // data, not a wrong passphrase (asking again would never help).
-    #[expect(clippy::map_err_ignore, reason = "see above; `Tampered` carries no detail")]
+    #[expect(clippy::map_err_ignore, reason = "settings or a salt Argon2 refuses are damaged data; `Tampered` carries no detail")]
     let params = argon2::Params::new(p.memory_kib, p.iterations, p.parallelism, Some(32)).map_err(|_| CryptoError::Tampered)?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    // Overwritten by Argon2; random rather than zero, so a key is never predictable.
-    let mut out: [u8; 32] = random_bytes()?;
-    #[expect(clippy::map_err_ignore, reason = "see above; `Tampered` carries no detail")]
-    argon.hash_password_into(passphrase.as_bytes(), salt, &mut out).map_err(|_| CryptoError::Tampered)?;
-    Ok(out)
+    let mut key_never_predictable: [u8; 32] = random_bytes()?;
+    #[expect(clippy::map_err_ignore, reason = "settings or a salt Argon2 refuses are damaged data; `Tampered` carries no detail")]
+    argon.hash_password_into(passphrase.as_bytes(), salt, &mut key_never_predictable).map_err(|_| CryptoError::Tampered)?;
+    Ok(key_never_predictable)
 }
 
 const WRAP_AAD: &[u8] = b"quire-sync vault key v1";
@@ -286,8 +245,6 @@ impl WrappedKey {
     }
 }
 
-/// The vault key in a form people can write down: 52 base32 characters in
-/// groups of four, plus a checksum group.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKey(String);
 
@@ -332,11 +289,8 @@ pub(crate) mod hex_bytes {
 mod tests {
     use super::*;
 
-    /// Known answers, computed with Python's `hmac` module as RFC 5869
-    /// HKDF-SHA256 with the label as salt. A change to the derivation would
-    /// strand every existing vault.
     #[test]
-    fn derivation_known_answers() {
+    fn derived_keys_never_change() {
         assert_eq!(hex(&derive32(VAULT_KEYS, &[0x42; 32], b"content")), "a5eba1220393bb99fa302d4f54dd975dfc9491ea661df813e9fc87debcfdf520");
         assert_eq!(hex(&derive32(VAULT_KEYS, &[0x07; 32], b"blob-id")), "a4b690a17dff605ab2531afdd27ffcca8709bc400b50bca08aa147d671d28023");
         assert_eq!(hex(&derive32(VAULT_KEYS, &[0x07; 32], b"mac")), "656b285460ae40192e4d5c51fe87880799eebf03cf51d586c33b2517e010b8b1");
@@ -345,26 +299,22 @@ mod tests {
     }
 
     #[test]
-    fn seal_open_and_tamper() {
+    fn a_record_opens_only_unchanged_where_it_belongs_with_its_own_key() {
         let k = VaultKey::generate().unwrap().keys();
         let sealed = k.seal(b"# Plan\nShip it.", b"space/file/rev").unwrap();
         assert_eq!(k.open(&sealed, b"space/file/rev").unwrap(), b"# Plan\nShip it.");
-        // Same plaintext, different nonce.
-        assert_ne!(sealed, k.seal(b"# Plan\nShip it.", b"space/file/rev").unwrap());
-        // Moved to another record.
+        assert_ne!(sealed, k.seal(b"# Plan\nShip it.", b"space/file/rev").unwrap(), "every record has its own nonce");
         assert_eq!(k.open(&sealed, b"space/file/other"), Err(CryptoError::Tampered));
-        // A flipped bit.
-        let mut bad = sealed.clone();
-        let last = bad.len() - 1;
-        bad[last] ^= 1;
-        assert_eq!(k.open(&bad, b"space/file/rev"), Err(CryptoError::Tampered));
-        // Another vault's key.
-        let other = VaultKey::generate().unwrap().keys();
-        assert_eq!(other.open(&sealed, b"space/file/rev"), Err(CryptoError::Tampered));
+        let mut one_bit_flipped = sealed.clone();
+        let last = one_bit_flipped.len() - 1;
+        one_bit_flipped[last] ^= 1;
+        assert_eq!(k.open(&one_bit_flipped, b"space/file/rev"), Err(CryptoError::Tampered));
+        let another_vaults = VaultKey::generate().unwrap().keys();
+        assert_eq!(another_vaults.open(&sealed, b"space/file/rev"), Err(CryptoError::Tampered));
         assert_eq!(k.open(&sealed[..10], b"x"), Err(CryptoError::Truncated));
-        let mut v2 = sealed;
-        v2[0] = 9;
-        assert_eq!(k.open(&v2, b"space/file/rev"), Err(CryptoError::UnknownVersion(9)));
+        let mut from_the_future = sealed;
+        from_the_future[0] = 9;
+        assert_eq!(k.open(&from_the_future, b"space/file/rev"), Err(CryptoError::UnknownVersion(9)));
     }
 
     #[test]
@@ -374,13 +324,12 @@ mod tests {
         assert_eq!(a.blob_id(b"img"), b.blob_id(b"img"));
         assert_ne!(a.blob_id(b"img"), a.blob_id(b"img2"));
         assert_ne!(a.content, a.blob_id);
-        // Fixed vector: changing the derivation would strand existing vaults.
         assert_eq!(&a.blob_id(b"")[..16], &VaultKey::from_bytes([7; 32]).keys().blob_id(b"")[..16]);
         assert_ne!(VaultKey::from_bytes([8; 32]).keys().blob_id(b""), a.blob_id(b""));
     }
 
     #[test]
-    fn passphrase_wrapping() {
+    fn a_wrapped_key_opens_only_with_its_passphrase() {
         let vk = VaultKey::generate().unwrap();
         let w = WrappedKey::wrap(&vk, "correct horse battery staple", KdfParams::TEST).unwrap();
         let back = w.unwrap("correct horse battery staple").unwrap();
@@ -398,21 +347,18 @@ mod tests {
         let rk = vk.recovery_key().to_string();
         assert_eq!(rk.len(), 56 + 13, "{rk}");
         assert_eq!(VaultKey::from_recovery_key(&rk).unwrap().0, vk.0);
-        // Lower case, spaces instead of dashes, O for 0 all still work.
-        let relaxed = rk.to_lowercase().replace('-', " ").replace('0', "o");
-        assert_eq!(VaultKey::from_recovery_key(&relaxed).unwrap().0, vk.0);
-        // One wrong character is caught by the checksum.
+        let lower_case_with_spaces_and_o_for_zero = rk.to_lowercase().replace('-', " ").replace('0', "o");
+        assert_eq!(VaultKey::from_recovery_key(&lower_case_with_spaces_and_o_for_zero).unwrap().0, vk.0);
         let mut chars: Vec<char> = rk.chars().collect();
         chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
-        let typo: String = chars.into_iter().collect();
-        assert_eq!(VaultKey::from_recovery_key(&typo).unwrap_err(), CryptoError::BadRecoveryKey);
+        let one_wrong_character: String = chars.into_iter().collect();
+        assert_eq!(VaultKey::from_recovery_key(&one_wrong_character).unwrap_err(), CryptoError::BadRecoveryKey);
         assert!(VaultKey::from_recovery_key("ABCD").is_err());
         assert!(format!("{vk:?} {:?}", vk.recovery_key()).find(&rk[..8]).is_none(), "secrets don't print");
     }
 
-    /// Data written by this version must stay readable by every later one.
     #[test]
-    fn format_v1_vectors() {
+    fn what_the_first_format_sealed_still_opens() {
         let k = VaultKey::from_bytes([42; 32]);
         let sealed =
             unhex("01a5cb39c65a5e507654a7bf1ad0188f2139bdd04507ba67671d9d47e2b7ab3c8c96007bad38dfb84e01651ec04d160ac31772e963ac").unwrap();

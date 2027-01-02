@@ -12,6 +12,7 @@ use crate::SpellError;
 pub struct UserDictionary {
     words: BTreeSet<String>,
     lowercase: HashSet<String>,
+    comments: Vec<String>,
     path: Option<PathBuf>,
 }
 
@@ -30,7 +31,9 @@ impl UserDictionary {
         };
         for line in text.lines() {
             let line = line.trim_start_matches('\u{feff}');
-            if !line.trim_start().starts_with('#') {
+            if line.trim_start().starts_with('#') {
+                dict.comments.push(line.to_owned());
+            } else {
                 dict.add(line);
             }
         }
@@ -55,9 +58,10 @@ impl UserDictionary {
             _ => Path::new("."),
         };
         std::fs::create_dir_all(dir).map_err(io)?;
-        let mut text = String::with_capacity(self.words.iter().map(|w| w.len() + 1).sum());
-        for word in &self.words {
-            text.push_str(word);
+        let lines = || self.comments.iter().chain(&self.words);
+        let mut text = String::with_capacity(lines().map(|line| line.len() + 1).sum());
+        for line in lines() {
+            text.push_str(line);
             text.push('\n');
         }
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;

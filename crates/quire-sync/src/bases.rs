@@ -1,19 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What the engine keeps of a synced file's contents, and where the merge
-//! bases live (`docs/design/0.14-sync-speed.md` §3.1, §3.2).
-//!
-//! * [`Print`]: 32 bytes that stand for a file's synced text. The engine
-//!   only compares prints, except in a three-way merge.
-//! * [`Stamp`]: what the store says about the bytes on disk (the vault
-//!   manifest's hash, opaque here). [`crate::Tracked::disk`] is the stamp of
-//!   the bytes last known equal to the base, so a pass can tell a file is
-//!   unchanged without reading it.
-//! * [`Bases`]: the texts behind the prints, for merges. [`MemoryBases`]
-//!   keeps them in memory (tests); the app keeps them in pack files beside
-//!   its sync state.
-//! * [`State13`]: the engine state as Quire 0.13 saved it (texts inline),
-//!   to migrate from.
 
 use std::collections::BTreeMap;
 
@@ -23,12 +9,13 @@ use sha2::{Digest as _, Sha256};
 use crate::engine::{DeleteMark, KeptCopy, LeftCopy, Skipped, SyncState, Tracked, is_attachment};
 use crate::protocol::{FileId, RevId};
 
-/// 32 bytes written and read as 64 lower-case hex digits.
-fn ser_hex<S: Serializer>(b: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+pub(crate) const ATTACHMENT_FINGERPRINT_0_13: &str = "sha256:";
+
+fn write_as_hex<S: Serializer>(b: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&quire_base::enc::hex(b))
 }
 
-fn de_hex<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+fn read_from_hex<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
     let s = String::deserialize(d)?;
     parse_hex(&s).ok_or_else(|| serde::de::Error::custom("expected 64 hex digits"))
 }
@@ -37,24 +24,18 @@ fn parse_hex(s: &str) -> Option<[u8; 32]> {
     quire_base::enc::unhex(s)?.try_into().ok()
 }
 
-/// A synced file's text as the engine remembers it: SHA-256 of the text
-/// (for an attachment, of its base64 text, which is the hash inside the
-/// 0.13 `sha256:` fingerprint).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Print(#[serde(serialize_with = "ser_hex", deserialize_with = "de_hex")] pub [u8; 32]);
+pub struct Print(#[serde(serialize_with = "write_as_hex", deserialize_with = "read_from_hex")] pub [u8; 32]);
 
 impl Print {
-    /// The print of `text` (a note's text, or an attachment's base64).
     pub fn of(text: &str) -> Self {
         Self(Sha256::digest(text.as_bytes()).into())
     }
 
-    /// Lower-case hex, 64 digits.
     pub fn to_hex(self) -> String {
         quire_base::enc::hex(&self.0)
     }
 
-    /// The print in 64 hex digits, if it is one.
     pub fn from_hex(s: &str) -> Option<Self> {
         parse_hex(s).map(Self)
     }
@@ -66,13 +47,8 @@ impl std::fmt::Debug for Print {
     }
 }
 
-/// What a store says about the bytes of a file on disk.
-///
-/// Opaque to the engine (the app's is the vault manifest's SHA-256 of the
-/// stored bytes). Equal stamps mean equal bytes; a store that can't say
-/// gives none.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Stamp(#[serde(serialize_with = "ser_hex", deserialize_with = "de_hex")] pub [u8; 32]);
+pub struct Stamp(#[serde(serialize_with = "write_as_hex", deserialize_with = "read_from_hex")] pub [u8; 32]);
 
 impl std::fmt::Debug for Stamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -80,21 +56,11 @@ impl std::fmt::Debug for Stamp {
     }
 }
 
-/// The texts behind note prints: the common ancestors of three-way merges.
-///
-/// Only notes are put: attachments, settings files and encrypted files are
-/// never merged, so their print is all the engine keeps. A base that
-/// [`Self::get`] doesn't have (a damaged pack) costs a merge: both versions
-/// are kept, never one lost. One that can't be read now is an error, and
-/// the pass is tried again.
 pub trait Bases: Send {
-    /// The text whose print is `p`, if it is kept.
     fn get(&self, p: &Print) -> Result<Option<String>, String>;
-    /// Keep `text` (whose print is `p`).
     fn put(&mut self, p: Print, text: &str) -> Result<(), String>;
 }
 
-/// [`Bases`] in memory, for tests and simulations. Never forgets a text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryBases(pub BTreeMap<Print, String>);
 
@@ -109,9 +75,6 @@ impl Bases for MemoryBases {
     }
 }
 
-/// The engine state as Quire 0.13 saved it (`state.json`): each base is a
-/// note's whole text, or an attachment's `sha256:` fingerprint. Unknown
-/// fields are ignored, as 0.13 ignored them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State13 {
     pub cursor: u64,
@@ -124,7 +87,6 @@ pub struct State13 {
     pub deletes_sent: Vec<DeleteMark>,
 }
 
-/// [`Tracked`] as 0.13 saved it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tracked13 {
     pub path: String,
@@ -143,14 +105,12 @@ pub struct Tracked13 {
     pub up: Vec<RevId>,
 }
 
-/// [`KeptCopy`] as 0.13 saved it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptCopy13 {
     pub path: String,
     pub base: String,
 }
 
-/// [`LeftCopy`] as 0.13 saved it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftCopy13 {
     pub file: FileId,
@@ -158,16 +118,10 @@ pub struct LeftCopy13 {
     pub base: Option<String>,
 }
 
-/// The print of a 0.13 base at `path`, putting a note's text into `bases`.
 fn print_13(path: &str, base: &str, bases: &mut dyn Bases) -> Result<Print, String> {
     if is_attachment(path) {
-        // `sha256:<hex>` holds the print itself; anything else (an empty
-        // base 0.13 kept for a note edited here and deleted there) is
-        // taken as text.
-        if let Some(p) = base.strip_prefix("sha256:").and_then(Print::from_hex) {
-            return Ok(p);
-        }
-        return Ok(Print::of(base));
+        let hash_in_the_fingerprint = base.strip_prefix(ATTACHMENT_FINGERPRINT_0_13).and_then(Print::from_hex);
+        return Ok(hash_in_the_fingerprint.unwrap_or_else(|| Print::of(base)));
     }
     let p = Print::of(base);
     bases.put(p, base)?;
@@ -175,9 +129,6 @@ fn print_13(path: &str, base: &str, bases: &mut dyn Bases) -> Result<Print, Stri
 }
 
 impl State13 {
-    /// This state with each base as a print; note texts go into `bases`.
-    /// No file's stamp is known yet ([`Tracked::disk`] empty), so the first
-    /// pass reads each note once.
     pub fn into_state(self, bases: &mut dyn Bases) -> Result<SyncState, String> {
         let mut files = BTreeMap::new();
         for (id, t) in self.files {
@@ -213,13 +164,10 @@ impl State13 {
         Ok(SyncState { cursor: self.cursor, files, left, skipped: self.skipped, deletes_sent: self.deletes_sent })
     }
 
-    /// `state` as 0.13 saves it, with note texts from `bases`. `None` when a
-    /// note's text isn't there (or can't be read): 0.13 would take an empty
-    /// base for "nothing synced yet" and copy the note aside.
     pub fn from_state(state: &SyncState, bases: &dyn Bases) -> Option<Self> {
         let text = |path: &str, p: &Print| -> Option<String> {
             if is_attachment(path) {
-                Some(format!("sha256:{}", p.to_hex()))
+                Some(format!("{ATTACHMENT_FINGERPRINT_0_13}{}", p.to_hex()))
             } else if *p == Print::of("") {
                 Some(String::new())
             } else {
@@ -277,6 +225,13 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_0_13_kept_over_a_delete_has_the_print_of_an_empty_text() {
+        let mut bases = MemoryBases::default();
+        assert_eq!(print_13("pic.png", "", &mut bases), Ok(Print::of("")));
+        assert_eq!(bases, MemoryBases::default());
+    }
+
+    #[test]
     fn a_013_state_turns_into_prints_and_back() {
         let json = r#"{"cursor":7,"files":{
             "f1":{"path":"Plan.md","synced_path":"Plan.md","head":"r1","head_seq":3,"base":"one\n","deleted":false,
@@ -290,7 +245,7 @@ mod tests {
         let state = old.clone().into_state(&mut bases).unwrap();
         assert_eq!(state.cursor, 7);
         let f1 = &state.files[&FileId("f1".into())];
-        assert_eq!((f1.base, f1.disk), (Print::of("one\n"), None));
+        assert_eq!((f1.base, f1.disk), (Print::of("one\n"), None), "no stamp is known yet, so the first pass reads the note");
         assert_eq!(bases.get(&f1.base).unwrap().as_deref(), Some("one\n"));
         assert_eq!(bases.get(&f1.kept.as_ref().unwrap().base).unwrap().as_deref(), Some("zero\n"));
         let png = &state.files[&FileId("f2".into())];

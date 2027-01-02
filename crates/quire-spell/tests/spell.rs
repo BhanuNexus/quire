@@ -277,6 +277,17 @@ fn crlf_lines() {
 }
 
 #[test]
+fn saving_the_user_dictionary_keeps_the_comments_someone_wrote_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("words.txt");
+    std::fs::write(&path, "# names\nQuire\n  # fish\nzebrafish\n").unwrap();
+    let mut words = UserDictionary::load(&path).unwrap();
+    words.add("carp");
+    words.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# names\n  # fish\nQuire\ncarp\nzebrafish\n");
+}
+
+#[test]
 fn user_dictionary_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sub").join("words.txt");

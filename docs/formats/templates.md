@@ -17,6 +17,12 @@ Owner: WS-E. Code: `quire_vault::templates`.
 
 * A question is asked once per key (keys ignore case); a repeated key
   without a default takes its first use's default.
+* An answer matches a question ignoring ASCII case. When several do, the one
+  written exactly as the question wins, else the first in byte order.
+* In date maths a day is 24 hours and a week 7 of them, so the hour moves
+  across a clock change; months and years keep the clock time. A date past
+  year 9999, or a time that doesn't exist or exists twice that day, leaves the
+  placeholder as written.
 * Unknown placeholders and broken formats are left as written.
 * Where Quire can't ask first (the "New note from template" command,
   periodic notes, a folder's default template), questions without a

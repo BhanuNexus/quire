@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::fmt;
 
-/// A vault-relative path with `/` separators, e.g. `Projects/Quire.md`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NotePath(String);
 
@@ -16,7 +15,6 @@ impl NotePath {
         &self.0
     }
 
-    /// File name without extension — the note's title and wikilink name.
     pub fn stem(&self) -> &str {
         let name = self.file_name();
         name.rsplit_once('.').map_or(name, |(s, _)| s)
@@ -26,12 +24,10 @@ impl NotePath {
         self.0.rsplit('/').next().unwrap_or(&self.0)
     }
 
-    /// Parent folder, `""` for the vault root.
     pub fn folder(&self) -> &str {
         self.0.rsplit_once('/').map_or("", |(d, _)| d)
     }
 
-    /// Path without `.md`, as used by path-style wikilinks.
     pub fn without_ext(&self) -> &str {
         self.0.strip_suffix(".md").unwrap_or(&self.0)
     }
@@ -44,7 +40,6 @@ impl NotePath {
         if folder.is_empty() { Self::new(file) } else { Self::new(format!("{}/{file}", folder.trim_end_matches('/'))) }
     }
 
-    /// Same folder, different stem.
     #[must_use]
     pub fn with_stem(&self, stem: &str) -> Self {
         Self::join(self.folder(), &format!("{stem}.md"))
@@ -63,7 +58,6 @@ impl From<&str> for NotePath {
     }
 }
 
-/// Serialized as the plain vault-relative string, as every format writes paths.
 impl serde::Serialize for NotePath {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.0)
@@ -76,12 +70,13 @@ impl<'de> serde::Deserialize<'de> for NotePath {
     }
 }
 
-/// Strip characters that are invalid in file names on any major OS or that
-/// would break wikilinks (`[]#|^`).
+const INVALID_IN_A_FILE_NAME_ON_SOME_SYSTEM: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+const BREAKS_A_WIKILINK: [char; 5] = ['[', ']', '#', '|', '^'];
+
 pub fn sanitize_title(title: &str) -> String {
     let cleaned: String = title
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '[' | ']' | '#' | '^') { ' ' } else { c })
+        .map(|c| if INVALID_IN_A_FILE_NAME_ON_SOME_SYSTEM.contains(&c) || BREAKS_A_WIKILINK.contains(&c) { ' ' } else { c })
         .filter(|c| !c.is_control())
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -103,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes() {
+    fn a_title_loses_what_breaks_file_names_and_wikilinks() {
         assert_eq!(sanitize_title("  What? A/B: [test] #1  "), "What A B test 1");
         assert_eq!(sanitize_title(".."), "");
     }
