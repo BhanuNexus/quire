@@ -1,8 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use quire_sync::engine::is_attachment;
 use quire_sync::{Bases, DeleteMark, FileId, Print, Skipped, SyncState, Tracked};
@@ -10,9 +7,19 @@ use serde::{Deserialize, Serialize};
 
 use super::sync_dir;
 
+mod disk;
+mod packs;
+
+#[cfg(test)]
+use disk::{fault_fired, inject, power_cut};
+use disk::{open_append, remove_dir_all, remove_file, rename, set_len, sync_data, sync_folder, write_all, write_atomic};
+pub(super) use packs::PackBases;
+#[cfg(test)]
+use packs::{PACK_LIMIT, encode_record};
+use packs::{Place, pack_name};
+
 const FORMAT: u32 = 1;
 const SHA256_HEX_DIGITS: usize = 64;
-const PACK_LIMIT: u64 = if cfg!(test) { 4 * 1024 } else { 16 * 1024 * 1024 };
 const SMALLEST_JOURNAL_TO_FOLD: u64 = if cfg!(test) { 2 * 1024 } else { 256 * 1024 };
 
 fn cant_read(path: &Path, e: &std::io::Error) -> String {
@@ -33,213 +40,9 @@ fn went_back(aside: &Path) -> String {
     )
 }
 
-const DAMAGED_BASE: &str = "Part of sync's record on this device (the last synced text of some notes) was damaged. Nothing is lost: where both this device and another changed such a note, both versions are kept, one as a copy like “Plan (conflict …).md”.";
-
 const OLDER_RAN_ONCE: &str = "Sync found a newer record left by an older Quire (0.13 or earlier) on this device and went on from it.";
 
 const OLDER_RUNS: &str = "An older Quire (0.13 or earlier) also syncs this vault on this device, so each of them starts sync afresh and keeps changed notes as copies. Update every Quire on this device (the app and `quire-cli`) together.";
-
-#[cfg(test)]
-#[derive(Clone, Copy)]
-struct Fault {
-    steps_before: Option<usize>,
-    is_a_crash: bool,
-    crashed: bool,
-}
-
-#[cfg(test)]
-thread_local! {
-    static FAULT: std::cell::Cell<Fault> = const { std::cell::Cell::new(Fault { steps_before: None, is_a_crash: false, crashed: false }) };
-}
-
-#[cfg(test)]
-fn step() -> std::io::Result<()> {
-    let fault = FAULT.get();
-    if fault.crashed {
-        return Err(std::io::Error::other("crashed"));
-    }
-    match fault.steps_before {
-        Some(0) => {
-            FAULT.set(Fault { steps_before: None, crashed: fault.is_a_crash, ..fault });
-            Err(std::io::Error::other("injected fault"))
-        }
-        Some(n) => {
-            FAULT.set(Fault { steps_before: Some(n - 1), ..fault });
-            Ok(())
-        }
-        None => Ok(()),
-    }
-}
-
-#[cfg(not(test))]
-#[expect(clippy::unnecessary_wraps, reason = "tests inject failures here")]
-#[inline]
-const fn step() -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(test)]
-fn crashed() -> bool {
-    FAULT.get().crashed
-}
-
-#[cfg(not(test))]
-const fn crashed() -> bool {
-    false
-}
-
-#[cfg(test)]
-pub(super) fn inject(steps_before: Option<usize>, is_a_crash: bool) {
-    FAULT.set(Fault { steps_before, is_a_crash, crashed: false });
-}
-
-#[cfg(test)]
-pub(super) fn fault_fired() -> bool {
-    FAULT.get().steps_before.is_none()
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct SurvivesPowerCut {
-    len: u64,
-    folder_entry: bool,
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct Disk {
-    files: BTreeMap<PathBuf, SurvivesPowerCut>,
-}
-
-#[cfg(test)]
-thread_local! {
-    static DISK: std::cell::RefCell<Disk> = std::cell::RefCell::default();
-}
-
-fn open_append(path: &Path) -> std::io::Result<File> {
-    #[cfg(test)]
-    {
-        let len = std::fs::metadata(path).ok().map(|m| m.len());
-        DISK.with(|d| {
-            d.borrow_mut()
-                .files
-                .entry(path.to_path_buf())
-                .or_insert_with(|| SurvivesPowerCut { len: len.unwrap_or(0), folder_entry: len.is_some() });
-        });
-    }
-    OpenOptions::new().create(true).append(true).open(path)
-}
-
-#[cfg(test)]
-pub(super) fn power_cut() {
-    inject(None, false);
-    for (path, SurvivesPowerCut { len, folder_entry }) in DISK.with(|d| std::mem::take(&mut d.borrow_mut().files)) {
-        if !folder_entry {
-            crate::dropped::leftover(std::fs::remove_file(&path));
-        } else if std::fs::metadata(&path).is_ok_and(|m| m.len() > len) {
-            OpenOptions::new().write(true).open(&path).and_then(|f| f.set_len(len)).unwrap();
-        }
-    }
-}
-
-#[cfg(test)]
-fn flushed(path: &Path, len: Option<u64>, folder_entry: bool) {
-    DISK.with(|d| {
-        let mut d = d.borrow_mut();
-        match len {
-            Some(len) => {
-                let file = d.files.entry(path.to_path_buf()).or_default();
-                file.len = len;
-                file.folder_entry |= folder_entry;
-            }
-            None => {
-                d.files.remove(path);
-            }
-        }
-    });
-}
-
-#[cfg(test)]
-fn folder_flushed(dir: &Path) {
-    DISK.with(|d| {
-        for (path, file) in &mut d.borrow_mut().files {
-            if path.parent() == Some(dir) {
-                file.folder_entry = true;
-            }
-        }
-    });
-}
-
-fn write_all(f: &mut File, bytes: &[u8]) -> std::io::Result<()> {
-    if let Err(e) = step() {
-        let torn_write = crashed();
-        if torn_write {
-            f.write_all(&bytes[..bytes.len() / 2])?;
-        }
-        return Err(e);
-    }
-    f.write_all(bytes)
-}
-
-fn sync_data(f: &File, path: &Path) -> std::io::Result<()> {
-    step()?;
-    f.sync_data()?;
-    #[cfg(test)]
-    flushed(path, Some(f.metadata()?.len()), false);
-    #[cfg(not(test))]
-    let _ = path;
-    Ok(())
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    step()?;
-    quire_base::fs::write_atomic(path, bytes, quire_base::fs::Options::STATE)?;
-    #[cfg(test)]
-    flushed(path, Some(bytes.len() as u64), true);
-    Ok(())
-}
-
-fn remove_file(path: &Path) -> std::io::Result<()> {
-    step()?;
-    #[cfg(test)]
-    flushed(path, None, false);
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        r => r,
-    }
-}
-
-fn remove_dir_all(path: &Path) -> std::io::Result<()> {
-    step()?;
-    match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        r => r,
-    }
-}
-
-fn set_len(path: &Path, len: u64) -> std::io::Result<()> {
-    step()?;
-    OpenOptions::new().write(true).open(path)?.set_len(len)
-}
-
-fn sync_folder(dir: &Path) -> std::io::Result<()> {
-    step()?;
-    #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    #[cfg(test)]
-    folder_flushed(dir);
-    Ok(())
-}
-
-#[expect(clippy::disallowed_methods, reason = "a damaged record is renamed aside whole, packs included, so nothing is copied")]
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    step()?;
-    #[cfg(test)]
-    flushed(from, None, false);
-    std::fs::rename(from, to)
-}
 
 fn aside_name(path: &Path) -> PathBuf {
     let base = format!("{}.unreadable", path.display());
@@ -289,13 +92,6 @@ fn parse_checkpoint(bytes: &[u8]) -> Checkpoint {
         _ => Checkpoint::Damaged,
     }
 }
-
-type PackNumber = u32;
-type RecordStart = u64;
-type RecordLength = u32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Place(PackNumber, RecordStart, RecordLength);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Body {
@@ -409,237 +205,6 @@ fn note_bases(state: &SyncState) -> impl Iterator<Item = (&str, Print)> {
 
 pub(super) fn live_prints(state: &SyncState) -> BTreeSet<Print> {
     note_bases(state).map(|(_, base)| base).collect()
-}
-
-const LENGTH_BYTES: usize = 4;
-const CODEC_AT: usize = LENGTH_BYTES + 32;
-const HEADER_BYTES: usize = CODEC_AT + 1;
-const CODEC_PLAIN: u8 = 0;
-const CODEC_DEFLATE: u8 = 1;
-
-fn pack_name(n: u32) -> String {
-    format!("bases-{n:06}.pack")
-}
-
-fn encode_record(p: Print, text: &str) -> Vec<u8> {
-    let raw = text.as_bytes();
-    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    let packed = z.write_all(raw).and_then(|()| z.finish()).ok().filter(|z| z.len() < raw.len());
-    let (codec, bytes) = match &packed {
-        Some(z) => (CODEC_DEFLATE, z.as_slice()),
-        None => (CODEC_PLAIN, raw),
-    };
-    let mut out = Vec::with_capacity(HEADER_BYTES + bytes.len());
-    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
-    out.extend_from_slice(&p.0);
-    out.push(codec);
-    out.extend_from_slice(bytes);
-    out
-}
-
-fn decode_record(rec: &[u8], p: &Print) -> Option<String> {
-    let len = usize::try_from(u32::from_le_bytes(rec.get(..LENGTH_BYTES)?.try_into().ok()?)).ok()?;
-    if rec.get(LENGTH_BYTES..CODEC_AT)? != p.0 || rec.len() != HEADER_BYTES + len {
-        return None;
-    }
-    let bytes = &rec[HEADER_BYTES..];
-    let text = match rec[CODEC_AT] {
-        CODEC_PLAIN => String::from_utf8(bytes.to_vec()).ok()?,
-        CODEC_DEFLATE => {
-            let mut out = String::new();
-            flate2::read::DeflateDecoder::new(bytes).read_to_string(&mut out).ok()?;
-            out
-        }
-        _ => return None,
-    };
-    (Print::of(&text) == *p).then_some(text)
-}
-
-#[derive(Debug)]
-struct Packs {
-    dir: PathBuf,
-    places: BTreeMap<Print, Place>,
-    lens: BTreeMap<u32, u64>,
-    active: u32,
-    unflushed: BTreeSet<u32>,
-    folder_entry_unflushed: bool,
-    damaged: bool,
-    damage_told: bool,
-    open: Option<(u32, File)>,
-}
-
-impl Packs {
-    fn path(&self, n: u32) -> PathBuf {
-        self.dir.join(pack_name(n))
-    }
-
-    fn read(&mut self, p: &Print) -> Result<Option<String>, String> {
-        if *p == Print::of("") {
-            return Ok(Some(String::new()));
-        }
-        let Some(Place(n, at, len)) = self.places.get(p).copied() else { return Ok(None) };
-        let path = self.path(n);
-        let mut f = match File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.forget_damaged(p);
-                return Ok(None);
-            }
-            Err(e) => return Err(cant_read(&path, &e)),
-        };
-        let mut rec = vec![0u8; len as usize];
-        f.seek(SeekFrom::Start(at)).map_err(|e| cant_read(&path, &e))?;
-        match f.read_exact(&mut rec) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                self.forget_damaged(p);
-                return Ok(None);
-            }
-            Err(e) => return Err(cant_read(&path, &e)),
-        }
-        let text = decode_record(&rec, p);
-        if text.is_none() {
-            self.forget_damaged(p);
-        }
-        Ok(text)
-    }
-
-    fn unused_number(&self) -> u32 {
-        self.lens.keys().next_back().map_or(1, |n| n + 1)
-    }
-
-    fn forget_damaged(&mut self, p: &Print) {
-        self.damaged = true;
-        self.places.remove(p);
-    }
-
-    fn append(&mut self, p: Print, text: &str) -> Result<(), String> {
-        let rec = encode_record(p, text);
-        let at = self.lens.get(&self.active).copied().unwrap_or(0);
-        if at > 0 && at + rec.len() as u64 > PACK_LIMIT {
-            self.active = self.unused_number().max(self.active + 1);
-            return self.append(p, text);
-        }
-        let path = self.path(self.active);
-        let fresh = at == 0;
-        if self.open.as_ref().is_none_or(|(n, _)| *n != self.active) {
-            self.open = None;
-            let opened = std::fs::create_dir_all(&self.dir).and_then(|()| open_append(&path));
-            match opened {
-                Ok(f) => self.open = Some((self.active, f)),
-                Err(e) => return Err(format!("Couldn't save a note's synced text in {}: {e}", path.display())),
-            }
-        }
-        let res = match self.open.as_mut() {
-            Some((_, f)) => match f.metadata() {
-                Ok(m) if m.len() != at => Err(std::io::Error::other("pack length changed")),
-                Ok(_) => write_all(f, &rec),
-                Err(e) => Err(e),
-            },
-            None => Err(std::io::Error::other("the pack isn't open")),
-        };
-        if let Err(e) = res {
-            self.open = None;
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() != at) {
-                self.lens.entry(self.active).or_insert(0);
-                self.active = self.unused_number();
-            }
-            return Err(format!("Couldn't save a note's synced text in {}: {e}", path.display()));
-        }
-        self.folder_entry_unflushed |= fresh;
-        self.lens.insert(self.active, at + rec.len() as u64);
-        self.unflushed.insert(self.active);
-        self.places.insert(p, Place(self.active, at, u32::try_from(rec.len()).unwrap_or(u32::MAX)));
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), String> {
-        for n in self.unflushed.clone() {
-            let path = self.path(n);
-            let f = OpenOptions::new().append(true).open(&path).map_err(|e| e.to_string());
-            if let Err(e) = f.and_then(|f| sync_data(&f, &path).map_err(|e| e.to_string())) {
-                return Err(format!("Couldn't save sync's record in {}: {e}", path.display()));
-            }
-            self.unflushed.remove(&n);
-        }
-        if self.folder_entry_unflushed {
-            sync_folder(&self.dir).map_err(|e| e.to_string())?;
-            self.folder_entry_unflushed = false;
-        }
-        Ok(())
-    }
-
-    fn compact(&mut self, n: u32) -> Result<(), String> {
-        if n == self.active {
-            self.active = self.unused_number();
-        }
-        let moving: Vec<Print> = self.places.iter().filter(|(_, pl)| pl.0 == n).map(|(p, _)| *p).collect();
-        for p in moving {
-            match self.read(&p)? {
-                Some(text) => self.append(p, &text)?,
-                None => {
-                    self.places.remove(&p);
-                }
-            }
-        }
-        self.lens.remove(&n);
-        Ok(())
-    }
-
-    fn live_bytes(&self) -> BTreeMap<u32, u64> {
-        let mut out = BTreeMap::new();
-        for Place(n, _, len) in self.places.values() {
-            *out.entry(*n).or_insert(0) += u64::from(*len);
-        }
-        out
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PackBases(Arc<Mutex<Packs>>);
-
-impl PackBases {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Packs> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn new(dir: &Path, body: &Body) -> Self {
-        let lens = body.packs.clone();
-        let active = lens.iter().next_back().map_or(1, |(n, len)| if *len >= PACK_LIMIT { n + 1 } else { *n });
-        Self(Arc::new(Mutex::new(Packs {
-            dir: dir.to_path_buf(),
-            places: body.places.clone(),
-            lens,
-            active,
-            unflushed: BTreeSet::new(),
-            folder_entry_unflushed: false,
-            damaged: false,
-            damage_told: false,
-            open: None,
-        })))
-    }
-
-    pub(super) fn take_notice(&self) -> Option<String> {
-        let mut p = self.lock();
-        (p.damaged && !p.damage_told).then(|| {
-            p.damage_told = true;
-            DAMAGED_BASE.to_string()
-        })
-    }
-}
-
-impl Bases for PackBases {
-    fn get(&self, p: &Print) -> Result<Option<String>, String> {
-        self.lock().read(p)
-    }
-
-    fn put(&mut self, p: Print, text: &str) -> Result<(), String> {
-        let mut packs = self.lock();
-        if p == Print::of("") || packs.places.contains_key(&p) {
-            return Ok(());
-        }
-        packs.append(p, text)
-    }
 }
 
 #[derive(Debug)]
@@ -1161,16 +726,7 @@ pub(super) fn pack_texts(root: &Path, name: &str) -> Vec<String> {
         if !e.file_name().to_string_lossy().ends_with(".pack") {
             continue;
         }
-        let all = std::fs::read(e.path()).unwrap_or_default();
-        let mut at = 0;
-        while at + HEADER_BYTES <= all.len() {
-            let len = u32::from_le_bytes([all[at], all[at + 1], all[at + 2], all[at + 3]]) as usize;
-            let Some(rec) = all.get(at..at + HEADER_BYTES + len) else { break };
-            let mut p = [0u8; 32];
-            p.copy_from_slice(&rec[LENGTH_BYTES..CODEC_AT]);
-            out.extend(decode_record(rec, &Print(p)));
-            at += HEADER_BYTES + len;
-        }
+        out.extend(packs::texts_in(&std::fs::read(e.path()).unwrap_or_default()));
     }
     out
 }
