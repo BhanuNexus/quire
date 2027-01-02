@@ -256,3 +256,71 @@ absent|what grade did Maria get in chemistry?|
 absent|what is the wingspan of an albatross?|
 absent|orchestra rehearsal|
 absent|saxophone lessons|
+question|how often do the certificates rotate?|Infra/Kubernetes cluster.md|ninety days
+question|who visits for the yearly boiler service?|Home/Boiler.md|Henrik Solberg
+question|where does the staging cluster run?|Infra/Kubernetes cluster.md|Frankfurt
+question|how long was the checkout page down?|Infra/Incident 2026-09-14.md|47 minutes
+question|what should clients do after a 429?|Code/Rate limiting.md|exponential backoff
+question|what discount did we agree with Acme?|Work/Meeting with Acme.md|twelve percent
+question|which fund do I buy every month?|Finance/Index funds.md|One world fund
+question|how warm should the bedroom be?|Health/Sleep.md|18 degrees
+question|when did we install the boiler?|Home/Boiler.md|2019
+question|what does Anna's daughter do in August?|People/Anna Müller.md|starts school
+question|how many testers get the mobile beta?|Projects/Mobile release.md|two hundred
+question|what is the interest rate of the mortgage?|Finance/Mortgage.md|2.9 percent
+question|how long is the pairing exercise in an interview?|Work/Hiring plan.md|ninety minutes
+question|which instrument does Siobhán play?|People/Siobhán O'Brien.md|cello
+question|how do I start running again after the injury?|Health/Knee injury.md|one minute of running
+question|what is Kahneman's book about?|Reading/Thinking, Fast and Slow.md|two systems
+question|how long does the bus from Tokyo to Kyoto take?|Travel/Kyoto.md|eight hours
+question|how often should the newsletter go out?|Ideas/Newsletter.md|once a month
+question|what goes into the lentil soup?|Recipes/Lentil soup.md|red lentils
+question|when is the yellow fever vaccination due?|Health/Vaccinations.md|for life
+question|what happens on the first day of a new colleague?|Work/Onboarding.md|Laptop
+question|how much water damage does the insurance cover?|Home/Insurance.md|50,000
+question|what is the hard part of the notebook app?|Projects/Notebook app.md|Palm rejection
+question|how long do reviews wait according to the retrospective?|Work/Retrospective.md|three days
+question|東京のホテルはどこですか？|日本語/東京旅行.md|新宿駅
+question|寿司はどこで食べましたか？|日本語/東京旅行.md|築地
+question|多久检查一次恢复流程？|中文/备份计划.md|每月
+question|数据备份到哪里？|中文/备份计划.md|外部硬盘
+absent|submarine|
+absent|accordion|
+absent|walrus|
+absent|parliament|
+absent|marathon training|
+absent|violin|
+absent|dentist appointment|
+absent|telescope|
+absent|mortgage interest|
+absent|falconry|
+absent|wedding speech|
+absent|origami crane|
+absent|tax refund|
+absent|snorkel|
+absent|glacier|
+absent|piano tuner|
+absent|lawnmower blades|
+absent|sailing knots|
+absent|poker night|
+absent|chandelier|
+absent|beekeeping supplies|
+absent|dragon|
+absent|carpet cleaning|
+absent|ski pass|
+absent|satellite launch window|
+absent|aquarium filter replacement|
+absent|divorce lawyer fees|
+absent|motorcycle helmet size|
+absent|puppy vaccination schedule|
+absent|solar panel output|
+absent|who painted the ceiling of the chapel?|
+absent|how tall is the lighthouse?|
+absent|when does the ferry to Iceland leave?|
+absent|what did the vet say about the parrot?|
+absent|why was the concert cancelled?|
+absent|where did I park the caravan?|
+absent|how many goals did Ronaldo score?|
+absent|which wine goes with oysters?|
+absent|what is the boiling point of mercury?|
+absent|how do I register a trademark?|

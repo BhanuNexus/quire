@@ -21,6 +21,8 @@ const TYPO_SOURCES: &[&str] = &["title", "heading", "phrase", "rare-and-common",
 const SHORTEST_TYPO_WORD: usize = 5;
 const LOG_EVERY: usize = 30;
 const PAIRS_PER_NOTE: usize = 3;
+const FACT_NOTES: usize = 120;
+const FACT_QUESTIONS: usize = 60;
 
 const PEOPLE: &[&str] =
     &["Asha", "Bruno", "Chen", "Dalia", "Emeka", "Freya", "Goran", "Hana", "Ivo", "Kofi", "Lena", "Mateo", "Omar", "Priya"];
@@ -225,6 +227,15 @@ fn labelled() -> Vec<Query> {
         .collect()
 }
 
+fn changing_facts(seed: u64) -> (Vec<(String, String)>, Vec<Query>) {
+    let facts = super::synthetic(seed, FACT_NOTES, FACT_QUESTIONS);
+    let queries = facts.questions.into_iter().enumerate().filter_map(|(i, q)| {
+        let (path, _) = q.gold?;
+        Some(Query { kind: "fact that changed".into(), text: q.text, gold: Some(path), fact: q.answer, held_out: i % 2 == 1 })
+    });
+    (facts.notes, queries.collect())
+}
+
 pub fn suite(seed: u64, filler_notes: usize, extra: Vec<(String, String)>) -> Suite {
     let mut rng = SplitMix64(seed);
     let mut notes = authored();
@@ -237,6 +248,9 @@ pub fn suite(seed: u64, filler_notes: usize, extra: Vec<(String, String)>) -> Su
     notes.extend(echoes);
     notes.extend(extra);
     queries.extend(adjacent_words(&mut rng, &authored, &notes));
+    let (fact_notes, fact_queries) = changing_facts(seed);
+    notes.extend(fact_notes);
+    queries.extend(fact_queries);
     let present: BTreeSet<&str> = notes.iter().map(|(path, _)| path.as_str()).collect();
     queries.retain(|q| q.gold.as_deref().is_none_or(|gold| present.contains(gold)));
     Suite { notes, queries, seed }
