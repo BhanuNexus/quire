@@ -97,6 +97,8 @@ pub struct LedgerQuery {
     pub run: Option<RunId>,
 }
 
+const READS_DIR: &str = ".quire/agent/reads";
+
 /// The ledger of one device.
 #[derive(Clone)]
 pub struct Ledger {
@@ -123,10 +125,15 @@ impl Ledger {
         format!("{LEDGER_DIR}/{}", self.device)
     }
 
+    fn reads_folder(&self) -> String {
+        format!("{READS_DIR}/{}", self.device)
+    }
+
     /// Append one entry (one locked write of one line).
     pub fn append(&self, entry: &LedgerEntry) -> Result<(), String> {
         let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
-        let file = NotePath::new(format!("{}/{}.jsonl", self.folder(), month_of(entry.at)));
+        let folder = if entry.op == Op::Read { self.reads_folder() } else { self.folder() };
+        let file = NotePath::new(format!("{folder}/{}.jsonl", month_of(entry.at)));
         self.vault.storage().append_line(&file, &line).map_err(|e| e.to_string())
     }
 
@@ -135,16 +142,24 @@ impl Ledger {
     /// lines, including ones this version can't read, are kept as they are.
     /// Returns how many lines were dropped.
     pub fn prune_reads(&self, before: i64, now_ms: i64) -> usize {
-        self.drop_reads(before, &month_of(now_ms))
+        self.drop_reads(&self.folder(), before, &month_of(now_ms)) + self.drop_reads(&self.reads_folder(), before, &month_of(now_ms))
     }
 
-    pub(crate) fn erase_reads(&self) -> usize {
-        self.drop_reads(i64::MAX, "~")
+    pub(crate) fn erase_reads(&self, now_ms: i64) -> usize {
+        let storage = self.vault.storage();
+        let mut erased = self.drop_reads(&self.folder(), i64::MAX, &month_of(now_ms));
+        for file in storage.list_under(&self.reads_folder()).unwrap_or_default() {
+            let lines = storage.read(&file).map_or(0, |text| text.lines().count());
+            if storage.remove(&file).is_ok() {
+                erased += lines;
+            }
+        }
+        erased
     }
 
-    fn drop_reads(&self, before: i64, first_month_kept: &str) -> usize {
+    fn drop_reads(&self, folder: &str, before: i64, first_month_kept: &str) -> usize {
         let mut dropped = 0;
-        for f in self.vault.storage().list_under(&self.folder()).unwrap_or_default() {
+        for f in self.vault.storage().list_under(folder).unwrap_or_default() {
             if f.file_name().strip_suffix(".jsonl").is_none_or(|m| m >= first_month_kept) {
                 continue;
             }
@@ -190,7 +205,14 @@ impl Ledger {
     /// Matching entries, oldest first. Unreadable lines and lines from a
     /// newer version are skipped (and stay in the file).
     pub fn read(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
-        Self::read_folder(&self.vault, &self.folder(), q)
+        let mut all = Self::read_folder(&self.vault, &self.folder(), q);
+        all.extend(self.read_reads(q));
+        all.sort_by_key(|e| e.at);
+        all
+    }
+
+    pub(crate) fn read_reads(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
+        Self::read_folder(&self.vault, &self.reads_folder(), q)
     }
 
     /// Matching entries of the month files in `folder` (one device's

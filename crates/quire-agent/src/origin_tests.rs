@@ -407,3 +407,29 @@ fn a_ledger_written_by_quire_0_14_is_read_and_continued() {
     assert_eq!(d.trust("Imported.md"), Trust::Untrusted);
     assert!(d.read(&file).starts_with(old), "old lines stay as they are");
 }
+
+#[test]
+fn a_short_field_shared_with_an_import_does_not_taint_an_edited_trusted_note() {
+    let d = Desk::new(&[("wiki/T.md", "---\ndate: 2026-12-30\n---\nMy own trusted words are here.\n")]);
+    d.submit(
+        &Actor::import("url", DEVICE),
+        Change::Create { path: "raw/P.md".into(), text: "---\ndate: 2026-12-30\n---\nPage text that came from the web.\n".into() },
+        Vec::new(),
+    );
+    assert_eq!(d.trust("wiki/T.md"), Trust::Trusted);
+    d.edits(&agent("clean"), "wiki/T.md", "---\ndate: 2026-12-31\n---\nMy own trusted words are here.\n");
+    assert_eq!(d.trust("wiki/T.md"), Trust::Trusted);
+}
+
+#[test]
+fn erasing_the_read_log_never_rewrites_the_ledger() {
+    let d = desk_with_an_untrusted_claim();
+    let ledger = format!(".quire/agent/ledger/{DEVICE}/2026-10.jsonl");
+    let before = d.vault.storage().modified(&ledger.as_str().into()).unwrap();
+    assert!(!d.read(&ledger).contains(r#""op":"read""#));
+    assert_eq!(d.store.read_log(0).len(), 1);
+    assert_eq!(d.store.erase_read_log(), 1);
+    assert_eq!(d.store.read_log(0), []);
+    assert_eq!(d.vault.storage().modified(&ledger.as_str().into()).unwrap(), before);
+    assert_eq!(d.trust("wiki/A.md"), Trust::Untrusted);
+}

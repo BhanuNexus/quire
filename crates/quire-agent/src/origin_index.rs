@@ -308,7 +308,7 @@ impl OriginIndex {
     }
 
     fn origin_of(&self, note: Option<NoteId>, s: Statement, vanished: &BTreeSet<EntryRef>) -> StatementOrigin {
-        let first = self.makings_of(note, &s).min_by_key(|m| self.changes[m.change].at);
+        let first = self.makings_of(note, &s.id).min_by_key(|m| self.changes[m.change].at);
         let reasons = self.reasons(note, &s, vanished);
         let trust = if reasons.is_empty() {
             StatementTrust::Trusted
@@ -341,10 +341,9 @@ impl OriginIndex {
         linked.chain(read_before).collect()
     }
 
-    fn makings_of<'a>(&'a self, note: Option<NoteId>, s: &'a Statement) -> impl Iterator<Item = &'a Making> + 'a {
-        let known_anywhere = s.is_distinctive();
+    fn makings_of<'a>(&'a self, note: Option<NoteId>, id: &'a StatementId) -> impl Iterator<Item = &'a Making> + 'a {
         let here = note.map(|n| &self.notes[n].path);
-        self.makings_named(&s.id).filter(move |m| Some(m.note) == note || (known_anywhere && !self.was_copied_from(m, here)))
+        self.makings_named(id).filter(move |m| Some(m.note) == note || (id.is_known_in_every_note() && !self.was_copied_from(m, here)))
     }
 
     fn was_copied_from(&self, m: &Making, note: Option<&NotePath>) -> bool {
@@ -362,7 +361,7 @@ impl OriginIndex {
     }
 
     fn reasons(&self, note: Option<NoteId>, s: &Statement, vanished: &BTreeSet<EntryRef>) -> BTreeSet<EntryRef> {
-        let mut makings = self.makings_of(note, s).peekable();
+        let mut makings = self.makings_of(note, &s.id).peekable();
         if makings.peek().is_none() { vanished.clone() } else { self.reasons_behind(makings) }
     }
 
@@ -377,8 +376,8 @@ impl OriginIndex {
             if change.untrusted_as_a_whole || retold || from_untrusted {
                 reasons.insert(change.reference.clone());
             }
-            for id in m.was.iter().filter(|id| visited.insert(*id)) {
-                waiting.extend(self.makings_named(id));
+            for id in m.was.iter().filter(|id| visited.insert((m.note, *id))) {
+                waiting.extend(self.makings_of(Some(m.note), id));
             }
         }
         reasons

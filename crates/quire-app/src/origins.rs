@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use quire_agent::{AgentStore, LedgerEntry, LedgerQuery, Op};
+use quire_agent::{AgentStore, LedgerEntry};
 pub use quire_agent::{CheckReceipt, How, KnownSource, StatementOrigin, StatementTrust};
 
 use quire_vault::NotePath;
@@ -109,8 +109,7 @@ impl Workspace {
     }
 
     pub fn read_log(&self, since_ms: i64) -> Vec<LedgerEntry> {
-        let all = self.agent_store().map(|a| a.log_here(&LedgerQuery { since: Some(since_ms), ..LedgerQuery::default() }));
-        let mut reads: Vec<LedgerEntry> = all.into_iter().flatten().filter(|e| e.op == Op::Read).collect();
+        let mut reads = self.agent_store().map_or_default(|a| a.read_log(since_ms));
         reads.reverse();
         reads
     }

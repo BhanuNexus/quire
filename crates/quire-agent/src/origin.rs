@@ -140,7 +140,7 @@ impl Basis {
         let mut basis = Self::default();
         for (source, text) in sources {
             let all = text.as_deref().map_or_default(statements);
-            basis.copyable.push(all.iter().filter(|s| s.is_distinctive()).map(|s| s.id.clone()).collect());
+            basis.copyable.push(all.iter().filter(|s| s.id.is_known_in_every_note()).map(|s| s.id.clone()).collect());
             basis.statements.push(all);
             basis.sources.push(source);
         }

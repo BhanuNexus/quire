@@ -8,7 +8,9 @@ stored in the ledger ([ledger.md](ledger.md)) for good, so **the rules of `s1`
 never change**: new rules get a new prefix. The specification is
 [`statements-s1.json`](../../crates/quire-agent/tests/fixtures/statements-s1.json).
 
-A name is `s1_` and the 32 hex digits of the content hash (the hash of
+A name is `s1_`, or `s1n_` for a statement that says too little to be known
+outside its own note: one under five words, or a front-matter field. Then come
+the 32 hex digits of the content hash (the hash of
 `before` and `after` in the ledger) of the statement's text.
 
 1. **Front matter**: each top-level key with the lines under it is one
@@ -28,6 +30,12 @@ A name is `s1_` and the 32 hex digits of the content hash (the hash of
    `[ ]`; a callout's `[!note]` stays), each run of white space as one space, trimmed, NFC. Case, emphasis and
    links count, because they change what a sentence says.
 6. A statement without a letter or digit isn't one.
+
+Words are runs of letters and digits; a character of a script written without
+spaces (Chinese, Japanese, Thai and others, listed in the code) is one word.
+`created: 2026-12-30` is in many notes, so an untrusted copy of it in one must
+not mark the others: an `s1n_` name is only ever looked up in the note of the
+entry that holds it, in `was` too.
 
 The characters that count as white space, as lowercase and as the end of a
 sentence are listed in `statement.rs`, not taken from a library, so that a

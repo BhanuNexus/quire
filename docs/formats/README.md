@@ -44,7 +44,8 @@ F0 is the foundation step, after which its files are frozen).
 | `.quire/history/<fnv>/<ms>.md.gz` | gzip of the note text | (0.8, unchanged) | — | in use |
 | `.quire/history/<fnv>/<ms>.prov.json` | JSON, format 1 | [provenance.md](provenance.md) | WS-A | written by agent writes and accepted suggestions |
 | `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
-| `s1_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written since 0.15 |
+| `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written since 0.15 |
+| `s1_…`, `s1n_…` in ledger entries: the name of a statement | SHA-256 of its words, rules `s1` | [statements.md](statements.md) | WS-A | written since 0.15 |
 | `.quire/agent/sessions/<id>.json`, `<id>.notes` | JSON | [ledger.md](ledger.md) | WS-A | while a session is under way |
 | `.quire/agent/proposals/<id>.json`, `archive/<yyyy-mm>/<id>.json` | JSON, format 1 | [proposals.md](proposals.md) | WS-A | written |
 | `.quire/shared/agent/{devices,proposals,decisions,ledger,texts}/…` | JSON format 1, JSONL v 1 | [shared-review.md](shared-review.md) | WS-A | written and read with shared review history on (0.10) |

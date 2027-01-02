@@ -77,9 +77,13 @@ impl AgentStore {
         trust
     }
 
+    pub fn read_log(&self, since_ms: i64) -> Vec<LedgerEntry> {
+        self.ledger().read_reads(&LedgerQuery { since: Some(since_ms), ..LedgerQuery::default() })
+    }
+
     pub fn erase_read_log(&self) -> usize {
         self.given().values_mut().for_each(|list| list.retain(|g| !g.source.trust.is_trusted()));
-        let erased = self.ledger().erase_reads();
+        let erased = self.ledger().erase_reads(self.now_ms());
         *self.origins_lock().lock().unwrap_or_else(PoisonError::into_inner) = OriginCache::default();
         erased
     }
@@ -259,7 +263,7 @@ impl AgentStore {
         if decider.unverified { Err("Only you can check a statement, in the Quire app.".into()) } else { Ok(decider) }
     }
 
-    pub(crate) fn logged_trust(&self, path: &NotePath, text: &str) -> Option<Trust> {
+    pub fn logged_trust(&self, path: &NotePath, text: &str) -> Option<Trust> {
         let key = (path.clone(), ContentHash::of(text));
         let mut cache = self.fresh_origins();
         let trust = if let Some(t) = cache.trust.get(&key) {

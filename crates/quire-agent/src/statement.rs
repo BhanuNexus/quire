@@ -8,7 +8,8 @@ use quire_vault::ContentHash;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-const PREFIX: &str = "s1_";
+const KNOWN_IN_EVERY_NOTE: &str = "s1_";
+const KNOWN_IN_ITS_NOTE: &str = "s1n_";
 pub(crate) const BULK_PREFIX_BYTES: usize = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -16,8 +17,14 @@ pub(crate) const BULK_PREFIX_BYTES: usize = 9;
 pub struct StatementId(String);
 
 impl StatementId {
-    fn of_normalized(text: &str) -> Self {
-        Self(format!("{PREFIX}{}", ContentHash::of(text).hex()))
+    fn new(text: &str, is_front_matter: bool) -> Self {
+        let says_enough = !is_front_matter && words(text).len() >= DISTINCTIVE_WORDS;
+        let prefix = if says_enough { KNOWN_IN_EVERY_NOTE } else { KNOWN_IN_ITS_NOTE };
+        Self(format!("{prefix}{}", ContentHash::of(text).hex()))
+    }
+
+    pub(crate) fn is_known_in_every_note(&self) -> bool {
+        self.0.starts_with(KNOWN_IN_EVERY_NOTE)
     }
 
     pub fn as_str(&self) -> &str {
@@ -25,7 +32,7 @@ impl StatementId {
     }
 
     pub(crate) fn bulk_prefix(&self) -> Option<[u8; BULK_PREFIX_BYTES]> {
-        let hex = self.0.strip_prefix(PREFIX)?.as_bytes();
+        let hex = [KNOWN_IN_EVERY_NOTE, KNOWN_IN_ITS_NOTE].iter().find_map(|p| self.0.strip_prefix(p))?.as_bytes();
         let mut out = [0; BULK_PREFIX_BYTES];
         for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
             *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
@@ -39,20 +46,19 @@ pub struct Statement {
     pub id: StatementId,
     pub range: Range<usize>,
     pub text: String,
-    is_front_matter: bool,
 }
 
 const DISTINCTIVE_WORDS: usize = 5;
 const LONGEST_FOOTNOTE_MARK: usize = 100;
 
 impl Statement {
-    pub(crate) fn is_distinctive(&self) -> bool {
-        !self.is_front_matter && words(&self.text).len() >= DISTINCTIVE_WORDS
+    fn new(range: Range<usize>, raw: &str) -> Option<Self> {
+        Self::named(range, raw, false)
     }
 
-    fn new(range: Range<usize>, raw: &str) -> Option<Self> {
+    fn named(range: Range<usize>, raw: &str, is_front_matter: bool) -> Option<Self> {
         let text = normalize(raw);
-        text.chars().any(char::is_alphanumeric).then(|| Self { id: StatementId::of_normalized(&text), range, text, is_front_matter: false })
+        text.chars().any(char::is_alphanumeric).then(|| Self { id: StatementId::new(&text, is_front_matter), range, text })
     }
 }
 
@@ -129,7 +135,7 @@ fn split_front_matter(note: &str, range: Range<usize>, out: &mut Vec<Statement>)
     let mut field: Option<Range<usize>> = None;
     let mut close = |field: &mut Option<Range<usize>>| {
         if let Some(r) = field.take() {
-            out.extend(Statement::new(r.clone(), &note[r]).map(|s| Statement { is_front_matter: true, ..s }));
+            out.extend(Statement::named(r.clone(), &note[r], true));
         }
     };
     for line in lines_from(&note[..range.end], range.start) {

@@ -31,9 +31,12 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 Optional fields are left out. Readers skip unparsable lines and lines with
 `v` above 1.
 
-* `read` events record the path and, in `before`, the version read. They are
-  kept for 30 days and never leave the device. Settings → Agents turns them
-  off (`read_log` in [agent-state.md](agent-state.md)) and erases them.
+* `read` events are in files of their own,
+  `.quire/agent/reads/<device-id>/<yyyy-mm>.jsonl`, so that erasing them never
+  rewrites the ledger. They record the path and, in `before`, the version read,
+  are kept for 30 days and never leave the device. Settings → Agents turns them
+  off (`read_log` in [agent-state.md](agent-state.md)) and erases them. Before
+  0.15 they were in the ledger; those leave it once their month is over.
 * A rename with `update_links` logs a `write` for every note whose links it
   rewrote, in the rename's batch.
 * A revert (`job:revert`) logs `revert` for restored notes, `delete` for
@@ -98,8 +101,8 @@ one), or an untrusted source linked to it. A `check`
 lifts that only when the person in the app on this device made it and its
 `cleared` names every such entry, so a new reason brings the mark back. A
 statement no entry made is `unknown` and trusted, unless an untrusted one left
-the note without an entry that says so. A statement under five words, or a
-front-matter field, is looked up in its own note only. A copy made from this
+the note without an entry that says so. A statement with an `s1n_` name
+is looked up in its own note only. A copy made from this
 note says nothing about this note. An entry by `job:revert` makes nothing: it brings
 statements back, and whoever made them first still did.
 
