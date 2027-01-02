@@ -15,8 +15,10 @@ runs_ok='[
  {"name":"Release","event":"workflow_dispatch","status":"completed","conclusion":"failure","created_at":"2026-01-01T00:00:00Z","check_suite_id":3}]'
 check_run() {
   local name="$1" status="$2" conclusion_json="$3" started_at="$4" suite="${5:-$ci_suite}" app="${6:-github-actions}"
-  printf '{"name":"%s","status":"%s","conclusion":%s,"started_at":"%s","app":{"slug":"%s"},"check_suite":{"id":%s}}' \
-    "$name" "$status" "$conclusion_json" "$started_at" "$app" "$suite"
+  local started_at_json="\"$started_at\""
+  if [ "$started_at" = null ]; then started_at_json=null; fi
+  printf '{"name":"%s","status":"%s","conclusion":%s,"started_at":%s,"app":{"slug":"%s"},"check_suite":{"id":%s}}' \
+    "$name" "$status" "$conclusion_json" "$started_at_json" "$app" "$suite"
 }
 good="[$(check_run lint completed '"success"' 2026-01-01T00:01:00Z), $(check_run dco completed '"skipped"' 2026-01-01T00:01:00Z), $(check_run "test (windows-latest)" completed '"success"' 2026-01-01T00:01:00Z)]"
 
