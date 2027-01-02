@@ -12,6 +12,7 @@ use quire_ai::download::{Control, DownloadError, Downloader, Manifest, Progress}
 pub use quire_ai::engine::EngineSource;
 use quire_ai::engine::{Engine, EngineConfig, EngineSnapshot};
 use quire_ai::local::{LocalChat, LocalEmbedder, LocalSetup};
+pub use quire_ai::readiness::EngineReadiness;
 use quire_intel::chat::{ChatLanguageModel, ChatModel, Locality};
 use quire_intel::llm::{LanguageModel, LocalModel};
 
@@ -19,6 +20,7 @@ use crate::secrets;
 use crate::settings::Settings;
 use crate::workspace::{NoticeLevel, Workspace};
 
+pub mod engine_need;
 pub mod ocr;
 pub mod pack;
 
@@ -96,7 +98,7 @@ pub fn local_setup(settings: &Settings) -> Option<LocalSetup> {
 pub fn engine(settings: &Settings) -> Engine {
     static E: OnceLock<Engine> = OnceLock::new();
     let e = E.get_or_init(|| Engine::new(EngineConfig::default()));
-    let found = Engine::find_with_source(models_dir().as_deref());
+    let found = Engine::find_with_source(models_dir().as_deref()).filter(|_| engine_readiness().is_ready());
     let downloaded_sha256 = catalog().get(ENGINE_ID).and_then(|en| en.other.get(BINARY_SHA256)).and_then(toml::Value::as_str);
     let sha256 = found.as_ref().and_then(|(_, src)| src.required_sha256(quire_ai::catalog::bundled_engine_sha256(), downloaded_sha256));
     let (path, source) = found.map_or((None, None), |(p, s)| (Some(p), Some(s)));
@@ -107,17 +109,15 @@ pub fn engine(settings: &Settings) -> Engine {
     e.clone()
 }
 
-pub fn engine_installed() -> bool {
-    Engine::find(models_dir().as_deref()).is_some()
-}
-
-pub fn engine_source() -> Option<EngineSource> {
-    Engine::find_with_source(models_dir().as_deref()).map(|(_, s)| s)
+pub fn engine_readiness() -> EngineReadiness {
+    catalog()
+        .get(ENGINE_ID)
+        .map_or(EngineReadiness::NeverDownloaded, |pinned| EngineReadiness::on_this_computer(models_dir().as_deref(), pinned))
 }
 
 pub fn installed(entry: &CatalogEntry) -> bool {
     if entry.purpose == Purpose::Engine {
-        return engine_installed();
+        return EngineReadiness::on_this_computer(models_dir().as_deref(), entry).is_ready();
     }
     models_dir().is_some_and(|d| Manifest::load(&d).is_installed(&d, entry))
 }
@@ -128,7 +128,7 @@ pub fn device_chat(settings: &Settings) -> Option<(Arc<LocalChat>, Tier)> {
         return None;
     }
     let entry = catalog().get(&a.llm_model)?;
-    if !installed(entry) || !engine_installed() {
+    if !installed(entry) || !engine_readiness().is_ready() {
         return None;
     }
     let chat = LocalChat::new(engine(settings), entry, &setup(settings)?);
@@ -204,6 +204,7 @@ pub fn has_api_key(provider: &str) -> bool {
 pub enum ModelState {
     Unavailable,
     NotInstalled,
+    FromAnotherVersion,
     Queued,
     Downloading { done: u64, total: u64, bytes_per_s: f64 },
     Verifying,
@@ -226,13 +227,47 @@ enum DlMsg {
     Finished(String, Result<(), DownloadError>),
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ModelFiles {
+    installed: bool,
+    partial_bytes: u64,
+}
+
+struct FilesHere {
+    models: BTreeMap<String, ModelFiles>,
+    engine: EngineReadiness,
+    engine_can_be_downloaded: bool,
+}
+
+impl FilesHere {
+    fn look() -> Self {
+        let dir = models_dir();
+        let engine = engine_readiness();
+        let files_of = |m: &CatalogEntry| {
+            let installed = if m.purpose == Purpose::Engine { engine.is_ready() } else { installed(m) };
+            let partial_bytes = if installed { 0 } else { dir.as_deref().map_or(0, |d| quire_ai::download::partial_bytes(d, m)) };
+            ModelFiles { installed, partial_bytes }
+        };
+        Self {
+            models: catalog().models.iter().map(|m| (m.id.clone(), files_of(m))).collect(),
+            engine,
+            engine_can_be_downloaded: catalog().get(ENGINE_ID).is_some_and(CatalogEntry::is_pinned),
+        }
+    }
+
+    fn of(&self, id: &str) -> ModelFiles {
+        self.models.get(id).copied().unwrap_or_default()
+    }
+}
+
 #[derive(Default)]
 pub struct LocalAiState {
     downloads: BTreeMap<String, Dl>,
     queue: VecDeque<String>,
     active: Option<(String, Control)>,
     rx: Option<Receiver<DlMsg>>,
-    installed: Option<BTreeMap<String, bool>>,
+    files_here: Option<FilesHere>,
+    engine_notice_dismissed: bool,
     snapshot: Option<(Instant, EngineSnapshot)>,
     status_rx: Option<Receiver<EngineSnapshot>>,
     pub(crate) ocr: ocr::OcrState,
@@ -246,8 +281,12 @@ impl std::fmt::Debug for LocalAiState {
 }
 
 impl LocalAiState {
-    fn installed_map(&mut self) -> &BTreeMap<String, bool> {
-        self.installed.get_or_insert_with(|| catalog().models.iter().map(|m| (m.id.clone(), installed(m))).collect())
+    fn files_here(&mut self) -> &FilesHere {
+        self.files_here.get_or_insert_with(FilesHere::look)
+    }
+
+    pub(crate) fn is_here(&self, model: &CatalogEntry) -> bool {
+        self.files_here.as_ref().is_some_and(|here| here.of(&model.id).installed)
     }
 
     pub fn busy(&self) -> bool {
@@ -298,7 +337,7 @@ impl Workspace {
             && self.settings.ai_local.embeddings_on()
             && let Some(entry) = catalog().get(&self.settings.ai_local.embed_model)
             && installed(entry)
-            && engine_installed()
+            && engine_readiness().is_ready()
             && let Some(setup) = setup(&self.settings)
         {
             use quire_index::semantic::VectorCache;
@@ -367,19 +406,27 @@ impl Workspace {
             Some(Dl::Verifying) => return ModelState::Verifying,
             Some(Dl::Failed(e)) => return ModelState::Failed(e.clone()),
             Some(Dl::Paused) => {
-                let done = models_dir().map_or(0, |d| quire_ai::download::partial_bytes(&d, entry));
+                let done = self.features.ai.files_here().of(id).partial_bytes;
                 return ModelState::Paused { done, total: entry.size() };
             }
             None => {}
         }
-        if self.features.ai.installed_map().get(id).copied().unwrap_or(false) {
+        let here = self.features.ai.files_here();
+        let ModelFiles { installed, partial_bytes: partial } = here.of(id);
+        let from_another_version = id == ENGINE_ID && here.engine == EngineReadiness::FromAnotherVersion;
+        if installed {
             return ModelState::Ready;
         }
         if !entry.is_pinned() {
             return ModelState::Unavailable;
         }
-        let partial = models_dir().map_or(0, |d| quire_ai::download::partial_bytes(&d, entry));
-        if partial > 0 { ModelState::Paused { done: partial, total: entry.size() } } else { ModelState::NotInstalled }
+        if partial > 0 {
+            ModelState::Paused { done: partial, total: entry.size() }
+        } else if from_another_version {
+            ModelState::FromAnotherVersion
+        } else {
+            ModelState::NotInstalled
+        }
     }
 
     pub fn ai_download(&mut self, id: &str) {
@@ -395,7 +442,7 @@ impl Workspace {
             return;
         }
         if id != ENGINE_ID
-            && !engine_installed()
+            && !self.engine_readiness().is_ready()
             && !self.features.ai.queue.iter().any(|q| q == ENGINE_ID)
             && self.features.ai.active.as_ref().is_none_or(|(a, _)| a != ENGINE_ID)
         {
@@ -474,7 +521,7 @@ impl Workspace {
             #[expect(clippy::let_underscore_must_use, reason = "parts of a cancelled download are used or replaced by the next one")]
             let _ = quire_ai::download::delete(&d, id);
         }
-        st.installed = None;
+        st.files_here = None;
     }
 
     pub fn ai_delete(&mut self, id: &str) {
@@ -490,7 +537,7 @@ impl Workspace {
             self.notify(NoticeLevel::Error, format!("Couldn't delete the files: {err}"));
         }
         self.features.ai.downloads.remove(id);
-        self.features.ai.installed = None;
+        self.features.ai.files_here = None;
         self.apply_ai_settings();
     }
 
@@ -500,8 +547,12 @@ impl Workspace {
         let ok = results.iter().filter(|r| matches!(r, quire_ai::download::Installed1::Ok { .. })).count();
         let unknown = results.iter().filter(|r| matches!(r, quire_ai::download::Installed1::Unknown { .. })).count();
         for r in &results {
-            if let quire_ai::download::Installed1::Failed { path, error } = r {
-                self.notify(NoticeLevel::Error, format!("{}: {error}", path.display()));
+            match r {
+                quire_ai::download::Installed1::Failed { path, error } => {
+                    self.notify(NoticeLevel::Error, format!("{}: {error}", path.display()));
+                }
+                quire_ai::download::Installed1::Ok { id, .. } => self.forget_failed_download(id),
+                quire_ai::download::Installed1::Unknown { .. } => {}
             }
         }
         if unknown > 0 {
@@ -513,8 +564,14 @@ impl Workspace {
         if ok > 0 {
             self.notify(NoticeLevel::Info, format!("Installed {ok} file(s)"));
         }
-        self.features.ai.installed = None;
+        self.features.ai.files_here = None;
         self.apply_ai_settings();
+    }
+
+    fn forget_failed_download(&mut self, id: &str) {
+        if matches!(self.features.ai.downloads.get(id), Some(Dl::Failed(_))) {
+            self.features.ai.downloads.remove(id);
+        }
     }
 
     pub fn ai_engine_status(&mut self) -> EngineSnapshot {
@@ -568,13 +625,23 @@ impl Workspace {
             let st = &mut self.features.ai;
             st.active = None;
             st.rx = None;
-            st.installed = None;
+            st.files_here = None;
             let name = catalog().get(&id).map_or_else(|| id.clone(), |e| e.display_name().to_string());
             match r {
                 Ok(()) => {
                     st.downloads.remove(&id);
-                    if st.queue.is_empty() {
+                    let is_last = st.queue.is_empty();
+                    let engine_is_ready = self.engine_readiness().is_ready();
+                    if engine_is_ready {
+                        engine(&self.settings);
+                    }
+                    if is_last && engine_is_ready {
                         self.notify(NoticeLevel::Info, format!("{name} is ready. It works offline from now on."));
+                    } else if is_last {
+                        self.notify(
+                            NoticeLevel::Warn,
+                            format!("{name} is downloaded, but it can't run yet: download the on-device AI engine in Settings → AI."),
+                        );
                     }
                     self.apply_ai_settings();
                 }

@@ -266,7 +266,7 @@ impl OverlayView for VoiceDialog {
                         .color(pal.muted),
                     );
                     ui.add_space(space::SNUG);
-                    match (&transcription, voice::unavailable_reason(&ws.settings)) {
+                    match (&transcription, ws.transcription_unavailable_reason()) {
                         (Some(t), _) if t.place == Place::Provider => {
                             ui.label(RichText::new(format!("Transcript: the recording will be sent to {} to be transcribed.", t.label)).color(pal.warn));
                         }

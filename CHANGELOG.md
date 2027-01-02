@@ -33,6 +33,7 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
 - **Take it back:** choose "This sentence is false…", or run `quire-cli claims false note.md:12`, and Quire flags every sentence in your notes that was written from it. Agents are told when they read one and can't write it again, and Quire suggests the correction for you to review.
 - **Agents in a shell:** `quire-cli mcp call <vault> <tool> '{…}'` calls any of the tools AI apps get over MCP and prints the result as JSON, under the same policy. `quire-cli mcp tools` lists them with their arguments.
+- **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and downloads it when you press Download. Scanned pages in Quire Lite say what is missing, and a download that fails because you are offline says so.
 
 ### Security
 - **Sync:** a note marked untrusted on one device is now marked untrusted on your other devices too.

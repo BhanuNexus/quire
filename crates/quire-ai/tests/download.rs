@@ -144,7 +144,8 @@ fn resumes_with_range_after_a_dropped_connection() {
             last = done;
         }
     });
-    assert!(matches!(r, Err(DownloadError::Http(ref m)) if m.contains("kept")), "{r:?}");
+    assert!(matches!(r, Err(DownloadError::ConnectionLost { .. })), "{r:?}");
+    assert!(r.unwrap_err().to_string().contains("What arrived is kept"));
     assert_eq!(partial_bytes(models.path(), &e), 120_000, "what arrived is kept");
     assert!(!installed(models.path(), &e));
     d.fetch(&e, models.path(), &Control::new(), &mut |p| {
@@ -321,6 +322,36 @@ fn the_engine_is_unpacked_and_checked_against_its_binary_hash() {
     let r = Downloader::new("").fetch(&not_the_pinned_binary, models2.path(), &Control::new(), &mut |_| {});
     assert!(matches!(r, Err(DownloadError::Checksum { .. })), "{r:?}");
     assert!(!models2.path().join("engine").join(quire_ai::engine::ENGINE_BIN).exists());
+}
+
+#[test]
+fn downloading_the_engine_again_replaces_the_one_from_another_version() {
+    let models = tempfile::tempdir().unwrap();
+    let bin = models.path().join("engine").join(quire_ai::engine::ENGINE_BIN);
+    let mut pinned = Vec::new();
+    for (version, binary) in [("0.9.0", b"old engine".as_slice()), ("0.10.0", b"new engine".as_slice())] {
+        let gz_bytes = gzip(binary);
+        let (addr, _seen) = server(gz_bytes.clone(), vec![Behaviour::Ok]);
+        let pin = format!("{} {} {}", sha(&gz_bytes), gz_bytes.len(), sha(binary));
+        let mut e = quire_ai::catalog::engine_entry(version, "test-target", &pin);
+        e.files[0].url = format!("{addr}/quire-ai-engine-test-target.gz");
+        assert!(!installed(models.path(), &e), "{version} is not here yet");
+        Downloader::new("").fetch(&e, models.path(), &Control::new(), &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(&bin).unwrap(), binary);
+        assert!(installed(models.path(), &e));
+        pinned.push(e);
+    }
+    assert!(!installed(models.path(), &pinned[0]), "the old one is gone");
+}
+
+#[test]
+fn a_download_while_offline_says_so_in_plain_words() {
+    let nobody_listens = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let e = entry("m", &format!("http://{nobody_listens}/model.bin"), &data(10));
+    let models = tempfile::tempdir().unwrap();
+    let r = Downloader::new("").fetch(&e, models.path(), &Control::new(), &mut |_| {});
+    let words = r.unwrap_err().to_string();
+    assert_eq!(words, format!("Quire couldn't reach {nobody_listens}. Nothing was lost: try again when you're online."));
 }
 
 #[expect(clippy::unwrap_used, reason = "a test helper: any failure should fail the test")]

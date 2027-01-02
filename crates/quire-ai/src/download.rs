@@ -55,6 +55,8 @@ pub enum DownloadError {
     Cancelled,
     Checksum { model: String, file: String },
     Gone { model: String, file: String },
+    Unreachable { host: String, cause: String },
+    ConnectionLost { host: String, cause: String },
     Http(String),
     Io(String),
     Refused(String),
@@ -68,6 +70,15 @@ impl std::fmt::Display for DownloadError {
             Self::Cancelled => f.write_str("cancelled"),
             Self::Checksum { model, .. } | Self::Gone { model, .. } => {
                 write!(f, "Quire can't download {model}: the file at its source changed or was removed. An update of Quire will fix this.")
+            }
+            Self::Unreachable { host, .. } => {
+                write!(f, "Quire couldn't reach {host}. Nothing was lost: try again when you're online.")
+            }
+            Self::ConnectionLost { host, .. } => {
+                write!(
+                    f,
+                    "The connection to {host} was lost. What arrived is kept: try again when you're online, and it goes on from there."
+                )
             }
             Self::Http(e) => write!(f, "download failed: {e}"),
             Self::Io(e) => write!(f, "couldn't save the download: {e}"),
@@ -285,6 +296,7 @@ impl Downloader {
                 ureq::Error::RequireHttpsOnly(to) => {
                     DownloadError::Http(format!("{} isn't https: models download over https only", host_of(&to)))
                 }
+                e if never_got_an_answer(&e) => DownloadError::Unreachable { host: host_of(&url).into(), cause: e.to_string() },
                 e => DownloadError::Http(e.to_string()),
             })?;
             if !(local_http(&url) && resp.status().is_redirection()) {
@@ -408,7 +420,7 @@ impl Downloader {
                 Ok(n) => n,
                 Err(e) => {
                     out.flush()?;
-                    return Err(DownloadError::Http(format!("the connection dropped ({e}); what arrived is kept")));
+                    return Err(DownloadError::ConnectionLost { host: host_of(&url).into(), cause: e.to_string() });
                 }
             };
             if n == 0 {
@@ -424,9 +436,17 @@ impl Downloader {
         }
         out.sync_all()?;
         if have < f.size {
-            return Err(DownloadError::Http("the connection dropped; what arrived is kept".into()));
+            return Err(DownloadError::ConnectionLost { host: host_of(&url).into(), cause: "it closed early".into() });
         }
         Ok(())
+    }
+}
+
+fn never_got_an_answer(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => true,
+        ureq::Error::Io(io) => io.kind() != std::io::ErrorKind::InvalidData,
+        _ => false,
     }
 }
 

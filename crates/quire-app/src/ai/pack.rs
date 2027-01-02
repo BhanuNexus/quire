@@ -202,7 +202,7 @@ fn dir_bytes(dir: &Path) -> u64 {
 
 impl Workspace {
     pub fn pack_turn_on(&mut self, choice: &PackChoice) {
-        let offer = offer(crate::ai::catalog(), crate::onboarding::memory_gb(), crate::ai::engine_installed());
+        let offer = offer(crate::ai::catalog(), crate::onboarding::memory_gb(), self.engine_readiness().is_ready());
         let allowed = |id: &str| offer.rows.iter().any(|o| o.row.id == id && o.blocked.is_none());
         let llm = choice.llm.clone().filter(|id| allowed(id));
         let ocr = choice.ocr && offer.rows.iter().any(|o| o.row.kind == PackKind::Ocr);

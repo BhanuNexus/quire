@@ -14,5 +14,7 @@ pub mod local;
 #[cfg(feature = "client")]
 pub mod memory;
 pub mod protocol;
+#[cfg(feature = "client")]
+pub mod readiness;
 pub mod toolcall;
 pub mod wav;

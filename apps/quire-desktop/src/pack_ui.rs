@@ -20,16 +20,15 @@ pub(crate) struct PackOverlay {
 
 impl PackOverlay {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
-        let _ = ws;
-        Box::new(Self::new(false))
+        Box::new(Self::new(false, ws.engine_readiness().is_ready()))
     }
 
-    pub(crate) fn from_onboarding() -> Self {
-        Self::new(true)
+    pub(crate) fn from_onboarding(ws: &mut Workspace) -> Self {
+        Self::new(true, ws.engine_readiness().is_ready())
     }
 
-    fn new(onboarding: bool) -> Self {
-        let offer = pack::offer(quire_app::ai::catalog(), quire_app::onboarding::memory_gb(), quire_app::ai::engine_installed());
+    fn new(onboarding: bool, engine_is_ready: bool) -> Self {
+        let offer = pack::offer(quire_app::ai::catalog(), quire_app::onboarding::memory_gb(), engine_is_ready);
         let choice = offer.default_choice();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let dir = quire_app::ai::models_dir();

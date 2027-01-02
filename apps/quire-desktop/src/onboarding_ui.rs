@@ -201,7 +201,7 @@ impl OnboardingOverlay {
                             res.then = Some(Overlay::Settings(Box::new(crate::dialogs::SettingsState::feature_tab("ai"))));
                         }
                         Some(Choice::Device) => {
-                            res.then = Some(Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::from_onboarding())));
+                            res.then = Some(Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::from_onboarding(ws))));
                         }
                         None => {}
                     }
@@ -243,7 +243,7 @@ impl OnboardingOverlay {
         );
         ui.add_space(space::SNUG);
         let models = d.models();
-        let engine_needed = !models.is_empty() && !quire_app::ai::engine_installed();
+        let engine_needed = !models.is_empty() && !ws.engine_readiness().is_ready();
         let mut total: u64 = models.iter().map(|id| size_of(id).0).sum();
         if engine_needed {
             total += size_of("engine").0;
