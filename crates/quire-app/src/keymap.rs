@@ -265,7 +265,6 @@ impl Keymap {
         Self { bindings }
     }
 
-    /// The keys of `cmd` here, without the rest of the map.
     pub fn of_command(settings: &CommandSettings, cmd: Command) -> Vec<KeyCombo> {
         COMMANDS.iter().filter(|info| info.command == cmd).flat_map(|info| keys_on(info, settings, Platform::current())).collect()
     }
