@@ -765,9 +765,10 @@ fn read_note(vault: &Vault, manifest: Option<&Manifest>, p: &NotePath) -> Option
         return None;
     }
     let bytes = vault.storage().read_bytes(p).ok()?;
+    let hash = FileHash::of(&bytes);
     let hash = match manifest {
-        Some(m) if m.get(p).is_none_or(|r| r.hash != FileHash::of(&bytes)) => m.observed(p, &bytes),
-        _ => FileHash::of(&bytes),
+        Some(m) if m.get(p).is_none_or(|r| r.hash != hash) => m.observed(p, &bytes),
+        _ => hash,
     };
     // As `Vault::read` decodes a plain note: without a byte-order mark.
     let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).into_owned();
