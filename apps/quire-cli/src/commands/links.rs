@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.12 typed links.
-//!
-//! `links` (a note's links and backlinks by type) and `tree` (the
-//! hierarchy under a note, and the trail above it).
 
 use std::collections::HashSet;
 
@@ -31,12 +27,10 @@ pub(crate) const COMMANDS: &[CliCommand] = &[
     },
 ];
 
-/// Every `--flag value` in `args`.
 fn flag_values(args: &[String], flag: &str) -> Vec<String> {
     super::options(args).windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
 }
 
-/// The lines `links` prints for note `p` (only the types in `only`, if given).
 fn links_report(ix: &Index, p: &NotePath, only: &HashSet<String>) -> Vec<String> {
     let keep = |t: &str| only.is_empty() || only.contains(t);
     let mut out = Vec::new();
@@ -95,7 +89,6 @@ fn links(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The lines `tree` prints: trails down to `p`, then `p`'s subtree.
 fn tree_report(ix: &Index, p: &NotePath, depth: usize) -> Vec<String> {
     let mut out = Vec::new();
     for t in ix.relations().trails(p, 4, 32) {
@@ -104,7 +97,6 @@ fn tree_report(ix: &Index, p: &NotePath, depth: usize) -> Vec<String> {
     if !out.is_empty() {
         out.push(String::new());
     }
-    // Expand every note down to `depth` levels.
     let mut open: HashSet<NotePath> = HashSet::new();
     let mut frontier = vec![p.clone()];
     for _ in 0..depth {

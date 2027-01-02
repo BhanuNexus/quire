@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli cache clear <vault>`: remove what Quire keeps under
-//! `.quire/cache/` that it can build again (the index's startup cache, the
-//! manifest of the vault's files, the caches made from note text). Nothing
-//! in the notes changes; the next start reads every note again
-//! (`docs/design/0.14-index-startup.md` §7).
 
 use super::{CliCommand, arg};
 
@@ -28,8 +23,6 @@ fn clear(vault: &str) -> Result<(), String> {
     quire_mcp::require_folder(root)?;
     let before = size(&root.join(".quire").join("cache"));
     quire_app::secure_state::clear_caches(root);
-    // The manifest only lists the files and their hashes; without it the
-    // next scan reads and hashes every file.
     let manifest = root.join(quire_app::vault::changes::CACHE_PATH);
     match std::fs::remove_file(&manifest) {
         Ok(()) => {}
@@ -44,7 +37,6 @@ fn clear(vault: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Bytes of the files under `dir`.
 fn size(dir: &std::path::Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];

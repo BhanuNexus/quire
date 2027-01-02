@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli sync` as a person runs it: join with a passphrase from the
-//! environment, sync, stop `watch` with SIGTERM mid-pass, and check that no
-//! file is left half-written and no secret was printed.
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -70,7 +67,6 @@ fn files(root: &Path) -> Vec<(String, Vec<u8>)> {
                     todo.push(p);
                 }
             } else if let Ok(bytes) = std::fs::read(&p) {
-                // (A file being written can vanish between listing and reading.)
                 out.push((rel, bytes));
             }
         }
@@ -84,7 +80,6 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     let env = Env::new();
     let (a, b, dropbox, key) = (env.path("A"), env.path("B"), env.path("Dropbox"), env.path("recovery.txt"));
     let a_s = a.to_str().unwrap();
-    // A note set big enough that a pass takes a while.
     let body = "Lorem ipsum dolor sit amet, with words enough to make the note big.\n".repeat(400);
     for i in 0..120 {
         let folder = if i % 3 == 0 { "Work" } else { "Home" };
@@ -119,7 +114,6 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     printed.push_str(&status);
 
     let mut child = env.cmd(&["sync", "watch", b_s, "--poll", "5s"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    // Stop it as soon as the first notes land: mid-pass.
     let start = Instant::now();
     while files(&b).iter().filter(|(p, _)| Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))).count() < 3 {
         assert!(start.elapsed() < Duration::from_mins(2), "nothing arrived");
@@ -141,7 +135,6 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     assert!(said.contains("SIGTERM") && said.contains("Stopped."), "{said}");
     printed.push_str(&said);
 
-    // Every file there is whole: a full copy of A's, and no temporary files.
     let theirs: std::collections::HashMap<String, Vec<u8>> = files(&a).into_iter().collect();
     let here = files(&b);
     assert!(!here.is_empty(), "{here:?}");
@@ -149,11 +142,9 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
         assert!(!p.rsplit('/').next().unwrap().starts_with(".tmp"), "a temporary file was left: {p}");
         assert_eq!(theirs.get(p), Some(bytes), "{p} is partial or wrong");
     }
-    // A later pass finishes the job.
     printed.push_str(&text(&env.run(&["sync", "once", b_s])));
     assert_eq!(files(&b).len(), files(&a).len());
 
-    // Selective: a third device holding only Work/ never deletes the rest.
     let c = env.path("C");
     std::fs::create_dir_all(&c).unwrap();
     let c_s = c.to_str().unwrap();
@@ -167,16 +158,12 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     let status = text(&env.run(&["sync", "status", c_s]));
     assert!(status.contains("Folders: only Work/") && status.contains("80 outside the selection"), "{status}");
 
-    // No secret ever reached the screen.
     assert!(!printed.contains(PASS), "the passphrase was printed");
     assert!(!printed.contains(recovery.trim()), "the recovery key was printed");
     let config = std::fs::read_to_string(a.join(".quire/sync/config.json")).unwrap();
     assert!(!config.contains(recovery.trim()) && !config.contains(PASS));
 }
 
-/// Review findings 1 and 5: one process syncs a vault on a machine. With
-/// `watch` running, `once` and `scope` refuse and say why; a second `watch`
-/// waits and takes over when the first stops.
 #[test]
 fn one_sync_per_vault_and_scope_waits_for_it() {
     let env = Env::new();
@@ -209,8 +196,6 @@ fn one_sync_per_vault_and_scope_waits_for_it() {
     assert!(text(&env.run(&["sync", "status", a_s])).contains("Folders: everything"), "nothing changed");
 
     let mut second = env.cmd(&["sync", "watch", a_s, "--poll", "5s"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    // Everything `second` says, collected on threads, so each step below waits
-    // for what it needs to see instead of for a number of seconds.
     let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let readers: Vec<_> = [
         second.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
@@ -236,12 +221,9 @@ fn one_sync_per_vault_and_scope_waits_for_it() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    // It must have been turned away (the first still holds the lock) before the first stops.
     wait_said("the second watch to be turned away", &|s| s.contains(&format!("Waiting: {busy}")));
     stop(&mut first);
-    // It takes the lock within a few seconds and syncs.
     wait_said("the second watch to take over", &|s| s.contains("Synced"));
-    // A change made now is picked up by the watch that took over.
     std::fs::write(a.join("Later.md"), "# Later\n").unwrap();
     wait_said("the change made after the takeover", &|s| s.contains("Synced: received 0, sent 1"));
     stop(&mut second);
@@ -252,7 +234,6 @@ fn one_sync_per_vault_and_scope_waits_for_it() {
     assert!(said.contains(&format!("Waiting: {busy}")), "{said}");
     assert!(said.contains("Synced"), "the second watch never took over: {said}");
 
-    // Nothing syncs now: the folders can change, and it says what that means.
     let out = text(&env.run(&["sync", "scope", a_s, "--only", "Work"]));
     assert!(out.contains("This device now syncs only Work/") && out.contains("stay on this disk"), "{out}");
     let out = text(&env.run(&["sync", "scope", a_s, "--all"]));
@@ -262,9 +243,6 @@ fn one_sync_per_vault_and_scope_waits_for_it() {
 
 use std::os::unix::fs::PermissionsExt as _;
 
-/// 0.12: S3 and WebDAV from the command line, against in-process servers.
-/// Secrets come from the environment and are never printed or written to
-/// the vault; `test`, `status`, `credentials` and `move` say what they did.
 #[test]
 fn s3_and_webdav_from_the_command_line() {
     use quire_sync::remote::mock::{Kind, MockServer};
@@ -286,7 +264,6 @@ fn s3_and_webdav_from_the_command_line() {
         c.env("QUIRE_S3_SECRET_ACCESS_KEY", "S3-SECRET-xyz");
         c.output().unwrap()
     };
-    // A wrong secret: a plain error, before anything is set up.
     let mut c = env.cmd(&[&["sync", "test", &a][..], &s3_args[..]].concat());
     c.env("QUIRE_S3_SECRET_ACCESS_KEY", "wrong");
     let bad = c.output().unwrap();
@@ -302,7 +279,6 @@ fn s3_and_webdav_from_the_command_line() {
     assert_eq!(std::fs::read_to_string(env.path("B/Plan.md")).unwrap(), "# Plan\n");
     let status = text(&env.run(&["sync", "status", &b]));
     assert!(status.contains("Syncs through S3 bucket notes/q at http://127.0.0.1"), "{status}");
-    // Move A to WebDAV; B joins it.
     let rk2 = env.path("rk2.txt").display().to_string();
     let url = dav.dav_url();
     let dav_args = ["--webdav", url.as_str(), "--user", "asha"];
@@ -327,19 +303,16 @@ fn s3_and_webdav_from_the_command_line() {
     for (i, secret) in ["S3-SECRET-xyz", "DAV-PASSWORD-xyz", PASS].into_iter().enumerate() {
         assert!(!all_output.contains(secret) && !in_vault.contains(secret), "secret {i} leaked");
     }
-    // 0.12 review L6: the AWS variables are taken only with a note saying so.
     let mut c = env.cmd(&[&["sync", "test", &a][..], &s3_args[..]].concat());
     c.env("AWS_SECRET_ACCESS_KEY", "S3-SECRET-xyz").env_remove("QUIRE_S3_SECRET_ACCESS_KEY");
     let aws = c.output().unwrap();
     assert!(aws.status.success() && text(&aws).contains("Using AWS_SECRET_ACCESS_KEY from the environment"), "{}", text(&aws));
-    // L3: a login in the address is refused, and never repeated back.
     let with_login = url.replace("http://", "http://asha:DAV-PASSWORD-xyz@");
     let mut c = env.cmd(&["sync", "test", &a, "--webdav", &with_login, "--user", "asha"]);
     c.env("QUIRE_WEBDAV_PASSWORD", "DAV-PASSWORD-xyz");
     let login = c.output().unwrap();
     assert!(!login.status.success() && text(&login).contains("own fields"), "{}", text(&login));
     assert!(!text(&login).contains("DAV-PASSWORD-xyz"));
-    // L4: a recovery key file that can't be written stops a move before it starts.
     let space = |v: &str| std::fs::read_to_string(env.path(&format!("{v}/.quire/sync/config.json"))).unwrap();
     let before = space("A");
     let nowhere = env.path("missing/rk.txt").display().to_string();
@@ -348,8 +321,6 @@ fn s3_and_webdav_from_the_command_line() {
     assert_eq!(space("A"), before);
 }
 
-/// 0.13: `sync devices`, `upgrade`, `compact` and `remove-device` through a
-/// sync folder, with secrets from the environment and files only.
 #[test]
 fn devices_compaction_and_removing_a_device_from_the_command_line() {
     let env = Env::new();
@@ -367,14 +338,12 @@ fn devices_compaction_and_removing_a_device_from_the_command_line() {
     assert!(listed.contains("Sync format: 0.13"), "{listed}");
     let up = text(&env.run(&["sync", "upgrade", &a]));
     assert!(up.contains("already"), "{up}");
-    // More versions than compaction always keeps (10).
     for i in 0..13 {
         std::fs::write(env.path("A/Plan.md"), format!("# Plan\n{i}\n")).unwrap();
         env.run(&["sync", "once", &a]);
     }
     let said = text(&env.run(&["sync", "compact", &a, "--force", "--keep-days", "0"]));
     assert!(said.contains("folded"), "{said}");
-    // Remove the phone; the new recovery key goes to a file, never the screen.
     let phone = listed.lines().find(|l| l.contains("phone")).unwrap().split_whitespace().next().unwrap().to_string();
     let rk2 = env.path("rk2.txt").display().to_string();
     let mut c = env.cmd(&["sync", "remove-device", &a, &phone, "--recovery-key-file", &rk2]);

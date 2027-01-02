@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli format <vault> [note-or-folder] [--write]`: the Markdown
-//! linter and formatter with the vault's `[lint.format]` rules. A dry run
-//! prints a diff per note; `--write` writes the notes (history kept).
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -32,7 +29,6 @@ fn run(args: &[String]) -> Result<(), String> {
     let write = super::has_flag(args, "--write");
     let vault = super::open_vault(root)?;
     let opts = quire_app::switch_state::lint_options(&vault);
-    // A note's path (with or without `.md`) or a folder.
     let note = NotePath::new(if at.to_ascii_lowercase().ends_with(".md") { at.to_string() } else { format!("{at}.md") });
     let folder = if !at.is_empty() && vault.exists(&note) { None } else { Some(at.trim_matches('/')) };
     let mut plan = plan_folder(&vault, folder.unwrap_or(""), &opts, &HashSet::new(), &AtomicBool::new(false));

@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli eval <suite> …` (`docs/design/0.9.md` §B.6), built only with the `eval`
-//! feature and never in releases. The suites and metrics are in
-//! `quire_mcp::eval`; this writes `target/eval/<suite>-<date>.json`.
 
 use super::{CliCommand, arg};
 
@@ -90,7 +87,6 @@ fn write_report(name: &str, report: &quire_mcp::eval::Report, args: &[String]) -
     Ok(())
 }
 
-/// An index builder that embeds through an OpenAI-compatible `/v1/embeddings`.
 fn endpoint_builder(url: &str, model: &str) -> quire_app::index::EmbedderSetup {
     use quire_app::index::semantic::{Embedder, VectorCache};
     let (url, model) = (url.to_string(), model.to_string());
@@ -100,14 +96,6 @@ fn endpoint_builder(url: &str, model: &str) -> quire_app::index::EmbedderSetup {
     })
 }
 
-/// A loopback `/v1/embeddings` server with deterministic vectors, so the
-/// endpoint path (requests, batching, the neural `τ_sem`) runs offline.
-///
-/// The vectors are hashed features, not a trained model: signed hashes of
-/// words, word pairs and character 4-grams in 384 dimensions, normalized.
-/// Their similarities show how the abstain rule behaves with a non-LSA
-/// embedder; a real model's scale differs, so re-run with
-/// `--embedder endpoint` against one before trusting a threshold.
 mod mock {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -123,7 +111,6 @@ mod mock {
         s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
     }
 
-    /// The vector for `text`.
     pub(super) fn embed(text: &str) -> Vec<f32> {
         let lower = text.to_lowercase();
         let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).collect();

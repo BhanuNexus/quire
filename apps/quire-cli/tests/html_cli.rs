@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli html <vault> <note>` prints the note as "Copy as HTML" copies
-//! it (issue #17).
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -43,7 +41,6 @@ fn html_prints_the_note_for_pasting() {
     } else {
         assert!(html.contains("x^2"), "Quire Lite keeps the source: {html}");
     }
-    // A note that isn't there.
     let out = Command::new(env!("CARGO_BIN_EXE_quire-cli")).args(["html", vault.to_str().unwrap(), "Nope"]).output().unwrap();
     assert!(!out.status.success());
 }

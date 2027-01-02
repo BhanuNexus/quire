@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli remind`: task reminders while Quire is closed (0.10).
-//!
-//! Shows each due reminder once as a desktop notification and notes it on
-//! this device, where the app looks too. "Remind me even when Quire is
-//! closed" (Settings → Planning) runs this every minute; `--install` and
-//! `--uninstall` do the same from a terminal.
 
 use quire_base::dates;
 use std::path::PathBuf;
@@ -55,9 +49,6 @@ fn remind(args: &[String]) -> Result<(), String> {
     let vault = quire_app::secure_state::open_vault(&root)?;
     let all = remind_bg::vault_reminders(&vault);
     let now = dates::now_local().datetime();
-    // Held from reading the list to saving it, so the app (or another run)
-    // can't show the same reminders meanwhile; released before notifying,
-    // which can wait on the system.
     let lock = remind_bg::lock(&root);
     let mut log = FiredLog::load(&root);
     let first = log.fresh;

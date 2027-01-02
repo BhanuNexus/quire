@@ -1,15 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli lock | unlock | status`: locked folders without the app
-//! (docs/design/0.11-secure.md).
-//!
-//! The CLI keeps no unlocked state: `lock` converts a folder (or finishes
-//! an interrupted conversion), `unlock --check` tests a passphrase,
-//! `unlock --convert` turns a locked folder back into a plain one, and
-//! `unlock --cat NOTE` prints one note. Passphrases come from a prompt
-//! that doesn't echo, `QUIRE_LOCK_PASSPHRASE` or `--passphrase-file`,
-//! never the command line. A new folder's recovery key is written to a new
-//! file only you can read (`--recovery-key-file`), never shown.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -79,7 +69,6 @@ fn passphrase(what: &str, args: &[String]) -> Result<Zeroizing<String>, String> 
     read_secret(what, "QUIRE_LOCK_PASSPHRASE", flag(args, "--passphrase-file")).map(Zeroizing::new)
 }
 
-/// Write a recovery key to a new file only this user can read.
 fn write_recovery_key(out: &Path, rk: &str) -> Result<(), String> {
     let line = Zeroizing::new(format!("{rk}\n"));
     quire_app::atomic::write_new_private(out, line.as_bytes()).map_err(|e| format!("couldn't write {}: {e}", out.display()))
@@ -138,8 +127,6 @@ fn lock_cmd(args: &[String]) -> Result<(), String> {
     } else {
         passphrase(&format!("Passphrase of {folder}/"), args)?
     };
-    // The key file first; its recovery key is written out before any file is
-    // converted, so a conversion that stops can't lose it.
     let rk = lock::begin_lock(&vault, &folder, Some(&pass), Kdf::DEFAULT, now_ms()).map_err(|e| e.to_string())?.map(Zeroizing::new);
     if let (Some(out), Some(rk)) = (&out, &rk) {
         write_recovery_key(out, rk).map_err(|e| {
@@ -153,7 +140,6 @@ fn lock_cmd(args: &[String]) -> Result<(), String> {
         let saved = out.as_ref().map_or_default(|o| format!(" The recovery key is in {}.", o.display()));
         format!("{e}. Run the same command again to finish.{saved}")
     })?;
-    // What this device kept that came from the plain notes.
     let device = quire_app::device::this_device();
     let store = quire_app::agent::AgentStore::open(&vault, device, std::sync::Arc::new(quire_app::agent::SystemClock));
     let gone = store.forget_suggestions_under(&folder);
@@ -199,7 +185,6 @@ fn change_passphrase(vault: &Vault, folder: &str, args: &[String]) -> Result<(),
     let key = if has(args, "--recovery-key") {
         let rk = Zeroizing::new(read_secret("Recovery key", "QUIRE_LOCK_RECOVERY_KEY", flag(args, "--recovery-key-file"))?);
         let key = FolderKey::from_recovery_key(&rk).map_err(|e| e.to_string())?;
-        // Checked before anything is written (against the key file, or the folder's encrypted files).
         vault.unlock_with_key(folder, key.clone()).map_err(|e| e.to_string())?;
         key
     } else {
@@ -247,7 +232,6 @@ fn change_key(root: &Path, vault: &Vault, folder: &str, args: &[String]) -> Resu
             flag(args, "--new-passphrase-file"),
         )?)
     };
-    // The key file first, and the new recovery key saved, before any file changes.
     let rk = Zeroizing::new(lock::begin_change_key(vault, folder, &new, now_ms()).map_err(|e| e.to_string())?);
     if let Some(out) = &out {
         write_recovery_key(out, &rk).map_err(|e| {
@@ -400,7 +384,6 @@ mod tests {
         lock::lock_folder(&v, "Journal", Some("pass phrase"), Kdf::TEST, 1).unwrap();
         let s = status(root, &v);
         assert!(s.contains("Journal/  1 note, 1 other file\n"), "{s}");
-        // A plain file that arrived from elsewhere (written around Quire's refusal).
         std::fs::write(root.join("Journal/New.md"), "plain").unwrap();
         assert!(status(root, &v).contains("1 file not encrypted yet"));
     }

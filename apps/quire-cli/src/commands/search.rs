@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reading the vault: index stats, search, ask, quick open, backlinks,
-//! related notes and link suggestions.
 
 use std::time::Instant;
 
@@ -64,11 +62,8 @@ fn index(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `index --timings`: what the load did, phase by phase, and the cache
-/// write a one-shot command makes (the CI `perf` job reads `--json`).
 fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
     let r = svc.load_report();
-    // Peak memory of the load, before the cache is written.
     let peak = peak_mb();
     let t = Instant::now();
     let write_ms = if r.writes {
@@ -119,7 +114,6 @@ fn timings(svc: &quire_app::index::IndexService, ms: f64, json: bool) {
     }
 }
 
-/// The process's peak memory so far, MB (Linux: `VmHWM`).
 fn peak_mb() -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let kb: f64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
@@ -128,9 +122,8 @@ fn peak_mb() -> Option<f64> {
 
 fn search(args: &[String]) -> Result<(), String> {
     let arg = |i: usize| super::arg(args, i);
-    arg(2)?; // the query, before the vault is opened
+    arg(2)?;
     let (vault, svc, _) = load(arg(1)?)?;
-    // PDF pages too ("paper.pdf p. 3"), from the cache Quire keeps.
     if quire_app::pdf_state::index_pdfs(&vault, &svc) > 0 {
         svc.flush();
     }
@@ -156,7 +149,7 @@ fn search(args: &[String]) -> Result<(), String> {
 
 fn ask(args: &[String]) -> Result<(), String> {
     let arg = |i: usize| super::arg(args, i);
-    arg(2)?; // the question, before the vault is opened
+    arg(2)?;
     let (_, svc, _) = load(arg(1)?)?;
     svc.flush_semantic();
     let q = args[2..].join(" ");

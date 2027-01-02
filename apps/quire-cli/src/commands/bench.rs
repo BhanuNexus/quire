@@ -1,23 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli bench`: performance check on synthetic data (`docs/design/0.9.md` §9 baselines).
-//!
-//! * `bench [size_mb]`: the readable report.
-//! * `bench --suite index,search,sections,semantic,mcp,pdf,mcp-pdfs [--runs N]`:
-//!   the `docs/design/0.9.md` §9 measures as JSON lines `{"suite", "metric", "value"}` (ms), each
-//!   the median of `N` runs, for the CI `perf` job
-//!   (`packaging/perf-check.py`, docs/design/0.10-perf.md).
-//! * `bench vault <dir> [notes] [--profile real|words]`: write a synthetic
-//!   vault (`notes` notes and `Big.md` of 100 KB) for the desktop, sync and
-//!   index runs. `real` (the default): words drawn from a Zipf distribution
-//!   over a vocabulary of about 60,000 words, note sizes log-normal around
-//!   4 KB (a tail to 1 MB), links mostly to a few popular notes, front matter,
-//!   some code and some notes in other scripts. `words`: every note ~4 KB of
-//!   18 words, the vault the numbers before 0.14 were measured on.
-//! * `bench sync-013 <vault>` (built with `--features bench-hooks`): write
-//!   the vault's sync record as Quire 0.13 kept it, so the next pass
-//!   migrates it (the perf job's migration row,
-//!   `docs/design/0.14-sync-speed.md` §2).
 
 #![expect(clippy::disallowed_methods, reason = "benchmarks build and open their own temporary vaults")]
 
@@ -49,7 +31,6 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
     run,
 }];
 
-/// Every suite `--suite all` runs.
 const SUITES: &[&str] = &["index", "search", "sections", "semantic", "mcp", "pdf", "mcp-pdfs"];
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -119,7 +100,6 @@ fn synthetic(bytes: usize, seed: u64) -> String {
     s
 }
 
-/// A seeded xorshift generator (the benches must be the same on every run).
 struct Rng(u64);
 
 impl Rng {
@@ -134,7 +114,6 @@ impl Rng {
         self.0
     }
 
-    /// Uniform in [0, 1).
     fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
@@ -143,7 +122,6 @@ impl Rng {
         (self.next() % n.max(1) as u64) as usize
     }
 
-    /// Standard normal (Box-Muller).
     fn normal(&mut self) -> f64 {
         let u = self.unit().max(1e-12);
         let v = self.unit();
@@ -151,14 +129,9 @@ impl Rng {
     }
 }
 
-/// Common English words first (the head of a real vault's distribution), then
-/// made-up words from syllables, then words in other scripts; drawn with a
-/// Zipf distribution (exponent 1.07), so a vault's distinct words grow with
-/// its size as a real one's do.
 struct Vocabulary {
     latin: Vec<String>,
     other: Vec<String>,
-    /// Cumulative Zipf weights over `latin`.
     cumulative: Vec<f64>,
 }
 
@@ -196,7 +169,6 @@ impl Vocabulary {
                 latin.push(w);
             }
         }
-        // Cyrillic and Japanese words for the notes in other scripts.
         let mut other = Vec::new();
         for i in 0..4_000 {
             let set = if i % 2 == 0 { CYR } else { KANA };
@@ -220,19 +192,15 @@ impl Vocabulary {
     }
 
     fn other_word(&self, rng: &mut Rng) -> &str {
-        // Zipf-like over the other scripts' words too: low indexes more often.
         let i = ((rng.unit().powi(3)) * self.other.len() as f64) as usize;
         &self.other[i.min(self.other.len() - 1)]
     }
 }
 
-/// Note `i` of a `notes`-note vault of the `real` profile.
 fn realistic(vocab: &Vocabulary, i: usize, notes: usize) -> String {
     let mut rng = Rng::new(0xbe9c_0000 + i as u64);
-    // Log-normal size: median 2.25 KB, mean about 4 KB, at most 1 MB.
     let bytes = (2250.0 * (1.1 * rng.normal()).exp()).clamp(120.0, 1_048_576.0) as usize;
     let foreign = rng.below(100) < 7;
-    // Links mostly go to a few popular notes (a power law over note numbers).
     let target = |rng: &mut Rng| (rng.unit().powi(3) * notes as f64) as usize;
     let mut s = String::with_capacity(bytes + 512);
     if rng.below(100) < 35 {
@@ -339,7 +307,6 @@ fn bench(size_mb: f64) {
             v.write(&NotePath::new(format!("Note {i}.md")), &synthetic(4096, i as u64)).expect("write");
         }
     });
-    // A cold build every time: the startup cache would make it a warm one.
     let (_, svc, ms) = load_with(dir.to_str().unwrap_or("."), false).expect("load");
     println!("{:<44} {:>9.2} ms", format!("index: parse + index {notes} notes"), ms);
     let ix = svc.read();
@@ -359,8 +326,6 @@ fn bench(size_mb: f64) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------------------------------------------------------------- suites (CI)
-
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -370,7 +335,6 @@ fn median(mut v: Vec<f64>) -> f64 {
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
-/// The `p`th percentile (0–100).
 fn percentile(mut v: Vec<f64>, p: usize) -> f64 {
     v.sort_by(f64::total_cmp);
     if v.is_empty() {
@@ -395,7 +359,6 @@ fn emit(suite: &str, metric: &str, value: f64) {
     println!("{}", json!({"suite": suite, "metric": metric, "value": (value * 1000.0).round() / 1000.0}));
 }
 
-/// A temporary folder that goes away with it.
 struct TempDir(std::path::PathBuf);
 
 impl TempDir {
@@ -420,7 +383,6 @@ fn write_notes(dir: &std::path::Path, notes: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// `bench vault`: the desktop, sync and index runs' vault.
 fn write_vault(dir: &std::path::Path, notes: usize, real: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if real {
@@ -448,7 +410,6 @@ fn suite(name: &str, runs: usize) {
     }
 }
 
-/// `docs/design/0.9.md` §9: parse and index 2,000 notes (≤ 420 ms).
 fn index_suite(runs: usize) {
     let dir = TempDir::new("index");
     if let Err(e) = write_notes(&dir.0, 2_000) {
@@ -457,7 +418,6 @@ fn index_suite(runs: usize) {
     }
     let mut v = Vec::new();
     for _ in 0..runs {
-        // Cold every run, as the budget is for a build (not the startup cache).
         if let Ok((_, svc, t)) = load_with(dir.0.to_str().unwrap_or("."), false) {
             v.push(t);
             drop(svc);
@@ -468,7 +428,6 @@ fn index_suite(runs: usize) {
 
 const QUERIES: &[&str] = &["rope undo", "editor buffer", "graph link", "plain file sync", "quick search", "markdown tag"];
 
-/// The 2,000-note vault indexed in memory, semantic index included.
 fn two_thousand() -> IndexService {
     let notes: Vec<(String, String)> = (0..2_000).map(|i| (format!("Folder {}/Note {i}.md", i % 20), synthetic(4096, i))).collect();
     let files: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
@@ -478,12 +437,9 @@ fn two_thousand() -> IndexService {
     svc
 }
 
-/// `docs/design/0.9.md` §9: note search ≤ 10 ms, section search ≤ 15 ms (2,000 notes); the
-/// semantic scan (part of section search) on its own.
 fn search_suite(name: &str, runs: usize) {
     let svc = two_thousand();
     let f = SearchFilters::default();
-    // Once each, so caches are warm.
     for q in QUERIES {
         let _ = svc.search_sections(q, &f, 10);
     }
@@ -530,8 +486,6 @@ fn mcp_call(srv: &Server, conn: &Conn, tool: &str, args: &Value) -> Value {
     }
 }
 
-/// The listing tools the `mcp` suite times and counts (`docs/design/0.14-agent-tools.md` G4, G5),
-/// with arguments that make them work on its vault.
 fn listing_calls() -> Vec<(&'static str, Value)> {
     vec![
         ("list", json!({})),
@@ -544,8 +498,6 @@ fn listing_calls() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// A storage that counts the calls the listing budget counts: `exists`, `modified`, `read`,
-/// `read_bytes` and `absolute`.
 struct Counting {
     inner: Arc<dyn Storage>,
     calls: AtomicUsize,
@@ -613,12 +565,8 @@ impl Storage for Counting {
     }
 }
 
-/// The words of the `mcp` suite's notes and queries.
 const WORDS: [&str; 12] = ["rope", "undo", "tree", "editor", "buffer", "cursor", "merge", "sync", "note", "index", "query", "vault"];
 
-/// p95 of MCP `search` (two-word queries), `ask` (10-word questions) and a worst-case prefix
-/// search: `1`, the most common first character of the notes' terms (their numbers), with
-/// thousands of completions.
 fn search_and_ask(srv: &Server, conn: &Conn, runs: usize) -> (f64, f64, f64) {
     let (mut search, mut ask, mut prefix) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..(50 * runs) {
@@ -639,9 +587,6 @@ fn search_and_ask(srv: &Server, conn: &Conn, runs: usize) -> (f64, f64, f64) {
     (percentile(search, 95), percentile(ask, 95), percentile(prefix, 95))
 }
 
-/// `docs/design/0.14-agent-index.md` G5–G7: the same notes with 10% of them denied to agents (5
-/// of the 50 folders), so `search` and `ask` rank through a restricted view; the view's build
-/// time and its memory.
 fn mcp_restricted(files: &[(&str, &str)], runs: usize) {
     let state = TempDir::new("mcp-state");
     let mut policy = String::from("format = 1\ndefault = \"read\"\n");
@@ -669,7 +614,6 @@ fn mcp_restricted(files: &[(&str, &str)], runs: usize) {
     emit("mcp", "search_restricted_p95_ms", search);
     emit("mcp", "ask_restricted_p95_ms", ask);
     emit("mcp", "search_prefix_restricted_p95_ms", prefix);
-    // A view of the same notes under a new key: built on this thread, as a new rule's first call is.
     let denied = |p: &NotePath, _: &[String]| (0..5).any(|f| p.as_str().starts_with(&format!("Folder {f}/")));
     let mut build = Vec::new();
     let mut heap = 0;
@@ -686,12 +630,7 @@ fn mcp_restricted(files: &[(&str, &str)], runs: usize) {
     emit("mcp", "view_heap_bytes", heap as f64);
 }
 
-/// `docs/design/0.9.md` §9: MCP read tools on 10,000 notes: `view` ≤ 10 ms, `search` p95 ≤ 50 ms
-/// (as `crates/quire-mcp/tests/bench.rs`). `docs/design/0.14-agent-tools.md` G4 and G5: the
-/// listing tools' p50, and their storage calls on one call (an exact count: 50 folders, two lock
-/// files each, and a few for the call).
 fn mcp_suite(runs: usize) {
-    // `QUIRE_BENCH_MCP_NOTES` (default 10,000; the budgets are for 10,000) for a report at 50,000.
     let n: usize = std::env::var("QUIRE_BENCH_MCP_NOTES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000).max(100);
     let notes: Vec<(String, String)> = (0..n)
         .map(|i| {
@@ -728,8 +667,6 @@ fn mcp_suite(runs: usize) {
     emit("mcp", "search_p95_ms", search);
     emit("mcp", "ask_p95_ms", ask);
     emit("mcp", "search_prefix_p95_ms", prefix);
-    // Keyword only, as a restricted view searches in 0.14.0: what the view itself costs is the
-    // restricted figures against these.
     srv.index().set_meaning(false);
     let (search, ask, _) = search_and_ask(&srv, &conn, runs);
     srv.index().set_meaning(true);
@@ -737,7 +674,6 @@ fn mcp_suite(runs: usize) {
     emit("mcp", "ask_keyword_p95_ms", ask);
     mcp_restricted(&files, runs);
     for (tool, args) in listing_calls() {
-        // The first call warms what a call may cache; the counted one is the steady state.
         let _ = mcp_call(&srv, &conn, tool, &args);
         storage.calls.store(0, Ordering::Relaxed);
         let _ = mcp_call(&srv, &conn, tool, &args);
@@ -752,7 +688,6 @@ fn mcp_suite(runs: usize) {
     }
 }
 
-/// A PDF of `pages` pages of Helvetica text (as `make_fixtures.py` writes them).
 pub(crate) fn synthetic_pdf(pages: usize, lines_per_page: usize, seed: u64) -> Vec<u8> {
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -792,9 +727,6 @@ pub(crate) fn synthetic_pdf(pages: usize, lines_per_page: usize, seed: u64) -> V
     out.into_bytes()
 }
 
-/// `docs/design/0.9.md` §9: PDF text extraction ≤ 50 ms a page: a 40-page synthetic PDF, and
-/// any PDFs named in `QUIRE_BENCH_PDFS` (a folder; CI points it at the
-/// quire-pdf fixtures).
 fn pdf_suite(runs: usize) {
     let mut docs = vec![synthetic_pdf(40, 55, 3)];
     if let Some(dir) = std::env::var_os("QUIRE_BENCH_PDFS") {
@@ -822,8 +754,6 @@ fn pdf_suite(runs: usize) {
     emit("pdf", "text_per_page_max_ms", per_page.iter().copied().fold(0.0, f64::max));
 }
 
-/// 0.10: `quire-cli mcp`/`serve` with 200 PDFs answers at once; PDFs are
-/// read in the background.
 fn mcp_pdfs_suite(runs: usize) {
     let (mut first, mut all) = (Vec::new(), Vec::new());
     for r in 0..runs {

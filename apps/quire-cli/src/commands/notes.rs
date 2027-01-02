@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Working with notes: vault-wide replace, export, PDF, publish, HTML for
-//! pasting, version history and the calculator. The `html`
-//! command came with issue #17.
 
 use quire_app::find::{FindOptions, compile, replace_in_string};
 use quire_app::intel::{Calculator, format_number};
@@ -53,8 +50,6 @@ fn replace(args: &[String]) -> Result<(), String> {
     let vault = super::open_vault(arg(1)?)?;
     let opts = FindOptions { regex: super::has_flag(args, "--regex"), ..Default::default() };
     let write = super::has_flag(args, "--write");
-    // The words that aren't `--regex` / `--write` (those may stand anywhere
-    // before a `--`; after it, even they are text).
     let words = super::words_without(args, 0, &["--write", "--regex"]);
     let re = compile(super::arg(&words, 2)?, opts)?;
     let with = super::arg(&words, 3)?;
@@ -79,10 +74,7 @@ fn export(args: &[String]) -> Result<(), String> {
     let (vault, svc, _) = load(arg(1)?)?;
     let ix = svc.read();
     let p = find_note(&ix, arg(2)?)?;
-    // `[@key]` citations as author-date text and a reference list.
     let src = quire_app::citations::render_with_vault(&vault, ix.source(&p).unwrap_or_default());
-    // 0.12: the note's own HTML is cleaned (no scripts, event handlers or `javascript:` links),
-    // so the page is safe to open whatever the note holds.
     let body = quire_app::sanitize::note_html(&render::to_html(&src, &|l| {
         ix.resolve(&l.target, Some(&p)).map(|t| format!("{}.html", render::encode_url(t.stem())))
     }));
@@ -94,8 +86,6 @@ fn export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The note as an HTML fragment on stdout, rendered as "Copy as HTML" does
-/// (`export` writes a standalone page to a file instead).
 fn html(args: &[String]) -> Result<(), String> {
     let arg = |i: usize| super::arg(args, i);
     let (vault, svc, _) = load(arg(1)?)?;
@@ -119,8 +109,6 @@ fn pdf(args: &[String]) -> Result<(), String> {
     let p = find_note(&ix, arg(2)?)?;
     let src = ix.source(&p).unwrap_or_default().to_string();
     let out = args.get(3).cloned().unwrap_or_else(|| format!("{}.pdf", p.stem()));
-    // Written into the vault first (so images resolve the same way), then
-    // written whole to `out` (another disk is fine) and removed.
     let tmp = quire_app::vault::NotePath::new(format!(".quire/export-{}.pdf", std::process::id()));
     let written = quire_app::export_pdf::export_pdf(&v, p.stem(), &src, &tmp)?;
     let moved = std::fs::read(&written)

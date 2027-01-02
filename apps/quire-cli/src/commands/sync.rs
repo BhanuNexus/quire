@@ -1,22 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-cli sync`: Quire Sync without the app, for a server or a home box
-//! that keeps a copy of the vault (`docs/design/0.10-serve.md` §1).
-//!
-//! The same engine, transports, conflict handling and history as the app:
-//! `join` sets a vault folder up like Settings → Sync does, `once` runs one
-//! pass, `watch` keeps syncing until SIGINT or SIGTERM, `status` says how
-//! it went. `--only` and `--exclude` choose folders (selective sync): notes
-//! outside the selection are never written here and never sent as deleted.
-//!
-//! Secrets never go on the command line or the screen: the passphrase
-//! comes from a prompt, `QUIRE_SYNC_PASSPHRASE` or `--passphrase-file`; a
-//! server token from a prompt, `QUIRE_SYNC_TOKEN` or `--token-file`; an S3
-//! secret key from `QUIRE_S3_SECRET_ACCESS_KEY` (or `AWS_SECRET_ACCESS_KEY`),
-//! `--secret-file` or a prompt; a WebDAV password from
-//! `QUIRE_WEBDAV_PASSWORD`, `--password-file` or a prompt. The vault key and
-//! credentials are kept in the keychain or the private secrets file
-//! (`QUIRE_SECRETS_FILE` picks another), as the app keeps them.
 
 use quire_base::dates;
 use std::fmt::Write as _;
@@ -117,7 +100,6 @@ fn run(args: &[String]) -> Result<(), String> {
             let cfg = vault_sync::SyncConfig::load(&vault).ok_or("Sync isn't set up for this vault.")?;
             let profile = cfg.remote.ok_or("This vault doesn't sync through S3 or WebDAV; nothing to update.")?;
             let secret = remote_secret(&profile, args)?;
-            // The storage's own summary isn't printed: it comes from a call made with the secret.
             vault_sync::sync_set_remote_secret_at(&vault, &secret)?;
             println!("The storage accepted the new credentials. Saved them on this computer.");
             Ok(())
@@ -231,7 +213,6 @@ fn upgrade(vault: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `30s`, `5m`, `1h`.
 pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {
     let bad = || format!("--poll takes a time such as 30s, 5m or 1h, not “{s}”");
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
@@ -252,8 +233,6 @@ fn selection(args: &[String]) -> Result<Selection, String> {
     Selection::new(&flags(args, "--only"), &flags(args, "--exclude"))
 }
 
-/// A secret from an environment variable, a file, or a prompt that
-/// doesn't echo. Never from the command line.
 pub(crate) fn read_secret(what: &str, env: &str, file: Option<&str>) -> Result<String, String> {
     if let Some(f) = file {
         let s = std::fs::read_to_string(f).map_err(|e| format!("can't read {f}: {e}"))?;
@@ -267,8 +246,6 @@ pub(crate) fn read_secret(what: &str, env: &str, file: Option<&str>) -> Result<S
     prompt_hidden(&format!("{what}: "))
 }
 
-/// Ask on the terminal without echoing what's typed (Unix: `stty -echo`).
-/// With stdin not a terminal, one line is read from it.
 pub(crate) fn prompt_hidden(prompt: &str) -> Result<String, String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -305,9 +282,6 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_string())
 }
 
-/// The variable `quire` if set, else `aws` (an AWS CLI variable), saying
-/// so on stderr: those are often broader credentials than the key limited
-/// to Quire's folder that the setup guide asks for.
 fn env_or_aws(quire: &str, aws: &str) -> Option<String> {
     if let Some(v) = std::env::var(quire).ok().filter(|v| !v.is_empty()) {
         return Some(v);
@@ -317,7 +291,6 @@ fn env_or_aws(quire: &str, aws: &str) -> Option<String> {
     Some(v)
 }
 
-/// `QUIRE_…`, else the AWS variable (announced), else a file or a prompt.
 fn read_secret_or_aws(what: &str, env: &str, aws: &str, file: Option<&str>) -> Result<String, String> {
     if file.is_some() {
         return read_secret(what, env, file);
@@ -328,7 +301,6 @@ fn read_secret_or_aws(what: &str, env: &str, aws: &str, file: Option<&str>) -> R
     }
 }
 
-/// The storage's credentials, from the environment, files or prompts.
 fn remote_secret(profile: &RemoteProfile, args: &[String]) -> Result<RemoteSecret, String> {
     match profile {
         RemoteProfile::S3 { .. } => {
@@ -366,7 +338,6 @@ fn remote_secret(profile: &RemoteProfile, args: &[String]) -> Result<RemoteSecre
     }
 }
 
-/// `--s3 …` or `--webdav …` as a profile (no secrets).
 fn remote_profile(args: &[String]) -> Result<Option<RemoteProfile>, String> {
     let allow_http = has(args, "--allow-http");
     match (flag(args, "--s3"), flag(args, "--webdav")) {
@@ -389,7 +360,6 @@ fn remote_profile(args: &[String]) -> Result<Option<RemoteProfile>, String> {
     }
 }
 
-/// Where to sync, from `--folder`, `--server`, `--s3` or `--webdav`; `None` if none is given.
 fn target_from_args(args: &[String]) -> Result<Option<SyncTarget>, String> {
     let given = ["--folder", "--server", "--s3", "--webdav"].iter().filter(|f| flag(args, f).is_some()).count();
     if given > 1 {
@@ -409,7 +379,6 @@ fn target_from_args(args: &[String]) -> Result<Option<SyncTarget>, String> {
     })
 }
 
-/// The place the vault at `vault` syncs with now (for `sync test`).
 fn configured_target(vault: &Path) -> Result<SyncTarget, String> {
     let cfg = vault_sync::SyncConfig::load(vault).ok_or("Sync isn't set up for this vault; say where to test: --s3 or --webdav…")?;
     vault_sync::sync_target_of(&cfg)
@@ -426,8 +395,6 @@ fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
     }
     let pass =
         read_secret("Passphrase for the new sync vault (8 characters or more)", "QUIRE_SYNC_PASSPHRASE", flag(args, "--passphrase-file"))?;
-    // The recovery key file must be writable before anything moves: after
-    // the move it's the only copy outside the keychain.
     let probe = out.with_extension("quire-probe");
     quire_app::atomic::write_new_private(&probe, b"").map_err(|e| format!("can't write the recovery key to {}: {e}", out.display()))?;
     let _ = std::fs::remove_file(&probe);
@@ -515,11 +482,8 @@ fn join(vault: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// How many held-back paths `allow-deletes` prints unless asked for all.
 const HELD_SHOWN: usize = 10;
 
-/// `sync allow-deletes`: show what is held back, ask, then approve exactly
-/// that set (refused if it changed meanwhile).
 fn allow_deletes(vault: &Path, all: bool, yes: bool) -> Result<(), String> {
     let held = vault_sync::HeldDeletes::load(vault).ok_or("Sync isn't holding back any deletes for this vault.")?;
     let n = held.notes.len();
@@ -579,7 +543,6 @@ fn once(vault: &Path, verify: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A channel that receives once on SIGINT or SIGTERM (Ctrl+C on Windows).
 pub(crate) fn shutdown_signal() -> Result<mpsc::Receiver<&'static str>, String> {
     let (tx, rx) = mpsc::channel();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -612,10 +575,8 @@ fn now() -> String {
     dates::now_fmt("%H:%M:%S")
 }
 
-/// Sync until a signal; returns once the pass under way has finished.
 pub(crate) fn watch_until(vault: &Path, poll: Duration, stop: &mpsc::Receiver<&'static str>, quiet: bool) -> Result<(), String> {
     let worker = SyncWorker::start_headless(vault, poll)?;
-    // Edits made here (the web app, an agent, a text editor) sync soon.
     let root = vault.canonicalize().map_err(|e| e.to_string())?;
     let local = quire_app::vault::VaultWatcher::start(&root).ok();
     let mut last = String::new();
@@ -746,8 +707,6 @@ fn scope(vault: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// What `sync scope` tells the person: only what is true once the next sync
-/// starts (no sync runs meanwhile: `sync scope` refuses while one does).
 fn scope_message(before: Option<&Selection>, after: &Selection) -> String {
     let mut out = format!("This device now syncs {}. The next `sync once`, `sync watch` or `serve --sync` uses it.\n", after.describe());
     if !after.is_everything() && before != Some(after) {

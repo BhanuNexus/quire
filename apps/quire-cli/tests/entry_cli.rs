@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 0.13.2: the command line's entry points. A mistyped vault path is an
-//! error and never makes a folder; `--help` never touches the disk; usage
-//! mistakes are one line and exit with code 2.
 
 #![allow(
     clippy::unwrap_used,
@@ -116,7 +113,6 @@ fn usage_mistakes_are_one_line_with_exit_code_2() {
     assert_eq!(e.lines().count(), 1, "{e}");
     assert!(e.contains("missing <query>") && e.contains("quire-cli search --help"), "{e}");
 
-    // A failure that is not a usage mistake is code 1.
     let out = cli(dir.path(), &["search", dir.path().join("nope").to_str().unwrap(), "x"]);
     assert_eq!(out.status.code(), Some(1));
 }
@@ -142,12 +138,10 @@ fn help_anywhere_before_a_double_dash_prints_help_and_runs_nothing() {
         assert!(String::from_utf8_lossy(&out.stdout).contains("quire-cli"), "{args:?}: prints help");
     }
     assert_eq!(entries(&vault), before, "nothing was written or made");
-    // After `--` the words are text.
     let out = cli(dir.path(), &["capture", v, "--", "-h"]);
     assert!(out.status.success(), "{}", err(&out));
     let daily: Vec<String> = entries(&vault);
     assert!(daily.iter().any(|n| n != ".quire"), "a note was written: {daily:?}");
-    // A folder named --help, -h or help is not a vault for serve.
     for name in ["--help", "-h", "help"] {
         std::fs::create_dir_all(dir.path().join(name)).unwrap();
         let out = cli(dir.path(), &["serve", name]);
@@ -182,7 +176,6 @@ fn import_makes_its_target_folder_but_only_when_writing() {
     let out = cli(dir.path(), &["import", s, t, "--write"]);
     assert!(out.status.success(), "{}", err(&out));
     assert!(target.join("A.md").exists(), "imported into a folder it made");
-    // Not two levels: a missing parent is an unplugged drive or a typo.
     let deep = dir.path().join("media").join("Notes");
     let out = cli(dir.path(), &["import", s, deep.to_str().unwrap(), "--write"]);
     assert!(!out.status.success());
@@ -207,7 +200,6 @@ fn any_file_has(dir: &Path, text: &str) -> bool {
         .any(|p| if p.is_dir() { any_file_has(&p, text) } else { std::fs::read_to_string(&p).is_ok_and(|s| s.contains(text)) })
 }
 
-/// 0.13.2 (F-L4): after `--` every word is text, for every command.
 #[test]
 fn after_a_double_dash_replace_takes_flag_words_as_text() {
     let v = vault_with("keep --write and more\n");
@@ -217,7 +209,6 @@ fn after_a_double_dash_replace_takes_flag_words_as_text() {
     assert!(o.status.success(), "{}", err(&o));
     assert!(stdout(&o).contains("1 matches (dry run"), "{}", stdout(&o));
     assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "keep --write and more\n", "a dry run writes nothing");
-    // The real flag, before the `--`, still writes.
     let o = cli(cwd.path(), &["replace", t, "--write", "--", "--write", "done"]);
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(std::fs::read_to_string(v.path().join("a.md")).unwrap(), "keep done and more\n");
@@ -242,7 +233,6 @@ fn after_a_double_dash_search_and_subcommands_take_flag_words_as_text() {
     let o = cli(cwd.path(), &["search", t, "--", "--help"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(!stdout(&o).contains("quire-cli search"), "searched; didn't print help: {}", stdout(&o));
-    // A command with subcommands: `--write` is the tag's name, not the flag.
     let o = cli(cwd.path(), &["tags", t, "delete", "--", "--write"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(!stdout(&o).contains("Usage") && !err(&o).contains("usage"), "{}{}", stdout(&o), err(&o));
