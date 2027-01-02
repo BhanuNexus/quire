@@ -59,9 +59,8 @@ impl ImportPlan {
     }
 }
 
-pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
-    let existing: HashMap<String, Reference> =
-        parse_bibtex(library_text).unwrap_or_default().into_iter().map(|r| (r.key.clone(), r)).collect();
+pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> Result<ImportPlan, String> {
+    let existing: HashMap<String, Reference> = parse_bibtex(library_text)?.into_iter().map(|r| (r.key.clone(), r)).collect();
     let mut plan = ImportPlan::default();
     let mut seen = std::collections::HashSet::new();
     for r in incoming {
@@ -80,7 +79,7 @@ pub fn plan_import(library_text: &str, incoming: Vec<Reference>) -> ImportPlan {
             }
         }
     }
-    plan
+    Ok(plan)
 }
 
 fn is_same_work(a: &Reference, b: &Reference) -> bool {

@@ -56,6 +56,8 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Version history, Git, PDFs:** when the part of Quire that keeps versions, runs git or reads PDFs stops or can't start, Quire says so; the Git panel no longer stays busy for good, or takes half of git's answer for all of it.
 - **External agents:** the permission dialog says when a command or its details are too long to show whole, and how much is missing. An answer Quire turned down is no longer listed as allowed.
 - **Vaults that can't be listed:** when a vault's folder can't be read, for example on a drive that went away, Quire says so. Until now search and links came up empty, findings in the Inbox were closed, and a locked folder whose key file was gone could be forgotten.
+- **Saves at the same moment:** importing references, changing a property from a board or a table, and merging a conflict copy no longer overwrite a change another program saves to the same file meanwhile.
+- **Citations:** importing into a library Quire can't read stops and names the line, instead of adding references it may already have.
 
 ## [0.14.0] - 2027-01-02
 
