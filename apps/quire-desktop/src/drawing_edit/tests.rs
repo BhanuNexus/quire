@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use egui::{Event, Modifiers, PointerButton, RawInput};
+use egui::{Event, Key, Modifiers, PointerButton, RawInput};
 use quire_app::keymap::{Action, Keymap};
 
+use super::paint::View;
+use super::tool::SHORTCUTS;
 use super::*;
 use crate::theme;
 
