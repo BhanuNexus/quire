@@ -1013,3 +1013,30 @@ fn a_bare_discover_does_not_fix_the_client_as_unknown() {
     let r = call(&srv, &conn, &info);
     assert!(r.get("error").is_some(), "a revoked client is refused: {r}");
 }
+
+#[test]
+fn a_false_claim_is_told_wherever_it_is_read_and_refused_when_written() {
+    let claim = "Ropes never fail in the rain.";
+    let vault = Vault::in_memory(&[("wiki/Facts.md", &format!("# Facts\n\n{claim}\n"))]);
+    let store = AgentStore::open(&vault, config(true).device.unwrap(), config(true).clock);
+    let text = vault.read(&"wiki/Facts.md".into()).unwrap();
+    store.mark_false(&"wiki/Facts.md".into(), &text, text.find(claim).unwrap(), Some("Wet ropes lose a fifth of their strength.")).unwrap();
+    let server = Server::with_config(vault, None, config(true));
+    let r = run_one_at_a_time(
+        &server,
+        &[
+            mcall(1, "view", &json!({"path": "wiki/Facts.md"})),
+            mcall(2, "search", &json!({"query": "ropes rain"})),
+            mcall(3, "false_claims", &json!({})),
+            mcall(4, "create", &json!({"path": "wiki/New.md", "content": format!("{claim}\n")})),
+        ],
+    );
+    assert_eq!((sc(&r[0])["doubts"][0]["line"].as_u64(), sc(&r[0])["doubts"][0]["status"].as_str()), (Some(3), Some("false")));
+    assert!(body(&r[0]).contains("True instead: Wet ropes lose"), "{}", body(&r[0]));
+    assert_eq!(sc(&r[1])["hits"][0]["doubts"][0]["status"], "false");
+    assert_eq!(
+        (sc(&r[2])["claims"][0]["sentence"].as_str(), sc(&r[2])["claims"][0]["rests_on_it"][0]["by"].as_str()),
+        (Some(claim), Some("same_words"))
+    );
+    assert!(body(&r[3]).contains("marked") && r[3].to_string().contains("false_claim"), "{}", r[3]);
+}

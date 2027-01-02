@@ -75,6 +75,18 @@ pub fn statements(note: &str) -> Vec<Statement> {
     out
 }
 
+pub(crate) fn can_be_replaced_by_a_sentence(note: &str, statement: &Range<usize>) -> bool {
+    let text = &note[statement.clone()];
+    let in_front_matter = quire_markdown::frontmatter::fences(note).is_some_and(|f| statement.start < f.close.end);
+    let is_table_or_block = ["|", "```", "~~~", "$$"].iter().any(|mark| text.starts_with(mark));
+    !in_front_matter && !is_table_or_block && !is_callout_title(text)
+}
+
+pub(crate) fn only_marks_before(note: &str, line_start: usize, at: usize) -> bool {
+    let after_marks = strip_markers(note, Line { start: line_start, end: at }).start;
+    note[after_marks..at].chars().all(|c| c == '#' || is_space(c))
+}
+
 const fn is_space(c: char) -> bool {
     matches!(
         c,

@@ -89,6 +89,8 @@ pub enum WriteError {
     NoMatch { path: NotePath },
     #[error("the change breaks the “{contract}” contract")]
     ContractViolation { contract: String, violations: Vec<Violation> },
+    #[error("“{claim}” is marked false{}; write what is true, or leave it out", instead.as_ref().map_or_default(|i| format!(", and true instead is: {i}")))]
+    FalseClaim { path: NotePath, claim: String, instead: Option<String> },
     #[error("too many writes; retry in {retry_after_ms} ms")]
     RateLimited { retry_after_ms: u64 },
     #[error("the change is larger than the limit ({limit})")]
@@ -112,6 +114,7 @@ impl WriteError {
             Self::NotUnique { .. } => "not_unique",
             Self::NoMatch { .. } => "no_match",
             Self::ContractViolation { .. } => "contract_violation",
+            Self::FalseClaim { .. } => "false_claim",
             Self::RateLimited { .. } => "rate_limited",
             Self::TooLarge { .. } => "too_large",
             Self::InboxFull => "inbox_full",
@@ -132,6 +135,7 @@ impl WriteError {
             }
             Self::NotUnique { path, matches } => json!({"path": path, "matches": matches}),
             Self::ContractViolation { contract, violations } => json!({"contract": contract, "violations": violations}),
+            Self::FalseClaim { path, claim, instead } => json!({"path": path, "claim": claim, "instead": instead}),
             Self::RateLimited { retry_after_ms } => json!({"retry_after_ms": retry_after_ms}),
             Self::TooLarge { limit } => json!({"limit": limit}),
             Self::InboxFull => json!({}),

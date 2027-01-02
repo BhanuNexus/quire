@@ -77,3 +77,12 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - A tool call is marked before it starts, and a write's mark goes before the end of a turn looks for changes: a refused edit must hide nothing. [test] `the_app_leaves_a_file_to_the_tool_that_is_writing_it`, `an_edit_that_was_refused_hides_no_later_change`
 - What was typed while a tool waited for permission, or before an edit that failed, is `Anyone`: `ToolEnd` says when the tool really ran and what it found. [test] `what_you_typed_while_claude_waited_for_permission_is_yours`, `what_you_typed_before_an_edit_failed_is_yours` (`quire-cli`)
 - A hook knows its session, so what another session read doesn't mark what this one writes. An MCP connection doesn't, and counts for every open session of its agent. [test] `a_store_for_one_session_uses_what_that_session_read`
+
+## Sentences found false (`false_claims.rs`, `origin_index/resting.rs`)
+- Only recorded links are followed. What an agent wrote after reading the claim is a maybe, listed apart and never marked in the note. [test] `what_was_only_read_counts_when_it_speaks_of_the_same_things`
+- A source named without the sentence counts only when the words match, and so does what follows from it. [test] `what_was_built_on_a_claim_is_found_step_by_step`
+- The sentence that is true instead, and one the person said still holds, end the trail. [test] `the_true_sentence_never_rests_on_the_false_one`, `what_rests_on_a_sentence_that_still_holds_is_left_alone`
+- A short sentence named in another note is another sentence. [test] `short_words_named_in_another_note_are_another_sentence`
+- A rewording after the mark is the repair, so it doesn't rest on the claim. [test] `a_rewording_from_before_still_counts_and_a_correction_does_not`
+- A command can't replace or end the person's mark, [test] `a_command_can_raise_doubt_and_cannot_end_the_persons`. Its correction reaches agents fenced. [review only]
+- A refusal leaves out what is true instead when it comes from a note the agent may not read. [review only]

@@ -6,6 +6,7 @@ mod ai;
 mod bench;
 mod cache;
 mod capture;
+mod claims;
 mod clipper;
 #[cfg(feature = "eval")]
 mod eval;
@@ -52,6 +53,7 @@ pub(crate) fn all() -> Vec<&'static CliCommand> {
         bench::COMMANDS,
         agent::COMMANDS,
         guard::COMMANDS,
+        claims::COMMANDS,
         lint::COMMANDS,
         ai::COMMANDS,
         sync::COMMANDS,

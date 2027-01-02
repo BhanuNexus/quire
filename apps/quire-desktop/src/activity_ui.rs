@@ -299,6 +299,7 @@ fn event_words(e: &LedgerEntry) -> String {
         Op::Observe => format!("changed {path} outside Quire"),
         Op::Carry => format!("untrusted text in {path} kept its mark"),
         Op::Check => format!("checked statements in {path}"),
+        Op::Retract => format!("marked a sentence in {path} false, or took that back"),
         Op::Session => "worked in the vault's folder".into(),
     }
 }

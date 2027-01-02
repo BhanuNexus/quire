@@ -18,6 +18,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sentences to check:** a shield beside the text shows which sentences rest on a page from outside that nobody has checked. Press it to see who wrote the sentence and from what, and say "I checked this"; you can undo that.
 - **What agents have read:** search the list of notes agents read, open a note from it, or erase it, with the command of that name or in Settings → Agents.
 - **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
+- **Take it back:** `quire-cli claims false note.md:12 --instead "what is true"` marks a sentence false and lists every sentence in your notes that rests on it. Agents are told when they read one and can't write it again, and `claims correct` suggests the fix for you to review.
 - **Agents in a shell:** `quire-cli mcp call <vault> <tool> '{…}'` calls any of the tools AI apps get over MCP and prints the result as JSON, under the same policy. `quire-cli mcp tools` lists them with their arguments.
 
 ### Security

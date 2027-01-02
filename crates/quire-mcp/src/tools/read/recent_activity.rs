@@ -32,7 +32,7 @@ fn op_kind(op: Op) -> &'static str {
         Op::Rename => "rename",
         Op::Delete => "delete",
         Op::Propose => "proposal",
-        Op::Accept | Op::Reject | Op::Check => "decision",
+        Op::Accept | Op::Reject | Op::Check | Op::Retract => "decision",
         Op::Revert => "revert",
         Op::Read => "read",
         Op::Batch => "batch",

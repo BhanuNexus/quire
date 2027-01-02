@@ -10,6 +10,7 @@ use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::{Actor, ActorKind, HOUR_MS, Op, SourceRef, Trust};
+use crate::false_claims::FollowedClaims;
 use crate::ledger::{Ledger, LedgerEntry, LedgerQuery, LogStamp};
 use crate::origin::{Basis, OriginRecord, record_change, record_return, record_typing, record_whole_note_as_untrusted};
 use crate::origin_index::{
@@ -42,6 +43,7 @@ pub(crate) struct OriginCache {
     looked: Option<Instant>,
     index: OriginIndex,
     trust: HashMap<(NotePath, ContentHash), Trust>,
+    followed: Option<FollowedClaims>,
 }
 
 pub(crate) struct Recorded {
@@ -308,6 +310,14 @@ impl AgentStore {
         ask(&self.fresh_origins().index)
     }
 
+    pub(crate) fn remembered_followers(&self, find: impl FnOnce(&OriginIndex) -> FollowedClaims) -> FollowedClaims {
+        let mut cache = self.fresh_origins();
+        if cache.followed.is_none() {
+            cache.followed = Some(find(&cache.index));
+        }
+        cache.followed.clone().unwrap_or_default()
+    }
+
     fn fresh_origins(&self) -> MutexGuard<'_, OriginCache> {
         let mut cache = self.origins_lock().lock().unwrap_or_else(PoisonError::into_inner);
         if !cache.log_grew && cache.looked.is_some_and(|at| at.elapsed() < LOOK_AGAIN_AFTER) {
@@ -328,6 +338,7 @@ impl AgentStore {
             cache.index = OriginIndex::from_entries(&entries);
         }
         cache.trust.clear();
+        cache.followed = None;
         cache.log_grew = false;
         (cache.here, cache.shared) = (here, shared);
         cache

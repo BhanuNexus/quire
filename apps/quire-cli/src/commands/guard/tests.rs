@@ -58,7 +58,7 @@ impl Folder {
                 Ok(undo(&guarded.store, &guarded.session(&args)?, notes, &args))
             }
             _ => {
-                let (note, line) = note_and_line(&args[2])?;
+                let (note, line) = note_and_line(&args[2], "guard why")?;
                 why(&guarded.store, &guarded.note(note)?, line)
             }
         }
@@ -206,9 +206,9 @@ fn turning_it_on_and_off_keeps_the_settings_that_were_there() {
 
 #[test]
 fn a_place_names_a_note_and_a_line() {
-    assert_eq!(note_and_line("a:b/C.md:12"), Ok(("a:b/C.md", 12)));
+    assert_eq!(note_and_line("a:b/C.md:12", "guard why"), Ok(("a:b/C.md", 12)));
     for wrong in ["C.md", "C.md:0", "C.md:x"] {
-        assert!(note_and_line(wrong).is_err(), "{wrong}");
+        assert!(note_and_line(wrong, "guard why").is_err(), "{wrong}");
     }
 }
 

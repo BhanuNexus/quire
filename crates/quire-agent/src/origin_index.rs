@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+mod resting;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -8,11 +10,15 @@ use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::{Actor, ActorKind, Op, SourceRef, Trust};
+use crate::false_claims::FalseClaims;
 use crate::ledger::LedgerEntry;
 use crate::origin::{How, Link, Made};
 use crate::sessions::{ChangedBy, sessions_under_way};
 use crate::shared::FROM_SHARED;
 use crate::statement::{BULK_PREFIX_BYTES, Statement, StatementId, statements};
+
+pub use resting::RestsBy;
+pub(crate) use resting::{Followed, KeptVersions};
 
 pub(crate) const CHECKED: &str = "checked";
 pub(crate) const UNDOES: &str = "undoes";
@@ -125,6 +131,7 @@ pub(crate) struct OriginIndex {
     versions: HashMap<NotePath, (i64, VersionLeft)>,
     last_writers: HashMap<NotePath, (Actor, i64)>,
     imported: HashSet<NotePath>,
+    pub(crate) false_claims: FalseClaims,
 }
 
 pub(crate) fn entry_ref(e: &LedgerEntry) -> EntryRef {
@@ -162,6 +169,10 @@ impl OriginIndex {
             self.add_check(e);
             return;
         }
+        if e.op == Op::Retract {
+            self.false_claims.add(e);
+            return;
+        }
         let Some(path) = &e.path else { return };
         if matches!(e.op, Op::Propose | Op::Reject | Op::Read | Op::Batch | Op::Session) {
             return;
@@ -179,6 +190,7 @@ impl OriginIndex {
                 } else {
                     self.note_at.remove(path);
                     self.note_at.insert(to.clone(), note);
+                    self.false_claims.note_moved(path, to);
                 }
                 self.notes[note].path = to.clone();
             }

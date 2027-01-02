@@ -17,7 +17,7 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `v` | 1 |
 | `at` | Unix ms |
 | `actor` | as in [provenance.md](provenance.md) |
-| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch`; since 0.15 also `observe`, `carry`, `check`, `session` (below) |
+| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch`; since 0.15 also `observe`, `carry`, `check`, `retract`, `session` (below) |
 | `path`, `to` | the note; `to` is a rename's new path |
 | `before`, `after` | content hashes |
 | `snap_before`, `snap_after` | history snapshot times (`<ms>` of `.md.gz`) holding those texts |
@@ -89,6 +89,7 @@ A statement's name is made from its words: [statements.md](statements.md).
 | `observe` | a change Quire saw but didn't make. `actor.kind` is `unknown`. Logged during a session, and outside one only for what it did to untrusted statements |
 | `carry` | nothing to undo: untrusted statements kept their mark through something else that isn't logged, such as the person's typing, or text whose folder or front matter marked it |
 | `check` | the person checked statements: `checked` is `[{"s": name, "cleared": [entry, …]}]`, an entry being `<device>:<at>`. `undoes` names a check that is taken back |
+| `retract` | a sentence was marked false (`claim`: `{"s": name, "words": …, "instead": what is true, if known}`, `words` and `instead` cut at 500 characters), a mark was taken back (`undoes`: its `<device>:<at>`), or the person said a sentence holds without the claim (`still_true`: `{"claim": "<device>:<at>", "s": name}`). Only this device's count, and an `unverified` actor can't replace or end a mark made by one that isn't |
 | `session` | an agent's session began or ended (`phase`: `start`, `end`) |
 
 A session under way is `.quire/agent/sessions/<id>.json` (`id`, `agent`,

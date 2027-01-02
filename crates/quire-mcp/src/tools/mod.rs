@@ -382,6 +382,7 @@ mod tests {
                 "query_view",
                 "tasks",
                 "proposals",
+                "false_claims",
                 "begin_run",
                 "create",
                 "str_replace",
