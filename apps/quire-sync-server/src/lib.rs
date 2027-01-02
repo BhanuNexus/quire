@@ -18,9 +18,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use quire_sync::protocol::{
-    BATCH_FEATURE, BatchRequest, BatchResponse, HARDENED_PROTOCOL, MIN_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo,
-};
+use quire_sync::protocol::{BatchRequest, BatchResponse, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo};
 use quire_sync::transport::BATCH_BYTES;
 use quire_sync::{FileId, PushOutcome, Revision, SpaceId, WrappedKey};
 use serde::{Deserialize, Serialize};
@@ -37,7 +35,7 @@ pub const MAX_PAGE: u32 = 1000;
 pub const MAX_WAIT: Duration = Duration::from_secs(55);
 const UNREAD_BODY_DRAIN_MAX: usize = MAX_BATCH_BODY;
 const UNREAD_BODY_DRAIN_TIME: Duration = Duration::from_secs(10);
-const PROTOCOL_OF_CLIENTS_THAT_NAME_NONE: u32 = 1;
+const PROTOCOL_SPOKEN: ProtocolRange = ProtocolRange { min: PROTOCOL, max: PROTOCOL };
 
 pub struct AppState {
     store: Store,
@@ -67,41 +65,22 @@ impl AppState {
 }
 
 pub fn app(state: Arc<AppState>) -> Router {
-    app_with(state, BatchPush::Offered)
-}
-
-#[doc(hidden)]
-pub fn app_0_13(state: Arc<AppState>) -> Router {
-    app_with(state, BatchPush::UnknownAsIn0_13)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BatchPush {
-    Offered,
-    UnknownAsIn0_13,
-}
-
-fn app_with(state: Arc<AppState>, batches: BatchPush) -> Router {
-    let mut api = routes_0_8();
-    if batches == BatchPush::Offered {
-        api = api.route("/spaces/{space}/revisions/batch", post(push_batch).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)));
-    }
-    let api = api
-        .route("/spaces/{space}/min_protocol", put(set_min_protocol).get(get_min_protocol))
+    let api = Router::new()
+        .route("/spaces", post(create_space).get(list_spaces))
+        .route("/spaces/{space}/key", get(get_key).put(put_key))
+        .route("/spaces/{space}/changes", get(changes))
+        .route("/spaces/{space}/revisions", post(push))
+        .route("/spaces/{space}/revisions/batch", post(push_batch).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)))
+        .route("/spaces/{space}/wait", get(wait))
+        .route("/spaces/{space}/files/{file}", get(file_history))
         .route("/spaces/{space}/devices", post(enroll).get(list_devices))
         .route("/spaces/{space}/devices/{device}", delete(remove_device))
         .route("/spaces/{space}/devices/{device}/record", put(put_device_record))
         .route("/spaces/{space}/keys", get(key_records))
         .route("/spaces/{space}/keys/{epoch}", put(put_key_record))
-        .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_protocol))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_token))
-        .route(
-            "/info",
-            match batches {
-                BatchPush::Offered => get(info),
-                BatchPush::UnknownAsIn0_13 => get(info_0_13),
-            },
-        );
+        .route_layer(middleware::from_fn(require_protocol))
+        .route("/info", get(info));
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .nest("/v1", api)
@@ -171,71 +150,21 @@ async fn answer_then_drain_unread_body(req: Request, next: Next) -> Response {
     next.run(Request::from_parts(parts, Body::new(RelayedBody(rx)))).await
 }
 
-fn routes_0_8() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/spaces", post(create_space).get(list_spaces))
-        .route("/spaces/{space}/key", get(get_key).put(put_key))
-        .route("/spaces/{space}/changes", get(changes))
-        .route("/spaces/{space}/revisions", post(push))
-        .route("/spaces/{space}/wait", get(wait))
-        .route("/spaces/{space}/files/{file}", get(file_history))
-}
-
-#[doc(hidden)]
-pub fn app_0_8(state: Arc<AppState>) -> Router {
-    let api = routes_0_8().route_layer(middleware::from_fn_with_state(Arc::clone(&state), require_token));
-    Router::new().route("/health", get(|| async { "ok" })).nest("/v1", api).layer(DefaultBodyLimit::max(MAX_BODY)).with_state(state)
-}
-
 async fn info() -> Json<ServerInfo> {
-    Json(ServerInfo {
-        protocol: ProtocolRange { min: MIN_PROTOCOL, max: PROTOCOL },
-        server: env!("CARGO_PKG_VERSION").to_string(),
-        features: vec![BATCH_FEATURE.to_string()],
-    })
+    Json(ServerInfo { protocol: PROTOCOL_SPOKEN, server: env!("CARGO_PKG_VERSION").to_string() })
 }
 
-async fn info_0_13() -> Json<ServerInfo> {
-    Json(ServerInfo { protocol: ProtocolRange { min: MIN_PROTOCOL, max: PROTOCOL }, server: "0.13.3".into(), features: Vec::new() })
-}
-
-fn client_protocol(headers: &HeaderMap) -> u32 {
-    headers
-        .get(PROTOCOL_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(PROTOCOL_OF_CLIENTS_THAT_NAME_NONE)
-}
-
-async fn require_protocol(State(st): State<Arc<AppState>>, headers: HeaderMap, req: Request, next: Next) -> Response {
-    let space = req.uri().path().strip_prefix("/spaces/").and_then(|r| r.split('/').next()).map(str::to_string);
-    if let Some(space) = space.filter(|s| valid_id(s).is_ok()) {
-        let min = db(&st, move |s| s.min_protocol(&SpaceId(space))).await.unwrap_or(1);
-        if client_protocol(&headers) < min {
-            let need = if min >= 3 { "0.13" } else { "0.9" };
-            let body = serde_json::json!({ "error": format!("This vault now needs Quire {need} or later on every device."), "min": min });
-            return (StatusCode::UPGRADE_REQUIRED, Json(body)).into_response();
-        }
+async fn require_protocol(headers: HeaderMap, req: Request, next: Next) -> Response {
+    let spoken_by_the_client = headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok());
+    if spoken_by_the_client == Some(PROTOCOL) {
+        return next.run(req).await;
     }
-    next.run(req).await
-}
-
-#[derive(Debug, Deserialize)]
-struct MinProtocol {
-    min: u32,
-}
-
-async fn set_min_protocol(
-    State(st): State<Arc<AppState>>,
-    Path(space): Path<String>,
-    Json(body): Json<MinProtocol>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    valid_id(&space)?;
-    if body.min == 0 || body.min > PROTOCOL {
-        return Err(ApiError(StatusCode::BAD_REQUEST, format!("min must be between 1 and {PROTOCOL}")));
-    }
-    let now = db(&st, move |s| s.raise_min_protocol(&SpaceId(space), body.min)).await?;
-    Ok(Json(serde_json::json!({ "min": now })))
+    let error = if spoken_by_the_client > Some(PROTOCOL) {
+        "This sync server is too old for this Quire; update the sync server first."
+    } else {
+        "This sync server needs a newer Quire; update Quire on this device."
+    };
+    (StatusCode::UPGRADE_REQUIRED, Json(serde_json::json!({ "error": error, "protocol": PROTOCOL_SPOKEN }))).into_response()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,15 +189,9 @@ async fn require_token(State(st): State<Arc<AppState>>, headers: HeaderMap, mut 
     let hash: [u8; 32] = Sha256::digest(given.as_bytes()).into();
     if bool::from(hash.ct_eq(&st.token_hash)) {
         let makes_a_device_token = req.method() == axum::http::Method::POST && path.ends_with("/devices");
-        if let Some(sp) = space.filter(|_| !makes_a_device_token) {
-            let min = db(&st, move |s| s.min_protocol(&SpaceId(sp))).await.unwrap_or(1);
-            if client_protocol(&headers) < min {
-                let body = serde_json::json!({ "error": "This vault now needs Quire 0.13 or later on every device.", "min": min });
-                return (StatusCode::UPGRADE_REQUIRED, Json(body)).into_response();
-            }
-            if min >= HARDENED_PROTOCOL {
-                return deny(StatusCode::FORBIDDEN, "This vault takes device tokens only: set this device up for sync again.");
-            }
+        let names_a_space = path != "/spaces";
+        if names_a_space && !makes_a_device_token {
+            return deny(StatusCode::FORBIDDEN, "A sync vault takes device tokens only: set this device up for sync again.");
         }
         req.extensions_mut().insert(Caller::ServerToken);
         return next.run(req).await;
@@ -345,7 +268,9 @@ impl From<StoreError> for ApiError {
             StoreError::SpaceExists | StoreError::KeyConflict | StoreError::Enrolled => StatusCode::CONFLICT,
             StoreError::BadParent | StoreError::OldKey => StatusCode::UNPROCESSABLE_ENTITY,
             StoreError::Removed => StatusCode::FORBIDDEN,
-            StoreError::Db(_) | StoreError::Corrupt(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            StoreError::Db(_) | StoreError::Corrupt(_) | StoreError::OlderDatabase | StoreError::NewerDatabase => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         Self(code, e.to_string())
     }
@@ -447,9 +372,11 @@ fn check_revision(caller: Option<&Caller>, rev: &Revision) -> Result<(), ApiErro
     if rev.parents.len() > 2 || rev.chain.len() > quire_sync::protocol::CHAIN {
         return Err(ApiError(StatusCode::BAD_REQUEST, "too many parents".into()));
     }
-    if let Some(Caller::DeviceTokenOf(d)) = caller
-        && *d != rev.device.0
-    {
+    if quire_sync::crypto::sealed_epoch(&rev.sealed).is_err() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "that isn't a sealed revision".into()));
+    }
+    let writes_as_its_own_device = matches!(caller, Some(Caller::DeviceTokenOf(d)) if *d == rev.device.0);
+    if !writes_as_its_own_device {
         return Err(ApiError(StatusCode::FORBIDDEN, "a device token writes as its own device only".into()));
     }
     Ok(())
@@ -496,12 +423,6 @@ async fn wait(State(st): State<Arc<AppState>>, Path(space): Path<String>, Query(
     Ok(Json(Latest { latest }))
 }
 
-async fn get_min_protocol(State(st): State<Arc<AppState>>, Path(space): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
-    valid_id(&space)?;
-    let min = db(&st, move |s| s.min_protocol(&SpaceId(space))).await?;
-    Ok(Json(serde_json::json!({ "min": min })))
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Enroll {
     pub device: String,
@@ -546,7 +467,8 @@ async fn put_device_record(
 ) -> Result<StatusCode, ApiError> {
     valid_id(&space)?;
     valid_id(&device)?;
-    if matches!(&caller, Some(axum::Extension(Caller::DeviceTokenOf(d))) if *d != device) {
+    let publishes_its_own = matches!(&caller, Some(axum::Extension(Caller::DeviceTokenOf(d))) if *d == device);
+    if !publishes_its_own {
         return Err(ApiError(StatusCode::FORBIDDEN, "a device publishes its own record only".into()));
     }
     let json = record.to_string();

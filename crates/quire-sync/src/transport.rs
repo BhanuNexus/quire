@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::protocol::{FileId, PushOutcome, RevId, Revision, Sealing};
+use crate::protocol::{FileId, PushOutcome, RevId, Revision};
 
 pub const LOST_PARENT: &str = "parent doesn't exist";
 
@@ -84,18 +84,7 @@ pub trait Transport {
         self.fork_base(file, ours, theirs).map_or(Fork::Builds, Fork::Base)
     }
 
-    fn sealing(&self) -> Sealing {
-        if self.binds_header() { Sealing::Bound } else { Sealing::Plain }
-    }
-
-    fn binds_header(&self) -> bool {
-        false
-    }
-
-    fn history(&self, file: &FileId) -> Result<Vec<Revision>, TransportError> {
-        let _ = file;
-        Err(TransportError::Refused("this sync server doesn't keep history; update it".into()))
-    }
+    fn history(&self, file: &FileId) -> Result<Vec<Revision>, TransportError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

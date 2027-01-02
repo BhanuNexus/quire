@@ -1,14 +1,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{NotePath, Path, PathBuf, SyncConfig, SyncState, Vault, folder, journal, sync_dir};
-
-pub(super) const PARTIAL_DEVICE: &str = "partial_device";
-pub(super) const REMOTE_DEVICE: &str = "remote_device";
+use super::{NotePath, Path, PathBuf, SyncState, Vault, sync_dir};
 
 pub(super) const CONFIG_FILE: &str = "config.json";
-pub(super) const WHOLE_VAULT_STATE_FILE: &str = "state";
-pub(super) const PARTIAL_STATE_FILE: &str = "state-partial";
 
 pub const ALREADY_SYNCING: &str = "Quire is already syncing this vault (the app or `quire-cli serve`)";
 
@@ -76,14 +71,6 @@ pub(super) fn icloud_stub(path: &str) -> String {
     }
 }
 
-pub(super) fn state_file(cfg: &SyncConfig) -> &'static str {
-    if cfg.selection().is_everything() { WHOLE_VAULT_STATE_FILE } else { PARTIAL_STATE_FILE }
-}
-
-pub(super) fn load_state(root: &Path, cfg: &SyncConfig) -> SyncState {
-    journal::peek(root, state_file(cfg))
-}
-
 pub(super) fn scrub_locked_text(vault: &Vault, state: &mut SyncState) {
     let locked = locked_by_folder(vault);
     let empty = quire_sync::Print::of("");
@@ -117,11 +104,4 @@ pub(super) fn locked_by_folder(vault: &Vault) -> impl Fn(&str) -> bool + '_ {
         folders.borrow_mut().insert(folder.to_string(), locked);
         locked
     }
-}
-
-pub(super) const SHARED_STATE_FILE: &str = "state-shared";
-
-pub(super) fn runs_shared_lane(root: &Path, cfg: &SyncConfig) -> bool {
-    let Some(dir) = &cfg.folder else { return false };
-    cfg.shared_state || (folder::lane_exists(dir, &cfg.space, folder::SHARED_LANE) && !journal::exists(root, SHARED_STATE_FILE))
 }

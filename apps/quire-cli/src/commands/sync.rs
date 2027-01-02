@@ -43,7 +43,7 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
                         stop the move unless --force
   quire-cli sync scope  <vault> (--only FOLDER… [--exclude FOLDER…] | --all)   change which folders sync (not while a sync runs)
   quire-cli sync share  <vault> on|off          also sync vault settings and review history (agents' suggestions
-                        and runs reach your other devices; every device needs Quire 0.9 or later)
+                        and runs reach your other devices)
   quire-cli sync devices <vault>                the vault's devices: id, name, Quire version, removed
   quire-cli sync remove-device <vault> DEVICE --recovery-key-file F [--passphrase-file F]
                         a new vault key for every other device; DEVICE can't read what's written from now
@@ -52,8 +52,6 @@ pub(crate) const COMMANDS: &[CliCommand] = &[CliCommand {
                         for devices that join later; the new recovery key goes in F
   quire-cli sync trust-key <vault> EPOCH DEVICE   when two devices removed each other, take DEVICE's key
                         change EPOCH (sync stops until you choose)
-  quire-cli sync upgrade <vault> [--yes]        upgrade the vault's sync format (0.13): authenticated revision
-                        headers, removing devices, compaction. Quire 0.12 and older can't sync it afterwards
   quire-cli sync compact <vault> [--force] [--keep-days N]   fold old revisions into a snapshot now
                         (folder, S3, WebDAV; history of the last N days is kept, 90 unless set)",
     run,
@@ -84,20 +82,20 @@ fn run(args: &[String]) -> Result<(), String> {
             watch(&vault, poll)
         }
         "status" => {
-            print!("{}", status(&vault));
+            print!("{}", status(&vault)?);
             Ok(())
         }
         "scope" => scope(&vault, args),
         "test" => {
-            let target = match target_from_args(args)? {
-                Some(t) => t,
-                None => target_it_syncs_with_now(&vault)?,
+            let said = match target_from_args(args)? {
+                Some(target) => vault_sync::sync_test(&target)?,
+                None => vault_sync::sync_test_at(&vault)?,
             };
-            println!("{}", vault_sync::sync_test(&target)?);
+            println!("{said}");
             Ok(())
         }
         "credentials" => {
-            let cfg = vault_sync::SyncConfig::load(&vault).ok_or("Sync isn't set up for this vault.")?;
+            let cfg = vault_sync::SyncConfig::required(&vault)?;
             let profile = cfg.remote.ok_or("This vault doesn't sync through S3 or WebDAV; nothing to update.")?;
             let secret = remote_secret(&profile, args)?;
             vault_sync::sync_set_remote_secret_at(&vault, &secret)?;
@@ -129,7 +127,6 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", vault_sync::sync_trust_key_at(&vault, epoch, arg(args, 4)?)?);
             Ok(())
         }
-        "upgrade" => upgrade(&vault, args),
         "compact" => {
             let keep = flag(args, "--keep-days")
                 .map(|d| d.parse::<u32>().map_err(|_| format!("--keep-days takes a number of days, not “{d}”")))
@@ -151,17 +148,10 @@ fn devices(vault: &Path) -> Result<(), String> {
         if x.removed {
             notes.push("removed".into());
         }
-        notes.push(x.quire.as_ref().map_or_else(|| "Quire 0.12 or older, or not synced since updating".into(), |v| format!("Quire {v}")));
+        notes.push(x.quire.as_ref().map_or_else(|| "not synced yet".into(), |v| format!("Quire {v}")));
         println!("{}  {}  ({})", x.id, x.label, notes.join("; "));
     }
-    println!(
-        "{}",
-        if d.upgraded {
-            format!("Sync format: 0.13 (key {}).", d.key_epoch)
-        } else {
-            "Sync format: before 0.13. `quire-cli sync upgrade` turns on removing devices and compaction.".into()
-        }
-    );
+    println!("Vault key {} (a new one each time a device is removed).", d.key_epoch);
     Ok(())
 }
 
@@ -184,30 +174,10 @@ fn remove_device(vault: &Path, args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("can't write {}: {e}", out.display()))?;
     println!("Removed {device}: the other devices get the vault's new key at their next sync.");
     if !r.left_out.is_empty() {
-        println!("Not given the new key (never synced since updating to 0.13; they must join again): {}", r.left_out.join(", "));
+        println!("Not given the new key (they hadn't synced yet and must join again): {}", r.left_out.join(", "));
     }
     println!("{}", r.advice);
     println!("The new recovery key is in {} (readable only by you). The old one opens only what was written before.", out.display());
-    Ok(())
-}
-
-fn upgrade(vault: &Path, args: &[String]) -> Result<(), String> {
-    let info = vault_sync::sync_upgrade_info_at(vault)?;
-    if info.upgraded {
-        println!("This vault already uses the 0.13 sync format.");
-        return Ok(());
-    }
-    if !info.old_devices.is_empty() {
-        println!("These devices haven't said they run Quire 0.13; they stop syncing until they're updated:");
-        for d in &info.old_devices {
-            println!("  {d}");
-        }
-    }
-    if !has(args, "--yes") {
-        return Err("Every device needs Quire 0.13 afterwards; run again with --yes to upgrade.".into());
-    }
-    vault_sync::sync_upgrade_at(vault)?;
-    println!("Upgraded: revision headers are authenticated, devices can be removed, history can be compacted.");
     Ok(())
 }
 
@@ -377,11 +347,6 @@ fn target_from_args(args: &[String]) -> Result<Option<SyncTarget>, String> {
     })
 }
 
-fn target_it_syncs_with_now(vault: &Path) -> Result<SyncTarget, String> {
-    let cfg = vault_sync::SyncConfig::load(vault).ok_or("Sync isn't set up for this vault; say where to test: --s3 or --webdav…")?;
-    vault_sync::sync_target_of(&cfg)
-}
-
 fn check_recovery_key_can_be_written(out: &Path) -> Result<(), String> {
     let probe = out.with_extension("quire-probe");
     quire_app::atomic::write_new_private(&probe, b"").map_err(|e| format!("can't write the recovery key to {}: {e}", out.display()))?;
@@ -390,7 +355,7 @@ fn check_recovery_key_can_be_written(out: &Path) -> Result<(), String> {
 }
 
 fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
-    let before = vault_sync::SyncConfig::load(vault).ok_or("Sync isn't set up for this vault; use `sync join --create`.")?;
+    let before = vault_sync::SyncConfig::required(vault)?;
     let target = target_from_args(args)?.ok_or("say where to move it: --folder, --server, --s3 or --webdav")?;
     let out = PathBuf::from(
         flag(args, "--recovery-key-file").ok_or("move needs --recovery-key-file F: the new vault's recovery key is written there")?,
@@ -407,7 +372,7 @@ fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
     if let Some(e) = last {
         println!("The last pass through {} didn't finish ({e}); this device's notes are what moves.", before.transport_label());
     }
-    let after = vault_sync::SyncConfig::load(vault).map_or_default(|c| c.transport_label());
+    let after = vault_sync::SyncConfig::required(vault).map_or_default(|c| c.transport_label());
     println!("This vault now syncs through {after}, as a new sync vault. The next `sync once` or `sync watch` uploads its notes.");
     println!("On each other device: `quire-cli sync join` the new vault (or Settings → Sync → Join); notes already there are kept.");
     println!("The recovery key is in {} (readable only by you).", out.display());
@@ -433,7 +398,7 @@ fn join(vault: &Path, args: &[String]) -> Result<(), String> {
     let sel = selection(args)?;
     super::scope_check::warn(vault, &sel.only, &sel.exclude);
     let device = flag(args, "--device").map_or_else(vault_sync::default_device_name, str::to_string);
-    if vault_sync::SyncConfig::load(vault).is_some() {
+    if let Ok(Some(_)) = vault_sync::SyncConfig::load(vault) {
         return Err(format!(
             "{} already syncs. To join another vault, move .quire/sync/config.json out of the way first.",
             vault.display()
@@ -641,7 +606,7 @@ pub(crate) fn watch_until(vault: &Path, poll: Duration, stop: &mpsc::Receiver<&'
 
 fn watch(vault: &Path, poll: Duration) -> Result<(), String> {
     let stop = shutdown_signal()?;
-    let summary = vault_sync::sync_summary_at(vault).ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?;
+    let summary = vault_sync::sync_summary_at(vault)?.ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?;
     eprintln!(
         "Syncing {} as “{}” ({}), every {}s and whenever something changes. Ctrl+C stops.",
         vault.display(),
@@ -652,16 +617,16 @@ fn watch(vault: &Path, poll: Duration) -> Result<(), String> {
     watch_until(vault, poll, &stop, false)
 }
 
-fn status(vault: &Path) -> String {
-    let Some(s) = vault_sync::sync_summary_at(vault) else {
-        return "Sync isn't set up for this vault.\n".into();
+fn status(vault: &Path) -> Result<String, String> {
+    let Some(s) = vault_sync::sync_summary_at(vault)? else {
+        return Ok("Sync isn't set up for this vault.\n".into());
     };
     let c = &s.config;
     let mut out = String::new();
     let _ = writeln!(out, "Syncs through {}", c.transport_label());
     let _ = writeln!(out, "Vault {}  device “{}” (id {})", c.space.0, c.device_name, c.device.0);
     let _ = writeln!(out, "Folders: {}", c.selection().describe());
-    if c.shared_state {
+    if c.shared_state.is_on() {
         out.push_str("Vault settings and review history sync too.\n");
     }
     if !s.has_secrets {
@@ -690,7 +655,7 @@ fn status(vault: &Path) -> String {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn scope(vault: &Path, args: &[String]) -> Result<(), String> {
@@ -704,21 +669,21 @@ fn scope(vault: &Path, args: &[String]) -> Result<(), String> {
         s
     };
     super::scope_check::warn(vault, &sel.only, &sel.exclude);
-    let before = vault_sync::SyncConfig::load(vault).map(|c| c.selection());
+    let before = vault_sync::SyncConfig::required(vault)?.selection();
     vault_sync::sync_set_selection_at(vault, &sel)?;
-    print!("{}", scope_message(before.as_ref(), &sel));
+    print!("{}", scope_message(&before, &sel));
     Ok(())
 }
 
-fn scope_message(before: Option<&Selection>, after: &Selection) -> String {
+fn scope_message(before: &Selection, after: &Selection) -> String {
     let mut out = format!("This device now syncs {}. The next `sync once`, `sync watch` or `serve --sync` uses it.\n", after.describe());
-    if !after.is_everything() && before != Some(after) {
+    if !after.is_everything() && before != after {
         out.push_str(
             "Files left out stay on this disk and stop syncing: other devices keep their copies, and nothing done to \
 these files here is sent while they're left out. A note moved here into a folder left out is sent as a move.\n",
         );
     }
-    if before.is_some_and(|b| !b.is_everything()) && before != Some(after) {
+    if !before.is_everything() && before != after {
         out.push_str(
             "Notes now included are fetched as they are on the other devices. A copy here that was changed meanwhile is \
 merged with them, or kept beside them if the changes overlap; an unchanged old copy of a note that moved or was deleted \

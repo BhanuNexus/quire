@@ -211,8 +211,8 @@ pub(super) struct Opened {
     pub(super) notices: Vec<String>,
 }
 
-pub(super) fn state_dir(root: &Path, name: &str) -> PathBuf {
-    sync_dir(root).join(format!("{name}.d"))
+pub(super) fn state_dir(root: &Path) -> PathBuf {
+    sync_dir(root).join(RECORD)
 }
 
 fn checkpoint_name(n: u32) -> String {
@@ -253,7 +253,7 @@ fn read_dir(dir: &Path) -> Result<Option<Found>, String> {
     read_dir_once(dir)
 }
 
-const RECORDS: [&str; 3] = ["state", "state-partial", "state-shared"];
+const RECORD: &str = "state.d";
 const ENCRYPTED_NOTE_EXTENSION: &str = "qenc";
 
 const VANISHED: &str = "a file of the record went away while it was read";
@@ -366,8 +366,8 @@ fn replay_journal(dir: &Path, found: &mut Found) -> Result<(), String> {
 }
 
 impl Journal {
-    pub(super) fn open(root: &Path, name: &str) -> Result<Opened, String> {
-        let dir = state_dir(root, name);
+    pub(super) fn open(root: &Path) -> Result<Opened, String> {
+        let dir = state_dir(root);
         let Some(mut found) = read_dir(&dir)? else { return Ok(Self::fresh(&dir, Vec::new())) };
         if found.all_damaged {
             let aside = aside_name(&dir);
@@ -521,7 +521,7 @@ impl Journal {
         let Some(parent) = self.dir.parent() else { return };
         for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let kept_aside = RECORDS.iter().any(|record| name.starts_with(&format!("{record}.d.unreadable")));
+            let kept_aside = name.starts_with(&format!("{RECORD}.unreadable"));
             if !kept_aside || !e.path().is_dir() {
                 continue;
             }
@@ -585,16 +585,12 @@ impl Journal {
     }
 }
 
-pub(super) fn peek(root: &Path, name: &str) -> SyncState {
-    read_dir(&state_dir(root, name)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
+pub(super) fn peek(root: &Path) -> SyncState {
+    read_dir(&state_dir(root)).ok().flatten().filter(|f| f.any_checkpoint && !f.all_damaged).map_or_default(|f| f.body.state)
 }
 
-pub(super) fn exists(root: &Path, name: &str) -> bool {
-    state_dir(root, name).exists()
-}
-
-pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
-    let dir = state_dir(root, name);
+pub(super) fn remove(root: &Path) -> Result<(), String> {
+    let dir = state_dir(root);
     gone(&dir, std::fs::remove_dir_all(&dir))
 }
 
@@ -605,19 +601,10 @@ pub(super) fn gone(path: &Path, removed: std::io::Result<()>) -> Result<(), Stri
     }
 }
 
-pub(super) fn rename_record(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    let (from, to) = (state_dir(root, from), state_dir(root, to));
-    if !from.exists() {
-        return Ok(());
-    }
-    remove_dir_all(&to).map_err(|e| e.to_string())?;
-    rename(&from, &to).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
-pub(super) fn pack_texts(root: &Path, name: &str) -> Vec<String> {
+pub(super) fn pack_texts(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(state_dir(root, name)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(state_dir(root)).into_iter().flatten().flatten() {
         if !e.file_name().to_string_lossy().ends_with(".pack") {
             continue;
         }

@@ -198,6 +198,7 @@ fn sync_and_serve_through_a_quire_sync_server() {
         &["sync", "join", l, "--server", &server, "--create", "--recovery-key-file", key.to_str().unwrap(), "--device", "laptop"],
     );
     env.run("laptop", &["sync", "once", l]);
+    assert!(env.run("laptop", &["sync", "test", l]).contains("this vault is on the server"));
     env.run("srv", &["sync", "join", h, "--server", &server, "--device", "home server", "--only", "Work", "--only", "attachments"]);
     env.run("srv", &["serve", "passwd"]);
     let created = env.run("srv", &["mcp", "token", "create", "--name", "agent", "--scope", "notes:read,notes:ask"]);

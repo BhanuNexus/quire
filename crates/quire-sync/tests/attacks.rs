@@ -50,7 +50,7 @@ impl Vault {
         let space = SpaceId::random().unwrap();
         let key = VaultKey::generate().unwrap();
         let wrapped = WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap();
-        folder::create_space_at(&root, &space, &wrapped, folder::LEVEL_HARDENED).unwrap();
+        folder::create_space(&root, &space, &wrapped).unwrap();
         Self { dir, root, space, key }
     }
 
@@ -84,7 +84,7 @@ impl Vault {
             }
             for line in fs::read_to_string(&f).unwrap().lines() {
                 if let Ok(r) = serde_json::from_str::<Revision>(line)
-                    && let Ok(c) = Content::open_set(&k0, &self.space, &r, true)
+                    && let Ok(c) = Content::open(&k0, &self.space, &r)
                 {
                     out.push(c.text);
                 }
@@ -100,15 +100,15 @@ impl Dev {
     }
 
     fn pass_trusting(&mut self, space: &SpaceId, trust: &BTreeMap<u32, DeviceId>) -> Option<KeyError> {
-        let _ = admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys, &BTreeMap::new());
+        let _ = admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys);
         let before = self.keys.current();
         let r = admin::refresh_keys_trusting(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins, trust).unwrap();
         self.keys = r.keys.clone();
         self.engine.set_keys(r.keys.clone());
-        self.t.set_removed(r.removed.iter().map(|(d, x)| (d.clone(), x.lanes.get("").copied().unwrap_or_default())).collect());
-        self.t.set_rules(r.rules(""));
+        self.t.set_removed(r.removed.clone());
+        self.t.set_rules(r.rules());
         if self.keys.current() > before {
-            let _ = admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys, &BTreeMap::new());
+            let _ = admin::publish_self(&self.t, space, &self.id, &self.secret, &self.name, &self.keys);
         }
         r.stuck.map(|(_, why)| why)
     }
@@ -126,7 +126,6 @@ impl Dev {
     }
 
     fn remove(&mut self, space: &SpaceId, target: &DeviceId) -> VaultKey {
-        let ends = self.t.lane_ends().unwrap();
         let removal = Removal {
             space,
             me: &self.id,
@@ -135,10 +134,7 @@ impl Dev {
             target,
             passphrase: "a new pass phrase",
             kdf: KdfParams::TEST,
-            lanes: BTreeMap::from([(String::new(), ends.get(target).copied().unwrap_or_default())]),
             removed: &BTreeSet::new(),
-            seen: BTreeMap::new(),
-            snapshots: Vec::new(),
         };
         admin::remove_device(&self.t, &removal, &mut self.pins).unwrap().key
     }
@@ -170,10 +166,18 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn forged(space: &SpaceId, key: &VaultKey, device: &DeviceId, path: &str, text: &str) -> Revision {
-    let (file, rev) = (FileId::random().unwrap(), RevId::random().unwrap());
     let c = Content { path: path.into(), deleted: false, text: text.into(), from: "rogue".into(), at: 1, actor: None };
-    let sealed = c.seal(KeySet::new(key).current_keys(), space, &file, &rev).unwrap();
-    Revision { file, rev, parents: vec![], seq: 0, device: device.clone(), sealed, chain: vec![] }
+    let mut r = Revision {
+        file: FileId::random().unwrap(),
+        rev: RevId::random().unwrap(),
+        parents: vec![],
+        seq: 0,
+        device: device.clone(),
+        sealed: Vec::new(),
+        chain: vec![],
+    };
+    r.sealed = c.seal(&KeySet::new(key), space, &r).unwrap();
+    r
 }
 
 fn removed_r() -> (Vault, Dev, Dev, Dev, VaultKey) {
@@ -197,22 +201,26 @@ fn removed_r() -> (Vault, Dev, Dev, Dev, VaultKey) {
 }
 
 #[test]
-fn a_lowered_vault_level_never_makes_anyone_seal_with_the_old_key() {
+fn a_changed_vault_file_never_makes_anyone_seal_with_the_old_key() {
     let (v, _a, mut b, _r, _) = removed_r();
-    let sj = v.root.join(&v.space.0).join("space.json");
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&sj).unwrap()).unwrap();
-    json["min_reader"] = 1.into();
-    json["format"] = 1.into();
-    fs::write(&sj, serde_json::to_vec(&json).unwrap()).unwrap();
-    b.t.set_floor(folder::LEVEL_HARDENED);
-    b.write("Secret.md", "written after the removal\n");
-    let e = b.engine.sync(&mut b.store, &b.t, TODAY).unwrap_err().to_string();
-    assert!(e.contains("lowered"), "{e}");
+    let space_json = v.root.join(&v.space.0).join("space.json");
+    let whole = fs::read(&space_json).unwrap();
+    let mut says_older: serde_json::Value = serde_json::from_slice(&whole).unwrap();
+    says_older["min_reader"] = 1.into();
     let state = v.dir.path().join("state-b2");
     fs::create_dir_all(&state).unwrap();
-    let plain = FolderTransport::new(&v.root, &v.space, b.id.clone(), Some(&state)).with_keys(b.keys.clone());
-    let e = b.engine.sync(&mut b.store, &plain, TODAY).unwrap_err().to_string();
-    assert!(e.contains("lowered"), "{e}");
+    let just_started = FolderTransport::new(&v.root, &v.space, b.id.clone(), Some(&state)).with_keys(b.keys.clone());
+    b.write("Secret.md", "written after the removal\n");
+    fs::write(&space_json, serde_json::to_vec(&says_older).unwrap()).unwrap();
+    for t in [&b.t, &just_started] {
+        let e = b.engine.sync(&mut b.store, t, TODAY).unwrap_err().to_string();
+        assert!(e.contains("older Quire"), "{e}");
+    }
+    fs::write(&space_json, &whole[..whole.len() / 2]).unwrap();
+    b.sync();
+    fs::remove_file(&space_json).unwrap();
+    b.write("Secret.md", "edited after the removal\n");
+    b.sync();
     assert!(!v.readable_with_first_key().iter().any(|t| t.contains("after the removal")));
 }
 
@@ -230,14 +238,14 @@ fn a_made_up_device_cant_win_a_key_change() {
     let k0 = KeySet::new(&v.key);
     let (m, sm) = (DeviceId::random().unwrap(), DeviceSecret::generate().unwrap());
     let mt = FolderTransport::new(&v.root, &v.space, m.clone(), None);
-    mt.put_device_record(&DeviceRecord::make(&v.space, &m, &sm, "made up", &k0).unwrap()).unwrap();
+    mt.put_device_record(&DeviceRecord::make(&v.space, &m, &sm, "made up", &k0, LanePos::default()).unwrap()).unwrap();
     let (rogue, rogue_key) = EpochRecord::make(
         &v.space,
         &k0,
         &m,
         &sm,
         &[(b.id.clone(), b.secret.public()), (m.clone(), sm.public())],
-        vec![Removed { device: a.id.clone(), lanes: BTreeMap::new() }],
+        vec![Removed { device: a.id.clone(), end: LanePos::default() }],
         "p",
         KdfParams::TEST,
     )
@@ -267,7 +275,7 @@ fn two_devices_removing_each_other_wait_for_the_person() {
         &r.id,
         &r.secret,
         &[(b.id.clone(), b.secret.public()), (r.id.clone(), r.secret.public())],
-        vec![Removed { device: a.id.clone(), lanes: BTreeMap::new() }],
+        vec![Removed { device: a.id.clone(), end: LanePos::default() }],
         "p",
         KdfParams::TEST,
     )
@@ -356,7 +364,6 @@ fn a_planted_snapshot_is_never_taken() {
         let mut m = Manifest {
             format: compact::FORMAT,
             space: v.space.clone(),
-            lane: String::new(),
             generation,
             maker: r.id.clone(),
             made: 1,
@@ -396,13 +403,7 @@ fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
     let store = Arc::new(MemoryObjects::new());
     let space = SpaceId::random().unwrap();
     let key = VaultKey::generate().unwrap();
-    quire_sync::remote::create_space_at(
-        &*store,
-        &space,
-        &WrappedKey::wrap(&key, "p", KdfParams::TEST).unwrap(),
-        quire_sync::remote::LEVEL_HARDENED,
-    )
-    .unwrap();
+    quire_sync::remote::create_space(&*store, &space, &WrappedKey::wrap(&key, "p", KdfParams::TEST).unwrap()).unwrap();
     let dev = |name: &str| {
         let state = tempfile::tempdir().unwrap();
         let id = DeviceId::random().unwrap();
@@ -421,15 +422,15 @@ fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
         }
     };
     let pass = |d: &mut RemoteDev| {
-        admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys, &BTreeMap::new()).unwrap();
+        admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys).unwrap();
         let before = d.keys.current();
         let r = admin::refresh_keys(&d.t, &space, &d.id, Some(&d.secret), &d.keys, &mut d.pins).unwrap();
         d.keys = r.keys.clone();
         d.engine.set_keys(r.keys.clone());
-        d.t.set_removed(r.removed.iter().map(|(x, y)| (x.clone(), y.lanes.get("").copied().unwrap_or_default())).collect());
-        d.t.set_rules(r.rules(""));
+        d.t.set_removed(r.removed.clone());
+        d.t.set_rules(r.rules());
         if d.keys.current() > before {
-            admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys, &BTreeMap::new()).unwrap();
+            admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys).unwrap();
         }
         assert!(r.stuck.is_none());
     };
@@ -446,7 +447,6 @@ fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
     b.local.write("B.md", "b\n").unwrap();
     sync(&mut b);
     sync(&mut a);
-    let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &space,
         me: &a.id,
@@ -455,10 +455,7 @@ fn objects_uploaded_as_another_device_with_the_old_key_are_refused() {
         target: &r.id,
         passphrase: "new pass",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     pass(&mut a);

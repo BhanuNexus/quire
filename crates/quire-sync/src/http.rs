@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::WrappedKey;
 use crate::keyring::{DeviceRecord, EpochRecord};
 use crate::protocol::{
-    BATCH_FEATURE, BatchResponse, DeviceId, HARDENED_PROTOCOL, LanePos, MIN_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, PushOutcome, Revision,
-    Sealing, ServerInfo, SpaceId, WireOutcome,
+    BatchResponse, DeviceId, LanePos, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, PushOutcome, Revision, ServerInfo, SpaceId, WireOutcome,
 };
 use crate::transport::{BATCH_BYTES, BATCH_REVISIONS, BatchOutcome, BatchReply, Transport, TransportError, request_len};
 
@@ -22,24 +21,14 @@ pub struct HttpTransport {
     space: SpaceId,
     token: String,
     agent: ureq::Agent,
-    protocol: u32,
-    min: Arc<AtomicU32>,
     removed: Arc<Mutex<BTreeMap<DeviceId, LanePos>>>,
-    batches: Arc<AtomicU8>,
     batch_cap: Arc<AtomicUsize>,
     refused_cap: Arc<AtomicUsize>,
     cut_in_pass: Arc<AtomicBool>,
 }
 
-const MIN_PROTOCOL_NOT_READ: u32 = 0;
-const PROTOCOL_BEFORE_MIN_PROTOCOL: u32 = 1;
-const PROTOCOL_OF_A_0_8_SERVER: u32 = 1;
-const FIRST_PROTOCOL_SHARING_SETTINGS: u32 = 2;
-const FIRST_PROTOCOL_OF_0_9: u32 = 2;
-
-const BATCH_UNKNOWN: u8 = 0;
-const BATCH_ON: u8 = 1;
-const BATCH_OFF: u8 = 2;
+const UPDATE_QUIRE: &str = "This sync server needs a newer Quire; update Quire on this device.";
+const UPDATE_THE_SERVER: &str = "This sync server is too old for this Quire; update the sync server first.";
 
 fn is_connection_cut(e: &ureq::Error) -> bool {
     use std::io::ErrorKind;
@@ -58,29 +47,20 @@ enum Sent {
     Done(BatchResponse),
     TooLarge,
     Cut,
-    NoRoute,
 }
 
 impl std::fmt::Debug for HttpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HttpTransport")
-            .field("base", &self.base)
-            .field("space", &self.space)
-            .field("protocol", &self.protocol)
-            .finish_non_exhaustive()
+        f.debug_struct("HttpTransport").field("base", &self.base).field("space", &self.space).finish_non_exhaustive()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DeviceRow {
     pub device: String,
-    #[serde(default)]
     pub enrolled: bool,
-    #[serde(default)]
     pub removed: bool,
-    #[serde(default)]
     pub last_seq: u64,
-    #[serde(default)]
     pub record: Option<serde_json::Value>,
 }
 
@@ -89,28 +69,9 @@ struct Enrolled {
     token: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Negotiated {
-    Version(u32),
-    TooOld { min: u32 },
-}
-
-impl Negotiated {
-    pub fn notice(self) -> Option<String> {
-        match self {
-            Self::Version(v) if v < FIRST_PROTOCOL_SHARING_SETTINGS => {
-                Some("This sync server is older; some features (sharing vault settings across devices) are off until it's updated.".into())
-            }
-            Self::Version(_) => None,
-            Self::TooOld { min } => Some(format!("This sync server needs a newer Quire (protocol {min}); update Quire on this device.")),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Changes {
     revisions: Vec<Revision>,
-    #[serde(default)]
     latest: u64,
 }
 
@@ -140,6 +101,22 @@ struct ErrorBody {
     error: String,
 }
 
+#[derive(Deserialize)]
+struct ProtocolRefused {
+    protocol: ProtocolRange,
+}
+
+fn speaks_our_protocol(server: ProtocolRange) -> Result<(), TransportError> {
+    let refused = |why: &str| Err(TransportError::Refused(why.into()));
+    if server.min > PROTOCOL {
+        return refused(UPDATE_QUIRE);
+    }
+    if server.max < PROTOCOL {
+        return refused(UPDATE_THE_SERVER);
+    }
+    Ok(())
+}
+
 const PAGE: u32 = 1000;
 const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 const NEGOTIATE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -150,10 +127,6 @@ fn agent(timeout: Duration) -> ureq::Agent {
     quire_base::net::agent("", quire_base::net::Timeouts::total(timeout), quire_base::net::Redirects::Follow(REDIRECTS_FOLLOWED))
 }
 
-fn names_no_vault(reply: &str) -> bool {
-    !reply.contains("vault")
-}
-
 impl HttpTransport {
     pub fn new(base: &str, space: SpaceId, token: &str) -> Self {
         Self {
@@ -161,32 +134,10 @@ impl HttpTransport {
             space,
             token: token.to_string(),
             agent: agent(REQUEST_TIMEOUT),
-            protocol: PROTOCOL,
-            min: Arc::new(AtomicU32::new(MIN_PROTOCOL_NOT_READ)),
             removed: Arc::new(Mutex::new(BTreeMap::new())),
-            batches: Arc::new(AtomicU8::new(BATCH_UNKNOWN)),
             batch_cap: Arc::new(AtomicUsize::new(BATCH_BYTES)),
             refused_cap: Arc::new(AtomicUsize::new(BATCH_BYTES)),
             cut_in_pass: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    #[must_use]
-    pub fn without_batches(self) -> Self {
-        self.batches.store(BATCH_OFF, Ordering::Relaxed);
-        self
-    }
-
-    pub fn sends_batches(&self) -> bool {
-        match self.batches.load(Ordering::Relaxed) {
-            BATCH_ON => true,
-            BATCH_OFF => false,
-            _ => {
-                let Ok(info) = self.info() else { return false };
-                let on = info.features.iter().any(|f| f == BATCH_FEATURE);
-                self.batches.store(if on { BATCH_ON } else { BATCH_OFF }, Ordering::Relaxed);
-                on
-            }
         }
     }
 
@@ -219,17 +170,6 @@ impl HttpTransport {
         self.cut_in_pass.store(true, Ordering::Relaxed);
     }
 
-    fn info(&self) -> Result<ServerInfo, TransportError> {
-        let mut res = self.agent.get(format!("{}/v1/info", self.base)).call().map_err(|e| TransportError::Offline(e.to_string()))?;
-        let status = res.status().as_u16();
-        let body =
-            res.body_mut().with_config().limit(MAX_INFO_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
-        if status != 200 {
-            return Err(Self::fail(status, &body));
-        }
-        serde_json::from_str(&body).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}")))
-    }
-
     fn post_batch(&self, revs: &[Revision]) -> Result<Sent, TransportError> {
         #[derive(Serialize)]
         struct BorrowedBatchRequest<'a> {
@@ -240,7 +180,7 @@ impl HttpTransport {
             .agent
             .post(self.url("/revisions/batch"))
             .header("Authorization", &self.auth())
-            .header(PROTOCOL_HEADER, &self.protocol.to_string())
+            .header(PROTOCOL_HEADER, &PROTOCOL.to_string())
             .header("Content-Type", "application/json")
             .send(body.as_str());
         let mut res = match res {
@@ -253,7 +193,6 @@ impl HttpTransport {
         match status {
             200 => serde_json::from_str(&text).map(Sent::Done).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}"))),
             413 => Ok(Sent::TooLarge),
-            404 | 405 if names_no_vault(&text) => Ok(Sent::NoRoute),
             _ => Err(Self::fail(status, &text)),
         }
     }
@@ -266,14 +205,13 @@ impl HttpTransport {
             200 => serde_json::from_str::<Enrolled>(&text)
                 .map(|e| e.token)
                 .map_err(|e| TransportError::Refused(format!("unexpected reply: {e}"))),
-            404 | 405 if names_no_vault(&text) => Err(TransportError::Refused("Update your sync server first.".into())),
             _ => Err(Self::fail(status, &text)),
         }
     }
 
     fn send(&self, method: &str, url: &str, body: Option<&str>) -> Result<(u16, String), TransportError> {
         let auth = self.auth();
-        let proto = self.protocol.to_string();
+        let proto = PROTOCOL.to_string();
         let res = match (method, body) {
             ("PUT", Some(b)) => self
                 .agent
@@ -296,24 +234,6 @@ impl HttpTransport {
         let status = res.status().as_u16();
         let text = res.body_mut().with_config().limit(MAX_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
         Ok((status, text))
-    }
-
-    pub fn min_protocol(&self) -> Result<u32, TransportError> {
-        let (status, text) = self.send("GET", &self.url("/min_protocol"), None)?;
-        let min = match status {
-            200 => serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("min")?.as_u64())
-                .map_or(PROTOCOL_BEFORE_MIN_PROTOCOL, |m| u32::try_from(m).unwrap_or(PROTOCOL_BEFORE_MIN_PROTOCOL)),
-            404 | 405 if names_no_vault(&text) => PROTOCOL_BEFORE_MIN_PROTOCOL,
-            _ => return Err(Self::fail(status, &text)),
-        };
-        let was_lowered = min < self.min.load(Ordering::Relaxed);
-        if was_lowered {
-            return Err(TransportError::Refused(crate::folder::LOWERED.into()));
-        }
-        self.min.store(min, Ordering::Relaxed);
-        Ok(min)
     }
 
     pub fn key_records(&self) -> Result<Vec<EpochRecord>, TransportError> {
@@ -350,48 +270,22 @@ impl HttpTransport {
         *self.removed.lock().unwrap_or_else(PoisonError::into_inner) = removed;
     }
 
-    #[must_use]
-    pub const fn with_protocol(mut self, v: u32) -> Self {
-        self.protocol = v;
-        self
-    }
-
-    pub fn negotiate(base: &str) -> Result<Negotiated, TransportError> {
-        let a = agent(NEGOTIATE_TIMEOUT);
-        let mut res =
-            a.get(format!("{}/v1/info", base.trim_end_matches('/'))).call().map_err(|e| TransportError::Offline(e.to_string()))?;
+    pub fn check_protocol(base: &str) -> Result<(), TransportError> {
+        let mut res = agent(NEGOTIATE_TIMEOUT)
+            .get(format!("{}/v1/info", base.trim_end_matches('/')))
+            .call()
+            .map_err(|e| TransportError::Offline(e.to_string()))?;
         let status = res.status().as_u16();
         let body =
             res.body_mut().with_config().limit(MAX_INFO_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
-        if status == 404 {
-            return Ok(Negotiated::Version(PROTOCOL_OF_A_0_8_SERVER));
-        }
-        if status != 200 {
-            return Err(Self::fail(status, &body));
-        }
-        let info: ServerInfo = serde_json::from_str(&body).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}")))?;
-        if info.protocol.min > PROTOCOL {
-            return Ok(Negotiated::TooOld { min: info.protocol.min });
-        }
-        Ok(Negotiated::Version(info.protocol.max.clamp(MIN_PROTOCOL, PROTOCOL)))
-    }
-
-    pub fn set_min_protocol(&self, min: u32) -> Result<(), TransportError> {
-        let body = serde_json::json!({ "min": min }).to_string();
-        let mut res = self
-            .agent
-            .put(self.url("/min_protocol"))
-            .header("Authorization", &self.auth())
-            .header(PROTOCOL_HEADER, &self.protocol.to_string())
-            .header("Content-Type", "application/json")
-            .send(body.as_str())
-            .map_err(|e| TransportError::Offline(e.to_string()))?;
-        let status = res.status().as_u16();
-        let text = res.body_mut().read_to_string().unwrap_or_default();
         match status {
-            200 | 204 => Ok(()),
-            404 if names_no_vault(&text) => Err(TransportError::Refused("Update your sync server first.".into())),
-            _ => Err(Self::fail(status, &text)),
+            200 => {
+                let info: ServerInfo =
+                    serde_json::from_str(&body).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}")))?;
+                speaks_our_protocol(info.protocol)
+            }
+            404 => Err(TransportError::Refused(UPDATE_THE_SERVER.into())),
+            _ => Err(Self::fail(status, &body)),
         }
     }
 
@@ -408,16 +302,10 @@ impl HttpTransport {
         match status {
             401 => TransportError::Refused("the server token is wrong".into()),
             404 => TransportError::Refused("this vault isn't on the server".into()),
-            426 => {
-                let min = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v.get("min")?.as_u64()).unwrap_or(0);
-                TransportError::Refused(if min >= u64::from(HARDENED_PROTOCOL) {
-                    "This vault now needs Quire 0.13 or later on every device; update Quire.".into()
-                } else if min >= u64::from(FIRST_PROTOCOL_OF_0_9) {
-                    "This vault now needs Quire 0.9 or later on every device; update Quire.".into()
-                } else {
-                    format!("This server needs a newer Quire: {msg}")
-                })
-            }
+            426 => serde_json::from_str::<ProtocolRefused>(body)
+                .ok()
+                .and_then(|r| speaks_our_protocol(r.protocol).err())
+                .unwrap_or_else(|| TransportError::Refused(UPDATE_QUIRE.into())),
             _ => TransportError::Refused(msg),
         }
     }
@@ -426,7 +314,7 @@ impl HttpTransport {
         let mut res = agent
             .get(url)
             .header("Authorization", &self.auth())
-            .header(PROTOCOL_HEADER, &self.protocol.to_string())
+            .header(PROTOCOL_HEADER, &PROTOCOL.to_string())
             .call()
             .map_err(|e| TransportError::Offline(e.to_string()))?;
         let status = res.status().as_u16();
@@ -444,20 +332,8 @@ impl HttpTransport {
 
     pub fn create_space(&self, key: &WrappedKey) -> Result<(), TransportError> {
         let body = serde_json::to_string(&CreateSpace { space: &self.space, wrapped_key: key }).unwrap_or_default();
-        let mut res = self
-            .agent
-            .post(format!("{}/v1/spaces", self.base))
-            .header("Authorization", &self.auth())
-            .header(PROTOCOL_HEADER, &self.protocol.to_string())
-            .header("Content-Type", "application/json")
-            .send(body.as_str())
-            .map_err(|e| TransportError::Offline(e.to_string()))?;
-        let status = res.status().as_u16();
-        if status == 201 {
-            return Ok(());
-        }
-        let text = res.body_mut().read_to_string().unwrap_or_default();
-        Err(Self::fail(status, &text))
+        let (status, text) = self.send("POST", &format!("{}/v1/spaces", self.base), Some(&body))?;
+        if status == 201 { Ok(()) } else { Err(Self::fail(status, &text)) }
     }
 
     pub fn wrapped_key(&self) -> Result<WrappedKey, TransportError> {
@@ -472,23 +348,8 @@ impl HttpTransport {
 }
 
 impl Transport for HttpTransport {
-    fn sealing(&self) -> Sealing {
-        let mut min = self.min.load(Ordering::Relaxed);
-        if min == MIN_PROTOCOL_NOT_READ {
-            min = self.min_protocol().unwrap_or(PROTOCOL_BEFORE_MIN_PROTOCOL);
-        }
-        if min >= HARDENED_PROTOCOL { Sealing::Epoch } else { Sealing::Plain }
-    }
-
     fn history(&self, file: &crate::protocol::FileId) -> Result<Vec<Revision>, TransportError> {
-        let server_has_no_such_route = |why: &str| why.contains("isn't on the server") || why.contains("HTTP 404");
-        match self.get_json::<Changes>(&self.agent, &self.url(&format!("/files/{file}"))) {
-            Ok(c) => Ok(c.revisions),
-            Err(TransportError::Refused(why)) if server_has_no_such_route(&why) => {
-                Err(TransportError::Refused("this sync server is too old to show history; update it".into()))
-            }
-            Err(e) => Err(e),
-        }
+        self.get_json::<Changes>(&self.agent, &self.url(&format!("/files/{file}"))).map(|c| c.revisions)
     }
 
     fn pull(&self, after: u64) -> Result<Vec<Revision>, TransportError> {
@@ -509,18 +370,9 @@ impl Transport for HttpTransport {
     }
 
     fn push_batch(&self, revs: &[Revision]) -> BatchReply {
-        if !self.sends_batches() {
-            return BatchReply::one_by_one(self, revs);
-        }
         let mut out = BatchReply::default();
         let mut at = 0;
         while at < revs.len() {
-            if self.batches.load(Ordering::Relaxed) == BATCH_OFF {
-                let rest = BatchReply::one_by_one(self, &revs[at..]);
-                out.outcomes.extend(rest.outcomes);
-                out.error = rest.error;
-                return out;
-            }
             let (count, bytes) = self.next_batch(&revs[at..]);
             let end = at + count;
             match self.post_batch(&revs[at..end]) {
@@ -544,7 +396,15 @@ impl Transport for HttpTransport {
                     out.error = Some(TransportError::Offline("the connection was cut while sending".into()));
                     return out;
                 }
-                Ok(Sent::TooLarge | Sent::NoRoute) => self.batches.store(BATCH_OFF, Ordering::Relaxed),
+                Ok(Sent::TooLarge) => {
+                    let alone = BatchReply::one_by_one(self, &revs[at..end]);
+                    out.outcomes.extend(alone.outcomes);
+                    if alone.error.is_some() {
+                        out.error = alone.error;
+                        return out;
+                    }
+                    at = end;
+                }
                 Err(e) => {
                     out.error = Some(e);
                     return out;
@@ -566,16 +426,7 @@ impl Transport for HttpTransport {
 
     fn push(&self, rev: &Revision) -> Result<PushOutcome, TransportError> {
         let body = serde_json::to_string(rev).unwrap_or_default();
-        let mut res = self
-            .agent
-            .post(self.url("/revisions"))
-            .header("Authorization", &self.auth())
-            .header(PROTOCOL_HEADER, &self.protocol.to_string())
-            .header("Content-Type", "application/json")
-            .send(body.as_str())
-            .map_err(|e| TransportError::Offline(e.to_string()))?;
-        let status = res.status().as_u16();
-        let text = res.body_mut().with_config().limit(MAX_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
+        let (status, text) = self.send("POST", &self.url("/revisions"), Some(&body))?;
         match status {
             200 | 409 => serde_json::from_str(&text).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}"))),
             _ => Err(Self::fail(status, &text)),

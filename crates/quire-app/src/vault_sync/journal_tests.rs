@@ -9,8 +9,6 @@ use quire_sync::{Bases, DeleteMark, FileId, Print, SyncState, Tracked};
 
 use super::*;
 
-const NAME: &str = "state";
-
 struct Rng(u64);
 
 impl Rng {
@@ -60,7 +58,7 @@ fn is_pack(name: &str) -> bool {
 }
 
 fn open(root: &Path) -> Opened {
-    Journal::open(root, NAME).unwrap()
+    Journal::open(root).unwrap()
 }
 
 fn assert_texts(state: &SyncState, bases: &PackBases, texts: &BTreeMap<Print, String>) {
@@ -70,7 +68,7 @@ fn assert_texts(state: &SyncState, bases: &PackBases, texts: &BTreeMap<Print, St
 }
 
 fn dir_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let d = state_dir(root, NAME);
+    let d = state_dir(root);
     std::fs::read_dir(&d).map_or_default(|rd| {
         rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap_or_default())).collect()
     })
@@ -146,7 +144,7 @@ fn a_commit_with_nothing_new_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut o = open(dir.path());
     assert!(!o.journal.commit(&SyncState::default(), 0, &none).unwrap(), "nothing yet: no folder");
-    assert!(!state_dir(dir.path(), NAME).exists());
+    assert!(!state_dir(dir.path()).exists());
     let mut state = SyncState::default();
     state.files.insert(FileId("a".into()), tracked("A.md", "a\n", &mut o.bases));
     assert!(o.journal.commit(&state, 0, &none).unwrap());
@@ -286,18 +284,15 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
     }
     let raw_has = |root: &Path, needle: &str| {
         let raw: Vec<u8> = dir_files(root).into_iter().filter(|(n, _)| is_pack(n)).flat_map(|(_, b)| b).collect();
-        String::from_utf8_lossy(&raw).contains(needle) || pack_texts(root, NAME).iter().any(|t| t.contains(needle))
+        String::from_utf8_lossy(&raw).contains(needle) || pack_texts(root).iter().any(|t| t.contains(needle))
     };
     assert!(raw_has(dir.path(), "secret day"));
-    let aside = state_dir(dir.path(), NAME).with_file_name("state.d.unreadable");
+    let aside = state_dir(dir.path()).with_file_name("state.d.unreadable");
     std::fs::create_dir_all(&aside).unwrap();
-    std::fs::copy(state_dir(dir.path(), NAME).join("bases-000001.pack"), aside.join("bases-000001.pack")).unwrap();
-    let partial_aside = sync_dir(dir.path()).join("state-partial.d.unreadable-2");
-    std::fs::create_dir_all(&partial_aside).unwrap();
-    std::fs::copy(aside.join("bases-000001.pack"), partial_aside.join("bases-000001.pack")).unwrap();
-    let shared_aside = state_dir(dir.path(), "state-shared").with_file_name("state-shared.d.unreadable");
-    std::fs::create_dir_all(&shared_aside).unwrap();
-    std::fs::copy(aside.join("bases-000001.pack"), shared_aside.join("bases-000001.pack")).unwrap();
+    std::fs::copy(state_dir(dir.path()).join("bases-000001.pack"), aside.join("bases-000001.pack")).unwrap();
+    let second_aside = state_dir(dir.path()).with_file_name("state.d.unreadable-2");
+    std::fs::create_dir_all(&second_aside).unwrap();
+    std::fs::copy(aside.join("bases-000001.pack"), second_aside.join("bases-000001.pack")).unwrap();
     state.cursor += 1;
     o.journal.commit(&state, 0, &none).unwrap();
     assert!(aside.join("bases-000001.pack").exists());
@@ -312,12 +307,9 @@ fn a_purged_text_leaves_every_pack_in_the_same_commit() {
         .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert!(!record.contains(&secret.to_hex()), "the locked note's print is in no checkpoint or journal");
-    assert!(!partial_aside.join("bases-000001.pack").exists() && !shared_aside.join("bases-000001.pack").exists(), "every record's leftovers");
+    assert!(!second_aside.join("bases-000001.pack").exists(), "every copy kept aside");
     assert!(!raw_has(dir.path(), "secret day"), "no version of the locked note's text in any pack");
-    assert!(
-        !state_dir(dir.path(), NAME).with_file_name("state.d.unreadable").join("bases-000001.pack").exists(),
-        "nor in a record kept aside"
-    );
+    assert!(!state_dir(dir.path()).with_file_name("state.d.unreadable").join("bases-000001.pack").exists(), "nor in a record kept aside");
     for i in 0..5 {
         assert_eq!(o.bases.get(&Print::of(&format!("plain {i} 3\n"))).unwrap().as_deref(), Some(format!("plain {i} 3\n").as_str()));
     }
@@ -340,7 +332,7 @@ fn committed_record(root: &Path) -> (SyncState, BTreeMap<Print, String>) {
 }
 
 fn only(root: &Path, prefix: &str) -> PathBuf {
-    let d = state_dir(root, NAME);
+    let d = state_dir(root);
     let mut v: Vec<_> = std::fs::read_dir(&d)
         .unwrap()
         .flatten()
@@ -360,12 +352,12 @@ fn a_record_that_cant_be_read_now_is_an_error_and_nothing_changes() {
     std::fs::remove_file(&ck).unwrap();
     std::fs::create_dir_all(&ck).unwrap();
     let before = dir_files(dir.path());
-    let e = Journal::open(dir.path(), NAME).unwrap_err();
+    let e = Journal::open(dir.path()).unwrap_err();
     assert!(e.contains("Couldn't read what sync did last"), "{e}");
     assert_eq!(dir_files(dir.path()), before, "nothing tidied or moved");
     std::fs::remove_dir(&ck).unwrap();
     std::fs::write(&ck, bytes).unwrap();
-    assert!(Journal::open(dir.path(), NAME).is_ok());
+    assert!(Journal::open(dir.path()).is_ok());
 }
 
 #[test]
@@ -394,12 +386,12 @@ fn a_damaged_newest_checkpoint_falls_back_to_the_one_before() {
     let ck = only(dir.path(), "checkpoint-");
     let n: u32 = numbered(&ck.file_name().unwrap().to_string_lossy(), "checkpoint-", ".json").unwrap();
     let good = std::fs::read(&ck).unwrap();
-    let newer = state_dir(dir.path(), NAME).join(checkpoint_name(n + 1));
+    let newer = state_dir(dir.path()).join(checkpoint_name(n + 1));
     std::fs::write(&newer, &good[..good.len() - 9]).unwrap();
     let o = open(dir.path());
     assert_eq!(o.state, state);
     assert!(o.notices.iter().any(|m| m.contains("Part of sync's record")), "{:?}", o.notices);
-    assert!(state_dir(dir.path(), NAME).join(format!("{}.unreadable", checkpoint_name(n + 1))).exists());
+    assert!(state_dir(dir.path()).join(format!("{}.unreadable", checkpoint_name(n + 1))).exists());
     assert_texts(&o.state, &o.bases, &texts);
 }
 
@@ -412,7 +404,7 @@ fn a_torn_journal_tail_is_cut_silently() {
     f.write_all(b"{\"h\":\"00").unwrap();
     drop(f);
     let len = std::fs::metadata(&j).unwrap().len();
-    let looked = peek(dir.path(), NAME);
+    let looked = peek(dir.path());
     assert_eq!(looked, state);
     assert_eq!(std::fs::metadata(&j).unwrap().len(), len, "a look changes nothing");
     let o = open(dir.path());
@@ -437,10 +429,7 @@ fn a_bad_journal_line_before_good_ones_stops_there_and_is_said() {
     assert!(o.state.files.len() < 6 && !o.state.files.is_empty(), "{}", o.state.files.len());
     assert!(o.notices.iter().any(|m| m.contains("Part of sync's record")), "{:?}", o.notices);
     assert!(
-        std::fs::read_dir(state_dir(dir.path(), NAME))
-            .unwrap()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().ends_with(".jsonl.unreadable"))
+        std::fs::read_dir(state_dir(dir.path())).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".jsonl.unreadable"))
     );
     let state = o.state.clone();
     drop(o);
@@ -484,7 +473,7 @@ fn a_record_from_a_newer_quire_is_an_error_not_a_fresh_start() {
     let ck = only(dir.path(), "checkpoint-");
     let text = std::fs::read_to_string(&ck).unwrap().replacen("{\"format\":1,", "{\"format\":2,", 1);
     std::fs::write(&ck, text).unwrap();
-    let e = Journal::open(dir.path(), NAME).unwrap_err();
+    let e = Journal::open(dir.path()).unwrap_err();
     assert!(e.contains("newer Quire"), "{e}");
 }
 
@@ -492,7 +481,7 @@ fn a_record_from_a_newer_quire_is_an_error_not_a_fresh_start() {
 fn leftovers_are_tidied_only_after_the_record_is_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let (state, texts) = committed_record(dir.path());
-    let d = state_dir(dir.path(), NAME);
+    let d = state_dir(dir.path());
     let pack = only(dir.path(), "bases-");
     let len = std::fs::metadata(&pack).unwrap().len();
     OpenOptions::new().append(true).open(&pack).unwrap().write_all(b"half a record").unwrap();
@@ -506,15 +495,13 @@ fn leftovers_are_tidied_only_after_the_record_is_accepted() {
 }
 
 #[test]
-fn records_move_with_the_selection_and_go_with_sync() {
+fn a_removed_record_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     committed_record(dir.path());
-    rename_record(dir.path(), NAME, "state-partial").unwrap();
-    assert!(!state_dir(dir.path(), NAME).exists() && state_dir(dir.path(), "state-partial").exists());
-    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
-    assert!(exists(dir.path(), "state-partial"));
-    remove(dir.path(), "state-partial").unwrap();
-    assert!(!exists(dir.path(), "state-partial"));
+    assert_eq!(peek(dir.path()).files.len(), 6);
+    remove(dir.path()).unwrap();
+    assert!(!state_dir(dir.path()).exists());
+    assert_eq!(peek(dir.path()), SyncState::default());
 }
 
 #[test]
@@ -522,7 +509,7 @@ fn a_pack_whose_delete_failed_is_deleted_at_the_next_commit() {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, _) = committed_record(dir.path());
     let mut o = open(dir.path());
-    let left = state_dir(dir.path(), NAME).join(pack_name(90));
+    let left = state_dir(dir.path()).join(pack_name(90));
     std::fs::write(&left, b"compacted, then its delete failed").unwrap();
     o.journal.packs_to_delete.insert(90);
     state.cursor += 1;
@@ -549,18 +536,4 @@ fn a_write_that_wrote_nothing_keeps_its_pack() {
     drop(o);
     let o = open(dir.path());
     assert_eq!(o.bases.get(&Print::of("b\n")).unwrap().as_deref(), Some("b\n"));
-}
-
-#[test]
-fn a_record_is_renamed_over_one_left_under_the_new_name() {
-    let dir = tempfile::tempdir().unwrap();
-    committed_record(dir.path());
-    let stale = state_dir(dir.path(), "state-partial");
-    std::fs::create_dir_all(&stale).unwrap();
-    std::fs::write(stale.join(checkpoint_name(4)), b"an old record").unwrap();
-    rename_record(dir.path(), NAME, "state-partial").unwrap();
-    assert!(!state_dir(dir.path(), NAME).exists());
-    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
-    rename_record(dir.path(), NAME, "state-partial").unwrap();
-    assert_eq!(peek(dir.path(), "state-partial").files.len(), 6);
 }

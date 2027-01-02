@@ -49,7 +49,7 @@ impl SettingsState {
             sync.mode = SyncMode::Join;
             all.push((name, Self { tab: SettingsTab::Sync, force_tab: true, sync, ..Default::default() }));
         }
-        for step in 0..3 {
+        for step in 0..2 {
             let sync = SyncForm { devices: DevicesPanel::sample(step), ..Default::default() };
             all.push(("settings: sync devices", Self { tab: SettingsTab::Sync, force_tab: true, sync, ..Default::default() }));
         }

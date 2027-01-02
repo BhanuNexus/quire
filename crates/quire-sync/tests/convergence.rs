@@ -339,6 +339,9 @@ impl<F: FnMut()> quire_sync::Transport for Racing<'_, F> {
         }
         self.inner.push(rev)
     }
+    fn history(&self, file: &quire_sync::FileId) -> Result<Vec<quire_sync::Revision>, quire_sync::TransportError> {
+        self.inner.history(file)
+    }
 }
 
 #[test]

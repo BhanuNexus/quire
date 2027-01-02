@@ -8,13 +8,13 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const SEALED_V1: u8 = 1;
-pub const SEALED_V2: u8 = 2;
+const BOX_VERSION: u8 = 1;
+const REVISION_VERSION: u8 = 2;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const VERSION_LEN: usize = 1;
 const EPOCH_LEN: usize = size_of::<u32>();
-const SEALED_V2_HEADER_LEN: usize = VERSION_LEN + EPOCH_LEN;
+const REVISION_HEADER_LEN: usize = VERSION_LEN + EPOCH_LEN;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CryptoError {
@@ -32,8 +32,6 @@ pub enum CryptoError {
     NoRandomness,
     #[error("this device doesn't have the vault's key {0} (it changed when a device was removed)")]
     UnknownEpoch(u32),
-    #[error("the vault's sync format was lowered in the storage; sync stopped so nothing is sealed with an old key")]
-    Downgraded,
 }
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
@@ -98,24 +96,15 @@ impl Keys {
         open_with(&self.content, sealed, aad).map_err(without_a_passphrase)
     }
 
-    pub fn seal_epoch(&self, epoch: u32, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let sealed_v1 = seal_with(&self.content, plain, aad)?;
-        let mut out = Vec::with_capacity(sealed_v1.len() + EPOCH_LEN);
-        out.push(SEALED_V2);
+    pub(crate) fn seal_revision(&self, epoch: u32, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let mut out = vec![REVISION_VERSION];
         out.extend_from_slice(&epoch.to_le_bytes());
-        out.extend_from_slice(&sealed_v1[VERSION_LEN..]);
-        Ok(out)
+        seal_onto(out, &self.content, plain, aad)
     }
 
-    pub fn open_epoch(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let rest = sealed.get(SEALED_V2_HEADER_LEN..).ok_or(CryptoError::Truncated)?;
-        if sealed.first() != Some(&SEALED_V2) {
-            return Err(CryptoError::UnknownVersion(sealed.first().copied().unwrap_or(0)));
-        }
-        let mut sealed_v1 = Vec::with_capacity(VERSION_LEN + rest.len());
-        sealed_v1.push(SEALED_V1);
-        sealed_v1.extend_from_slice(rest);
-        self.open(&sealed_v1, aad)
+    pub(crate) fn open_revision(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let after_header = sealed.get(REVISION_HEADER_LEN..).ok_or(CryptoError::Truncated)?;
+        open_nonce_and_text(&self.content, after_header, aad).map_err(without_a_passphrase)
     }
 
     pub fn mac(&self, purpose: &str, data: &[u8]) -> [u8; 32] {
@@ -155,12 +144,12 @@ pub(crate) fn derive32(salt: HkdfSalt, ikm: &[u8], info: &[u8]) -> [u8; 32] {
     out
 }
 
-pub fn sealed_epoch(sealed: &[u8]) -> Option<u32> {
-    match *sealed.first()? {
-        SEALED_V1 => Some(0),
-        SEALED_V2 => Some(u32::from_le_bytes(sealed.get(VERSION_LEN..SEALED_V2_HEADER_LEN)?.try_into().ok()?)),
-        _ => None,
+pub fn sealed_epoch(sealed: &[u8]) -> Result<u32, CryptoError> {
+    let (&version, rest) = sealed.split_first().ok_or(CryptoError::Truncated)?;
+    if version != REVISION_VERSION {
+        return Err(CryptoError::UnknownVersion(version));
     }
+    rest.first_chunk().map(|epoch| u32::from_le_bytes(*epoch)).ok_or(CryptoError::Truncated)
 }
 
 pub(crate) fn without_a_passphrase(e: CryptoError) -> CryptoError {
@@ -168,11 +157,14 @@ pub(crate) fn without_a_passphrase(e: CryptoError) -> CryptoError {
 }
 
 pub(crate) fn seal_with(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    seal_onto(vec![BOX_VERSION], key, plain, aad)
+}
+
+fn seal_onto(mut out: Vec<u8>, key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let nonce: [u8; NONCE_LEN] = random_bytes()?;
     let cipher = XChaCha20Poly1305::new(key.into());
     let ct = cipher.encrypt(&XNonce::from(nonce), Payload { msg: plain, aad }).map_err(|AeadError| CryptoError::Tampered)?;
-    let mut out = Vec::with_capacity(VERSION_LEN + NONCE_LEN + ct.len());
-    out.push(SEALED_V1);
+    out.reserve_exact(NONCE_LEN + ct.len());
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     Ok(out)
@@ -180,9 +172,13 @@ pub(crate) fn seal_with(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<
 
 pub(crate) fn open_with(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let (&version, rest) = sealed.split_first().ok_or(CryptoError::Truncated)?;
-    if version != SEALED_V1 {
+    if version != BOX_VERSION {
         return Err(CryptoError::UnknownVersion(version));
     }
+    open_nonce_and_text(key, rest, aad)
+}
+
+fn open_nonce_and_text(key: &[u8; 32], rest: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if rest.len() < NONCE_LEN + TAG_LEN {
         return Err(CryptoError::Truncated);
     }
@@ -358,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_first_format_sealed_still_opens() {
+    fn what_is_sealed_today_opens_tomorrow() {
         let k = VaultKey::from_bytes([42; 32]);
         let sealed =
             unhex("01a5cb39c65a5e507654a7bf1ad0188f2139bdd04507ba67671d9d47e2b7ab3c8c96007bad38dfb84e01651ec04d160ac31772e963ac").unwrap();

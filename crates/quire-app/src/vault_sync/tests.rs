@@ -162,8 +162,8 @@ fn setup_result_for_another_vault_is_not_applied() {
     let done = run_setup(&mut a);
     assert!(done.is_empty(), "nothing for the dialog: {done:?}");
     assert!(a.sync.config.is_none(), "sync not started on the vault now open");
-    assert!(SyncConfig::load(&vb).is_none());
-    assert!(SyncConfig::load(&va).is_some(), "the first vault was set up on disk");
+    assert_eq!(SyncConfig::load(&vb), Ok(None));
+    assert!(SyncConfig::required(&va).is_ok(), "the first vault was set up on disk");
     assert!(a.notices(Duration::from_mins(10)).any(|n| n.text.contains("another vault is open")));
 }
 
@@ -247,7 +247,7 @@ fn a_headless_device_and_the_app_converge() {
     wait_both(&mut a, &b, "the marker to reach the app", || va.join("Marker.md").exists());
     assert!(!va.join(".quire/shared/agent").exists() && !vb.join(".quire/shared/agent").exists());
     assert_eq!(a.agent_store().unwrap().proposals(&quire_agent::ProposalFilter::pending()), []);
-    let summary = sync_summary_at(&vb).unwrap();
+    let summary = sync_summary_at(&vb).unwrap().unwrap();
     assert_eq!((summary.config.device_name.as_str(), summary.has_secrets), ("server", true));
     assert!(summary.last.is_some_and(|l| l.state == "synced" || l.state == "syncing"));
     b.stop_and_wait();
@@ -316,8 +316,7 @@ fn s3_and_webdav_vaults_sync_end_to_end() {
         for secret in ["SK/+", "\"pw\"", "correct horse"] {
             assert!(!cfg_text.contains(secret), "{cfg_text}");
         }
-        assert!(cfg_text.contains("remote_device") && !cfg_text.contains("\"device\""), "{cfg_text}");
-        let summary = sync_summary_at(&va).unwrap();
+        let summary = sync_summary_at(&va).unwrap().unwrap();
         assert!(summary.has_secrets);
         assert!(summary.config.transport_label().contains("S3 bucket notes/q") || summary.config.transport_label().contains("WebDAV"));
         srv.state.expired.store(true, Ordering::Relaxed);
@@ -358,7 +357,7 @@ fn a_vault_moves_from_a_folder_to_webdav() {
     std::fs::write(va.join("Late.md"), "written just before the move\n").unwrap();
     let (_rk, last) = sync_move_at(&va, &dav, "another passphrase", false).unwrap();
     assert!(last.is_none());
-    assert!(SyncConfig::load(&va).unwrap().transport_label().starts_with("WebDAV"));
+    assert!(SyncConfig::required(&va).unwrap().transport_label().starts_with("WebDAV"));
     sync_once_at(&va).unwrap();
     sync_stop_at(&vb).unwrap();
     let new_space = sync_list(&dav).unwrap().remove(0).space;
@@ -381,10 +380,10 @@ fn a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it() {
     let folder = SyncTarget::Folder(shared);
     sync_create_at(&va, &folder, "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    let before = SyncConfig::load(&va).unwrap();
+    let before = SyncConfig::required(&va).unwrap();
     srv.state.puts_left.store(2, Ordering::Relaxed);
     assert!(sync_move_at(&va, &dav, "another passphrase", false).is_err());
-    let after = SyncConfig::load(&va).unwrap();
+    let after = SyncConfig::required(&va).unwrap();
     assert_eq!((&after.space, after.transport_label()), (&before.space, before.transport_label()));
     std::fs::write(va.join("Still.md"), "still syncing\n").unwrap();
     sync_once_at(&va).unwrap();
@@ -396,11 +395,11 @@ fn a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it() {
     let to = SyncTarget::Folder(other);
     let e = sync_move_at(&va, &to, "third passphrase", false).unwrap_err();
     assert!(e.contains("change(s) made here haven't reached WebDAV"), "{e}");
-    assert!(SyncConfig::load(&va).unwrap().transport_label().starts_with("WebDAV"));
+    assert!(SyncConfig::required(&va).unwrap().transport_label().starts_with("WebDAV"));
     let (_rk, last) = sync_move_at(&va, &to, "third passphrase", true).unwrap();
     assert!(last.is_some());
     sync_once_at(&va).unwrap();
-    assert!(SyncConfig::load(&va).unwrap().transport_label().starts_with("folder"));
+    assert!(SyncConfig::required(&va).unwrap().transport_label().starts_with("folder"));
 }
 
 #[test]
@@ -462,7 +461,7 @@ fn one_sync_process_per_vault_and_device() {
     assert!(once.contains(ALREADY_SYNCING), "{once}");
     let scope = sync_set_selection_at(&va, &Selection::new(&["Work".into()], &[]).unwrap()).unwrap_err();
     assert!(scope.contains(ALREADY_SYNCING) && scope.contains("Stop it first"), "{scope}");
-    assert!(SyncConfig::load(&va).unwrap().selection().is_everything(), "nothing changed");
+    assert!(SyncConfig::required(&va).unwrap().selection().is_everything(), "nothing changed");
 
     let second = SyncWorker::start_headless(&va, Duration::from_mins(1)).unwrap();
     let start = Instant::now();
@@ -483,39 +482,6 @@ fn one_sync_process_per_vault_and_device() {
     sync_once_at(&va).unwrap();
     assert!(sync_dir(&va).join("lock").exists());
     drop(lock_sync(&va).unwrap());
-}
-
-#[test]
-fn a_selective_config_is_off_limits_to_0_9() {
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only parsed")]
-    struct Config09 {
-        space: SpaceId,
-        device: DeviceId,
-        device_name: String,
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let mut cfg = SyncConfig {
-        server: String::new(),
-        folder: Some(dir.path().join("f")),
-        space: SpaceId::random().unwrap(),
-        device: DeviceId::random().unwrap(),
-        device_name: "server".into(),
-        shared_state: false,
-        only: vec!["Work/".into()],
-        exclude: Vec::new(),
-        remote: None,
-    };
-    cfg.save(dir.path()).unwrap();
-    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(sync_dir(dir.path()).join("config.json")).unwrap()).unwrap();
-    assert!(raw.get("device").is_none() && raw.get(PARTIAL_DEVICE).is_some());
-    assert!(serde_json::from_value::<Config09>(raw).is_err(), "0.9 can't load it");
-    assert_eq!(SyncConfig::load(dir.path()), Some(cfg.clone()));
-    cfg.only.clear();
-    cfg.save(dir.path()).unwrap();
-    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(sync_dir(dir.path()).join("config.json")).unwrap()).unwrap();
-    assert!(serde_json::from_value::<Config09>(raw).is_ok(), "everything again: 0.9 syncs it as before");
-    assert_eq!(SyncConfig::load(dir.path()), Some(cfg));
 }
 
 #[test]
@@ -575,13 +541,11 @@ fn a_selective_device_never_deletes_what_it_doesnt_hold() {
     }
     assert_eq!(files(&va), ["Inbox.md", "Journal/Today.md", "Work/Plan.md"], "nothing deleted on the app's side");
     assert_eq!(std::fs::read_to_string(va.join("Journal/Today.md")).unwrap(), "private day, later\n");
-    let s = sync_summary_at(&vb).unwrap();
+    let s = sync_summary_at(&vb).unwrap().unwrap();
     assert_eq!((s.tracked, s.outside), (3, 2));
-    assert!(sync_dir(&vb).join("state-partial.d").exists() && !sync_dir(&vb).join("state.d").exists());
     sync_set_selection_at(&vb, &Selection::default()).unwrap();
     sync_once_at(&vb).unwrap();
     assert!(vb.join("Journal/Today.md").exists() && vb.join("Inbox.md").exists());
-    assert!(sync_dir(&vb).join("state.d").exists() && !sync_dir(&vb).join("state-partial.d").exists());
     assert_eq!(std::fs::read_to_string(va.join("Work/Plan.md")).unwrap(), "plan\n");
 }
 
@@ -640,13 +604,13 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
     notes.extend((0..15).map(|i| (format!("Notes/{i:02}.md"), format!("note {i}\n"))));
     let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let mut p = Pair::new(&refs);
-    let mut opened = journal::Journal::open(&p.va, "state").unwrap();
+    let mut opened = journal::Journal::open(&p.va).unwrap();
     for pr in journal::live_prints(&p.ea.state) {
         let text = p.ea.bases().get(&pr).unwrap().unwrap();
         quire_sync::Bases::put(&mut opened.bases, pr, &text).unwrap();
     }
     opened.journal.commit(&p.ea.state, 0, &|_: &str| false).unwrap();
-    let in_packs = |p: &Pair| journal::pack_texts(&p.va, "state").iter().any(|t| t.contains("secret day"));
+    let in_packs = |p: &Pair| journal::pack_texts(&p.va).iter().any(|t| t.contains("secret day"));
     assert!(in_packs(&p));
     let va = Vault::open_local(&p.va).unwrap();
     quire_vault::lock::lock_folder(&va, "Journal", Some("a passphrase for the test"), quire_vault::lock::Kdf::TEST, 1).unwrap();
@@ -686,13 +650,12 @@ fn locking_most_of_a_vault_syncs_and_leaves_no_plain_text() {
 }
 
 #[test]
-fn pruning_review_history_never_stops_the_settings_lane() {
+fn pruning_review_history_never_stops_settings_sync() {
     let dir = tempfile::tempdir().unwrap();
     let root = folder::sync_root(&dir.path().join("Dropbox"));
     let space = SpaceId::random().unwrap();
     let key = VaultKey::generate().unwrap();
     folder::create_space(&root, &space, &WrappedKey::wrap(&key, "pw", KDF).unwrap()).unwrap();
-    folder::open_lane(&root, &space, folder::SHARED_LANE).unwrap();
     let (va, vb) = (dir.path().join("A"), dir.path().join("B"));
     std::fs::create_dir_all(va.join(".quire/shared/agent/proposals/me")).unwrap();
     std::fs::create_dir_all(&vb).unwrap();
@@ -701,12 +664,12 @@ fn pruning_review_history_never_stops_the_settings_lane() {
     }
     std::fs::write(va.join(".quire/shared/vault.toml"), "format = 1\n").unwrap();
     let (da, db) = (DeviceId::random().unwrap(), DeviceId::random().unwrap());
-    let lane = |d: &DeviceId| FolderTransport::lane(&root, &space, d.clone(), None, folder::SHARED_LANE);
-    let (ta, tb) = (lane(&da), lane(&db));
+    let transport = |d: &DeviceId| FolderTransport::new(&root, &space, d.clone(), None);
+    let (ta, tb) = (transport(&da), transport(&db));
     let mut ea = Engine::new(space.clone(), da, "a", key.keys(), SyncState::default());
     let mut eb = Engine::new(space.clone(), db, "b", key.keys(), SyncState::default());
     let pass = |e: &mut Engine, v: &Path, t: &FolderTransport| {
-        let mut st = VaultStore::new(Vault::open_local(v).unwrap()).shared_only();
+        let mut st = VaultStore::new(Vault::open_local(v).unwrap()).with_settings(SettingsSync::On);
         begin_pass(&mut st).unwrap();
         e.sync(&mut st, t, "2026-11-16")
     };
@@ -811,9 +774,12 @@ fn block(root: &Path, name: &str) -> PathBuf {
     p
 }
 
-fn block_record(root: &Path, name: &str) -> PathBuf {
+fn block_record(root: &Path) -> PathBuf {
     std::fs::create_dir_all(sync_dir(root)).unwrap();
-    let path = sync_dir(root).join(format!("{name}.d"));
+    let path = sync_dir(root).join("state.d");
+    if path.exists() {
+        std::fs::remove_dir_all(&path).unwrap();
+    }
     std::fs::write(&path, "a file where the record's folder goes").unwrap();
     path
 }
@@ -837,44 +803,39 @@ fn held_deletes_that_cant_be_listed_say_so() {
 }
 
 #[test]
-fn sync_keys_and_levels_that_cant_be_saved_are_told() {
+fn sync_keys_that_cant_be_saved_are_told() {
     let (_dir, va, _, target) = setup_dirs();
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
-    for name in ["hardening.json", "peers.json"] {
-        let file = sync_dir(&va).join(name);
-        if file.exists() {
-            std::fs::remove_file(&file).unwrap();
-        }
-        block(&va, name);
-        let err = sync_once_at(&va).unwrap_err();
-        assert!(err.contains("Couldn't save what sync did"), "{name}: {err}");
-        std::fs::remove_dir_all(&file).unwrap();
-        sync_once_at(&va).unwrap();
-        assert!(file.is_file(), "{name}");
-    }
+    let blocked = block(&va, "peers.json");
+    let err = sync_once_at(&va).unwrap_err();
+    assert!(err.contains("Couldn't save what sync did"), "{err}");
+    std::fs::remove_dir_all(&blocked).unwrap();
+    sync_once_at(&va).unwrap();
+    assert!(blocked.is_file());
 }
 
 #[test]
 fn sync_is_not_stopped_or_set_up_over_a_record_it_cant_remove() {
     let (_dir, va, vb, target) = setup_dirs();
     std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
-    let blocked = block_record(&va, "state-partial");
+    let blocked = block_record(&va);
     assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
-    assert!(SyncConfig::load(&va).is_none());
+    assert_eq!(SyncConfig::load(&va), Ok(None));
     std::fs::remove_file(&blocked).unwrap();
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    let cfg = SyncConfig::load(&va).unwrap();
-    block_record(&vb, "state");
+    let cfg = SyncConfig::required(&va).unwrap();
+    block_record(&vb);
     assert!(sync_join_at(&vb, &target, &cfg.space, "correct horse battery", "phone", &Selection::default()).is_err());
-    assert!(SyncConfig::load(&vb).is_none());
+    assert_eq!(SyncConfig::load(&vb), Ok(None));
 
     let mut a = Workspace::new(crate::Settings::default());
     a.open_vault(&va).unwrap();
     a.start_sync();
-    block_record(&va, "state-partial");
+    wait_for(&mut [&mut a], "the first pass", |w| matches!(w[0].sync.status, SyncStatus::Synced(_)));
+    block_record(&va);
     assert!(a.stop_sync().unwrap_err().starts_with("Sync is off on this device"));
-    assert!(a.sync.config.is_none() && SyncConfig::load(&va).is_none());
+    assert!(a.sync.config.is_none() && SyncConfig::load(&va) == Ok(None));
     assert!(secrets::store().get(&key_name(&cfg.space)).is_none());
     assert!(sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).is_err());
     std::fs::remove_file(&blocked).unwrap();
@@ -889,7 +850,7 @@ fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
     }
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
     sync_once_at(&va).unwrap();
-    let space = SyncConfig::load(&va).unwrap().space;
+    let space = SyncConfig::required(&va).unwrap().space;
     let (config, aside) = (sync_dir(&va).join("config.json"), sync_dir(&va).join("aside.json"));
     let stop = || sync_stop_at(&va);
     let join = || sync_join_at(&va, &target, &space, "correct horse battery", "laptop", &Selection::default());
@@ -906,9 +867,9 @@ fn notes_deleted_before_a_failed_stop_or_join_stay_deleted() {
     fails_and_keeps_deleted(&stop, "Old.md");
     fails_and_keeps_deleted(&join, "Older.md");
 
-    let blocked = block_record(&va, "state-partial");
+    let blocked = block_record(&va);
     assert!(join().unwrap_err().starts_with("Sync is off on this device"));
-    assert!(SyncConfig::load(&va).is_none());
+    assert_eq!(SyncConfig::load(&va), Ok(None));
     std::fs::remove_file(&blocked).unwrap();
 }
 
@@ -919,7 +880,6 @@ fn deleting_the_shared_settings_asks_first() {
     let space = SpaceId::random().unwrap();
     let key = VaultKey::generate().unwrap();
     folder::create_space(&root, &space, &WrappedKey::wrap(&key, "pw", KDF).unwrap()).unwrap();
-    folder::open_lane(&root, &space, folder::SHARED_LANE).unwrap();
     let (va, vb) = (dir.path().join("A"), dir.path().join("B"));
     std::fs::create_dir_all(va.join(".quire/shared/srs")).unwrap();
     std::fs::create_dir_all(va.join(".quire/shared/agent/proposals/me")).unwrap();
@@ -930,12 +890,12 @@ fn deleting_the_shared_settings_asks_first() {
         std::fs::write(va.join(".quire/shared").join(p), t).unwrap();
     }
     let (da, db) = (DeviceId::random().unwrap(), DeviceId::random().unwrap());
-    let lane = |d: &DeviceId| FolderTransport::lane(&root, &space, d.clone(), None, folder::SHARED_LANE);
-    let (ta, tb) = (lane(&da), lane(&db));
+    let transport = |d: &DeviceId| FolderTransport::new(&root, &space, d.clone(), None);
+    let (ta, tb) = (transport(&da), transport(&db));
     let mut ea = Engine::new(space.clone(), da, "a", key.keys(), SyncState::default());
     let mut eb = Engine::new(space.clone(), db, "b", key.keys(), SyncState::default());
     let pass = |e: &mut Engine, v: &Path, t: &FolderTransport| {
-        let mut st = VaultStore::new(Vault::open_local(v).unwrap()).shared_only();
+        let mut st = VaultStore::new(Vault::open_local(v).unwrap()).with_settings(SettingsSync::On);
         begin_pass(&mut st).unwrap();
         e.sync(&mut st, t, "2026-11-16")
     };
@@ -959,16 +919,16 @@ fn a_record_that_is_no_folder_is_an_error_and_a_saved_one_leaves_no_temporary_fi
     use super::journal::Journal;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(sync_dir(dir.path())).unwrap();
-    let mut o = Journal::open(dir.path(), "state").unwrap();
+    let mut o = Journal::open(dir.path()).unwrap();
     assert_eq!((&o.state, o.notices.len()), (&SyncState::default(), 0));
     let s = SyncState { cursor: 7, ..SyncState::default() };
     assert!(o.journal.commit(&s, 0, &|_: &str| false).unwrap());
-    assert_eq!(Journal::open(dir.path(), "state").unwrap().state.cursor, 7);
+    assert_eq!(Journal::open(dir.path()).unwrap().state.cursor, 7);
     let d = sync_dir(dir.path()).join("state.d");
     assert!(!std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::write(&d, b"x").unwrap();
-    assert!(Journal::open(dir.path(), "state").is_err());
+    assert!(Journal::open(dir.path()).is_err());
 }
 
 #[test]
@@ -1145,16 +1105,59 @@ fn a_sync_folder_must_be_outside_the_vault_and_vice_versa() {
 }
 
 #[test]
-fn a_0_5_config_still_loads_and_folder_configs_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
+fn a_config_of_an_older_quire_is_refused_and_sync_can_be_set_up_again_over_it() {
+    let (_dir, va, _, target) = setup_dirs();
+    std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
+    std::fs::create_dir_all(sync_dir(&va)).unwrap();
+    let config = sync_dir(&va).join("config.json");
     let old = r#"{"server":"https://s.example.com","space":"ab","device":"cd","device_name":"laptop"}"#;
-    std::fs::create_dir_all(sync_dir(dir.path())).unwrap();
-    std::fs::write(sync_dir(dir.path()).join("config.json"), old).unwrap();
-    let cfg = SyncConfig::load(dir.path()).unwrap();
-    assert_eq!((cfg.server.as_str(), cfg.folder.as_ref()), ("https://s.example.com", None));
-    let cfg = SyncConfig { server: String::new(), folder: Some(dir.path().join("Dropbox/Quire Sync")), ..cfg };
-    cfg.save(dir.path()).unwrap();
-    assert_eq!(SyncConfig::load(dir.path()), Some(cfg));
+    std::fs::write(&config, old).unwrap();
+    secrets::store().set(&key_name(&SpaceId("ab".into())), "an old key").unwrap();
+    assert_eq!(SyncConfig::load(&va), Err(UnreadableConfig::Older));
+    for refused in [sync_once_at(&va).unwrap_err(), sync_summary_at(&va).unwrap_err(), sync_share_at(&va, true).unwrap_err()] {
+        assert!(refused.contains("Set sync up again") && refused.contains("Your notes stay as they are"), "{refused}");
+    }
+    let mut a = Workspace::new(crate::Settings::default());
+    a.open_vault(&va).unwrap();
+    a.start_sync();
+    assert!(matches!(&a.sync.status, SyncStatus::Error(why) if why.contains("Set sync up again")), "{:?}", a.sync.status);
+    assert!(a.sync.worker.is_none());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), old, "left as it is");
+    a.stop_sync().unwrap();
+    assert!(!config.exists() && secrets::store().get(&key_name(&SpaceId("ab".into()))).is_none());
+    std::fs::write(&config, old).unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    assert_eq!(sync_once_at(&va).unwrap().pushed, 1);
+    assert_eq!(std::fs::read_to_string(va.join("Plan.md")).unwrap(), "# Plan\n");
+}
+
+#[test]
+fn a_config_of_a_newer_quire_is_never_replaced() {
+    let (_dir, va, vb, target) = setup_dirs();
+    sync_create_at(&vb, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    let space = SyncConfig::required(&vb).unwrap().space;
+    std::fs::create_dir_all(sync_dir(&va)).unwrap();
+    let config = sync_dir(&va).join("config.json");
+    std::fs::write(&config, r#"{"format":99,"vault":"ab"}"#).unwrap();
+    let refusals = [
+        sync_once_at(&va).unwrap_err(),
+        sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap_err(),
+        sync_join_at(&va, &target, &space, "correct horse battery", "laptop", &Selection::default()).unwrap_err(),
+        sync_set_selection_at(&va, &Selection::default()).unwrap_err(),
+    ];
+    for refused in refusals {
+        assert!(refused.contains("update Quire"), "{refused}");
+    }
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), r#"{"format":99,"vault":"ab"}"#);
+}
+
+#[test]
+fn a_damaged_config_is_an_error_not_sync_turned_off() {
+    let (_dir, va, _, target) = setup_dirs();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    std::fs::write(sync_dir(&va).join("config.json"), "{\"format\": 1,").unwrap();
+    assert!(matches!(SyncConfig::load(&va), Err(UnreadableConfig::Damaged(_))));
+    assert!(sync_once_at(&va).unwrap_err().contains("can't read how sync is set up"));
 }
 
 #[test]
@@ -1166,15 +1169,17 @@ fn config_round_trips() {
         space: SpaceId::random().unwrap(),
         device: DeviceId::random().unwrap(),
         device_name: "laptop".into(),
-        shared_state: false,
+        shared_state: SettingsSync::default(),
         only: Vec::new(),
         exclude: Vec::new(),
         remote: None,
     };
     cfg.save(dir.path()).unwrap();
-    assert!(!std::fs::read_to_string(sync_dir(dir.path()).join("config.json")).unwrap().contains("shared_state"), "unchanged for 0.8");
-    assert_eq!(SyncConfig::load(dir.path()).as_ref(), Some(&cfg));
-    assert_eq!(load_state(dir.path(), &cfg), SyncState::default());
+    assert_eq!(SyncConfig::load(dir.path()), Ok(Some(cfg.clone())));
+    let folder = Some(dir.path().join("Dropbox/Quire Sync"));
+    let selective = SyncConfig { server: String::new(), folder, only: vec!["Work/".into()], shared_state: SettingsSync::Off, ..cfg };
+    selective.save(dir.path()).unwrap();
+    assert_eq!(SyncConfig::load(dir.path()), Ok(Some(selective)));
 }
 
 #[test]
@@ -1188,7 +1193,7 @@ fn vault_settings_sync_only_when_turned_on() {
     let mut off = VaultStore::new(vault.clone());
     begin_pass(&mut off).unwrap();
     assert_eq!(off.list().unwrap(), vec!["A.md".to_string()], "never .quire/ by default");
-    let mut on = VaultStore::new(vault.clone()).with_shared_state(true);
+    let mut on = VaultStore::new(vault.clone()).with_settings(SettingsSync::On);
     begin_pass(&mut on).unwrap();
     assert_eq!(on.list().unwrap(), vec![".quire/shared/vault.toml".to_string(), "A.md".to_string()], "only the shared folder");
     vault.storage().write_atomic(&NotePath::new(".quire/shared/srs/d1.jsonl"), "{}\n").unwrap();
@@ -1284,88 +1289,44 @@ fn an_untrusted_note_stays_untrusted_on_the_next_device_whoever_wrote_it_last() 
 }
 
 #[test]
-fn sharing_vault_settings_in_a_folder_opens_a_lane_and_keeps_0_8_in() {
-    let vault_dir = tempfile::tempdir().unwrap();
-    let sync_dir_root = tempfile::tempdir().unwrap();
-    let mut ws = Workspace::new(crate::Settings::default());
-    ws.open_vault(vault_dir.path()).unwrap();
-    let root = folder::sync_root(sync_dir_root.path());
-    let space = SpaceId::random().unwrap();
-    let key = VaultKey::generate().unwrap();
-    folder::create_space(&root, &space, &WrappedKey::wrap(&key, "passphrase", KDF).unwrap()).unwrap();
-    let cfg = SyncConfig {
-        server: String::new(),
-        folder: Some(root.clone()),
-        space: space.clone(),
-        device: DeviceId::random().unwrap(),
-        device_name: "x".into(),
-        shared_state: false,
-        only: Vec::new(),
-        exclude: Vec::new(),
-        remote: None,
-    };
-    cfg.save(vault_dir.path()).unwrap();
-    ws.sync_share_vault_settings(true).unwrap();
-    assert_eq!(folder::min_reader(&root, &space).unwrap(), 1, "0.8 devices keep syncing notes");
-    assert!(folder::lane_exists(&root, &space, folder::SHARED_LANE));
-    assert!(SyncConfig::load(vault_dir.path()).unwrap().shared_state);
-    ws.sync_share_vault_settings(false).unwrap();
-    assert!(!SyncConfig::load(vault_dir.path()).unwrap().shared_state);
-}
+fn settings_turned_off_on_a_device_stay_off_and_are_never_sent_as_deleted() {
+    let (_dir, va, vb, target) = setup_dirs();
+    let policy = |v: &Path| v.join(".quire/shared/agent-policy.toml");
+    std::fs::create_dir_all(va.join(".quire/shared")).unwrap();
+    std::fs::write(policy(&va), "a = 1\n").unwrap();
+    sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
+    sync_share_at(&va, true).unwrap();
+    sync_once_at(&va).unwrap();
+    let space = SyncConfig::required(&va).unwrap().space;
+    sync_join_at(&vb, &target, &space, "correct horse battery", "phone", &Selection::default()).unwrap();
+    sync_once_at(&vb).unwrap();
+    assert_eq!(std::fs::read_to_string(policy(&vb)).unwrap(), "a = 1\n");
+    assert!(SyncConfig::required(&vb).unwrap().shared_state.is_on(), "turned on by the files it received");
 
-struct Store08 {
-    vault: Vault,
-}
-
-impl LocalStore for Store08 {
-    fn list(&self) -> Result<Vec<String>, String> {
-        Ok(self
-            .vault
-            .storage()
-            .list()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|p| p.is_markdown() || quire_sync::engine::is_attachment(p.as_str()))
-            .map(|p| p.as_str().to_string())
-            .collect())
+    sync_share_at(&vb, false).unwrap();
+    std::fs::write(policy(&va), "a = 2\n").unwrap();
+    for v in [&va, &vb, &va, &vb] {
+        sync_once_at(v).unwrap();
     }
+    assert_eq!(SyncConfig::required(&vb).unwrap().shared_state, SettingsSync::Off, "another device's change doesn't turn it on");
+    assert_eq!(std::fs::read_to_string(policy(&vb)).unwrap(), "a = 1\n");
+    assert_eq!(std::fs::read_to_string(policy(&va)).unwrap(), "a = 2\n");
 
-    fn read(&self, path: &str) -> Option<String> {
-        use base64::Engine as _;
-        if quire_sync::engine::is_attachment(path) {
-            self.vault.storage().read_bytes(&NotePath::new(path)).ok().map(|b| b64().encode(b))
-        } else {
-            self.vault.read(&NotePath::new(path)).ok()
-        }
+    sync_share_at(&vb, true).unwrap();
+    for v in [&vb, &va] {
+        sync_once_at(v).unwrap();
     }
-
-    fn write(&mut self, path: &str, text: &str) -> Result<(), String> {
-        use base64::Engine as _;
-        if quire_sync::engine::is_attachment(path) {
-            let bytes = b64().decode(text).map_err(|e| e.to_string())?;
-            return self.vault.storage().write_bytes_atomic(&NotePath::new(path), &bytes).map_err(|e| e.to_string());
-        }
-        self.vault.write(&NotePath::new(path), text).map_err(|e| e.to_string())
-    }
-
-    fn remove(&mut self, path: &str) -> Result<(), String> {
-        self.vault.trash(&NotePath::new(path)).map_err(|e| e.to_string())
-    }
-
-    fn missing(&self, _path: &str) -> bool {
-        true
-    }
+    assert_eq!(std::fs::read_to_string(policy(&va)).unwrap(), "a = 2\n");
+    assert_eq!(std::fs::read_to_string(policy(&vb)).unwrap(), "a = 2\n");
 }
 
 struct Fleet {
     _dir: tempfile::TempDir,
     root: PathBuf,
     space: SpaceId,
-    keys: quire_sync::Keys,
     vaults: [Vault; 3],
     devices: [DeviceId; 3],
     engines: Vec<Engine>,
-    lanes: Vec<Engine>,
 }
 
 impl Fleet {
@@ -1382,58 +1343,29 @@ impl Fleet {
         let devices = [(); 3].map(|()| DeviceId::random().unwrap());
         let engine = |i: usize| Engine::new(space.clone(), devices[i].clone(), ["a", "b", "c"][i], key.keys(), SyncState::default());
         let engines = (0..3).map(engine).collect();
-        let lanes = (0..3).map(engine).collect();
-        Self { _dir: dir, root, space, keys: key.keys(), vaults, devices, engines, lanes }
-    }
-
-    fn pass(&mut self, i: usize) {
-        let main = FolderTransport::new(&self.root, &self.space, self.devices[i].clone(), None);
-        if i == 1 {
-            let mut st = Store08 { vault: self.vaults[1].clone() };
-            self.engines[1].sync(&mut st, &main, "2026-11-03").unwrap();
-            return;
-        }
-        let mut notes = VaultStore::new(self.vaults[i].clone()).notes_only();
-        begin_pass(&mut notes).unwrap();
-        self.engines[i].sync(&mut notes, &main, "2026-11-03").unwrap();
-        let lane = FolderTransport::lane(&self.root, &self.space, self.devices[i].clone(), None, folder::SHARED_LANE);
-        let mut shared = VaultStore::new(self.vaults[i].clone()).shared_only();
-        begin_pass(&mut shared).unwrap();
-        self.lanes[i].sync(&mut shared, &lane, "2026-11-03").unwrap();
-    }
-
-    fn rounds(&mut self, n: usize) {
-        for _ in 0..n {
-            for i in 0..3 {
-                self.pass(i);
-            }
-        }
+        Self { _dir: dir, root, space, vaults, devices, engines }
     }
 
     fn shared(&self, i: usize, p: &str) -> Option<String> {
         self.vaults[i].storage().read(&NotePath::new(format!("{SHARED_PREFIX}{p}"))).ok()
     }
 
-    fn pass_09(&mut self, i: usize) {
-        let main = FolderTransport::new(&self.root, &self.space, self.devices[i].clone(), None);
-        let mut notes = VaultStore::new(self.vaults[i].clone()).notes_only();
-        begin_pass(&mut notes).unwrap();
-        self.engines[i].sync(&mut notes, &main, "2026-11-03").unwrap();
-        let lane = FolderTransport::lane(&self.root, &self.space, self.devices[i].clone(), None, folder::SHARED_LANE);
-        let mut shared = VaultStore::new(self.vaults[i].clone()).shared_only();
-        begin_pass(&mut shared).unwrap();
-        self.lanes[i].sync(&mut shared, &lane, "2026-11-03").unwrap();
+    fn pass(&mut self, i: usize) {
+        let transport = FolderTransport::new(&self.root, &self.space, self.devices[i].clone(), None);
+        let mut store = VaultStore::new(self.vaults[i].clone()).with_settings(SettingsSync::On);
+        begin_pass(&mut store).unwrap();
+        self.engines[i].sync(&mut store, &transport, "2026-11-03").unwrap();
     }
 
-    fn pass_10(&mut self, i: usize, agent: &quire_agent::AgentStore) {
+    fn pass_with_reviews(&mut self, i: usize, agent: &quire_agent::AgentStore) {
         export_review(agent);
-        self.pass_09(i);
+        self.pass(i);
         import_review(agent);
     }
 }
 
 #[test]
-fn review_history_travels_between_devices_and_0_9_passes_it_on() {
+fn review_history_travels_between_devices() {
     let mut f = Fleet::new();
     let note = "# Launch\nThe venue is booked.\nWe ship on Monday.\nBring snacks.\n";
     f.vaults[0].write(&NotePath::new("Launch.md"), note).unwrap();
@@ -1447,9 +1379,9 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
     let (server, desk) = (store(0, "d_server", "home server"), store(2, "d_desk", "laptop"));
     let rounds = |f: &mut Fleet, n: usize| {
         for _ in 0..n {
-            f.pass_10(0, &server);
-            f.pass_09(1);
-            f.pass_10(2, &desk);
+            f.pass_with_reviews(0, &server);
+            f.pass(1);
+            f.pass_with_reviews(2, &desk);
         }
     };
     rounds(&mut f, 2);
@@ -1501,67 +1433,10 @@ fn review_history_travels_between_devices_and_0_9_passes_it_on() {
         assert!(f.shared(i, &format!("agent/decisions/d_desk/{id}.json")).is_some(), "device {i}");
         assert!(f.shared(i, "agent/devices/d_server.json").is_some(), "device {i}");
     }
-    assert!(f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default().is_empty(), "0.9 never took it in");
-    let main = FolderTransport::new(&f.root, &f.space, DeviceId::random().unwrap(), None);
-    for r in main.pull(0).unwrap() {
-        let c = quire_sync::Content::open(&f.keys, &f.space, &r).unwrap();
-        assert!(!c.path.starts_with(".quire"), "{}", c.path);
-    }
-}
-
-#[test]
-fn review_a_0_8_device_never_deletes_shared_vault_settings() {
-    let mut f = Fleet::new();
-    let a = &f.vaults[0];
-    a.write(&NotePath::new("Plan.md"), "# Plan\n").unwrap();
-    a.storage().write_atomic(&NotePath::new(".quire/shared/vault.toml"), "format = 1\n").unwrap();
-    a.storage().write_atomic(&NotePath::new(".quire/shared/agent-policy.toml"), "format = 1\n").unwrap();
-    a.storage().write_atomic(&NotePath::new(".quire/shared/srs/a.jsonl"), "{\"v\":1}\n").unwrap();
-    f.rounds(3);
-    for (i, v) in f.vaults.iter().enumerate().take(3) {
-        assert_eq!(v.read(&NotePath::new("Plan.md")).unwrap(), "# Plan\n", "device {i}");
-    }
-    assert_eq!(f.shared(2, "vault.toml").as_deref(), Some("format = 1\n"));
-    assert_eq!(f.shared(2, "srs/a.jsonl").as_deref(), Some("{\"v\":1}\n"));
-    assert!(f.vaults[1].storage().list_under(".quire/shared").unwrap_or_default().is_empty(), "0.8 never gets them");
-    assert!(f.engines[1].state.files.values().all(|t| !t.path.starts_with(".quire")), "0.8 never tracks them");
-    f.vaults[2].storage().write_atomic(&NotePath::new(".quire/shared/srs/c.jsonl"), "{\"v\":1}\n").unwrap();
-    f.vaults[1].write(&NotePath::new("From 0.8.md"), "old device\n").unwrap();
-    f.rounds(3);
-    for i in [0, 2] {
-        for p in ["vault.toml", "agent-policy.toml", "srs/a.jsonl", "srs/c.jsonl"] {
-            assert!(f.shared(i, p).is_some(), "device {i} lost {p}");
-        }
-        assert_eq!(f.vaults[i].read(&NotePath::new("From 0.8.md")).unwrap(), "old device\n");
-    }
-    let main = FolderTransport::new(&f.root, &f.space, DeviceId::random().unwrap(), None);
-    for r in main.pull(0).unwrap() {
-        let c = quire_sync::Content::open(&f.keys, &f.space, &r).unwrap();
-        assert!(!c.path.starts_with(".quire"), "{}", c.path);
-    }
-    let mut notes = VaultStore::new(f.vaults[0].clone()).notes_only();
-    begin_pass(&mut notes).unwrap();
-    notes.remove(".quire/shared/vault.toml").unwrap();
-    notes.write(".quire/shared/vault.toml", "x").unwrap();
-    assert_eq!(f.shared(0, "vault.toml").as_deref(), Some("format = 1\n"));
-}
-
-#[test]
-fn the_0_8_simulation_sees_the_delete_the_lanes_prevent() {
-    let mut f = Fleet::new();
-    f.vaults[0].storage().write_atomic(&NotePath::new(".quire/shared/vault.toml"), "format = 1\n").unwrap();
-    let mixed = |f: &mut Fleet| {
-        let main = FolderTransport::new(&f.root, &f.space, f.devices[0].clone(), None);
-        let mut st = VaultStore::new(f.vaults[0].clone()).with_shared_state(true);
-        begin_pass(&mut st).unwrap();
-        f.engines[0].sync(&mut st, &main, "2026-11-03").unwrap();
-    };
-    for _ in 0..3 {
-        mixed(&mut f);
-        f.pass(1);
-    }
-    mixed(&mut f);
-    assert!(f.shared(0, "vault.toml").is_none(), "deleted through the 0.8 device");
+    assert!(
+        f.vaults[1].storage().list_under(".quire/agent/proposals").unwrap_or_default().is_empty(),
+        "a device that runs no reviews keeps them as files"
+    );
 }
 
 #[test]

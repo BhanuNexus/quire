@@ -267,7 +267,7 @@ fn a_verify_pass_finds_a_change_that_kept_its_time_and_size() {
     std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(t).unwrap();
     assert_eq!(sync_once_at(&va).unwrap().pushed, 0, "size and time say nothing changed");
     assert_eq!(sync_verify_at(&va).unwrap().pushed, 1, "a verify pass reads every note");
-    assert!(journal::Journal::open(&va, "state").unwrap().journal.verified_at() > 0);
+    assert!(journal::Journal::open(&va).unwrap().journal.verified_at() > 0);
 }
 
 fn packs_hold(root: &Path, needle: &str) -> bool {
@@ -284,14 +284,7 @@ fn packs_hold(root: &Path, needle: &str) -> bool {
             }
         }
     }
-    let names: Vec<String> = std::fs::read_dir(root.join(".quire/sync"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().trim_end_matches(".d").to_string() + ".json")
-        .collect();
-    found || names.iter().any(|n| journal::pack_texts(root, n).iter().any(|t| t.contains(needle)))
+    found || journal::pack_texts(root).iter().any(|t| t.contains(needle))
 }
 
 #[test]
@@ -373,11 +366,11 @@ fn a_verify_counts_even_when_the_pass_fails_after_it() {
     sync_once_at(&va).unwrap();
     std::fs::rename(&shared, dir.path().join("Shared, unplugged")).unwrap();
     assert!(sync_verify_at(&va).is_err());
-    let verified = journal::Journal::open(&va, "state").unwrap().journal.verified_at();
+    let verified = journal::Journal::open(&va).unwrap().journal.verified_at();
     assert!(verified > 0);
     std::thread::sleep(Duration::from_millis(5));
     assert!(sync_once_at(&va).is_err());
-    assert_eq!(journal::Journal::open(&va, "state").unwrap().journal.verified_at(), verified, "not verified again");
+    assert_eq!(journal::Journal::open(&va).unwrap().journal.verified_at(), verified, "not verified again");
 }
 
 #[test]

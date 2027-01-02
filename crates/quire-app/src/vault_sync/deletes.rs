@@ -1,4 +1,4 @@
-use super::{Deserialize, Duration, Path, Serialize, SyncConfig, raise_min_reader, sync_dir};
+use super::{Deserialize, Duration, Path, Serialize, SettingsSync, SyncConfig, sync_dir};
 
 pub(super) const HELD_DELETES: &str = "held-deletes.json";
 
@@ -76,11 +76,8 @@ pub fn sync_allow_deletes_at(root: &Path, seen: &HeldId) -> Result<usize, String
 }
 
 pub fn sync_share_at(root: &Path, on: bool) -> Result<(), String> {
-    let mut cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?;
-    if on && !cfg.shared_state {
-        raise_min_reader(&cfg)?;
-    }
-    cfg.shared_state = on;
+    let mut cfg = SyncConfig::required(root)?;
+    cfg.shared_state = if on { SettingsSync::On } else { SettingsSync::Off };
     cfg.save(root)
 }
 
