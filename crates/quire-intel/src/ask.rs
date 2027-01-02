@@ -17,9 +17,7 @@ use crate::anchor::{Anchor, make_anchor};
 use crate::chat::ChatRequest;
 use crate::llm::LlmRequest;
 
-pub const TAU_SEM_LSA: f32 = 0.30;
-pub const TAU_SEM_NEURAL: f32 = 0.20;
-pub const COVERAGE_MIN: f32 = 0.5;
+const WORDS_THAT_ONLY_SHAPE_A_QUESTION: [&str; 4] = ["did", "many", "much", "should"];
 const HEADING_BONUS: f32 = 0.3;
 const QUESTION_WORDS: usize = 10;
 const PASSAGES_BY_MEANING: usize = 24;
@@ -106,6 +104,12 @@ fn coverage(weights: &[(String, f32)], text: &str) -> f32 {
     weights.iter().filter(|(t, _)| covers(&toks, t)).map(|w| w.1).sum::<f32>() / total
 }
 
+fn subject_of(asked: Vec<(String, f32)>) -> Vec<(String, f32)> {
+    let (shape, subject): (Vec<_>, Vec<_>) =
+        asked.into_iter().partition(|(word, _)| WORDS_THAT_ONLY_SHAPE_A_QUESTION.contains(&word.as_str()));
+    if subject.is_empty() { shape } else { subject }
+}
+
 struct Candidate {
     end: usize,
     heading: Option<String>,
@@ -160,13 +164,14 @@ fn retrieve_with(rd: &Reader<'_, '_>, semantic: Option<&SemanticIndex>, question
     }
     favour_headings_that_name_what_is_asked(&mut cand, &w);
     let asked: Arc<[(String, f32)]> = w.as_slice().into();
+    let subject = subject_of(w);
     let mut list: Vec<_> = cand.into_iter().collect();
     list.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
     list.into_iter()
         .take(k)
         .enumerate()
         .map(|(i, ((path, offset), Candidate { end, heading, text, score, sim }))| {
-            let coverage = coverage(&w, &text);
+            let coverage = coverage(&subject, &text);
             Source { n: i + 1, path, heading, offset, end, text, score, sim, coverage, asked: Arc::clone(&asked) }
         })
         .collect()
@@ -255,20 +260,51 @@ fn favour_headings_that_name_what_is_asked(cand: &mut Candidates, weights: &[(St
     }
 }
 
-pub fn tau_sem(semantic: Option<&SemanticIndex>) -> f32 {
-    match semantic {
-        Some(s) if !s.embedder_name().contains("latent semantic") => TAU_SEM_NEURAL,
-        _ => TAU_SEM_LSA,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AbstainRule {
+    pub coverage_always_needed: f32,
+    pub coverage_needed_when_unalike: f32,
+    pub alike_from: f32,
+    pub only_the_first_passage_can_sound_alike: bool,
+}
+
+impl AbstainRule {
+    pub const BUILT_IN_MODEL: Self = Self {
+        coverage_always_needed: 0.25,
+        coverage_needed_when_unalike: 0.55,
+        alike_from: 0.30,
+        only_the_first_passage_can_sound_alike: true,
+    };
+    pub const OTHER_MODEL_OR_NONE: Self = Self {
+        coverage_always_needed: 0.0,
+        coverage_needed_when_unalike: 0.5,
+        alike_from: 0.20,
+        only_the_first_passage_can_sound_alike: false,
+    };
+
+    pub fn of(semantic: Option<&SemanticIndex>) -> Self {
+        if semantic.is_some_and(SemanticIndex::is_lsa) { Self::BUILT_IN_MODEL } else { Self::OTHER_MODEL_OR_NONE }
+    }
+
+    pub fn similarity(&self, sources: &[Source]) -> f32 {
+        let able_to_sound_alike = if self.only_the_first_passage_can_sound_alike { 1 } else { sources.len() };
+        sources.iter().take(able_to_sound_alike).map(|s| s.sim).fold(0.0, f32::max)
+    }
+
+    pub fn abstains(&self, sources: &[Source]) -> bool {
+        let coverage = best_coverage(sources);
+        sources.is_empty()
+            || coverage < self.coverage_always_needed
+            || self.similarity(sources) < self.alike_from && coverage < self.coverage_needed_when_unalike
     }
 }
 
+pub fn best_coverage(sources: &[Source]) -> f32 {
+    sources.iter().map(|s| s.coverage).fold(0.0, f32::max)
+}
+
 pub fn should_abstain(sources: &[Source], semantic: Option<&SemanticIndex>) -> bool {
-    if sources.is_empty() {
-        return true;
-    }
-    let sim = sources.iter().map(|s| s.sim).fold(0.0, f32::max);
-    let cov = sources.iter().map(|s| s.coverage).fold(0.0, f32::max);
-    sim < tau_sem(semantic) && cov < COVERAGE_MIN
+    AbstainRule::of(semantic).abstains(sources)
 }
 
 pub fn model_abstained(reply: &str) -> bool {
@@ -611,6 +647,14 @@ mod tests {
     use super::*;
     use quire_index::semantic::build_lsa_index;
 
+    fn index_of(notes: &[(&str, &str)]) -> Index {
+        let mut ix = Index::new();
+        for (path, text) in notes {
+            ix.upsert(NotePath::new(*path), text);
+        }
+        ix
+    }
+
     fn ix() -> Index {
         let mut ix = Index::new();
         ix.upsert(
@@ -690,12 +734,12 @@ mod tests {
         let sem = sc.semantic().expect("the view hides nothing: it has the model");
         let sources = retrieve_in(&sc, q, 6);
         let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by its words");
-        assert!(launch.coverage >= COVERAGE_MIN, "{launch:?}");
+        assert!(launch.coverage >= AbstainRule::BUILT_IN_MODEL.coverage_needed_when_unalike, "{launch:?}");
         assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
         let in_other_words = "Which day did the venue become free for the opening?";
         let sources = retrieve_in(&sc, in_other_words, 6);
         let launch = sources.iter().find(|s| s.path.as_str() == "Work/Launch.md").expect("found by meaning");
-        assert!(launch.coverage < COVERAGE_MIN, "{launch:?}");
+        assert!(launch.coverage < AbstainRule::BUILT_IN_MODEL.coverage_needed_when_unalike, "{launch:?}");
         assert!(!should_abstain(&sources, Some(sem)), "{sources:?}");
         let unrelated = retrieve_in(&sc, "Which colour is the delivery van?", 6);
         assert!(should_abstain(&unrelated, Some(sem)), "{unrelated:?}");
@@ -804,6 +848,45 @@ mod tests {
         let md = abstain_markdown(&sources);
         assert!(md.starts_with(NOT_FOUND_TEXT));
         assert!(model_abstained("NOT_FOUND") && model_abstained(" `NOT_FOUND`.\n") && !model_abstained("Ropes are NOT_FOUND here"));
+    }
+
+    #[test]
+    fn a_passage_that_only_seems_alike_does_not_answer() {
+        let ix = index_of(&[
+            ("Banks.md", "# Banks\n\nGoldman Sachs does not care whether you raise chickens, as long as the money comes back.\n"),
+            ("Markets.md", "# Markets\n\nGoldman Sachs sold the money funds after the crash.\n"),
+            ("Soup.md", "# Soup\n\nSimmer the leeks and potatoes, then blend them.\n"),
+        ]);
+        let sem = sem(&ix);
+        let sources = retrieve(&ix, Some(&sem), "How long should lamb roast in the oven?", 6);
+        assert!(sources[0].sim > AbstainRule::BUILT_IN_MODEL.alike_from, "{sources:?}");
+        assert!(should_abstain(&sources, Some(&sem)), "{sources:?}");
+    }
+
+    #[test]
+    fn with_the_built_in_model_the_first_passage_decides_whether_the_notes_sound_alike() {
+        let ix = ix();
+        let sem = sem(&ix);
+        let mut sources = retrieve(&ix, Some(&sem), "why is undo cheap with ropes?", 4);
+        for (source, sim) in sources.iter_mut().zip([0.1, 0.9]) {
+            (source.sim, source.coverage) = (sim, 0.4);
+        }
+        assert!(AbstainRule::BUILT_IN_MODEL.abstains(&sources[..2]));
+        assert!(!AbstainRule::OTHER_MODEL_OR_NONE.abstains(&sources[..2]), "measured for the built-in model only");
+        sources.swap(0, 1);
+        assert!(!AbstainRule::BUILT_IN_MODEL.abstains(&sources[..2]));
+    }
+
+    #[test]
+    fn words_that_only_shape_the_question_do_not_count_as_found() {
+        let ix = index_of(&[
+            ("Camera.md", "# Camera\n\nYou should clean the lens, and not too much.\n"),
+            ("Train.md", "# Train\n\nThe train did not stop.\n"),
+        ]);
+        let sources = retrieve(&ix, None, "How much should the carpet cost?", 6);
+        assert!(sources.iter().all(|s| s.coverage == 0.0), "{sources:?}");
+        let only_shape = retrieve(&ix, None, "should much", 6);
+        assert!(only_shape[0].coverage > 0.9, "{only_shape:?}");
     }
 
     #[test]
