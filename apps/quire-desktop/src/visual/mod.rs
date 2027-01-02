@@ -203,6 +203,14 @@ const NOTE_SCENES: &[(&str, &str, Prepare)] = &[
         w.run(Command::NextUncheckedSentence);
         w.run(Command::CheckSentence);
     }),
+    ("false-sentences", "Rope Notes.md", |w| {
+        open_a_note_with_false_sentences(w);
+    }),
+    ("false-sentence-origin", "Rope Notes.md", |w| {
+        open_a_note_with_false_sentences(w);
+        w.run(Command::NextUncheckedSentence);
+        w.run(Command::ShowSentenceOrigin);
+    }),
     ("welcome-note", "Welcome.md", |_| {}),
     ("roadmap", "Projects/Quire Roadmap.md", |_| {}),
     ("preview", "Rope Notes.md", |w| w.run(Command::TogglePreview)),
@@ -233,10 +241,44 @@ fn open_a_note_with_unchecked_sentences(w: &mut Window) {
     let edit = Change::Edit { path: note.clone(), new_text: PAGE_AFTER_THE_AGENT.into() };
     store.submit(&agent, ChangeSet::one(edit)).expect("agents may write in wiki");
     ws.open_note(&note).expect("the agent made it");
+    settle(w);
+}
+
+fn settle(w: &mut Window) {
     for _ in 0..SETTLING_FRAMES {
         w.frame(Vec::new());
         std::thread::sleep(Duration::from_millis(40));
     }
+}
+
+const PAGE_WITH_A_FALSE_SENTENCE: &str = "# Undo\n\nUndo needs a copy of the whole text for every change. Redo is cheap.\n";
+const PAGE_WRITTEN_FROM_IT: &str = "# Plan for undo\n\nWe keep at most ten steps of undo, because each one holds the whole note. The list of steps can be shown as a tree.\n\nUndo needs a copy of the whole text for every change.\n";
+
+fn open_a_note_with_false_sentences(w: &mut Window) {
+    use quire_app::agent::{Actor, Change, ChangeSet, SourceRef, Via};
+    let (source, note) = (NotePath::new("Undo.md"), NotePath::new("wiki/Undo plan.md"));
+    let ws = w.app.workspace();
+    ws.vault().expect("the sample vault is open").storage().write_atomic(&source, PAGE_WITH_A_FALSE_SENTENCE).expect("a note in memory");
+    let store = ws.agent_store().expect("the vault has one").clone();
+    let agent = Actor::agent("mcp:claude-code", "Claude Code", Via::McpStdio, &store.device().id);
+    let write = |text: &str, sources| {
+        let change = if ws.vault().is_some_and(|vault| vault.exists(&note)) {
+            Change::Edit { path: note.clone(), new_text: text.into() }
+        } else {
+            Change::Create { path: note.clone(), text: text.into() }
+        };
+        store.submit(&agent, ChangeSet { sources, ..ChangeSet::one(change) }).expect("agents may write in wiki");
+    };
+    let (rests_on_it, rest) = PAGE_WRITTEN_FROM_IT.split_once(" The list").expect("two sentences");
+    let false_words = "Undo needs a copy of the whole text for every change.";
+    write(&format!("{rests_on_it}\n"), vec![SourceRef { quote: Some(false_words.into()), ..SourceRef::note(&source) }]);
+    write(&format!("{rests_on_it} The list{rest}"), Vec::new());
+    let at = PAGE_WITH_A_FALSE_SENTENCE.find(false_words).expect("it is there");
+    store
+        .mark_false(&source, PAGE_WITH_A_FALSE_SENTENCE, at, Some("Undo shares the parts of the text that stay the same."))
+        .expect("marked");
+    ws.open_note(&note).expect("the agent made it");
+    settle(w);
 }
 
 fn note_window(note: &str, prepare: Prepare, scale: f32, dark: bool) -> Window {

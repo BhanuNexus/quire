@@ -488,6 +488,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
             }
             None
         }
+        Command::MarkSentenceFalse | Command::ShowFalseClaims => crate::false_claims::run(ws, cmd),
         _ => crate::sentence_checks::run(ws, cmd),
     }
 }

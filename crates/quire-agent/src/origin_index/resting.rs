@@ -75,13 +75,13 @@ impl OriginIndex {
             for link in &m.links {
                 let Some(statement) = &link.statement else { continue };
                 let source = self.changes[m.change].sources.get(link.source);
-                all.naming.entry(statement).or_default().push((m, source.and_then(SourceRef::note_path)));
+                all.naming.entry(statement).or_default().push((m, source.and_then(SourceRef::note_path).map(|p| self.path_now(p))));
             }
             for (place, source) in self.changes[m.change].sources.iter().enumerate() {
                 let link: Option<&Link> = m.links.iter().find(|l| l.source == place);
                 let names_a_statement = link.is_some_and(|l| l.statement.is_some());
                 if let Some(note) = source.note_path().filter(|_| !names_a_statement && (link.is_some() || source.was_read())) {
-                    all.using_note.entry(note).or_default().push(UseOfNote {
+                    all.using_note.entry(self.path_now(note)).or_default().push(UseOfNote {
                         making: m,
                         version: source.version.as_ref(),
                         how: link.map(|l| l.how),

@@ -282,6 +282,7 @@ pub(crate) const fn ui_target(cmd: Command) -> Option<UiTarget> {
         Command::UndoAgentChanges => UiTarget::Overlay(crate::activity_ui::RevertOverlay::make),
         Command::AgentSettings | Command::AgentConnections => UiTarget::Settings("agents"),
         Command::ShowSentenceOrigin => UiTarget::Overlay(crate::sentence_origin_ui::OriginDialog::make),
+        Command::MarkSentenceFalse | Command::ShowFalseClaims => UiTarget::Overlay(crate::false_claims_ui::FalseClaimsDialog::make),
         Command::ShowReadLog => UiTarget::Overlay(crate::read_log_ui::ReadLogDialog::make),
         Command::ConnectAgent => UiTarget::Settings("mcp"),
         Command::CaptureWebPage => UiTarget::Overlay(crate::mcp_ui::CaptureDialog::make),
@@ -357,7 +358,7 @@ pub(crate) fn open_surface(path: &NotePath) -> Option<Box<dyn crate::surfaces::S
 #[cfg(test)]
 pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::overlays::Overlay)> {
     use crate::overlays::Overlay;
-    vec![
+    let mut samples = vec![
         ("shortcuts (feature overlay)", Overlay::Feature(Box::new(crate::overlays::ShortcutsOverlay::default()))),
         ("undo agent changes", Overlay::Feature(crate::activity_ui::RevertOverlay::make(ws))),
         ("undo agent changes: plan", Overlay::Feature(Box::new(crate::activity_ui::RevertOverlay::sample()))),
@@ -443,5 +444,8 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         ("tidy a folder: choose", Overlay::Feature(Box::new(crate::lint_ui::LintFolderDialog::sample(0)))),
         ("tidy a folder: review", Overlay::Feature(Box::new(crate::lint_ui::LintFolderDialog::sample(1)))),
         ("tidy a folder: done", Overlay::Feature(Box::new(crate::lint_ui::LintFolderDialog::sample(2)))),
-    ]
+    ];
+    let false_claims = crate::false_claims_ui::FalseClaimsDialog::samples();
+    samples.extend(false_claims.into_iter().map(|(name, dialog)| (name, Overlay::Feature(Box::new(dialog)))));
+    samples
 }

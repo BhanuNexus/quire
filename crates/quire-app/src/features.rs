@@ -37,6 +37,7 @@ pub struct Features {
     pub links: links_state::LinksState,
     pub switch: switch_state::SwitchState,
     pub sentence_checks: crate::sentence_checks::SentenceChecks,
+    pub false_claims: crate::false_claims::FalseClaimsState,
     pub read_log_notice: crate::read_log::ReadLogNotice,
     pub decor_generation: u64,
     decor_cache: DecorCache,

@@ -54,13 +54,21 @@ pub struct Resting {
     pub words: String,
     pub by: RestsBy,
     pub is_a_maybe: bool,
-    pub(crate) statement: StatementId,
+    pub statement: StatementId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doubt {
     False(FalseClaim),
     RestsOn(FalseClaim),
+}
+
+impl Doubt {
+    pub const fn claim(&self) -> &FalseClaim {
+        match self {
+            Self::False(claim) | Self::RestsOn(claim) => claim,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,12 +193,12 @@ impl AgentStore {
         self.log_about_claims(&claim.note, UNDOES, claim.id.clone().into())
     }
 
-    pub fn is_still_true(&self, claim: &FalseClaim, resting: &Resting) -> Result<(), String> {
+    pub fn say_still_true(&self, claim: &FalseClaim, note: &NotePath, sentence: &StatementId) -> Result<(), String> {
         if self.decider().unverified {
             return Err("Only you can say that a sentence still holds, in the Quire app.".into());
         }
-        let kept = StoredStillTrue { claim: claim.id.clone(), s: resting.statement.clone() };
-        self.log_about_claims(&resting.note, STILL_TRUE, serde_json::to_value(kept).map_err(|e| e.to_string())?)
+        let kept = StoredStillTrue { claim: claim.id.clone(), s: sentence.clone() };
+        self.log_about_claims(note, STILL_TRUE, serde_json::to_value(kept).map_err(|e| e.to_string())?)
     }
 
     fn log_about_claims(&self, path: &NotePath, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -218,7 +226,7 @@ impl AgentStore {
             let Some(text) = self.readable_text(note) else { continue };
             for s in statements(&text) {
                 let Some(f) = followed.iter().find(|f| f.statement == s.id) else { continue };
-                if let Some(link) = strength(claim, f, &s) {
+                if let Some(link) = strength(claim, f, &s, &text) {
                     found.push(Resting { is_a_maybe: link == Strength::Maybe, ..Resting::at(note, &text, s, f.by) });
                 }
             }
@@ -278,7 +286,7 @@ impl AgentStore {
         let mut resting: HashMap<&StatementId, &FalseClaim> = HashMap::new();
         for (claim, followed) in claims.iter() {
             for f in followed.iter().filter(|f| f.note == *path) {
-                let is_here = |s: &Statement| s.id == f.statement && strength(claim, f, s) == Some(Strength::Known);
+                let is_here = |s: &Statement| s.id == f.statement && strength(claim, f, s, text) == Some(Strength::Known);
                 if found.iter().any(is_here) {
                     resting.entry(&f.statement).or_insert(claim);
                 }
@@ -384,14 +392,16 @@ enum Strength {
     Maybe,
 }
 
-fn strength(claim: &FalseClaim, followed: &Followed, sentence: &Statement) -> Option<Strength> {
+fn strength(claim: &FalseClaim, followed: &Followed, sentence: &Statement, note: &str) -> Option<Strength> {
     let (told, says) = (words(&claim.words), words(&sentence.text));
     let became_another = followed.by == RestsBy::Reworded && followed.through == claim.statement && !are_alike(&told, &says);
     if became_another {
         return None;
     }
     let same_subject = share_telling_words(&told, &says);
+    let is_heading = note[..sentence.range.start].trim_end().ends_with('#');
     match followed.by {
+        _ if is_heading && !same_subject => None,
         RestsBy::ReadingIt => same_subject.then_some(Strength::Maybe),
         _ if followed.each_step_names_a_sentence || same_subject => Some(Strength::Known),
         _ => Some(Strength::Maybe),

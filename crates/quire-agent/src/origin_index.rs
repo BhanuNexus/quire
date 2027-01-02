@@ -10,7 +10,7 @@ use quire_vault::{ContentHash, NotePath};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::{Actor, ActorKind, Op, SourceRef, Trust};
-use crate::false_claims::FalseClaims;
+use crate::false_claims::{Doubt, FalseClaims};
 use crate::ledger::LedgerEntry;
 use crate::origin::{How, Link, Made};
 use crate::sessions::{ChangedBy, sessions_under_way};
@@ -51,6 +51,7 @@ pub struct StatementOrigin {
     pub suggested_by: Option<String>,
     pub sources: Vec<KnownSource>,
     pub trust: StatementTrust,
+    pub doubt: Option<Doubt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,7 @@ pub(crate) struct OriginIndex {
     makers: HashMap<Key, Vec<usize>>,
     notes: Vec<NoteRecord>,
     note_at: HashMap<NotePath, NoteId>,
+    renamed_from: HashMap<NotePath, NoteId>,
     checks: HashMap<EntryRef, Vec<CheckedStatement>>,
     newest: i64,
     versions: HashMap<NotePath, (i64, VersionLeft)>,
@@ -190,6 +192,7 @@ impl OriginIndex {
                 } else {
                     self.note_at.remove(path);
                     self.note_at.insert(to.clone(), note);
+                    self.renamed_from.insert(path.clone(), note);
                     self.false_claims.note_moved(path, to);
                 }
                 self.notes[note].path = to.clone();
@@ -206,6 +209,11 @@ impl OriginIndex {
             return;
         }
         self.add_change(e, path);
+    }
+
+    fn path_now(&self, cited: NotePath) -> NotePath {
+        let note = self.note_at.get(&cited).or_else(|| self.renamed_from.get(&cited));
+        note.map_or(cited, |note| self.notes[*note].path.clone())
     }
 
     fn add_writer(&mut self, e: &LedgerEntry, path: &NotePath) {
@@ -341,6 +349,7 @@ impl OriginIndex {
             id: s.id,
             range: s.range,
             trust,
+            doubt: None,
         }
     }
 

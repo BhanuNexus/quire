@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use quire_agent::{AgentStore, LedgerEntry};
-pub use quire_agent::{CheckReceipt, How, KnownSource, StatementOrigin, StatementTrust};
+use quire_agent::{AgentStore, FalseClaim, LedgerEntry};
+pub use quire_agent::{CheckReceipt, How, KnownSource, StatementId, StatementOrigin, StatementTrust};
 
 use quire_vault::NotePath;
 
@@ -29,6 +29,7 @@ pub(crate) struct OriginsShown {
 pub enum CheckDone {
     Checked(Option<CheckReceipt>),
     TakenBack,
+    StillTrue,
 }
 
 #[derive(Debug)]
@@ -42,6 +43,11 @@ struct Shown {
 impl OriginsShown {
     pub(crate) const fn is_working(&self) -> bool {
         self.coming.is_some() || self.checking.is_some()
+    }
+
+    pub(crate) fn look_again(&mut self) {
+        self.shown = None;
+        self.coming = None;
     }
 
     fn take_finished(&mut self) {
@@ -92,6 +98,13 @@ impl Workspace {
         Ok(())
     }
 
+    pub fn say_sentence_still_true(&mut self, claim: FalseClaim, sentence: StatementId) -> Result<(), String> {
+        let path = self.active_doc().and_then(|doc| doc.path.clone()).ok_or("no note open")?;
+        let (agent, note) = (self.agent()?.clone(), path.clone());
+        self.check_in_background(&path, move || agent.say_still_true(&claim, &note, &sentence).map(|()| CheckDone::StillTrue));
+        Ok(())
+    }
+
     fn check_in_background(&mut self, path: &NotePath, check: impl FnOnce() -> Result<CheckDone, String> + Send + 'static) {
         let (done, result) = bounded(1);
         self.history.then_log(path, move || {
@@ -107,8 +120,7 @@ impl Workspace {
             Err(TryRecvError::Disconnected) => Err("The check stopped unexpectedly.".into()),
         };
         self.origins.checking = None;
-        self.origins.shown = None;
-        self.origins.coming = None;
+        self.origins.look_again();
         Some(result)
     }
 
