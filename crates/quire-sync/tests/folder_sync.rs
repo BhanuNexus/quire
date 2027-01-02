@@ -75,10 +75,6 @@ fn copy_prefix(from: &Path, to: &Path, len: u64) {
 
 impl Cloud {
     fn new(n: usize) -> Self {
-        Self::new_at(n, 1)
-    }
-
-    fn new_at(n: usize, level: u32) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let space = SpaceId::random().unwrap();
         let key = VaultKey::generate().unwrap();
@@ -86,12 +82,11 @@ impl Cloud {
         let devs = (0..n)
             .map(|i| {
                 let root = dir.path().join(format!("replica{i}"));
-                folder::create_space_at(&root, &space, &wrapped, level).unwrap();
+                folder::create_space(&root, &space, &wrapped).unwrap();
                 let state = dir.path().join(format!("state{i}"));
                 fs::create_dir_all(&state).unwrap();
                 let id = DeviceId::random().unwrap();
-                let transport = FolderTransport::new(&root, &space, id.clone(), Some(&state));
-                let transport = if level > 1 { transport.with_keys(KeySet::new(&key)).with_settle(0) } else { transport };
+                let transport = FolderTransport::new(&root, &space, id.clone(), Some(&state)).with_keys(KeySet::new(&key)).with_settle(0);
                 Device {
                     transport,
                     engine: Engine::new(space.clone(), id.clone(), format!("device {i}"), key.keys(), SyncState::default()),
@@ -365,27 +360,27 @@ fn random_edit(store: &mut MemoryStore, rng: &mut Rng, token: &mut u64, additive
 }
 
 fn simulate(seed: u64, n: usize, steps: usize, additive: bool) {
-    simulate_at(seed, n, steps, additive, 1, false);
+    simulate_at(seed, n, steps, additive, false, false);
 }
 
-fn simulate_hardened(steps: usize, additive: bool) {
+fn simulate_compacting(steps: usize, additive: bool) {
     let mut compacted = 0;
     let mut runs = 0;
     for seed in seeds() {
         runs += 1;
-        compacted += usize::from(simulate_at(seed, 3, steps, additive, folder::LEVEL_HARDENED, false));
+        compacted += usize::from(simulate_at(seed, 3, steps, additive, true, false));
     }
     assert!(runs < 5 || compacted * 2 > runs, "compaction happened in {compacted} of {runs} runs");
 }
 
-fn simulate_at(seed: u64, n: usize, steps: usize, additive: bool, level: u32, stamped: bool) -> bool {
-    let mut c = Cloud::new_at(n, level);
+fn simulate_at(seed: u64, n: usize, steps: usize, additive: bool, compacts: bool, stamped: bool) -> bool {
+    let mut c = Cloud::new(n);
     c.stamped = stamped;
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (mut token, mut written) = (0, Vec::new());
     for _ in 0..steps {
         let i = rng.below(n);
-        match rng.below(if level > 1 { 5 } else { 4 }) {
+        match rng.below(if compacts { 5 } else { 4 }) {
             1 => c.spread(Some(&mut rng)),
             4 if rng.below(3) == 0 => {
                 let _ = c.devs[i].transport.compact(Policy { keep_days: 0, min_versions: 1 }, None, true).unwrap();
@@ -417,13 +412,13 @@ fn seeds() -> std::ops::RangeInclusive<u64> {
 }
 
 #[test]
-fn random_edits_through_a_slow_upgraded_folder_with_compaction_never_lose_text() {
-    simulate_hardened(60, true);
+fn random_edits_through_a_slow_folder_with_compaction_never_lose_text() {
+    simulate_compacting(60, true);
 }
 
 #[test]
-fn random_edits_renames_and_deletes_through_an_upgraded_folder_with_compaction_converge() {
-    simulate_hardened(70, false);
+fn random_edits_renames_and_deletes_through_a_folder_with_compaction_converge() {
+    simulate_compacting(70, false);
 }
 
 #[test]
@@ -443,14 +438,14 @@ fn random_edits_renames_and_deletes_through_a_slow_folder_converge() {
 #[test]
 fn random_edits_through_a_slow_folder_with_stamps_never_lose_text() {
     for seed in seeds() {
-        simulate_at(seed, 3, 60, true, 1, true);
+        simulate_at(seed, 3, 60, true, false, true);
     }
 }
 
 #[test]
 fn random_edits_renames_and_deletes_through_a_slow_folder_with_stamps_converge() {
     for seed in seeds() {
-        simulate_at(seed, 3, 70, false, 1, true);
+        simulate_at(seed, 3, 70, false, false, true);
     }
 }
 

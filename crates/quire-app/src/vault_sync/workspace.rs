@@ -1,10 +1,10 @@
 use super::{
     APP_POLL, DeviceRemoved, Engine, FolderTransport, HeldDeletes, HeldId, HttpTransport, Link, NotePath, NoticeLevel, Path, PathBuf, Pins,
     Receiver, RecoveryKey, RemoteSecret, RemoteTransport, Selection, SetupDone, SetupKind, SetupResult, SpaceId, SpaceInfo, SyncConfig,
-    SyncDevices, SyncEvent, SyncHandle, SyncReport, SyncStatus, SyncTarget, SyncVaultInfo, SyncVersion, SyncWorker, UpgradeInfo, Vault,
-    Workspace, folder, harden, in_background, key_name, load_state, raise_min_reader, read_key, remote, remote_dir, secrets,
-    skipped_notice, sync_allow_deletes_at, sync_create_at, sync_devices_at, sync_join_at, sync_remove_device_at, sync_set_remote_secret_at,
-    sync_stop_at, sync_test, sync_upgrade_at, sync_upgrade_info_at, token_name,
+    SyncDevices, SyncEvent, SyncHandle, SyncReport, SyncStatus, SyncTarget, SyncVaultInfo, SyncVersion, SyncWorker, Vault, Workspace,
+    folder, harden, in_background, journal, key_name, read_key, remote, remote_dir, secrets, skipped_notice, sync_allow_deletes_at,
+    sync_create_at, sync_devices_at, sync_join_at, sync_remove_device_at, sync_set_remote_secret_at, sync_share_at, sync_stop_at,
+    sync_test, token_name,
 };
 
 fn devices_text(devices: usize) -> String {
@@ -30,7 +30,8 @@ impl Workspace {
                 .into_iter()
                 .map(|s| SyncVaultInfo { space: s.space, created: s.created, detail: devices_text(s.devices) })
                 .collect()),
-            SyncTarget::Server { url, token } => Ok(HttpTransport::list_spaces(url.trim(), token.trim())
+            SyncTarget::Server { url, token } => Ok(HttpTransport::check_protocol(url.trim())
+                .and_then(|()| HttpTransport::list_spaces(url.trim(), token.trim()))
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|s: SpaceInfo| SyncVaultInfo { space: s.space, created: s.created, detail: format!("{} changes", s.revisions) })
@@ -164,9 +165,17 @@ impl Workspace {
             self.reset_sync();
             return;
         };
-        let Some(cfg) = SyncConfig::load(&root) else {
-            self.reset_sync();
-            return;
+        let cfg = match SyncConfig::load(&root) {
+            Ok(Some(cfg)) => cfg,
+            Ok(None) => {
+                self.reset_sync();
+                return;
+            }
+            Err(why) => {
+                self.reset_sync();
+                self.sync.status = SyncStatus::Error(why.into());
+                return;
+            }
         };
         let store = secrets::store();
         let token = if cfg.folder.is_some() { Some(String::new()) } else { store.get(&token_name(&cfg.space)) };
@@ -187,34 +196,12 @@ impl Workspace {
     }
 
     pub fn sync_shares_state(&self) -> bool {
-        self.sync.config.as_ref().is_some_and(|c| c.shared_state)
+        self.sync.config.as_ref().is_some_and(|c| c.shared_state.is_on())
     }
 
     pub fn sync_share_vault_settings(&mut self, on: bool) -> Result<(), String> {
         let (root, _) = self.sync_parts()?;
-        let cfg = SyncConfig::load(&root).ok_or("Sync isn't set up for this vault")?;
-        if on && !cfg.shared_state {
-            raise_min_reader(&cfg)?;
-        }
-        self.sync_set_shared_state(on)
-    }
-
-    pub fn sync_share_vault_settings_in_background(&self, on: bool) -> Result<Receiver<Result<(), String>>, String> {
-        let (root, _) = self.sync_parts()?;
-        let cfg = SyncConfig::load(&root).ok_or("Sync isn't set up for this vault")?;
-        if on && !cfg.shared_state {
-            return Ok(in_background(move || raise_min_reader(&cfg)));
-        }
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        crate::dropped::unheard(tx.send(Ok(())));
-        Ok(rx)
-    }
-
-    pub fn sync_set_shared_state(&mut self, on: bool) -> Result<(), String> {
-        let (root, _) = self.sync_parts()?;
-        let mut cfg = SyncConfig::load(&root).ok_or("Sync isn't set up for this vault")?;
-        cfg.shared_state = on;
-        cfg.save(&root)?;
+        sync_share_at(&root, on)?;
         self.start_sync();
         Ok(())
     }
@@ -223,7 +210,7 @@ impl Workspace {
         let (root, _) = self.sync_parts()?;
         self.reset_sync();
         let stopped = sync_stop_at(&root);
-        if SyncConfig::load(&root).is_some() {
+        if SyncConfig::load(&root) != Ok(None) {
             self.start_sync();
         }
         stopped
@@ -255,16 +242,6 @@ impl Workspace {
         let mut r = self.sync.removal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         r.poll();
         r.done.take()
-    }
-
-    pub fn sync_upgrade_info_in_background(&self) -> Result<Receiver<Result<UpgradeInfo, String>>, String> {
-        let (root, _) = self.sync_parts()?;
-        Ok(in_background(move || sync_upgrade_info_at(&root)))
-    }
-
-    pub fn sync_upgrade_in_background(&self) -> Result<Receiver<Result<(), String>>, String> {
-        let (root, _) = self.sync_parts()?;
-        Ok(in_background(move || sync_upgrade_at(&root)))
     }
 
     pub fn sync_test_in_background(target: SyncTarget) -> Receiver<Result<String, String>> {
@@ -306,7 +283,7 @@ impl Workspace {
                 Err(_) => keys,
             };
             let link = link.with_keys(&keys);
-            let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys, load_state(&root, &cfg));
+            let engine = Engine::new(cfg.space.clone(), cfg.device.clone(), cfg.device_name.clone(), keys, journal::peek(&root));
             engine.history(link.transport(), &path).map_err(|e| e.to_string())
         }))
     }
@@ -346,7 +323,7 @@ impl Workspace {
         if finished {
             self.notify(
                 NoticeLevel::Warn,
-                "A device was removed from sync. Open Settings → Sync → Devices and sync format to see the vault's new recovery key (shown once).",
+                "A device was removed from sync. Open Settings → Sync → Devices to see the vault's new recovery key (shown once).",
             );
         }
         finished

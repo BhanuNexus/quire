@@ -394,21 +394,6 @@ fn splitting_hostile_text_takes_no_longer_than_its_length_warrants() {
 }
 
 #[test]
-fn a_ledger_written_by_quire_0_14_is_read_and_continued() {
-    let old = include_str!("../tests/fixtures/ledger-0.14.jsonl");
-    let file = format!(".quire/agent/ledger/{DEVICE}/2026-10.jsonl");
-    let d = Desk::new(&[("Imported.md", INJECTED), ("wiki/Ropes.md", "Ropes are cheap and strong.\n")]);
-    d.vault.storage().write_atomic(&file.as_str().into(), old).unwrap();
-    d.store.refresh();
-    assert_eq!(d.store.log_here(&LedgerQuery::default()).len(), 4);
-    assert_eq!(d.trust("Imported.md"), Trust::Untrusted);
-    assert_eq!(d.trust("wiki/Ropes.md"), Trust::Trusted);
-    d.types("Imported.md", "Money back needs three years.\n");
-    assert_eq!(d.trust("Imported.md"), Trust::Untrusted);
-    assert!(d.read(&file).starts_with(old), "old lines stay as they are");
-}
-
-#[test]
 fn a_short_field_shared_with_an_import_does_not_taint_an_edited_trusted_note() {
     let d = Desk::new(&[("wiki/T.md", "---\ndate: 2026-12-30\n---\nMy own trusted words are here.\n")]);
     d.submit(

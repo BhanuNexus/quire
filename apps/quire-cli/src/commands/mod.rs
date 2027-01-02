@@ -333,9 +333,9 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_every_0_8_command_in_0_8_order() {
+    fn help_starts_with_the_everyday_commands_and_names_are_unique() {
         let names: Vec<&str> = all().iter().map(|c| c.name).collect();
-        let old = [
+        let everyday = [
             "index",
             "search",
             "ask",
@@ -355,7 +355,7 @@ mod tests {
             "calc",
             "bench",
         ];
-        assert_eq!(&names[..old.len()], old);
+        assert_eq!(&names[..everyday.len()], everyday);
         let u = usage();
         assert!(u.starts_with("quire-cli — headless Quire\n\nUSAGE:\n  quire-cli index     <vault>"));
         assert!(u.contains("  quire-cli agent"));

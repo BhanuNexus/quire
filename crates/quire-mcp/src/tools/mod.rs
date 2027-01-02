@@ -280,34 +280,6 @@ pub fn schema(props: &Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-pub struct RemovedTool {
-    pub old: &'static str,
-    pub use_instead: &'static str,
-}
-
-pub const REMOVED_TOOLS: &[RemovedTool] = &[
-    RemovedTool { old: "search_notes", use_instead: "search" },
-    RemovedTool { old: "read_note", use_instead: "view" },
-    RemovedTool { old: "list_notes", use_instead: "list" },
-    RemovedTool { old: "backlinks", use_instead: "neighbors" },
-    RemovedTool { old: "ask_notes", use_instead: "ask" },
-    RemovedTool { old: "list_tags", use_instead: "tags" },
-    RemovedTool { old: "create_note", use_instead: "create" },
-    RemovedTool { old: "append_to_note", use_instead: "append" },
-    RemovedTool { old: "replace_in_note", use_instead: "str_replace" },
-];
-
-pub fn removed_tool(name: &str) -> Option<ToolOutput> {
-    let RemovedTool { old, use_instead } = REMOVED_TOOLS.iter().find(|t| t.old == name)?;
-    Some(ToolOutput::Err {
-        code: "not_found",
-        message: format!(
-            "No tool called “{old}”: it was removed in Quire 0.14. Use `{use_instead}` instead (see \"Removed tool names\" in docs/agents.md). Call tools/list for the names."
-        ),
-        structured: json!({ "removed": old, "use": use_instead }),
-    })
-}
-
 pub struct ToolRegistry {
     tools: Vec<Box<dyn Tool>>,
 }

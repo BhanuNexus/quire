@@ -206,7 +206,7 @@ impl TrustStore {
     fn save(&self, file: &TrustFile) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("Quire has no settings folder on this computer to remember that in")?;
         let body = toml::to_string(file).map_err(|e| format!("Couldn't write the list of trusted repositories: {e}"))?;
-        crate::atomic::write(path, format!("{HEADER}{body}").as_bytes(), false)
+        quire_base::fs::write_atomic(path, format!("{HEADER}{body}").as_bytes(), quire_base::fs::Options::STATE)
             .map_err(|e| format!("Couldn't write {}: {e}", path.display()))
     }
 
@@ -225,7 +225,7 @@ impl TrustStore {
         }
         let id = quire_sync::FileId::random().map_err(|e| format!("Couldn't make a random id: {e}"))?.0;
         let id_path = repo.git_dir.join(ID_FILE);
-        crate::atomic::write(&id_path, format!("{id}\n").as_bytes(), false)
+        quire_base::fs::write_atomic(&id_path, format!("{id}\n").as_bytes(), quire_base::fs::Options::STATE)
             .map_err(|e| format!("Couldn't write {}: {e}", id_path.display()))?;
         f.trusted.retain(|e| !e.has_the_paths_of(repo));
         f.trusted.push(Entry { root: repo.root.clone(), git_dir: repo.git_dir.clone(), common_dir: repo.common_dir.clone(), id });

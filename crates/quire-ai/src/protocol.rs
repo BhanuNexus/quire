@@ -4,9 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROTOCOL_VERSION: u32 = 2;
-pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const TRANSCRIBE_SINCE: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 pub mod method {
     pub const HELLO: &str = "hello";
@@ -240,9 +238,9 @@ mod tests {
 
     #[test]
     fn messages_match_the_documented_shapes() {
-        let req: Request = serde_json::from_str(r#"{"id":1,"method":"hello","params":{"app_version":"0.9.0","protocol":1}}"#).unwrap();
+        let req: Request = serde_json::from_str(r#"{"id":1,"method":"hello","params":{"app_version":"0.9.0","protocol":2}}"#).unwrap();
         let hello: HelloParams = serde_json::from_value(req.params).unwrap();
-        assert!((MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&hello.protocol), "a protocol-1 hello is still accepted");
+        assert_eq!((hello.app_version.as_str(), hello.protocol), ("0.9.0", 2));
         let r = Reply::err(1, code::VERSION_MISMATCH, "engine 0.9.1, app 0.9.0");
         assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"id":1,"error":{"code":1,"message":"engine 0.9.1, app 0.9.0"}}"#);
         let ev: GenerateEvent = serde_json::from_str(r#"{"delta":"Ro"}"#).unwrap();

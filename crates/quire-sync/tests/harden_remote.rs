@@ -8,7 +8,7 @@
     reason = "an integration test: its tests sit at the top level, and its helpers unwrap or panic to fail the test; it builds fixtures with std directly"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,9 +21,7 @@ use quire_sync::remote::net::Retry;
 use quire_sync::remote::{
     self, MemoryObjects, ObjectStore, RemoteTransport, S3Config, S3Credentials, S3Store, WebDavConfig, WebDavCredentials, WebDavStore,
 };
-use quire_sync::{
-    DeviceId, Engine, KdfParams, KeySet, LocalStore, MemoryStore, Pins, Sealing, SpaceId, SyncState, Transport, VaultKey, WrappedKey,
-};
+use quire_sync::{DeviceId, Engine, KdfParams, KeySet, LocalStore, MemoryStore, Pins, SpaceId, SyncState, VaultKey, WrappedKey};
 use zeroize::Zeroizing;
 
 const TODAY: &str = "2026-11-12";
@@ -74,18 +72,18 @@ impl Dev {
         let r = admin::refresh_keys(&self.t, space, &self.id, Some(&self.secret), &self.keys, &mut self.pins).unwrap();
         self.keys = r.keys.clone();
         self.engine.set_keys(r.keys.clone());
-        self.t.set_rules(r.rules(""));
-        self.t.set_removed(r.removed.iter().map(|(d, x)| (d.clone(), x.lanes.get("").copied().unwrap_or_default())).collect());
+        self.t.set_rules(r.rules());
+        self.t.set_removed(r.removed.clone());
         r.stuck.map(|(_, w)| w)
     }
 }
 
-fn hardened() -> (Arc<MemoryObjects>, SpaceId, KeySet) {
+fn vault() -> (Arc<MemoryObjects>, SpaceId, KeySet) {
     let store = Arc::new(MemoryObjects::new());
     let space = SpaceId::random().unwrap();
     let key = VaultKey::generate().unwrap();
     let wrapped = WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap();
-    remote::create_space_at(&*store, &space, &wrapped, remote::LEVEL_HARDENED).unwrap();
+    remote::create_space(&*store, &space, &wrapped).unwrap();
     (store, space, KeySet::new(&key))
 }
 
@@ -99,7 +97,7 @@ fn objects_of(store: &MemoryObjects, space: &SpaceId, dev: &DeviceId) -> usize {
 
 #[test]
 fn compaction_in_storage_frees_old_objects_and_an_offline_device_catches_up() {
-    let (store, space, keys) = hardened();
+    let (store, space, keys) = vault();
     let (mut a, mut b) = (Dev::new(&store, &space, &keys, "a"), Dev::new(&store, &space, &keys, "b"));
     a.write("Shared.md", "top\n\nmiddle\n\nbottom\n");
     a.sync();
@@ -138,7 +136,7 @@ fn compaction_in_storage_frees_old_objects_and_an_offline_device_catches_up() {
 
 #[test]
 fn concurrent_compaction_in_storage_leaves_one_winner() {
-    let (store, space, keys) = hardened();
+    let (store, space, keys) = vault();
     let (mut a, mut b) = (Dev::new(&store, &space, &keys, "a"), Dev::new(&store, &space, &keys, "b"));
     a.t = RemoteTransport::new(Arc::clone(&store) as Arc<dyn ObjectStore>, &space, a.id.clone(), Some(a.state.path()))
         .unwrap()
@@ -189,11 +187,11 @@ fn concurrent_compaction_in_storage_leaves_one_winner() {
 
 #[test]
 fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
-    let (store, space, keys) = hardened();
+    let (store, space, keys) = vault();
     let (mut a, mut b, mut r) =
         (Dev::new(&store, &space, &keys, "a"), Dev::new(&store, &space, &keys, "b"), Dev::new(&store, &space, &keys, "r"));
     for d in [&a, &b, &r] {
-        admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys, &BTreeMap::new()).unwrap();
+        admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys).unwrap();
     }
     for d in [&mut a, &mut b, &mut r] {
         assert!(d.refresh(&space).is_none());
@@ -202,7 +200,6 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
     a.sync();
     b.sync();
     r.sync();
-    let ends = a.t.lane_ends().unwrap();
     let removal = Removal {
         space: &space,
         me: &a.id,
@@ -211,10 +208,7 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
         target: &r.id,
         passphrase: "new pass",
         kdf: KdfParams::TEST,
-        lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
         removed: &BTreeSet::new(),
-        seen: BTreeMap::new(),
-        snapshots: Vec::new(),
     };
     admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     assert!(a.refresh(&space).is_none());
@@ -238,7 +232,7 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
 }
 
 #[test]
-fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
+fn after_a_key_change_a_remote_device_seals_with_the_new_key() {
     let s3 = MockServer::start(Kind::S3 {
         bucket: "notes".into(),
         access_key: "AKIDQUIRE".into(),
@@ -271,13 +265,10 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
             Dev::on(Arc::clone(&store), &space, &keys, "r"),
         );
         for d in [&mut a, &mut b, &mut r] {
-            admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys, &BTreeMap::new()).unwrap();
+            admin::publish_self(&d.t, &space, &d.id, &d.secret, "x", &d.keys).unwrap();
             assert!(d.refresh(&space).is_none());
             d.sync();
         }
-        assert_eq!(b.t.sealing(), Sealing::Bound, "this session read the level before the upgrade");
-        admin::upgrade(&a.t).unwrap();
-        let ends = a.t.lane_ends().unwrap();
         let removal = Removal {
             space: &space,
             me: &a.id,
@@ -286,10 +277,7 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
             target: &r.id,
             passphrase: "new pass",
             kdf: KdfParams::TEST,
-            lanes: BTreeMap::from([(String::new(), ends.get(&r.id).copied().unwrap_or_default())]),
             removed: &BTreeSet::new(),
-            seen: BTreeMap::new(),
-            snapshots: Vec::new(),
         };
         admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
         assert!(a.refresh(&space).is_none());
@@ -299,10 +287,11 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
         assert!(b.t.take_key_news());
         assert!(b.refresh(&space).is_none());
         assert_eq!(b.keys.current(), 1);
-        assert_eq!(b.t.level(), remote::LEVEL_HARDENED);
-        assert_eq!(b.t.sealing(), Sealing::Epoch, "not the old way under the new key");
         b.write("From B.md", "sent under the new key\n");
         b.sync();
+        let sealed_by_b = store.get(&format!("quire-sync/{space}/devices/{}/{:012}.rev", b.id, 1), 1 << 20).unwrap().unwrap();
+        let sealed_by_b = remote::decode_object(&sealed_by_b).unwrap().sealed;
+        assert_eq!(quire_sync::crypto::sealed_epoch(&sealed_by_b), Ok(1));
         assert_eq!(b.local.read("New.md").unwrap(), "after the removal\n");
         a.sync();
         assert_eq!(a.local.read("From B.md").unwrap(), "sent under the new key\n");
@@ -310,30 +299,25 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
 }
 
 #[test]
-fn a_recorded_012_storage_is_read_by_013_and_upgraded() {
-    let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/remote-0.12.json");
-    let dump: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(fx).unwrap()).unwrap();
-    let store = Arc::new(MemoryObjects::new());
-    let unhex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
-    for (k, v) in &dump {
-        store.set_raw(k, Some(unhex(v)));
+fn a_stored_vault_of_another_format_is_refused_and_left_as_it_is() {
+    let (store, space, keys) = vault();
+    let key = format!("quire-sync/{space}/vault.json");
+    let written: serde_json::Value = serde_json::from_slice(&store.get(&key, 1 << 20).unwrap().unwrap()).unwrap();
+    for format in [0, 99] {
+        let mut other = written.clone();
+        other["format"] = format.into();
+        store.set_raw(&key, Some(serde_json::to_vec(&other).unwrap()));
+        let before = store.dump();
+        let mut d = Dev::new(&store, &space, &keys, "d");
+        d.write("Mine.md", "mine\n");
+        let syncing = d.engine.sync(&mut d.local, &d.t, TODAY).unwrap_err().to_string();
+        let publishing = admin::publish_self(&d.t, &space, &d.id, &d.secret, "d", &d.keys).unwrap_err().to_string();
+        let joining = remote::wrapped_key(&*store, &space).unwrap_err().to_string();
+        let listing = remote::list_spaces(&*store).unwrap_err().to_string();
+        for refused in [syncing, publishing, joining, listing] {
+            assert!(refused.contains("update Quire"), "{format}: {refused}");
+        }
+        assert_eq!(store.dump(), before);
+        assert_eq!(d.local.read("Mine.md").unwrap(), "mine\n");
     }
-    let spaces = remote::list_spaces(&*store).unwrap();
-    let space = spaces[0].space.clone();
-    let wrapped = remote::wrapped_key(&*store, &space).unwrap();
-    let keys = quire_sync::keyring::join_with_passphrase(&wrapped, &[], "fixture pass").unwrap();
-    let mut d = Dev::new(&store, &space, &keys, "0.13");
-    d.sync();
-    assert_eq!(d.local.read("Remote.md").unwrap(), "remote one\nremote two\n");
-    assert!(d.t.level() < remote::LEVEL_HARDENED);
-    admin::upgrade(&d.t).unwrap();
-    let sj: serde_json::Value =
-        serde_json::from_slice(&store.get(&format!("quire-sync/{space}/space.json"), 1 << 20).unwrap().unwrap()).unwrap();
-    assert!(sj["min_reader"].as_u64().unwrap() > 3, "Quire 0.12 reads at most 3");
-    let mut d2 = Dev::new(&store, &space, &keys, "another 0.13");
-    d2.sync();
-    d2.write("Remote.md", "remote one\nremote two\nthree\n");
-    d2.sync();
-    d.sync();
-    assert_eq!(d.local.read("Remote.md").unwrap(), "remote one\nremote two\nthree\n");
 }

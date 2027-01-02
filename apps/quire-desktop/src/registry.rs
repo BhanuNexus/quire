@@ -232,7 +232,6 @@ pub(crate) const EDITOR_BANNERS: &[BannerDef] = &[
     },
     BannerDef { id: "read-log", available: Workspace::read_log_notice_is_due, show: crate::read_log_ui::notice },
     BannerDef { id: "citations", available: crate::trust_ui::banner_available, show: crate::trust_ui::banner },
-    BannerDef { id: "ai-upgrade", available: crate::onboarding_ui::banner_available, show: crate::onboarding_ui::banner },
     BannerDef { id: "canvas-review", available: crate::canvas_ui::banner_available, show: crate::canvas_ui::banner },
     BannerDef { id: "drawing", available: crate::drawing_ui::banner_available, show: crate::drawing_ui::banner },
     BannerDef { id: "trail", available: crate::links_ui::trail_available, show: crate::links_ui::trail },
@@ -385,8 +384,7 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         ("ask: answer", Overlay::Feature(Box::new(crate::ask_ui::AskOverlay::sample(crate::ask_ui::samples::answer)))),
         ("ask: not found", Overlay::Feature(Box::new(crate::ask_ui::AskOverlay::sample(crate::ask_ui::samples::not_found)))),
         ("set up AI: choose", Overlay::Feature(crate::onboarding_ui::OnboardingOverlay::make(ws))),
-        ("set up AI: chosen", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample(1)))),
-        ("set up AI: on this computer", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample(2)))),
+        ("set up AI: chosen", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample()))),
         (
             "on-device AI: 16 GB",
             Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::sample(Some(16), false, Some(41_000_000_000), false))),

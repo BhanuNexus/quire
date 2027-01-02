@@ -100,7 +100,7 @@ impl World {
     }
 
     fn log(&self) -> Vec<Content> {
-        self.server.dump().iter().map(|r| Content::open(&self.keys, &self.space, r).unwrap()).collect()
+        self.server.dump().iter().map(|r| Content::open(&self.keys.clone().into(), &self.space, r).unwrap()).collect()
     }
 
     fn deletes(&self) -> Vec<String> {
@@ -406,7 +406,7 @@ fn simulate_selections(seed: u64, n: usize, steps: usize) {
                 if std::env::var_os("SYNC_TRACE").is_some() {
                     eprintln!("  sync {r:?}\n  -> {:?}", d.disk);
                     for rv in &server.dump()[seen..] {
-                        let c = Content::open(&key.keys(), &space, rv).unwrap();
+                        let c = Content::open(&key.keys().into(), &space, rv).unwrap();
                         eprintln!("  pushed {} {} del={} {:?}", &rv.file.0[..6], c.path, c.deleted, c.text);
                     }
                 }
@@ -446,7 +446,7 @@ fn simulate_selections(seed: u64, n: usize, steps: usize) {
                 d.sync(e, &server);
                 if std::env::var_os("SYNC_TRACE").is_some() {
                     for rv in &server.dump()[seen..] {
-                        let c = Content::open(&key.keys(), &space, rv).unwrap();
+                        let c = Content::open(&key.keys().into(), &space, rv).unwrap();
                         eprintln!("  pushed {} {} del={} {:?}", &rv.file.0[..6], c.path, c.deleted, c.text);
                     }
                 }
@@ -464,7 +464,7 @@ fn simulate_selections(seed: u64, n: usize, steps: usize) {
             if trace {
                 eprintln!("final {round} dev {i}: {r:?}\n  -> {:?}", d.disk);
                 for rv in &server.dump()[seen..] {
-                    let c = Content::open(&key.keys(), &space, rv).unwrap();
+                    let c = Content::open(&key.keys().into(), &space, rv).unwrap();
                     eprintln!("  pushed {} {} del={} {:?}", &rv.file.0[..6], c.path, c.deleted, c.text);
                 }
             }
@@ -480,7 +480,7 @@ fn simulate_selections(seed: u64, n: usize, steps: usize) {
     for w in &typed {
         assert!(all.contains(w.as_str()) || dropped.contains(w), "seed {seed}: lost {w}\n{first:?}");
     }
-    let opened: Vec<Content> = server.dump().iter().map(|r| Content::open(&key.keys(), &space, r).unwrap()).collect();
+    let opened: Vec<Content> = server.dump().iter().map(|r| Content::open(&key.keys().into(), &space, r).unwrap()).collect();
     for c in opened.iter().filter(|c| c.deleted) {
         assert!(deleted_paths.contains(&c.path), "seed {seed}: a delete nobody made: {}", c.path);
     }

@@ -8,7 +8,7 @@ use quire_index::chunk::chunk_note;
 use quire_index::store::DERIVE_VERSION;
 use quire_vault::NotePath;
 
-const GOLDEN: (u32, u64) = (2, 13_028_397_869_194_483_736);
+const GOLDEN: (u32, u64) = (1, 13_028_397_869_194_483_736);
 
 fn fnv(h: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))

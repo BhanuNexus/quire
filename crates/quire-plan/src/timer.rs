@@ -130,7 +130,6 @@ pub struct Pomodoro {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {
-    #[serde(default = "first_format")]
     pub format: u32,
     pub vault: String,
     pub task: TaskRef,
@@ -145,10 +144,6 @@ pub struct Running {
 
 const FORMAT: u32 = 1;
 const NANOSECONDS_A_BREAK_MAY_OVERRUN: i128 = 60_000_000_000;
-
-const fn first_format() -> u32 {
-    1
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {

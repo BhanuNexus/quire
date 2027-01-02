@@ -339,16 +339,14 @@ fn devices_compaction_and_removing_a_device_from_the_command_line() {
     env.run(&["sync", "once", &a]);
     let listed = text(&env.run(&["sync", "devices", &a]));
     assert!(listed.contains("laptop") && listed.contains("phone") && listed.contains("this device"), "{listed}");
-    assert!(listed.contains("Sync format: 0.13"), "{listed}");
-    let up = text(&env.run(&["sync", "upgrade", &a]));
-    assert!(up.contains("already"), "{up}");
+    assert!(listed.contains("Vault key 0"), "{listed}");
     let versions_compaction_always_keeps = 10;
     for i in 0..versions_compaction_always_keeps + 3 {
         std::fs::write(env.path("A/Plan.md"), format!("# Plan\n{i}\n")).unwrap();
         env.run(&["sync", "once", &a]);
     }
     let said = text(&env.run(&["sync", "compact", &a, "--force", "--keep-days", "0"]));
-    assert!(said.contains("folded"), "{said}");
+    assert!(said.starts_with("Folded"), "{said}");
     let phone = listed.lines().find(|l| l.contains("phone")).unwrap().split_whitespace().next().unwrap().to_string();
     let rk2 = env.path("rk2.txt").display().to_string();
     let mut c = env.cmd(&["sync", "remove-device", &a, &phone, "--recovery-key-file", &rk2]);
@@ -361,4 +359,24 @@ fn devices_compaction_and_removing_a_device_from_the_command_line() {
     env.run(&["sync", "once", &a]);
     let listed = text(&env.run(&["sync", "devices", &a]));
     assert!(listed.lines().any(|l| l.contains(&phone) && l.contains("removed")), "{listed}");
+    assert!(listed.contains("Vault key 1"), "{listed}");
+}
+
+#[test]
+fn sync_settings_quire_cant_read_are_refused_until_sync_is_set_up_again() {
+    let env = Env::new();
+    let note = env.path("A/Plan.md");
+    std::fs::write(&note, "# Plan\n").unwrap();
+    let config = env.path("A/.quire/sync/config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, r#"{"server":"","folder":"/gone","space":"ab","device":"cd","device_name":"laptop"}"#).unwrap();
+    let a = env.path("A").display().to_string();
+    for command in ["once", "status", "watch", "devices"] {
+        let out = env.cmd(&["sync", command, &a]).output().unwrap();
+        assert!(!out.status.success() && text(&out).contains("set sync up again"), "{command}: {}", text(&out));
+    }
+    let (dropbox, rk) = (env.path("Dropbox").display().to_string(), env.path("rk.txt").display().to_string());
+    env.run(&["sync", "join", &a, "--folder", &dropbox, "--create", "--recovery-key-file", &rk, "--device", "laptop"]);
+    env.run(&["sync", "once", &a]);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "# Plan\n");
 }

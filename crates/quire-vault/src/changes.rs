@@ -14,7 +14,7 @@ use crate::storage::UNKNOWN_MTIME;
 use crate::{FileStat, NotePath, Result, Storage, Vault, VaultError};
 
 pub const CACHE_PATH: &str = ".quire/cache/manifest";
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 1;
 pub const BUILDER: u32 = 1;
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 pub const HASH_BUFFER: usize = 64 * 1024;

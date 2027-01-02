@@ -108,48 +108,18 @@ pub fn parse_time(s: &str, now_ms: i64) -> Result<i64, String> {
         .ok_or_else(|| format!("`{s}` is not a time ({TIME_FORMATS})"))
 }
 
-pub fn pick<'a>(a: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().find_map(|k| {
-        let v = k.split('.').try_fold(a, |v, part| v.get(part))?;
-        (!v.is_null()).then_some(v)
-    })
-}
-
-pub fn opt_any(a: &Value, keys: &[&str]) -> Option<String> {
-    pick(a, keys).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
-}
-
-pub fn req_any(a: &Value, keys: &[&str]) -> Result<String, ToolOutput> {
-    pick(a, keys)
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| ToolOutput::error("invalid_args", format!("`{}` is required and must be a string.", keys[0])))
-}
-
-pub fn int_any(a: &Value, keys: &[&str], default: u64, lo: u64, hi: u64) -> usize {
-    usize::try_from(pick(a, keys).and_then(Value::as_u64).unwrap_or(default).clamp(lo, hi)).unwrap_or(usize::MAX)
-}
-
-pub fn list_any(a: &Value, keys: &[&str]) -> Vec<String> {
-    match pick(a, keys) {
-        Some(Value::Array(v)) => v.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
-        _ => Vec::new(),
-    }
-}
-
-pub fn time_any(a: &Value, keys: &[&str], now_ms: i64) -> Result<Option<i64>, ToolOutput> {
-    match pick(a, keys).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+pub fn time_arg(a: &Value, k: &str, now_ms: i64) -> Result<Option<i64>, ToolOutput> {
+    match opt(a, k) {
         None => Ok(None),
-        Some(t) => parse_time(t, now_ms).map(Some).map_err(|why| ToolOutput::error("invalid_args", format!("`{}`: {why}", keys[0]))),
+        Some(t) => parse_time(&t, now_ms).map(Some).map_err(|why| ToolOutput::error("invalid_args", format!("`{k}`: {why}"))),
     }
 }
 
-pub fn until_any(a: &Value, keys: &[&str], now_ms: i64) -> Result<Option<i64>, ToolOutput> {
-    let bare_date = pick(a, keys).and_then(Value::as_str).map(str::trim).and_then(quire_base::dates::parse_ymd);
+pub fn until_arg(a: &Value, k: &str, now_ms: i64) -> Result<Option<i64>, ToolOutput> {
+    let bare_date = opt(a, k).as_deref().and_then(quire_base::dates::parse_ymd);
     match bare_date.and_then(|d| d.tomorrow().ok()).and_then(|d| quire_base::dates::ms_at_offset(d.at(0, 0, 0, 0), 0)) {
         Some(next_day) => Ok(Some(next_day - 1)),
-        None => time_any(a, keys, now_ms),
+        None => time_arg(a, k, now_ms),
     }
 }
 
@@ -324,15 +294,11 @@ pub fn tool(
 }
 
 pub fn version_arg(a: &Value, k: &str) -> Result<Option<ContentHash>, ToolOutput> {
-    version_any(a, &[k])
-}
-
-pub fn version_any(a: &Value, keys: &[&str]) -> Result<Option<ContentHash>, ToolOutput> {
-    match opt_any(a, keys) {
+    match opt(a, k) {
         None => Ok(None),
         Some(v) => ContentHash::parse(&v)
             .map(Some)
-            .ok_or_else(|| ToolOutput::error("invalid_args", format!("`{}` must be a version from `view` (sha256:…), got {v}", keys[0]))),
+            .ok_or_else(|| ToolOutput::error("invalid_args", format!("`{k}` must be a version from `view` (sha256:…), got {v}"))),
     }
 }
 
@@ -378,17 +344,13 @@ mod tests {
     fn until_a_date_means_the_end_of_that_day() {
         let now = 1_000_000_000;
         let start_of_nov_2 = 1_793_577_600_000;
-        let until = |t: &str| until_any(&json!({"until": t}), &["until"], now).unwrap();
+        let until = |t: &str| until_arg(&json!({"until": t}), "until", now).unwrap();
         assert_eq!(until("2026-11-02"), Some(start_of_nov_2 + 86_400_000 - 1));
         assert_eq!(until("2026-11-02T00:00:00Z"), Some(start_of_nov_2), "a full time is that time");
         assert_eq!(until("1793577600000"), Some(start_of_nov_2));
         assert_eq!(until("24h"), Some(now - 86_400_000));
-        assert_eq!(
-            time_any(&json!({"since": "2026-11-02"}), &["since"], now).unwrap(),
-            Some(start_of_nov_2),
-            "since: the start of the day"
-        );
-        assert!(until_any(&json!({"until": "soon"}), &["until"], now).is_err());
+        assert_eq!(time_arg(&json!({"since": "2026-11-02"}), "since", now).unwrap(), Some(start_of_nov_2), "since: the start of the day");
+        assert!(until_arg(&json!({"until": "soon"}), "until", now).is_err());
     }
 
     #[test]
@@ -410,7 +372,7 @@ mod tests {
         for huge in ["99999999999999999d", "9223372036854775807m", "999999999999999w"] {
             assert!(parse_time(huge, now).unwrap_err().contains("too far back"), "{huge}");
         }
-        assert!(time_any(&json!({"since": "99999999999999999d"}), &["since"], now).is_err());
+        assert!(time_arg(&json!({"since": "99999999999999999d"}), "since", now).is_err());
         assert_eq!(iso(1_793_577_600_000), "2026-11-02T00:00:00Z");
     }
 

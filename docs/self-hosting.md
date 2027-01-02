@@ -99,7 +99,7 @@ journalctl -u quire-sync -f     # "listening on 127.0.0.1:8787"
 | `QUIRE_SYNC_TOKEN_FILE` | | Read the token from a file instead, e.g. a Docker or systemd secret |
 | `QUIRE_SYNC_ADDR` | `127.0.0.1:8787` | Where to listen |
 | `QUIRE_SYNC_DB` | `quire-sync.sqlite` | The database file |
-| `QUIRE_SYNC_KEEP_DAYS` | (keep everything) | 0.13: once a day, drop revisions replaced more than this many days ago. Each note's current version and its newest `QUIRE_SYNC_KEEP_VERSIONS` stay, and so does a deleted note's marker; a device offline for longer still catches up |
+| `QUIRE_SYNC_KEEP_DAYS` | (keep everything) | Once a day, drop revisions replaced more than this many days ago. Each note's current version and its newest `QUIRE_SYNC_KEEP_VERSIONS` stay, and so does a deleted note's marker; a device offline for longer still catches up |
 | `QUIRE_SYNC_KEEP_VERSIONS` | `20` | The versions of each note compaction always keeps (at least 2, so a deleted note keeps its last text) |
 
 ## 3. Put HTTPS in front
@@ -114,7 +114,7 @@ sync.example.com {
 
 Check it: `curl https://sync.example.com/health` prints `ok`.
 
-**Request size.** Quire 0.14 sends notes to the server in batches of up to 4 MiB a request (the server takes up to 8 MiB a batch), and an attachment near the 10 MB limit goes alone, in a request of up to about 28 MB (the server takes up to 32 MiB). Caddy sets no limit on request size. nginx refuses requests over 1 MB unless told otherwise: Quire then sends smaller batches, down to one note a request, so a first sync takes longer, and an attachment over the limit can't be sent. In nginx's `server` block for the sync server, allow what the server allows:
+**Request size.** Quire sends notes to the server in batches of up to 4 MiB a request (the server takes up to 8 MiB a batch), and an attachment near the 10 MB limit goes alone, in a request of up to about 28 MB (the server takes up to 32 MiB). Caddy sets no limit on request size. nginx refuses requests over 1 MB unless told otherwise: Quire then sends smaller batches, down to one note a request, so a first sync takes longer, and an attachment over the limit can't be sent. In nginx's `server` block for the sync server, allow what the server allows:
 
 ```nginx
 client_max_body_size 32m;
@@ -139,11 +139,13 @@ On every other device: open the folder you want to sync (an empty one is fine), 
 
 The status bar shows *Synced*, *Syncing…*, *Offline* or *Sync needs attention*; click it to open Settings → Sync.
 
-**Device tokens (0.13).** The server's token is only for setting devices up: at its first sync, each 0.13 device trades it for a token of its own and keeps only that. Removing a device (Settings → Sync → *Devices and sync format*) makes the server refuse its token, and the other devices get a new vault key. A vault in the 0.13 sync format (new vaults, or after *Upgrade sync format…*) takes device tokens only, and tells Quire 0.12 and older to update. If a removed device might know the server's own token (it was set up with Quire 0.12, or the token is written down somewhere), change `QUIRE_SYNC_TOKEN`: devices with their own tokens don't need it, only new devices joining.
+**Device tokens.** The server's token is only for setting devices up: making or joining a vault trades it for a token of the device's own, and the device keeps only that. Nothing in a vault can be read or written with the server's token. Removing a device (Settings → Sync → *Devices*) makes the server refuse its token, and the other devices get a new vault key. If a removed device's owner might know the server's own token, change `QUIRE_SYNC_TOKEN`: devices already set up don't need it, only new devices joining.
 
 ## Updating
 
-Update the server and the devices in any order: Quire 0.13, 0.14 and 0.15 sync with each other, and the server since 0.14 keeps the 0.13 database format. A 0.14 device asks the server whether it takes batches and sends a 0.13 server one change a request; a 0.14 server still takes single changes from 0.13 devices. A device going back from 0.14 to 0.13 restarts sync on that device ([sync-backends.md](sync-backends.md#going-back-to-quire-013)).
+The server and the devices must speak the same sync protocol. When they don't, nothing syncs and nothing is lost: each device says whether to update Quire or the server. Update both from the same release.
+
+The server opens only a database it can read. With any other file it stops at start with "this file isn't a database this sync server can read" and leaves the file as it is. Start with a new database file, then set sync up again on every device. Your notes stay on the devices.
 
 ## Backups
 

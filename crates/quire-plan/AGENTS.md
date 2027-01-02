@@ -22,7 +22,7 @@ Formats: `docs/formats/tasks.md` (task lines, task notes, `[tasks]`, the timer f
 
 ## `srs`
 - The scheduler is Quire's own and `fsrs` is only its oracle: a new `fsrs` release must not move a due date.
-  [test] `a_0_13_review_log_schedules_the_same`
+  [test] `a_review_log_of_two_devices_schedules_as_recorded`
 - Since `fsrs` 7, `FSRS::new(&[])` means FSRS-7, so the oracle gets FSRS-6's 21 parameters.
   [test] `matches_the_fsrs_crate_on_10_000_histories`
 - Everything a due date depends on is the same on every device: whole days between reviews need no time zone, and the

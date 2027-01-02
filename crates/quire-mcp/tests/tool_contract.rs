@@ -117,7 +117,7 @@ fn every_list_tool_is_bounded_or_a_known_gap() {
         }
         let returns_a_list = props(out).values().any(|p| p["type"] == "array");
         let input = props(&spec.input_schema);
-        let looks_bounded_or_paged = ["cursor", "limit", "max_tokens", "max_rows", "k"].iter().any(|k| input.contains_key(*k))
+        let looks_bounded_or_paged = ["cursor", "limit", "max_tokens"].iter().any(|k| input.contains_key(*k))
             || ["next_cursor", "truncated", "total"].iter().any(|k| props(out).contains_key(*k));
         if returns_a_list || looks_bounded_or_paged {
             assert!(

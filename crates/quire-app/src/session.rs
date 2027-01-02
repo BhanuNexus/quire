@@ -118,7 +118,7 @@ impl Session {
         if let Some((_, pos)) = pending {
             obj.insert("positions".into(), serde_json::to_value(pos).map_err(err)?);
         }
-        crate::atomic::write(p, serde_json::to_string_pretty(&v).map_err(err)?.as_bytes(), false)
+        quire_base::fs::write_atomic(p, serde_json::to_string_pretty(&v).map_err(err)?.as_bytes(), quire_base::fs::Options::STATE)
     }
 }
 

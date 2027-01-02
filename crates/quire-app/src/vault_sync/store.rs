@@ -4,18 +4,13 @@ use quire_sync::{Print, Stamp};
 use quire_vault::FileStat;
 use quire_vault::changes::{FileHash, Manifest};
 
-use super::{HashMap, LocalStore, MAX_SHARED_BYTES, NotePath, SHARED_PREFIX, SHARED_REVIEW_PREFIX, Selection, Vault, icloud_stub};
+use super::{
+    HashMap, LocalStore, MAX_SHARED_BYTES, NotePath, SHARED_PREFIX, SHARED_REVIEW_PREFIX, Selection, SettingsSync, Vault, icloud_stub,
+};
 
 pub const UNREADABLE: &str = "the file here can't be read";
 
 pub const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Lane {
-    Mixed,
-    Notes,
-    Shared,
-}
 
 #[derive(Debug)]
 struct Incoming {
@@ -37,8 +32,7 @@ pub struct VaultStore {
     pub(super) verify_next: bool,
     pub(super) verify_only: Option<std::collections::HashSet<String>>,
     listed_this_pass: bool,
-    pub(super) shared: bool,
-    lane: Lane,
+    pub(super) settings: SettingsSync,
     incoming: Option<Incoming>,
     selection: Selection,
     unselected_after_last_pass: Option<std::collections::HashSet<String>>,
@@ -75,8 +69,7 @@ impl VaultStore {
             verify_next: false,
             verify_only: None,
             listed_this_pass: false,
-            shared: false,
-            lane: Lane::Mixed,
+            settings: SettingsSync::default(),
             incoming: None,
             selection: Selection::default(),
             unselected_after_last_pass: None,
@@ -124,31 +117,17 @@ impl VaultStore {
     }
 
     fn unselected(&self) -> Vec<NotePath> {
-        if self.selection.is_everything() || self.lane == Lane::Shared {
+        if self.selection.is_everything() {
             return Vec::new();
         }
         self.all_vault_files.iter().filter(|p| !self.selection.includes(p)).map(NotePath::new).collect()
     }
 
     pub(super) fn remember_unselected(&mut self) {
-        if self.selection.is_everything() || self.lane == Lane::Shared {
+        if self.selection.is_everything() {
             return;
         }
         self.unselected_after_last_pass = Some(self.unselected().into_iter().map(|p| p.as_str().to_string()).collect());
-    }
-
-    #[must_use]
-    pub const fn notes_only(mut self) -> Self {
-        self.lane = Lane::Notes;
-        self.shared = false;
-        self
-    }
-
-    #[must_use]
-    pub const fn shared_only(mut self) -> Self {
-        self.lane = Lane::Shared;
-        self.shared = true;
-        self
     }
 
     #[must_use]
@@ -157,18 +136,13 @@ impl VaultStore {
         self
     }
 
-    fn outside_lane(&self, path: &str) -> bool {
-        let shared = path.starts_with(SHARED_PREFIX);
-        match self.lane {
-            Lane::Mixed => !self.selection.includes(path),
-            Lane::Notes => shared || !self.selection.includes(path),
-            Lane::Shared => !shared,
-        }
+    fn left_out(&self, path: &str) -> bool {
+        if path.starts_with(SHARED_PREFIX) { self.settings == SettingsSync::Off } else { !self.selection.includes(path) }
     }
 
     #[must_use]
-    pub const fn with_shared_state(mut self, on: bool) -> Self {
-        self.shared = on;
+    pub const fn with_settings(mut self, settings: SettingsSync) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -245,7 +219,7 @@ impl VaultStore {
 
     fn current_stamped(&self, path: &str) -> Option<(String, FileHash)> {
         use base64::Engine as _;
-        if self.outside_lane(path) {
+        if self.left_out(path) {
             return None;
         }
         let (bytes, hash) = self.read_raw(path).ok().flatten()?;
@@ -352,8 +326,12 @@ impl VaultStore {
         "it changed while syncing".into()
     }
 
-    fn list_settings_from_now_on(&mut self) {
-        if !self.listed_this_pass || self.lane == Lane::Notes {
+    fn settings_arrived(&mut self) {
+        if self.settings != SettingsSync::OnceReceived {
+            return;
+        }
+        self.settings = SettingsSync::On;
+        if !self.listed_this_pass {
             return;
         }
         match self.shared_listing() {
@@ -409,7 +387,7 @@ impl LocalStore for VaultStore {
     fn missing(&self, path: &str) -> bool {
         let evicted_by_icloud = || self.vault.storage().exists(&NotePath::new(icloud_stub(path)));
         let is_not_found = || matches!(self.vault.storage().read_bytes(&NotePath::new(path)), Err(quire_vault::VaultError::NotFound(_)));
-        !self.outside_lane(path) && self.root_is_there() && !evicted_by_icloud() && is_not_found()
+        !self.left_out(path) && self.root_is_there() && !evicted_by_icloud() && is_not_found()
     }
 
     fn is_settings(&self, path: &str) -> bool {
@@ -449,8 +427,7 @@ impl LocalStore for VaultStore {
     }
 
     fn held_back(&self, path: &str) -> bool {
-        self.lane != Lane::Shared
-            && quire_sync::engine::is_attachment(path)
+        quire_sync::engine::is_attachment(path)
             && self.selection.includes(path)
             && self.size_and_time(path).is_some_and(|(n, _)| n > MAX_ATTACHMENT_BYTES)
     }
@@ -484,9 +461,8 @@ impl LocalStore for VaultStore {
     }
 
     fn incoming(&mut self, content: &quire_sync::Content) {
-        if content.path.starts_with(SHARED_PREFIX) && self.lane == Lane::Mixed && !self.shared {
-            self.shared = true;
-            self.list_settings_from_now_on();
+        if content.path.starts_with(SHARED_PREFIX) {
+            self.settings_arrived();
         }
         self.incoming = content.actor.clone().map(|actor| Incoming {
             path: content.path.clone(),
@@ -501,7 +477,7 @@ impl LocalStore for VaultStore {
     }
 
     fn stamp(&self, path: &str) -> Option<Stamp> {
-        if self.outside_lane(path) {
+        if self.left_out(path) {
             return None;
         }
         self.listed.borrow().get(path).map(|h| Stamp(h.0))
@@ -512,7 +488,7 @@ impl LocalStore for VaultStore {
     }
 
     fn in_scope(&self, path: &str) -> bool {
-        !self.outside_lane(path)
+        !self.left_out(path)
     }
 
     fn moved_out(&self, base: &Print, skip: &std::collections::BTreeSet<String>) -> Option<(String, String)> {
@@ -552,17 +528,14 @@ impl LocalStore for VaultStore {
 
     fn write(&mut self, path: &str, text: &str) -> Result<(), String> {
         use base64::Engine as _;
-        if self.outside_lane(path) {
+        if self.left_out(path) {
             return Ok(());
         }
         if let Some(rest) = path.strip_prefix(SHARED_PREFIX) {
             if !quire_base::path::Rule::PlainNote.accepts(rest) || rest.contains("..") {
                 return Err("not a vault settings file".into());
             }
-            if !self.shared {
-                self.shared = true;
-                self.list_settings_from_now_on();
-            }
+            self.settings_arrived();
         }
         let is_as_read = self.as_read(path);
         if quire_sync::engine::is_attachment(path) {
@@ -587,7 +560,7 @@ impl LocalStore for VaultStore {
     }
 
     fn remove(&mut self, path: &str) -> Result<(), String> {
-        if self.outside_lane(path) {
+        if self.left_out(path) {
             return Ok(());
         }
         self.unchanged_since_read(path)?;
@@ -616,7 +589,7 @@ pub(super) fn begin_pass(store: &mut VaultStore) -> Result<(), String> {
     store.all_vault_files.clear();
     store.by_folded_name.clear();
     let verify = std::mem::take(&mut store.verify_next);
-    let listed: Vec<(String, u64, FileHash)> = if store.lane == Lane::Shared { Vec::new() } else { scan(store, verify)? };
+    let listed: Vec<(String, u64, FileHash)> = scan(store, verify)?;
     store.all_vault_files = listed.iter().map(|(p, _, _)| p.clone()).collect();
     let mut keep: HashMap<String, FileHash> = listed
         .into_iter()
@@ -624,7 +597,7 @@ pub(super) fn begin_pass(store: &mut VaultStore) -> Result<(), String> {
         .filter(|(p, size, _)| NotePath::new(p).is_markdown() || (quire_sync::engine::is_attachment(p) && *size <= MAX_ATTACHMENT_BYTES))
         .map(|(p, _, h)| (p, h))
         .collect();
-    if store.shared && store.lane != Lane::Notes {
+    if store.settings.is_on() {
         if verify {
             store.shared_hashes.borrow_mut().clear();
         }

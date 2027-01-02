@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use quire_base::time::now_ms;
 use quire_text::merge;
 
-use crate::bases::{ATTACHMENT_FINGERPRINT_0_13, Bases, MemoryBases, Print, Stamp};
+use crate::bases::{Bases, MemoryBases, Print, Stamp};
 use crate::crypto::CryptoError;
 use crate::keyring::KeySet;
-use crate::protocol::{CHAIN, Content, DeviceId, FileId, PushOutcome, RevId, Revision, Sealing, SpaceId};
+use crate::protocol::{CHAIN, Content, DeviceId, FileId, PushOutcome, RevId, Revision, SpaceId};
 use crate::transport::{BATCH_BYTES, BATCH_REVISIONS, BatchOutcome, Fork, Transport, TransportError, request_len};
 
 pub trait LocalStore {
@@ -71,10 +71,6 @@ pub trait LocalStore {
 pub fn is_attachment(path: &str) -> bool {
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default();
     !["md", "markdown", "txt"].iter().any(|t| ext.eq_ignore_ascii_case(t))
-}
-
-pub fn fingerprint(path: &str, text: &str) -> String {
-    if is_attachment(path) { format!("{ATTACHMENT_FINGERPRINT_0_13}{}", Print::of(text).to_hex()) } else { text.to_string() }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -333,8 +329,8 @@ impl Engine {
         &self.keys
     }
 
-    fn open(&self, server: &dyn Transport, r: &Revision) -> Result<Content, CryptoError> {
-        Content::open_set(&self.keys, &self.space, r, server.sealing() != Sealing::Plain)
+    fn open(&self, r: &Revision) -> Result<Content, CryptoError> {
+        Content::open(&self.keys, &self.space, r)
     }
 
     pub fn sync(&mut self, local: &mut dyn LocalStore, server: &dyn Transport, today: &str) -> Result<Report, SyncError> {
@@ -455,7 +451,7 @@ impl Engine {
         if self.state.files.get(file).is_some_and(|t| !t.deleted && t.base == print) {
             return true;
         }
-        server.history(file).is_ok_and(|revs| revs.iter().any(|r| self.open(server, r).is_ok_and(|c| !c.deleted && c.text == here)))
+        server.history(file).is_ok_and(|revs| revs.iter().any(|r| self.open(r).is_ok_and(|c| !c.deleted && c.text == here)))
     }
 
     fn waiting(local: &dyn LocalStore, t: &Tracked) -> bool {
@@ -480,7 +476,7 @@ impl Engine {
             revs.iter().enumerate().filter(|(i, r)| latest.get(&r.file).is_some_and(|l| l != i)).map(|(_, r)| &r.file).collect();
         for (i, r) in revs.iter().enumerate() {
             if with_earlier_revisions.contains(&r.file) {
-                opened.insert(i, self.open(server, r)?);
+                opened.insert(i, self.open(r)?);
             }
         }
         let mut old_copies: Vec<(String, Print)> = Vec::new();
@@ -513,7 +509,7 @@ impl Engine {
             if wanted {
                 let c = match opened.remove(&i) {
                     Some(c) => c,
-                    None => self.open(server, &r)?,
+                    None => self.open(&r)?,
                 };
                 self.apply_or_skip(local, server, &r, &c, today, report)?;
             }
@@ -587,7 +583,7 @@ impl Engine {
                 continue;
             }
             let Some(r) = server.history(&file).ok().and_then(|h| h.into_iter().find(|r| r.rev == s.rev)) else { continue };
-            let c = self.open(server, &r)?;
+            let c = self.open(&r)?;
             self.apply_or_skip(local, server, &r, &c, today, report)?;
         }
         Ok(())
@@ -655,7 +651,7 @@ impl Engine {
         Ok(match fork {
             Fork::Builds => Ancestor { print: t.base, deleted: t.deleted, text: AncestorText::LastSynced },
             Fork::Base(shared) => {
-                let shared = self.open(server, &shared)?;
+                let shared = self.open(&shared)?;
                 Ancestor { print: Print::of(&shared.text), deleted: shared.deleted, text: AncestorText::Shared(shared.text) }
             }
             Fork::Unknown => Ancestor { print: Print::of(""), deleted: true, text: AncestorText::Unknown },
@@ -844,7 +840,7 @@ impl Engine {
             .history(file)?
             .into_iter()
             .map(|r| {
-                let c = self.open(server, &r)?;
+                let c = self.open(&r)?;
                 Ok(Version { rev: r.rev, seq: r.seq, at: c.at, device: c.from, path: c.path, deleted: c.deleted, text: c.text })
             })
             .collect::<Result<_, CryptoError>>()?;
@@ -1139,29 +1135,26 @@ impl Engine {
         let mut built_not_sent: std::collections::VecDeque<Item> = std::collections::VecDeque::new();
         let mut conflict = false;
         loop {
-            let how = server.sealing();
             let mut batch: Vec<Item> = Vec::new();
             let mut bytes = 0;
             while batch.len() < BATCH_REVISIONS {
-                let item = match built_not_sent.pop_front() {
-                    Some(i) if i.how != how => self.reseal(how, &i)?,
-                    Some(i) => i,
-                    None => {
-                        if room == 0 && jobs.peek().is_some_and(|j| !j.is_delete()) {
-                            break;
-                        }
-                        let Some(job) = jobs.next() else { break };
-                        let delete = job.is_delete();
-                        let Some(i) = self.build(local, how, job)? else { continue };
-                        if !delete {
-                            room -= 1;
-                        }
-                        i
+                let item = if let Some(left_over) = built_not_sent.pop_front() {
+                    left_over
+                } else {
+                    if room == 0 && jobs.peek().is_some_and(|j| !j.is_delete()) {
+                        break;
                     }
+                    let Some(job) = jobs.next() else { break };
+                    let delete = job.is_delete();
+                    let Some(new) = self.build(local, job)? else { continue };
+                    if !delete {
+                        room -= 1;
+                    }
+                    new
                 };
                 let size = request_len(&item.r);
                 if size > BATCH_BYTES {
-                    conflict |= !self.send_alone(local, server, how, item, mark, report)?;
+                    conflict |= !self.send_alone(local, server, item, mark, report)?;
                     continue;
                 }
                 if !batch.is_empty() && bytes + size > BATCH_BYTES {
@@ -1185,7 +1178,7 @@ impl Engine {
                     BatchOutcome::Accepted { seq } => self.accepted(local, server, &item, seq, mark, report)?,
                     BatchOutcome::Conflict => conflict = true,
                     BatchOutcome::LostParent if !item.r.parents.is_empty() => {
-                        built_not_sent.push_back(self.as_first(how, item)?);
+                        built_not_sent.push_back(self.as_first(item)?);
                     }
                     BatchOutcome::LostParent => {
                         return Err(SyncError::Transport(TransportError::Refused(crate::transport::LOST_PARENT.into())));
@@ -1201,7 +1194,7 @@ impl Engine {
         }
     }
 
-    fn build(&self, local: &dyn LocalStore, how: Sealing, job: Job) -> Result<Option<Item>, SyncError> {
+    fn build(&self, local: &dyn LocalStore, job: Job) -> Result<Option<Item>, SyncError> {
         let (id, parent, content, stamp, counted) = match job {
             Job::Planned(p) => {
                 let Planned { id, parent, content, stamp, counted } = *p;
@@ -1214,17 +1207,15 @@ impl Engine {
                 (FileId::random()?, None, content, stamp, false)
             }
         };
-        self.seal(how, &id, parent.as_ref(), &content).map(|(r, content)| Some(Item { r, content, stamp, counted, how }))
+        self.seal(&id, parent.as_ref(), &content).map(|(r, content)| Some(Item { r, content, stamp, counted }))
     }
 
-    fn seal(&self, how: Sealing, file: &FileId, parent: Option<&RevId>, content: &Content) -> Result<(Revision, Content), SyncError> {
+    fn seal(&self, file: &FileId, parent: Option<&RevId>, content: &Content) -> Result<(Revision, Content), SyncError> {
         let at =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
         let content = Content { from: self.device_name.clone(), at, ..content.clone() };
-        let chain = match (how, parent) {
-            (Sealing::Epoch, Some(_)) => self.state.files.get(file).map_or_default(|t| t.up.iter().take(CHAIN).cloned().collect()),
-            _ => Vec::new(),
-        };
+        let tracked = parent.and_then(|_| self.state.files.get(file));
+        let chain = tracked.map_or_default(|t| t.up.iter().take(CHAIN).cloned().collect());
         let mut r = Revision {
             file: file.clone(),
             rev: RevId::random()?,
@@ -1234,35 +1225,28 @@ impl Engine {
             sealed: Vec::new(),
             chain,
         };
-        r.sealed = content.seal_as(how, &self.keys, &self.space, &r)?;
+        r.sealed = content.seal(&self.keys, &self.space, &r)?;
         Ok((r, content))
     }
 
-    fn as_first(&self, how: Sealing, mut item: Item) -> Result<Item, SyncError> {
+    fn as_first(&self, mut item: Item) -> Result<Item, SyncError> {
         item.r.parents.clear();
         item.r.chain.clear();
-        item.r.sealed = item.content.seal_as(how, &self.keys, &self.space, &item.r)?;
-        item.how = how;
+        item.r.sealed = item.content.seal(&self.keys, &self.space, &item.r)?;
         Ok(item)
-    }
-
-    fn reseal(&self, how: Sealing, item: &Item) -> Result<Item, SyncError> {
-        let (r, content) = self.seal(how, &item.r.file, item.r.parents.first(), &item.content)?;
-        Ok(Item { r, content, how, stamp: item.stamp, counted: item.counted })
     }
 
     fn send_alone(
         &mut self,
         local: &dyn LocalStore,
         server: &dyn Transport,
-        how: Sealing,
         item: Item,
         mark: Option<usize>,
         report: &mut Report,
     ) -> Result<bool, SyncError> {
         let (pushed, item) = match server.push(&item.r) {
             Err(TransportError::Refused(why)) if why.contains(crate::transport::LOST_PARENT) && !item.r.parents.is_empty() => {
-                let item = self.as_first(how, item)?;
+                let item = self.as_first(item)?;
                 (server.push(&item.r)?, item)
             }
             other => (other?, item),
@@ -1345,13 +1329,12 @@ impl Engine {
         disk: Option<Stamp>,
         report: &mut Report,
     ) -> Result<bool, SyncError> {
-        let how = server.sealing();
-        let (mut r, content) = self.seal(how, file, parent, content)?;
+        let (mut r, content) = self.seal(file, parent, content)?;
         let pushed = match server.push(&r) {
             Err(TransportError::Refused(why)) if why.contains(crate::transport::LOST_PARENT) && !r.parents.is_empty() => {
                 r.parents.clear();
                 r.chain.clear();
-                r.sealed = content.seal_as(how, &self.keys, &self.space, &r)?;
+                r.sealed = content.seal(&self.keys, &self.space, &r)?;
                 server.push(&r)?
             }
             other => other?,
@@ -1422,18 +1405,17 @@ struct Built {
     content: Content,
     stamp: Option<Stamp>,
     counted: bool,
-    how: Sealing,
 }
 
 impl Built {
     fn with(self, r: Revision) -> Item {
-        Item { r, content: self.content, stamp: self.stamp, counted: self.counted, how: self.how }
+        Item { r, content: self.content, stamp: self.stamp, counted: self.counted }
     }
 }
 
 impl Item {
     fn lend(self) -> (Revision, Built) {
-        (self.r, Built { content: self.content, stamp: self.stamp, counted: self.counted, how: self.how })
+        (self.r, Built { content: self.content, stamp: self.stamp, counted: self.counted })
     }
 }
 
@@ -1442,7 +1424,6 @@ struct Item {
     content: Content,
     stamp: Option<Stamp>,
     counted: bool,
-    how: Sealing,
 }
 
 fn split_ext(path: &str) -> (&str, &str) {

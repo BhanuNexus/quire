@@ -93,7 +93,7 @@ fn notes_in_deny_zones_and_hidden_folders_are_never_read() {
 }
 
 #[test]
-fn what_replaced_the_0_8_tools_respects_deny_zones() {
+fn reading_and_writing_tools_respect_deny_zones() {
     let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     let srv = server_with_approved_policy(&root, false);
     let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);

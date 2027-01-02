@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::compact::{Manifest, Policy};
 use crate::crypto::{CryptoError, WrappedKey};
-use crate::folder::{Compacted, FolderTransport};
+use crate::folder::{Compacted, FolderTransport, VAULT_FILE, VaultFile, refuse_another_vault_format};
 use crate::keyring::{DeviceRecord, EpochRecord, KeySet};
-use crate::protocol::{Content, DeviceId, FileId, LanePos, PushOutcome, RevId, Revision, Sealing, SpaceId};
+use crate::protocol::{Content, DeviceId, FileId, LanePos, PushOutcome, RevId, Revision, SpaceId};
 use crate::transport::{Fork, Transport, TransportError};
 
 pub use s3::{S3Config, S3Credentials, S3Store};
@@ -33,9 +33,6 @@ pub use webdav::{WebDavConfig, WebDavCredentials, WebDavStore};
 pub use zeroize::Zeroizing;
 
 pub const ROOT: &str = "quire-sync";
-pub const FORMAT: u32 = 3;
-pub const LEVEL_HARDENED: u32 = 4;
-pub const READER: u32 = 4;
 pub const MAX_OBJECT: u64 = 64 * 1024 * 1024;
 const MAX_METADATA_OBJECT: u64 = 256 * 1024;
 const PARALLEL: usize = 8;
@@ -120,6 +117,10 @@ fn space_dir(space: &SpaceId) -> String {
     format!("{ROOT}/{space}/")
 }
 
+fn vault_file_key(space: &SpaceId) -> String {
+    format!("{ROOT}/{space}/{VAULT_FILE}")
+}
+
 fn object_key(space: &SpaceId, device: &DeviceId, n: u64) -> String {
     format!("{ROOT}/{space}/devices/{device}/{n:012}.rev")
 }
@@ -128,26 +129,11 @@ fn tip_key(space: &SpaceId, device: &DeviceId) -> String {
     format!("{ROOT}/{space}/tips/{device}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SpaceFile {
-    format: u32,
-    space: SpaceId,
-    created: i64,
-    wrapped_key: WrappedKey,
-    min_reader: u32,
-    #[serde(flatten)]
-    other: serde_json::Map<String, serde_json::Value>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteSpaceInfo {
     pub space: SpaceId,
     pub created: i64,
     pub devices: usize,
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn put_new(store: &dyn ObjectStore, key: &str, body: &[u8], conditional: &AtomicBool) -> Result<Put, StoreError> {
@@ -164,70 +150,54 @@ fn put_new(store: &dyn ObjectStore, key: &str, body: &[u8], conditional: &Atomic
 }
 
 pub fn create_space(store: &dyn ObjectStore, space: &SpaceId, key: &WrappedKey) -> Result<(), TransportError> {
-    create_space_at(store, space, key, FORMAT)
-}
-
-pub fn create_space_at(store: &dyn ObjectStore, space: &SpaceId, key: &WrappedKey, level: u32) -> Result<(), TransportError> {
-    let file = SpaceFile {
-        format: level.max(FORMAT),
-        space: space.clone(),
-        created: unix_now(),
-        wrapped_key: key.clone(),
-        min_reader: level.max(FORMAT),
-        other: serde_json::Map::new(),
-    };
-    let json = serde_json::to_vec_pretty(&file).unwrap_or_default();
-    match put_new(store, &format!("{}space.json", space_dir(space)), &json, &AtomicBool::new(true))? {
+    let already_there = || TransportError::Refused("the storage already holds something under this vault's id".into());
+    if !store.list(&space_dir(space))?.is_empty() {
+        return Err(already_there());
+    }
+    match put_new(store, &vault_file_key(space), &VaultFile::json_for(space, key), &AtomicBool::new(true))? {
         Put::Done => Ok(()),
-        Put::Exists => Err(TransportError::Refused("a vault with this id already exists in the storage".into())),
+        Put::Exists => Err(already_there()),
     }
 }
 
-fn read_space(store: &dyn ObjectStore, space: &SpaceId) -> Result<SpaceFile, TransportError> {
-    let bytes = store
-        .get(&format!("{}space.json", space_dir(space)), MAX_METADATA_OBJECT)?
+fn read_vault_file(store: &dyn ObjectStore, space: &SpaceId) -> Result<VaultFile, TransportError> {
+    let vault_json = store
+        .get(&vault_file_key(space), MAX_METADATA_OBJECT)?
         .ok_or_else(|| TransportError::Refused("this vault isn't in the storage".into()))?;
-    let f: SpaceFile = serde_json::from_slice(&bytes)
-        .map_err(|e| TransportError::Refused(format!("the vault's space.json in the storage is damaged ({e})")))?;
+    let f = VaultFile::parse(&vault_json)?;
     if f.space != *space {
-        return Err(TransportError::Refused("the vault's space.json in the storage names another vault".into()));
-    }
-    if f.min_reader > READER {
-        return Err(TransportError::Refused("this vault was made by a newer Quire; update Quire on this device".into()));
+        return Err(TransportError::Refused(format!("the vault's {VAULT_FILE} in the storage names another vault")));
     }
     Ok(f)
 }
 
-pub fn level(store: &dyn ObjectStore, space: &SpaceId) -> Result<u32, TransportError> {
-    Ok(read_space(store, space)?.min_reader)
-}
-
-pub fn raise_level(store: &dyn ObjectStore, space: &SpaceId, level: u32) -> Result<(), TransportError> {
-    let mut f = read_space(store, space)?;
-    if f.min_reader >= level {
-        return Ok(());
-    }
-    f.format = f.format.max(level);
-    f.min_reader = level;
-    let json = serde_json::to_vec_pretty(&f).unwrap_or_default();
-    store.put(&format!("{}space.json", space_dir(space)), &json, false)?;
-    Ok(())
+fn refuse_another_vault_format_if_known(store: &dyn ObjectStore, space: &SpaceId) -> Result<(), TransportError> {
+    let Ok(Some(vault_json)) = store.get(&vault_file_key(space), MAX_METADATA_OBJECT) else { return Ok(()) };
+    refuse_another_vault_format(&vault_json)
 }
 
 pub fn wrapped_key(store: &dyn ObjectStore, space: &SpaceId) -> Result<WrappedKey, TransportError> {
-    Ok(read_space(store, space)?.wrapped_key)
+    Ok(read_vault_file(store, space)?.wrapped_key)
 }
 
 pub fn list_spaces(store: &dyn ObjectStore) -> Result<Vec<RemoteSpaceInfo>, TransportError> {
     let mut out = Vec::new();
+    let mut of_another_format = None;
     for e in store.list(&format!("{ROOT}/"))?.into_iter().filter(|e| e.dir && is_id(&e.name)).take(MAX_VAULTS_LISTED) {
         let space = SpaceId(e.name);
-        let Ok(f) = read_space(store, &space) else { continue };
+        if let Err(refused) = refuse_another_vault_format_if_known(store, &space) {
+            of_another_format = Some(refused);
+            continue;
+        }
+        let Ok(f) = read_vault_file(store, &space) else { continue };
         let devices = store.list(&format!("{}tips/", space_dir(&space)))?.iter().filter(|t| !t.dir && is_id(&t.name)).count();
         out.push(RemoteSpaceInfo { space, created: f.created, devices });
     }
     out.sort_by(|a, b| (a.created, &a.space).cmp(&(b.created, &b.space)));
-    Ok(out)
+    match of_another_format {
+        Some(refused) if out.is_empty() => Err(refused),
+        _ => Ok(out),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,7 +241,11 @@ pub fn probe(store: &dyn ObjectStore) -> Result<Probe, StoreError> {
     if back.as_deref() != Some(body.as_bytes()) {
         return Err(StoreError::Refused("the storage didn't give back what Quire wrote".into()));
     }
-    Ok(Probe { conditional_writes, vaults: listed.iter().filter(|e| e.dir && is_id(&e.name)).count() })
+    let mut vaults = 0;
+    for e in listed.into_iter().filter(|e| e.dir && is_id(&e.name)).take(MAX_VAULTS_LISTED) {
+        vaults += usize::from(store.exists(&vault_file_key(&SpaceId(e.name)))?);
+    }
+    Ok(Probe { conditional_writes, vaults })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -426,7 +400,6 @@ struct Mirror {
     uploaded: u64,
     tip_written: Option<u64>,
     outbox: Vec<(u64, Revision)>,
-    level: u32,
     snapshots_mirrored: HashSet<String>,
     tip_last_said: TipNews,
     a_tip_names_a_newer_key: bool,
@@ -470,7 +443,7 @@ fn read_logs(dir: &Path) -> Vec<(u64, Option<Revision>)> {
         let Ok(bytes) = fs::read(&f) else { continue };
         for line in bytes.split(|&b| b == b'\n') {
             if let Ok(r) = serde_json::from_slice::<Revision>(line) {
-                n = if r.seq > 0 { r.seq } else { n + 1 };
+                n = r.seq;
                 out.push((n, Some(r)));
             } else if let Ok(l) = serde_json::from_slice::<LostLine>(line) {
                 n = l.lost.max(n + 1);
@@ -704,18 +677,8 @@ impl RemoteTransport {
             }
         }
         let mut own = read_logs(&self.device_dir(&self.device));
-        let from_before_0_13 = own.iter().any(|(_, r)| r.as_ref().is_some_and(|r| r.seq == 0));
-        if from_before_0_13 {
-            self.number_own_lines()?;
-            own = read_logs(&self.device_dir(&self.device));
-        }
         m.own_count = own.last().map_or(0, |(n, _)| *n);
-        m.level = match read_space(&*self.store, &self.space) {
-            Ok(f) if f.min_reader < self.folder.floor() => return Err(TransportError::Refused(crate::folder::LOWERED.into())),
-            Ok(f) => f.min_reader,
-            Err(_) => FORMAT.max(self.folder.floor()).max(m.level),
-        };
-        self.folder.set_level(m.level);
+        refuse_another_vault_format_if_known(&*self.store, &self.space)?;
         let tip = self.read_tip(&self.device)?.map_or(0, |t| t.uploaded);
         let listed = if tip > 0 {
             match self.store.list(&format!("{}devices/{}/", space_dir(&self.space), self.device)) {
@@ -746,7 +709,7 @@ impl RemoteTransport {
 
     fn check(&self, bytes: &[u8], d: &DeviceId) -> Got {
         let Some(r) = decode_object(bytes).filter(|r| r.device == *d) else { return Got::Bad };
-        match self.keyset().map(|k| Content::open_set(&k, &self.space, &r, true)) {
+        match self.keyset().map(|k| Content::open(&k, &self.space, &r)) {
             None | Some(Ok(_)) => Got::Rev(r),
             Some(Err(CryptoError::UnknownEpoch(_))) => Got::NoKey,
             Some(Err(_)) => Got::Bad,
@@ -1082,31 +1045,8 @@ impl RemoteTransport {
         fingerprint(&*self.store, &self.space, &self.device)
     }
 
-    pub fn level(&self) -> u32 {
-        let mut m = self.lock();
-        if !m.started {
-            #[expect(clippy::let_underscore_must_use, reason = "a getter: the next refresh or push starts again and gives the error")]
-            let _ = self.start(&mut m);
-        }
-        m.level
-    }
-
-    pub fn read_level(&self) -> Result<u32, TransportError> {
-        let l = read_space(&*self.store, &self.space)?.min_reader;
-        let mut m = self.lock();
-        if l < self.folder.floor().max(m.level) {
-            return Err(TransportError::Refused(crate::folder::LOWERED.into()));
-        }
-        m.level = l;
-        self.folder.set_level(l);
-        Ok(l)
-    }
-
-    pub fn raise_level(&self, level: u32) -> Result<(), TransportError> {
-        raise_level(&*self.store, &self.space, level)?;
-        self.lock().level = level;
-        self.folder.set_level(level);
-        Ok(())
+    pub fn check_format(&self) -> Result<(), TransportError> {
+        read_vault_file(&*self.store, &self.space).map(|_| ())
     }
 
     pub fn take_key_news(&self) -> bool {
@@ -1122,7 +1062,7 @@ impl RemoteTransport {
         let base = format!("{}snapshots/{name}/", space_dir(&self.space));
         let Some(bytes) = self.store.get(&format!("{base}manifest"), MAX_OBJECT)? else { return Ok(false) };
         let Ok(man) = serde_json::from_slice::<Manifest>(&bytes) else { return Ok(false) };
-        if man.name() != name || !man.verify(&keys, &self.space, "") {
+        if man.name() != name || !man.verify(&keys, &self.space) {
             return Ok(false);
         }
         if !self.folder.takes_snapshot(&keys, &man, &bytes) {
@@ -1195,14 +1135,10 @@ impl RemoteTransport {
         Ok(true)
     }
 
-    fn number_own_lines(&self) -> Result<(), TransportError> {
-        self.keep_own_lines_after(0)
-    }
-
     fn keep_own_lines_after(&self, cut: u64) -> Result<(), TransportError> {
         let dir = self.device_dir(&self.device);
         let lines = read_logs(&dir);
-        if lines.iter().all(|(n, r)| *n > cut && r.as_ref().is_none_or(|r| r.seq > 0)) {
+        if lines.iter().all(|(n, _)| *n > cut) {
             return Ok(());
         }
         let max = lines.last().map_or(0, |(n, _)| *n);
@@ -1282,9 +1218,6 @@ impl RemoteTransport {
     pub fn compact(&self, policy: Policy, force: bool) -> Result<Compacted, TransportError> {
         self.refresh()?;
         let mut m = self.lock();
-        if m.level < LEVEL_HARDENED {
-            return Ok(Compacted::NotUpgraded);
-        }
         let mut cut: std::collections::BTreeMap<DeviceId, LanePos> = m
             .fetched
             .iter()
@@ -1405,10 +1338,6 @@ impl RemoteTransport {
         self.folder.set_rules(rules);
     }
 
-    pub fn set_floor(&self, level: u32) {
-        self.folder.set_floor(level);
-    }
-
     pub fn own_end(&self) -> Result<LanePos, TransportError> {
         let mut m = self.lock();
         self.start(&mut m)?;
@@ -1492,14 +1421,6 @@ impl Transport for RemoteTransport {
 
     fn fork(&self, file: &FileId, ours: &RevId, theirs: &Revision) -> Fork {
         self.folder.fork(file, ours, theirs)
-    }
-
-    fn sealing(&self) -> Sealing {
-        if self.level() >= LEVEL_HARDENED { Sealing::Epoch } else { Sealing::Bound }
-    }
-
-    fn binds_header(&self) -> bool {
-        true
     }
 
     fn history(&self, file: &FileId) -> Result<Vec<Revision>, TransportError> {
@@ -1689,13 +1610,31 @@ mod tests {
         assert_eq!(listed[0].space, s);
         assert!(wrapped_key(&store, &s).is_ok());
         let other = SpaceId::random().unwrap();
-        let raw = store.get(&format!("{ROOT}/{s}/space.json"), MAX_METADATA_OBJECT).unwrap().unwrap();
-        store.set_raw(&format!("{ROOT}/{other}/space.json"), Some(raw.clone()));
-        assert!(wrapped_key(&store, &other).is_err(), "its space.json names another space");
+        let raw = store.get(&vault_file_key(&s), MAX_METADATA_OBJECT).unwrap().unwrap();
+        store.set_raw(&vault_file_key(&other), Some(raw.clone()));
+        assert!(wrapped_key(&store, &other).is_err(), "its vault file names another space");
         let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-        v["min_reader"] = 9.into();
-        store.set_raw(&format!("{ROOT}/{s}/space.json"), Some(serde_json::to_vec(&v).unwrap()));
+        v["format"] = 9.into();
+        store.set_raw(&vault_file_key(&s), Some(serde_json::to_vec(&v).unwrap()));
         assert!(wrapped_key(&store, &s).unwrap_err().to_string().contains("newer Quire"));
+    }
+
+    #[test]
+    fn objects_without_a_vault_file_are_no_vault_and_no_vault_is_made_among_them() {
+        let store = MemoryObjects::new();
+        let s = SpaceId::random().unwrap();
+        store.set_raw(&format!("{ROOT}/{s}/space.json"), Some(b"{}".to_vec()));
+        store.set_raw(&object_key(&s, &DeviceId::random().unwrap(), 1), Some(b"a revision".to_vec()));
+        let before = store.keys();
+        let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pass phrase", KdfParams::TEST).unwrap();
+        assert_eq!(list_spaces(&store).unwrap(), []);
+        assert_eq!(probe(&store).unwrap().vaults, 0);
+        assert!(wrapped_key(&store, &s).is_err());
+        assert!(matches!(create_space(&store, &s, &key), Err(TransportError::Refused(_))));
+        assert_eq!(store.keys(), before);
+        let made = space(&store);
+        assert_eq!(probe(&store).unwrap().vaults, 1);
+        assert_eq!(list_spaces(&store).unwrap()[0].space, made);
     }
 
     #[test]

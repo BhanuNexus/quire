@@ -7,7 +7,7 @@
 )]
 
 use quire_sync::keyring::{self, DeviceSecret, KeyError};
-use quire_sync::{DeviceId, EpochRecord, KeySet, Pins, VaultKey};
+use quire_sync::{DeviceId, EpochRecord, KeySet, LanePos, Pins, VaultKey};
 
 fn unhex32(s: &str) -> [u8; 32] {
     unhex(s).try_into().unwrap()
@@ -51,7 +51,7 @@ fn rfc_7748_vector_through_device_secrets() {
 }
 
 #[test]
-fn unclamped_secrets_give_the_0_13_public_keys() {
+fn unclamped_secrets_give_the_same_public_keys() {
     for (hex, public) in [
         ("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", PUBLIC_ALL_ONES),
         ("0700000000000000000000000000000000000000000000000000000000000080", PUBLIC_LOW_BITS),
@@ -65,7 +65,7 @@ const PUBLIC_ALL_ONES: &str = "847c0d2c375234f365e660955187a3735a0f7613d1609d3a6
 const PUBLIC_LOW_BITS: &str = "2fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74";
 
 #[test]
-fn a_0_13_device_secret_has_the_same_public_key() {
+fn a_device_secret_always_has_the_same_public_key() {
     assert_eq!(device(SECRET_A).public(), unhex32(PUBLIC_A));
     assert_eq!(device(SECRET_B).public(), unhex32(PUBLIC_B));
     assert_eq!(device(SECRET_C).public(), unhex32(PUBLIC_C));
@@ -73,7 +73,7 @@ fn a_0_13_device_secret_has_the_same_public_key() {
 }
 
 #[test]
-fn the_shared_secret_is_the_one_0_13_derived() {
+fn the_shared_secret_never_changes() {
     let s = x25519_dalek::StaticSecret::from([0xab; 32]);
     let ss = s.diffie_hellman(&x25519_dalek::PublicKey::from(unhex32(PUBLIC_B)));
     assert!(ss.was_contributory(), "checked with a secret that needs clamping");
@@ -86,10 +86,10 @@ const BOX_SEALED: &str =
     "015f719851ee901986b0b0aa5f6a5f2114129935bd75a6ebbae5706bb863d688ecb366febbdc96feea2e38cb733d7750d7a71dddab90d76c3f47d74e542d";
 
 #[test]
-fn a_box_sealed_by_0_13_opens() {
+fn a_recorded_box_opens() {
     let (b, eph, sealed) = (device(SECRET_B), unhex32(BOX_EPH), unhex(BOX_SEALED));
     let plain = keyring::open_from(&b, &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).unwrap();
-    assert_eq!(plain, b"quire 0.13 device box", "both agreements, ephemeral and static, give 0.13's secrets");
+    assert_eq!(plain, b"quire 0.13 device box", "both agreements, ephemeral and static, give the recorded secrets");
     assert!(
         keyring::open_from(&device(SECRET_C), &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).is_err(),
         "only the device it was sealed for opens it"
@@ -97,7 +97,7 @@ fn a_box_sealed_by_0_13_opens() {
 }
 
 #[test]
-fn low_order_points_are_still_refused() {
+fn low_order_points_are_refused() {
     let b = device(SECRET_B);
     let (eph, sealed) = (unhex32(BOX_EPH), unhex(BOX_SEALED));
     let small_order_points = [
@@ -122,13 +122,13 @@ fn low_order_points_are_still_refused() {
 }
 
 fn record() -> EpochRecord {
-    serde_json::from_str(include_str!("fixtures/epoch-record-0.13.json")).unwrap()
+    serde_json::from_str(include_str!("fixtures/epoch-record.json")).unwrap()
 }
 
 #[test]
-fn a_0_13_key_change_is_taken_by_the_devices_that_stay() {
+fn a_recorded_key_change_is_taken_by_the_devices_that_stay() {
     let k0 = VaultKey::from_bytes([0x42; 32]);
-    let k1 = unhex32("4d7e34ef49754e4fc1fc934fa10b05f06c9f7ddfadcbff00fc5a9f7bd333d077");
+    let k1 = unhex32("b5ef77b068bce861f124ee2ce58258de266f97576fed466580020f535319cf03");
     let (a, b, c) = (
         DeviceId("aaaa0000aaaa0000aaaa0000aaaa0000".into()),
         DeviceId("bbbb0000bbbb0000bbbb0000bbbb0000".into()),
@@ -146,6 +146,8 @@ fn a_0_13_key_change_is_taken_by_the_devices_that_stay() {
         assert_eq!(r.keys.current(), 1);
         assert_eq!(r.keys.raw(1).unwrap().as_bytes(), &k1);
         assert_eq!(r.keys.raw(0).unwrap().as_bytes(), k0.as_bytes());
+        assert_eq!(r.removed, [(c.clone(), LanePos { n: 3, ..LanePos::default() })].into());
+        assert_eq!(r.rules().changes[0].1[&b].n, 5);
     }
     let r = keyring::resolve(&keys, std::slice::from_ref(&rec), &c, Some(&device(SECRET_C)), &pins);
     assert_eq!(r.keys.current(), 0, "the removed device doesn't get the new key");

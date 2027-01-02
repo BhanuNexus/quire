@@ -32,9 +32,7 @@ pub struct Request {
     pub redirect_uri: String,
     pub scopes: Vec<String>,
     pub state: State,
-    #[serde(default)]
     pub decided_at: Option<i64>,
-    #[serde(default)]
     pub resource: String,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -84,7 +82,8 @@ impl ConsentStore {
     fn save(&self, r: &Request) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.file(&r.id).ok_or("bad id")?;
-        quire_app::atomic::write(&path, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?, true).map_err(|e| e.to_string())
+        quire_base::fs::write_atomic(&path, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?, quire_base::fs::Options::SECRET)
+            .map_err(|e| e.to_string())
     }
 
     pub fn create(

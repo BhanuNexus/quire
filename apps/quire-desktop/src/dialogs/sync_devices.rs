@@ -17,16 +17,13 @@ pub(super) struct DevicesPanel {
     pass: String,
     pass2: String,
     removed: Option<Result<quire_app::vault_sync::DeviceRemoved, String>>,
-    checking_upgrade: Option<Receiver<Result<quire_app::vault_sync::UpgradeInfo, String>>>,
-    upgrade: Option<Result<quire_app::vault_sync::UpgradeInfo, String>>,
-    upgrading: Option<Receiver<Result<(), String>>>,
     pub(super) sample: bool,
 }
 
 impl DevicesPanel {
     #[cfg(test)]
     pub(super) fn sample(step: usize) -> Self {
-        use quire_app::vault_sync::{SyncDevice, SyncDevices, UpgradeInfo};
+        use quire_app::vault_sync::{SyncDevice, SyncDevices};
         let dev = |id: &str, label: &str, quire: Option<&str>, this: bool, removed: bool| SyncDevice {
             id: id.repeat(32 / id.len()),
             label: label.into(),
@@ -41,16 +38,9 @@ impl DevicesPanel {
             dev("c0de", "Phone (c0dec0de)", Some("0.13.0"), false, false),
             dev("dead", "Lost laptop (deaddead)", Some("0.13.0"), false, true),
         ];
-        let mut p = Self { sample: true, list: Some(Ok(SyncDevices { devices, upgraded: step != 2, key_epoch: 1 })), ..Default::default() };
-        match step {
-            1 => p.removing = Some(("c0de".repeat(8), "Phone (c0dec0de)".into())),
-            2 => {
-                p.upgrade = Some(Ok(UpgradeInfo {
-                    upgraded: false,
-                    old_devices: vec!["The very long name of the old family desktop in the study (9f8e9f8e)".into()],
-                }));
-            }
-            _ => {}
+        let mut p = Self { sample: true, list: Some(Ok(SyncDevices { devices, key_epoch: 1 })), ..Default::default() };
+        if step == 1 {
+            p.removing = Some(("c0de".repeat(8), "Phone (c0dec0de)".into()));
         }
         p
     }
@@ -93,15 +83,7 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
         p.removing = None;
         p.list = None;
     }
-    if let Some(r) = poll_rx(ui, &mut p.checking_upgrade) {
-        p.upgrade = Some(r);
-    }
-    if let Some(r) = poll_rx(ui, &mut p.upgrading) {
-        p.upgrade = r.err().map(Err);
-        p.list = None;
-    }
     let small = |t: &str| RichText::new(t.to_string()).size(font::SMALL).color(pal.muted);
-    let upgraded = p.list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.upgraded);
     match &p.list {
         None => {
             ui.horizontal(|ui| {
@@ -127,20 +109,11 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
                         if d.removed {
                             notes.push("removed".into());
                         }
-                        notes.push(
-                            d.quire
-                                .as_ref()
-                                .map_or_else(|| "Quire 0.12 or older, or not synced since updating".into(), |v| format!("Quire {v}")),
-                        );
+                        notes.push(d.quire.as_ref().map_or_else(|| "not synced yet".into(), |v| format!("Quire {v}")));
                         ui.add(egui::Label::new(small(&notes.join(" · "))).wrap());
                     });
                     if !d.this && !d.removed {
-                        let b = ui
-                            .add_enabled(
-                                upgraded && !removing_now,
-                                egui::Button::new(RichText::new("Remove this device").color(pal.danger)),
-                            )
-                            .on_disabled_hover_text("Upgrade the sync format first.");
+                        let b = ui.add_enabled(!removing_now, egui::Button::new(RichText::new("Remove this device").color(pal.danger)));
                         if b.clicked() {
                             clicked = Some((d.id.clone(), d.label.clone()));
                         }
@@ -223,73 +196,15 @@ pub(super) fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, co
         None => {}
     }
     ui.add_space(space::BASE);
-    if upgraded {
-        ui.add(
-            egui::Label::new(small(
-                "Sync format: 0.13. Revisions are authenticated, devices can be removed, and old history is compacted.",
-            ))
-            .wrap(),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if compacts_here {
-                if ui.button("Compact now").on_hover_text("Fold old revisions into a snapshot; the last 90 days of history stay.").clicked()
-                    && let Err(e) = ws.sync_compact()
-                {
-                    p.list = Some(Err(e));
-                }
-            } else {
-                ui.add(egui::Label::new(small("The sync server compacts its own history.")).wrap());
-            }
-        });
-    } else if p.list.as_ref().is_some_and(Result::is_ok) {
-        ui.add(egui::Label::new(small("Sync format: before 0.13. Upgrading authenticates every revision's header and lets you remove a device and compact old history.")).wrap());
-        match &p.upgrade {
-            None => {
-                if ui.add_enabled(p.checking_upgrade.is_none(), egui::Button::new("Upgrade sync format…")).clicked() {
-                    match ws.sync_upgrade_info_in_background() {
-                        Ok(rx) => p.checking_upgrade = Some(rx),
-                        Err(e) => p.upgrade = Some(Err(e)),
-                    }
-                }
-            }
-            Some(Err(e)) => {
-                ui.add(egui::Label::new(RichText::new(e).color(pal.danger)).wrap());
-                if ui.button("Close").clicked() {
-                    p.upgrade = None;
-                }
-            }
-            Some(Ok(info)) => {
-                let info = info.clone();
-                egui::Frame::NONE.fill(pal.bg).corner_radius(radius::CONTROL).inner_margin(inset::CARD).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new("Every device needs Quire 0.13 afterwards.").strong()).wrap());
-                    ui.add(
-                        egui::Label::new(small("Devices on Quire 0.12 or older stop syncing and say “update Quire” until they are updated. This can't be undone."))
-                            .wrap(),
-                    );
-                    if !info.old_devices.is_empty() {
-                        ui.label(RichText::new("Not on 0.13 yet, as far as this vault knows:").color(pal.warn));
-                        for d in &info.old_devices {
-                            ui.add(egui::Label::new(small(&format!("• {d}"))).wrap());
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(p.upgrading.is_none(), egui::Button::new("Upgrade")).clicked() {
-                            match ws.sync_upgrade_in_background() {
-                                Ok(rx) => p.upgrading = Some(rx),
-                                Err(e) => p.upgrade = Some(Err(e)),
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            p.upgrade = None;
-                        }
-                        if p.upgrading.is_some() {
-                            ui.add(egui::Spinner::new().size(font::SMALL));
-                        }
-                    });
-                });
-            }
+    ui.horizontal_wrapped(|ui| {
+        if !compacts_here {
+            ui.add(egui::Label::new(small("The sync server compacts its own history.")).wrap());
+        } else if ui.button("Compact now").on_hover_text("Fold old revisions into a snapshot; the last 90 days of history stay.").clicked()
+            && let Err(e) = ws.sync_compact()
+        {
+            p.list = Some(Err(e));
         }
-    }
+    });
     if ui.small_button("Refresh").clicked() && !p.sample {
         p.list = None;
     }

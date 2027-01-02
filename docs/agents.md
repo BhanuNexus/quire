@@ -36,9 +36,9 @@ claude mcp add quire -- quire-cli mcp ~/Notes --allow-write --client claude-code
 * Settings → Connections in the app shows these snippets with the right
   paths filled in.
 
-Since 0.9, `--allow-write` writes **per the vault's agent policy**: directly
+`--allow-write` writes **per the vault's agent policy**: directly
 in agent zones (`wiki/` by default), new files only in `raw/`, and as
-suggestions everywhere else. 0.8 wrote directly everywhere.
+suggestions everywhere else.
 
 ### Over HTTP
 
@@ -96,11 +96,7 @@ One name per idea: `path` for a note, `section` for a heading or block,
 `folder`, `tags` (every one must be on the note), `where`, `since` and
 `until` (RFC 3339, YYYY-MM-DD, or a time back from now: `30m`, `24h`, `7d`,
 `2w`; a date is a UTC day, and in `until` it takes in that whole day, so
-`since: "2026-11-02", until: "2026-11-02"` is the 2nd), `actor` (`"me"` is the caller), `expected_version`, `run`. Older
-spellings still work: `heading` and `under_heading` (for `section`), `k` and
-`max_rows` (for `limit`), `tag`, `from` and `to` in `diff`, `mine` in
-`proposals`, and `search`'s `filters{…}` with `modified_after` and
-`modified_before`.
+`since: "2026-11-02", until: "2026-11-02"` is the 2nd), `actor` (`"me"` is the caller), `expected_version`, `run`.
 
 **Typed links** ([format](formats/links.md)): `neighbors` edges carry a
 `type` (the field the link is in, or null) and can follow chosen types;
@@ -169,9 +165,8 @@ the client; reads link the note as a `resource_link`.
 ### Mistaken arguments
 
 A tool refuses an argument it doesn't know, or a value of the wrong type, with
-`invalid_args`, and does nothing. Before 0.15 it went on without that
-argument, so a mistyped `folder` searched the whole vault. The message names
-the nearest argument and lists the ones the tool takes.
+`invalid_args`, and does nothing: a mistyped `folder` never searches the whole
+vault. The message names the nearest argument and lists the ones the tool takes.
 
 ### How a search hit matched
 
@@ -189,30 +184,6 @@ in the vault (and text read from images and scanned pages when on-device
 OCR is on). Such a hit carries `page` (1-based) and reads
 `paper.pdf p. 3` in the text. A bad `where` is answered with
 `invalid_args` and what's wrong with it.
-
-### Removed tool names
-
-The nine tool names of Quire 0.8 were removed in 0.14. A client that lists
-tools first (most do) needs no change; an agent, prompt or script that calls
-an old name gets an error result (`isError`, `structuredContent.error`
-`not_found`, with `removed` and `use`) that says what to call instead:
-
-```
-No tool called “search_notes”: it was removed in Quire 0.14. Use `search` instead
-(see "Removed tool names" in docs/agents.md). Call tools/list for the names.
-```
-
-| 0.8 name | Use instead | What differs |
-|---|---|---|
-| `search_notes` | `search` | Ranks sections, not notes; each hit has a line range for `view`. |
-| `read_note` | `view` | Takes `path`; long notes come in pages (`max_tokens`, `cursor`). |
-| `list_notes` | `list` | `folder`, `tags`, `where`, `since`, `sort`, `limit`, `cursor`. |
-| `backlinks` | `neighbors` | With `direction: "in"`; each edge has the linking line as `context`. `links` lists them by type. |
-| `ask_notes` | `ask` | |
-| `list_tags` | `tags` | |
-| `create_note` | `create` | `path` is `folder/title.md`; it refuses to overwrite. |
-| `append_to_note` | `append` | `path`, `text`, and `section` to add under a heading. |
-| `replace_in_note` | `str_replace` | `all: true` replaces every occurrence; there is no regex form. |
 
 ### Canvases
 

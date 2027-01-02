@@ -1,25 +1,98 @@
+use quire_base::fs::{Options, write_atomic};
+
 use super::{
-    Arc, Deserialize, DeviceId, Instant, KdfParams, ObjectStore, PARTIAL_DEVICE, Path, PathBuf, REMOTE_DEVICE, Serialize, SpaceId,
-    VaultKey, folder, remote, secrets, sync_list,
+    Arc, Deserialize, DeviceId, HttpTransport, Instant, KdfParams, ObjectStore, Path, PathBuf, Serialize, SpaceId, VaultKey, folder,
+    remote, secrets, sync_list,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
-    #[serde(default)]
     pub server: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
     pub space: SpaceId,
     pub device: DeviceId,
     pub device_name: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared_state: bool,
+    #[serde(default, skip_serializing_if = "SettingsSync::is_undecided")]
+    pub shared_state: SettingsSync,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteProfile>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsSync {
+    #[default]
+    OnceReceived,
+    On,
+    Off,
+}
+
+impl SettingsSync {
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
+
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
+    fn is_undecided(&self) -> bool {
+        *self == Self::OnceReceived
+    }
+}
+
+const CONFIG_FORMAT: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct ConfigFile {
+    format: u32,
+    #[serde(flatten)]
+    config: SyncConfig,
+}
+
+#[derive(Deserialize)]
+struct NamedInAnyConfig {
+    space: SpaceId,
+    device: Option<DeviceId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnreadableConfig {
+    Newer,
+    Damaged(String),
+}
+
+impl std::fmt::Display for UnreadableConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Newer => f.write_str("Sync on this device was set up by a newer Quire; update Quire on this device."),
+            Self::Damaged(why) => write!(
+                f,
+                "Quire can't read how sync is set up on this device (.quire/sync/config.json: {why}). If it stays that way, set sync up again (Settings → Sync, or `quire-cli sync join`). Your notes stay as they are."
+            ),
+        }
+    }
+}
+
+impl From<UnreadableConfig> for String {
+    fn from(why: UnreadableConfig) -> Self {
+        why.to_string()
+    }
+}
+
+fn read_config_file(root: &Path) -> Result<Option<serde_json::Value>, UnreadableConfig> {
+    match std::fs::read(sync_dir(root).join(super::CONFIG_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| UnreadableConfig::Damaged(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(UnreadableConfig::Damaged(e.to_string())),
+    }
+}
+
+pub(super) fn vault_and_device_named_in_config(root: &Path) -> Option<(SpaceId, Option<DeviceId>)> {
+    let named: NamedInAnyConfig = serde_json::from_value(read_config_file(root).ok()??).ok()?;
+    Some((named.space, named.device))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +365,19 @@ pub fn s3_virtual_hosted_default(endpoint: &str, bucket: &str) -> bool {
     remote::S3Config::default_virtual_hosted(endpoint, bucket)
 }
 
+pub fn sync_test_at(root: &Path) -> Result<String, String> {
+    let cfg = SyncConfig::required(root)?;
+    let uses_a_server = cfg.remote.is_none() && cfg.folder.is_none();
+    if !uses_a_server {
+        return sync_test(&sync_target_of(&cfg)?);
+    }
+    let token = secrets::store().get(&token_name(&cfg.space)).ok_or("This device is missing the sync token.")?;
+    HttpTransport::check_protocol(&cfg.server)
+        .and_then(|()| HttpTransport::new(&cfg.server, cfg.space.clone(), &token).wrapped_key())
+        .map_err(|e| e.to_string())?;
+    Ok("Connected: this vault is on the server.".into())
+}
+
 pub fn sync_target_of(cfg: &SyncConfig) -> Result<SyncTarget, String> {
     let token = secrets::store().get(&token_name(&cfg.space));
     match (&cfg.remote, &cfg.folder) {
@@ -404,35 +490,21 @@ impl SyncConfig {
         Selection::lenient(&self.only, &self.exclude)
     }
 
-    pub fn load(root: &Path) -> Option<Self> {
-        let s = std::fs::read_to_string(sync_dir(root).join(super::CONFIG_FILE)).ok()?;
-        let mut v: serde_json::Value = serde_json::from_str(&s).ok()?;
-        for alias in [PARTIAL_DEVICE, REMOTE_DEVICE] {
-            if let Some(o) = v.as_object_mut()
-                && !o.contains_key("device")
-                && let Some(d) = o.remove(alias)
-            {
-                o.insert("device".into(), d);
-            }
+    pub fn load(root: &Path) -> Result<Option<Self>, UnreadableConfig> {
+        let Some(file) = read_config_file(root)? else { return Ok(None) };
+        match file.get("format").and_then(serde_json::Value::as_u64) {
+            Some(format) if format > u64::from(CONFIG_FORMAT) => Err(UnreadableConfig::Newer),
+            _ => serde_json::from_value::<ConfigFile>(file).map(|f| Some(f.config)).map_err(|e| UnreadableConfig::Damaged(e.to_string())),
         }
-        serde_json::from_value(v).ok()
+    }
+
+    pub fn required(root: &Path) -> Result<Self, String> {
+        Ok(Self::load(root)?.ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?)
     }
 
     pub(super) fn save(&self, root: &Path) -> Result<(), String> {
-        let mut v = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        if !self.selection().is_everything()
-            && let Some(o) = v.as_object_mut()
-            && let Some(d) = o.remove("device")
-        {
-            o.insert(PARTIAL_DEVICE.into(), d);
-        }
-        if self.remote.is_some()
-            && let Some(o) = v.as_object_mut()
-            && let Some(d) = o.remove("device").or_else(|| o.remove(PARTIAL_DEVICE))
-        {
-            o.insert(REMOTE_DEVICE.into(), d);
-        }
-        let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), false).map_err(|e| e.to_string())
+        let file = ConfigFile { format: CONFIG_FORMAT, config: self.clone() };
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        write_atomic(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), Options::STATE).map_err(|e| e.to_string())
     }
 }

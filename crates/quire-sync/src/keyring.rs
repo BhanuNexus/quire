@@ -184,29 +184,20 @@ pub struct DeviceRecord {
     pub name: Vec<u8>,
     pub epoch: u32,
     pub made: i64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub since: BTreeMap<String, LanePos>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub bound: bool,
-    #[serde(default)]
+    pub since: LanePos,
     pub mac: String,
 }
 
 const DEVICE_MAC: &str = "quire-sync/device-record/v1";
 
 impl DeviceRecord {
-    pub fn make(space: &SpaceId, device: &DeviceId, secret: &DeviceSecret, name: &str, keys: &KeySet) -> Result<Self, CryptoError> {
-        Self::make_at(space, device, secret, name, keys, BTreeMap::new(), false)
-    }
-
-    pub fn make_at(
+    pub fn make(
         space: &SpaceId,
         device: &DeviceId,
         secret: &DeviceSecret,
         name: &str,
         keys: &KeySet,
-        since: BTreeMap<String, LanePos>,
-        bound: bool,
+        since: LanePos,
     ) -> Result<Self, CryptoError> {
         let epoch = keys.current();
         let aad = format!("quire-sync/device-name/{space}/{device}");
@@ -221,7 +212,6 @@ impl DeviceRecord {
             epoch,
             made: unix_now(),
             since,
-            bound,
             mac: String::new(),
         };
         r.mac = hex(&keys.current_keys().mac(DEVICE_MAC, &r.body()));
@@ -250,8 +240,7 @@ impl DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
     pub device: DeviceId,
-    #[serde(default)]
-    pub lanes: BTreeMap<String, LanePos>,
+    pub end: LanePos,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,11 +264,8 @@ pub struct EpochRecord {
     pub wrapped: WrappedKey,
     #[serde(with = "hex_bytes")]
     pub prev: Vec<u8>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub snapshots: Vec<(String, String, String)>,
-    #[serde(default)]
+    pub seen: BTreeMap<DeviceId, LanePos>,
+    pub snapshots: Vec<(String, String)>,
     pub check: String,
 }
 
@@ -368,12 +354,7 @@ impl EpochRecord {
     }
 
     #[must_use]
-    pub fn with_context(
-        mut self,
-        key: &VaultKey,
-        seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>>,
-        snapshots: Vec<(String, String, String)>,
-    ) -> Self {
+    pub fn with_context(mut self, key: &VaultKey, seen: BTreeMap<DeviceId, LanePos>, snapshots: Vec<(String, String)>) -> Self {
         self.seen = seen;
         self.snapshots = snapshots;
         self.check = hex(&key.keys().mac(RECORD_MAC, &self.body()));
@@ -440,41 +421,18 @@ pub fn ordered(cands: &[EpochRecord]) -> Vec<&EpochRecord> {
 pub struct Resolved {
     pub keys: KeySet,
     pub records: BTreeMap<u32, EpochRecord>,
-    pub removed: BTreeMap<DeviceId, Removed>,
+    pub removed: BTreeMap<DeviceId, LanePos>,
     pub stuck: Option<(u32, KeyError)>,
-    pub vouched: BTreeMap<DeviceId, VouchedLanes>,
+    pub vouched: BTreeMap<DeviceId, VouchedLane>,
 }
 
 impl Resolved {
-    pub fn rules(&self, lane: &str) -> LaneRules {
-        let says_where_lanes_stood = |r: &EpochRecord| !r.seen.is_empty();
+    pub fn rules(&self) -> LaneRules {
         LaneRules {
-            changes: self
-                .records
-                .iter()
-                .filter(|(_, r)| says_where_lanes_stood(r))
-                .map(|(e, r)| (*e, r.seen.iter().filter_map(|(d, l)| Some((d.clone(), *l.get(lane)?))).collect()))
-                .collect(),
-            vouched: self.vouched.iter().filter_map(|(d, v)| Some((d.clone(), v.in_lane(lane)?))).collect(),
-            snapshots: self
-                .records
-                .values()
-                .next_back()
-                .map_or_default(|r| r.snapshots.iter().filter(|(l, _, _)| l == lane).map(|(_, n, h)| (n.clone(), h.clone())).collect()),
+            changes: self.records.iter().map(|(e, r)| (*e, r.seen.clone())).collect(),
+            vouched: self.vouched.clone(),
+            snapshots: self.records.values().next_back().map_or_default(|r| r.snapshots.clone()),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VouchedLanes {
-    pub epoch: u32,
-    pub since: BTreeMap<String, LanePos>,
-    pub binds_headers: bool,
-}
-
-impl VouchedLanes {
-    fn in_lane(&self, lane: &str) -> Option<VouchedLane> {
-        Some(VouchedLane { epoch: self.epoch, since: *self.since.get(lane)?, binds_headers: self.binds_headers })
     }
 }
 
@@ -482,7 +440,6 @@ impl VouchedLanes {
 pub struct VouchedLane {
     pub epoch: u32,
     pub since: LanePos,
-    pub binds_headers: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -492,20 +449,12 @@ pub struct LaneRules {
     pub snapshots: Vec<(String, String)>,
 }
 
+const OLDEST_EPOCH: u32 = 0;
+
 impl LaneRules {
     pub fn allows(&self, dev: &DeviceId, seg: u32, line: u64, n: u64, sealed: &[u8]) -> bool {
-        let epoch = crate::crypto::sealed_epoch(sealed).unwrap_or(0);
-        let header_is_bound = sealed.first() == Some(&crate::crypto::SEALED_V2);
+        let epoch = crate::crypto::sealed_epoch(sealed).unwrap_or(OLDEST_EPOCH);
         let vouched = self.vouched.get(dev);
-        let newest_change = self.changes.iter().map(|c| c.0).max().unwrap_or(0);
-        if let Some(v) = vouched
-            && v.binds_headers
-            && v.epoch >= newest_change
-            && !header_is_bound
-            && !v.since.covers(seg, line, n)
-        {
-            return false;
-        }
         self.changes.iter().all(|(e, seen)| {
             epoch >= *e
                 || seen.get(dev).is_some_and(|p| p.covers(seg, line, n))
@@ -605,7 +554,7 @@ pub fn resolve_trusting(
     let mut removed = BTreeMap::new();
     for r in taken.values() {
         for x in &r.removed {
-            removed.insert(x.device.clone(), x.clone());
+            removed.insert(x.device.clone(), x.end);
         }
     }
     Resolved { keys: out, records: taken, removed, stuck, vouched: BTreeMap::new() }
@@ -685,7 +634,7 @@ mod tests {
         for (d, s) in [(&a, &sa), (&b, &sb), (&r, &sr)] {
             assert!(pins.pin(d, &s.public()));
         }
-        let removed = vec![Removed { device: r.clone(), lanes: BTreeMap::new() }];
+        let removed = vec![Removed { device: r.clone(), end: LanePos::default() }];
         let (rec, k1) = EpochRecord::make(
             &space,
             &keys,
@@ -731,7 +680,7 @@ mod tests {
             &a,
             &sa,
             &all(&[(&a, &sa), (&b, &sb)]),
-            vec![Removed { device: r.clone(), lanes: BTreeMap::new() }],
+            vec![Removed { device: r.clone(), end: LanePos::default() }],
             "p",
             KdfParams::TEST,
         )
@@ -748,7 +697,7 @@ mod tests {
             &r,
             &sr,
             &all(&[(&b, &sb), (&r, &sr)]),
-            vec![Removed { device: a.clone(), lanes: BTreeMap::new() }],
+            vec![Removed { device: a.clone(), end: LanePos::default() }],
             "p",
             KdfParams::TEST,
         )
@@ -772,7 +721,7 @@ mod tests {
             &m,
             &sm,
             &all(&[(&b, &sb), (&m, &sm)]),
-            vec![Removed { device: a.clone(), lanes: BTreeMap::new() }],
+            vec![Removed { device: a.clone(), end: LanePos::default() }],
             "p",
             KdfParams::TEST,
         )
@@ -788,7 +737,7 @@ mod tests {
         let space = SpaceId::random().unwrap();
         let keys = KeySet::new(&VaultKey::generate().unwrap());
         let (d, s) = dev();
-        let rec = DeviceRecord::make(&space, &d, &s, "Asha's laptop", &keys).unwrap();
+        let rec = DeviceRecord::make(&space, &d, &s, "Asha's laptop", &keys, LanePos::default()).unwrap();
         assert_eq!(rec.verify(&keys, &space, &d), Some((s.public(), "Asha's laptop".to_string())));
         assert!(!serde_json::to_string(&rec).unwrap().contains("Asha"), "the name is sealed");
         assert!(rec.verify(&keys, &space, &DeviceId::random().unwrap()).is_none(), "found in another device's folder");

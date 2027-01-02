@@ -77,11 +77,6 @@ fn tokens() -> Result<TokenStore, String> {
 }
 
 fn stdio(args: &[String]) -> Result<(), String> {
-    if has(args, "--allow-write") {
-        eprintln!(
-            "quire mcp: since Quire 0.9, --allow-write writes per the vault's agent policy: directly in wiki/, as suggestions you review in Quire elsewhere."
-        );
-    }
     let srv = server_on_this_computer(args, arg(args, 1)?)?;
     srv.start_pump();
     let stdin = std::io::stdin();
