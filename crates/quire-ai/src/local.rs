@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The app's on-device models, all served by the engine process (`docs/design/0.9.md` §D.3).
-//!
-//! [`LocalEmbedder`] for meaning search, [`LocalChat`] for writing
-//! and the agent panel, [`LocalOcr`] for text in images and scans,
-//! [`LocalTranscriber`] for voice notes.
-//!
-//! Each turns engine failures into the errors its port already has, so the
-//! app falls back as it does for a provider that is down: the built-in index
-//! for search, a notice for chat, no OCR text.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -29,25 +20,16 @@ use crate::protocol::{
     EmbedResult, GenUsage, LoadParams, ModelKind, OcrLine, OcrResult, PdfPage, StopKind, TRANSCRIBE_SINCE, TranscribeResult, code, method,
 };
 
-/// Per-computer engine settings (`[ai_local]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSetup {
     pub models_dir: PathBuf,
     pub threads: u32,
     pub gpu: String,
     pub idle_unload_s: u64,
-    /// Let the engine expand every weight into faster x86 tiles (quicker
-    /// prompts, about twice the memory of a `Q4_K` model).
     pub fast_prompts: bool,
-    /// Check a model's files before it loads
-    /// ([`crate::download::verify_for_load`]): on in the app, off for test
-    /// engines whose models are not files.
     pub verify_files: bool,
 }
 
-/// What [`LocalSetup::verify_files`] checks before a model loads: the one
-/// place the app checks model files again (the engine is sent `sha256` but
-/// doesn't use it).
 #[derive(Debug, Clone)]
 struct FileCheck {
     models: PathBuf,
@@ -60,7 +42,6 @@ impl FileCheck {
     }
 }
 
-/// Checks the files of `spec`'s model unless it is already loaded.
 fn check_files(check: Option<&FileCheck>, engine: &Engine, spec: &LoadParams) -> Result<(), EngineError> {
     let Some(c) = check else { return Ok(()) };
     if engine.snapshot().loaded.iter().any(|m| m.model == spec.model) {
@@ -69,7 +50,6 @@ fn check_files(check: Option<&FileCheck>, engine: &Engine, spec: &LoadParams) ->
     crate::download::verify_for_load(&c.models, &c.entry).map_err(EngineError::GaveUp)
 }
 
-/// How the engine should load a catalog model.
 pub fn load_params(entry: &CatalogEntry, kind: ModelKind, setup: &LocalSetup) -> LoadParams {
     LoadParams {
         model: entry.id.clone(),
@@ -88,12 +68,6 @@ pub fn load_params(entry: &CatalogEntry, kind: ModelKind, setup: &LocalSetup) ->
     }
 }
 
-// ------------------------------------------------------------------ embeddings
-
-/// Vectors kept between runs: `<vault>/.quire/cache/vectors-<model>.f16`
-/// (docs/formats/model-catalog.md): `QVF1`, dims (u32), the model id's
-/// length (u32) and bytes, then records of a u64 key and `dims` f16 values,
-/// all little-endian.
 #[derive(Debug, Default)]
 struct F16Cache {
     path: Option<PathBuf>,
@@ -156,8 +130,6 @@ impl F16Cache {
         self.unsaved += 1;
     }
 
-    /// Write the cache. Vectors not used since it was opened are dropped when
-    /// most of it was used (a full rebuild), so it doesn't grow forever.
     fn save(&mut self) {
         let Some(p) = self.path.clone() else { return };
         if self.unsaved == 0 || self.dims == 0 {
@@ -187,8 +159,6 @@ impl F16Cache {
     }
 }
 
-/// Meaning search on this computer ([`Embedder`]): batches of 64 to the
-/// engine, vectors cached as f16 in the vault's cache folder.
 pub struct LocalEmbedder {
     engine: Engine,
     spec: LoadParams,
@@ -200,7 +170,6 @@ pub struct LocalEmbedder {
 }
 
 impl LocalEmbedder {
-    /// `cache_dir` is `<vault>/.quire/cache` (`None`: keep vectors in memory).
     pub fn new(engine: Engine, entry: &CatalogEntry, setup: &LocalSetup, cache_dir: Option<&Path>) -> Self {
         let path = cache_dir.map(|d| d.join(format!("vectors-{}.f16", entry.id)));
         Self {
@@ -218,7 +187,6 @@ impl LocalEmbedder {
         self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Vectors for `texts` with `prefix`, from the cache or the engine.
     pub fn embed_with(&self, texts: &[&str], prefix: &str) -> Result<Vec<Vec<f32>>, EngineError> {
         let keys: Vec<u64> = texts.iter().map(|t| F16Cache::key(prefix, t)).collect();
         let mut out: Vec<Option<Vec<f32>>> = {
@@ -250,7 +218,6 @@ impl LocalEmbedder {
     }
 }
 
-/// `{dims, vectors_f16_b64}` into rows.
 fn decode(r: &Value) -> Result<Vec<Vec<f32>>, EngineError> {
     let res: EmbedResult = serde_json::from_value(r.clone()).map_err(|e| EngineError::Failed(format!("bad embed reply: {e}")))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(res.vectors_f16_b64).map_err(|e| EngineError::Failed(e.to_string()))?;
@@ -286,23 +253,16 @@ impl Embedder for LocalEmbedder {
     }
 }
 
-// ------------------------------------------------------------------ chat
-
-/// The on-device language model as a [`ChatModel`].
 pub struct LocalChat {
     engine: Engine,
     spec: LoadParams,
     name: String,
     tier: Tier,
-    /// The model's memory in MB (catalog `ram_mb`), checked against free
-    /// memory before it loads.
     ram_mb: u64,
     free_memory: fn() -> Option<u64>,
     files: Option<FileCheck>,
 }
 
-/// What the chat says when the engine stopped under a reply, or gave up
-/// after its restarts (`docs/design/0.14-local-ai.md` §3.5).
 pub const MODEL_STOPPED: &str = "The on-device model stopped. It may have run out of memory.";
 
 impl LocalChat {
@@ -318,7 +278,6 @@ impl LocalChat {
         }
     }
 
-    /// The same with free memory read by `f` (tests).
     #[must_use]
     pub fn with_free_memory(mut self, f: fn() -> Option<u64>) -> Self {
         self.free_memory = f;
@@ -329,8 +288,6 @@ impl LocalChat {
         self.tier
     }
 
-    /// Refuses to load the model when free memory is short; a loaded model
-    /// is never refused.
     fn room_to_load(&self) -> Result<(), LlmError> {
         if self.engine.snapshot().loaded.iter().any(|m| m.model == self.spec.model) {
             return Ok(());
@@ -339,8 +296,6 @@ impl LocalChat {
     }
 }
 
-/// A chat error: the engine stopping under a reply (or giving up after its
-/// restarts) is most often the system ending it for memory.
 fn chat_error(e: EngineError) -> LlmError {
     match e {
         EngineError::Failed(why) if why.contains("stopped unexpectedly") || why.contains("engine stopped") => {
@@ -391,7 +346,6 @@ impl ChatModel for LocalChat {
         let mut emitted = false;
         let r = self.engine.with_model(&self.spec, |e| {
             if emitted {
-                // Half a reply was shown; don't start it again.
                 return Err(EngineError::Failed("the engine stopped in the middle of the reply".into()));
             }
             e.call(
@@ -430,9 +384,6 @@ impl ChatModel for LocalChat {
     }
 }
 
-// ------------------------------------------------------------------ OCR
-
-/// Text in images and scanned PDF pages, read on this computer.
 pub struct LocalOcr {
     engine: Engine,
     spec: LoadParams,
@@ -444,12 +395,10 @@ impl LocalOcr {
         Self { engine, spec: load_params(entry, ModelKind::Ocr, setup), files: FileCheck::new(entry, setup) }
     }
 
-    /// Lines of text in an image file (PNG, JPEG, WebP, GIF).
     pub fn image(&self, path: &Path, cancel: &CancelFlag) -> Result<Vec<OcrLine>, EngineError> {
         self.run(&json!({ "model_set": self.spec.model, "image_path": path.to_string_lossy() }), cancel)
     }
 
-    /// Lines of text on one page (0-based) of a PDF, rendered at 200 dpi.
     pub fn pdf_page(&self, path: &Path, page: u32, cancel: &CancelFlag) -> Result<Vec<OcrLine>, EngineError> {
         let pdf = PdfPage { path: path.to_string_lossy().into_owned(), page, dpi: 200 };
         self.run(&json!({ "model_set": self.spec.model, "pdf": pdf }), cancel)
@@ -464,9 +413,6 @@ impl LocalOcr {
     }
 }
 
-// ------------------------------------------------------------------ speech
-
-/// Voice notes to text on this computer (Whisper in the engine, protocol 2).
 pub struct LocalTranscriber {
     engine: Engine,
     spec: LoadParams,
@@ -482,12 +428,10 @@ impl LocalTranscriber {
         &self.spec.model
     }
 
-    /// The text of a WAV file. `language` is a code (`en`) or empty to detect it.
     pub fn transcribe(&self, wav: &Path, language: &str, cancel: &CancelFlag) -> Result<TranscribeResult, EngineError> {
         let params = json!({ "model": self.spec.model, "audio_path": wav.to_string_lossy(), "language": language });
         check_files(self.files.as_ref(), &self.engine, &self.spec)?;
         self.engine.with_model(&self.spec, |e| {
-            // An engine from before protocol 2 can't transcribe.
             if e.protocol().is_some_and(|p| p < TRANSCRIBE_SINCE) {
                 return Err(EngineError::Failed("this engine can't transcribe; download the engine again in Settings → AI".into()));
             }
@@ -504,7 +448,6 @@ impl LocalTranscriber {
     }
 }
 
-/// OCR lines as plain text, top to bottom, left to right within a line.
 pub fn ocr_text(lines: &[OcrLine]) -> String {
     let mut v: Vec<&OcrLine> = lines.iter().filter(|l| !l.text.trim().is_empty()).collect();
     v.sort_by(|a, b| {
@@ -514,12 +457,10 @@ pub fn ocr_text(lines: &[OcrLine]) -> String {
     v.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join("\n")
 }
 
-/// The `cache/ocr/<sha256>.json` file for an attachment with this content hash.
 pub fn ocr_cache_path(cache_dir: &Path, sha256: &str) -> PathBuf {
     cache_dir.join("ocr").join(format!("{sha256}.json"))
 }
 
-/// Read a cached OCR result (`{format, model, pages}`), if it was made by `model`.
 pub fn read_ocr_cache(path: &Path, model: &str) -> Option<Vec<String>> {
     let mut s = String::new();
     std::fs::File::open(path).ok()?.read_to_string(&mut s).ok()?;

@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Downloading models (`docs/design/0.9.md` §D.2).
-//!
-//! One file at a time into `<models>/<id>/<file>.part`, hashed while it streams, resumed with
-//! `Range` after a pause or a dropped connection, checked against the
-//! catalog's SHA-256, synced and renamed into place. A mirror keeps the path
-//! and the hash. "Install from file…" copies a file someone downloaded
-//! elsewhere, after the same check.
-//!
-//! `<models>/installed.toml` records what was verified and when
-//! (docs/formats/model-catalog.md). Nothing here starts on its own: the app
-//! calls [`Downloader::fetch`] when the person presses Download.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -29,7 +18,6 @@ use sha2::{Digest, Sha256};
 use crate::catalog::{BINARY_SHA256, Catalog, CatalogEntry, CatalogFile, ENGINE_ID, Purpose};
 use crate::engine::ENGINE_BIN;
 
-/// Pause, resume or cancel a download from another thread.
 #[derive(Debug, Clone, Default)]
 pub struct Control(Arc<AtomicU8>);
 
@@ -41,12 +29,10 @@ impl Control {
         Self::default()
     }
 
-    /// Stop, keeping what arrived so far (Download resumes it).
     pub fn pause(&self) {
         self.0.store(PAUSE, Ordering::Release);
     }
 
-    /// Stop and delete what arrived.
     pub fn cancel(&self) {
         self.0.store(CANCEL, Ordering::Release);
     }
@@ -58,34 +44,19 @@ impl Control {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
-    /// Bytes of the whole model so far, its total, and the recent rate.
     Bytes { done: u64, total: u64, bytes_per_s: f64 },
-    /// Checking the last file.
     Verifying,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadError {
-    /// The catalog has no hash for a file, so it can't be checked.
     NotPinned,
     Paused,
     Cancelled,
-    /// The file arrived twice and was wrong both times: what the source
-    /// serves is no longer the pinned file.
-    Checksum {
-        model: String,
-        file: String,
-    },
-    /// The source answered 404 or 410: the pinned file is gone. Not retried;
-    /// a point release with a new pin is the remedy
-    /// (`docs/design/0.14-local-ai.md` §3.3).
-    Gone {
-        model: String,
-        file: String,
-    },
+    Checksum { model: String, file: String },
+    Gone { model: String, file: String },
     Http(String),
     Io(String),
-    /// Not done, and why: no room on the disk, or the caller refused it.
     Refused(String),
 }
 
@@ -113,16 +84,12 @@ impl From<std::io::Error> for DownloadError {
     }
 }
 
-// ------------------------------------------------------------------ manifest
-
-/// A file's size and modification time (Unix ms), as recorded at its check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Stamp {
     pub size: u64,
     pub mtime_ms: i64,
 }
 
-/// `path`'s stamp now, if it can be read.
 pub fn stamp_of(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     let mtime_ms =
@@ -130,14 +97,6 @@ pub fn stamp_of(path: &Path) -> Option<Stamp> {
     Some(Stamp { size: m.len(), mtime_ms })
 }
 
-/// Checks a model's files before it loads ("after the rename, the file is
-/// checked again before use", `docs/design/0.14-local-ai.md` §3.8).
-///
-/// Each file must be recorded in the manifest with the hash this build pins.
-/// When its size and modification time are those recorded at its last check,
-/// that is enough (a load costs a `stat`); otherwise the file is hashed again
-/// (seconds for a few GB): a match records the new stamp, a mismatch refuses
-/// the model with a message saying to download it again.
 pub fn verify_for_load(models: &Path, entry: &CatalogEntry) -> Result<(), String> {
     let name = entry.display_name();
     let changed = || {
@@ -165,7 +124,6 @@ pub fn verify_for_load(models: &Path, entry: &CatalogEntry) -> Result<(), String
             rec.stamps.extend(fresh);
             rec.verified = now_ms();
         }
-        // Losing the stamp only costs a hash at the next load.
         let _ = manifest.save(models);
     }
     Ok(())
@@ -173,7 +131,6 @@ pub fn verify_for_load(models: &Path, entry: &CatalogEntry) -> Result<(), String
 
 pub const MANIFEST_FORMAT: u32 = 1;
 
-/// `<models>/installed.toml`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Manifest {
     #[serde(default)]
@@ -186,13 +143,8 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Installed {
-    /// File name → SHA-256 it was verified against.
     pub files: BTreeMap<String, String>,
-    /// Unix ms of the last check.
     pub verified: i64,
-    /// File name → its size and modification time when its hash was last
-    /// checked (0.14): a load compares them and hashes the file again only
-    /// when either changed ([`verify_for_load`]). Older versions keep the key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stamps: BTreeMap<String, Stamp>,
     #[serde(flatten)]
@@ -208,8 +160,6 @@ impl Manifest {
         std::fs::read_to_string(Self::path(models)).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
     }
 
-    /// Written whole to a temporary file and renamed. A manifest from a newer
-    /// Quire is left alone.
     pub fn save(&mut self, models: &Path) -> std::io::Result<()> {
         if self.format > MANIFEST_FORMAT {
             return Ok(());
@@ -219,8 +169,6 @@ impl Manifest {
         quire_base::fs::write_atomic(&Self::path(models), text.as_bytes(), quire_base::fs::Options::STATE)
     }
 
-    /// Every file of `entry` is on disk and was verified against the hash
-    /// this build pins.
     pub fn is_installed(&self, models: &Path, entry: &CatalogEntry) -> bool {
         let Some(m) = self.models.get(&entry.id) else { return false };
         entry
@@ -230,13 +178,10 @@ impl Manifest {
     }
 }
 
-/// Where a catalog file lives once installed. The engine is unpacked to
-/// `<models>/engine/quire-ai-engine`.
 pub fn installed_path(models: &Path, entry: &CatalogEntry, file: &CatalogFile) -> PathBuf {
     if entry.purpose == Purpose::Engine { models.join(ENGINE_ID).join(ENGINE_BIN) } else { models.join(&entry.id).join(&file.name) }
 }
 
-/// Lowercase hex SHA-256 of a file.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = File::open(path)?;
     let mut h = Sha256::new();
@@ -251,7 +196,6 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hex(&h.finalize()))
 }
 
-/// `url` with its scheme and host replaced by `mirror`'s (`""`: unchanged).
 pub fn mirrored(url: &str, mirror: &str) -> String {
     let mirror = mirror.trim().trim_end_matches('/');
     if mirror.is_empty() {
@@ -261,28 +205,18 @@ pub fn mirrored(url: &str, mirror: &str) -> String {
     format!("{mirror}{path}")
 }
 
-// ------------------------------------------------------------------ downloader
-
 pub struct Downloader {
     agent: ureq::Agent,
     mirror: String,
-    /// How long one request may take in all: [`time_allowed`].
     min_rate: u64,
     grace: Duration,
 }
 
-/// The slowest average a download may keep up (bytes a second), and the time
-/// every request gets on top: a server that trickles a byte now and then
-/// (never quiet for `per_read`) is given up on too. What arrived is kept, so
-/// Download resumes from there.
 const MIN_RATE: u64 = 32 * 1024;
 const GRACE: Duration = Duration::from_mins(10);
 
-/// Redirects followed for a server on this computer ([`Downloader::call`]).
 const LOCAL_REDIRECTS: usize = 10;
 
-/// Where a redirect from `from` to `location` goes: an absolute address, or a
-/// path on the same server. `None` for anything else.
 fn redirect_target(from: &str, location: &str) -> Option<String> {
     let lower = location.get(..8).unwrap_or(location).to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -296,8 +230,6 @@ fn redirect_target(from: &str, location: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}{location}"))
 }
 
-/// `url` is plain http to this computer: the one place a model download may
-/// use http ([`Downloader::get`]).
 fn local_http(url: &str) -> bool {
     let Some(rest) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) else {
         return false;
@@ -317,16 +249,12 @@ fn local_http(url: &str) -> bool {
     host == "127.0.0.1" || host == "[::1]" || host.eq_ignore_ascii_case("localhost")
 }
 
-/// The total time a request for `bytes` more may take.
 fn time_allowed(bytes: u64, min_rate: u64, grace: Duration) -> Duration {
     grace.saturating_add(Duration::from_secs(bytes / min_rate.max(1)))
 }
 
 impl Downloader {
     pub fn new(mirror: &str) -> Self {
-        // The whole request is limited by the file's size ([`time_allowed`]);
-        // a server that goes quiet is given up on sooner. Mirrors may
-        // redirect to a CDN, over https only ([`Self::get`]).
         let timeouts = Timeouts {
             connect: Some(Duration::from_secs(20)),
             reply: Some(Duration::from_mins(1)),
@@ -337,20 +265,11 @@ impl Downloader {
         Self { agent, mirror: mirror.to_string(), min_rate: MIN_RATE, grace: GRACE }
     }
 
-    /// A GET of `url`, https only: the first request and every redirect
-    /// (ureq checks each hop), so a mirror or a redirect can't move a model
-    /// download into the clear. The pinned hash already protects the bytes;
-    /// this keeps what is fetched private too. The one exception is a server
-    /// on this computer (`127.0.0.1`, `[::1]`, `localhost`), which the tests
-    /// start: ureq follows none of its redirects, [`Self::call`] does, each
-    /// through here again, so a hop away from this computer must be https.
     fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
         let req = self.agent.get(url);
         if local_http(url) { req.config().max_redirects(0).build() } else { req.config().https_only(true).build() }
     }
 
-    /// The reply to a GET of `url` from byte `have` on, and the address that
-    /// gave it (after the redirects of a server on this computer).
     fn call(&self, url: &str, have: u64) -> Result<(ureq::http::Response<ureq::Body>, String), DownloadError> {
         let mut url = url.to_string();
         for _ in 0..=LOCAL_REDIRECTS {
@@ -373,9 +292,6 @@ impl Downloader {
         Err(DownloadError::Http(format!("too many redirects from {}", host_of(&url))))
     }
 
-    /// Download every file of `entry` that isn't installed yet, then record
-    /// it in the manifest. Resumes `.part` files left by a pause or a
-    /// dropped connection.
     pub fn fetch(
         &self,
         entry: &CatalogEntry,
@@ -428,7 +344,6 @@ impl Downloader {
             match self.stream_to(&part, f, ctl, progress) {
                 Ok(()) => {}
                 Err(DownloadError::Gone { .. }) => {
-                    // Nothing half installed: the part goes, nothing is recorded.
                     let _ = std::fs::remove_file(&part);
                     return Err(DownloadError::Gone { model: entry.display_name().to_string(), file: f.name.clone() });
                 }
@@ -441,7 +356,6 @@ impl Downloader {
             if sha256_file(&part)? == f.sha256 {
                 return place(entry, f, &part, models);
             }
-            // Wrong bytes (a bad mirror, a changed upstream file): start over once.
             let _ = std::fs::remove_file(&part);
             if attempt == 1 {
                 return Err(DownloadError::Checksum { model: entry.display_name().to_string(), file: f.name.clone() });
@@ -450,7 +364,6 @@ impl Downloader {
         Err(DownloadError::Checksum { model: entry.display_name().to_string(), file: f.name.clone() })
     }
 
-    /// Bring `part` up to `f.size` bytes, resuming when the server allows.
     fn stream_to(&self, part: &Path, f: &CatalogFile, ctl: &Control, progress: &mut dyn FnMut(u64)) -> Result<(), DownloadError> {
         let mut have = std::fs::metadata(part).map_or(0, |m| m.len());
         if have > f.size {
@@ -475,7 +388,6 @@ impl Downloader {
                 File::create(part)?
             }
             416 => {
-                // The server thinks we have it all; the hash check decides.
                 return Ok(());
             }
             404 | 410 => return Err(DownloadError::Gone { model: String::new(), file: f.name.clone() }),
@@ -496,7 +408,6 @@ impl Downloader {
             let n = match body.read(&mut buf) {
                 Ok(n) => n,
                 Err(e) => {
-                    // Keep what arrived; Download resumes from here.
                     out.flush()?;
                     return Err(DownloadError::Http(format!("the connection dropped ({e}); what arrived is kept")));
                 }
@@ -524,8 +435,6 @@ fn host_of(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, r)| r.split('/').next().unwrap_or(r))
 }
 
-/// Move a verified file into place (the engine is unpacked and made
-/// executable, and checked again against its binary hash when one is pinned).
 fn place(entry: &CatalogEntry, f: &CatalogFile, part: &Path, models: &Path) -> Result<(), DownloadError> {
     let dest = installed_path(models, entry, f);
     if let Some(d) = dest.parent() {
@@ -554,7 +463,6 @@ fn place(entry: &CatalogEntry, f: &CatalogFile, part: &Path, models: &Path) -> R
         std::fs::rename(&tmp, &dest)?;
         let _ = std::fs::remove_file(part);
     } else {
-        // Windows only flushes a handle opened for writing.
         OpenOptions::new().write(true).open(part)?.sync_all()?;
         #[expect(clippy::disallowed_methods, reason = "a verified .part download becomes the model file")]
         std::fs::rename(part, &dest)?;
@@ -573,7 +481,6 @@ fn make_executable(_p: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A transfer rate over the last few seconds.
 struct Meter {
     start: Instant,
     last: (Instant, u64),
@@ -591,7 +498,6 @@ impl Meter {
         let dt = now.duration_since(self.last.0).as_secs_f64();
         if dt >= 0.5 {
             let r = done.saturating_sub(self.last.1) as f64 / dt;
-            // Smooth, but follow changes within a few seconds.
             self.rate =
                 if now.duration_since(self.start).as_secs_f64() < 1.5 || self.rate == 0.0 { r } else { 0.6f64.mul_add(self.rate, 0.4 * r) };
             self.last = (now, done);
@@ -600,37 +506,17 @@ impl Meter {
     }
 }
 
-// ------------------------------------------------------------------ install from file, delete
-
-/// What happened to one picked file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Installed1 {
-    /// It is file `file` of model `id`.
-    Ok {
-        id: String,
-        file: String,
-    },
-    /// Its hash matches nothing in the catalog.
-    Unknown {
-        path: PathBuf,
-    },
-    Failed {
-        path: PathBuf,
-        error: String,
-    },
+    Ok { id: String, file: String },
+    Unknown { path: PathBuf },
+    Failed { path: PathBuf, error: String },
 }
 
-/// Copy files someone downloaded elsewhere (an offline computer): each is
-/// matched to a catalog file by its SHA-256, copied in and recorded.
 pub fn install_from_files(catalog: &Catalog, paths: &[PathBuf], models: &Path) -> Vec<Installed1> {
     install_from_files_if(catalog, paths, models, &mut |_| Ok(()))
 }
 
-/// [`install_from_files`], asking `accept` about each matched model first.
-///
-/// `accept` runs before anything is copied: a refusal leaves nothing behind
-/// and is reported as that file's failure (the CLI refuses a voice model
-/// without the experimental switch this way).
 pub fn install_from_files_if(
     catalog: &Catalog,
     paths: &[PathBuf],
@@ -644,7 +530,6 @@ pub fn install_from_files_if(
             let hash = sha256_file(p)?;
             let found = catalog.models.iter().find_map(|e| {
                 e.files.iter().find(|f| f.is_pinned() && f.sha256 == hash).map(|f| (e, f)).or_else(|| {
-                    // The unpacked engine binary is accepted too.
                     (e.purpose == Purpose::Engine && e.other.get(BINARY_SHA256).and_then(toml::Value::as_str) == Some(hash.as_str()))
                         .then(|| e.files.first().map(|f| (e, f)))
                         .flatten()
@@ -687,7 +572,6 @@ pub fn install_from_files_if(
     out
 }
 
-/// Delete a model's files (and any partial download) and forget it.
 pub fn delete(models: &Path, id: &str) -> std::io::Result<()> {
     let dir = models.join(id);
     if dir.exists() {
@@ -700,7 +584,6 @@ pub fn delete(models: &Path, id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Bytes of a partial download of `entry`, for "Paused at 42%".
 pub fn partial_bytes(models: &Path, entry: &CatalogEntry) -> u64 {
     let m = Manifest::load(models);
     entry
@@ -728,9 +611,6 @@ mod tests {
         assert_eq!(host_of(u), "huggingface.co");
     }
 
-    /// Model downloads are https
-    /// only, redirects included (ureq checks `https_only` on every hop it
-    /// follows); only a server on this computer may use http.
     #[test]
     fn model_downloads_are_https_only_except_on_this_computer() {
         for url in ["http://127.0.0.1:8080/m", "http://localhost/m", "HTTP://LOCALHOST:1/m", "http://[::1]:9/m"] {
@@ -747,22 +627,15 @@ mod tests {
         ] {
             assert!(!local_http(url), "{url}");
         }
-        // An http mirror elsewhere is refused before anything connects, with a
-        // plain reason (`.invalid` never resolves; nothing is contacted).
         let d = Downloader::new("http://models.invalid");
         let dir = tempfile::tempdir().unwrap();
         let f = CatalogFile { name: "m".into(), url: "https://huggingface.co/a/b/resolve/c/m".into(), sha256: "a".repeat(64), size: 10 };
         let err = d.stream_to(&dir.path().join("m.part"), &f, &Control::new(), &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("https only"), "{err}");
-        // The same rule refuses a redirect from https to http: ureq applies it
-        // to each hop, as here to the first.
         let err = d.get("http://example.invalid/x").call().unwrap_err();
         assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "{err}");
     }
 
-    /// A server on this computer may redirect within this computer over
-    /// http, but a redirect away from it must be https: one to plain http
-    /// elsewhere is refused before anything connects.
     #[test]
     fn a_local_servers_redirect_away_must_be_https() {
         use std::io::{BufRead, BufReader};
@@ -795,9 +668,6 @@ mod tests {
         assert_eq!(redirect_target("http://127.0.0.1:8/a", "rel"), None);
     }
 
-    /// A server that trickles bytes (never quiet long enough for
-    /// the per-read limit) is given up on once the request has taken longer
-    /// than its size allows; what arrived is kept for the next try.
     #[test]
     fn a_trickling_server_is_given_up_on_and_the_part_is_kept() {
         use std::io::{BufRead, BufReader};
@@ -822,7 +692,6 @@ mod tests {
             })
             .unwrap();
         let mut d = Downloader::new("");
-        // Nothing allowed beyond the bytes at 1 MB/s: 1,000 bytes may take 0 s.
         d.min_rate = 1 << 20;
         d.grace = Duration::ZERO;
         let dir = tempfile::tempdir().unwrap();
