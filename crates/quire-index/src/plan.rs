@@ -247,7 +247,7 @@ fn inflections(term: &str) -> Vec<(String, Accepts, f32)> {
     if term.is_ascii() {
         let root = root(term);
         if root.len() >= 3 {
-            out.push((root.trim_end_matches(['e', 'y']).to_string(), Accepts::SameRoot, INFLECTION_WEIGHT));
+            out.push((root.strip_suffix(['e', 'y']).unwrap_or(&root).to_string(), Accepts::SameRoot, INFLECTION_WEIGHT));
         }
         if letters >= SHORTEST_SUFFIXED {
             out.push((term.to_string(), Accepts::Suffix(LONGEST_SUFFIX), SUFFIX_WEIGHT));
