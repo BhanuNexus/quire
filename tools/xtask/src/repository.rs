@@ -55,6 +55,17 @@ pub(crate) fn rust_files_with_changed_code(root: &Path, since: &str) -> Result<V
     Ok(changed)
 }
 
+pub(crate) fn files(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
+    Ok(git(root, &["ls-files", "-z", "--", pattern])?.split_terminator('\0').map(str::to_owned).collect())
+}
+
+pub(crate) fn files_changed_since_branching(root: &Path, from: &str) -> Result<Vec<String>, String> {
+    let branched_at = git(root, &["merge-base", from, "HEAD"])?;
+    let committed_or_edited = git(root, &["diff", "--name-only", "--no-renames", "-z", branched_at.trim_end()])?;
+    let not_added_yet = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    Ok(committed_or_edited.split_terminator('\0').chain(not_added_yet.split_terminator('\0')).map(str::to_owned).collect())
+}
+
 fn read(root: &Path, path: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(path)).map_err(|error| format!("cannot read {path}: {error}"))
 }

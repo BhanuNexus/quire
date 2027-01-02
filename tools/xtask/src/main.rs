@@ -4,6 +4,7 @@
 
 mod comment_budget;
 mod comment_count;
+mod gate;
 mod repository;
 mod rust_code;
 
@@ -11,6 +12,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: cargo xtask <command>
 
+  gate                      run every check CI runs, on the crates your branch changes or reaches
+  gate --all                the same for the whole workspace
+  gate [--all] <stage>...   only some of: scripts (seconds, builds nothing), lint, test
   comments                  fail when an area of the repository has more comment lines than its budget
   comments --lower          write today's lower counts into the budget; it never raises one
   comments --strip <path>   delete the comments of the Rust files under a path; first give every reason a new home
@@ -23,6 +27,7 @@ fn main() -> ExitCode {
         ["comments"] => check_comments(),
         ["comments", "--lower"] => lower_comment_budget(),
         ["comments", "--strip", path] => strip_comments(path),
+        ["gate", choices @ ..] => run_gate(choices),
         ["same-code", commit] => list_changed_code(commit),
         _ => Err(USAGE.to_owned()),
     };
@@ -36,6 +41,13 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_gate(choices: &[&str]) -> Result<String, String> {
+    let scope = if choices.contains(&"--all") { gate::Scope::Workspace } else { gate::Scope::ChangedCrates };
+    let named: Option<Vec<gate::Stage>> = choices.iter().filter(|word| **word != "--all").map(|word| gate::Stage::named(word)).collect();
+    let stages = named.ok_or_else(|| USAGE.to_owned())?;
+    gate::run(&repository::root()?, scope, if stages.is_empty() { &gate::Stage::ALL } else { &stages })
 }
 
 fn check_comments() -> Result<String, String> {
