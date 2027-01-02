@@ -146,8 +146,7 @@ impl InboxStore {
         self.vault
             .storage()
             .read(&Self::dismissed_file())
-            .map(|t| t.lines().filter_map(|l| serde_json::from_str::<Dismissal>(l).ok()).filter(|d| d.v <= 1).collect())
-            .unwrap_or_default()
+            .map_or_default(|t| t.lines().filter_map(|l| serde_json::from_str::<Dismissal>(l).ok()).filter(|d| d.v <= 1).collect())
     }
 
     fn load(&self, fingerprint: &str) -> Option<StoredItem> {
@@ -176,7 +175,7 @@ impl InboxStore {
         let stored = StoredItem {
             format: INBOX_FORMAT,
             created: existing.as_ref().map_or(now, |e| e.created),
-            other: existing.map(|e| e.other).unwrap_or_default(),
+            other: existing.map_or_default(|e| e.other),
             fingerprint: fingerprint.clone(),
             updated: now,
             subject,
@@ -255,7 +254,7 @@ mod tests {
         assert_eq!(inbox.stored().len(), 1);
         assert_eq!(inbox.stored()[0].updated, 1_000, "unchanged item isn't rewritten");
         inbox.dismiss(&fp).unwrap();
-        assert!(inbox.items().is_empty());
+        assert_eq!(inbox.items(), []);
         assert_eq!(inbox.upsert(lint("[[Missing]] doesn't resolve")), None, "still dismissed");
         assert_eq!(inbox.upsert(lint("[[Missing]] and [[Gone]] don't resolve")), Some(fp), "changed: shown again");
         assert_eq!(inbox.items().len(), 1);

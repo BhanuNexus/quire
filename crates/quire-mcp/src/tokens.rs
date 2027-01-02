@@ -262,7 +262,7 @@ impl TokenStore {
 
     /// Every token record (expired refresh tokens and used ones are pruned on write).
     pub fn list(&self) -> Vec<Record> {
-        self.read().map(|f| f.tokens).unwrap_or_default()
+        self.read().map_or_default(|f| f.tokens)
     }
 
     /// A personal token. The token is returned once and never stored.
@@ -512,7 +512,7 @@ mod tests {
         let fail = |f: &dyn Fn() -> bool| quire_base::rand::failing(f);
         assert!(fail(&|| st.create_personal("laptop", Scopes::default(), None, 1).is_err()));
         assert!(fail(&|| st.issue("c", "App", "oauth:c", Scopes::default(), "r", 0).is_err()));
-        assert!(st.list().is_empty());
+        assert_eq!(st.list(), []);
         assert_ne!(new_family().unwrap(), new_family().unwrap());
     }
 

@@ -111,6 +111,6 @@ mod tests {
         // The own list lasts one frame: the same folder from a note is refused next time.
         let mut cmds = vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("file:///home/me/Vault"))];
         assert_eq!(keep_openable(&mut cmds, &[]), ["file:///home/me/Vault"]);
-        assert!(cmds.is_empty());
+        assert!(cmds.is_empty(), "{cmds:?}");
     }
 }

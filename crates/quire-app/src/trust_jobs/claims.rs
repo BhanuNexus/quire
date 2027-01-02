@@ -137,21 +137,17 @@ impl ClaimsJob {
 
     /// Queue the passages of notes that changed since last time.
     fn refill(&mut self, cx: &JobCx) {
-        let notes: Vec<(NotePath, String)> = cx
-            .index
-            .read()
-            .map(|ix| {
-                ix.paths()
-                    .into_iter()
-                    .filter_map(|p| {
-                        let src = ix.source(&p)?;
-                        let h = ContentHash::of(src);
-                        (self.done.get(&p) != Some(&h)).then(|| (p, src.to_string()))
-                    })
-                    .take(200)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let notes: Vec<(NotePath, String)> = cx.index.read().map_or_default(|ix| {
+            ix.paths()
+                .into_iter()
+                .filter_map(|p| {
+                    let src = ix.source(&p)?;
+                    let h = ContentHash::of(src);
+                    (self.done.get(&p) != Some(&h)).then(|| (p, src.to_string()))
+                })
+                .take(200)
+                .collect()
+        });
         for (p, src) in notes {
             self.done.insert(p.clone(), ContentHash::of(&src));
             self.index.remove_note(&p);
@@ -163,7 +159,7 @@ impl ClaimsJob {
             Self::resolve_gone(cx, &p, &src);
         }
         // Notes that went away.
-        let live: HashSet<NotePath> = cx.index.read().map(|ix| ix.paths().into_iter().collect()).unwrap_or_default();
+        let live: HashSet<NotePath> = cx.index.read().map_or_default(|ix| ix.paths().into_iter().collect());
         let gone: Vec<NotePath> = self.done.keys().filter(|p| !live.contains(*p)).cloned().collect();
         for p in gone {
             self.done.remove(&p);
@@ -254,11 +250,8 @@ impl ClaimsJob {
             .collect();
         self.record_seen(cx, &p, &claims);
         let today = dates::today();
-        let excluded: HashSet<NotePath> = cx
-            .index
-            .read()
-            .map(|ix| ix.records().filter(|r| retired(&r.properties, today)).map(|r| r.path.clone()).collect())
-            .unwrap_or_default();
+        let excluded: HashSet<NotePath> =
+            cx.index.read().map_or_default(|ix| ix.records().filter(|r| retired(&r.properties, today)).map(|r| r.path.clone()).collect());
         let neural = self.shared.semantic().is_some_and(|s| !s.embedder_name().contains("latent semantic"));
         let min_cos = if neural { contradict::CANDIDATE_MIN_NEURAL } else { contradict::CANDIDATE_MIN_LSA };
         for r in refs {
@@ -516,7 +509,7 @@ mod tests {
                 break;
             }
         }
-        assert!(agent.inbox().stored().is_empty());
+        assert_eq!(agent.inbox().stored(), []);
         let _ = RwLock::new(());
     }
 

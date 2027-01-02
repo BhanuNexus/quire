@@ -268,7 +268,7 @@ pub(crate) fn sync(ctx: &egui::Context, ws: &Workspace) {
         return;
     }
     set_palettes(st.current.as_deref(), &ws.settings.appearance.accent);
-    let fonts = st.current.as_ref().map(|t| t.fonts.clone()).unwrap_or_default();
+    let fonts = st.current.as_ref().map_or_default(|t| t.fonts.clone());
     install_fonts_with(ctx, &fonts);
     refresh_visuals(ctx);
 }
@@ -286,7 +286,7 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     v.window_fill = p.raised;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.code_bg;
-    v.code_bg_color = p.code_bg;
+    v.code.bg_color = p.code_bg;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.danger;
@@ -300,7 +300,8 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
     v.popup_shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(shade) };
     v.text_cursor.stroke = Stroke::new(2.0, p.accent);
     v.indent_has_left_vline = false;
-    v.striped = false;
+    v.grid.striped = false;
+    v.table.striped = false;
 
     let w = &mut v.widgets;
     // Labels, separators, frames.
@@ -472,7 +473,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context) -> FontSupport {
     let settings = quire_app::Settings::load();
     let theme = quire_app::themes::load(&settings.appearance.theme_file).ok().flatten();
     set_palettes(theme.as_ref(), &settings.appearance.accent);
-    let fonts = theme.map(|t| t.fonts).unwrap_or_default();
+    let fonts = theme.map_or_default(|t| t.fonts);
     install_fonts_with(ctx, &fonts)
 }
 

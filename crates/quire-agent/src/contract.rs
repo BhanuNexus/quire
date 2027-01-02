@@ -125,8 +125,7 @@ impl Contract {
             out.push(v("body", "max_bytes", format!("the text is {} bytes; keep it under {max}", body.len())));
         }
         if self.body.must_link_to_source {
-            let sources: Vec<String> =
-                fm.get("sources").map(|s| links_in(s).into_iter().map(|l| l.to_lowercase()).collect()).unwrap_or_default();
+            let sources: Vec<String> = fm.get("sources").map_or_default(|s| links_in(s).into_iter().map(|l| l.to_lowercase()).collect());
             let linked = quire_markdown::extract(body).links.iter().filter(|l| l.is_internal()).any(|l| {
                 sources.iter().any(|s| *s == l.target.to_lowercase() || s.rsplit('/').next() == l.target.to_lowercase().rsplit('/').next())
             });
@@ -285,7 +284,7 @@ body = { max_bytes = 200, must_link_to_source = true }
         assert!(!c.applies_to("wiki/Rope.md", None));
         let resolves = |t: &str| t == "Paper";
         let good = "---\ntype: concept\nsources: [\"[[Paper]]\"]\nupdated: 2026-11-02\n---\nRopes, from [[Paper]].\n";
-        assert!(c.check(good, &resolves).is_empty(), "{:?}", c.check(good, &resolves));
+        assert_eq!(c.check(good, &resolves), []);
         let bad = "---\ntype: idea\nsources: [\"[[Missing]]\"]\nupdated: soon\n---\nNo links here.\n";
         assert_eq!(rules(&c.check(bad, &resolves)), ["sources:must_resolve", "type:allowed", "updated:kind", "body:must_link_to_source"]);
         let none = "Just text.\n";
@@ -304,7 +303,7 @@ body = { max_bytes = 200, must_link_to_source = true }
         let resolves = |t: &str| t == "Paper";
         let dots = "---\ntype: concept\nsources: \"[[Paper]]\"\n...\nFrom [[Paper]].\n\n---\nshort\n";
         assert_eq!(body_of(dots), "From [[Paper]].\n\n---\nshort\n");
-        assert!(c.check(dots, &resolves).is_empty(), "{:?}", c.check(dots, &resolves));
+        assert_eq!(c.check(dots, &resolves), []);
         // An empty block, and a `----` line that doesn't close it.
         assert_eq!(body_of("---\n---\nbody\n"), "body\n");
         assert_eq!(body_of("---\na: 1\n----\nb: 2\n---\nbody\n"), "body\n");

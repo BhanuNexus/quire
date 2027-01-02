@@ -89,7 +89,7 @@ pub(crate) fn row(ui: &mut egui::Ui, ws: &Workspace, target: &str, rect: Rect, p
 
 /// " · 0:12" for a WAV file (cached per file and size), else "".
 fn length_label(ui: &egui::Ui, path: &Path) -> String {
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or_default();
+    let size = std::fs::metadata(path).map_or_default(|m| m.len());
     let key = egui::Id::unique(("quire-audio-len", path.to_path_buf(), size));
     if let Some(s) = ui.data(|d| d.get_temp::<String>(key)) {
         return s;

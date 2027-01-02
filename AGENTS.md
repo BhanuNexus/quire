@@ -36,7 +36,7 @@ python3 -I packaging/check-layering.py && packaging/check-design-notes.sh && pac
 packaging/test-unpack-engine.sh && packaging/test-release-files.sh && packaging/test-check-ci-green.sh
 python3 -I packaging/test-check-changelog.py && python3 -I packaging/test-ratchet.py && python3 -I packaging/test-pin-models.py
 shellcheck --severity=error packaging/*.sh packaging/*/*.sh apps/quire-sync-server/*.sh
-pipx run zizmor==1.31.1 --offline --format=github .github/workflows/
+pipx run zizmor==1.34.0 --offline --format=github .github/workflows/
 ```
 
 CI runs the workspace tests with `cargo nextest run --profile ci` (`.config/nextest.toml`: a test over 5 minutes is terminated; JUnit is uploaded) plus `cargo test --doc`, which nextest does not run; `cargo test` stays the local default. Weekly workflows (see each file's header, `docs/design/0.14-health-ci.md`): `real-servers` (the S3 and WebDAV sync test; it fails in CI unless `QUIRE_SYNC_REAL_SERVERS` is set, `skip` to opt out), `proptest` (50,000 cases), `fuzz`, `mutants` (also advisory on pull requests that touch `quire-markdown`, `quire-import` or `quire-canvas`) and `ratchet` (counts that may only go down: `packaging/ratchet.toml`). CI also runs the agent edit eval, the `perf` budgets (`packaging/perf-check.py`), the desktop-entry, AppStream, Flatpak and installer checks, and a DCO job. `cargo test --workspace` compiles candle: a cold build takes 10+ minutes.

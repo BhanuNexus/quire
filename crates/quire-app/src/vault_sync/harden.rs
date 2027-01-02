@@ -430,7 +430,7 @@ mod tests {
         let phone = list.devices.iter().find(|d| !d.this).unwrap().id.clone();
         assert!(sync_remove_device_at(&a, &phone, "short").is_err());
         let r = sync_remove_device_at(&a, &phone, "second pass phrase").unwrap();
-        assert!(r.left_out.is_empty());
+        assert!(r.left_out.is_empty(), "{:?}", r.left_out);
         assert!(r.advice.contains("sync folder"));
         sync_once_at(&a).unwrap();
         let list = sync_devices_at(&a).unwrap();

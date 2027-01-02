@@ -281,7 +281,7 @@ fn a_drawing_that_cannot_be_written_is_listed_for_the_quit_dialog() {
     s.save_copy_as(&mut r.ws, &"Release (copy).excalidraw".into()).unwrap();
     assert!(std::fs::read_to_string(dir.join("Release (copy).excalidraw")).unwrap().contains("\"x\": 561"));
     s.discard();
-    assert!(surfaces.unsaved_titles().is_empty());
+    assert_eq!(surfaces.unsaved_titles(), Vec::<String>::new());
 }
 
 /// 0.13.2 (F-M1): a drawing saves into the vault it was opened from.

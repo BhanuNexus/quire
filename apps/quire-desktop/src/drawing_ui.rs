@@ -24,8 +24,8 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
-use vello_cpu::peniko::Color;
-use vello_cpu::{CompositeMode, Pixmap, RasterizerSettings, RenderContext, Resources};
+use vello_cpu::peniko::{Color, ImageAlphaType};
+use vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 
 use crate::panels::PanelOut;
 use crate::theme::Palette;
@@ -145,7 +145,7 @@ pub(crate) fn render(scene: &Scene, image: &dyn Fn(&str) -> Option<image::RgbaIm
     let fonts = (FontRef::new(crate::theme::inter_regular()).ok(), FontRef::new(crate::theme::jetbrains_mono()).ok());
     let mut pixmap = Pixmap::new(w, h);
     let mut res = Resources::new();
-    let over = RasterizerSettings { composite_mode: CompositeMode::SrcOver, ..RasterizerSettings::default() };
+    let over = RasterizerSettings { target_init: TargetInit::SrcOver, ..RasterizerSettings::default() };
     let mut ctx = RenderContext::new(w, h);
     ctx.set_transform(to_px);
     ctx.set_paint(color(scene.background.unwrap_or(Rgba::WHITE)));
@@ -186,7 +186,7 @@ pub(crate) fn render(scene: &Scene, image: &dyn Fn(&str) -> Option<image::RgbaIm
     }
     ctx.flush();
     ctx.render_with(&mut pixmap, &mut res, over);
-    let rgba = pixmap.take_unpremultiplied().into_iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+    let rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
     (usize::from(w), usize::from(h), rgba)
 }
 
@@ -269,9 +269,8 @@ pub(crate) fn picture_in(text: &str, path: &Path, root: Option<&Path>) -> Result
     let scene = excalidraw::parse(text)?;
     let files = scene.files.clone();
     let (w, h, rgba) = render(&scene, &|id| load_file(files.get(id)?, path, root));
-    let mut img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    img.source_size = egui::Vec2::new(w as f32 / SCALE as f32, h as f32 / SCALE as f32);
-    Ok(img)
+    Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba)
+        .with_source_size(egui::Vec2::new(w as f32 / SCALE as f32, h as f32 / SCALE as f32)))
 }
 
 // ---------------------------------------------------------------- the loader
@@ -321,7 +320,7 @@ impl ImageLoader for DrawingLoader {
     }
 
     fn byte_size(&self) -> usize {
-        self.cache.lock().map_or(0, |c| c.values().map(|i| i.pixels.len() * 4).sum())
+        self.cache.lock().map_or(0, |c| c.values().map(|i| i.pixels().len() * 4).sum())
     }
 }
 
@@ -396,12 +395,12 @@ mod tests {
     #[test]
     fn a_drawing_becomes_a_picture() {
         let img = picture(SHAPES, Path::new("/nowhere/shapes.excalidraw")).unwrap();
-        let [w, h] = img.size;
+        let [w, h] = img.resolution();
         assert!(w > 800 && h > 600, "{w}×{h}: two pixels a unit");
         // Background, then the filled diamond's green, the dashed red ellipse, and dark ink.
-        let at = |x: usize, y: usize| img.pixels[y * w + x];
+        let at = |x: usize, y: usize| img.pixels()[y * w + x];
         assert_eq!(at(2, 2), egui::Color32::from_rgb(255, 249, 219), "the background colour");
-        let has = |pred: &dyn Fn(egui::Color32) -> bool| img.pixels.iter().any(|p| pred(*p));
+        let has = |pred: &dyn Fn(egui::Color32) -> bool| img.pixels().iter().any(|p| pred(*p));
         assert!(has(&|p| p.g() > 200 && p.r() < 200 && p.b() < 200), "the green diamond");
         assert!(has(&|p| p.r() > 200 && p.g() < 80 && p.b() < 80), "the red ellipse");
         assert!(has(&|p| p.r() < 60 && p.g() < 60 && p.b() < 60), "dark strokes and text");

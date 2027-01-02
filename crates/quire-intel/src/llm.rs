@@ -639,7 +639,7 @@ mod remote {
             for (i, d) in data.iter().enumerate() {
                 let idx = d["index"].as_u64().map_or(i, |x| x as usize);
                 let vec: Vec<f32> =
-                    d["embedding"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default();
+                    d["embedding"].as_array().map_or_default(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect());
                 if let Some(slot) = out.get_mut(idx) {
                     *slot = vec;
                 }
@@ -899,7 +899,7 @@ mod remote {
             return Err(err_from(status, &v));
         }
         let ids: Vec<String> =
-            v["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+            v["data"].as_array().map_or_default(|a| a.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect());
         Ok(match ids.len() {
             0 => "Connected".to_string(),
             n => format!(

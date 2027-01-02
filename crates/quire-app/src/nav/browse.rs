@@ -79,7 +79,7 @@ pub(super) fn read_prefs(ws: &mut Workspace, prefs: &VaultPrefs) {
 }
 
 pub fn sort_mode(ws: &Workspace, folder: &str) -> SortMode {
-    ws.features.nav.sort.get(&folder_key(folder)).map(|s| SortMode::from_key(s)).unwrap_or_default()
+    ws.features.nav.sort.get(&folder_key(folder)).map_or_default(|s| SortMode::from_key(s))
 }
 
 /// Choose how a folder is sorted. Choosing manual keeps the order shown now.

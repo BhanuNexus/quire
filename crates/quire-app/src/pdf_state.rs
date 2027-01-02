@@ -136,7 +136,7 @@ pub(crate) fn tick(ws: &mut Workspace, _now: Instant) -> bool {
         start(ws);
     }
     let mut changed = false;
-    let done: Vec<Done> = ws.features.pdf.done_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    let done: Vec<Done> = ws.features.pdf.done_rx.as_ref().map_or_default(|rx| rx.try_iter().collect());
     for d in done {
         changed = true;
         match d.text {
@@ -486,7 +486,7 @@ pub fn read_note(ws: &Workspace, path: &NotePath) -> Option<String> {
 
 /// The highlights of a PDF (from its annotation note).
 pub fn highlights(ws: &Workspace, pdf: &NotePath) -> Vec<annot::Entry> {
-    read_note(ws, &annot::note_for(pdf)).map(|t| annot::entries(&t)).unwrap_or_default()
+    read_note(ws, &annot::note_for(pdf)).map_or_default(|t| annot::entries(&t))
 }
 
 /// Add a highlight to the PDF's annotation note (made when missing).
@@ -494,7 +494,7 @@ pub fn highlights(ws: &Workspace, pdf: &NotePath) -> Vec<annot::Entry> {
 pub fn add_highlight(ws: &mut Workspace, pdf: &NotePath, a: &PdfAnchor, quote: &str, comment: &str) -> Result<String, String> {
     let note_path = annot::note_for(pdf);
     let current = read_note(ws, &note_path).unwrap_or_else(|| {
-        let sha = ws.vault.as_ref().and_then(|v| v.storage().read_bytes(pdf).ok()).map(|b| quire_pdf::sha256_hex(&b)).unwrap_or_default();
+        let sha = ws.vault.as_ref().and_then(|v| v.storage().read_bytes(pdf).ok()).map_or_default(|b| quire_pdf::sha256_hex(&b));
         annot::new_note(pdf, &sha)
     });
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
@@ -559,7 +559,7 @@ pub fn reanchor_all(ws: &mut Workspace, pdf: &NotePath, sha256: &str, pages: &[q
 /// `[[paper.pdf#page=3&annot=h7f3a]]`: open the PDF there. In Lite (no
 /// viewer) the annotation note opens at the highlight, or the page is said.
 pub fn open_link(ws: &mut Workspace, path: &NotePath, fragment: Option<&str>) {
-    let (page, annot_id) = fragment.map(annot::parse_fragment).unwrap_or_default();
+    let (page, annot_id) = fragment.map_or_default(annot::parse_fragment);
     if quire_pdf::CAN_RENDER {
         ws.features.pdf.jump = Some(Jump { path: path.clone(), page, annot: annot_id });
         ws.request_ui(UiRequest::OpenFile(path.clone()));
@@ -608,7 +608,7 @@ mod tests {
         set_comment(&mut ws, &pdf, &id, "Better").unwrap();
         assert_eq!(annot::entries(&ws.doc(doc).unwrap().text())[0].comment, "Better");
         remove_highlight(&mut ws, &pdf, &id).unwrap();
-        assert!(highlights(&ws, &pdf).is_empty());
+        assert_eq!(highlights(&ws, &pdf), []);
         assert!(ws.vault().unwrap().read(&annot::note_for(&pdf)).unwrap().contains("# Highlights: rope"));
     }
 

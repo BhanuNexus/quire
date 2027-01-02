@@ -147,6 +147,6 @@ mod tests {
         let found = find_all(&c);
         assert_eq!(found[0].body, body);
         assert_eq!(format("index:end", ""), "<!-- quire:index:end -->");
-        assert!(find_all("<!-- quire:cite never closed").is_empty());
+        assert_eq!(find_all("<!-- quire:cite never closed"), []);
     }
 }

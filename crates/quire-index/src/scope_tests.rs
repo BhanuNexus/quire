@@ -171,7 +171,7 @@ fn keyword_scope_ranks_like_an_index_of_its_notes() {
         let v = view(&full, visible);
         let kept: BTreeMap<NotePath, String> = notes
             .iter()
-            .filter(|(p, _)| visible(p, &full.get(p).map(|r| r.tags.clone()).unwrap_or_default()))
+            .filter(|(p, _)| visible(p, &full.get(p).map_or_default(|r| r.tags.clone())))
             .map(|(p, t)| (p.clone(), t.clone()))
             .collect();
         let kept_pdfs: Vec<AttachmentText> = pdfs.iter().filter(|a| visible(&a.path, &[])).cloned().collect();
@@ -208,7 +208,7 @@ fn stats_text(ix: &Index, s: &Scope) -> String {
     let members: Vec<String> = (0..ft.doc_slots())
         .filter_map(|i| u32::try_from(i).ok().map(DocId))
         .filter(|id| s.notes().contains(*id))
-        .map(|id| ft.path_of(id).map(ToString::to_string).unwrap_or_default())
+        .map(|id| ft.path_of(id).map_or_default(ToString::to_string))
         .collect();
     format!("{members:?} n={} total={} pages={} ptotal={}", s.notes().n(), s.notes().total_len(), s.pages().n(), s.pages().total_len())
 }

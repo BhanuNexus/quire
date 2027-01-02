@@ -425,8 +425,9 @@ fn persisted_formats_match_the_0_13_call_sites() {
         assert_eq!(dates::fmt_utc_ms(ms, "%a, %d %b %Y %H:%M:%S GMT").unwrap(), utc.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
         for off in offsets {
             let z = utc.with_timezone(&FixedOffset::east_opt(off).unwrap());
-            let ours =
-                dates::Timestamp::from_millisecond(ms).unwrap().to_zoned(dates::TimeZone::fixed(dates::Offset::from_seconds(off).unwrap()));
+            let ours = dates::Timestamp::from_millisecond(ms)
+                .unwrap()
+                .to_zoned_datetime(dates::TimeZone::fixed(dates::Offset::from_seconds(off).unwrap()));
             // plan/src/time.rs:74: time entries.
             let entry = z.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
             assert_eq!(dates::fmt_zoned(&ours, "%Y-%m-%dT%H:%M:%S%:z"), entry);

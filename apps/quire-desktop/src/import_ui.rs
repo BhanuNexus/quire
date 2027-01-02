@@ -458,7 +458,7 @@ impl ImportWizard {
             ui.add(TextEdit::singleline(&mut self.folder).hint_text("the vault's top folder").desired_width(260.0));
         });
         let existing: Vec<String> =
-            ws.vault().map(quire_app::vault::Vault::folders).unwrap_or_default().into_iter().filter(|f| !f.contains('/')).take(8).collect();
+            ws.vault().map_or_default(quire_app::vault::Vault::folders).into_iter().filter(|f| !f.contains('/')).take(8).collect();
         if !existing.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Folders:").size(12.0).color(pal.muted));

@@ -144,7 +144,7 @@ fn notes_outside_the_selection_are_never_sent_as_deletes() {
     assert_eq!(w.full_has("Home/b.md"), Some("b, edited\n"));
     assert_eq!(w.full_has("c.md"), Some("c, edited\n"));
     assert_eq!(w.full_has("Home/pic.png"), Some("iVBORw0K"));
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
     assert!(w.part.0.state.files.values().filter(|t| !t.path.starts_with("Work/")).all(|t| t.outside));
 
     // A note moved out of the selection elsewhere leaves this device, and
@@ -167,7 +167,7 @@ fn notes_outside_the_selection_are_never_sent_as_deletes() {
     w.settle();
     assert_eq!(w.full_has("Home/b moved.md"), Some("b, edited\n"));
     assert_eq!(w.full_has("Work/b.md"), None);
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 
     // A real delete inside the selection still travels.
     w.part.1.write("Work/new.md", "new\n").unwrap();
@@ -194,7 +194,7 @@ fn edits_here_survive_a_move_out_of_the_selection_elsewhere() {
     assert_eq!(w.full_has("Home/y.md"), Some("one\ntwo\nthree (typed on the server)\n"));
     assert_eq!(w.full_has("Work/y.md"), None);
     assert_eq!(w.part_has("Work/y.md"), None);
-    assert!(w.deletes().is_empty());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 
     // Changes that don't merge: this device's text is kept as a note of its own.
     w.full.1.write("Work/z.md", "one\n").unwrap();
@@ -208,7 +208,7 @@ fn edits_here_survive_a_move_out_of_the_selection_elsewhere() {
     w.settle();
     assert_eq!(w.full_has("Home/z.md"), Some("one, there\n"));
     assert_eq!(w.full_has("Work/z.md"), Some("one, here\n"), "kept as a note of its own");
-    assert!(w.deletes().is_empty());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 }
 
 #[test]
@@ -228,14 +228,14 @@ fn widening_the_selection_fetches_and_narrowing_never_deletes() {
     assert_eq!(w.part_has("Home/b.md"), Some("b2\n"));
     assert_eq!(w.part_has("c.md"), Some("c\n"));
     assert!(w.part.1.disk.values().any(|t| t == "c (old copy)\n"), "the old copy is kept beside it");
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 
     w.part.1.only = vec!["Home/".into()];
     w.settle();
     w.settle();
     assert_eq!(w.full_has("Work/a.md"), Some("a\n"));
     assert_eq!(w.full_has("c.md"), Some("c\n"));
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
     // Still in step for what it holds.
     w.full.1.write("Home/b.md", "b3\n").unwrap();
     w.settle();
@@ -271,7 +271,7 @@ fn narrow_then_widen_never_duplicates_notes() {
     assert_eq!(names(&w.full.1.0), ["Home/b.md", "Work/a.md"]);
     assert_eq!(names(&w.part.1.disk), ["Home/b.md", "Work/a.md"]);
     assert_eq!(w.part_has("Home/b.md"), Some("b3\n"));
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 
     // Changed elsewhere while left out: the copy here is an older version
     // of the same note, so it is brought up to date, not kept beside it.
@@ -285,7 +285,7 @@ fn narrow_then_widen_never_duplicates_notes() {
     assert_eq!(names(&w.full.1.0), ["Home/b.md", "Home/new.md", "Work/a.md"]);
     assert_eq!(w.part.1.disk, w.full.1.0);
     assert_eq!(w.part_has("Home/b.md"), Some("b4\n"));
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 }
 
 /// Review finding 2, the other ways to a fresh state over a synced folder:
@@ -312,7 +312,7 @@ fn a_fresh_state_over_a_synced_folder_adopts_the_notes() {
     w.settle();
     assert_eq!(names(&w.full.1.0), ["Archive/c.md", "Home/b.md", "Work/a.md"]);
     assert_eq!(w.part.1.disk, w.full.1.0);
-    assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+    assert_eq!(w.deletes(), Vec::<String>::new());
 }
 
 /// Review finding 3: widening replayed a note's history, so it briefly
@@ -337,7 +337,7 @@ fn widening_never_renames_an_unrelated_note() {
         assert_eq!(names(&w.full.1.0), ["Archive/Todo 2025.md", "Work/Todo.md"], "attempt {attempt}");
         assert_eq!(w.full_has("Work/Todo.md"), Some("- new\n"));
         assert_eq!(w.part.1.disk, w.full.1.0, "attempt {attempt}");
-        assert!(w.deletes().is_empty(), "{:?}", w.deletes());
+        assert_eq!(w.deletes(), Vec::<String>::new());
     }
 }
 

@@ -160,7 +160,7 @@ impl LintNote {
     pub fn from_source(path: NotePath, text: String) -> Self {
         let ex = extract(&text);
         let title = ex.title().map_or_else(|| path.stem().to_string(), str::to_string);
-        let aliases = ex.front_matter.as_ref().map(quire_markdown::FrontMatter::aliases).unwrap_or_default();
+        let aliases = ex.front_matter.as_ref().map_or_default(quire_markdown::FrontMatter::aliases);
         let links = ex
             .links
             .iter()
@@ -180,7 +180,7 @@ impl LintNote {
                 (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| id.to_string())
             })
             .collect();
-        let properties = ex.front_matter.map(|f| f.fields).unwrap_or_default();
+        let properties = ex.front_matter.map_or_default(|f| f.fields);
         Self { path, title, aliases, links, words: ex.stats.words, blocks, properties, text }
     }
 }

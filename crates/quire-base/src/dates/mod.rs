@@ -12,9 +12,10 @@
 mod strftime;
 mod strptime;
 
+pub use jiff::ZonedDateTime as Zoned;
 pub use jiff::civil::{Date, DateTime, Time, Weekday};
 pub use jiff::tz::{Offset, TimeZone};
-pub use jiff::{Span, Timestamp, Zoned};
+pub use jiff::{Span, Timestamp};
 pub use strftime::{FormatError, Moment, fmt, format, is_valid, offset_name, rfc2822, short_month, short_weekday};
 pub use strptime::{ParseError, parse_date, parse_datetime, parse_rfc2822, parse_rfc3339, parse_time_of_day, parse_with_offset};
 
@@ -86,12 +87,12 @@ pub fn today_ymd() -> String {
 
 /// The instant `ms` milliseconds after the epoch, as a UTC date and time.
 pub fn utc_from_ms(ms: i64) -> Option<DateTime> {
-    Some(Timestamp::from_millisecond(ms).ok()?.to_zoned(TimeZone::UTC).datetime())
+    Some(Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(TimeZone::UTC).datetime())
 }
 
 /// The instant `ms` milliseconds after the epoch, in the system zone.
 pub fn local_from_ms(ms: i64) -> Option<Zoned> {
-    Some(Timestamp::from_millisecond(ms).ok()?.to_zoned(TimeZone::system()))
+    Some(Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(TimeZone::system()))
 }
 
 /// The instant `ms` milliseconds after the epoch written with `pattern` in UTC (`%Z` is `UTC`).
@@ -106,7 +107,7 @@ pub fn fmt_local_ms(ms: i64, pattern: &str) -> Option<String> {
 
 /// Milliseconds since the epoch of `dt` read at `offset_seconds` east of UTC.
 pub fn ms_at_offset(dt: DateTime, offset_seconds: i32) -> Option<i64> {
-    let utc = dt.to_zoned(TimeZone::UTC).ok()?.timestamp().as_millisecond();
+    let utc = dt.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp().as_millisecond();
     utc.checked_sub(i64::from(offset_seconds) * 1000)
 }
 
@@ -114,7 +115,7 @@ pub fn ms_at_offset(dt: DateTime, offset_seconds: i32) -> Option<i64> {
 /// `DateTime<FixedOffset>`): `%Z` and `%:z` both write the offset.
 pub fn at_offset(dt: DateTime, offset_seconds: i32) -> Option<Zoned> {
     let off = Offset::from_seconds(offset_seconds).ok()?;
-    dt.to_zoned(TimeZone::fixed(off)).ok()
+    dt.to_zoned_datetime(TimeZone::fixed(off)).ok()
 }
 
 /// RFC 3339 text as an instant at its own offset (chrono's `DateTime::parse_from_rfc3339`).
@@ -138,7 +139,7 @@ pub fn seconds_between(a: &Zoned, b: &Zoned) -> i64 {
 /// `z` moved by `seconds` (an exact duration, as chrono's `+ Duration`), in its own zone.
 pub fn plus_seconds(z: &Zoned, seconds: i64) -> Option<Zoned> {
     let t = z.timestamp().checked_add(Span::new().try_seconds(seconds).ok()?).ok()?;
-    Some(t.to_zoned(z.time_zone().clone()))
+    Some(t.to_zoned_datetime(z.time_zone().clone()))
 }
 
 /// A wall-clock time in the system zone, or none when the clocks skip it
@@ -149,7 +150,7 @@ pub fn local_single(dt: DateTime) -> Option<Zoned> {
 
 /// [`local_single`] in `tz`.
 pub fn single_in(tz: &TimeZone, dt: DateTime) -> Option<Zoned> {
-    tz.to_ambiguous_zoned(dt).unambiguous().ok()
+    tz.to_ambiguous_zoned_datetime(dt).unambiguous().ok()
 }
 
 /// A wall-clock time in the system zone; in a fold the earlier of the two
@@ -160,7 +161,7 @@ pub fn local_earliest(dt: DateTime) -> Option<Zoned> {
 
 /// [`local_earliest`] in `tz`.
 pub fn earliest_in(tz: &TimeZone, dt: DateTime) -> Option<Zoned> {
-    let amb = tz.to_ambiguous_zoned(dt);
+    let amb = tz.to_ambiguous_zoned_datetime(dt);
     if matches!(amb.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) { None } else { amb.earlier().ok() }
 }
 

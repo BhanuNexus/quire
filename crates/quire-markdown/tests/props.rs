@@ -48,7 +48,7 @@ fn note() -> impl Strategy<Value = String> {
 }
 
 fn fields_of(src: &str) -> BTreeMap<String, Value> {
-    parse(src).map(|f| f.fields).unwrap_or_default()
+    parse(src).map_or_default(|f| f.fields)
 }
 
 fn body_of(src: &str) -> &str {

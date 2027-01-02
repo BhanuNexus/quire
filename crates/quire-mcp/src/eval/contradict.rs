@@ -103,7 +103,7 @@ pub fn run(judge: Option<&Arc<dyn ChatModel>>) -> Report {
     let sem = srv.index().semantic();
     let neural = sem.as_deref().is_some_and(|s| !s.embedder_name().contains("latent semantic"));
     let min_cos = if neural { CANDIDATE_MIN_NEURAL } else { CANDIDATE_MIN_LSA };
-    let embed = |t: &str| sem.as_deref().map(|s| s.embed_query(t)).unwrap_or_default();
+    let embed = |t: &str| sem.as_deref().map_or_default(|s| s.embed_query(t));
     // Claims as the app holds them: a vector each, in a ClaimIndex.
     let mut claims = ClaimIndex::default();
     let mut refs_by_pair: HashMap<String, (ClaimRef, ClaimRef)> = HashMap::new();

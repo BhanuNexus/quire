@@ -122,7 +122,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
 
 /// The folder new files go in: the active note's.
 fn current_folder(ws: &Workspace) -> String {
-    ws.active_doc().and_then(|d| d.path.as_ref()).map(|p| p.folder().to_string()).unwrap_or_default()
+    ws.active_doc().and_then(|d| d.path.as_ref()).map_or_default(|p| p.folder().to_string())
 }
 
 /// A path in `folder` named `stem.ext`, or `stem 1.ext`, … if taken.
@@ -184,7 +184,7 @@ pub(crate) fn vault_event(ws: &mut Workspace, ev: &VaultEvent) {
     }
     match ev {
         VaultEvent::AttachmentChanged(p) | VaultEvent::AttachmentRemoved(p) => {
-            let ext = p.as_str().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+            let ext = p.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
             if matches!(ext.as_str(), "canvas" | "svg") {
                 *ws.features.canvas.disk_changes.entry(p.clone()).or_default() += 1;
             }

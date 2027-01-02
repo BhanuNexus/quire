@@ -26,9 +26,9 @@ fn find(vault: &Path, folder: &str) -> Result<(), Option<String>> {
     let mut near: Vec<String> = Vec::new();
     let mut exact = true;
     for seg in folder.trim_end_matches('/').split('/').filter(|s| !s.is_empty()) {
-        let names: Vec<String> = std::fs::read_dir(&at)
-            .map(|r| r.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
-            .unwrap_or_default();
+        let names: Vec<String> = std::fs::read_dir(&at).map_or_default(|r| {
+            r.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect()
+        });
         let found = if names.iter().any(|n| n == seg) {
             seg.to_string()
         } else if let Some(n) = names.iter().find(|n| loose(n) == loose(seg)) {
@@ -74,7 +74,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Journal/2026")).unwrap();
         std::fs::create_dir_all(dir.path().join("Café")).unwrap();
         std::fs::write(dir.path().join("Notes.md"), "x").unwrap();
-        assert!(warnings(dir.path(), "--exclude", &["Journal/".into(), "Journal/2026/".into()]).is_empty());
+        assert_eq!(warnings(dir.path(), "--exclude", &["Journal/".into(), "Journal/2026/".into()]), Vec::<String>::new());
         let w = warnings(dir.path(), "--exclude", &["journal/".into()]);
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("did you mean “Journal/”") && w[0].contains("letter case"), "{w:?}");

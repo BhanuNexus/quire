@@ -369,10 +369,9 @@ pub struct RunSpec<'a> {
 /// Run one message to the end. `conversation` holds the turns so far and
 /// gets this run's turns appended (the user's message must already be in it).
 pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &CancelFlag, sink: &mut dyn FnMut(RunEvent)) {
-    let tools: Vec<ToolDef> = spec
-        .host
-        .map(|h| h.defs(spec.capability, spec.core_tools).into_iter().filter(|t| !spec.read_only || !h.is_write(&t.name)).collect())
-        .unwrap_or_default();
+    let tools: Vec<ToolDef> = spec.host.map_or_default(|h| {
+        h.defs(spec.capability, spec.core_tools).into_iter().filter(|t| !spec.read_only || !h.is_write(&t.name)).collect()
+    });
     let mut total = Usage::default();
     let mut writes = 0u32;
     let mut repaired = false;
@@ -725,7 +724,7 @@ mod tests {
         assert!(m.contains("#ropes, #undo"), "{m}");
         let m = mentions_message(&["A.md"], &[], &["body".to_string()]);
         assert!(m.contains("<note>\nbody\n</note>"), "{m}");
-        assert!(mentions_message(&[], &[], &[]).is_empty());
+        assert_eq!(mentions_message(&[], &[], &[]), "");
     }
 
     #[test]
@@ -764,7 +763,7 @@ mod tests {
         run(&spec, &mut conv, &CancelFlag::new(), &mut |e| events.push(e));
         assert_eq!(events, vec![RunEvent::Text("Hello.".into()), RunEvent::Done { usage: Usage::default(), steps: 1 }]);
         assert_eq!(conv.len(), 2);
-        assert!(model.requests()[0].tools.is_empty());
+        assert_eq!(model.requests()[0].tools, []);
         let stopped = CancelFlag::new();
         stopped.cancel();
         let model = ScriptedChat::texts(["never"]);

@@ -57,7 +57,7 @@ pub(crate) fn to_text(findings: &[Finding], notes: usize) -> String {
             );
             last = Some(f.check);
         }
-        let fix = f.fix_label().map(|l| format!("  [fix: {l}]")).unwrap_or_default();
+        let fix = f.fix_label().map_or_default(|l| format!("  [fix: {l}]"));
         let _ = writeln!(s, "  {}  {}{fix}", f.path, f.detail);
     }
     let _ = writeln!(s, "\n{} finding{} in {notes} notes.", findings.len(), if findings.len() == 1 { "" } else { "s" });

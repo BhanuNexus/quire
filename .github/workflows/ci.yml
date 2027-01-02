@@ -132,7 +132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: pipx run zizmor==1.31.1 --offline --format=github .github/workflows/
+      - run: pipx run zizmor==1.34.0 --offline --format=github .github/workflows/
 
   packaging:
     # The release's packaging files, checked on every change, so a mistake in
@@ -220,7 +220,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
+      - uses: crate-ci/typos@83ad6785b516791a8063232fa0d4d45a9a58dabb # v1.54.0
 
   test:
     needs: changes
@@ -262,9 +262,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
         if: github.event_name != 'pull_request' || needs.changes.outputs.crates != ''
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.155
       - name: Tests (the affected crates on a pull request, the whole workspace on main)
         id: nextest
         if: github.event_name != 'pull_request' || needs.changes.outputs.crates != ''
@@ -396,7 +396,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories bans licenses sources
 

@@ -447,8 +447,7 @@ impl PdfSurface {
         };
         let quote = png
             .and_then(|b| ws.vault().and_then(|v| v.save_attachment(&format!("{}-p{}.png", self.path.stem(), page + 1), b).ok()))
-            .map(|p| format!("![[{}]]", p.file_name()))
-            .unwrap_or_default();
+            .map_or_default(|p| format!("![[{}]]", p.file_name()));
         match pdf_state::add_highlight(ws, &self.path, &a, &quote, "") {
             Ok(id) => {
                 self.flash = Some((id.clone(), Instant::now()));

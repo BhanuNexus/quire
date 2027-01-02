@@ -335,7 +335,7 @@ impl Running {
 ///   rest of its line, and every other line, stays as it was.
 pub fn record_entry(src: &str, task: &TaskRef, entry: &TimeEntry, style: time::Style) -> Option<String> {
     if !task.is_inline() {
-        let props = quire_markdown::frontmatter::parse(src).map(|f| f.fields).unwrap_or_default();
+        let props = quire_markdown::frontmatter::parse(src).map_or_default(|f| f.fields);
         // The reader matches names in any case (0.11 review L7): append to
         // the list the note already has, under its own spelling.
         let named = |n: &str| props.keys().find(|k| k.eq_ignore_ascii_case(n)).cloned();

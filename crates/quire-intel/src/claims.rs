@@ -148,7 +148,7 @@ pub fn parse_claims(reply: &str, passage: &str) -> Option<Vec<Claim>> {
     })?;
     let mut out: Vec<Claim> = Vec::new();
     for v in arr.iter().take(MAX_CLAIMS * 2) {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map_or_default(str::trim).to_string();
         let text = s("text");
         if text.is_empty() || text.len() > 600 {
             continue;

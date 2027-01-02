@@ -55,6 +55,6 @@ mod tests {
         let s = summarize(text, 2);
         assert_eq!(s.len(), 2);
         assert!(s.iter().all(|x| x.to_lowercase().contains("rope")));
-        assert!(summarize("Too short.", 3).is_empty());
+        assert_eq!(summarize("Too short.", 3), Vec::<String>::new());
     }
 }

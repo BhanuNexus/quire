@@ -309,7 +309,7 @@ fn other_values(schema: &Value) -> Vec<Value> {
         Some("boolean") => vec![json!(true), json!(false)],
         Some("integer" | "number") => vec![json!(1), json!(3), json!(100)],
         Some("string") => schema["enum"].as_array().cloned().unwrap_or_default(),
-        Some("array") => schema["items"]["enum"].as_array().map(|e| e.iter().map(|x| json!([x])).collect()).unwrap_or_default(),
+        Some("array") => schema["items"]["enum"].as_array().map_or_default(|e| e.iter().map(|x| json!([x])).collect()),
         _ => Vec::new(),
     }
 }
@@ -318,7 +318,7 @@ fn other_values(schema: &Value) -> Vec<Value> {
 /// value that works in the plain vault.
 fn base_args(srv: &Server, name: &str, schema: &Value) -> Value {
     let mut args = json!({});
-    let required: Vec<&str> = schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let required: Vec<&str> = schema["required"].as_array().map_or_default(|r| r.iter().filter_map(Value::as_str).collect());
     for key in required {
         let prop = &schema["properties"][key];
         let candidates: Vec<Value> = VISIBLE_ARGS.iter().filter_map(|s| value_for(prop, s)).chain(other_values(prop)).collect();
@@ -398,7 +398,7 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
                     leaks.push(format!(
                         "{} {args} ({how}){}{}:\n  plain:  {want}\n  hidden: {got}",
                         spec.name,
-                        marker.map(|m| format!(", says {m:?}")).unwrap_or_default(),
+                        marker.map_or_default(|m| format!(", says {m:?}")),
                         if numbered { String::new() } else { format!(", sources numbered {numbers:?}") }
                     ));
                 }

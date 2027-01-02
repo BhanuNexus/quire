@@ -295,7 +295,7 @@ pub(super) fn draw(
         TessellationOptions::default(),
         ctx.fonts(
             #[expect(clippy::redundant_closure_for_method_calls, reason = "the method's lifetime doesn't fit the closure's")]
-            |f| f.font_image_size(),
+            |f| f.font_image_resolution(),
         ),
         Vec::new(),
     );

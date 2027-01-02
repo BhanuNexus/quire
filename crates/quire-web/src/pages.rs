@@ -228,7 +228,7 @@ impl Cx<'_> {
                 self.web.guard.vault().storage().list().unwrap_or_default().into_iter().filter(|p| Guard::listed(&hidden, p)).collect();
             *c = Some((now, std::sync::Arc::new(list)));
         }
-        c.as_ref().map(|(_, l)| std::sync::Arc::clone(l)).unwrap_or_default()
+        c.as_ref().map_or_default(|(_, l)| std::sync::Arc::clone(l))
     }
 
     fn page(&self, title: &str, folder: &str, current: Option<&NotePath>, main: &str) -> Res {
@@ -500,10 +500,9 @@ impl Cx<'_> {
                 esc(b.context.trim().trim_start_matches(['-', '*', '>', ' ']))
             );
         }
-        let tags: Vec<String> = ix
-            .get(path)
-            .map(|r| r.tags.iter().map(|t| format!("<a class=\"tag\" href=\"/tags/{}\">#{}</a>", url_path(t), esc(t))).collect())
-            .unwrap_or_default();
+        let tags: Vec<String> = ix.get(path).map_or_default(|r| {
+            r.tags.iter().map(|t| format!("<a class=\"tag\" href=\"/tags/{}\">#{}</a>", url_path(t), esc(t))).collect()
+        });
         if back.is_empty() && tags.is_empty() && typed.is_empty() {
             return String::new();
         }

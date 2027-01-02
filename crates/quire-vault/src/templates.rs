@@ -60,8 +60,7 @@ pub fn template_meta(tpl: &str) -> TemplateMeta {
         name: s("name"),
         applies_to: m
             .get("applies_to")
-            .map(quire_markdown::Value::as_list)
-            .unwrap_or_default()
+            .map_or_default(quire_markdown::Value::as_list)
             .into_iter()
             .map(|f| f.trim().trim_matches('/').to_string())
             .collect(),
@@ -260,7 +259,7 @@ fn offset(now: &Zoned, s: &str) -> Option<Zoned> {
     let n: i64 = rest[..rest.len() - unit.len_utf8()].trim().parse().ok()?;
     let hours = |days: i64| {
         let at = now.timestamp().checked_add(Span::new().try_hours(days.checked_mul(24)?).ok()?).ok()?;
-        Some(at.to_zoned(now.time_zone().clone()))
+        Some(at.to_zoned_datetime(now.time_zone().clone()))
     };
     match unit {
         'd' => hours(sign * n),
@@ -371,7 +370,7 @@ mod tests {
     use super::*;
 
     fn at(y: i16, m: i8, d: i8, h: i8, mi: i8, tz: &str) -> Zoned {
-        Date::new(y, m, d).unwrap().at(h, mi, 0, 0).to_zoned(dates::TimeZone::get(tz).unwrap()).unwrap()
+        Date::new(y, m, d).unwrap().at(h, mi, 0, 0).to_zoned_datetime(dates::TimeZone::get(tz).unwrap()).unwrap()
     }
 
     fn vars() -> TemplateVars {

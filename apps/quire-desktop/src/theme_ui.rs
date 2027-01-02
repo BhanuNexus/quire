@@ -111,7 +111,7 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
     ui.add_space(4.0);
     let current = ws.settings.appearance.theme_file.clone();
     let mut pick: Option<String> = None;
-    for row in st.rows.as_ref().map(|r| r.1.as_slice()).unwrap_or_default() {
+    for row in st.rows.as_ref().map_or_default(|r| r.1.as_slice()) {
         ui.horizontal_wrapped(|ui| {
             let selected = current.eq_ignore_ascii_case(&row.id);
             match &row.preview {

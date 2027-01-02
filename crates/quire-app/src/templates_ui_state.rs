@@ -71,7 +71,7 @@ impl Workspace {
 
     /// A template's questions (its `name:` pattern's too).
     pub fn template_prompts(&self, template: &NotePath) -> Vec<Prompt> {
-        self.vault().and_then(|v| v.read(template).ok()).map(|t| templates::required_prompts(&t)).unwrap_or_default()
+        self.vault().and_then(|v| v.read(template).ok()).map_or_default(|t| templates::required_prompts(&t))
     }
 
     /// Make a note from `template` with these answers: in `folder` (else the

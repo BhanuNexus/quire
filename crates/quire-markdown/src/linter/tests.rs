@@ -166,7 +166,7 @@ fn front_matter_is_tidied_ordered_and_left_alone_when_odd() {
     let odd = "---\n: broken\n\t- x   \n---\n\n\n\nbody  \n";
     let out = lint(odd, &Options::default(), &Cx::default());
     assert!(out.text.starts_with("---\n: broken\n\t- x   \n---\n"), "{:?}", out.text);
-    assert!(!out.notes.is_empty());
+    assert!(!out.notes.is_empty(), "{:?}", out.notes);
     // A block scalar keeps its trailing spaces.
     let sc = "---\nnote: |\n  keep   \n  this\nb: 1  \n---\n";
     assert_eq!(run(sc, &only(|o| o.front_matter = true)), "---\nnote: |\n  keep   \n  this\nb: 1\n---\n");
@@ -237,7 +237,7 @@ fn math_html_and_comments_are_never_touched() {
 fn a_lone_cr_file_is_left_alone() {
     let out = lint("a\rb\r", &Options::default(), &Cx::default());
     assert_eq!(out.text, "a\rb\r");
-    assert!(!out.notes.is_empty());
+    assert!(!out.notes.is_empty(), "{:?}", out.notes);
 }
 
 // ---------------------------------------------------------------- properties
@@ -563,7 +563,7 @@ fn front_matter_that_is_not_yaml_is_left_alone() {
     let src = "---\ntitle: Foo: bar\nb:   1   \n---\nbody  \n";
     let out = lint(src, &only(|o| o.front_matter = true), &Cx::default());
     assert_eq!(out.text, src);
-    assert!(!out.notes.is_empty());
+    assert!(!out.notes.is_empty(), "{:?}", out.notes);
 }
 
 #[test]

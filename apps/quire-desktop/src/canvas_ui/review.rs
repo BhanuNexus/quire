@@ -70,7 +70,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, st: &mut FeatureUi, 
         let list = suggestions(ws, &path, &doc.text());
         st.canvas.review = Some((path.clone(), rev, Instant::now(), list));
     }
-    let list = st.canvas.review.as_ref().map(|(_, _, _, l)| l.clone()).unwrap_or_default();
+    let list = st.canvas.review.as_ref().map_or_default(|(_, _, _, l)| l.clone());
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Canvas shown as text").color(pal.strong));
         ui.label(RichText::new("· each line is one card or connection, so suggestions are reviewed card by card.").color(pal.muted));

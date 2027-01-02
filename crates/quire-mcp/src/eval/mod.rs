@@ -227,8 +227,7 @@ pub fn longmemeval(json_text: &str, limit: usize) -> Result<Suite, String> {
         qs.push(Question {
             id: qid.to_string(),
             text: item.get("question").and_then(Value::as_str).unwrap_or_default().to_string(),
-            answer: (!abstain)
-                .then(|| item.get("answer").map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_string)).unwrap_or_default()),
+            answer: (!abstain).then(|| item.get("answer").map_or_default(|a| a.as_str().map_or_else(|| a.to_string(), str::to_string))),
             gold: if abstain { None } else { gold },
         });
     }

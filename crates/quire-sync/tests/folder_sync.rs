@@ -313,7 +313,7 @@ fn the_folder_holds_no_names_or_text() {
     c.put(0, "Secret Project/Launch Plan.md", "# Launch\nCodename BLUEBIRD\n");
     c.settle();
     let log = fs::read_dir(c.log_dir(0, 0)).unwrap().flatten().map(|f| fs::read_to_string(f.path()).unwrap()).collect::<String>();
-    assert!(!log.is_empty());
+    assert!(!log.is_empty(), "{log:?}");
     for leak in ["Secret", "Launch", "BLUEBIRD", ".md"] {
         assert!(!log.contains(leak), "the folder shows {leak:?}");
     }

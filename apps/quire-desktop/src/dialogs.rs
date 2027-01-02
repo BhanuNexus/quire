@@ -1255,8 +1255,8 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
     let mut close = false;
     let mut restore = None;
     let mut restore_sync: Option<(String, String)> = None;
-    let current = ws.active_doc().map(|d| d.text().to_string()).unwrap_or_default();
-    let title = ws.active_doc().map(quire_app::Document::title).unwrap_or_default();
+    let current = ws.active_doc().map_or_default(|d| d.text().to_string());
+    let title = ws.active_doc().map_or_default(quire_app::Document::title);
     let syncing = ws.sync.config.is_some();
     if let Some(rx) = &st.sync_rx {
         match rx.try_recv() {
@@ -1623,7 +1623,7 @@ pub(crate) struct PublishState {
 impl PublishState {
     pub(crate) fn new(ws: &Workspace) -> Self {
         let out = ws.vault_root().and_then(|r| r.parent().map(|p| p.join(format!("{} site", ws.vault_name()))));
-        Self { title: ws.vault_name(), out: out.map(|p| p.display().to_string()).unwrap_or_default(), all: false, result: None }
+        Self { title: ws.vault_name(), out: out.map_or_default(|p| p.display().to_string()), all: false, result: None }
     }
 }
 
@@ -1714,7 +1714,7 @@ pub(crate) struct FolderState {
 impl FolderState {
     pub(crate) fn new(ws: &Workspace, mode: FolderMode) -> Self {
         // New notes default to the current note's folder; moves start empty.
-        let current = ws.active_doc().and_then(|d| d.path.as_ref()).map(|p| p.folder().to_string()).unwrap_or_default();
+        let current = ws.active_doc().and_then(|d| d.path.as_ref()).map_or_default(|p| p.folder().to_string());
         let input = if mode == FolderMode::NewNote { current } else { String::new() };
         Self { mode, input, folders: ws.folders(), focused: false, error: None }
     }
@@ -1723,7 +1723,7 @@ impl FolderState {
 /// Returns (close, opened/moved a note).
 pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut Workspace, pal: &Palette) -> (bool, bool) {
     let (mut close, mut go) = (false, false);
-    let title = ws.active_doc().map(quire_app::Document::title).unwrap_or_default();
+    let title = ws.active_doc().map_or_default(quire_app::Document::title);
     modal(ctx, "quire-folder-picker", pal).show(ctx, |ui| {
         ui.set_width(modal_width(ctx, 440.0));
         ui.heading(match st.mode {

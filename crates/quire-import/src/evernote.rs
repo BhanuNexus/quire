@@ -56,7 +56,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 plan.files.push(PlannedFile { path: NotePath::new(target), bytes: r.bytes, times: Stamp::default() });
             }
 
-            let content = first(note, "content").map(cdata).unwrap_or_default();
+            let content = first(note, "content").map_or_default(cdata);
             let mut used = HashSet::new();
             let mut media = |h: &str| {
                 let e = by_hash.get(h).cloned();
@@ -162,7 +162,7 @@ fn resource(xml: &str) -> Option<Resource> {
     let data = first(xml, "data")?;
     let cleaned: String = data.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD.decode(cleaned).ok()?;
-    let mime = first(xml, "mime").map(|m| m.trim().to_string()).unwrap_or_default();
+    let mime = first(xml, "mime").map_or_default(|m| m.trim().to_string());
     let name = first(xml, "file-name").map(|n| unescape(n.trim())).filter(|n| !n.is_empty());
     Some(Resource { bytes, mime, name })
 }

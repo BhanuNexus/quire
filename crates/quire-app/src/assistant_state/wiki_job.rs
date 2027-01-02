@@ -110,9 +110,9 @@ impl WikiJob {
             let key = format!(
                 "{}|{}|{:?}|{}",
                 e.actor.id,
-                e.path.as_ref().map(NotePath::as_str).unwrap_or_default(),
+                e.path.as_ref().map_or_default(NotePath::as_str),
                 e.op,
-                e.after.as_ref().map(ToString::to_string).unwrap_or_default()
+                e.after.as_ref().map_or_default(ToString::to_string)
             );
             if e.at < since || (e.at == since && self.seen_at_edge.contains(&key)) {
                 continue;

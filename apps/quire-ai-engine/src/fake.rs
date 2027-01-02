@@ -175,16 +175,13 @@ impl Backend for FakeBackend {
         let text = if let Some(img) = &p.image_path {
             trap(img);
             std::fs::read_to_string(format!("{img}.txt")).unwrap_or_else(|_| {
-                format!(
-                    "Text read from {}",
-                    std::path::Path::new(img).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                )
+                format!("Text read from {}", std::path::Path::new(img).file_name().map_or_default(|n| n.to_string_lossy().into_owned()))
             })
         } else if let Some(pdf) = &p.pdf {
             format!(
                 "Page {} of {}",
                 pdf.page + 1,
-                std::path::Path::new(&pdf.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                std::path::Path::new(&pdf.path).file_name().map_or_default(|n| n.to_string_lossy().into_owned())
             )
         } else {
             return Err((code::BAD_PARAMS, "give image_path or pdf".into()));
@@ -215,6 +212,38 @@ impl Backend for FakeBackend {
             .map_or_else(|_| format!("A voice note of {} seconds.", audio.seconds().round()), |t| t.trim().to_string());
         let language = if p.language.is_empty() { "en".to_string() } else { p.language.clone() };
         Ok(TranscribeResult { text, language, seconds: audio.seconds() })
+    }
+}
+
+/// The engine built without models: it answers `hello` and refuses to load.
+#[derive(Debug, Default)]
+pub struct NoModels;
+
+impl Backend for NoModels {
+    fn devices(&self) -> Vec<String> {
+        vec!["cpu".into()]
+    }
+
+    fn load(&mut self, _p: &LoadParams) -> Result<u64, Failure> {
+        Err((code::LOAD_FAILED, "this engine was built without models".into()))
+    }
+
+    fn unload(&mut self, _model: &str) {}
+
+    fn embed(&mut self, _p: &EmbedParams) -> Result<(u32, Vec<f32>), Failure> {
+        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
+    }
+
+    fn generate(&mut self, _p: &GenerateParams, _c: &AtomicBool, _e: &mut dyn FnMut(Value)) -> Result<GenUsage, Failure> {
+        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
+    }
+
+    fn ocr(&mut self, _p: &OcrParams, _c: &AtomicBool) -> Result<Vec<OcrLine>, Failure> {
+        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
+    }
+
+    fn transcribe(&mut self, _p: &TranscribeParams, _c: &AtomicBool) -> Result<TranscribeResult, Failure> {
+        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
     }
 }
 
@@ -249,37 +278,5 @@ mod tests {
         assert_eq!(u.stop, StopKind::ToolUse);
         assert_eq!(events[1]["tool_call"]["input"]["query"], "ropes");
         assert!(f.generate(&p, &AtomicBool::new(true), &mut |_| {}).is_err(), "cancelled before the first token");
-    }
-}
-
-/// The engine built without models: it answers `hello` and refuses to load.
-#[derive(Debug, Default)]
-pub struct NoModels;
-
-impl Backend for NoModels {
-    fn devices(&self) -> Vec<String> {
-        vec!["cpu".into()]
-    }
-
-    fn load(&mut self, _p: &LoadParams) -> Result<u64, Failure> {
-        Err((code::LOAD_FAILED, "this engine was built without models".into()))
-    }
-
-    fn unload(&mut self, _model: &str) {}
-
-    fn embed(&mut self, _p: &EmbedParams) -> Result<(u32, Vec<f32>), Failure> {
-        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
-    }
-
-    fn generate(&mut self, _p: &GenerateParams, _c: &AtomicBool, _e: &mut dyn FnMut(Value)) -> Result<GenUsage, Failure> {
-        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
-    }
-
-    fn ocr(&mut self, _p: &OcrParams, _c: &AtomicBool) -> Result<Vec<OcrLine>, Failure> {
-        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
-    }
-
-    fn transcribe(&mut self, _p: &TranscribeParams, _c: &AtomicBool) -> Result<TranscribeResult, Failure> {
-        Err((code::MODEL_NOT_LOADED, "no models in this build".into()))
     }
 }

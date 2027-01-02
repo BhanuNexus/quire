@@ -480,7 +480,7 @@ impl AgentStore {
             Some(f) if !approved => widenings(&baseline, f),
             _ => Vec::new(),
         };
-        let contract_errors = file.as_ref().and_then(|f| f.as_ref().ok()).map(|f| parse_all(&f.contracts).1).unwrap_or_default();
+        let contract_errors = file.as_ref().and_then(|f| f.as_ref().ok()).map_or_default(|f| parse_all(&f.contracts).1);
         let st = Arc::new(PolicyState { file_text: text, file, approved, baseline, baseline_text, widenings: wid, contract_errors });
         *self.inner.policy.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, Arc::clone(&st)));
         st
@@ -883,8 +883,7 @@ impl AgentStore {
         let storage = self.inner.vault.storage();
         let mut times: Vec<i64> = storage
             .read(&Self::rate_file(actor))
-            .map(|t| t.lines().filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect())
-            .unwrap_or_default();
+            .map_or_default(|t| t.lines().filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect());
         times.retain(|t| now - t < 60_000 && *t <= now);
         times.sort_unstable();
         times
@@ -1482,7 +1481,7 @@ impl AgentStore {
         {
             return tags.clone();
         }
-        let tags = storage.read(path).map(|text| quire_markdown::extract::extract(&text).tags).unwrap_or_default();
+        let tags = storage.read(path).map_or_default(|text| quire_markdown::extract::extract(&text).tags);
         if cache.len() > 50_000 {
             cache.clear();
         }

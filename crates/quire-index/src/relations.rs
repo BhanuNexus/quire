@@ -556,7 +556,7 @@ mod tests {
         assert_eq!(r.incoming(&p("Claim"))[0].to, p("A"));
         assert!(r.has_hierarchy());
         let off = LinkConfig { implied: false, ..LinkConfig::default() };
-        assert!(rel(&[("A", "up", "Root")], &off).children(&p("Root")).is_empty());
+        assert_eq!(rel(&[("A", "up", "Root")], &off).children(&p("Root")), Vec::<&NotePath>::new());
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
         let trails = r.trails(&p("A"), 5, 50);
         assert_eq!(trails[0], [p("Top"), p("A")]);
         assert!(trails.iter().all(|t| t.last() == Some(&p("A"))));
-        assert!(r.trails(&p("Top"), 5, 50).is_empty());
+        assert_eq!(r.trails(&p("Top"), 5, 50), Vec::<Vec<NotePath>>::new());
     }
 
     #[test]

@@ -412,7 +412,7 @@ pub fn suggested_sync_folders() -> Vec<(String, PathBuf)> {
         let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
         for p in entries {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = p.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
             if name.starts_with("Dropbox") {
                 add("Dropbox", p);
             } else if name.starts_with("GoogleDrive") {

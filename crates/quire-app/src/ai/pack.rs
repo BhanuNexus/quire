@@ -443,6 +443,6 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("ocrs")).unwrap();
         assert_eq!(stray_folders(dir.path(), &c), [("old-test-model".to_string(), 20), ("qwen3-1.7b-q4km".to_string(), 1100)]);
         assert!(dir.path().join("old-test-model").exists(), "listing deletes nothing");
-        assert!(stray_folders(&dir.path().join("missing"), &c).is_empty());
+        assert_eq!(stray_folders(&dir.path().join("missing"), &c), []);
     }
 }

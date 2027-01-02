@@ -27,7 +27,7 @@ fn wikilinks(content: &str, dir: &str, notes: &HashSet<String>) -> String {
             }
             let target = full.rsplit_once('.').map_or(full.as_str(), |(s, _)| s);
             let stem = target.rsplit('/').next().unwrap_or(target);
-            let heading = heading.map(|h| format!("#{}", percent_decode(h))).unwrap_or_default();
+            let heading = heading.map_or_default(|h| format!("#{}", percent_decode(h)));
             Some(if l.text.is_empty() || l.text == stem {
                 format!("[[{target}{heading}]]")
             } else {

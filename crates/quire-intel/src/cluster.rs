@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(agglomerate(&v, 0.5, 1).len(), 1);
         let far: Vec<Vec<f32>> = (0..6).map(|i| (0..6).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
         assert_eq!(agglomerate(&far, 0.5, 4).len(), 4, "at most four groups");
-        assert!(agglomerate(&[], 0.5, 4).is_empty());
+        assert_eq!(agglomerate(&[], 0.5, 4), Vec::<Vec<usize>>::new());
     }
 
     #[test]
@@ -168,6 +168,6 @@ mod tests {
         assert!(pricing.members.iter().all(|&m| sources[m].path.as_str() == "Pricing.md"));
         assert!(!pricing.label.is_empty() && pricing.label.len() <= 3);
         assert!(!pricing.label.iter().any(|t| t == "editor"), "words of the question aren't labels");
-        assert!(evidence_clusters("x", &[], None, &ix).is_empty());
+        assert_eq!(evidence_clusters("x", &[], None, &ix), []);
     }
 }

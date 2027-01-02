@@ -428,7 +428,7 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     };
     let done = admin::remove_device(&a.t, &removal, &mut a.pins).unwrap();
     assert_eq!(done.members.len(), 2);
-    assert!(done.left_out.is_empty());
+    assert!(done.left_out.is_empty(), "{:?}", done.left_out);
     assert!(a.refresh(&v.space).is_none());
     assert_eq!(a.keys.current(), 1);
     a.write("New.md", "after the removal\n");

@@ -437,7 +437,7 @@ fn move_vault(vault: &Path, args: &[String]) -> Result<(), String> {
     if let Some(e) = last {
         println!("The last pass through {} didn't finish ({e}); this device's notes are what moves.", before.transport_label());
     }
-    let after = vault_sync::SyncConfig::load(vault).map(|c| c.transport_label()).unwrap_or_default();
+    let after = vault_sync::SyncConfig::load(vault).map_or_default(|c| c.transport_label());
     println!("This vault now syncs through {after}, as a new sync vault. The next `sync once` or `sync watch` uploads its notes.");
     println!("On each other device: `quire-cli sync join` the new vault (or Settings → Sync → Join); notes already there are kept.");
     println!("The recovery key is in {} (readable only by you).", out.display());

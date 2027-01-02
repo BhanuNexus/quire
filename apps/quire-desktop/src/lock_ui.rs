@@ -124,8 +124,7 @@ impl LockDialog {
             let folders = ws.locked_folders();
             here.and_then(|h| folders.iter().find(|f| h == f.folder.path || h.starts_with(&format!("{}/", f.folder.path))))
                 .or_else(|| folders.first())
-                .map(|f| f.folder.path.clone())
-                .unwrap_or_default()
+                .map_or_default(|f| f.folder.path.clone())
         } else {
             here.unwrap_or_default()
         }

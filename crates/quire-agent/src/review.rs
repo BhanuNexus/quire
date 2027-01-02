@@ -797,7 +797,11 @@ mod tests {
         let again = "# Launch\nThe venue is booked.\nWe ship on Monday.\nbring snacks and Water\n";
         let h2 = hunks(&p(), base, base, again);
         assert_ne!(h2[0].id, hs[0].id, "a different hunk id");
-        assert!(visible(base, h2, &[], std::slice::from_ref(&r), "d_desk").is_empty());
+        assert!(
+            visible(base, h2.clone(), &[], std::slice::from_ref(&r), "d_desk").is_empty(),
+            "{:?}",
+            visible(base, h2, &[], std::slice::from_ref(&r), "d_desk")
+        );
         let around = "# Launch\nThe venue is booked for Friday.\nWe ship on Monday.\nBring snacks and water!\n";
         let shown = visible(base, hunks(&p(), base, base, around), &[], std::slice::from_ref(&r), "d_desk");
         assert_eq!(shown.len(), 1);
@@ -822,7 +826,7 @@ mod tests {
         let rec = rejected(&hunks(&p(), base, base, wrong)[0], base);
         assert_eq!(visible(base, hunks(&p(), base, base, right), &[], std::slice::from_ref(&rec), "d_desk").len(), 1);
         let again = "# Trip\nTHE FLIGHT  leaves on March 14, 2026 at 09:40\nPack light.\n";
-        assert!(visible(base, hunks(&p(), base, base, again), &[], std::slice::from_ref(&rec), "d_desk").is_empty());
+        assert_eq!(visible(base, hunks(&p(), base, base, again), &[], std::slice::from_ref(&rec), "d_desk"), []);
         let accepted_elsewhere = DecidedContent { action: HunkAction::Accepted, device: Some("d_server".into()), ..rec };
         assert_eq!(visible(base, hunks(&p(), base, base, right), &[], &[accepted_elsewhere], "d_desk").len(), 1);
     }
@@ -865,7 +869,7 @@ mod tests {
         for case in 0..3_000 {
             let words = sentence(&mut r);
             let first = words.join(" ");
-            let mut changed = words.clone();
+            let mut changed = words;
             let i = r.below(changed.len());
             match r.below(4) {
                 // One digit somewhere in the line, +1.

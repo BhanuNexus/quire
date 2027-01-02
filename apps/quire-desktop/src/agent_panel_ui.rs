@@ -258,7 +258,7 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, p: &mut AgentPanelUi, pal: &Pal
                     ui.close();
                 }
                 if ui.button("Earlier conversations").clicked() {
-                    p.history = Some(ws.vault_root().map(|r| conversation::list(r, now_ms())).unwrap_or_default());
+                    p.history = Some(ws.vault_root().map_or_default(|r| conversation::list(r, now_ms())));
                     ui.close();
                 }
                 if ui.add_enabled(!p.conv.items.is_empty(), egui::Button::new("Save as note")).clicked() {

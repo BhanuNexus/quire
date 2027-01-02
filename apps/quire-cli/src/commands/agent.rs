@@ -352,9 +352,9 @@ fn log(store: &AgentStore, q: &LedgerQuery) -> String {
     let names = store.device_names();
     let mut s = String::new();
     for e in entries {
-        let path = e.path.as_ref().map(NotePath::as_str).unwrap_or_default();
-        let to = e.to.as_ref().map(|t| format!(" → {t}")).unwrap_or_default();
-        let batch = e.batch.as_ref().map(|b| format!("  ({b})")).unwrap_or_default();
+        let path = e.path.as_ref().map_or_default(NotePath::as_str);
+        let to = e.to.as_ref().map_or_default(|t| format!(" → {t}"));
+        let batch = e.batch.as_ref().map_or_default(|b| format!("  ({b})"));
         let on = if e.actor.device.is_empty() || e.actor.device == store.device().id {
             String::new()
         } else {

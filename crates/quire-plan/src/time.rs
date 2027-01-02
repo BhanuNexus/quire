@@ -349,7 +349,7 @@ pub fn trunc_seconds(t: &Zoned) -> Zoned {
     let ts = t.timestamp();
     // Down to the second before, also before 1970 (chrono's `timestamp_subsec_nanos` is never negative).
     let whole = ts.as_second() - i64::from(ts.subsec_nanosecond() < 0);
-    dates::Timestamp::from_second(whole).map_or_else(|_| t.clone(), |s| s.to_zoned(t.time_zone().clone()))
+    dates::Timestamp::from_second(whole).map_or_else(|_| t.clone(), |s| s.to_zoned_datetime(t.time_zone().clone()))
 }
 
 #[cfg(test)]

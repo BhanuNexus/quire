@@ -199,9 +199,8 @@ impl Vector {
                 let d = latent.len();
                 let mut acc = [0.0f32; 8];
                 let lat = q.get(..d).unwrap_or(q);
-                let (ca, cq) = (latent.chunks_exact(8), lat.chunks_exact(8));
-                let (ra, rq) = (ca.remainder(), cq.remainder());
-                for (x, y) in ca.zip(cq) {
+                let ((ca, ra), (cq, rq)) = (latent.as_chunks::<8>(), lat.as_chunks::<8>());
+                for (x, y) in ca.iter().zip(cq) {
                     for i in 0..8 {
                         acc[i] += f16_value(x[i]) * y[i];
                     }
@@ -212,9 +211,8 @@ impl Vector {
             }
             Self::Dense(v) => {
                 let mut acc = [0.0f32; 8];
-                let (ca, cq) = (v.chunks_exact(8), q.chunks_exact(8));
-                let (ra, rq) = (ca.remainder(), cq.remainder());
-                for (x, y) in ca.zip(cq) {
+                let ((ca, ra), (cq, rq)) = (v.as_chunks::<8>(), q.as_chunks::<8>());
+                for (x, y) in ca.iter().zip(cq) {
                     for i in 0..8 {
                         acc[i] += f16_value(x[i]) * y[i];
                     }
@@ -869,7 +867,6 @@ fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 
 impl Lsa {
     /// Fit on passages. `max_dims` caps the latent dimensionality.
-    #[expect(clippy::needless_range_loop, reason = "matrix indices read clearer than zipped iterators")]
     pub fn fit(texts: &[&str], max_dims: usize) -> Self {
         // Every float sum below runs in a fixed order, so equal passages give equal bits whatever
         // order they arrive in (`docs/design/0.14-agent-index.md` §3.4). Equal texts are
@@ -1216,7 +1213,7 @@ mod tests {
 
         let rel = ix.related(&NotePath::new("Bread.md"), 3);
         assert_eq!(rel[0].0.as_str(), "Baking.md");
-        assert!(ix.search("zzzz unknown", 3).is_empty());
+        assert_eq!(ix.search("zzzz unknown", 3), []);
     }
 
     /// 120 passages that share words in overlapping ways, so every sum has many terms.

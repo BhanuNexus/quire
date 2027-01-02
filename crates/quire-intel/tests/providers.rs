@@ -397,7 +397,7 @@ fn anthropic_error_bodies_name_their_type_and_status() {
         let (addr, _seen) = server(vec![Reply::Json(status, body)]);
         let m = AnthropicModel::new("k", "claude-sonnet-5-5").with_base_url(&addr);
         let (events, r) = run(&m, &ChatRequest::simple("", "hi", 10));
-        assert!(events.is_empty());
+        assert!(events.is_empty(), "{events:?}");
         assert!(matches!(r, Err(LlmError::Request(ref e)) if e.contains(&format!("HTTP {status}")) && e.contains(msg)), "{status}: {r:?}");
     }
     // The error event inside a stream names its type.

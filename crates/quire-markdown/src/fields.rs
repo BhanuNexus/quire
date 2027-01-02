@@ -971,7 +971,7 @@ mod tests {
         let got: Vec<_> = extract(src).links.into_iter().map(|l| l.target).collect();
         assert_eq!(got, ["Kept", "A", "D", "Literal"]);
         // A Markdown link in a property is not a typed link (docs/formats/links.md).
-        assert!(typed("---\nup: \"[P](Projects.md)\"\n---\n").is_empty());
+        assert_eq!(typed("---\nup: \"[P](Projects.md)\"\n---\n"), []);
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
     fn only_dataview_keys_make_fields() {
         // Keys are words (as Dataview reads them); a link or a URL before `::` isn't one.
         assert!(typed("[[X]]:: y [[Z]]\n").iter().all(|l| l.0.is_none()));
-        assert!(inline_fields("see http://x.y::z\n").is_empty());
+        assert_eq!(inline_fields("see http://x.y::z\n"), []);
         assert_eq!(typed("**Up**:: [[X]]\n"), vec![t("up", "X")]);
         assert_eq!(typed("🎅:: [[Gift]]\n"), vec![t("🎅", "Gift")]);
     }

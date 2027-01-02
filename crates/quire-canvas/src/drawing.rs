@@ -701,13 +701,13 @@ pub fn bbox(e: &Obj) -> (f64, f64, f64, f64) {
 }
 
 fn point(p: &Json) -> (f64, f64) {
-    let a = p.as_arr().map(Vec::as_slice).unwrap_or_default();
+    let a = p.as_arr().map_or_default(Vec::as_slice);
     (a.first().and_then(Json::as_f64).unwrap_or(0.0), a.get(1).and_then(Json::as_f64).unwrap_or(0.0))
 }
 
 /// An element's points, relative to its (x, y).
 pub fn points(e: &Obj) -> Vec<(f64, f64)> {
-    e.arr("points").map(|ps| ps.iter().map(point).collect()).unwrap_or_default()
+    e.arr("points").map_or_default(|ps| ps.iter().map(point).collect())
 }
 
 fn points_json(pts: &[(f64, f64)]) -> Json {
@@ -1314,7 +1314,7 @@ impl Drawing {
             .is_some_and(|l| l.iter().any(|b| b.as_obj().and_then(|b| b.str("id")) == Some(arrow)));
         if !already {
             self.edit(target, cx, |o| {
-                let mut list = o.arr("boundElements").map(<[Json]>::to_vec).unwrap_or_default();
+                let mut list = o.arr("boundElements").map_or_default(<[Json]>::to_vec);
                 list.push(Json::Obj(Obj(vec![("id".into(), Json::str(arrow)), ("type".into(), Json::str("arrow"))])));
                 o.set("boundElements", Json::Arr(list));
             });
@@ -1481,7 +1481,7 @@ impl Drawing {
         let g = cx.id(21);
         for id in ids {
             self.edit(id, cx, |o| {
-                let mut list = o.arr("groupIds").map(<[Json]>::to_vec).unwrap_or_default();
+                let mut list = o.arr("groupIds").map_or_default(<[Json]>::to_vec);
                 list.push(Json::str(&g));
                 o.set("groupIds", Json::Arr(list));
             });
@@ -1494,7 +1494,7 @@ impl Drawing {
         for id in ids {
             if self.get(id).and_then(|e| e.arr("groupIds")).is_some_and(|g| !g.is_empty()) {
                 self.edit(id, cx, |o| {
-                    let mut list = o.arr("groupIds").map(<[Json]>::to_vec).unwrap_or_default();
+                    let mut list = o.arr("groupIds").map_or_default(<[Json]>::to_vec);
                     list.pop();
                     o.set("groupIds", Json::Arr(list));
                 });
@@ -1772,18 +1772,15 @@ pub fn from_clipboard(text: &str) -> Option<(Vec<Obj>, Obj)> {
         o.arr("elements")?.iter().filter_map(|e| e.as_obj().cloned()).filter(|e| e.bool("isDeleted") != Some(true)).collect();
     // Only pictures a pasted element shows, and only as picture data URLs.
     let used: Vec<&str> = els.iter().filter_map(|e| e.str("fileId")).collect();
-    let files = o
-        .obj("files")
-        .map(|f| {
-            Obj(f
-                .0
-                .iter()
-                .filter(|(k, v)| used.contains(&k.as_str()) && v.as_obj().and_then(|f| f.str("dataURL")).is_some_and(is_picture_data_url))
-                .take(excalidraw::limits::MAX_FILES)
-                .cloned()
-                .collect())
-        })
-        .unwrap_or_default();
+    let files = o.obj("files").map_or_default(|f| {
+        Obj(f
+            .0
+            .iter()
+            .filter(|(k, v)| used.contains(&k.as_str()) && v.as_obj().and_then(|f| f.str("dataURL")).is_some_and(is_picture_data_url))
+            .take(excalidraw::limits::MAX_FILES)
+            .cloned()
+            .collect())
+    });
     Some((els, files))
 }
 
@@ -1875,10 +1872,10 @@ fn copies(objs: Vec<Obj>, dx: f64, dy: f64, note: bool, cx: &mut Cx) -> (Vec<Obj
     let rename = |s: &str| map.iter().find(|(a, _)| a == s).map(|(_, b)| b.clone());
     for o in &mut out {
         // In a frame copied along: the copy's frame (else the same frame).
-        if let Some(f) = o.str("frameId").and_then(&rename) {
+        if let Some(f) = o.str("frameId").and_then(rename) {
             o.set_str("frameId", &f);
         }
-        match o.str("containerId").map(&rename) {
+        match o.str("containerId").map(rename) {
             Some(Some(c)) => o.set_str("containerId", &c),
             Some(None) => o.set("containerId", Json::Null),
             None => {}

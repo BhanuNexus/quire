@@ -341,7 +341,7 @@ mod tests {
         std::fs::create_dir_all(top.join("r/notes/daily")).unwrap();
         let r = find_repo(&top.join("r/notes/daily")).unwrap();
         assert_eq!((r.root(), r.git_dir(), r.common_dir()), (&*top.join("r"), &*top.join("r/.git"), &*top.join("r/.git")));
-        assert!(r.outside_root().is_empty());
+        assert_eq!(r.outside_root(), Vec::<&Path>::new());
         // A linked worktree: a `.git` file, and `commondir` in its git folder.
         let wt = top.join("r/.git/worktrees/w");
         std::fs::create_dir_all(&wt).unwrap();

@@ -386,9 +386,7 @@ impl Rule {
             let v: Vec<String> = self
                 .by_day
                 .iter()
-                .map(|(n, d)| {
-                    format!("{}{}", n.map(|n| n.to_string()).unwrap_or_default(), CODES[usize::try_from(from_monday(*d)).unwrap_or(0)])
-                })
+                .map(|(n, d)| format!("{}{}", n.map_or_default(|n| n.to_string()), CODES[usize::try_from(from_monday(*d)).unwrap_or(0)]))
                 .collect();
             let _ = write!(s, ";BYDAY={}", v.join(","));
         }
