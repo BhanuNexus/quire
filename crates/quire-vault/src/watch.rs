@@ -251,6 +251,7 @@ mod tests {
         );
         assert_eq!(ev(".quire/history/x/1.md.gz", create, true), None);
         assert_eq!(ev("notes/.tmpA1b2", create, true), None);
+        assert_eq!(ev("notes/.A.md.0123456789abcdef.tmp", create, true), None);
         assert_eq!(ev("A.md", EventKind::Access(notify::event::AccessKind::Any), true), None);
         assert_eq!(
             ev("A.md", EventKind::Remove(RemoveKind::File), true),

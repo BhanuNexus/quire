@@ -100,6 +100,16 @@ fn month_of(at_ms: i64) -> String {
     quire_base::dates::fmt_utc_ms(at_ms, "%Y-%m").unwrap_or_else(|| "1970-01".into())
 }
 
+pub(crate) fn month_file_name(month: &str, part: usize) -> String {
+    if part == 1 { format!("{month}.jsonl") } else { format!("{month}.{part}.jsonl") }
+}
+
+pub(crate) fn month_and_part(file_name: &str) -> Option<(&str, usize)> {
+    let stem = file_name.strip_suffix(".jsonl")?;
+    let numbered = stem.split_once('.').and_then(|(month, part)| Some((month, part.parse().ok()?)));
+    Some(numbered.unwrap_or((stem, 1)))
+}
+
 impl Ledger {
     pub fn new(vault: Vault, device: &str) -> Self {
         Self { vault, device: device.to_string() }
@@ -193,8 +203,8 @@ impl Ledger {
     pub(crate) fn read_folder(vault: &Vault, folder: &str, q: &LedgerQuery) -> Vec<LedgerEntry> {
         let since_month = q.since.map(month_of);
         let mut files = vault.storage().list_under(folder).unwrap_or_default();
-        files.retain(|f| f.file_name().strip_suffix(".jsonl").is_some_and(|m| since_month.as_deref().is_none_or(|s| m >= s)));
-        files.sort();
+        files.retain(|f| month_and_part(f.file_name()).is_some_and(|(m, _)| since_month.as_deref().is_none_or(|s| m >= s)));
+        files.sort_by(|a, b| month_and_part(a.file_name()).cmp(&month_and_part(b.file_name())).then_with(|| a.cmp(b)));
         let mut out: Vec<LedgerEntry> = files
             .iter()
             .filter_map(|f| vault.storage().read(f).ok())

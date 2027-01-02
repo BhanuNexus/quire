@@ -15,7 +15,10 @@ who may change its format. The rules come from the 0.9 design (§1 P1–P5,
   file. A JSONL reader skips lines it can't parse or whose `v` is newer, and
   leaves them in place.
 * **Atomic.** Vault files are written through `Storage::write_bytes_atomic`
-  (temporary file, then rename). Files in the config folder go through
+  (temporary file, then rename). The temporary file is hidden and beside its
+  target, `.<name>.<16 hex>.tmp`; one left by a crash is deleted in the
+  background once it is a day old, in the vault's folders and under `.quire/`.
+  Files in the config folder go through
   `quire_app::atomic::write`. Logs are appended with `Storage::append_line`,
   which locks the file around one write of one line.
 * **Edition independent.** Quire and Quire Lite read and write every file
@@ -41,7 +44,8 @@ F0 is the foundation step, after which its files are frozen).
 
 | File | Format | Doc | Owner | State |
 |---|---|---|---|---|
-| `.quire/history/<fnv>/<ms>.md.gz` | gzip of the note text | (0.8, unchanged) | — | in use |
+| `.quire/history/<fnv>/<ms>.md.gz` | gzip of the note text | [history.md](history.md) | — | versions of the last day, and those of locked notes |
+| `.quire/history/<fnv>/older.pack` | binary, `QUIREHP1` | [history.md](history.md) | — | older versions of one note, with their provenance |
 | `.quire/history/<fnv>/<ms>.prov.json` | JSON, format 1 | [provenance.md](provenance.md) | WS-A | written by agent writes and accepted suggestions |
 | `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written |
 | `.quire/agent/reads/<device>/<yyyy-mm>.jsonl` | JSONL, v 1 | [ledger.md](ledger.md) | WS-A | written since 0.15 |

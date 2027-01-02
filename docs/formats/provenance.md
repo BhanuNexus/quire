@@ -1,5 +1,8 @@
 # Provenance: `.quire/history/<fnv>/<ms>.prov.json`
 
+Once a version is a day old, its provenance moves into the note's `older.pack`
+with it, byte for byte: [history.md](history.md).
+
 Who made a version of a note. It sits next to the history snapshot with the
 same `<ms>` and is written before the snapshot, so a snapshot is never
 visible without it. Absent means nobody recorded the writer: the person

@@ -117,7 +117,7 @@ fn the_panel_searches_reads_proposes_and_the_person_reviews_and_reverts() {
         .expect("the edit becomes a suggestion");
     assert_eq!(vault.read(&path).unwrap(), ROPES, "nothing is written to the person's note");
 
-    let inbox = quire_app::agent_state::inbox::load(&store, false, false);
+    let inbox = quire_app::agent_state::inbox::load(&store, false);
     assert!(inbox.pending.iter().any(|p| p.id == proposal), "the Inbox shows it: {:?}", inbox.pending);
     let runs = quire_app::agent_state::activity::load(&store, 1);
     let run = runs.iter().find(|r| r.actor_id == "panel:openai").expect("the panel's run");

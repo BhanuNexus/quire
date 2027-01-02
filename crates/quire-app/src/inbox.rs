@@ -13,7 +13,6 @@ use quire_agent::{AgentStore, PolicyState, Proposal, ProposalStatus, ProposalSum
 
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 pub const DIGEST_MS: i64 = 7 * MS_PER_DAY;
-const EXPIRE_EVERY: Duration = Duration::from_hours(6);
 const MAX_RESOLVED_SHOWN: usize = 200;
 
 #[derive(Clone, Default)]
@@ -218,7 +217,6 @@ pub struct InboxLoader {
     due: Option<Instant>,
     again: bool,
     want_resolved: bool,
-    last_expire: Option<Instant>,
 }
 
 impl InboxLoader {
@@ -266,25 +264,18 @@ impl InboxLoader {
             self.due = None;
             let store = store.clone();
             let resolved = self.want_resolved;
-            let expire = self.last_expire.is_none_or(|t| now.duration_since(t) > EXPIRE_EVERY);
-            if expire {
-                self.last_expire = Some(now);
-            }
             let (tx, rx) = std::sync::mpsc::channel();
             self.rx = Some(rx);
             #[expect(clippy::let_underscore_must_use, reason = "one that can't start drops `tx`, and the next poll stops waiting")]
             let _ = std::thread::Builder::new().name("quire-inbox".into()).spawn(move || {
-                crate::dropped::unheard(tx.send(load(&store, resolved, expire)));
+                crate::dropped::unheard(tx.send(load(&store, resolved)));
             });
         }
         out
     }
 }
 
-pub fn load(store: &AgentStore, resolved: bool, expire: bool) -> InboxData {
-    if expire {
-        store.expire();
-    }
+pub fn load(store: &AgentStore, resolved: bool) -> InboxData {
     let pending: Vec<Proposal> = quire_agent::proposal::ProposalStore::new(store.vault().clone())
         .list()
         .into_iter()
@@ -324,7 +315,7 @@ mod tests {
             store.submit(who, cs).unwrap();
         }
         store.inbox().upsert(InboxItem::Lint { check: LintCheck::Orphan, path: "A.md".into(), detail: "x".into(), fix: None });
-        let data = load(&store, false, true);
+        let data = load(&store, false);
         let all = Filters::default();
         let groups = data.groups(&all);
         assert_eq!(groups.len(), 2, "one run, one lone proposal");
@@ -339,7 +330,7 @@ mod tests {
         assert_eq!(data.badge(&|_| true), 3, "orphan is a warning: not in the badge");
         assert_eq!(data.badge(&|_| false), 4);
         store.update_device_state(|s| s.digest_seen = 1_793_000_000_000).unwrap();
-        let seen = load(&store, false, false);
+        let seen = load(&store, false);
         assert!(!seen.digest_due(), "checks just looked at wait for next week's digest");
         assert_eq!(seen.badge(&|_| false), 3);
         store.update_device_state(|s| s.digest_seen = 0).unwrap();
@@ -350,7 +341,7 @@ mod tests {
                 s.snoozed.insert(fp, 1_793_000_000_000 + 86_400_000);
             })
             .unwrap();
-        let data = load(&store, true, false);
+        let data = load(&store, true);
         assert_eq!(data.groups(&all).len(), 1);
         assert_eq!(data.groups(&Filters { show_snoozed: true, ..Filters::default() }).len(), 2);
     }
