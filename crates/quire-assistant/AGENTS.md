@@ -48,7 +48,9 @@ model (`prompts.rs`). Depends on: quire-base, quire-agent, quire-app, quire-mcp,
   characters is too vague to cite. [test] `quotes_are_located_loosely_but_not_vaguely`
 
 ### Conversations
-- They stay on this device (`docs/formats/conversations.md`) and are deleted 30 days after the last message. A file from a newer
+- They stay on this device (`docs/formats/conversations.md`) and are deleted 30 days after the last message, by
+  `quire_app::housekeeping`; every write or delete takes `conversation_files::one_change_at_a_time`, so a message sent at
+  that moment is kept. A file from a newer
   Quire is not overwritten. [test] `conversations_persist_expire_and_become_notes`
 
 ## Tests

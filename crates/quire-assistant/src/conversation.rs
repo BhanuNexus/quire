@@ -4,12 +4,11 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use quire_app::conversation_files;
 use quire_app::intel::chat::ChatMessage;
 use serde::{Deserialize, Serialize};
 
 pub const FORMAT: u32 = 1;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-pub const KEEP_MS: i64 = 30 * DAY_MS;
 const TITLE_CHARS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +134,7 @@ fn yaml_scalar(s: &str) -> String {
 }
 
 pub fn dir(root: &Path) -> PathBuf {
-    root.join(".quire").join("agent").join("conversations")
+    root.join(conversation_files::FOLDER)
 }
 
 fn written_by_a_newer_quire(path: &Path) -> bool {
@@ -147,9 +146,8 @@ fn written_by_a_newer_quire(path: &Path) -> bool {
 }
 
 pub fn save(root: &Path, c: &Conversation) -> std::io::Result<()> {
-    let d = dir(root);
-    std::fs::create_dir_all(&d)?;
-    let path = d.join(format!("{}.json", c.id));
+    let _one = conversation_files::one_change_at_a_time();
+    let path = dir(root).join(format!("{}.json", c.id));
     if written_by_a_newer_quire(&path) {
         return Ok(());
     }
@@ -165,11 +163,9 @@ pub fn list(root: &Path, now_ms: i64) -> Vec<Conversation> {
             continue;
         }
         let Some(c) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Conversation>(&t).ok()) else { continue };
-        if now_ms - c.updated > KEEP_MS {
-            let _ = std::fs::remove_file(&p);
-            continue;
+        if !conversation_files::is_expired(c.updated, now_ms) {
+            out.push(c);
         }
-        out.push(c);
     }
     out.sort_by_key(|c| std::cmp::Reverse(c.updated));
     out
@@ -179,6 +175,7 @@ pub fn delete(root: &Path, id: &str) -> std::io::Result<()> {
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    let _one = conversation_files::one_change_at_a_time();
     match std::fs::remove_file(dir(root).join(format!("{id}.json"))) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -236,7 +233,9 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&from_a_newer_quire).unwrap()).unwrap();
         save(tmp.path(), &c).unwrap();
         assert_eq!(list(tmp.path(), 2_000), vec![from_a_newer_quire], "a file from a newer Quire is left alone");
-        assert!(list(tmp.path(), 1_000 + KEEP_MS + 1).is_empty(), "30 days after the last message it is gone");
+        let too_late = 1_000 + conversation_files::KEEP_MS + 1;
+        assert!(list(tmp.path(), too_late).is_empty(), "30 days after the last message it is no longer listed");
+        assert_eq!(conversation_files::delete_expired(&dir(tmp.path()), too_late).unwrap(), 1);
         assert!(!dir(tmp.path()).join(format!("{}.json", c.id)).exists());
     }
 }

@@ -64,6 +64,7 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **PDF:** a very small PDF with extra bytes before its header opens.
 - **Settings:** a change that can't be saved, such as Vim keys, the toolbar, reminders or an AI provider, now says so, instead of quietly going back at the next start. So does an AI key that can't be removed.
 - **Agent panel:** a conversation that can't be saved or deleted now says so, instead of being lost when you close Quire, or staying on this computer after you deleted it.
+- **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
 - **Damaged app files:** settings, saved keys or the record of open notes (with the scratchpad's text) that Quire can't read are no longer replaced by fresh ones without a copy. The old file is kept beside it, and for settings and open notes you are told where.
 - **Scratchpad:** if its text can't be saved when you quit, Quire now asks before closing, as for notes, instead of losing it.
 - **Version history:** tidying a closed note and changing a board of a `.base` file no longer go ahead when the version from before can't be kept. A version from sync, an import or a tidy that can't be kept afterwards is now said, once.

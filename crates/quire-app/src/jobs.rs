@@ -52,6 +52,12 @@ pub struct JobCx {
     pub cancel: CancelFlag,
 }
 
+impl JobCx {
+    pub fn is_for(&self, vault: &Vault) -> bool {
+        Arc::ptr_eq(self.vault.storage(), vault.storage())
+    }
+}
+
 pub trait Job: Send {
     fn id(&self) -> &'static str;
     fn budget(&self) -> Budget;
