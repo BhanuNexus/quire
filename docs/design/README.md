@@ -26,6 +26,7 @@ Status here follows what a note *is* (the design of a shipped feature, a record 
 | The look of the desktop app | [design-system.md](design-system.md) (sizes, colours, icons, shared parts, and how to photograph every screen) |
 | Links | [0.12-links.md](0.12-links.md), [0.13-links.md](0.13-links.md) |
 | Import | [0.12-switch.md](0.12-switch.md) |
+| Guard: what an agent did to a folder, from its own hooks | [0.15-guard.md](0.15-guard.md) |
 | Clipper, links from other apps | [0.15-clipper.md](0.15-clipper.md) |
 | Drawings | [0.13-excalidraw.md](0.13-excalidraw.md) |
 | Packaging | [0.13-pack.md](0.13-pack.md); the release pipeline since 0.13.2 is in [0.13.2-pipe.md](0.13.2-pipe.md) and [../../RELEASING.md](../../RELEASING.md) |
