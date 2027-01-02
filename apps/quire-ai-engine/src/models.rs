@@ -266,7 +266,10 @@ impl Backend for RealBackend {
                 }
                 q.reserve((prompt_ids.len() + max_new).min(m.ctx));
             }
-            LlmModel::Qwen3(q) => q.clear_kv_cache(),
+            LlmModel::Qwen3(q) => {
+                q.clear_kv_cache();
+                q.reserve(prompt_ids.len() + max_new);
+            }
         }
         let qwen35 = matches!(m.model, LlmModel::Qwen35(_));
         let SamplingValues { top_k, top_p } = if qwen35 { QWEN35_CARD_SAMPLING } else { QWEN3_SAMPLING };

@@ -108,7 +108,7 @@ from two changes in the engine's copy of candle's model
   noise of this VM). "Faster prompts, more memory" (Settings → AI →
   Advanced, `[ai_local] fast_prompts`) brings the repacking back.
 
-The KV cache is kept once (candle kept a second, growing copy for prompts):
+The KV cache is kept once, sized for the prompt and its reply (candle kept a second, growing copy for prompts):
 about 0.23 MB a token for 0.6B and 1.7B, so an 8,192-token context adds up
 to 1.9 GB.
 

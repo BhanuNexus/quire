@@ -141,6 +141,9 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
     let threads = candle_core::utils::get_num_threads();
     for prompt_len in [16usize, 256, 1024] {
         model.clear_kv_cache();
+        if let Loaded::Engine(m) = &mut model {
+            m.reserve(prompt_len + 24);
+        }
         let prompt: Vec<u32> = (0..prompt_len).map(|i| (i * 7919 % 150_000) as u32).collect();
         let t = Instant::now();
         let mut pos = 0;
