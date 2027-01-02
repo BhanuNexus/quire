@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use quire_vault::{ContentHash, NotePath, Vault};
+use quire_vault::{ContentHash, MemFs, NotePath, Storage, Vault, VaultError};
 
 use crate::shared::{DECISIONS_DIR, DEVICES_DIR, PROPOSALS_DIR, SHARED_LEDGER_DIR, TEXTS_DIR};
 use crate::*;
@@ -559,4 +559,252 @@ fn this_devices_decisions_file_is_rebuilt_from_its_own_record() {
     d.store.export_shared();
     let again: serde_json::Value = serde_json::from_slice(&d.vault.storage().read_bytes(&file).unwrap()).unwrap();
     assert_eq!(again["hunks"].as_array().unwrap().len(), 1, "the forged event isn't exported as the desktop's: {again}");
+}
+
+fn write_entry(at: i64, name: &str, padding: usize) -> LedgerEntry {
+    let mut e = LedgerEntry::new(agent(), Op::Write, at).path(&NotePath::new(format!("wiki/{name}.md")));
+    e.other.insert("padding".into(), "x".repeat(padding).into());
+    e
+}
+
+fn add_to_own_ledger(d: &Dev, entries: &[LedgerEntry]) {
+    let file = NotePath::new(format!("{}/d_server/2026-10.jsonl", ledger::LEDGER_DIR));
+    let mut text = d.vault.storage().read(&file).unwrap_or_default();
+    for e in entries {
+        text += &serde_json::to_string(e).unwrap();
+        text.push('\n');
+    }
+    d.vault.storage().write_atomic(&file, &text).unwrap();
+}
+
+fn shared_parts_of(d: &Dev, dir: &str) -> std::collections::BTreeMap<String, String> {
+    let st = d.vault.storage();
+    let files = st.list_under(&format!("{dir}/d_server")).unwrap();
+    files.iter().map(|f| (f.file_name().to_string(), st.read(f).unwrap())).collect()
+}
+
+fn lines_read_by_0_15_0(parts: &std::collections::BTreeMap<String, String>) -> Vec<LedgerEntry> {
+    let in_file_name_order = parts.iter().filter(|(name, _)| name.strip_suffix(".jsonl").is_some_and(|m| m >= "2026-10"));
+    let mut entries: Vec<LedgerEntry> =
+        in_file_name_order.flat_map(|(_, text)| text.lines().map(|l| serde_json::from_str(l).unwrap())).collect();
+    entries.sort_by_key(|e| e.at);
+    entries
+}
+
+#[test]
+fn a_growing_ledger_month_changes_only_its_last_small_part_and_is_read_in_order() {
+    let (s, d) = (server(), desktop());
+    let mut all = Vec::new();
+    let mut before = std::collections::BTreeMap::new();
+    for round in 0..40_i64 {
+        let added: Vec<LedgerEntry> = (0..8).map(|i| write_entry(T0 + round, &format!("{round}-{i}"), 10_000)).collect();
+        add_to_own_ledger(&s, &added);
+        all.extend(added);
+        s.store.export_shared();
+        let now = shared_parts_of(&s, SHARED_LEDGER_DIR);
+        let last_before = ledger::month_file_name("2026-10", before.len());
+        for (name, text) in &before {
+            assert!(*name == last_before || now[name] == *text, "round {round}: {name} was full and changed");
+        }
+        assert!(now.values().all(|t| t.len() <= shared::LOG_PART));
+        before = now;
+    }
+    assert!(before.len() > 11, "parts numbered 10 and above: {}", before.len());
+    assert_eq!(lines_read_by_0_15_0(&before).len(), all.len());
+    sync_shared_files_of(&s, &d);
+    assert_eq!(d.store.log(&LedgerQuery { since: Some(T0), ..LedgerQuery::default() }).len(), all.len());
+    let read: Vec<LedgerEntry> = ledger::Ledger::read_folder(&d.vault, &format!("{SHARED_LEDGER_DIR}/d_server"), &LedgerQuery::default());
+    assert_eq!(read, all);
+}
+
+#[test]
+fn entries_of_one_moment_keep_their_order_across_ten_parts() {
+    let (s, d) = (server(), desktop());
+    let all: Vec<LedgerEntry> = (0..300).map(|i| write_entry(T0, &i.to_string(), 10_000)).collect();
+    add_to_own_ledger(&s, &all);
+    s.store.export_shared();
+    sync_shared_files_of(&s, &d);
+    let read = ledger::Ledger::read_folder(&d.vault, &format!("{SHARED_LEDGER_DIR}/d_server"), &LedgerQuery::default());
+    assert!(shared_parts_of(&d, SHARED_LEDGER_DIR).len() > 10);
+    assert_eq!(read, all);
+}
+
+#[test]
+fn a_month_shared_in_large_parts_goes_on_in_large_parts() {
+    let s = server();
+    let mut all: Vec<LedgerEntry> = (0..300).map(|i| write_entry(T0 + i, &i.to_string(), 10_000)).collect();
+    add_to_own_ledger(&s, &all);
+    let own = s.vault.storage().read(&NotePath::new(format!("{}/d_server/2026-10.jsonl", ledger::LEDGER_DIR))).unwrap();
+    let first = NotePath::new(format!("{SHARED_LEDGER_DIR}/d_server/2026-10.jsonl"));
+    s.vault.storage().write_atomic(&first, &own).unwrap();
+    s.store.export_shared();
+    assert_eq!(shared_parts_of(&s, SHARED_LEDGER_DIR), [("2026-10.jsonl".to_string(), own.clone())].into(), "nothing to upload again");
+
+    let added: Vec<LedgerEntry> = (300..500).map(|i| write_entry(T0 + i, &i.to_string(), 10_000)).collect();
+    add_to_own_ledger(&s, &added);
+    all.extend(added);
+    s.store.export_shared();
+    let parts = shared_parts_of(&s, SHARED_LEDGER_DIR);
+    assert_eq!(parts.keys().collect::<Vec<_>>(), ["2026-10.2.jsonl", "2026-10.jsonl"]);
+    assert!(parts["2026-10.jsonl"].starts_with(&own) && parts["2026-10.jsonl"].len() <= shared::MAX_FILE);
+    assert_eq!(lines_read_by_0_15_0(&parts), all);
+}
+
+#[test]
+fn a_ledger_line_longer_than_a_part_is_shared_in_a_part_of_its_own() {
+    let s = server();
+    let long = write_entry(T0, "long", 2 * shared::LOG_PART);
+    add_to_own_ledger(&s, std::slice::from_ref(&long));
+    s.store.export_shared();
+    let first = shared_parts_of(&s, SHARED_LEDGER_DIR);
+    let after: Vec<LedgerEntry> = (1..60).map(|i| write_entry(T0 + i, &i.to_string(), 10_000)).collect();
+    add_to_own_ledger(&s, &after);
+    s.store.export_shared();
+    let parts = shared_parts_of(&s, SHARED_LEDGER_DIR);
+    assert_eq!(parts["2026-10.jsonl"], first["2026-10.jsonl"]);
+    assert_eq!(parts.len(), 4, "the lines after it go on in small parts");
+    let read = ledger::Ledger::read_folder(&s.vault, &format!("{SHARED_LEDGER_DIR}/d_server"), &LedgerQuery::default());
+    assert_eq!(read, [vec![long], after].concat());
+}
+
+#[derive(Default)]
+struct OneUnreadableFile {
+    files: MemFs,
+    unreadable: std::sync::Mutex<Option<NotePath>>,
+}
+
+impl Storage for OneUnreadableFile {
+    fn list(&self) -> quire_vault::Result<Vec<NotePath>> {
+        self.files.list()
+    }
+
+    fn read_bytes(&self, path: &NotePath) -> quire_vault::Result<Vec<u8>> {
+        if self.unreadable.lock().unwrap().as_ref() == Some(path) {
+            return Err(VaultError::Locked(path.to_string()));
+        }
+        self.files.read_bytes(path)
+    }
+
+    fn write_bytes_atomic(&self, path: &NotePath, bytes: &[u8]) -> quire_vault::Result<()> {
+        self.files.write_bytes_atomic(path, bytes)
+    }
+
+    fn rename(&self, from: &NotePath, to: &NotePath) -> quire_vault::Result<()> {
+        self.files.rename(from, to)
+    }
+
+    fn trash(&self, path: &NotePath) -> quire_vault::Result<()> {
+        self.files.trash(path)
+    }
+
+    fn exists(&self, path: &NotePath) -> bool {
+        self.files.exists(path)
+    }
+
+    fn modified(&self, path: &NotePath) -> quire_vault::Result<std::time::SystemTime> {
+        self.files.modified(path)
+    }
+
+    fn absolute(&self, path: &NotePath) -> Option<std::path::PathBuf> {
+        self.files.absolute(path)
+    }
+
+    fn list_under(&self, folder: &str) -> quire_vault::Result<Vec<NotePath>> {
+        self.files.list_under(folder)
+    }
+
+    fn remove(&self, path: &NotePath) -> quire_vault::Result<()> {
+        self.files.remove(path)
+    }
+}
+
+#[test]
+fn a_month_that_cant_be_read_stays_shared_as_it_was_and_is_told() {
+    let own_ledger = format!("{}/d_server/2026-10.jsonl", ledger::LEDGER_DIR);
+    for (dir, unreadable) in [
+        (SHARED_LEDGER_DIR, own_ledger),
+        (SHARED_LEDGER_DIR, format!("{SHARED_LEDGER_DIR}/d_server/2026-10.jsonl")),
+        (TEXTS_DIR, format!("{TEXTS_DIR}/d_server/2026-10.jsonl")),
+    ] {
+        let storage = Arc::new(OneUnreadableFile::default());
+        let vault = Vault::new(Arc::<OneUnreadableFile>::clone(&storage));
+        let clock = FixedClock::new(T0);
+        let device = DeviceInfo { id: "d_server".into(), name: "home server".into() };
+        let s = Dev { store: AgentStore::open(&vault, device, Arc::<FixedClock>::clone(&clock)), vault, clock };
+        create_note(&s, 1);
+        let before = shared_parts_of(&s, dir);
+        assert_eq!(before.len(), 1);
+        submit_note(&s, 2);
+        *storage.unreadable.lock().unwrap() = Some(NotePath::new(&unreadable));
+        s.store.export_shared();
+        let told = s.vault.take_history_trouble().unwrap();
+        *storage.unreadable.lock().unwrap() = None;
+        assert_eq!(shared_parts_of(&s, dir), before, "{unreadable}");
+        assert!(told.contains("couldn't read its review history of 2026-10"), "{told}");
+        s.store.export_shared();
+        assert_ne!(shared_parts_of(&s, dir), before, "shared once it can be read: {unreadable}");
+    }
+}
+
+fn text_that_does_not_compress(seed: u64) -> String {
+    let mut x = 0x2545_F491_4F6C_DD1D ^ (seed + 1);
+    let mut text = String::new();
+    while text.len() < 60_000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        writeln!(text, "{x:016x}").unwrap();
+    }
+    text
+}
+
+fn submit_note(s: &Dev, seed: u64) -> ContentHash {
+    let text = text_that_does_not_compress(seed);
+    s.clock.advance(60_000);
+    s.store
+        .submit(&agent(), ChangeSet::one(Change::Create { path: NotePath::new(format!("wiki/T{seed}.md")), text: text.clone() }))
+        .unwrap();
+    ContentHash::of(&text)
+}
+
+fn create_note(s: &Dev, seed: u64) -> ContentHash {
+    let hash = submit_note(s, seed);
+    s.store.export_shared();
+    hash
+}
+
+#[test]
+fn shared_texts_grow_in_small_parts_and_every_text_is_found() {
+    let (s, d) = (server(), desktop());
+    let mut hashes = Vec::new();
+    let mut before = std::collections::BTreeMap::new();
+    for seed in 0..80 {
+        hashes.push(create_note(&s, seed));
+        let now = shared_parts_of(&s, TEXTS_DIR);
+        let changed = before.iter().filter(|(name, text)| now[*name] != **text).count();
+        assert!(changed <= 1 && now.values().all(|t| t.len() <= shared::LOG_PART));
+        before = now;
+    }
+    assert!(before.len() > 10, "{}", before.len());
+    sync_shared_files_of(&s, &d);
+    assert!(hashes.iter().all(|h| d.store.shared_text(h).is_some()));
+    assert_eq!(s.store.export_shared(), 0, "nothing new, nothing written");
+}
+
+#[test]
+fn a_large_texts_file_is_left_as_it_is_and_goes_on_in_a_small_part() {
+    let s = server();
+    let first: Vec<ContentHash> = (0..12).map(|seed| create_note(&s, seed)).collect();
+    let parts = shared_parts_of(&s, TEXTS_DIR);
+    let large: String = (1..=parts.len()).map(|n| parts[&ledger::month_file_name("2026-10", n)].as_str()).collect();
+    let st = s.vault.storage();
+    for f in st.list_under(&format!("{TEXTS_DIR}/d_server")).unwrap() {
+        st.remove(&f).unwrap();
+    }
+    st.write_atomic(&NotePath::new(format!("{TEXTS_DIR}/d_server/2026-10.jsonl")), &large).unwrap();
+    let added = create_note(&s, 12);
+    let parts = shared_parts_of(&s, TEXTS_DIR);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts["2026-10.jsonl"], large);
+    assert!(first.iter().chain([&added]).all(|h| s.store.shared_text(h).is_some()));
 }

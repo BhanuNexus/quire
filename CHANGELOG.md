@@ -54,6 +54,7 @@ Quire 0.15 shows where each sentence in your notes came from, and helps you take
 - **Agents:** shared review history now carries every month instead of the last three, and a large month is split into more files instead of losing its oldest lines.
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 - **Agent tools:** an argument a tool doesn't know, or a value of the wrong type, is refused with the nearest right name. Before, it was ignored, so a mistyped `folder` searched the whole vault.
+- **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it. A month already shared in a large file goes on as before.
 
 ### Fixed
 - **Agents:** an agent's edit or delete, an accepted suggestion and an undo no longer overwrite a change you save to the same note at the same moment. Your text stays, and the agent is told the note changed.

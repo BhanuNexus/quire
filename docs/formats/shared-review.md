@@ -15,6 +15,9 @@ Owner: WS-A. Code: `quire_agent::shared`.
 .quire/shared/agent/texts/<device>/<yyyy-mm>.jsonl    texts its changes need to be undone
 ```
 
+A month of `ledger` or `texts` goes on in numbered parts (see
+[Parts of a month](#parts-of-a-month)).
+
 Every file has **one writer**: the device named in its path. `<device>` is
 a device id (`[A-Za-z0-9_-]{1,64}`); anything else is ignored. A reader
 skips a file whose `format` (or a line whose `v`) is higher than it knows.
@@ -122,9 +125,9 @@ in its shared copy from elsewhere are not passed on as its own.
 
 The lines of `.quire/agent/ledger/<device>/<yyyy-mm>.jsonl`
 ([ledger.md](ledger.md)), every month, except `read` events and the trusted
-sources that only say what an agent read. A month above 4 MB goes on in
-`<yyyy-mm>.2.jsonl`, `<yyyy-mm>.3.jsonl` and so on. Other
-devices read it read-only (Activity, revert, who last changed a note).
+sources that only say what an agent read, in
+[parts](#parts-of-a-month). Other devices read it read-only (Activity,
+revert, who last changed a note).
 
 ## `texts/<device>/<yyyy-mm>.jsonl`
 
@@ -137,6 +140,30 @@ history may lack them: two agent writes between syncs, a pruned history):
 
 The before and after texts of ledger entries (`write`, `create`, `delete`,
 `revert`, `accept`) of the last 35 days, gzipped and base64-encoded, by
-the month of the entry; each text at most 256 KiB, each file at most 4 MB.
-This month's and the last month's files are kept. Revert looks here when
+the month of the entry; each text at most 256 KiB, each month at most 4 MB
+over all its [parts](#parts-of-a-month). This month's and the last month's
+files are kept. Revert looks here when
 the note's history on this device has no version with that hash.
+
+## Parts of a month
+
+Sync uploads a changed file whole, and the sync target keeps each version
+of it (90 days by default). So a month of `ledger` or `texts` is split
+into parts of at most 256 KiB: `<yyyy-mm>.jsonl`, then
+`<yyyy-mm>.2.jsonl`, `<yyyy-mm>.3.jsonl` and so on, and new lines change
+only the last one.
+
+* Lines are never split, and a part that is full never changes. A line
+  longer than 256 KiB gets a part of its own; a ledger line of 4 MB or more
+  isn't shared.
+* A ledger month whose shared first part is above 256 KiB and holds more
+  than one line was split at 4 MB by an earlier version. It goes on with
+  4 MB parts, so nothing already shared is uploaded again.
+* A `texts` file above 256 KiB stays as it is, and the month goes on in the
+  next part.
+* A reader takes every `.jsonl` file in the folder, ordered by month, then
+  by part number (`.10` after `.9`), then sorts ledger entries by `at`.
+  Versions that order parts by file name read the same lines; only entries
+  of the same millisecond in different parts can change places.
+* A month that can't be read keeps the parts already shared, and the person
+  is told.

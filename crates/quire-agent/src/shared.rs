@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 
 use base64::Engine as _;
-use quire_vault::{ContentHash, NotePath};
+use quire_vault::{ContentHash, NotePath, VaultError};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::{DAY_MS, Op, Other};
 use crate::ids::ProposalId;
-use crate::ledger::{LEDGER_DIR, LedgerEntry, LedgerQuery};
+use crate::ledger::{LEDGER_DIR, LedgerEntry, LedgerQuery, month_and_part, month_file_name};
 use crate::proposal::{ChangeOp, ChangeState, HunkAction, HunkDecision, PROPOSAL_FORMAT, Proposal, ProposalStatus, ProposalStore};
 use crate::review::DecidedContent;
 use crate::store::AgentStore;
@@ -26,6 +26,7 @@ pub const SHARED_FORMAT: u32 = 1;
 
 pub const PACK_ABOVE: usize = 256 * 1024;
 pub const MAX_FILE: usize = 4 * 1024 * 1024;
+pub(crate) const LOG_PART: usize = 256 * 1024;
 pub const MAX_TEXT: usize = 256 * 1024;
 pub const KEEP_RESOLVED_MS: i64 = 30 * DAY_MS;
 const SHARE_TEXTS_MS: i64 = 35 * DAY_MS;
@@ -155,6 +156,29 @@ struct TextLine {
     gz: String,
 }
 
+struct TextPart {
+    number: usize,
+    text: String,
+    grew: bool,
+}
+
+fn add_text_line(parts: &mut Vec<TextPart>, line: &str) -> bool {
+    let line_end = 1;
+    let month_size: usize = parts.iter().map(|p| p.text.len()).sum();
+    if month_size + line.len() + line_end > MAX_FILE {
+        return false;
+    }
+    if parts.last().is_none_or(|p| p.text.len() + line.len() + line_end > LOG_PART) {
+        let number = parts.last().map_or(1, |p| p.number + 1);
+        parts.push(TextPart { number, text: String::new(), grew: false });
+    }
+    let last = parts.last_mut().expect("just pushed");
+    last.text.push_str(line);
+    last.text.push('\n');
+    last.grew = true;
+    true
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub added: usize,
@@ -184,10 +208,15 @@ fn line_to_share(line: &str) -> Option<String> {
     }
 }
 
-fn parts_of_at_most(max: usize, lines: &[String]) -> Vec<String> {
+fn is_from_before_small_parts(first_part: &[u8]) -> bool {
+    let holds_more_than_one_line = first_part.strip_suffix(b"\n").is_some_and(|lines| lines.contains(&b'\n'));
+    first_part.len() > LOG_PART && holds_more_than_one_line
+}
+
+fn parts_of_about(part_size: usize, lines: &[String]) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
-    for line in lines.iter().filter(|l| l.len() < max) {
-        match parts.last_mut().filter(|p| p.len() + line.len() < max) {
+    for line in lines.iter().filter(|l| l.len() < MAX_FILE) {
+        match parts.last_mut().filter(|p| p.len() + line.len() < part_size) {
             Some(part) => part.push_str(line),
             None => parts.push(line.clone()),
         }
@@ -395,42 +424,85 @@ impl AgentStore {
         let mut n = 0;
         for file in st.list_under(&format!("{LEDGER_DIR}/{me}")).unwrap_or_default() {
             let Some(month) = file.file_name().strip_suffix(".jsonl") else { continue };
-            let lines = st.read(&file).map_or_default(|text| text.lines().filter_map(line_to_share).collect::<Vec<_>>());
-            for (i, part) in parts_of_at_most(MAX_FILE, &lines).into_iter().enumerate() {
-                let name = if i == 0 { format!("{month}.jsonl") } else { format!("{month}.{}.jsonl", i + 1) };
-                n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), part.as_bytes()));
-                keep.insert(name);
+            match self.ledger_parts(&file, &NotePath::new(format!("{folder}/{}", month_file_name(month, 1)))) {
+                Ok(parts) => {
+                    for (i, part) in parts.into_iter().enumerate() {
+                        let name = month_file_name(month, i + 1);
+                        n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), part.as_bytes()));
+                        keep.insert(name);
+                    }
+                }
+                Err(e) => {
+                    self.tell_month_not_shared(SHARED_LEDGER_DIR, month, &e);
+                    keep.extend(self.shared_parts(&folder, month).iter().map(|(_, f)| f.file_name().to_string()));
+                }
             }
         }
         self.prune(&folder, &keep);
         n
     }
 
-    fn export_texts(&self, me: &str) -> usize {
+    fn ledger_parts(&self, file: &NotePath, first_shared_part: &NotePath) -> Result<Vec<String>, VaultError> {
         let st = self.vault().storage();
+        let lines: Vec<String> = st.read(file)?.lines().filter_map(line_to_share).collect();
+        let part_size = match st.read_bytes(first_shared_part) {
+            Ok(first) if is_from_before_small_parts(&first) => MAX_FILE,
+            Ok(_) | Err(VaultError::NotFound(_)) => LOG_PART,
+            Err(e) => return Err(e),
+        };
+        Ok(parts_of_about(part_size, &lines))
+    }
+
+    fn shared_parts(&self, folder: &str, month: &str) -> Vec<(usize, NotePath)> {
+        let files = self.vault().storage().list_under(folder).unwrap_or_default();
+        let mut parts: Vec<(usize, NotePath)> = files
+            .into_iter()
+            .filter_map(|f| month_and_part(f.file_name()).filter(|(m, _)| *m == month).map(|(_, number)| number).map(|number| (number, f)))
+            .collect();
+        parts.sort();
+        parts
+    }
+
+    fn read_text_parts(&self, folder: &str, month: &str) -> Result<Vec<TextPart>, VaultError> {
+        let read = |(number, file): (usize, NotePath)| Ok(TextPart { number, text: self.vault().storage().read(&file)?, grew: false });
+        self.shared_parts(folder, month).into_iter().map(read).collect()
+    }
+
+    fn tell_month_not_shared(&self, folder: &str, month: &str, e: &VaultError) {
+        self.vault().tell_once(&NotePath::new(folder), || {
+            format!(
+                "Quire couldn't read its review history of {month} to share it ({e}). Your other devices keep what they \
+                 have of it, and Quire tries again at the next sync; check that the vault's .quire folder can be read."
+            )
+        });
+    }
+
+    fn export_texts(&self, me: &str) -> usize {
         let folder = format!("{TEXTS_DIR}/{me}");
         let now = self.now_ms();
-        let months = recent_months(now, 2);
-        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        let mut months: BTreeMap<String, Vec<TextPart>> = BTreeMap::new();
         let mut have: BTreeSet<ContentHash> = BTreeSet::new();
-        for m in &months {
-            let text = st.read(&NotePath::new(format!("{folder}/{m}.jsonl"))).unwrap_or_default();
-            for l in text.lines() {
-                if let Ok(t) = serde_json::from_str::<TextLine>(l) {
-                    have.insert(t.hash);
+        let mut keep = BTreeSet::new();
+        for m in recent_months(now, 2) {
+            match self.read_text_parts(&folder, &m) {
+                Ok(parts) => {
+                    let lines = parts.iter().flat_map(|p| p.text.lines());
+                    have.extend(lines.filter_map(|l| serde_json::from_str::<TextLine>(l).ok()).map(|t| t.hash));
+                    months.insert(m, parts);
+                }
+                Err(e) => {
+                    self.tell_month_not_shared(TEXTS_DIR, &m, &e);
+                    keep.extend(self.shared_parts(&folder, &m).iter().map(|(_, f)| f.file_name().to_string()));
                 }
             }
-            files.insert(m.clone(), text);
         }
-        let mut changed: BTreeSet<String> = BTreeSet::new();
         let since = now - SHARE_TEXTS_MS;
         for e in self.ledger().read(&LedgerQuery { since: Some(since), ..LedgerQuery::default() }) {
             if !matches!(e.op, Op::Write | Op::Create | Op::Delete | Op::Revert | Op::Accept | Op::Observe) {
                 continue;
             }
             let Some(path) = e.path.clone() else { continue };
-            let month = month_of(e.at);
-            let Some(file) = files.get_mut(&month) else { continue };
+            let Some(parts) = months.get_mut(&month_of(e.at)) else { continue };
             for (snap, hash) in [(e.snap_before, e.before.clone()), (e.snap_after, e.after)] {
                 let (Some(snap), Some(hash)) = (snap, hash) else { continue };
                 if have.contains(&hash) {
@@ -442,26 +514,20 @@ impl AgentStore {
                     continue;
                 }
                 let line = serde_json::to_string(&TextLine { v: 1, hash: hash.clone(), gz: gzip_b64(text.as_bytes()) }).unwrap_or_default();
-                if file.len() + line.len() + 1 > MAX_FILE {
-                    continue;
+                if add_text_line(parts, &line) {
+                    have.insert(hash);
                 }
-                file.push_str(&line);
-                file.push('\n');
-                have.insert(hash);
-                changed.insert(month.clone());
             }
         }
         let mut n = 0;
-        let mut keep = BTreeSet::new();
-        for (m, text) in &files {
-            if text.is_empty() {
-                continue;
+        for (m, parts) in &months {
+            for part in parts.iter().filter(|p| !p.text.is_empty()) {
+                let name = month_file_name(m, part.number);
+                if part.grew {
+                    n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), part.text.as_bytes()));
+                }
+                keep.insert(name);
             }
-            let name = format!("{m}.jsonl");
-            if changed.contains(m) {
-                n += usize::from(self.put(&NotePath::new(format!("{folder}/{name}")), text.as_bytes()));
-            }
-            keep.insert(name);
         }
         self.prune(&folder, &keep);
         n
