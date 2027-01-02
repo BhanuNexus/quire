@@ -1,3 +1,5 @@
+use quire_base::fs::{Options, write_atomic};
+
 use super::{Deserialize, Duration, Path, Serialize, SettingsSync, SyncConfig, sync_dir};
 
 pub(super) const HELD_DELETES: &str = "held-deletes.json";
@@ -50,7 +52,7 @@ impl HeldDeletes {
 
     pub(super) fn save(&self, root: &Path) -> Result<(), String> {
         let b = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join(HELD_DELETES), &b, false).map_err(|e| e.to_string())
+        write_atomic(&sync_dir(root).join(HELD_DELETES), &b, Options::STATE).map_err(|e| e.to_string())
     }
 
     pub(super) fn allowed_now(&self) -> std::collections::BTreeSet<quire_sync::FileId> {

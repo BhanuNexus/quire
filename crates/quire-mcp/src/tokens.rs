@@ -215,7 +215,7 @@ impl TokenStore {
         let out = f(&mut file.tokens)?;
         file.format = TOKENS_FORMAT;
         let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
-        quire_app::atomic::write(&self.path, &bytes, true).map_err(|e| e.to_string())?;
+        quire_base::fs::write_atomic(&self.path, &bytes, quire_base::fs::Options::SECRET).map_err(|e| e.to_string())?;
         drop(lock);
         Ok(out)
     }

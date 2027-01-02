@@ -19,9 +19,9 @@ use crate::transport::{BatchOutcome, BatchReply, Fork, Transport, TransportError
 
 pub const FOLDER_NAME: &str = "Quire Sync";
 pub(crate) const SEGMENT_LIMIT: u64 = 1 << 20;
-pub(crate) const VAULT_FORMAT: u32 = 5;
+pub(crate) const VAULT_FILE: &str = "vault.json";
+const VAULT_FORMAT: u32 = 1;
 const VAULT_BY_A_NEWER_QUIRE: &str = "this vault was made by a newer Quire; update Quire on this device";
-const VAULT_BY_AN_OLDER_QUIRE: &str = "this vault was set up by an older Quire, whose sync format this one doesn't read. Turn sync off on every device and set it up again as a new vault. Your notes stay as they are.";
 pub const SETTLE_TICKS: u32 = 72;
 const TICK_SECS: i64 = 10 * 60;
 const NOT_NUMBERED: u64 = 0;
@@ -41,24 +41,34 @@ impl Seen {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SpaceFile {
-    min_reader: u32,
-    space: SpaceId,
-    created: i64,
-    wrapped_key: WrappedKey,
+pub(crate) struct VaultFile {
+    format: u32,
+    pub(crate) space: SpaceId,
+    pub(crate) created: i64,
+    pub(crate) wrapped_key: WrappedKey,
 }
 
-pub(crate) fn refuse_another_vault_format(space_json: &[u8]) -> Result<(), TransportError> {
+impl VaultFile {
+    pub(crate) fn json_for(space: &SpaceId, key: &WrappedKey) -> Vec<u8> {
+        let file = Self { format: VAULT_FORMAT, space: space.clone(), created: unix_now(), wrapped_key: key.clone() };
+        serde_json::to_vec_pretty(&file).unwrap_or_default()
+    }
+
+    pub(crate) fn parse(json: &[u8]) -> Result<Self, TransportError> {
+        refuse_another_vault_format(json)?;
+        serde_json::from_slice(json)
+            .map_err(|e| TransportError::Refused(format!("the vault's {VAULT_FILE} is damaged or still downloading ({e})")))
+    }
+}
+
+pub(crate) fn refuse_another_vault_format(vault_json: &[u8]) -> Result<(), TransportError> {
     #[derive(Deserialize)]
     struct Format {
-        #[serde(default)]
-        min_reader: u32,
+        format: u32,
     }
-    let Ok(Format { min_reader }) = serde_json::from_slice(space_json) else { return Ok(()) };
-    match min_reader.cmp(&VAULT_FORMAT) {
-        std::cmp::Ordering::Less => Err(TransportError::Refused(VAULT_BY_AN_OLDER_QUIRE.into())),
-        std::cmp::Ordering::Equal => Ok(()),
-        std::cmp::Ordering::Greater => Err(TransportError::Refused(VAULT_BY_A_NEWER_QUIRE.into())),
+    match serde_json::from_slice(vault_json) {
+        Ok(Format { format }) if format != VAULT_FORMAT => Err(TransportError::Refused(VAULT_BY_A_NEWER_QUIRE.into())),
+        _ => Ok(()),
     }
 }
 
@@ -112,17 +122,16 @@ use quire_base::fs::{Options, sweep_leftovers, write_atomic};
 
 pub fn create_space(root: &Path, space: &SpaceId, key: &WrappedKey) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
+    if dir.exists() {
+        return Err(TransportError::Refused("the sync folder already holds something under this vault's id".into()));
+    }
     fs::create_dir_all(dir.join("devices")).map_err(|e| io_err("can't create the sync folder", &e))?;
-    let file = SpaceFile { min_reader: VAULT_FORMAT, space: space.clone(), created: unix_now(), wrapped_key: key.clone() };
-    let json = serde_json::to_vec_pretty(&file).unwrap_or_default();
-    write_atomic(&dir.join("space.json"), &json, Options::EXISTING_FOLDER).map_err(|e| io_err("can't write to the sync folder", &e))
+    write_atomic(&dir.join(VAULT_FILE), &VaultFile::json_for(space, key), Options::EXISTING_FOLDER)
+        .map_err(|e| io_err("can't write to the sync folder", &e))
 }
 
-fn read_space(dir: &Path) -> Result<SpaceFile, TransportError> {
-    let bytes = fs::read(dir.join("space.json")).map_err(|e| io_err("can't read the vault in the sync folder", &e))?;
-    refuse_another_vault_format(&bytes)?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| TransportError::Refused(format!("the vault's space.json is damaged or still downloading ({e})")))
+fn read_vault_file(dir: &Path) -> Result<VaultFile, TransportError> {
+    VaultFile::parse(&fs::read(dir.join(VAULT_FILE)).map_err(|e| io_err("can't read the vault in the sync folder", &e))?)
 }
 
 pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> {
@@ -134,12 +143,12 @@ pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> 
     let mut of_another_format = None;
     for entry in entries.flatten() {
         let dir = entry.path();
-        let Ok(space_json) = fs::read(dir.join("space.json")) else { continue };
-        if let Err(refused) = refuse_another_vault_format(&space_json) {
+        let Ok(vault_json) = fs::read(dir.join(VAULT_FILE)) else { continue };
+        if let Err(refused) = refuse_another_vault_format(&vault_json) {
             of_another_format = Some(refused);
             continue;
         }
-        let Ok(f) = serde_json::from_slice::<SpaceFile>(&space_json) else { continue };
+        let Ok(f) = VaultFile::parse(&vault_json) else { continue };
         let devices = fs::read_dir(dir.join("devices")).map_or(0, |d| d.flatten().filter(|e| e.path().is_dir()).count());
         out.push(FolderSpaceInfo { space: f.space, created: f.created, devices });
     }
@@ -151,7 +160,7 @@ pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> 
 }
 
 pub fn wrapped_key(root: &Path, space: &SpaceId) -> Result<WrappedKey, TransportError> {
-    Ok(read_space(&root.join(&space.0))?.wrapped_key)
+    Ok(read_vault_file(&root.join(&space.0))?.wrapped_key)
 }
 
 #[derive(Debug, Clone)]
@@ -340,7 +349,7 @@ impl FolderTransport {
     }
 
     fn check_folder(&self) -> Result<(), TransportError> {
-        if self.dir.join("space.json").is_file() || self.dir.join("devices").is_dir() {
+        if self.dir.join(VAULT_FILE).is_file() || self.dir.join("devices").is_dir() {
             Ok(())
         } else {
             Err(TransportError::Offline(format!(
@@ -403,12 +412,12 @@ impl FolderTransport {
     }
 
     pub fn check_format(&self) -> Result<(), TransportError> {
-        read_space(&self.dir).map(|_| ())
+        read_vault_file(&self.dir).map(|_| ())
     }
 
     fn refuse_another_vault_format_if_known(&self) -> Result<(), TransportError> {
-        let Ok(space_json) = fs::read(self.dir.join("space.json")) else { return Ok(()) };
-        refuse_another_vault_format(&space_json)
+        let Ok(vault_json) = fs::read(self.dir.join(VAULT_FILE)) else { return Ok(()) };
+        refuse_another_vault_format(&vault_json)
     }
 
     fn snapshots_dir(&self) -> PathBuf {
@@ -1366,25 +1375,37 @@ mod tests {
         let (space, device) = (SpaceId::random().unwrap(), DeviceId::random().unwrap());
         let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
         create_space(&root, &space, &key).unwrap();
-        let path = root.join(&space.0).join("space.json");
+        let path = root.join(&space.0).join(VAULT_FILE);
         let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for (min_reader, says) in
-            [(None, "an older Quire"), (Some(VAULT_FORMAT - 1), "set it up again"), (Some(VAULT_FORMAT + 1), "update Quire")]
-        {
+        for format in [VAULT_FORMAT - 1, VAULT_FORMAT + 1] {
             let mut other = written.clone();
-            match min_reader {
-                Some(m) => other["min_reader"] = m.into(),
-                None => drop(other.as_object_mut().unwrap().remove("min_reader")),
-            }
+            other["format"] = format.into();
             fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
             let before = fs::read(&path).unwrap();
             let t = FolderTransport::new(&root, &space, device.clone(), None);
             for refused in [t.pull(0).map(drop), t.check_format(), wrapped_key(&root, &space).map(drop), list_spaces(&root).map(drop)] {
-                assert!(refused.unwrap_err().to_string().contains(says), "{min_reader:?}");
+                assert!(refused.unwrap_err().to_string().contains("update Quire"), "{format}");
             }
             assert_eq!(fs::read(&path).unwrap(), before);
             assert_eq!(fs::read_dir(root.join(&space.0).join("devices")).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn a_folder_without_a_vault_file_is_no_vault_and_no_vault_is_made_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = sync_root(dir.path());
+        let space = SpaceId::random().unwrap();
+        let log = root.join(&space.0).join("devices").join("somebody").join("000001.jsonl");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, "a line\n").unwrap();
+        fs::write(root.join(&space.0).join("space.json"), "{}").unwrap();
+        let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
+        assert_eq!(list_spaces(&root).unwrap(), []);
+        assert!(wrapped_key(&root, &space).is_err());
+        assert!(matches!(create_space(&root, &space, &key), Err(TransportError::Refused(_))));
+        assert!(!root.join(&space.0).join(VAULT_FILE).exists());
+        assert_eq!(fs::read(&log).unwrap(), b"a line\n");
     }
 
     #[test]
@@ -1393,7 +1414,7 @@ mod tests {
         let (space, device) = (SpaceId::random().unwrap(), DeviceId::random().unwrap());
         let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
         create_space(dir.path(), &space, &key).unwrap();
-        let path = dir.path().join(&space.0).join("space.json");
+        let path = dir.path().join(&space.0).join(VAULT_FILE);
         let whole = fs::read(&path).unwrap();
         fs::write(&path, &whole[..whole.len() / 2]).unwrap();
         let t = FolderTransport::new(dir.path(), &space, device.clone(), None);

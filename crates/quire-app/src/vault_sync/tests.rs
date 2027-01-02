@@ -1105,27 +1105,27 @@ fn a_sync_folder_must_be_outside_the_vault_and_vice_versa() {
 }
 
 #[test]
-fn a_config_of_an_older_quire_is_refused_and_sync_can_be_set_up_again_over_it() {
+fn a_config_without_a_format_is_refused_and_sync_can_be_set_up_again_over_it() {
     let (_dir, va, _, target) = setup_dirs();
     std::fs::write(va.join("Plan.md"), "# Plan\n").unwrap();
     std::fs::create_dir_all(sync_dir(&va)).unwrap();
     let config = sync_dir(&va).join("config.json");
-    let old = r#"{"server":"https://s.example.com","space":"ab","device":"cd","device_name":"laptop"}"#;
-    std::fs::write(&config, old).unwrap();
+    let without_a_format = r#"{"server":"https://s.example.com","space":"ab","device":"cd","device_name":"laptop"}"#;
+    std::fs::write(&config, without_a_format).unwrap();
     secrets::store().set(&key_name(&SpaceId("ab".into())), "an old key").unwrap();
-    assert_eq!(SyncConfig::load(&va), Err(UnreadableConfig::Older));
+    assert!(matches!(SyncConfig::load(&va), Err(UnreadableConfig::Damaged(_))));
     for refused in [sync_once_at(&va).unwrap_err(), sync_summary_at(&va).unwrap_err(), sync_share_at(&va, true).unwrap_err()] {
-        assert!(refused.contains("Set sync up again") && refused.contains("Your notes stay as they are"), "{refused}");
+        assert!(refused.contains("set sync up again") && refused.contains("Your notes stay as they are"), "{refused}");
     }
     let mut a = Workspace::new(crate::Settings::default());
     a.open_vault(&va).unwrap();
     a.start_sync();
-    assert!(matches!(&a.sync.status, SyncStatus::Error(why) if why.contains("Set sync up again")), "{:?}", a.sync.status);
+    assert!(matches!(&a.sync.status, SyncStatus::Error(why) if why.contains("set sync up again")), "{:?}", a.sync.status);
     assert!(a.sync.worker.is_none());
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), old, "left as it is");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), without_a_format, "left as it is");
     a.stop_sync().unwrap();
     assert!(!config.exists() && secrets::store().get(&key_name(&SpaceId("ab".into()))).is_none());
-    std::fs::write(&config, old).unwrap();
+    std::fs::write(&config, without_a_format).unwrap();
     sync_create_at(&va, &target, "correct horse battery", "laptop", &Selection::default()).unwrap();
     assert_eq!(sync_once_at(&va).unwrap().pushed, 1);
     assert_eq!(std::fs::read_to_string(va.join("Plan.md")).unwrap(), "# Plan\n");

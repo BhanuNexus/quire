@@ -293,7 +293,7 @@ fn a_batch_whose_reply_was_lost_is_sent_again_without_duplicates() {
 }
 
 fn sealed_bytes_the_server_never_opens(fill: u8) -> Vec<u8> {
-    let (revision_version, epoch) = ([2], 0u32.to_le_bytes());
+    let (revision_version, epoch) = ([1], 0u32.to_le_bytes());
     [revision_version.as_slice(), &epoch, &[fill; 64]].concat()
 }
 
@@ -364,7 +364,7 @@ fn post(base: &str, space: &SpaceId, token: &str, protocol: u32, revs: &[Revisio
     let auth = format!("Bearer {token}");
     let proto = protocol.to_string();
     let headers = [("Authorization", auth.as_str()), ("Quire-Sync-Protocol", proto.as_str()), ("Content-Type", "application/json")];
-    send_whole_then_read(base, "POST", &format!("/v1/spaces/{space}/revisions/batch"), &headers, &body)
+    send_whole_then_read(base, "POST", &format!("/sync/v1/spaces/{space}/revisions/batch"), &headers, &body)
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn a_bad_batch_is_refused_whole_and_stores_nothing() {
     let mut bad = rev(&FileId::random().unwrap(), &[], &me);
     bad.rev = RevId("not/an id".into());
     assert_eq!(post(&base, &space, &token, PROTOCOL, &[good.clone(), bad]).0, 400, "a malformed id");
-    for sealed in [Vec::new(), vec![1; 64], vec![2, 0]] {
+    for sealed in [Vec::new(), vec![2; 64], vec![1, 0]] {
         let not_sealed_as_a_revision = Revision { sealed, ..rev(&FileId::random().unwrap(), &[], &me) };
         assert_eq!(post(&base, &space, &token, PROTOCOL, &[good.clone(), not_sealed_as_a_revision]).0, 400);
     }
@@ -402,7 +402,7 @@ fn a_bad_batch_is_refused_whole_and_stores_nothing() {
 fn a_large_body_refused_unread_still_gets_its_answer() {
     let (base, _, st) = serve();
     let (space, _) = space(&base);
-    let path = format!("/v1/spaces/{space}/revisions/batch");
+    let path = format!("/sync/v1/spaces/{space}/revisions/batch");
     let big = format!("{{\"revisions\":[], \"pad\":\"{}\"}}", "x".repeat(6 * 1024 * 1024));
     let json = ("Content-Type", "application/json");
     let (this_protocol, another) = (PROTOCOL.to_string(), (PROTOCOL - 1).to_string());

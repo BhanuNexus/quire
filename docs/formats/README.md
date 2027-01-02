@@ -89,7 +89,7 @@ F0 is the foundation step, after which its files are frozen).
 | `wiki/index.md` (between `quire:index` markers), `wiki/log.md` | Markdown | [wiki-index-log.md](wiki-index-log.md) | WS-D | written |
 | `<config>/mcp/tokens.json`, `<config>/mcp/consent/<id>.json` | JSON, format 1 | [mcp.md](mcp.md) | WS-B | written |
 | `<config>/vaults/<key>/mrtr.key` | 32 random bytes | [mcp.md](mcp.md#configvaultsvault-keymrtrkey) | WS-B | written |
-| Quire Sync: the server's protocol, sealed revisions, `space.json`, `.quire/sync/config.json` | protocol 4, vault format 5, config format 1 | [sync-protocol.md](sync-protocol.md) | sync | in use; anything else is refused with what to do |
+| Quire Sync: the server's protocol, sealed revisions, `vault.json`, `.quire/sync/config.json` | protocol 1, vault format 1, config format 1 | [sync-protocol.md](sync-protocol.md) | sync | in use; anything else is refused with what to do |
 | `.quire/cache/**` | rebuildable; formats are private to their job | — | the job's owner | — |
 | the header of the manifest and index files in `.quire/cache/` | binary, `QUIRECA2` | [cache-container.md](cache-container.md) | 0.14 architecture | written by each of them |
 | `.quire/cache/manifest` | cache container, kind 1, format 2 | [manifest.md](manifest.md) | 0.14 architecture | `quire_vault::changes`; one per vault in the app, shared by sync (each pass's listing) and the index (its startup cache); written by both |

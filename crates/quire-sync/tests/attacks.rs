@@ -203,22 +203,22 @@ fn removed_r() -> (Vault, Dev, Dev, Dev, VaultKey) {
 #[test]
 fn a_changed_vault_file_never_makes_anyone_seal_with_the_old_key() {
     let (v, _a, mut b, _r, _) = removed_r();
-    let space_json = v.root.join(&v.space.0).join("space.json");
-    let whole = fs::read(&space_json).unwrap();
-    let mut says_older: serde_json::Value = serde_json::from_slice(&whole).unwrap();
-    says_older["min_reader"] = 1.into();
+    let vault_json = v.root.join(&v.space.0).join("vault.json");
+    let whole = fs::read(&vault_json).unwrap();
+    let mut says_another_format: serde_json::Value = serde_json::from_slice(&whole).unwrap();
+    says_another_format["format"] = 0.into();
     let state = v.dir.path().join("state-b2");
     fs::create_dir_all(&state).unwrap();
     let just_started = FolderTransport::new(&v.root, &v.space, b.id.clone(), Some(&state)).with_keys(b.keys.clone());
     b.write("Secret.md", "written after the removal\n");
-    fs::write(&space_json, serde_json::to_vec(&says_older).unwrap()).unwrap();
+    fs::write(&vault_json, serde_json::to_vec(&says_another_format).unwrap()).unwrap();
     for t in [&b.t, &just_started] {
         let e = b.engine.sync(&mut b.store, t, TODAY).unwrap_err().to_string();
-        assert!(e.contains("older Quire"), "{e}");
+        assert!(e.contains("update Quire"), "{e}");
     }
-    fs::write(&space_json, &whole[..whole.len() / 2]).unwrap();
+    fs::write(&vault_json, &whole[..whole.len() / 2]).unwrap();
     b.sync();
-    fs::remove_file(&space_json).unwrap();
+    fs::remove_file(&vault_json).unwrap();
     b.write("Secret.md", "edited after the removal\n");
     b.sync();
     assert!(!v.readable_with_first_key().iter().any(|t| t.contains("after the removal")));

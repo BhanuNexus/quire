@@ -363,7 +363,7 @@ fn devices_compaction_and_removing_a_device_from_the_command_line() {
 }
 
 #[test]
-fn a_vault_set_up_by_an_older_quire_is_refused_until_it_is_set_up_again() {
+fn sync_settings_quire_cant_read_are_refused_until_sync_is_set_up_again() {
     let env = Env::new();
     let note = env.path("A/Plan.md");
     std::fs::write(&note, "# Plan\n").unwrap();
@@ -373,7 +373,7 @@ fn a_vault_set_up_by_an_older_quire_is_refused_until_it_is_set_up_again() {
     let a = env.path("A").display().to_string();
     for command in ["once", "status", "watch", "devices"] {
         let out = env.cmd(&["sync", command, &a]).output().unwrap();
-        assert!(!out.status.success() && text(&out).contains("Set sync up again"), "{command}: {}", text(&out));
+        assert!(!out.status.success() && text(&out).contains("set sync up again"), "{command}: {}", text(&out));
     }
     let (dropbox, rk) = (env.path("Dropbox").display().to_string(), env.path("rk.txt").display().to_string());
     env.run(&["sync", "join", &a, "--folder", &dropbox, "--create", "--recovery-key-file", &rk, "--device", "laptop"]);

@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::WrappedKey;
 use crate::keyring::{DeviceRecord, EpochRecord};
 use crate::protocol::{
-    BatchResponse, DeviceId, LanePos, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, PushOutcome, Revision, ServerInfo, SpaceId, WireOutcome,
+    API_ROOT, BatchResponse, DeviceId, LanePos, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, PushOutcome, Revision, ServerInfo, SpaceId,
+    WireOutcome,
 };
 use crate::transport::{BATCH_BYTES, BATCH_REVISIONS, BatchOutcome, BatchReply, Transport, TransportError, request_len};
 
@@ -28,6 +29,8 @@ pub struct HttpTransport {
 }
 
 const UPDATE_QUIRE: &str = "This sync server needs a newer Quire; update Quire on this device.";
+const NOT_A_SYNC_SERVER: &str =
+    "There is no Quire Sync server this Quire can use at that address. Check the address, and update both Quire and the sync server.";
 const UPDATE_THE_SERVER: &str = "This sync server is too old for this Quire; update the sync server first.";
 
 fn is_connection_cut(e: &ureq::Error) -> bool {
@@ -272,7 +275,7 @@ impl HttpTransport {
 
     pub fn check_protocol(base: &str) -> Result<(), TransportError> {
         let mut res = agent(NEGOTIATE_TIMEOUT)
-            .get(format!("{}/v1/info", base.trim_end_matches('/')))
+            .get(format!("{}{API_ROOT}/info", base.trim_end_matches('/')))
             .call()
             .map_err(|e| TransportError::Offline(e.to_string()))?;
         let status = res.status().as_u16();
@@ -284,13 +287,13 @@ impl HttpTransport {
                     serde_json::from_str(&body).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}")))?;
                 speaks_our_protocol(info.protocol)
             }
-            404 => Err(TransportError::Refused(UPDATE_THE_SERVER.into())),
+            404 => Err(TransportError::Refused(NOT_A_SYNC_SERVER.into())),
             _ => Err(Self::fail(status, &body)),
         }
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}/v1/spaces/{}{path}", self.base, self.space)
+        format!("{}{API_ROOT}/spaces/{}{path}", self.base, self.space)
     }
 
     fn auth(&self) -> String {
@@ -298,15 +301,16 @@ impl HttpTransport {
     }
 
     fn fail(status: u16, body: &str) -> TransportError {
-        let msg = serde_json::from_str::<ErrorBody>(body).map_or_else(|_| format!("HTTP {status}"), |e| e.error);
+        let said = serde_json::from_str::<ErrorBody>(body).ok().map(|e| e.error);
         match status {
             401 => TransportError::Refused("the server token is wrong".into()),
+            404 if said.is_none() => TransportError::Refused(NOT_A_SYNC_SERVER.into()),
             404 => TransportError::Refused("this vault isn't on the server".into()),
             426 => serde_json::from_str::<ProtocolRefused>(body)
                 .ok()
                 .and_then(|r| speaks_our_protocol(r.protocol).err())
                 .unwrap_or_else(|| TransportError::Refused(UPDATE_QUIRE.into())),
-            _ => TransportError::Refused(msg),
+            _ => TransportError::Refused(said.unwrap_or_else(|| format!("HTTP {status}"))),
         }
     }
 
@@ -327,12 +331,12 @@ impl HttpTransport {
 
     pub fn list_spaces(base: &str, token: &str) -> Result<Vec<SpaceInfo>, TransportError> {
         let t = Self::new(base, SpaceId(String::new()), token);
-        t.get_json(&t.agent, &format!("{}/v1/spaces", t.base))
+        t.get_json(&t.agent, &format!("{}{API_ROOT}/spaces", t.base))
     }
 
     pub fn create_space(&self, key: &WrappedKey) -> Result<(), TransportError> {
         let body = serde_json::to_string(&CreateSpace { space: &self.space, wrapped_key: key }).unwrap_or_default();
-        let (status, text) = self.send("POST", &format!("{}/v1/spaces", self.base), Some(&body))?;
+        let (status, text) = self.send("POST", &format!("{}{API_ROOT}/spaces", self.base), Some(&body))?;
         if status == 201 { Ok(()) } else { Err(Self::fail(status, &text)) }
     }
 

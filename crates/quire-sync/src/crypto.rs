@@ -9,7 +9,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const BOX_VERSION: u8 = 1;
-const REVISION_VERSION: u8 = 2;
+const REVISION_VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const VERSION_LEN: usize = 1;

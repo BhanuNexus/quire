@@ -54,10 +54,6 @@ pub fn write_atomic_parts(path: &Path, parts: &[&[u8]], opts: Options) -> std::i
     Prepared::from_parts(path, parts, opts)?.place(path)
 }
 
-pub fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
-    write_atomic(path, bytes, if private { Options::SECRET } else { Options::STATE })
-}
-
 pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -268,20 +264,20 @@ mod tests {
     fn replaces_whole_files_and_keeps_secrets_private() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("sub").join("state.toml");
-        write(&p, b"one", false).unwrap();
-        write(&p, b"two", true).unwrap();
+        write_atomic(&p, b"one", Options::STATE).unwrap();
+        write_atomic(&p, b"two", Options::SECRET).unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"two");
         assert_eq!(names(p.parent().unwrap()), ["state.toml"], "no temporary files left");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let q = dir.path().join("secret.toml");
-            write(&q, b"k", true).unwrap();
+            write_atomic(&q, b"k", Options::SECRET).unwrap();
             assert_eq!(fs::metadata(&q).unwrap().permissions().mode() & 0o777, 0o600);
             let planted_at_the_old_predictable_name = dir.path().join(format!(".secret.toml.{}.0.tmp", std::process::id()));
             fs::write(&planted_at_the_old_predictable_name, b"").unwrap();
             fs::set_permissions(&planted_at_the_old_predictable_name, fs::Permissions::from_mode(0o644)).unwrap();
-            write(&q, b"key", true).unwrap();
+            write_atomic(&q, b"key", Options::SECRET).unwrap();
             assert_eq!(fs::read(&planted_at_the_old_predictable_name).unwrap(), b"", "a planted file is never written to");
             assert_eq!(fs::read(&q).unwrap(), b"key");
             assert_eq!(fs::metadata(&q).unwrap().permissions().mode() & 0o777, 0o600);
@@ -293,7 +289,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a".repeat(250), "é".repeat(125), "a".repeat(255)] {
             let p = dir.path().join(&name);
-            write(&p, b"x", false).unwrap();
+            write_atomic(&p, b"x", Options::STATE).unwrap();
             assert_eq!(fs::read(&p).unwrap(), b"x");
             let prepared = Prepared::new(&p, b"y", Options::STATE).unwrap();
             let tmp = prepared.path().file_name().unwrap().to_string_lossy().into_owned();
@@ -306,7 +302,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("state.toml");
         crate::rand::failing(|| {
-            write(&p, b"one", false).unwrap();
+            write_atomic(&p, b"one", Options::STATE).unwrap();
             let (a, b) = (Prepared::new(&p, b"x", Options::STATE).unwrap(), Prepared::new(&p, b"x", Options::STATE).unwrap());
             assert_ne!(a.path(), b.path());
         });
@@ -319,7 +315,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder_in_the_way = dir.path().join("blocked");
         fs::create_dir_all(folder_in_the_way.join("inside")).unwrap();
-        assert!(write(&folder_in_the_way, b"x", false).is_err());
+        assert!(write_atomic(&folder_in_the_way, b"x", Options::STATE).is_err());
         assert_eq!(names(dir.path()), ["blocked"]);
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         tmp.write_all(b"x").unwrap();
@@ -444,9 +440,9 @@ mod tests {
     fn replaces_a_file_that_is_open_for_reading() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
-        write(&p, b"one", false).unwrap();
+        write_atomic(&p, b"one", Options::STATE).unwrap();
         let held = fs::File::open(&p).unwrap();
-        write(&p, b"two", false).unwrap();
+        write_atomic(&p, b"two", Options::STATE).unwrap();
         drop(held);
         assert_eq!(fs::read(&p).unwrap(), b"two");
         assert_eq!(names(dir.path()), ["settings.toml"]);

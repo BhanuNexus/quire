@@ -1,3 +1,5 @@
+use quire_base::fs::{Options, write_atomic};
+
 use super::{
     Arc, Deserialize, DeviceId, HttpTransport, Instant, KdfParams, ObjectStore, Path, PathBuf, Serialize, SpaceId, VaultKey, folder,
     remote, secrets, sync_list,
@@ -58,7 +60,6 @@ struct NamedInAnyConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnreadableConfig {
-    Older,
     Newer,
     Damaged(String),
 }
@@ -66,13 +67,10 @@ pub enum UnreadableConfig {
 impl std::fmt::Display for UnreadableConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Older => f.write_str(
-                "Sync on this device was set up by an older Quire, whose settings this one doesn't read. Set sync up again (Settings → Sync, or `quire-cli sync join`). Your notes stay as they are.",
-            ),
             Self::Newer => f.write_str("Sync on this device was set up by a newer Quire; update Quire on this device."),
             Self::Damaged(why) => write!(
                 f,
-                "Quire can't read how sync is set up on this device (.quire/sync/config.json: {why}). If it stays that way, set sync up again. Your notes stay as they are."
+                "Quire can't read how sync is set up on this device (.quire/sync/config.json: {why}). If it stays that way, set sync up again (Settings → Sync, or `quire-cli sync join`). Your notes stay as they are."
             ),
         }
     }
@@ -495,11 +493,8 @@ impl SyncConfig {
     pub fn load(root: &Path) -> Result<Option<Self>, UnreadableConfig> {
         let Some(file) = read_config_file(root)? else { return Ok(None) };
         match file.get("format").and_then(serde_json::Value::as_u64) {
-            None => Err(UnreadableConfig::Older),
             Some(format) if format > u64::from(CONFIG_FORMAT) => Err(UnreadableConfig::Newer),
-            Some(_) => {
-                serde_json::from_value::<ConfigFile>(file).map(|f| Some(f.config)).map_err(|e| UnreadableConfig::Damaged(e.to_string()))
-            }
+            _ => serde_json::from_value::<ConfigFile>(file).map(|f| Some(f.config)).map_err(|e| UnreadableConfig::Damaged(e.to_string())),
         }
     }
 
@@ -510,6 +505,6 @@ impl SyncConfig {
     pub(super) fn save(&self, root: &Path) -> Result<(), String> {
         let file = ConfigFile { format: CONFIG_FORMAT, config: self.clone() };
         let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), false).map_err(|e| e.to_string())
+        write_atomic(&sync_dir(root).join(super::CONFIG_FILE), text.as_bytes(), Options::STATE).map_err(|e| e.to_string())
     }
 }

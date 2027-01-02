@@ -68,7 +68,7 @@ fn device(base: &str, space: &SpaceId, key: &VaultKey, name: &str) -> (Engine, H
 #[test]
 fn info_needs_no_token_and_names_the_protocol() {
     let base = serve();
-    let (status, body) = get(&base, "/v1/info", &[]);
+    let (status, body) = get(&base, "/sync/v1/info", &[]);
     assert_eq!(status, 200);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v, serde_json::json!({ "protocol": { "min": PROTOCOL, "max": PROTOCOL }, "server": env!("CARGO_PKG_VERSION") }));
@@ -81,7 +81,7 @@ fn a_client_speaking_another_protocol_is_told_what_to_update_before_anything_abo
     let (space, _) = space(&base);
     let newer = (PROTOCOL + 1).to_string();
     let older = (PROTOCOL - 1).to_string();
-    for path in ["/v1/spaces".to_string(), format!("/v1/spaces/{space}/changes?after=0")] {
+    for path in ["/sync/v1/spaces".to_string(), format!("/sync/v1/spaces/{space}/changes?after=0")] {
         for (spoken, says) in
             [(None, "needs a newer Quire"), (Some(older.as_str()), "needs a newer Quire"), (Some(newer.as_str()), "update the sync server")]
         {
@@ -99,7 +99,7 @@ fn server_speaking(min: u32, max: u32) -> String {
         let info = serde_json::json!({ "protocol": protocol, "server": "0.0.0" });
         let refusal = serde_json::json!({ "error": "no", "protocol": protocol });
         axum::Router::new()
-            .route("/v1/info", axum::routing::get(move || async { axum::Json(info) }))
+            .route("/sync/v1/info", axum::routing::get(move || async { axum::Json(info) }))
             .fallback(move || async { (axum::http::StatusCode::UPGRADE_REQUIRED, axum::Json(refusal)) })
     })
 }
@@ -108,15 +108,17 @@ fn server_speaking(min: u32, max: u32) -> String {
 fn a_server_speaking_another_protocol_is_refused_with_what_to_update() {
     for (base, says) in [
         (server_speaking(PROTOCOL + 1, PROTOCOL + 1), "update Quire"),
-        (server_speaking(1, PROTOCOL - 1), "update the sync server"),
-        (serve_router(axum::Router::new), "update the sync server"),
+        (server_speaking(0, PROTOCOL - 1), "update the sync server"),
+        (serve_router(axum::Router::new), "no Quire Sync server"),
     ] {
         let refused = HttpTransport::check_protocol(&base).unwrap_err().to_string();
         assert!(refused.contains(says), "{refused}");
     }
-    for (base, says) in
-        [(server_speaking(PROTOCOL + 1, PROTOCOL + 1), "update Quire"), (server_speaking(1, PROTOCOL - 1), "update the sync server")]
-    {
+    for (base, says) in [
+        (server_speaking(PROTOCOL + 1, PROTOCOL + 1), "update Quire"),
+        (server_speaking(0, PROTOCOL - 1), "update the sync server"),
+        (serve_router(axum::Router::new), "no Quire Sync server"),
+    ] {
         let refused = HttpTransport::new(&base, SpaceId::random().unwrap(), TOKEN).pull(0).unwrap_err();
         assert!(matches!(&refused, TransportError::Refused(why) if why.contains(says)), "{refused}");
     }

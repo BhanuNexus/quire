@@ -53,7 +53,7 @@ rename travels with the note. Transports number and store revisions; only the en
 - A line counts once it ends in a newline, so half a download waits. [test] `torn_lines_wait_and_ties_resolve_the_same_everywhere`
 - The log's length is noted before writing; a longer log means another computer writes as this one. [test]
   `a_line_whose_length_cant_be_noted_is_not_written`, `a_second_computer_writing_as_this_device_is_noticed`
-- A vault of another format (`VAULT_FORMAT` in `space.json`) is refused before anything is written, in every call, as another
+- A vault of another format (`VAULT_FORMAT` in `vault.json`) is refused before anything is written, in every call, as another
   device may change it at any time. [test] `a_vault_of_another_format_is_refused_and_left_as_it_is`,
   `a_stored_vault_of_another_format_is_refused_and_left_as_it_is`, `a_vault_of_another_format_gets_no_record_and_no_new_key`
 - Old logs go only once a snapshot has settled, as another one may still win. [test]
@@ -106,7 +106,7 @@ rename travels with the note. Transports number and store revisions; only the en
 
 ## Sealed records (`protocol.rs`)
 - One sealed form: it names its key epoch in the clear and binds the whole header. The first key, which a removed device has,
-  opens nothing sealed after a key change. [test] `only_the_sealed_form_that_names_its_key_opens`, `no_part_of_a_revisions_header_can_be_changed`
+  opens nothing sealed after a key change. [test] `a_sealed_box_and_a_sealed_revision_never_open_as_each_other`, `no_part_of_a_revisions_header_can_be_changed`
 - `chain` names the next `CHAIN` ancestors, so every device picks the same current revision even when one of them is lost for good. [review only]
 - Content is padded to 256 bytes, then powers of two up to 64 KB, then steps of 64 KB, so its length says little. [test] `padding_grows_by_powers_of_two_and_then_by_64_kib`
 - A `LanePos` covers only lines counted its own way: by number, or by place in a log. [test] `a_position_covers_only_lines_counted_its_own_way`

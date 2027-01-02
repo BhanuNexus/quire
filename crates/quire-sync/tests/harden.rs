@@ -452,10 +452,10 @@ fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
 fn a_vault_of_another_format_gets_no_record_and_no_new_key() {
     let v = Vault::new();
     let (mut a, r) = (v.device("a"), v.device("r"));
-    let space_json = v.root.join(&v.space.0).join("space.json");
-    let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(&space_json).unwrap()).unwrap();
-    newer["min_reader"] = 99.into();
-    fs::write(&space_json, serde_json::to_vec(&newer).unwrap()).unwrap();
+    let vault_json = v.root.join(&v.space.0).join("vault.json");
+    let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(&vault_json).unwrap()).unwrap();
+    newer["format"] = 99.into();
+    fs::write(&vault_json, serde_json::to_vec(&newer).unwrap()).unwrap();
     let before = walk(&v.root);
     let removal = Removal {
         space: &v.space,

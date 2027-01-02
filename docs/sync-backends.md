@@ -131,7 +131,7 @@ Every device uses the storage credential you give it. With one shared key, any d
   }
   ```
 
-  Join with the shared key first (joining reads `space.json`; making the vault and upgrading it write it), then switch that device to its own key with `sync credentials`. A lost device's key can then only touch its own revisions, snapshots and key records, and you can delete that key without touching the others. Old snapshots made by other devices then stay until their maker deletes them.
+  Join with the shared key first (joining reads `vault.json`; making the vault writes it), then switch that device to its own key with `sync credentials`. A lost device's key can then only touch its own revisions, snapshots and key records, and you can delete that key without touching the others. Old snapshots made by other devices then stay until their maker deletes them.
 * **Versioning or object lock** (S3, B2, Wasabi, MinIO) keeps earlier versions of every object, so even a key that can delete can't destroy history for good. R2 has no versioning: use per-bucket tokens and keep the bucket for Quire alone.
 
 ## When a pass would delete many notes, and notes this computer can't store
@@ -161,10 +161,6 @@ Several devices multiply the listing count. A device with the app closed costs n
 
 This holds for every kind of sync (a folder, S3, WebDAV or a server). A pass reads only the notes whose file changed (a new size or modification time) since the last pass, so a pass with nothing to send is quick even on a large vault. Once a day, sync reads every note again, to catch a change that kept its file's size and time: in a pass after one with nothing to do, or in any pass once two days have gone by. `quire-cli sync once <vault> --verify` reads every note again in that pass, without waiting.
 
-## Vaults set up by an older Quire
-
-Quire reads one sync format. A vault, a server database or a device's sync settings from an older Quire are refused with a message, and left as they are. Set sync up again: make a new sync vault on the device whose notes are newest, then join it from the others. Notes already on a device are adopted, and where two copies differ, both are kept.
-
 ## Moving a vault from one place to another
 
 `quire-cli sync move ~/vault --s3 … --recovery-key-file F` (or `--webdav`, `--folder`, `--server`) runs one last pass where the vault syncs now, then makes a new sync vault in the new place from this device's notes, with a new passphrase and recovery key. The old setup is removed only once the new vault exists, so a move that fails leaves sync as it was. If changes made on this device haven't been uploaded to the old S3 or WebDAV storage yet, the move stops and says so; `--force` moves anyway (the changes are in your notes and go to the new place, but devices still on the old place won't get them). On each other device, run its last sync, then `quire-cli sync join` the new vault (or Settings → Sync → Stop syncing, then Join): notes already there are recognised, not copied. History stays in the old place until you delete it.
@@ -188,7 +184,8 @@ Quire reads one sync format. A vault, a server database or a device's sync setti
 | "This device's tip in the storage says it uploaded N revisions, but…" | This device's mirror was lost and the storage holds far fewer of its revisions than its tip says: turn sync off and on again on this device |
 | "Another computer is syncing as this one" | A copied vault folder: turn sync off and on again on one of them |
 | "This vault was made by a newer Quire; update Quire on this device" | Another device set it up with a newer Quire: update Quire on this device |
-| "This vault was set up by an older Quire, whose sync format this one doesn't read…" | Turn sync off on every device and set it up again as a new vault ([above](#vaults-set-up-by-an-older-quire)). Your notes stay as they are |
+| "Quire can't read how sync is set up on this device…" | Set sync up again on this device: join the vault, or make a new one. Your notes stay as they are |
+| "There is no Quire Sync server this Quire can use at that address…" | Check the address, and update both Quire and the sync server |
 | "This device was removed from the sync vault on another device" | Join again with the passphrase (Settings → Sync), if it should sync |
 | "Old revisions stay in the storage: this device's key can't delete them" | Give the key `s3:DeleteObject` on Quire's folder (policy above), or leave it: sync works either way |
 | "Some changes use the vault's new key, which this device doesn't have yet" | Another device removed a device; this one takes the key at its next pass. If it stays, this device wasn't given the key: join again |

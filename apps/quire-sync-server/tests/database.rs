@@ -15,7 +15,7 @@ use quire_sync::{DeviceId, FileId, KdfParams, PushOutcome, RevId, Revision, Spac
 use quire_sync_server::{Store, StoreError};
 
 fn sealed(epoch: u32, body: &[u8]) -> Vec<u8> {
-    let revision_version = [2];
+    let revision_version = [1];
     [revision_version.as_slice(), &epoch.to_le_bytes(), body].concat()
 }
 
@@ -81,12 +81,12 @@ fn a_database_opens_again_with_everything_in_it() {
 #[test]
 fn a_database_of_another_format_is_refused_and_left_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
-    let older = dir.path().join("older.sqlite");
-    run(&older, "CREATE TABLE spaces (id TEXT PRIMARY KEY, wrapped_key TEXT NOT NULL); INSERT INTO spaces VALUES ('s', '{}');");
+    let unknown = dir.path().join("unknown.sqlite");
+    run(&unknown, "CREATE TABLE spaces (id TEXT PRIMARY KEY, wrapped_key TEXT NOT NULL); INSERT INTO spaces VALUES ('s', '{}');");
     let newer = dir.path().join("newer.sqlite");
     drop(Store::open(&newer).unwrap());
     run(&newer, "PRAGMA journal_mode = DELETE; PRAGMA user_version = 99;");
-    for (path, says) in [(&older, "older sync server"), (&newer, "newer sync server")] {
+    for (path, says) in [(&unknown, "Start with a new database file"), (&newer, "newer sync server")] {
         let before = std::fs::read(path).unwrap();
         let refused = Store::open(path).unwrap_err().to_string();
         assert!(refused.contains(says), "{refused}");

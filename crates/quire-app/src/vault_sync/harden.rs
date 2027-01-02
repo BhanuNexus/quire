@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use quire_base::fs::{Options, write_atomic};
 use quire_sync::admin::{self, DeviceInfo, Removal};
 use quire_sync::compact::Policy;
 use quire_sync::folder::Compacted;
@@ -34,7 +35,7 @@ impl Hardening {
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let dir = sync_dir(root);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        crate::atomic::write(&dir.join(HARDENING_FILE), &serde_json::to_vec_pretty(self).unwrap_or_default(), false)
+        write_atomic(&dir.join(HARDENING_FILE), &serde_json::to_vec_pretty(self).unwrap_or_default(), Options::STATE)
             .map_err(|e| e.to_string())
     }
 
@@ -63,7 +64,7 @@ pub(super) fn load_pins(root: &Path) -> Pins {
 
 pub(super) fn save_pins(root: &Path, pins: &Pins) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(pins).map_err(|e| e.to_string())?;
-    crate::atomic::write(&sync_dir(root).join(PINS_FILE), &bytes, false).map_err(|e| format!("the devices' keys: {e}"))
+    write_atomic(&sync_dir(root).join(PINS_FILE), &bytes, Options::STATE).map_err(|e| format!("the devices' keys: {e}"))
 }
 
 pub(super) fn keyset(space: &SpaceId, key: &VaultKey) -> KeySet {

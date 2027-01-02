@@ -7,46 +7,47 @@ the files in a sync folder and on a device. Owner: sync
 device), [../design/0.12-sync.md](../design/0.12-sync.md) (S3 and WebDAV).
 
 There is one form of everything. What another version wrote is refused with
-what to do about it, before anything is written, and no note is touched:
+what to do about it, before anything is written, and no note is touched.
+Something without the number, or under another name, isn't Quire Sync's:
 
 | What | Number | Another number |
 |---|---|---|
-| The protocol between client and server | 4 | `426`: update Quire, or update the server |
-| A vault in a sync folder, S3 or WebDAV: `min_reader` in `space.json` | 5 | lower or absent: set sync up again as a new vault; higher: update Quire |
-| `.quire/sync/config.json`: `format` | 1 | absent: set sync up again on this device; higher: update Quire |
+| The protocol between client and server, under `/sync/v1` | 1 | `426`: update Quire, or update the server |
+| A vault in a sync folder, S3 or WebDAV: `format` in `vault.json` | 1 | update Quire. Without a `vault.json` there is no vault |
+| `.quire/sync/config.json`: `format` | 1 | higher: update Quire. Absent: the file is damaged, set sync up again on this device |
 | The server's database: `PRAGMA user_version` | 1 | the server doesn't start and leaves the file as it is |
-| A sealed revision: its first byte | 2 | not read |
+| A sealed revision: its first byte | 1 | not read |
 
 ## The protocol
 
-* `GET /v1/info` (no token) answers
-  `{"protocol": {"min": 4, "max": 4}, "server": "0.14.0"}`. A client asks it
-  before it lists, makes or joins a vault.
-* A client sends `Quire-Sync-Protocol: 4` with every request. Any other
+* `GET /sync/v1/info` (no token) answers
+  `{"protocol": {"min": 1, "max": 1}, "server": "0.14.0"}`. A client asks it
+  before it lists, makes or joins a vault. A `404` there, or one without an
+  `error` anywhere, means no Quire Sync server it can use is at that address.
+* A client sends `Quire-Sync-Protocol: 1` with every request. Any other
   value, or none, gets `426` with
-  `{"error": "…", "protocol": {"min": 4, "max": 4}}`, before the token is looked at.
+  `{"error": "…", "protocol": {"min": 1, "max": 1}}`, before the token is looked at.
 
 | Method and path | What it does |
 |---|---|
 | `GET /health` | `ok` (no token needed) |
-| `GET /v1/info` | The protocols it speaks and its version (no token needed) |
-| `GET /v1/spaces` | List spaces (`space`, `created` in Unix seconds, `revisions`), so a new device can pick one (server token) |
-| `POST /v1/spaces` | Create a space with its wrapped key (server token) |
-| `POST /v1/spaces/{space}/devices` | `{"device": id}` gives `{"token": "…"}`, a token for one device, once (server token) |
-| `GET /v1/spaces/{space}/key` | The wrapped key, so a new device can join |
-| `PUT /v1/spaces/{space}/key` | Replace it |
-| `GET /v1/spaces/{space}/changes?after=N&limit=M` | Revisions after `N`, at most 1,000; `latest` may be past the last one returned |
-| `GET /v1/spaces/{space}/files/{file}` | One file's revisions, oldest first, for history and restore |
-| `POST /v1/spaces/{space}/revisions/batch` | Push up to 1,000 revisions in one transaction (below) |
-| `POST /v1/spaces/{space}/revisions` | Push one revision, when it is too big for a batch: `200` accepted, `409` with the current head |
-| `GET /v1/spaces/{space}/wait?after=N&timeout=S` | Long-poll until the log passes `N`, at most 55 seconds |
-| `GET /v1/spaces/{space}/devices` | Devices: enrolled, removed, newest revision (`last_seq`), their own record |
-| `PUT /v1/spaces/{space}/devices/{device}/record` | A device's record about itself (sealed name, public key, version), by that device |
-| `DELETE /v1/spaces/{space}/devices/{device}` | Remove a device: its token stops working |
-| `GET /v1/spaces/{space}/keys` | The vault's key records, oldest first |
-| `PUT /v1/spaces/{space}/keys/{epoch}` | Add the next key record; `409` if another came first |
+| `GET /sync/v1/info` | The protocols it speaks and its version (no token needed) |
+| `GET /sync/v1/spaces` | List spaces (`space`, `created` in Unix seconds, `revisions`), so a new device can pick one (server token) |
+| `POST /sync/v1/spaces` | Create a space with its wrapped key (server token) |
+| `POST /sync/v1/spaces/{space}/devices` | `{"device": id}` gives `{"token": "…"}`, a token for one device, once (server token) |
+| `GET /sync/v1/spaces/{space}/key` | The wrapped key, so a new device can join |
+| `GET /sync/v1/spaces/{space}/changes?after=N&limit=M` | Revisions after `N`, at most 1,000; `latest` may be past the last one returned |
+| `GET /sync/v1/spaces/{space}/files/{file}` | One file's revisions, oldest first, for history and restore |
+| `POST /sync/v1/spaces/{space}/revisions/batch` | Push up to 1,000 revisions in one transaction (below) |
+| `POST /sync/v1/spaces/{space}/revisions` | Push one revision, when it is too big for a batch: `200` accepted, `409` with the current head |
+| `GET /sync/v1/spaces/{space}/wait?after=N&timeout=S` | Long-poll until the log passes `N`, at most 55 seconds |
+| `GET /sync/v1/spaces/{space}/devices` | Devices: enrolled, removed, newest revision (`last_seq`), their own record |
+| `PUT /sync/v1/spaces/{space}/devices/{device}/record` | A device's record about itself (sealed name, public key, version), by that device |
+| `DELETE /sync/v1/spaces/{space}/devices/{device}` | Remove a device: its token stops working |
+| `GET /sync/v1/spaces/{space}/keys` | The vault's key records, oldest first |
+| `PUT /sync/v1/spaces/{space}/keys/{epoch}` | Add the next key record; `409` if another came first |
 
-Every `/v1` request except `info` needs `Authorization: Bearer <token>`. The
+Every `/sync/v1` request except `info` needs `Authorization: Bearer <token>`. The
 server's token lists and makes spaces and makes device tokens, nothing else;
 everything in a space takes a device token of that space. Making or joining a
 vault trades the server's token for the device's own, and only that one is
@@ -54,7 +55,7 @@ kept on the device. A removed device's token gets `403`.
 
 ## Batch push
 
-* `POST /v1/spaces/{space}/revisions/batch`, at most 1,000 revisions and 8 MiB:
+* `POST /sync/v1/spaces/{space}/revisions/batch`, at most 1,000 revisions and 8 MiB:
 
   ```json
   {"revisions": [{"file": "…", "rev": "…", "parents": ["…"], "seq": 0, "device": "…", "sealed": "…", "chain": []}]}
@@ -91,15 +92,15 @@ kept on the device. A removed device's token gets `403`.
 ## A sealed revision
 
 ```text
-0x02 | key epoch (u32, little-endian) | nonce (24 bytes) | XChaCha20-Poly1305 text and tag
+0x01 | key epoch (u32, little-endian) | nonce (24 bytes) | XChaCha20-Poly1305 text and tag
 ```
 
 Bound to it, so none of it can be changed: the vault, file, revision and
 device ids, the parents, the chain and the epoch
-(`quire-sync/rev/v3/<space>/<file>/<rev>/<device>/<parents>/<chain>/<epoch>`).
+(`quire-sync/revision/v1/<space>/<file>/<rev>/<device>/<parents>/<chain>/<epoch>`).
 Every transport writes and reads this form only. Wrapped keys, sealed device
 names and earlier keys use `0x01 | nonce | text and tag`, each bound to its
-own purpose. The content is JSON, padded so that its length says little:
+own purpose, so neither form opens as the other. The content is JSON, padded so that its length says little:
 
 ```json
 { "path": "wiki/Ropes.md", "deleted": false, "text": "…", "from": "Asha's laptop", "at": 1793577600000,
@@ -117,27 +118,28 @@ with `kind: "unknown"`.
 ## A sync folder
 
 ```text
-<space>/space.json
+<space>/vault.json
 <space>/devices/<device>/000001.jsonl     that device's revisions: notes, attachments and .quire/shared/**
 <space>/keys/                             key records
 <space>/snapshots/                        compacted history
 ```
 
 ```json
-{ "min_reader": 5, "space": "…", "created": 1793577600, "wrapped_key": { … } }
+{ "format": 1, "space": "…", "created": 1793577600, "wrapped_key": { … } }
 ```
 
-Storage (S3, WebDAV) holds the same `space.json` and the same revisions, one
-object each. A vault whose `min_reader` isn't 5 is refused, also when another
-device changes it under a running sync. A `space.json` that is missing or
+Storage (S3, WebDAV) holds the same `vault.json` and the same revisions, one
+object each. A vault whose `format` isn't 1 is refused, also when another
+device changes it under a running sync. A `vault.json` that is missing or
 can't be parsed yet may still be downloading: the devices already in the vault
-go on, and joining waits.
+go on, and joining waits. A new vault is made only under an id that holds
+nothing yet, so it never mixes with what was there.
 
 ## `.quire/sync/config.json` (vault, device-local)
 
 | Field | Meaning |
 |---|---|
-| `format` | 1. Without it the file is an older Quire's: sync stays off and says to set it up again, which replaces the file. A higher one is never replaced |
+| `format` | 1. A file with a higher one is never replaced |
 | `server`, `folder` or `remote` | where the vault syncs |
 | `space`, `device`, `device_name` | the vault, and this device in it |
 | `only`, `exclude` | folder prefixes ending in `/`, when a selection is set |
@@ -149,7 +151,8 @@ travels with the notes. Off, the files here stay as they are: nothing of them
 is sent, written or deleted. A review history file that another device removed
 is deleted, not moved to `.trash/`.
 
-A file that can't be read or parsed is an error, never "sync is off".
+A file that can't be read or parsed, or lacks a field, is an error, never
+"sync is off"; setting sync up again replaces it.
 
 ## `.quire/sync/lock` (vault, device-local)
 

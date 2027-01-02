@@ -76,7 +76,7 @@ impl LoginStore {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        quire_app::atomic::write(&self.path, text.as_bytes(), true).map_err(|e| e.to_string())
+        quire_base::fs::write_atomic(&self.path, text.as_bytes(), quire_base::fs::Options::SECRET).map_err(|e| e.to_string())
     }
 
     pub fn verify(&self, passphrase: &str) -> bool {

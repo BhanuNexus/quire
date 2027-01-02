@@ -31,7 +31,8 @@ id_type!(FileId);
 id_type!(RevId);
 id_type!(DeviceId);
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 1;
+pub const API_ROOT: &str = "/sync/v1";
 pub const PROTOCOL_HEADER: &str = "Quire-Sync-Protocol";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +155,7 @@ fn padded_len(n: usize) -> usize {
 
 fn bound_header(space: &SpaceId, r: &Revision, epoch: u32) -> Vec<u8> {
     let join = |v: &[RevId]| v.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(",");
-    format!("quire-sync/rev/v3/{space}/{}/{}/{}/{}/{}/{epoch}", r.file, r.rev, r.device, join(&r.parents), join(&r.chain)).into_bytes()
+    format!("quire-sync/revision/v1/{space}/{}/{}/{}/{}/{}/{epoch}", r.file, r.rev, r.device, join(&r.parents), join(&r.chain)).into_bytes()
 }
 
 impl Content {
@@ -259,13 +260,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_sealed_form_that_names_its_key_opens() {
+    fn a_sealed_box_and_a_sealed_revision_never_open_as_each_other() {
         let keys = KeySet::new(&VaultKey::generate().unwrap());
         let space = SpaceId::random().unwrap();
         let mut r = revision_of(&note("text"), &keys, &space);
-        let plain = note("text").padded().unwrap();
-        r.sealed = keys.current_keys().seal(&plain, &bound_header(&space, &r, 0)).unwrap();
-        assert_eq!(Content::open(&keys, &space, &r), Err(CryptoError::UnknownVersion(1)));
+        let (context, plain) = (bound_header(&space, &r, 0), note("text").padded().unwrap());
+        assert_eq!(keys.current_keys().open(&r.sealed, &context), Err(CryptoError::Tampered));
+        r.sealed = keys.current_keys().seal(&plain, &context).unwrap();
+        assert_eq!(keys.current_keys().open_revision(&r.sealed, &context), Err(CryptoError::Tampered));
+        assert!(Content::open(&keys, &space, &r).is_err());
+        r.sealed[0] = 9;
+        assert_eq!(Content::open(&keys, &space, &r), Err(CryptoError::UnknownVersion(9)));
         r.sealed.clear();
         assert_eq!(Content::open(&keys, &space, &r), Err(CryptoError::Truncated));
     }

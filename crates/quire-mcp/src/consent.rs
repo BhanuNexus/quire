@@ -82,7 +82,8 @@ impl ConsentStore {
     fn save(&self, r: &Request) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.file(&r.id).ok_or("bad id")?;
-        quire_app::atomic::write(&path, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?, true).map_err(|e| e.to_string())
+        quire_base::fs::write_atomic(&path, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?, quire_base::fs::Options::SECRET)
+            .map_err(|e| e.to_string())
     }
 
     pub fn create(

@@ -10,8 +10,8 @@ how to run it: `docs/self-hosting.md`.
 ### Who may do what
 - Everything stored is an opaque id, a number, ciphertext, or what a device publishes about itself (its name is sealed).
   [test] `data_survives_a_server_restart` looks for readable names and text in the database file
-- Every `/v1` route except `info` needs a token. A new route goes inside the `require_token` and `require_protocol` layers of
-  `app_with`; only `/health` and `/v1/info` stay outside. [review only]
+- Every `/sync/v1` route except `info` needs a token. A new route goes inside the `require_token` and `require_protocol` layers of
+  `app_with`; only `/health` and `/sync/v1/info` stay outside. [review only]
 - Tokens are compared in constant time, as SHA-256 hashes, so timing says nothing about the token. [review only]
 - A device token is 256 random bits, stored only as its SHA-256: a stolen database gives no working token. `Debug` never prints
   a token. [test] `debug_output_never_holds_a_token`

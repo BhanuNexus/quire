@@ -301,11 +301,11 @@ fn after_a_key_change_a_remote_device_seals_with_the_new_key() {
 #[test]
 fn a_stored_vault_of_another_format_is_refused_and_left_as_it_is() {
     let (store, space, keys) = vault();
-    let key = format!("quire-sync/{space}/space.json");
+    let key = format!("quire-sync/{space}/vault.json");
     let written: serde_json::Value = serde_json::from_slice(&store.get(&key, 1 << 20).unwrap().unwrap()).unwrap();
-    for (min_reader, says) in [(4, "older Quire"), (99, "update Quire")] {
+    for format in [0, 99] {
         let mut other = written.clone();
-        other["min_reader"] = min_reader.into();
+        other["format"] = format.into();
         store.set_raw(&key, Some(serde_json::to_vec(&other).unwrap()));
         let before = store.dump();
         let mut d = Dev::new(&store, &space, &keys, "d");
@@ -315,7 +315,7 @@ fn a_stored_vault_of_another_format_is_refused_and_left_as_it_is() {
         let joining = remote::wrapped_key(&*store, &space).unwrap_err().to_string();
         let listing = remote::list_spaces(&*store).unwrap_err().to_string();
         for refused in [syncing, publishing, joining, listing] {
-            assert!(refused.contains(says), "{min_reader}: {refused}");
+            assert!(refused.contains("update Quire"), "{format}: {refused}");
         }
         assert_eq!(store.dump(), before);
         assert_eq!(d.local.read("Mine.md").unwrap(), "mine\n");

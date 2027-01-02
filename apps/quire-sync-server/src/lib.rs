@@ -18,7 +18,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use quire_sync::protocol::{BatchRequest, BatchResponse, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo};
+use quire_sync::protocol::{API_ROOT, BatchRequest, BatchResponse, PROTOCOL, PROTOCOL_HEADER, ProtocolRange, ServerInfo};
 use quire_sync::transport::BATCH_BYTES;
 use quire_sync::{FileId, PushOutcome, Revision, SpaceId, WrappedKey};
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,7 @@ impl AppState {
 pub fn app(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/spaces", post(create_space).get(list_spaces))
-        .route("/spaces/{space}/key", get(get_key).put(put_key))
+        .route("/spaces/{space}/key", get(get_key))
         .route("/spaces/{space}/changes", get(changes))
         .route("/spaces/{space}/revisions", post(push))
         .route("/spaces/{space}/revisions/batch", post(push_batch).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)))
@@ -83,7 +83,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/info", get(info));
     Router::new()
         .route("/health", get(|| async { "ok" }))
-        .nest("/v1", api)
+        .nest(API_ROOT, api)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(answer_then_drain_unread_body))
         .with_state(state)
@@ -268,7 +268,7 @@ impl From<StoreError> for ApiError {
             StoreError::SpaceExists | StoreError::KeyConflict | StoreError::Enrolled => StatusCode::CONFLICT,
             StoreError::BadParent | StoreError::OldKey => StatusCode::UNPROCESSABLE_ENTITY,
             StoreError::Removed => StatusCode::FORBIDDEN,
-            StoreError::Db(_) | StoreError::Corrupt(_) | StoreError::OlderDatabase | StoreError::NewerDatabase => {
+            StoreError::Db(_) | StoreError::Corrupt(_) | StoreError::UnknownDatabase | StoreError::NewerDatabase => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
@@ -320,12 +320,6 @@ async fn file_history(State(st): State<Arc<AppState>>, Path((space, file)): Path
     })
     .await?;
     Ok(Json(out))
-}
-
-async fn put_key(State(st): State<Arc<AppState>>, Path(space): Path<String>, Json(key): Json<WrappedKey>) -> Result<StatusCode, ApiError> {
-    valid_id(&space)?;
-    db(&st, move |s| s.set_wrapped_key(&SpaceId(space), &key)).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn changes(

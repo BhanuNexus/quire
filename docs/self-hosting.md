@@ -145,7 +145,7 @@ The status bar shows *Synced*, *Syncing…*, *Offline* or *Sync needs attention*
 
 The server and the devices must speak the same sync protocol. When they don't, nothing syncs and nothing is lost: each device says whether to update Quire or the server. Update both from the same release.
 
-A database made by a server older than this one's format isn't converted. The server stops at start with "this database was written by an older sync server" and leaves the file as it is. Start it with a new database file (`QUIRE_SYNC_DB`), then make a new sync vault from one device and join it from the others. Your notes stay on each device.
+The server opens only a database it can read. With any other file it stops at start with "this file isn't a database this sync server can read" and leaves the file as it is. Start with a new database file, then set sync up again on every device. Your notes stay on the devices.
 
 ## Backups
 

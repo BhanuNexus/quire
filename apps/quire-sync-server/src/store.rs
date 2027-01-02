@@ -21,9 +21,9 @@ pub enum StoreError {
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
     #[error(
-        "this database was written by an older sync server, whose format this one doesn't read. Start with a new database file, then turn sync off and set it up again on every device. Nothing in the old file was changed, and the notes on the devices stay as they are"
+        "this file isn't a database this sync server can read. Nothing in it was changed. Start with a new database file, then set sync up again on every device; the notes on the devices stay as they are"
     )]
-    OlderDatabase,
+    UnknownDatabase,
     #[error("this database was written by a newer sync server; update this one")]
     NewerDatabase,
     #[error("another device changed the vault's key at the same moment; try again")]
@@ -165,7 +165,7 @@ impl Store {
         let format: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let is_new = db.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))? == 0;
         match format.cmp(&DATABASE_FORMAT) {
-            std::cmp::Ordering::Less if !is_new => return Err(StoreError::OlderDatabase),
+            std::cmp::Ordering::Less if !is_new => return Err(StoreError::UnknownDatabase),
             std::cmp::Ordering::Greater => return Err(StoreError::NewerDatabase),
             _ => {}
         }
@@ -209,12 +209,6 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |r| Ok((SpaceId(r.get(0)?), r.get(1)?, r.get::<_, i64>(2)?.cast_unsigned())))?;
         rows.collect::<Result<_, _>>().map_err(StoreError::from)
-    }
-
-    pub fn set_wrapped_key(&self, space: &SpaceId, key: &WrappedKey) -> Result<(), StoreError> {
-        let json = serde_json::to_string(key).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let n = self.db().execute("UPDATE spaces SET wrapped_key = ?2 WHERE id = ?1", params![space.0, json])?;
-        if n == 0 { Err(StoreError::NoSpace) } else { Ok(()) }
     }
 
     fn require_space(db: &Connection, space: &SpaceId) -> Result<(), StoreError> {

@@ -1,3 +1,4 @@
+use quire_base::fs::{Options, write_atomic};
 use quire_sync::SyncError;
 
 use super::journal::{Journal, PackBases};
@@ -524,7 +525,7 @@ impl LastPass {
             other: serde_json::Map::new(),
         };
         let text = serde_json::to_vec_pretty(&last).map_err(|e| e.to_string())?;
-        crate::atomic::write(&sync_dir(root).join(LAST_PASS_FILE), &text, false).map_err(|e| e.to_string())
+        write_atomic(&sync_dir(root).join(LAST_PASS_FILE), &text, Options::STATE).map_err(|e| e.to_string())
     }
 
     pub fn load(root: &Path) -> Option<Self> {
