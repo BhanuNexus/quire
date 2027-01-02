@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::time::{Duration, Instant};
-
 use quire_vault::NotePath;
 
-use super::{NoticeLevel, Workspace};
+use super::{NotSaved, Workspace};
 use crate::document::DocId;
 
 const LONGEST_TITLE: usize = 60;
-const LONGEST_SAVE_RETRY_WAIT: Duration = Duration::from_secs(30);
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +39,6 @@ fn cut_at_a_word(title: String) -> String {
 
 fn is_same_text(stored: &[u8], text: &str) -> bool {
     String::from_utf8_lossy(stored.strip_prefix(UTF8_BOM).unwrap_or(stored)) == text
-}
-
-fn wait_before_next_save(failed_saves: u32) -> Duration {
-    Duration::from_secs(1u64 << failed_saves.min(5)).min(LONGEST_SAVE_RETRY_WAIT)
 }
 
 impl Workspace {
@@ -86,7 +79,6 @@ impl Workspace {
                     self.history.then_log(&path, move || agent.typed(&note, &before, &after));
                 }
                 self.docs[i].next_save_provenance = None;
-                self.docs[i].save_retry = None;
                 self.docs[i].mark_saved(&text);
                 self.index_saved_note(path, &text);
                 self.sync_nudge();
@@ -97,10 +89,9 @@ impl Workspace {
                 false
             }
             Err(e) => {
-                let failed_before = self.docs[i].save_retry.map_or(0, |(_, failed_saves)| failed_saves);
-                self.docs[i].save_retry = Some((Instant::now() + wait_before_next_save(failed_before), failed_before + 1));
-                if failed_before == 0 {
-                    self.notify(NoticeLevel::Error, format!("Couldn't save: {e}. Quire keeps trying; your edits stay open meanwhile."));
+                if self.docs[i].count_failed_save() == 1 {
+                    let told = format!("Couldn't save “{}”: {e}. Quire keeps trying; your edits stay open meanwhile.", path.stem());
+                    self.notify_not_saved(NotSaved::Note(id), told);
                 }
                 false
             }

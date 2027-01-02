@@ -139,7 +139,7 @@ fn join_watch_and_stop_with_sigterm_leaves_whole_files() {
     let here = files_still_there(&b);
     assert!(!here.is_empty(), "{here:?}");
     for (p, bytes) in &here {
-        assert!(!p.rsplit('/').next().unwrap().starts_with(".tmp"), "a temporary file was left: {p}");
+        assert!(Path::new(p).extension().is_none_or(|e| e != "tmp"), "a temporary file was left: {p}");
         assert_eq!(theirs.get(p), Some(bytes), "{p} is partial or wrong");
     }
     printed.push_str(&text(&env.run(&["sync", "once", b_s])));

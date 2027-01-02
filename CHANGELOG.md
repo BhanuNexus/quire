@@ -8,17 +8,29 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - The on-device AI engine is no longer part of the download (the Flatpak still has it). If you use on-device AI, press Download when Quire asks.
 - The macOS download is now two files: `macos-apple-silicon` for Macs with an Apple chip, `macos-intel` for the others.
 
+### Security
+
+- **Locked folders:** locking a folder now also encrypts the old versions of a deleted note whose first version came from an import or an agent. They stayed as plain text on this computer.
+
 ### Added
 
+- **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 - **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and gets it when you press Download. A download that fails because you are offline says so, and scanned pages in Quire Lite say what is missing.
 
 ### Changed
 
+- **Version history** takes about a sixth of the room, as versions over a day old are packed into one file per note and none is lost. Quire 0.15 doesn't show packed versions.
+- **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
+- **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
+- **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 - **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on.
 - **macOS:** the download is less than half the size, as it holds Quire for your Mac's chip alone.
 
 ### Fixed
 
+- **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
+- **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
+- **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault.
 - **Windows:** Quire starts on a PC that has no Microsoft Visual C++ runtime.
 
 ## [0.15.0] - 2027-01-02

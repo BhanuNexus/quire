@@ -66,6 +66,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - A device exports from its own record, never from the shared copy of its folder, which another device could have edited. [test] `this_devices_decisions_file_is_rebuilt_from_its_own_record`
 - Decisions are only added and merge the same way in any order, so every device ends with the same outcome. Importing one never writes a note, so its text is applied once. [test] `both_devices_deciding_at_once_converge_and_apply_text_once`
 - `MAX_FILE` stays well under sync's 10 MB: a file that grew past that would look deleted to every device. [test] `big_proposals_are_packed_and_old_history_leaves`
+- `LOG_PART` is small because sync uploads a changed file whole and keeps every version of it. [test] `a_growing_ledger_month_changes_only_its_last_small_part_and_is_read_in_order`
 - A proposal settled by another device says so and can be reopened. [test] `a_suggestion_settled_by_another_device_says_so_and_can_be_reopened`
 
 ## Watching (`watch.rs`)

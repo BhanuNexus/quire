@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use quire_base::fs::{Prepared, REPLACE_PATIENCE, is_busy, is_read_busy, retry_busy};
+use quire_base::fs::{Options, Prepared, REPLACE_PATIENCE, is_busy, is_read_busy, retry_busy};
 use quire_base::path::Rule;
 
 use crate::changes::FileHash;
@@ -24,6 +24,7 @@ const MOST_NAMES_TRIED_IN_THE_TRASH: usize = 10_000;
 const LONGEST_FILE_NAME: usize = 255;
 const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_millis(50);
+const PRIVATE_UNTIL_ITS_MODE_IS_SET: Options = Options { owner_only: true, ..Options::EXISTING_FOLDER };
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 pub(crate) const UNKNOWN_MTIME: u64 = 0;
 
@@ -96,6 +97,9 @@ pub trait Storage: Send + Sync {
     }
     fn take_listing_notice(&self) -> Option<String> {
         None
+    }
+    fn has_folders_no_listing_can_open(&self) -> bool {
+        false
     }
     fn set_locked_folders(&self, _folders: &[String]) {}
     fn trash_if(&self, path: &NotePath, still: &dyn Fn(Option<&[u8]>) -> bool) -> Result<bool> {
@@ -227,9 +231,7 @@ impl LocalFs {
         self.no_plain_into_locked(path)?;
         let dir = abs.parent().unwrap_or(&self.root);
         std::fs::create_dir_all(dir).map_err(io_err(path.to_string()))?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io_err(path.to_string()))?;
-        tmp.write_all(contents).map_err(io_err(path.to_string()))?;
-        tmp.as_file().sync_data().map_err(io_err(path.to_string()))?;
+        let pending = Prepared::new(&abs, contents, PRIVATE_UNTIL_ITS_MODE_IS_SET).map_err(io_err(path.to_string()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -238,9 +240,9 @@ impl LocalFs {
                 clippy::let_underscore_must_use,
                 reason = "best effort: the text is written either way, only with the temporary file's mode"
             )]
-            let _ = tmp.as_file().set_permissions(std::fs::Permissions::from_mode(mode));
+            let _ = std::fs::set_permissions(pending.path(), std::fs::Permissions::from_mode(mode));
         }
-        Ok((abs, Prepared::adopt(tmp).map_err(io_err(path.to_string()))?))
+        Ok((abs, pending))
     }
 
     fn place(&self, path: &NotePath, abs: &Path, mut pending: Prepared, still: Option<&Still<'_>>) -> Result<bool> {
@@ -451,6 +453,10 @@ impl Storage for LocalFs {
 
     fn take_listing_notice(&self) -> Option<String> {
         self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).notice.take()
+    }
+
+    fn has_folders_no_listing_can_open(&self) -> bool {
+        !self.unopenable.lock().unwrap_or_else(PoisonError::into_inner).told.is_empty()
     }
 
     fn read_bytes(&self, path: &NotePath) -> Result<Vec<u8>> {
@@ -839,6 +845,8 @@ impl Storage for MemFs {
 
 #[cfg(test)]
 mod tests {
+    use quire_base::fs::is_leftover;
+
     use super::*;
 
     #[test]
@@ -1063,6 +1071,17 @@ mod tests {
     }
 
     #[test]
+    fn a_write_that_a_crash_stops_leaves_a_name_the_sweep_and_history_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = LocalFs::new(dir.path()).unwrap();
+        let (_, pending) = fs.prepare(&NotePath::new("Work/Note.md"), b"half").unwrap();
+        let name = pending.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_leftover(&name) && is_hidden(&name), "{name}");
+        assert!(!is_leftover("1793000000000.md.gz") && !is_leftover("1793000000000.prov.json"));
+        assert_eq!(fs.list().unwrap(), []);
+    }
+
+    #[test]
     fn a_failed_replace_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
         let a_folder_no_file_can_replace = dir.path().join("dest");
@@ -1240,6 +1259,9 @@ mod tests {
         assert_eq!((got.unwrap(), told), (vec![NotePath::new("Keep/a.md")], vec!["Bad. ".to_string()]), "left out, and told");
         assert_eq!(fs.list().unwrap(), [NotePath::new("Keep/a.md")]);
         assert!(fs.take_listing_notice().is_none());
+        assert!(!fs.has_folders_no_listing_can_open());
+        fs.tell_unopenable(&["Bad. ".into()]);
+        assert!(fs.take_listing_notice().is_some() && fs.has_folders_no_listing_can_open(), "known after the notice was taken too");
         std::fs::remove_dir_all(fs.root()).unwrap();
         assert!(fs.list().is_err(), "the root itself must be readable");
     }

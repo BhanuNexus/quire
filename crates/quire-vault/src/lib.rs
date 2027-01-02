@@ -7,6 +7,8 @@
 pub mod changes;
 mod hash;
 mod history;
+mod history_pack;
+mod leftovers;
 pub mod lock;
 mod locked;
 mod note;
@@ -19,6 +21,7 @@ mod watch;
 
 pub use hash::ContentHash;
 pub use history::{Snapshot, retained};
+pub use leftovers::LeftoverSweep;
 pub use locked::LockedFolderState;
 pub use note::{NotePath, sanitize_title};
 pub use prefs::{PrefsError, VaultPrefs};

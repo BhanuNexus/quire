@@ -11,6 +11,7 @@ const CHOSEN_RING_RADIUS: f32 = 10.5;
 
 pub(crate) trait Access: Sized {
     fn named(self, name: &str) -> Self;
+    fn announced(self, live: accesskit::Live) -> Self;
     fn drawing_surface(self, name: &str) -> Self;
     fn pressable(self, ui: &Ui, name: &str, pal: &Palette) -> Self;
     fn choice(self, ui: &Ui, name: &str, chosen: bool, pal: &Palette) -> Self;
@@ -19,6 +20,11 @@ pub(crate) trait Access: Sized {
 impl Access for Response {
     fn named(self, name: &str) -> Self {
         self.ctx.accesskit_node_builder(self.id, |node| node.set_label(name));
+        self
+    }
+
+    fn announced(self, live: accesskit::Live) -> Self {
+        self.ctx.accesskit_node_builder(self.id, |node| node.set_live(live));
         self
     }
 

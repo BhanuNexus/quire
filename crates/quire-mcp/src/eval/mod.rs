@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use quire_agent::{DeviceInfo, FixedClock};
+use quire_app::intel::ask::{AbstainRule, Source, best_coverage};
 use quire_app::intel::chat::CancelFlag;
 use quire_app::vault::Vault;
 use serde_json::{Value, json};
@@ -247,20 +248,9 @@ fn overlap(a: u64, b: u64, gold: u64) -> f64 {
     1.0 / (b - a + 1) as f64
 }
 
-struct AbstainFeatures {
+struct Retrieved {
     answerable: bool,
-    best: Option<BestPassage>,
-}
-
-struct BestPassage {
-    similarity: f32,
-    coverage: f32,
-}
-
-impl AbstainFeatures {
-    fn abstains_at(&self, tau_sem: f32) -> bool {
-        self.best.as_ref().is_none_or(|b| b.similarity < tau_sem && b.coverage < quire_app::intel::ask::COVERAGE_MIN)
-    }
+    sources: Vec<Source>,
 }
 
 fn ratio(n: usize, d: usize) -> Value {
@@ -353,7 +343,7 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
     let index_ms = t0.elapsed().as_millis();
     let sem = srv.index().semantic();
     let embedder = sem.as_deref().map_or_else(|| "none".to_string(), |s| s.embedder_name().to_string());
-    let mut features: Vec<AbstainFeatures> = Vec::new();
+    let mut retrieved: Vec<Retrieved> = Vec::new();
     let conn = Conn::stdio(srv.new_conn());
     let (mut found, mut answerable, mut note_found) = (0usize, 0usize, 0usize);
     let (mut span_ok, mut cited) = (0usize, 0usize);
@@ -370,12 +360,8 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
         let did_abstain = s["abstained"] == true;
         {
             let ix = srv.index().read();
-            let src = quire_app::intel::retrieve(&ix, sem.as_deref(), &q.text, k);
-            let best = (!src.is_empty()).then(|| BestPassage {
-                similarity: src.iter().map(|s| s.sim).fold(0.0, f32::max),
-                coverage: src.iter().map(|s| s.coverage).fold(0.0, f32::max),
-            });
-            features.push(AbstainFeatures { answerable: q.answer.is_some(), best });
+            let sources = quire_app::intel::retrieve(&ix, sem.as_deref(), &q.text, k);
+            retrieved.push(Retrieved { answerable: q.answer.is_some(), sources });
         }
         if let Some(c) = s["citations"].get(0) {
             let v = call(&srv, &conn, id + 2, "view", &json!({"path": c["path"], "lines": c["lines"]}));
@@ -417,23 +403,25 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
             }
         }
     }
+    let rule = AbstainRule::of(sem.as_deref());
     let sweep: Vec<Value> = TAU_SEM_SWEEP
         .iter()
         .map(|&tau| {
-            let wrong = features.iter().filter(|f| f.answerable && f.abstains_at(tau)).count();
-            let right = features.iter().filter(|f| !f.answerable && f.abstains_at(tau)).count();
-            let unans = features.iter().filter(|f| !f.answerable).count();
+            let swept = AbstainRule { alike_from: tau, ..rule };
+            let wrong = retrieved.iter().filter(|r| r.answerable && swept.abstains(&r.sources)).count();
+            let right = retrieved.iter().filter(|r| !r.answerable && swept.abstains(&r.sources)).count();
+            let unans = retrieved.iter().filter(|r| !r.answerable).count();
             json!({"tau": (f64::from(tau) * 100.0).round() / 100.0, "wrong_not_found": wrong, "abstain_recall": ratio(right, unans), "abstain_precision": ratio(right, right + wrong)})
         })
         .collect();
-    let feats = |answerable: bool, pick: fn(&BestPassage) -> f32| -> Vec<f32> {
-        features.iter().filter(|f| f.answerable == answerable).filter_map(|f| f.best.as_ref().map(pick)).collect()
+    let features = |answerable: bool| {
+        let found = || retrieved.iter().filter(move |r| r.answerable == answerable && !r.sources.is_empty()).map(|r| r.sources.as_slice());
+        let similarities: Vec<f32> = found().map(|sources| rule.similarity(sources)).collect();
+        let coverages: Vec<f32> = found().map(best_coverage).collect();
+        json!({"sim": range(&similarities), "coverage": range(&coverages)})
     };
-    let abstain_features = json!({
-        "answerable": {"sim": range(&feats(true, |b| b.similarity)), "coverage": range(&feats(true, |b| b.coverage))},
-        "unanswerable": {"sim": range(&feats(false, |b| b.similarity)), "coverage": range(&feats(false, |b| b.coverage))},
-    });
-    let tau_now = quire_app::intel::ask::tau_sem(sem.as_deref());
+    let abstain_features = json!({"answerable": features(true), "unanswerable": features(false)});
+    let tau_now = rule.alike_from;
     latencies.sort();
     let pct = |p: f64| latencies.get(((latencies.len() as f64 - 1.0) * p).round() as usize).map_or(0, Duration::as_micros) as f64 / 1000.0;
     let mean_tokens = if view_tokens.is_empty() { 0.0 } else { view_tokens.iter().sum::<usize>() as f64 / view_tokens.len() as f64 };
