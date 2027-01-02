@@ -1,27 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Warnings for `--only` and `--exclude` folders that match nothing on disk
-//! (0.10.1 security review, hardening note).
-//!
-//! Selective sync compares folder names exactly, letter case and Unicode
-//! form included. A mistyped `--exclude journal` (the folder is `Journal`)
-//! leaves nothing out: the folder syncs to the server's decrypted copy.
-//! Quire still takes the folder as typed (it may be made later), but says
-//! so, and names the folder it probably means.
 
 use std::path::Path;
 
 use quire_app::vault::NotePath;
 
-/// A folder name as compared loosely: NFC and lower case.
-fn loose(s: &str) -> String {
+fn in_nfc_and_lower_case(s: &str) -> String {
     quire_agent::canonical_path(&NotePath::new(s)).map_or_else(|_| s.to_lowercase(), |p| p.as_str().to_lowercase())
 }
 
-/// Where `folder` (`Work/Old/`, as `Selection` keeps it) is in `vault`:
-/// `Ok(())` when it exists exactly, `Err(Some(near))` when only a folder
-/// differing in letter case or Unicode form does, `Err(None)` otherwise.
-fn find(vault: &Path, folder: &str) -> Result<(), Option<String>> {
+enum Found {
+    Exactly,
+    DiffersInCaseOrUnicodeForm(String),
+    Nowhere,
+}
+
+fn find(vault: &Path, folder: &str) -> Found {
     let mut at = vault.to_path_buf();
     let mut near: Vec<String> = Vec::new();
     let mut exact = true;
@@ -31,33 +25,31 @@ fn find(vault: &Path, folder: &str) -> Result<(), Option<String>> {
         });
         let found = if names.iter().any(|n| n == seg) {
             seg.to_string()
-        } else if let Some(n) = names.iter().find(|n| loose(n) == loose(seg)) {
+        } else if let Some(n) = names.iter().find(|n| in_nfc_and_lower_case(n) == in_nfc_and_lower_case(seg)) {
             exact = false;
             n.clone()
         } else {
-            return Err(None);
+            return Found::Nowhere;
         };
         at.push(&found);
         near.push(found);
     }
-    if exact { Ok(()) } else { Err(Some(format!("{}/", near.join("/")))) }
+    if exact { Found::Exactly } else { Found::DiffersInCaseOrUnicodeForm(format!("{}/", near.join("/"))) }
 }
 
-/// The warnings for `flag`'s folders that match no folder in `vault`.
 pub(crate) fn warnings(vault: &Path, flag: &str, folders: &[String]) -> Vec<String> {
     folders
         .iter()
         .filter_map(|f| match find(vault, f) {
-            Ok(()) => None,
-            Err(Some(near)) => Some(format!(
+            Found::Exactly => None,
+            Found::DiffersInCaseOrUnicodeForm(near) => Some(format!(
                 "warning: {flag} “{f}” matches no folder here; did you mean “{near}”? Folder names are compared exactly, letter case included."
             )),
-            Err(None) => Some(format!("warning: {flag} “{f}” matches no folder in {} (yet).", vault.display())),
+            Found::Nowhere => Some(format!("warning: {flag} “{f}” matches no folder in {} (yet).", vault.display())),
         })
         .collect()
 }
 
-/// Print [`warnings`] for a selection's folders to stderr.
 pub(crate) fn warn(vault: &Path, only: &[String], exclude: &[String]) {
     for w in warnings(vault, "--only", only).into_iter().chain(warnings(vault, "--exclude", exclude)) {
         eprintln!("{w}");
@@ -80,8 +72,8 @@ mod tests {
         assert!(w[0].contains("did you mean “Journal/”") && w[0].contains("letter case"), "{w:?}");
         let w = warnings(dir.path(), "--exclude", &["JOURNAL/2026/".into()]);
         assert!(w[0].contains("“Journal/2026/”"), "{w:?}");
-        // Another Unicode form of the same name (e + combining accent).
-        let w = warnings(dir.path(), "--only", &["Cafe\u{301}/".into()]);
+        let another_unicode_form = "Cafe\u{301}/";
+        let w = warnings(dir.path(), "--only", &[another_unicode_form.into()]);
         assert!(w[0].contains("did you mean") && w[0].starts_with("warning: --only"), "{w:?}");
         let w = warnings(dir.path(), "--exclude", &["Private/".into(), "Notes.md/".into()]);
         assert_eq!(w.len(), 2);

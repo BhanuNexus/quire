@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The page frame and small HTML helpers. Everything a note or a path puts
-//! on a page goes through [`esc`].
 
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -12,13 +10,11 @@ const CSS: &str = include_str!("../assets/app.css");
 pub(crate) const JS: &str = include_str!("../assets/app.js");
 pub(crate) const ICON: &str = include_str!("../assets/icon.svg");
 
-/// The app's stylesheet, with the callout styles exports and sites use.
 pub(crate) fn css() -> &'static str {
     static C: OnceLock<String> = OnceLock::new();
     C.get_or_init(|| format!("{CSS}\n{}\n", quire_app::markdown::render::CALLOUT_CSS))
 }
 
-/// A short fingerprint of the assets, so a new build's are fetched at once.
 pub(crate) fn asset_version() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
@@ -31,19 +27,13 @@ pub(crate) fn asset_version() -> &'static str {
     })
 }
 
-/// What the frame shows around a page.
 pub(crate) struct Frame<'a> {
     pub title: &'a str,
-    /// The session's CSRF token (sign-out form); empty when signed out.
     pub csrf: &'a str,
-    /// The sidebar's file tree, already rendered; empty for none.
     pub tree: &'a str,
     pub read_only: bool,
-    /// The search box's text.
     pub query: &'a str,
-    /// The folder "New note" starts in.
     pub folder: &'a str,
-    /// Some note has a hierarchy field: offer the Hierarchy page.
     pub hierarchy: bool,
 }
 
@@ -127,14 +117,11 @@ role=\"combobox\" aria-controls=\"palette-list\" aria-expanded=\"true\">\
     out
 }
 
-/// Under every page: what this server is (Beta, self-hosted, not end to
-/// end encrypted).
 pub(crate) const FOOTER: &str = "\n<footer class=\"foot\"><span class=\"beta\">Beta</span> \
 Quire serve, for self-hosters: your agents and your browser, on a server you own. \
 This server holds a decrypted copy of your notes. \
 <a href=\"https://github.com/BhanuNexus/quire/blob/main/docs/serve.md\" rel=\"noreferrer\">About serve</a></footer>";
 
-/// A bare page (sign-in, errors) without the app's frame.
 pub(crate) fn plain(title: &str, main: &str) -> String {
     page(
         &Frame { title, csrf: "", tree: "", read_only: true, query: "", folder: "", hierarchy: false },
@@ -146,7 +133,6 @@ pub(crate) fn error_page(message: &str) -> String {
     plain("Quire", &format!("<h1>Quire</h1><p>{}</p><p><a href=\"/\">Back to your notes</a></p>", esc(message)))
 }
 
-/// A hidden CSRF field.
 pub(crate) fn csrf_field(token: &str) -> String {
     format!("<input type=\"hidden\" name=\"_csrf\" value=\"{}\">", esc(token))
 }

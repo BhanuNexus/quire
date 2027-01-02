@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Unlinked mentions and link suggestions (Obsidian's "unlinked mentions",
-//! Roam's automatic linking — but as suggestions, never silent edits).
 
 use std::ops::Range;
 
@@ -11,7 +9,6 @@ use quire_vault::NotePath;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSuggestion {
-    /// Byte range in the source of the mention.
     pub range: Range<usize>,
     pub text: String,
     pub target: NotePath,
@@ -28,7 +25,6 @@ const MIN_NAME_CHARS: usize = 4;
 
 fn blocked_ranges(src: &str, index: &Index, path: Option<&NotePath>) -> Vec<Range<usize>> {
     let mut blocked = verbatim_ranges(src);
-    // Existing links and headings shouldn't be suggested again.
     let ex = match path.and_then(|p| index.get(p)) {
         Some(rec) => rec.links.iter().map(|l| l.range.clone()).collect::<Vec<_>>(),
         None => quire_markdown::extract(src).links.into_iter().map(|l| l.range).collect(),
@@ -57,7 +53,6 @@ fn word_boundary(src: &str, r: &Range<usize>) -> bool {
     before.is_none_or(|c| !c.is_alphanumeric()) && after.is_none_or(|c| !c.is_alphanumeric())
 }
 
-/// Case-insensitive occurrences of `needle` (ASCII-case folding keeps byte offsets stable).
 fn find_all(hay_lower: &str, needle_lower: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -69,12 +64,10 @@ fn find_all(hay_lower: &str, needle_lower: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Names of other notes that appear unlinked in `src`.
 pub fn suggest_links(src: &str, index: &Index, self_path: Option<&NotePath>) -> Vec<LinkSuggestion> {
     let lower = src.to_ascii_lowercase();
     let blocked = blocked_ranges(src, index, self_path);
     let mut out: Vec<LinkSuggestion> = Vec::new();
-    // Longer names first so "Rope Notes" wins over "Rope".
     let mut names: Vec<(String, NotePath)> = index
         .records()
         .filter(|r| Some(&r.path) != self_path)
@@ -94,7 +87,6 @@ pub fn suggest_links(src: &str, index: &Index, self_path: Option<&NotePath>) -> 
     out
 }
 
-/// Other notes that mention `target`'s name (or aliases) without linking it.
 pub fn unlinked_mentions(index: &Index, target: &NotePath) -> Vec<UnlinkedMention> {
     let Some(rec) = index.get(target) else {
         return Vec::new();

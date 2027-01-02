@@ -1,12 +1,10 @@
-// Quire web app: small, plain JavaScript. Everything works without it
-// except the quick-open box, lazy folders, live preview and code colours.
 (function () {
   "use strict";
   var root = document.documentElement;
   try {
     var saved = localStorage.getItem("quire-theme");
     if (saved === "light" || saved === "dark") root.dataset.theme = saved;
-  } catch (e) { /* storage off: follow the system */ }
+  } catch (storageIsOff) {}
 
   function $(sel, el) { return (el || document).querySelector(sel); }
   function $$(sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)); }
@@ -25,7 +23,7 @@
     b.addEventListener("click", function () {
       var next = dark() ? "light" : "dark";
       root.dataset.theme = next;
-      try { localStorage.setItem("quire-theme", next); } catch (e) { /* ignore */ }
+      try { localStorage.setItem("quire-theme", next); } catch (storageIsOff) {}
       label();
     });
   }
@@ -48,7 +46,6 @@
     if (current && current.scrollIntoView) current.scrollIntoView({ block: "center" });
   }
 
-  // Folders load their contents when first opened.
   function setupTree() {
     document.addEventListener("toggle", function (e) {
       var d = e.target;
@@ -67,7 +64,6 @@
     }, true);
   }
 
-  // Ctrl+K (or ⌘K): open a note by name.
   function setupPalette() {
     var dlg = $("#palette"), input = $("#palette-q"), list = $("#palette-list"), btn = $("#quick");
     if (!dlg || !input || !list) return;
@@ -85,7 +81,7 @@
       pending = fetch("/api/quick?q=" + encodeURIComponent(q), { credentials: "same-origin" })
         .then(function (r) { return r.json(); })
         .then(function (j) { if (n === seq) { hits = j.hits || []; sel = 0; shownFor = q; render(); } })
-        .catch(function () { /* offline: keep what's shown */ });
+        .catch(function keepWhatIsShownWhenOffline() {});
       return pending;
     }
     function open() {
@@ -106,8 +102,8 @@
       else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); render(); }
       else if (e.key === "Enter") {
         e.preventDefault();
-        // Typed faster than the list came back: go by the latest list.
-        if (shownFor === input.value) go(sel);
+        var listIsForWhatWasTyped = shownFor === input.value;
+        if (listIsForWhatWasTyped) go(sel);
         else { clearTimeout(timer); load().then(function () { go(sel); }); }
       }
     });
@@ -142,7 +138,7 @@
       body.set("path", decodeURIComponent(form.getAttribute("action").replace(/^\/edit\//, "")));
       fetch("/api/preview", { method: "POST", credentials: "same-origin", body: body })
         .then(function (r) { return r.ok ? r.text() : "<p>Preview isn't available.</p>"; })
-        .then(function (html) { pv.innerHTML = html; highlight(pv); folds(pv); });
+        .then(function (html) { pv.innerHTML = html; highlight(pv); setupFoldingCallouts(pv); });
     }
     pbtn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -155,8 +151,7 @@
     text.addEventListener("input", function () { if (shown) { clearTimeout(timer); timer = setTimeout(refresh, 350); } });
   }
 
-  // Folding callouts ("> [!note]-").
-  function folds(el) {
+  function setupFoldingCallouts(el) {
     $$(".callout[data-callout-fold]", el).forEach(function (c) {
       if (c.dataset.ready) return;
       c.dataset.ready = "1";
@@ -175,7 +170,6 @@
     });
   }
 
-  // A small highlighter: comments, strings, numbers, keywords, calls.
   var KEYWORDS = ("as async await break case catch class const continue def default defer del do elif else enum export extends " +
     "false fn for from func function go if impl import in interface let loop match mod module mut new nil none not null or " +
     "package pass pub raise return self static struct super switch then this throw true try type typeof use var where while with yield").split(" ");
@@ -230,6 +224,6 @@
     setupPalette();
     setupEditor();
     highlight(document);
-    folds(document);
+    setupFoldingCallouts(document);
   });
 })();

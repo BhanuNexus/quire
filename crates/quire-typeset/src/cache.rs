@@ -1,13 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A small bounded least-recently-used cache, keyed by a 64-bit hash with the
-//! full key stored alongside so a hash collision is a miss, never a wrong hit.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, PoisonError};
 
-/// How many renders each cache keeps (math, diagrams).
 pub(crate) const CAPACITY: usize = 512;
 
 pub(crate) fn hash_of(value: &impl Hash) -> u64 {
@@ -27,7 +24,6 @@ struct Lru<K, V> {
     clock: u64,
 }
 
-/// A thread-safe LRU of at most [`CAPACITY`] entries.
 pub(crate) struct Cache<K, V> {
     inner: Mutex<Option<Lru<K, V>>>,
 }
@@ -37,7 +33,6 @@ impl<K: PartialEq, V: Clone> Cache<K, V> {
         Self { inner: Mutex::new(None) }
     }
 
-    /// The cached value for `key` (whose hash is `hash`), marking it as used.
     pub(crate) fn get<Q>(&self, hash: u64, matches: Q) -> Option<V>
     where
         Q: FnOnce(&K) -> bool,
@@ -54,7 +49,6 @@ impl<K: PartialEq, V: Clone> Cache<K, V> {
         Some(entry.value.clone())
     }
 
-    /// Stores `value`, evicting the least recently used entry when full.
     pub(crate) fn insert(&self, hash: u64, key: K, value: V) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let lru = guard.get_or_insert_with(|| Lru { entries: HashMap::with_capacity(CAPACITY), clock: 0 });
@@ -84,8 +78,7 @@ mod tests {
         for i in 0..CAPACITY as u32 {
             cache.insert(u64::from(i), i, i * 10);
         }
-        // Touch 0 so 1 becomes the oldest.
-        assert_eq!(cache.get(0, |k| *k == 0), Some(0));
+        assert_eq!(cache.get(0, |k| *k == 0), Some(0), "0 is used again, so 1 is now the oldest");
         cache.insert(9999, 9999, 1);
         assert_eq!(cache.len(), CAPACITY);
         assert_eq!(cache.get(0, |k| *k == 0), Some(0));

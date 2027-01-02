@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Google Keep: the `Keep` folder of a Google Takeout.
-//!
-//! Each note is a `.json` file (the `.html` copies next to them are ignored).
-//! Text notes keep their text; lists become task lists; labels become tags;
-//! pinned, archived and coloured notes say so in front matter; pictures and
-//! audio are kept next to the notes they belong to; links Keep found in a
-//! note are listed under it. Trashed notes are left out.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -18,7 +11,6 @@ use crate::convert::{iso, shorten, tag_name};
 use crate::yaml::{Field, front_matter};
 use crate::{ImportPlan, PlannedFile, PlannedNote, Stamp, Tree, attachment, file_name};
 
-/// Does this JSON file look like a Keep note?
 pub(crate) fn looks_like(head: &str) -> bool {
     head.contains("\"userEditedTimestampUsec\"")
         && (head.contains("\"isTrashed\"") || head.contains("\"textContent\"") || head.contains("\"listContent\""))
@@ -37,17 +29,17 @@ pub(crate) fn detect(tree: &Tree) -> bool {
     !notes(tree).is_empty()
 }
 
-fn usec(v: &Value, key: &str) -> Option<i64> {
-    // Keep writes microseconds as a number; Takeout sometimes as a string.
-    let n = v.get(key).and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))?;
-    (n > 0).then_some(n / 1_000_000)
+fn seconds_from_usec(v: &Value, key: &str) -> Option<i64> {
+    let as_number_or_string = |x: &Value| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok()));
+    let microseconds = v.get(key).and_then(as_number_or_string)?;
+    (microseconds > 0).then_some(microseconds / 1_000_000)
 }
 
 pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     let mut plan = ImportPlan::default();
     let mut taken_notes = HashSet::new();
     let mut taken_files = HashSet::new();
-    let mut copied: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut stored_by_source: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let (mut trashed, mut unreadable, mut missing) = (0, 0, 0);
     for file in notes(tree) {
         let Ok(v) = serde_json::from_slice::<Value>(tree.get(file).unwrap_or_default()) else {
@@ -74,7 +66,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             body.push_str(text.trim_end());
             body.push('\n');
         }
-        // Pictures and recordings the note has.
         let mut embeds = String::new();
         for a in v.get("attachments").and_then(Value::as_array).into_iter().flatten() {
             let Some(name) = a.get("filePath").and_then(Value::as_str) else { continue };
@@ -83,8 +74,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
                 missing += 1;
                 continue;
             };
-            // One copy per source file, however many notes or entries name it.
-            let stored = copied
+            let stored = stored_by_source
                 .entry(src.clone())
                 .or_insert_with(|| {
                     let target = attachment(&mut taken_files, name);
@@ -114,8 +104,8 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         }
 
         let title = v.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        let created = usec(&v, "createdTimestampUsec");
-        let edited = usec(&v, "userEditedTimestampUsec");
+        let created = seconds_from_usec(&v, "createdTimestampUsec");
+        let edited = seconds_from_usec(&v, "userEditedTimestampUsec");
         let name = title
             .clone()
             .or_else(|| text.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| shorten(l, 60)))
@@ -156,7 +146,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
         if let Some(c) = v.get("color").and_then(Value::as_str).filter(|c| !c.is_empty() && *c != "DEFAULT") {
             fields.push(("color".to_string(), Field::One(c.to_ascii_lowercase())));
         }
-        // A note named from its own first line keeps the full title in front matter when it was cut.
         let heading = if title.is_some() { format!("# {}\n\n", title.as_deref().unwrap_or_default()) } else { String::new() };
         let rel = crate::unique_name(&mut taken_notes, &format!("{name}.md"));
         plan.notes.push(PlannedNote {

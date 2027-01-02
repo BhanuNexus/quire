@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The oracle of `quire_base::dates`: chrono 0.4, which Quire used until
-//! 0.14 (`docs/design/0.14-jiff.md` §3). People's templates, periodic-note
-//! names and date settings hold strftime patterns, so every pattern must
-//! give the text chrono gave, refuse what chrono refused, and read back
-//! what chrono read. chrono is a dev-dependency for this test only.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -34,7 +29,6 @@ fn jtime(t: NaiveTime) -> dates::Time {
     .unwrap()
 }
 
-/// chrono's answer: text, a bad pattern, or a value it can't write.
 fn chrono_text(pattern: &str, f: impl Fn(&mut String, &[Item<'_>]) -> std::fmt::Result) -> Result<String, FormatError> {
     let items: Vec<Item<'_>> = StrftimeItems::new(pattern).collect();
     if items.contains(&Item::Error) {
@@ -156,7 +150,6 @@ fn naive_dates() -> Vec<NaiveDate> {
     .iter()
     .map(|&(y, m, d)| NaiveDate::from_ymd_opt(y, m, d).unwrap())
     .collect();
-    // Every day of 2026 for week numbers and weekday names.
     let mut d = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
     while d.year() == 2026 {
         v.push(d);
@@ -197,7 +190,6 @@ fn formatting_matches_chrono() {
         }
     };
     for p in &pats {
-        // A sample of dates for every pattern; the whole year for date patterns.
         let few: Vec<NaiveDate> = ds.iter().copied().take(23).chain(ds.iter().copied().skip(23).step_by(11)).collect();
         for &d in &few {
             check(
@@ -261,8 +253,6 @@ fn rfc2822_matches_chrono() {
     }
 }
 
-/// A chrono date and time as ours: a leap second (`:60`) is the last
-/// nanosecond of second 59 here.
 fn as_ours(n: NaiveDateTime) -> dates::DateTime {
     let nano = n.nanosecond();
     let (sec, nano) = if nano >= 1_000_000_000 { (n.second(), 999_999_999) } else { (n.second(), nano) };
@@ -277,7 +267,6 @@ fn as_ours(n: NaiveDateTime) -> dates::DateTime {
     )
 }
 
-/// Inputs to read: what the patterns write, and variants people type.
 fn inputs(p: &str) -> Vec<String> {
     let mut v = Vec::new();
     for d in naive_dates().into_iter().step_by(17) {
@@ -406,45 +395,42 @@ fn rfc3339_and_http_dates_read_as_chrono_read_them() {
     }
 }
 
-/// What Quire writes to files that persist or sync, as each 0.13 call site
-/// wrote it with chrono (the call, the file and line at b0db287), against
-/// what the 0.14 call site writes with `quire_base::dates`, over instants
-/// before and after 1970, with fractions, at several offsets; and read back.
+const LEDGER_MONTH_FOLDER: &str = "%Y-%m";
+const ISO_UTC_SECONDS: &str = "%Y-%m-%dT%H:%M:%SZ";
+const S3_REQUEST_DATE: &str = "%Y%m%dT%H%M%SZ";
+const HTTP_DATE: &str = "%a, %d %b %Y %H:%M:%S GMT";
+const TIME_ENTRY: &str = "%Y-%m-%dT%H:%M:%S%:z";
+const TRASH_STAMP: &str = "%Y%m%d-%H%M%S";
+const REMINDER_KEY: &str = "%Y-%m-%d %H:%M";
+const RECURRENCE_END: &str = "%Y%m%d";
+const TASK_DATE: &str = "%Y-%m-%d";
+
 #[test]
 fn persisted_formats_match_the_0_13_call_sites() {
     let instants_ms: [i64; 7] = [0, -1_500, 1_793_577_600_000, 1_793_577_600_999, 1_767_225_599_250, 951_782_400_000, 4_102_444_799_999];
     let offsets = [0, 3600, -14_400, 19_800, 50_400];
     for ms in instants_ms {
         let utc = DateTime::from_timestamp_millis(ms).unwrap();
-        // agent/src/ledger.rs:104 (and proposal.rs:555, shared.rs:117): month folders in UTC.
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y-%m").unwrap(), utc.format("%Y-%m").to_string(), "{ms}");
-        // mcp/src/tools/common.rs:86 and import/src/convert.rs:11 (seconds): ISO in UTC.
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y-%m-%dT%H:%M:%SZ").unwrap(), utc.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-        // sync/src/remote/s3.rs:149: x-amz-date; remote/mock.rs:227: an HTTP Date header.
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y%m%dT%H%M%SZ").unwrap(), utc.format("%Y%m%dT%H%M%SZ").to_string());
-        assert_eq!(dates::fmt_utc_ms(ms, "%a, %d %b %Y %H:%M:%S GMT").unwrap(), utc.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, LEDGER_MONTH_FOLDER).unwrap(), utc.format(LEDGER_MONTH_FOLDER).to_string(), "{ms}");
+        assert_eq!(dates::fmt_utc_ms(ms, ISO_UTC_SECONDS).unwrap(), utc.format(ISO_UTC_SECONDS).to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, S3_REQUEST_DATE).unwrap(), utc.format(S3_REQUEST_DATE).to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, HTTP_DATE).unwrap(), utc.format(HTTP_DATE).to_string());
         for off in offsets {
             let z = utc.with_timezone(&FixedOffset::east_opt(off).unwrap());
             let ours = dates::Timestamp::from_millisecond(ms)
                 .unwrap()
                 .to_zoned_datetime(dates::TimeZone::fixed(dates::Offset::from_seconds(off).unwrap()));
-            // plan/src/time.rs:74: time entries.
-            let entry = z.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
-            assert_eq!(dates::fmt_zoned(&ours, "%Y-%m-%dT%H:%M:%S%:z"), entry);
+            let entry = z.format(TIME_ENTRY).to_string();
+            assert_eq!(dates::fmt_zoned(&ours, TIME_ENTRY), entry);
             assert_eq!(dates::zoned_rfc3339(&entry).map(|b| b.timestamp().as_second()), Some(z.timestamp()), "{entry}");
-            // mcp/src/capture.rs:123: `captured:` (RFC 3339, seconds, `+00:00` style).
-            assert_eq!(dates::fmt_zoned(&ours, "%Y-%m-%dT%H:%M:%S%:z"), z.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
-            // vault/src/storage.rs:352: trash stamps, local.
-            assert_eq!(dates::fmt_zoned(&ours, "%Y%m%d-%H%M%S"), z.format("%Y%m%d-%H%M%S").to_string());
-            // sync/src/remote/net.rs:274 (the skew test): RFC 2822.
+            assert_eq!(dates::fmt_zoned(&ours, TIME_ENTRY), z.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
+            assert_eq!(dates::fmt_zoned(&ours, TRASH_STAMP), z.format(TRASH_STAMP).to_string());
             assert_eq!(dates::rfc2822(ours.datetime(), off), Some(z.to_rfc2822()));
-            // plan/src/reminders.rs:29 and app/src/remind_bg.rs:99: reminder keys and the fired log.
             let naive = z.naive_local();
-            let key = naive.format("%Y-%m-%d %H:%M").to_string();
-            assert_eq!(dates::fmt_naive(ours.datetime(), "%Y-%m-%d %H:%M"), key);
-            assert_eq!(dates::parse_datetime(&key, "%Y-%m-%d %H:%M").map(dates::DateTime::date), Ok(jdate(naive.date())));
-            // plan/src/recur.rs:391: UNTIL; the task date fields (plan/src/tasks.rs:46).
-            for pattern in ["%Y%m%d", "%Y-%m-%d"] {
+            let key = naive.format(REMINDER_KEY).to_string();
+            assert_eq!(dates::fmt_naive(ours.datetime(), REMINDER_KEY), key);
+            assert_eq!(dates::parse_datetime(&key, REMINDER_KEY).map(dates::DateTime::date), Ok(jdate(naive.date())));
+            for pattern in [RECURRENCE_END, TASK_DATE] {
                 let text = naive.date().format(pattern).to_string();
                 assert_eq!(dates::fmt_date(ours.date(), pattern), text);
                 assert_eq!(dates::parse_date(&text, pattern), Ok(jdate(naive.date())));

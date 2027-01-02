@@ -1,67 +1,58 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The recovery-key codec: a 32-byte key in a form people can write down.
-//!
-//! 52 Crockford base32 characters (no I, L, O or U, so it's hard to
-//! misread) and a 4-character checksum (the first bytes of the key's
-//! SHA-256), in groups of four joined by `-`. Sync's vault key
-//! (`quire_sync::RecoveryKey`) and locked folders (`quire_vault::lock`)
-//! write the same format. It is persisted on paper: never change it.
-//!
-//! The codec only: the callers keep the key in their own wiped types.
 
 use sha2::{Digest as _, Sha256};
 
-/// Crockford base32.
-const B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-fn checksum(key: &[u8; 32]) -> [u8; 4] {
+const KEY_CHARS: usize = 52;
+const CHECKSUM_CHARS: usize = 4;
+const CHARS: usize = KEY_CHARS + CHECKSUM_CHARS;
+const GROUP_CHARS: usize = 4;
+
+fn checksum(key: &[u8; 32]) -> [u8; CHECKSUM_CHARS] {
     let d = Sha256::digest(key);
     [d[0], d[1], d[2], d[3]]
 }
 
-/// `key` as a recovery key (`XXXX-XXXX-…`, 69 characters).
 pub fn encode(key: &[u8; 32]) -> String {
     let mut bits: u64 = 0;
     let mut n = 0;
-    let mut chars = String::with_capacity(70);
+    let mut chars = String::with_capacity(CHARS);
     for &b in key {
         bits = (bits << 8) | u64::from(b);
         n += 8;
         while n >= 5 {
             n -= 5;
-            chars.push(char::from(B32[((bits >> n) & 31) as usize]));
+            chars.push(char::from(CROCKFORD_BASE32[((bits >> n) & 31) as usize]));
         }
     }
     if n > 0 {
-        chars.push(char::from(B32[((bits << (5 - n)) & 31) as usize]));
+        chars.push(char::from(CROCKFORD_BASE32[((bits << (5 - n)) & 31) as usize]));
     }
     let check = checksum(key);
     for c in check {
-        chars.push(char::from(B32[usize::from(c & 31)]));
+        chars.push(char::from(CROCKFORD_BASE32[usize::from(c & 31)]));
     }
-    let grouped: Vec<String> = chars.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+    let grouped: Vec<String> = chars.as_bytes().chunks(GROUP_CHARS).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
     grouped.join("-")
 }
 
-/// The key `text` stands for, or `None` if it isn't one or its checksum
-/// doesn't match. Lower case, spaces or no separators, `O` for `0` and
-/// `I`/`L` for `1` are all accepted.
 pub fn decode(text: &str) -> Option<[u8; 32]> {
-    let mut vals = Vec::with_capacity(56);
+    let mut vals = Vec::with_capacity(CHARS);
     for c in text.chars().filter(|c| !c.is_whitespace() && *c != '-') {
         let c = match c.to_ascii_uppercase() {
             'O' => '0',
             'I' | 'L' => '1',
             c => c,
         };
-        let v = B32.iter().position(|&b| char::from(b) == c)?;
+        let v = CROCKFORD_BASE32.iter().position(|&b| char::from(b) == c)?;
         vals.push(v as u64);
     }
-    if vals.len() != 56 {
+    if vals.len() != CHARS {
         return None;
     }
-    let (data, check) = vals.split_at(52);
+    let (data, check) = vals.split_at(KEY_CHARS);
     let mut out = Vec::with_capacity(33);
     let mut bits: u64 = 0;
     let mut n = 0;
@@ -85,10 +76,8 @@ pub fn decode(text: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
-    /// The 0.12 vector of `quire-sync`'s `format_v1_vectors`: the format
-    /// is the same after the move.
     #[test]
-    fn the_format_is_pinned() {
+    fn the_format_people_wrote_on_paper_never_changes() {
         assert_eq!(encode(&[42; 32]), "58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N0-ME2E");
         assert_eq!(decode("58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N0-ME2E"), Some([42; 32]));
     }

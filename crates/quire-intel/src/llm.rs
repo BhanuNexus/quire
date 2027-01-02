@@ -1,13 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Optional generative assistance behind ports.
-//!
-//! [`LocalModel`] answers what it can (summaries) deterministically, with no
-//! network. The `remote-llm` feature (on in both apps, through quire-app)
-//! adds [`AnthropicModel`] (the Messages API) and [`OpenAiCompatible`] (any
-//! `/v1/chat/completions` server). Both are [`ChatModel`](crate::chat::ChatModel)s
-//! with tools and streaming (`docs/design/0.9.md` §D.4), and [`LanguageModel`]s for the
-//! one-shot assist features, built on the same streaming call.
 
 use std::sync::Arc;
 
@@ -18,16 +10,11 @@ pub mod sse;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assist {
     Summarize,
-    Rewrite {
-        tone: String,
-    },
+    Rewrite { tone: String },
     FixGrammar,
     Continue,
     Outline,
-    /// Answer a question using the provided notes as context.
-    Ask {
-        question: String,
-    },
+    Ask { question: String },
 }
 
 impl Assist {
@@ -62,11 +49,9 @@ pub enum LlmError {
     Cancelled,
 }
 
-/// Strategy port for text generation.
 pub trait LanguageModel: Send + Sync {
     fn name(&self) -> &str;
     fn complete(&self, task: &Assist, req: &LlmRequest) -> Result<String, LlmError>;
-    /// Deterministic offline provider (no generation).
     fn is_offline(&self) -> bool {
         false
     }
@@ -75,7 +60,6 @@ pub trait LanguageModel: Send + Sync {
 const SYSTEM: &str = "You are a writing assistant inside a Markdown notes app. \
 Reply with Markdown only, no preamble. Preserve the author's voice, [[wikilinks]] and #tags.";
 
-/// Build the prompt for a task over `text` (the selection or note).
 pub fn build_request(task: &Assist, text: &str) -> LlmRequest {
     let instruction = match task {
         Assist::Summarize => "Summarize this note in 3–5 bullet points.".to_string(),
@@ -88,7 +72,6 @@ pub fn build_request(task: &Assist, text: &str) -> LlmRequest {
     LlmRequest { system: SYSTEM.into(), prompt: format!("{instruction}\n\n<text>\n{text}\n</text>"), max_tokens: 1024 }
 }
 
-/// Offline provider: deterministic, instant, limited.
 #[derive(Debug, Default, Clone)]
 pub struct LocalModel;
 
@@ -117,7 +100,6 @@ impl LanguageModel for LocalModel {
     }
 }
 
-/// Run a request on a background thread; poll the receiver from the UI.
 pub fn spawn(model: Arc<dyn LanguageModel>, task: Assist, req: LlmRequest) -> Receiver<Result<String, LlmError>> {
     let (tx, rx) = bounded(1);
     std::thread::Builder::new()
@@ -147,26 +129,25 @@ mod remote {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProviderKind {
         Anthropic,
-        /// Any `/v1/chat/completions` server: `OpenAI`, Ollama, LM Studio, llama.cpp, vLLM…
         OpenAiCompatible,
     }
 
     use quire_base::net::{Redirects, Timeouts};
 
-    /// The operating system's certificate store is trusted (company proxies
-    /// and self-signed local servers the user has trusted work as in a
-    /// browser), and the client names itself `Quire/<version> (+llm)`.
+    const GIVE_UP_ON_A_QUIET_SERVER: Duration = Duration::from_mins(1);
+    const MAX_REPLY_BYTES: u64 = 64 * 1024 * 1024;
+    const REQUEST_ADAPTATIONS: usize = 3;
+    const BOUNDARY_SALT: u64 = 0x5157_4952_4551_5549;
+
     fn agent(timeout: Duration) -> ureq::Agent {
         quire_base::net::agent("llm", Timeouts::total(timeout), Redirects::Follow(10))
     }
 
-    /// For streamed replies: no overall limit (a long answer is fine), but a
-    /// server that goes quiet for a minute is given up on.
-    fn stream_agent() -> ureq::Agent {
+    fn agent_for_long_replies() -> ureq::Agent {
         let timeouts = Timeouts {
             connect: Some(Duration::from_secs(15)),
             reply: Some(Duration::from_mins(3)),
-            per_read: Some(Duration::from_mins(1)),
+            per_read: Some(GIVE_UP_ON_A_QUIET_SERVER),
             total: None,
         };
         quire_base::net::agent("llm", timeouts, Redirects::Follow(10))
@@ -177,8 +158,6 @@ mod remote {
         LlmError::Request(format!("HTTP {status}: {msg}"))
     }
 
-    /// An error sent inside a reply that had already started (an SSE `error`
-    /// event: Anthropic's `overloaded_error`, a server's `{"error": …}`).
     fn err_in_stream(body: &Value) -> LlmError {
         let msg = body["error"]["message"].as_str().or_else(|| body["error"].as_str()).unwrap_or("request failed");
         match body["error"]["type"].as_str() {
@@ -187,12 +166,7 @@ mod remote {
         }
     }
 
-    /// A rejected request (`HTTP 400`) that names a parameter the provider
-    /// no longer takes, retried once without it: newer models refuse
-    /// sampling parameters (`temperature`), and `OpenAI`'s newer models want
-    /// `max_completion_tokens` for `max_tokens`. `None` when `message` isn't
-    /// such a rejection, or the body has nothing to change.
-    fn adapt_body(body: &Value, message: &str) -> Option<Value> {
+    fn without_refused_parameter(body: &Value, message: &str) -> Option<Value> {
         if !message.starts_with("HTTP 400") {
             return None;
         }
@@ -210,14 +184,11 @@ mod remote {
         None
     }
 
-    /// `attempt` with `body`, and again with the body [`adapt_body`] makes
-    /// of it when the provider refuses a parameter (nothing was streamed
-    /// yet, a 400 comes before the reply starts).
-    fn with_adapted_body(body: Value, mut attempt: impl FnMut(&Value) -> Result<(), LlmError>) -> Result<(), LlmError> {
+    fn retry_without_refused_parameters(body: Value, mut attempt: impl FnMut(&Value) -> Result<(), LlmError>) -> Result<(), LlmError> {
         let mut body = body;
-        for _ in 0..3 {
+        for _ in 0..REQUEST_ADAPTATIONS {
             match attempt(&body) {
-                Err(LlmError::Request(m)) => match adapt_body(&body, &m) {
+                Err(LlmError::Request(m)) => match without_refused_parameter(&body, &m) {
                     Some(next) => body = next,
                     None => return Err(LlmError::Request(m)),
                 },
@@ -227,8 +198,6 @@ mod remote {
         attempt(&body)
     }
 
-    /// A `multipart/form-data` body with the fields
-    /// `/v1/audio/transcriptions` takes.
     pub(crate) fn multipart(boundary: &str, model: &str, audio: &[u8], file_name: &str, language: &str) -> Vec<u8> {
         let mut b = Vec::with_capacity(audio.len() + 512);
         let mut field = |name: &str, value: &str| {
@@ -239,10 +208,10 @@ mod remote {
         if !language.is_empty() {
             field("language", language);
         }
-        let safe: String = file_name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | '\\')).collect();
+        let header_safe_name: String = file_name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | '\\')).collect();
         b.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: audio/wav\r\n\r\n"
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{header_safe_name}\"\r\nContent-Type: audio/wav\r\n\r\n"
             )
             .as_bytes(),
         );
@@ -255,9 +224,6 @@ mod remote {
         base.trim_end_matches('/').trim_end_matches("/v1")
     }
 
-    /// Send a request and stream its reply: SSE events to `on_event`, or
-    /// (for servers that ignore `stream: true`) the whole JSON body to `on_json`.
-    /// One piece of a reply: an SSE event, or a whole JSON body.
     enum Body<'a> {
         Event(&'a SseEvent),
         Json(&'a Value),
@@ -275,7 +241,7 @@ mod remote {
         let resp = req.send_json(body).map_err(|e| LlmError::Request(e.to_string()))?;
         let status = resp.status().as_u16();
         let sse = resp.body().mime_type().is_some_and(|m| m.eq_ignore_ascii_case("text/event-stream"));
-        let reader = resp.into_body().into_with_config().limit(64 * 1024 * 1024).reader();
+        let reader = resp.into_body().into_with_config().limit(MAX_REPLY_BYTES).reader();
         if status >= 400 || !sse {
             let text = std::io::read_to_string(reader).map_err(|e| LlmError::Request(e.to_string()))?;
             let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text.trim() } }));
@@ -301,15 +267,14 @@ mod remote {
         }
     }
 
-    /// Partial tool calls, assembled from streamed pieces.
     #[derive(Default)]
-    struct ToolAcc {
+    struct PartialToolCall {
         id: String,
         name: String,
         json: String,
     }
 
-    impl ToolAcc {
+    impl PartialToolCall {
         fn finish(self) -> ChatEvent {
             let input = if self.json.trim().is_empty() {
                 json!({})
@@ -320,9 +285,6 @@ mod remote {
         }
     }
 
-    // ------------------------------------------------------------------ Anthropic
-
-    /// Anthropic Messages API provider.
     #[derive(Clone)]
     pub struct AnthropicModel {
         api_key: String,
@@ -330,7 +292,6 @@ mod remote {
         pub base_url: String,
     }
 
-    /// Without the API key.
     impl std::fmt::Debug for AnthropicModel {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("AnthropicModel").field("model", &self.model).field("base_url", &self.base_url).finish_non_exhaustive()
@@ -356,7 +317,6 @@ mod remote {
             self
         }
 
-        /// The Messages API body for `req` (streamed).
         pub fn body(&self, req: &ChatRequest) -> Value {
             let mut system = req.system.clone();
             if req.json {
@@ -387,9 +347,6 @@ mod remote {
         }
     }
 
-    /// Messages in the Messages API shape: system messages go to `system`
-    /// (the caller's), tool results are user turns, and turns of the same
-    /// role are merged (the API wants them alternating).
     fn anthropic_messages(messages: &[ChatMessage]) -> Vec<Value> {
         let mut out: Vec<(String, Vec<Value>)> = Vec::new();
         for m in messages {
@@ -424,10 +381,8 @@ mod remote {
     fn anthropic_stop(s: &str) -> StopReason {
         match s {
             "tool_use" => StopReason::ToolUse,
-            // The reply was cut off by length: by `max_tokens`, or by the model's context window.
             "max_tokens" | "model_context_window_exceeded" => StopReason::MaxTokens,
             "stop_sequence" => StopReason::StopSequence,
-            // `end_turn`, and `pause_turn` (a server tool's turn that Quire doesn't use).
             _ => StopReason::EndTurn,
         }
     }
@@ -450,13 +405,13 @@ mod remote {
         }
 
         fn chat(&self, req: &ChatRequest, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            with_adapted_body(self.body(req), |body| self.chat_once(body, cancel, sink))
+            retry_without_refused_parameters(self.body(req), |body| self.chat_once(body, cancel, sink))
         }
     }
 
     impl AnthropicModel {
         fn chat_once(&self, body: &Value, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            let http = stream_agent()
+            let http = agent_for_long_replies()
                 .post(format!("{}/v1/messages", trim(&self.base_url)))
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -465,7 +420,7 @@ mod remote {
             let mut usage = Usage::default();
             let mut stop = StopReason::EndTurn;
             let mut refused = false;
-            let mut tools: BTreeMap<u64, ToolAcc> = BTreeMap::new();
+            let mut tools: BTreeMap<u64, PartialToolCall> = BTreeMap::new();
             let mut done = false;
             stream(http, body, cancel, &mut |piece| match piece {
                 Body::Event(ev) => {
@@ -482,7 +437,7 @@ mod remote {
                                 let idx = v["index"].as_u64().unwrap_or(0);
                                 tools.insert(
                                     idx,
-                                    ToolAcc {
+                                    PartialToolCall {
                                         id: b["id"].as_str().unwrap_or_default().into(),
                                         name: b["name"].as_str().unwrap_or_default().into(),
                                         json: String::new(),
@@ -535,7 +490,6 @@ mod remote {
                     Ok(true)
                 }
                 Body::Json(v) => {
-                    // A server that answered without streaming.
                     for b in v["content"].as_array().into_iter().flatten() {
                         match b["type"].as_str() {
                             Some("text") => sink(ChatEvent::Text { text: b["text"].as_str().unwrap_or_default().into() }),
@@ -579,25 +533,19 @@ mod remote {
         }
     }
 
-    /// One-shot completion over the streaming chat call.
     fn complete_via_chat(model: &dyn ChatModel, req: &LlmRequest) -> Result<String, LlmError> {
         let (text, _) = chat_text(model, &ChatRequest::simple(req.system.clone(), req.prompt.clone(), req.max_tokens), &CancelFlag::new())?;
         if text.trim().is_empty() { Err(LlmError::Request("the model sent an empty reply".into())) } else { Ok(text) }
     }
 
-    // ------------------------------------------------------------------ OpenAI-compatible
-
-    /// OpenAI-compatible chat completions provider (local or cloud).
     #[derive(Clone)]
     pub struct OpenAiCompatible {
         api_key: Option<String>,
         pub model: String,
         pub base_url: String,
-        /// Where it runs, for the UI ("this computer" for localhost servers).
         locality: Locality,
     }
 
-    /// Without the API key.
     impl std::fmt::Debug for OpenAiCompatible {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("OpenAiCompatible")
@@ -609,7 +557,6 @@ mod remote {
     }
 
     impl OpenAiCompatible {
-        /// `base_url` like `http://localhost:11434` (Ollama) or `https://api.openai.com`.
         pub fn new(base_url: impl Into<String>, model: impl Into<String>, api_key: Option<String>) -> Self {
             let base_url: String = base_url.into();
             let locality = if is_loopback_url(&base_url) { Locality::LocalServer } else { Locality::Cloud };
@@ -631,7 +578,6 @@ mod remote {
             if status >= 400 { Err(err_from(status, &v)) } else { Ok(v) }
         }
 
-        /// Embeddings for a batch of texts via `/v1/embeddings`.
         pub fn embed(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
             let v = self.post("embeddings", &json!({ "model": model, "input": texts }), Duration::from_mins(2))?;
             let data = v["data"].as_array().ok_or_else(|| LlmError::Request(format!("unexpected response: {v}")))?;
@@ -650,11 +596,8 @@ mod remote {
             Ok(out)
         }
 
-        /// Speech to text through `/v1/audio/transcriptions` (`OpenAI`, and the
-        /// servers that copy it). Sends `audio` (a WAV file's bytes) as
-        /// multipart form data; `language` is a code or empty.
         pub fn transcribe(&self, model: &str, audio: &[u8], file_name: &str, language: &str) -> Result<String, LlmError> {
-            let boundary = format!("quire-{:016x}", audio.len() as u64 ^ 0x5157_4952_4551_5549);
+            let boundary = format!("quire-{:016x}", audio.len() as u64 ^ BOUNDARY_SALT);
             let body = multipart(&boundary, model, audio, file_name, language);
             let mut req = agent(Duration::from_mins(10))
                 .post(format!("{}/v1/audio/transcriptions", trim(&self.base_url)))
@@ -672,7 +615,6 @@ mod remote {
             v["text"].as_str().map(|t| t.trim().to_string()).ok_or_else(|| LlmError::Request(format!("unexpected response: {v}")))
         }
 
-        /// The chat completions body for `req` (streamed).
         pub fn body(&self, req: &ChatRequest) -> Value {
             let mut messages = Vec::new();
             if !req.system.is_empty() {
@@ -713,8 +655,6 @@ mod remote {
         host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
     }
 
-    /// Messages in the chat completions shape: tool calls on assistant
-    /// messages, one `tool` message per result.
     fn openai_messages(messages: &[ChatMessage]) -> Vec<Value> {
         let mut out = Vec::new();
         for m in messages {
@@ -778,16 +718,16 @@ mod remote {
         }
 
         fn chat(&self, req: &ChatRequest, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            with_adapted_body(self.body(req), |body| self.chat_once(body, cancel, sink))
+            retry_without_refused_parameters(self.body(req), |body| self.chat_once(body, cancel, sink))
         }
     }
 
     impl OpenAiCompatible {
         fn chat_once(&self, body: &Value, cancel: &CancelFlag, sink: &mut dyn FnMut(ChatEvent)) -> Result<(), LlmError> {
-            let http = self.request("chat/completions", &stream_agent()).header("accept", "text/event-stream");
+            let http = self.request("chat/completions", &agent_for_long_replies()).header("accept", "text/event-stream");
             let mut usage = Usage::default();
             let mut stop = StopReason::EndTurn;
-            let mut tools: BTreeMap<u64, ToolAcc> = BTreeMap::new();
+            let mut tools: BTreeMap<u64, PartialToolCall> = BTreeMap::new();
             let mut saw_any = false;
             stream(http, body, cancel, &mut |piece| match piece {
                 Body::Event(ev) => {
@@ -834,7 +774,7 @@ mod remote {
                     for (i, call) in msg["tool_calls"].as_array().into_iter().flatten().enumerate() {
                         tools.insert(
                             i as u64,
-                            ToolAcc {
+                            PartialToolCall {
                                 id: call["id"].as_str().unwrap_or_default().into(),
                                 name: call["function"]["name"].as_str().unwrap_or_default().into(),
                                 json: call["function"]["arguments"]
@@ -852,15 +792,15 @@ mod remote {
             if !saw_any {
                 return Err(LlmError::Request("the server sent no reply".into()));
             }
-            let called = !tools.is_empty();
+            let called_tools = !tools.is_empty();
             for (n, mut acc) in std::mem::take(&mut tools) {
                 if acc.id.is_empty() {
                     acc.id = format!("call_{n}");
                 }
                 sink(acc.finish());
             }
-            // Some servers say "stop" even after calling tools.
-            if called && stop == StopReason::EndTurn {
+            let said_stop_after_calling_tools = called_tools && stop == StopReason::EndTurn;
+            if said_stop_after_calling_tools {
                 stop = StopReason::ToolUse;
             }
             sink(ChatEvent::Done { stop, usage });
@@ -878,7 +818,6 @@ mod remote {
         }
     }
 
-    /// Check a provider is reachable and the key works. Returns a short description.
     pub fn probe(kind: ProviderKind, base_url: &str, api_key: Option<&str>) -> Result<String, LlmError> {
         let base = trim(base_url);
         let mut req = agent(Duration::from_secs(8)).get(format!("{base}/v1/models"));
@@ -915,6 +854,13 @@ mod remote {
         use super::*;
 
         #[test]
+        fn debug_output_leaves_out_the_api_key() {
+            let anthropic = format!("{:?}", AnthropicModel::new("sk-secret", "m"));
+            let openai = format!("{:?}", OpenAiCompatible::new("http://localhost:11434", "m", Some("sk-secret".into())));
+            assert!(!anthropic.contains("sk-secret") && !openai.contains("sk-secret"), "{anthropic} {openai}");
+        }
+
+        #[test]
         fn loopback_servers_are_local() {
             assert!(is_loopback_url("http://localhost:11434"));
             assert!(is_loopback_url("http://127.0.0.1:1234/v1"));
@@ -924,7 +870,7 @@ mod remote {
         }
 
         #[test]
-        fn anthropic_turns_alternate_and_carry_tool_blocks() {
+        fn anthropic_wants_alternating_turns_so_same_role_ones_are_merged() {
             let msgs = vec![
                 ChatMessage::user("find ropes"),
                 ChatMessage {

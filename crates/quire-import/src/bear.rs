@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Bear: `.bear2bk` backups and `TextBundle` folders.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +26,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             plan.warnings.push(format!("{bundle}: no text file"));
             continue;
         };
-        // Assets get vault-unique names; links are rewritten to embeds.
         let mut assets = HashMap::new();
         let prefix = format!("{bundle}/assets/");
         for (path, bytes) in tree.iter().filter(|(p, _)| p.starts_with(&prefix)) {
@@ -40,7 +38,7 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
             let target = assets.get(l.dest.trim_start_matches("./"))?;
             Some(if l.image { format!("![[{target}]]") } else { format!("[[{target}|{}]]", l.text) })
         });
-        let body = normalize_tags(&body);
+        let body = hyphenate_multi_word_tags(&body);
         let bundle_name = file_name(&bundle).trim_end_matches(".textbundle");
         let title = body
             .lines()
@@ -63,8 +61,6 @@ pub(crate) fn plan(tree: &Tree) -> ImportPlan {
     plan
 }
 
-/// The note's text, with its creation and modification dates from the
-/// bundle's `info.json` (Bear writes them under `net.shinyfrog.bear`) as front matter.
 fn front_matter_with_dates(tree: &Tree, bundle: &str, body: String) -> String {
     let Some(info) = tree.text(&format!("{bundle}/info.json")) else { return body };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&info) else { return body };
@@ -77,16 +73,14 @@ fn front_matter_with_dates(tree: &Tree, bundle: &str, body: String) -> String {
     if let Some(m) = get("modificationDate") {
         fields.push(("updated".to_string(), Field::One(iso(m))));
     }
-    // A note that already has front matter keeps it as it is.
-    if fields.is_empty() || body.starts_with("---\n") {
+    let has_front_matter = body.starts_with("---\n");
+    if fields.is_empty() || has_front_matter {
         return body;
     }
     format!("{}{body}", front_matter(&fields))
 }
 
-/// Bear's `#multi word tag#` → `#multi-word-tag`. Single-word and nested
-/// tags (`#work/q4`) are already valid Quire tags.
-pub(crate) fn normalize_tags(src: &str) -> String {
+pub(crate) fn hyphenate_multi_word_tags(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut in_fence = false;
     for line in src.split_inclusive('\n') {
@@ -101,21 +95,21 @@ pub(crate) fn normalize_tags(src: &str) -> String {
         let mut i = 0;
         while i < chars.len() {
             let at_boundary = i == 0 || chars[i - 1].is_whitespace();
-            if chars[i] == '#' && at_boundary && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '#') {
-                // Look for a closing '#' preceded by non-space and followed by
-                // a boundary, with at least one space inside.
-                if let Some(close) = (i + 2..chars.len()).find(|&j| {
+            if chars[i] == '#'
+                && at_boundary
+                && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '#')
+                && let Some(close) = (i + 2..chars.len()).find(|&j| {
                     chars[j] == '#'
                         && !chars[j - 1].is_whitespace()
                         && chars.get(j + 1).is_none_or(|c| c.is_whitespace() || ",.;:!?)".contains(*c))
-                }) {
-                    let inner: String = chars[i + 1..close].iter().collect();
-                    if inner.contains(' ') && !inner.contains('#') {
-                        out.push('#');
-                        out.push_str(&inner.split_whitespace().collect::<Vec<_>>().join("-"));
-                        i = close + 1;
-                        continue;
-                    }
+                })
+            {
+                let inner: String = chars[i + 1..close].iter().collect();
+                if inner.contains(' ') && !inner.contains('#') {
+                    out.push('#');
+                    out.push_str(&inner.split_whitespace().collect::<Vec<_>>().join("-"));
+                    i = close + 1;
+                    continue;
                 }
             }
             out.push(chars[i]);
@@ -147,8 +141,8 @@ mod tests {
 
     #[test]
     fn tag_edge_cases() {
-        assert_eq!(normalize_tags("# Heading\n#a and #b\n"), "# Heading\n#a and #b\n");
-        assert_eq!(normalize_tags("x #big idea#, y"), "x #big-idea, y");
-        assert_eq!(normalize_tags("```\n#not a tag#\n```\n"), "```\n#not a tag#\n```\n");
+        assert_eq!(hyphenate_multi_word_tags("# Heading\n#a and #b\n"), "# Heading\n#a and #b\n");
+        assert_eq!(hyphenate_multi_word_tags("x #big idea#, y"), "x #big-idea, y");
+        assert_eq!(hyphenate_multi_word_tags("```\n#not a tag#\n```\n"), "```\n#not a tag#\n```\n");
     }
 }

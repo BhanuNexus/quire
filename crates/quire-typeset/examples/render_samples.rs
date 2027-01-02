@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Writes a sample PDF and a few SVGs for eyeballing the output:
-//!
-//! ```text
-//! cargo run -p quire-typeset --example render_samples -- <output-dir>
-//! ```
 #![expect(clippy::print_stdout, reason = "an example run by hand: it prints what it wrote")]
 #![expect(clippy::disallowed_methods, reason = "a developer example writes its sample files directly")]
 

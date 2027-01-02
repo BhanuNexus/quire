@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -17,21 +16,13 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 htmd.workspace = true
 base64 = "0.23"
 md5 = "0.8"
-# URL capture (`web`, WS-B): fetch, Readability extraction, charset decoding.
 ureq.workspace = true
 dom_smoothie.workspace = true
-# The HTML tokenizer htmd and dom_smoothie parse with: the cost guard reads
-# a page as the parser will.
 html5ever.workspace = true
-# Captured Markdown is checked as the note renderer parses it.
 pulldown-cmark.workspace = true
 encoding_rs.workspace = true
-# Captured images are decoded before they are kept (PNG, JPEG, GIF, WebP).
 image.workspace = true
-# WS-E: Obsidian Bases (.base YAML)
 yaml-rust2.workspace = true
-# 0.10: dates in Bases formulas
-# 0.12: Roam, Keep and Day One exports are JSON (already in the tree).
 serde_json.workspace = true
 
 [dev-dependencies]

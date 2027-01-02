@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The pages. [`handle`] routes a request: assets and sign-in are open,
-//! everything else needs a session, and anything that changes something
-//! needs a form from this server (its `Origin`) with the session's CSRF
-//! token.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -18,10 +14,11 @@ use crate::edit::{self, Saved};
 use crate::html::{self, Frame, csrf_field, esc};
 use crate::paths::Guard;
 use crate::render::{self, file_href, note_href};
-use crate::{Req, Res, Web, encode_query, url_path};
+use crate::{HierarchyPage, Req, Res, Web, encode_query, url_path};
 
-/// The sign-in form's double-submit cookie.
 const LOGIN_COOKIE: &str = "quire_login";
+const LIST_CACHE_MS: i64 = 3000;
+const MAX_SEARCH_RESULTS: usize = 50;
 
 pub(crate) fn handle(web: &Web, req: &Req) -> Res {
     let path = req.path.as_str();
@@ -54,16 +51,14 @@ pub(crate) fn handle(web: &Web, req: &Req) -> Res {
             let q: Vec<String> = req.query.iter().map(|(k, v)| format!("{}={}", encode_query(k), encode_query(v))).collect();
             format!("{path}?{}", q.join("&"))
         };
-        return Res::redirect(&format!("/login?next={}", encode_query(&next)));
+        return Res::see_other(&format!("/login?next={}", encode_query(&next)));
     };
-    if req.method == Method::POST {
-        // A form from one of this server's pages, in this session.
-        if !web.same_origin(&req.headers) || !auth::same(req.f("_csrf"), &session.csrf) {
-            return Res::html(
-                StatusCode::FORBIDDEN,
-                html::error_page("This form expired or came from another site. Reload the page and try again."),
-            );
-        }
+    let from_our_page_in_this_session = web.has_our_origin(&req.headers) && auth::same_in_constant_time(req.f("_csrf"), &session.csrf);
+    if req.method == Method::POST && !from_our_page_in_this_session {
+        return Res::html(
+            StatusCode::FORBIDDEN,
+            html::error_page("This form expired or came from another site. Reload the page and try again."),
+        );
     }
     let cx = Cx { web, req, session: &session };
     match (req.method == Method::POST, path) {
@@ -100,19 +95,15 @@ fn session(web: &Web, req: &Req) -> Option<Session> {
     web.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).check(&token, web.now(), web.cfg.limits, changed)
 }
 
-/// Only a path on this server (`/…`, not `//host`). Control characters
-/// and spaces are refused too: browsers drop a tab or newline from a URL,
-/// so `/\t/evil.example` would be read as `//evil.example`.
 fn safe_next(next: &str) -> &str {
-    let plain = !next.chars().any(|c| c.is_control() || c.is_whitespace());
-    if plain && next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') && !next.starts_with("/login") {
+    let nothing_a_browser_drops = !next.chars().any(|c| c.is_control() || c.is_whitespace());
+    if nothing_a_browser_drops && next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') && !next.starts_with("/login") {
         next
     } else {
         "/"
     }
 }
 
-/// On the sign-in page: Beta, and where the notes are readable.
 const BETA_NOTE: &str = "<p class=\"beta-note\"><span class=\"beta\">Beta</span> For self-hosters: this server keeps \
 a decrypted copy of your notes, so use it only on a machine you trust.</p>";
 
@@ -141,33 +132,31 @@ fn login_page(web: &Web, req: &Req, status: StatusCode, message: &str) -> Res {
     Res::html(status, html::plain("Sign in", &body)).with(header::SET_COOKIE, web.cookie(LOGIN_COOKIE, &token, 3600))
 }
 
-/// A sign-in try begun with `Limiter::begin`, ended when dropped (also if
-/// the check panics, so its slot is never lost); `.1` is whether the
-/// passphrase was right.
-struct Try<'a>(&'a Web, bool);
+struct Try<'a> {
+    web: &'a Web,
+    right: bool,
+}
 
 impl Drop for Try<'_> {
     fn drop(&mut self) {
-        self.0.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(self.0.now(), self.1);
+        self.web.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(self.web.now(), self.right);
     }
 }
 
 fn login(web: &Web, req: &Req) -> Res {
     let cookie = req.cookie(LOGIN_COOKIE).unwrap_or_default();
-    if !web.same_origin(&req.headers) || cookie.is_empty() || !auth::same(&cookie, req.f("_login")) {
+    if !web.has_our_origin(&req.headers) || cookie.is_empty() || !auth::same_in_constant_time(&cookie, req.f("_login")) {
         return login_page(web, req, StatusCode::FORBIDDEN, "The sign-in form expired. Try again.");
     }
-    // Checked and counted in one step, with at most a couple of checks
-    // running at once (0.10.1 security review #5).
     let began = web.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin(web.now());
     if let Err(wait) = began {
         let secs = (wait + 999) / 1000;
         return login_page(web, req, StatusCode::TOO_MANY_REQUESTS, &format!("Too many wrong tries. Wait {secs} s and try again."))
             .with(header::RETRY_AFTER, secs.to_string());
     }
-    let mut attempt = Try(web, false);
-    attempt.1 = web.cfg.login.verify(req.f("passphrase"));
-    let right = attempt.1;
+    let mut attempt = Try { web, right: false };
+    attempt.right = web.cfg.login.verify(req.f("passphrase"));
+    let right = attempt.right;
     drop(attempt);
     if !right {
         return login_page(web, req, StatusCode::UNAUTHORIZED, "That passphrase isn't right.");
@@ -175,7 +164,7 @@ fn login(web: &Web, req: &Req) -> Res {
     let Some((token, _)) = web.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).create(web.now()) else {
         return Res::html(StatusCode::INTERNAL_SERVER_ERROR, html::error_page("No randomness available."));
     };
-    Res::redirect(safe_next(req.f("next")))
+    Res::see_other(safe_next(req.f("next")))
         .with(header::SET_COOKIE, web.cookie(web.session_cookie(), &token, web.cfg.limits.max_ms / 1000))
         .with(header::SET_COOKIE, web.cookie(LOGIN_COOKIE, "", 0))
 }
@@ -184,17 +173,15 @@ fn logout(web: &Web, req: &Req) -> Res {
     if let Some(t) = req.cookie(web.session_cookie()) {
         web.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).end(&t);
     }
-    Res::redirect("/login").with(header::SET_COOKIE, web.cookie(web.session_cookie(), "", 0))
+    Res::see_other("/login").with(header::SET_COOKIE, web.cookie(web.session_cookie(), "", 0))
 }
 
-/// One request with a session.
 struct Cx<'a> {
     web: &'a Web,
     req: &'a Req,
     session: &'a Session,
 }
 
-/// Display name of a vault file: a note without `.md`.
 fn display_name(p: &str) -> &str {
     let name = p.rsplit('/').next().unwrap_or(p);
     name.strip_suffix(".md").unwrap_or(name)
@@ -217,11 +204,10 @@ impl Cx<'_> {
         self.web.guard.hidden()
     }
 
-    /// Every file the web may list, from a short-lived cache.
     fn files(&self) -> std::sync::Arc<Vec<NotePath>> {
         let now = self.web.now();
         let mut c = self.web.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fresh = c.as_ref().is_some_and(|(at, _)| now >= *at && now - at <= 3000);
+        let fresh = c.as_ref().is_some_and(|(at, _)| now >= *at && now - at <= LIST_CACHE_MS);
         if !fresh {
             let hidden = self.hidden();
             let list: Vec<NotePath> =
@@ -238,7 +224,6 @@ impl Cx<'_> {
             csrf: &self.session.csrf,
             tree: &tree,
             read_only: self.web.cfg.read_only,
-            // The search page has its own box.
             query: "",
             folder,
             hierarchy: self.has_hierarchy(),
@@ -246,14 +231,12 @@ impl Cx<'_> {
         Res::html(StatusCode::OK, html::page(&frame, main))
     }
 
-    /// Whether a note this reader may see has a hierarchy edge (for the
-    /// Hierarchy link), from a short-lived cache: hidden notes decide nothing.
     fn has_hierarchy(&self) -> bool {
         let now = self.web.now();
         let mut c = self.web.hierarchy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, v)) = *c
             && now >= at
-            && now - at <= 3000
+            && now - at <= LIST_CACHE_MS
         {
             return v;
         }
@@ -275,7 +258,6 @@ impl Cx<'_> {
         r
     }
 
-    /// The children of `folder`: subfolders, then files.
     fn children(&self, folder: &str) -> (Vec<String>, Vec<NotePath>) {
         let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
         let mut dirs = BTreeSet::new();
@@ -295,7 +277,6 @@ impl Cx<'_> {
         (dirs, files)
     }
 
-    /// The tree's list for `folder`, opening the folders on the way to `open`.
     fn tree_list(&self, folder: &str, open: &str, current: Option<&NotePath>) -> String {
         let (dirs, files) = self.children(folder);
         let mut out = String::from("<ul>");
@@ -465,7 +446,6 @@ impl Cx<'_> {
         let body = render::note(self.web, &ix, &hidden, &path, &src);
         let title = ix.get(&path).map_or_else(|| path.stem().to_string(), |r| r.title.clone());
         let listed = |q: &NotePath| Guard::listed(&hidden, q).then(|| note_href(q));
-        // `[links] trail = "off"` turns off both; `auto` looks only at notes this reader may see.
         let (trail, typed) = if quire_app::links_web::auto_on(&ix, &listed) {
             (quire_app::links_web::trail_html(&ix, &path, &listed), quire_app::links_web::typed_html(&ix, &path, &listed))
         } else {
@@ -518,25 +498,22 @@ impl Cx<'_> {
         out
     }
 
-    /// The hierarchy: notes with children and no parent, and what is below
-    /// them, for the notes this reader may see.
     fn hierarchy(&self) -> Res {
         let hidden = self.hidden();
         let index = self.web.cfg.server.index();
         let version = index.version();
         let cached = {
             let c = self.web.hierarchy_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            c.as_ref().filter(|(v, h, _)| *v == version && *h == hidden).map(|(_, _, t)| std::sync::Arc::clone(t))
+            c.as_ref().filter(|p| p.index_version == version && p.hidden == hidden).map(|p| std::sync::Arc::clone(&p.html))
         };
         let tree = cached.unwrap_or_else(|| {
             let listed = |q: &NotePath| Guard::listed(&hidden, q).then(|| note_href(q));
             let ix = index.read();
-            // The version the tree is made from: a batch applied since `version` was read has a newer one.
-            let version = index.version();
+            let version_being_read = index.version();
             let tree = std::sync::Arc::new(quire_app::links_web::hierarchy_html(&ix, &listed));
             drop(ix);
             *self.web.hierarchy_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((version, hidden.clone(), std::sync::Arc::clone(&tree)));
+                Some(HierarchyPage { index_version: version_being_read, hidden: hidden.clone(), html: std::sync::Arc::clone(&tree) });
             tree
         });
         let body = if tree.is_empty() {
@@ -551,7 +528,7 @@ impl Cx<'_> {
     fn file(&self, raw: &str) -> Res {
         let Ok(path) = self.web.guard.check(raw) else { return self.not_found() };
         if path.is_markdown() && self.req.q("download").is_empty() {
-            return Res::redirect(&note_href(&path));
+            return Res::see_other(&note_href(&path));
         }
         let Ok(bytes) = self.web.guard.vault().storage().read_bytes(&path) else { return self.not_found() };
         let lower = path.as_str().to_lowercase();
@@ -590,9 +567,8 @@ impl Cx<'_> {
             ],
             body: bytes,
         };
-        // A file from the vault never runs as a page of this site: anything
-        // but a PDF (which the browser's viewer needs) is sandboxed.
-        if ext != "pdf" {
+        let browsers_viewer_needs_no_sandbox = ext == "pdf";
+        if !browsers_viewer_needs_no_sandbox {
             r = r.with(
                 header::CONTENT_SECURITY_POLICY,
                 "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'",
@@ -612,13 +588,8 @@ impl Cx<'_> {
             return self.page("Search", "", None, &main);
         }
         let hidden = self.hidden();
-        // Only notes the web shows compete for the 50 places, with the full
-        // check (symlinks) for each.
         let shown = |p: &NotePath| Guard::listed(&hidden, p) && self.web.guard.check(p.as_str()).is_ok();
-        // The whole index's word statistics, not an agent's view: the web app's visitor is the
-        // person who owns the vault (signed in), who may see every note; `shown` only keeps
-        // what the web app does not show (hidden folders, links) out of the 50 places.
-        let hits = self.web.cfg.server.index().read().search_where(&q, 50, &shown);
+        let hits = self.web.cfg.server.index().read().search_where(&q, MAX_SEARCH_RESULTS, &shown);
         let _ = write!(
             main,
             "<p class=\"muted\" role=\"status\">{}</p><ol class=\"results\">",
@@ -677,19 +648,18 @@ impl Cx<'_> {
         let ix = self.web.cfg.server.index().read();
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for r in ix.records().filter(|r| Guard::listed(&hidden, &r.path)) {
-            let mut mine = BTreeSet::new();
+            let mut with_parent_tags = BTreeSet::new();
             for t in &r.tags {
-                // `a/b` counts for `a` too.
                 let mut acc = String::new();
                 for part in t.split('/') {
                     if !acc.is_empty() {
                         acc.push('/');
                     }
                     acc.push_str(part);
-                    mine.insert(acc.clone());
+                    with_parent_tags.insert(acc.clone());
                 }
             }
-            for t in mine {
+            for t in with_parent_tags {
                 counts.entry(t.to_lowercase()).or_insert_with(|| (t.clone(), 0)).1 += 1;
             }
         }
@@ -752,7 +722,6 @@ impl Cx<'_> {
         r
     }
 
-    /// A Markdown note the person may write: visible, `.md`.
     fn writable(&self, raw: &str) -> Option<NotePath> {
         self.web.guard.check(raw).ok().filter(NotePath::is_markdown)
     }
@@ -815,21 +784,20 @@ impl Cx<'_> {
         match self.req.f("action") {
             "preview" => {
                 let pv = self.preview_html(&path, &text);
-                // The editor keeps the version it started from.
-                let main = self.editor_keeping_base(&path, &text, &orig, Some(&pv));
+                let main = self.editor_keeping_the_start_version(&path, &text, &orig, Some(&pv));
                 return self.page(&title, path.folder(), Some(&path), &main);
             }
             "copy" => {
                 let today = quire_base::dates::today_ymd();
                 return match edit::save_copy(self.web, &path, &today, &text) {
-                    Ok(copy) => Res::redirect(&note_href(&copy)),
+                    Ok(copy) => Res::see_other(&note_href(&copy)),
                     Err(e) => self.failed(&e),
                 };
             }
             _ => {}
         }
         match edit::save(self.web, &path, self.req.f("base"), &orig, &text) {
-            Ok(Saved::Written | Saved::Unchanged) => Res::redirect(&note_href(&path)),
+            Ok(Saved::Written | Saved::Unchanged) => Res::see_other(&note_href(&path)),
             Ok(Saved::Conflict { current, merged }) => {
                 let main = self.conflict(&path, &text, &current, merged.as_deref());
                 let mut r = self.page(&title, path.folder(), Some(&path), &main);
@@ -840,8 +808,7 @@ impl Cx<'_> {
         }
     }
 
-    /// The editor with a given start version (a preview mid-edit).
-    fn editor_keeping_base(&self, path: &NotePath, text: &str, orig: &str, preview: Option<&str>) -> String {
+    fn editor_keeping_the_start_version(&self, path: &NotePath, text: &str, orig: &str, preview: Option<&str>) -> String {
         self.editor(path, text, orig, "", preview)
     }
 
@@ -958,7 +925,7 @@ Your changes and the other ones don't overlap, so both are combined below. Nothi
             return self.new_form("That name can't be used here.");
         }
         match edit::create(self.web, &folder, title) {
-            Ok(p) => Res::redirect(&format!("/edit/{}", url_path(p.as_str()))),
+            Ok(p) => Res::see_other(&format!("/edit/{}", url_path(p.as_str()))),
             Err(e) => self.new_form(&e),
         }
     }
@@ -1025,8 +992,6 @@ Your changes and the other ones don't overlap, so both are combined below. Nothi
         if let Err(e) = store.decide(&r.id, approve, quire_app::history_ops::now_ms()) {
             return self.page("Connect an app", "", None, &format!("<h1>Connect an app</h1><p>{}</p>", esc(&e)));
         }
-        // The browser that started signing in finishes it (it holds the
-        // request's secret); any other browser is told so.
-        Res::redirect(&format!("/oauth/authorize/wait?request={}", encode_query(&r.id)))
+        Res::see_other(&format!("/oauth/authorize/wait?request={}", encode_query(&r.id)))
     }
 }

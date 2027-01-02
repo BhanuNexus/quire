@@ -1,9 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! HTML rendering for export and preview.
-//!
-//! Obsidian extensions are rewritten into plain CommonMark/inline HTML before
-//! the `CommonMark` renderer runs, so the renderer itself stays standard.
 
 use pulldown_cmark::{CowStr, Event, Parser, Tag, TagEnd, html};
 use std::fmt::Write as _;
@@ -11,12 +7,10 @@ use std::fmt::Write as _;
 use crate::frontmatter;
 use crate::scan::{Inline, WikiLink, scan_inlines};
 
-/// Resolves a wikilink to an `href`. `None` marks it as unresolved.
 pub type Resolver<'a> = &'a dyn Fn(&WikiLink) -> Option<String>;
 
 pub use quire_base::enc::escape_html;
 
-/// Minimal percent-encoding for path segments in URLs.
 pub fn encode_url(s: &str) -> String {
     quire_base::enc::percent_encode(s, b"/")
 }
@@ -31,7 +25,6 @@ fn is_audio(target: &str) -> bool {
     [".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac"].iter().any(|e| t.ends_with(e))
 }
 
-/// Rewrite extension inlines with `f`, dropping front matter.
 fn rewrite(src: &str, mut f: impl FnMut(&Inline, &str) -> String) -> String {
     let body_start = frontmatter::parse(src).map_or(0, |fm| fm.range.end);
     let mut out = String::with_capacity(src.len() + 64);
@@ -49,7 +42,6 @@ fn rewrite(src: &str, mut f: impl FnMut(&Inline, &str) -> String) -> String {
     out
 }
 
-/// Render a note body to an HTML fragment.
 pub fn to_html(src: &str, resolve: Resolver<'_>) -> String {
     let src = &*crate::display_source(src);
     let prepared = rewrite(src, |inline, raw| match inline {
@@ -59,8 +51,6 @@ pub fn to_html(src: &str, resolve: Resolver<'_>) -> String {
                 Some(href) if link.embed && is_image(&link.target) => {
                     format!("<img src=\"{}\" alt=\"{label}\">", escape_html(&href))
                 }
-                // A voice note or other recording plays in place; the link
-                // inside is for browsers without audio.
                 Some(href) if link.embed && is_audio(&link.target) => {
                     let href = escape_html(&href);
                     format!("<audio controls preload=\"metadata\" src=\"{href}\"><a href=\"{href}\">{label}</a></audio>")
@@ -78,8 +68,6 @@ pub fn to_html(src: &str, resolve: Resolver<'_>) -> String {
     out
 }
 
-/// ` ^id` at the end of a paragraph becomes an anchor that `[[Note#^id]]` links
-/// to (`id="^id"`), instead of showing as text. Code and front matter are left alone.
 fn anchor_block_ids(src: &str) -> String {
     if !src.contains('^') {
         return src.to_string();
@@ -105,18 +93,20 @@ fn anchor_block_ids(src: &str) -> String {
     out
 }
 
-/// Block quotes that start with `[!type]` become callout boxes:
-/// `<div class="callout" data-callout="warning"><div class="callout-title">…</div><div class="callout-content">…</div></div>`.
+#[derive(PartialEq, Eq)]
+enum OpenQuote {
+    Callout,
+    Plain,
+}
+
 fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<Item = Event<'a>> {
     let events: Vec<Event<'a>> = events.collect();
     let mut out = Vec::with_capacity(events.len());
-    // For each open block quote: is it a callout?
-    let mut quotes: Vec<bool> = Vec::new();
+    let mut quotes: Vec<OpenQuote> = Vec::new();
     let mut i = 0;
     while i < events.len() {
         match &events[i] {
             Event::Start(Tag::BlockQuote(Some(gfm))) => {
-                // GitHub's `> [!NOTE]` on its own line: the parser already took the marker off.
                 let id = match gfm {
                     pulldown_cmark::BlockQuoteKind::Note => "note",
                     pulldown_cmark::BlockQuoteKind::Tip => "tip",
@@ -132,7 +122,7 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                 } else {
                     kind.label
                 };
-                quotes.push(true);
+                quotes.push(OpenQuote::Callout);
                 out.push(Event::Html(CowStr::from(format!(
                     "<div class=\"callout\" data-callout=\"{}\">\n<div class=\"callout-title\"><span class=\"callout-icon\">{}</span>{label}</div>\n<div class=\"callout-content\">\n",
                     kind.id,
@@ -140,7 +130,6 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                 ))));
             }
             Event::Start(Tag::BlockQuote(None)) => {
-                // The first line of the first paragraph: `[!type]± title`.
                 let first_para = matches!(events.get(i + 1), Some(Event::Start(Tag::Paragraph)));
                 let line_end = if first_para {
                     let mut j = i + 2;
@@ -160,31 +149,28 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                     })
                     .collect();
                 let line = format!("> {plain}");
-                // Formatting that runs past the first line can't become a title.
-                let depth = header.iter().fold(0_i32, |d, e| match e {
+                let unclosed_formatting = header.iter().fold(0_i32, |d, e| match e {
                     Event::Start(_) => d + 1,
                     Event::End(_) => d - 1,
                     _ => d,
                 });
-                if let Some(h) = crate::callout::parse_header(&line).filter(|_| depth == 0) {
-                    quotes.push(true);
+                if let Some(h) = crate::callout::parse_header(&line).filter(|_| unclosed_formatting == 0) {
+                    quotes.push(OpenQuote::Callout);
                     let fold_attr = match h.fold {
                         Some(true) => " data-callout-fold=\"+\"",
                         Some(false) => " data-callout-fold=\"-\"",
                         None => "",
                     };
-                    // The title keeps its formatting: drop the marker from the leading text.
-                    let mut skip = h.marker.end - 2;
+                    let mut marker_bytes_left = h.marker.end - "> ".len();
                     let mut title_events = Vec::new();
                     for e in header {
                         match e {
-                            // `plain` was built from text and code alike, so both use up the marker.
-                            Event::Text(t) | Event::Code(t) if skip > 0 => {
-                                let mut n = skip.min(t.len());
+                            Event::Text(t) | Event::Code(t) if marker_bytes_left > 0 => {
+                                let mut n = marker_bytes_left.min(t.len());
                                 while !t.is_char_boundary(n) {
                                     n += 1;
                                 }
-                                skip -= n.min(skip);
+                                marker_bytes_left -= n.min(marker_bytes_left);
                                 if let Some(rest) = t.get(n..).filter(|r| !r.is_empty()) {
                                     title_events.push(if matches!(e, Event::Code(_)) {
                                         Event::Code(CowStr::from(rest.to_string()))
@@ -207,7 +193,6 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                         escape_html(&h.kind.glyph.to_string()),
                         title.trim()
                     ))));
-                    // Keep the rest of that paragraph, if any.
                     let mut k = line_end;
                     if matches!(events.get(k), Some(Event::SoftBreak | Event::HardBreak)) {
                         k += 1;
@@ -220,11 +205,11 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
                     }
                     continue;
                 }
-                quotes.push(false);
+                quotes.push(OpenQuote::Plain);
                 out.push(events[i].clone());
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                if quotes.pop() == Some(true) {
+                if quotes.pop() == Some(OpenQuote::Callout) {
                     out.push(Event::Html(CowStr::from("</div>\n</div>\n")));
                 } else {
                     out.push(events[i].clone());
@@ -237,7 +222,6 @@ fn with_callouts<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<I
     out.into_iter()
 }
 
-/// CSS for callouts, shared by HTML export and published sites.
 pub const CALLOUT_CSS: &str = concat!(
     ".callout{--c:68,138,255;margin:1rem 0;padding:.7rem 1rem;border-left:3px solid rgb(var(--c));background:rgba(var(--c),.08);border-radius:6px}",
     ".callout-title{display:flex;gap:.5rem;align-items:center;font-weight:600;color:rgb(var(--c))}",
@@ -264,11 +248,6 @@ mark{background:var(--mark);color:inherit}.tag{color:var(--accent);font-size:.9e
 img{max-width:100%}li.task{list-style:none}
 "#;
 
-/// A standalone HTML document around a note's HTML (`body`).
-///
-/// [`to_html`] passes the note's own HTML through as written: clean it
-/// first (`quire_app::sanitize::note_html`), since the page is opened in
-/// a browser.
 pub fn html_document(title: &str, body: &str) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<style>{EXPORT_CSS}{CALLOUT_CSS}</style>\n</head>\n<body>\n<article>\n{body}</article>\n</body>\n</html>\n",
@@ -276,11 +255,8 @@ pub fn html_document(title: &str, body: &str) -> String {
     )
 }
 
-/// Scheme used for wikilinks in the in-app preview; the UI intercepts it.
 pub const NOTE_SCHEME: &str = "quire://note/";
 
-/// Markdown suitable for a plain `CommonMark` viewer: wikilinks become links
-/// with the [`NOTE_SCHEME`], image embeds become images, highlights become bold.
 pub fn for_preview(src: &str, resolve_embed: &dyn Fn(&str) -> Option<String>) -> String {
     let src = &*crate::display_source(src);
     let src = &*preview_callouts(src);
@@ -302,9 +278,6 @@ pub fn for_preview(src: &str, resolve_embed: &dyn Fn(&str) -> Option<String>) ->
     })
 }
 
-/// Callouts in the shape the preview's alert boxes expect: `> [!TYPE]` on its
-/// own line (canonical type, no fold sign), the title in bold on the next.
-/// Paragraph ids are dropped. Code blocks are left alone.
 fn preview_callouts(src: &str) -> std::borrow::Cow<'_, str> {
     if !src.contains("[!") && !src.contains('^') {
         return std::borrow::Cow::Borrowed(src);
@@ -326,7 +299,6 @@ fn preview_callouts(src: &str) -> std::borrow::Cow<'_, str> {
             let quotes = &body[..body[..h.marker.end].find("[!").unwrap_or(0)];
             let _ = writeln!(out, "{quotes}[!{}]", h.kind.id.to_uppercase());
             if !h.title.is_empty() {
-                // The title as its own bold paragraph, apart from the body.
                 let _ = writeln!(out, "{quotes}**{}**", h.title);
                 let _ = writeln!(out, "{}", quotes.trim_end());
             }
@@ -343,7 +315,6 @@ fn preview_callouts(src: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Decode a [`NOTE_SCHEME`] URL back to (target, heading).
 pub fn parse_note_url(url: &str) -> Option<(String, Option<String>)> {
     let rest = url.strip_prefix(NOTE_SCHEME)?;
     Some(crate::extract::internal_target(rest))
@@ -353,7 +324,6 @@ pub fn parse_note_url(url: &str) -> Option<(String, Option<String>)> {
 mod tests {
     use super::*;
 
-    /// The two line walks as they were before the range cursor, the oracle for the new ones.
     mod old {
         use super::super::*;
 
@@ -401,7 +371,6 @@ mod tests {
                     let quotes = &body[..body[..h.marker.end].find("[!").unwrap_or(0)];
                     let _ = writeln!(out, "{quotes}[!{}]", h.kind.id.to_uppercase());
                     if !h.title.is_empty() {
-                        // The title as its own bold paragraph, apart from the body.
                         let _ = writeln!(out, "{quotes}**{}**", h.title);
                         let _ = writeln!(out, "{}", quotes.trim_end());
                     }
@@ -474,25 +443,20 @@ mod tests {
         assert!(html.contains("<p>Body text</p>"), "{html}");
         assert!(html.contains("<blockquote>"), "plain quotes stay quotes: {html}");
         assert!(!html.contains("[!warning]"), "{html}");
-        // GitHub-style alert, alias, fold sign and empty title.
         let html = to_html("> [!NOTE]\n> Hi\n\n> [!tldr]-\n> Short\n", &none);
         assert!(html.contains("data-callout=\"note\""), "{html}");
         assert!(html.contains("data-callout=\"abstract\" data-callout-fold=\"-\""), "{html}");
         assert!(html.contains(">Abstract</div>"), "{html}");
-        // Nested callout closes properly.
         let html = to_html("> [!tip] Outer\n> > [!bug] Inner\n> > deep\n> back\n", &none);
         assert_eq!(html.matches("<div class=\"callout\"").count(), 2, "{html}");
         assert_eq!(html.matches("<div").count(), html.matches("</div>").count(), "{html}");
-        // Odd headers don't panic: code in the marker, multibyte titles, formatting across lines.
         let html = to_html("> [!`abc`] éé\n> body\n", &none);
         assert!(html.contains("éé"), "{html}");
         let html = to_html("> [!note] **bold\n> more** after\n", &none);
         assert_eq!(html.matches("<strong>").count(), html.matches("</strong>").count(), "{html}");
-        // `^2` inside display math is math, not a paragraph id.
         let html = to_html("$$\nx = y ^2\n$$\n", &none);
         assert!(!html.contains("block-id"), "{html}");
         assert!(for_preview("$$\nx = y ^2\n$$\n", &|_| None).contains("y ^2"));
-        // Paragraph ids become anchors, not text; code keeps them.
         let html = to_html("Some idea ^idea-1\n\n```\nx ^code\n```\n", &none);
         assert!(html.contains("<a class=\"block-id\" id=\"^idea-1\"></a>"), "{html}");
         assert!(!html.contains("^idea-1</p>") && !html.contains(" ^idea-1"), "{html}");

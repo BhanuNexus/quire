@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The agent loop of the in-app panel (`docs/design/0.9.md` §D.5).
-//!
-//! Model turns, tool calls through Quire's tool registry (the same one MCP serves), writes
-//! through `AgentStore::submit` (so they are suggestions in the person's own
-//! notes), a step cap, a token budget and Stop.
-//!
-//! [`ToolHost`] holds what tools need (the vault, an index of it, the agent
-//! store) for the panel's background thread. [`run`] takes one message to
-//! the end and reports through [`RunEvent`]s, which the panel draws.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -26,20 +17,15 @@ use quire_mcp::tools::{Access, CallExt, Grant, ToolCx, ToolOutput, ToolRegistry}
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// What the panel lets a model do, by how capable it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
-    /// Chat about the open note; no tools (small on-device models).
     ChatOnly,
-    /// Read tools and one change per message (the balanced on-device model).
     ReadOneWrite,
-    /// Every tool (larger on-device models get the core set to save context).
     Full,
 }
 
 impl Capability {
-    /// Shown in the panel's header.
     pub const fn label(self) -> &'static str {
         match self {
             Self::ChatOnly => "Chat about this note",
@@ -48,8 +34,6 @@ impl Capability {
         }
     }
 
-    /// What a model can do: no tools means chat only; on this computer the
-    /// tier decides; servers and the cloud get everything.
     pub fn for_model(model: &dyn ChatModel, device_tier: Option<quire_ai::catalog::Tier>) -> Self {
         use quire_ai::catalog::Tier;
         if !model.supports_tools() {
@@ -63,81 +47,42 @@ impl Capability {
     }
 }
 
-/// Tools offered to small context windows (on this computer): the ones
-/// that matter most, with short schemas.
 const CORE_TOOLS: &[&str] =
     &["search", "view", "outline", "list", "neighbors", "create", "str_replace", "append", "edit_section", "set_properties"];
 
-/// Limits for one run.
+pub const NO_TOKEN_LIMIT: u32 = 0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLimits {
     pub max_steps: u32,
-    /// Input plus output tokens; 0 = no limit.
     pub max_tokens: u32,
 }
 
 impl Default for RunLimits {
     fn default() -> Self {
-        Self { max_steps: 20, max_tokens: 0 }
+        Self { max_steps: 20, max_tokens: NO_TOKEN_LIMIT }
     }
 }
 
-/// What the panel shows while a run goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
-    /// A piece of the reply.
     Text(String),
-    /// The model has read `done` of `total` prompt tokens (on-device models).
-    Reading {
-        done: u32,
-        total: u32,
-    },
-    /// A tool call starts ("Searching notes for *ropes*").
-    ToolStarted {
-        id: String,
-        name: String,
-        summary: String,
-    },
-    /// It ended: a one-line summary and the text the model saw.
-    ToolFinished {
-        id: String,
-        summary: String,
-        detail: String,
-        is_error: bool,
-    },
-    /// A change became a suggestion in the Inbox.
-    Proposed {
-        proposal: String,
-        path: String,
-    },
-    /// A change was written directly (an agent zone).
-    Applied {
-        path: String,
-    },
-    /// The run ended normally.
-    Done {
-        usage: Usage,
-        steps: u32,
-    },
-    /// Stop was pressed.
+    Reading { done: u32, total: u32 },
+    ToolStarted { id: String, name: String, summary: String },
+    ToolFinished { id: String, summary: String, detail: String, is_error: bool },
+    Proposed { proposal: String, path: String },
+    Applied { path: String },
+    Done { usage: Usage, steps: u32 },
     Stopped,
     Failed(String),
 }
 
-/// Who the panel acts as: `panel:<provider>`.
 pub fn panel_actor(provider: &str, label: &str, model: Option<&str>, device: &str) -> Actor {
     let mut a = Actor::agent(format!("panel:{provider}"), label, Via::Panel, device);
     a.model = model.map(str::to_string);
     a
 }
 
-// ------------------------------------------------------------------ tools
-
-/// The vault, an index of it, the agent store and the tool registry, for
-/// the panel's thread.
-///
-/// [`Self::open`] indexes the vault (do it off the UI thread); the desktop
-/// uses [`Self::with_index`] and the workspace's index.
 pub struct ToolHost {
     vault: Vault,
     index: Arc<IndexService>,
@@ -145,38 +90,31 @@ pub struct ToolHost {
     served: ServedCache,
     registry: ToolRegistry,
     watcher: Option<VaultWatcher>,
-    /// With a shared index: the vault folder it must hold for a tool to run
-    /// (after a vault switch it holds another vault's notes).
-    bound: Option<std::path::PathBuf>,
+    vault_the_shared_index_must_hold: Option<std::path::PathBuf>,
 }
 
 impl ToolHost {
-    /// `root` is the vault folder, watched for changes made elsewhere.
     pub fn open(vault: Vault, root: Option<&Path>, agent: AgentStore) -> Self {
         let index = IndexService::spawn();
         index.load(vault.clone());
         index.flush();
         let mut host = Self::with_index(vault, root, agent, Arc::new(index));
-        host.bound = None;
+        host.vault_the_shared_index_must_hold = None;
         host
     }
 
-    /// Over an index of `vault` that someone else keeps (the desktop
-    /// workspace's): nothing is indexed again.
-    ///
-    /// The index follows the workspace from vault to vault, so it is used only
-    /// while it holds this one: before each tool call the index must hold `vault`
-    /// ([`IndexService::bound_to`] gives the count of vault changes), and after
-    /// it the count must be the same ([`IndexService::still_bound`]); otherwise
-    /// the answer is a `vault_switching` error and nothing read is given out.
-    /// Updates this host sends carry that count and are dropped if the index
-    /// holds another vault by their turn; watcher events are ignored while it
-    /// does. Each caller still reads through its own view of the index (keyed
-    /// by its visibility), never the whole index.
     pub fn with_index(vault: Vault, root: Option<&Path>, agent: AgentStore, index: Arc<IndexService>) -> Self {
         let watcher = root.and_then(|r| VaultWatcher::start(r).ok());
-        let bound = Some(quire_app::index::vault_folder(&vault).unwrap_or_default());
-        Self { served: ServedCache::new(vault.clone()), vault, index, agent, registry: ToolRegistry::standard(), watcher, bound }
+        let folder = quire_app::index::vault_folder(&vault).unwrap_or_default();
+        Self {
+            served: ServedCache::new(vault.clone()),
+            vault,
+            index,
+            agent,
+            registry: ToolRegistry::standard(),
+            watcher,
+            vault_the_shared_index_must_hold: Some(folder),
+        }
     }
 
     pub const fn vault(&self) -> &Vault {
@@ -187,16 +125,13 @@ impl ToolHost {
         &self.agent
     }
 
-    /// The index the tools search (tests turn its meaning search off).
     pub fn index(&self) -> &IndexService {
         &self.index
     }
 
-    /// Take in edits made since the last call (the editor, other agents).
     pub fn refresh(&self) {
         let Some(w) = &self.watcher else { return };
-        // A shared index holding another vault takes nothing from this vault's watcher.
-        let epoch = match &self.bound {
+        let epoch = match &self.vault_the_shared_index_must_hold {
             Some(r) => match self.index.bound_to(r) {
                 Some(e) => Some(e),
                 None => return,
@@ -208,11 +143,10 @@ impl ToolHost {
             return;
         }
         for ev in events {
-            // A change to a link (or below a linked folder) is a removal: never read through it.
-            match ev.regular(&self.vault) {
+            let links_count_as_removed = ev.regular(&self.vault);
+            match links_count_as_removed {
                 VaultEvent::Changed(p) => match self.vault.read_regular(&p) {
                     Ok(Some(src)) => self.index.upsert_bound(p, src, epoch),
-                    // Swapped for a link between the event and the read: gone.
                     Ok(None) => self.index.remove_bound(p, epoch),
                     Err(_) => {}
                 },
@@ -223,7 +157,6 @@ impl ToolHost {
         self.index.flush();
     }
 
-    /// The tools a model may call at `cap`. `core` keeps to the short list.
     pub fn defs(&self, cap: Capability, core: bool) -> Vec<ToolDef> {
         if cap == Capability::ChatOnly {
             return Vec::new();
@@ -244,18 +177,15 @@ impl ToolHost {
         self.registry.get(name).is_some_and(|t| t.spec().access != Access::Read)
     }
 
-    /// Call a tool as `actor` (writes per the vault's policy).
     pub fn call(&self, actor: &Actor, name: &str, args: &Value, cancel: &CancelFlag) -> ToolOutput {
         let Some(tool) = self.registry.get(name) else {
-            // A removed 0.8 name says what to use instead, as over MCP.
             return quire_mcp::tools::removed_tool(name)
                 .unwrap_or_else(|| ToolOutput::error("not_found", format!("there is no tool called {name}")));
         };
         if matches!(tool.spec().access, Access::Network | Access::Ask) {
             return ToolOutput::error("denied_by_policy", "this tool isn't available in the agent panel");
         }
-        // A shared index must hold this vault before the call and still after it.
-        let epoch = match &self.bound {
+        let epoch = match &self.vault_the_shared_index_must_hold {
             Some(root) => match self.index.bound_to(root) {
                 Some(e) => Some(e),
                 None if !self.index.has_held_a_vault() => return ToolOutput::error("vault_opening", VAULT_OPENING),
@@ -274,13 +204,9 @@ impl ToolHost {
     }
 }
 
-/// What a tool answers in the agent panel while Quire opens the vault.
 const VAULT_OPENING: &str = "Quire is still opening the vault; try again in a moment.";
 
-/// What a tool answers in the agent panel while Quire switches vaults.
 const VAULT_SWITCHING: &str = "Quire switched to another vault during this conversation; start a new one to use that vault's notes.";
-
-// ------------------------------------------------------------------ summaries
 
 fn arg<'a>(args: &'a Value, k: &str) -> &'a str {
     args[k].as_str().unwrap_or_default()
@@ -291,7 +217,6 @@ fn stem(path: &str) -> &str {
     name.strip_suffix(".md").unwrap_or(name)
 }
 
-/// "Searching notes for *ropes*", before the call returns.
 pub fn describe_call(name: &str, args: &Value) -> String {
     match name {
         "search" => format!("Searching notes for *{}*", arg(args, "query")),
@@ -307,7 +232,6 @@ pub fn describe_call(name: &str, args: &Value) -> String {
     }
 }
 
-/// "Searched notes for *ropes* · 6 results", after it returns.
 pub fn describe_result(name: &str, args: &Value, out: &ToolOutput) -> String {
     let structured = match out {
         ToolOutput::Ok { structured, .. } => structured,
@@ -334,11 +258,10 @@ pub fn describe_result(name: &str, args: &Value, out: &ToolOutput) -> String {
     }
 }
 
-// ------------------------------------------------------------------ the loop
-
-/// Tool results the model sees are cut to about this many bytes (≈ the
-/// MCP token bound of 4,000 tokens).
 pub const MAX_RESULT_BYTES: usize = 12_000;
+const MAX_DETAIL_BYTES: usize = 2_000;
+const MAX_OPEN_NOTE_BYTES: usize = 9_000;
+const MAX_MENTIONED_NOTE_BYTES: usize = 6_000;
 
 fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -351,23 +274,18 @@ fn cut(s: &str, max: usize) -> String {
     format!("{}\n… (cut; ask for a smaller part with `lines` or `section`)", &s[..end])
 }
 
-/// One run's settings.
 pub struct RunSpec<'a> {
     pub model: &'a dyn ChatModel,
     pub host: Option<&'a ToolHost>,
     pub actor: &'a Actor,
     pub capability: Capability,
-    /// Use the core tool list (small context windows).
     pub core_tools: bool,
-    /// Ask mode: read tools only.
     pub read_only: bool,
     pub limits: RunLimits,
     pub system: String,
     pub max_reply_tokens: u32,
 }
 
-/// Run one message to the end. `conversation` holds the turns so far and
-/// gets this run's turns appended (the user's message must already be in it).
 pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &CancelFlag, sink: &mut dyn FnMut(RunEvent)) {
     let tools: Vec<ToolDef> = spec.host.map_or_default(|h| {
         h.defs(spec.capability, spec.core_tools).into_iter().filter(|t| !spec.read_only || !h.is_write(&t.name)).collect()
@@ -414,14 +332,11 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 return;
             }
         }
-        // A call that couldn't be read is never run, nor is anything else in
-        // the same turn: the model gets one short correction and tries again.
-        // A reply cut off at its length limit counts as unreadable: its last
-        // call may be missing arguments (0.10.1 security review #3).
-        let why = if stop == StopReason::MaxTokens && !calls.is_empty() {
+        let last_call_may_miss_arguments = stop == StopReason::MaxTokens && !calls.is_empty();
+        let why = if last_call_may_miss_arguments {
             Some("the reply was cut off at its length limit".to_string())
         } else {
-            unreadable(&calls)
+            why_a_call_is_unreadable(&calls)
         };
         if let Some(why) = why {
             let raw = calls.iter().find_map(|(_, _, i)| i[quire_ai::toolcall::UNPARSED].as_str()).unwrap_or_default();
@@ -431,7 +346,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 sink(RunEvent::ToolFinished {
                     id,
                     summary: "The model's tool call couldn't be read · nothing was run".into(),
-                    detail: cut(raw, 2_000),
+                    detail: cut(raw, MAX_DETAIL_BYTES),
                     is_error: true,
                 });
                 sink(RunEvent::Failed(
@@ -443,13 +358,13 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
             sink(RunEvent::ToolFinished {
                 id,
                 summary: "The model's tool call couldn't be read · asked it to write it again".into(),
-                detail: cut(raw, 2_000),
+                detail: cut(raw, MAX_DETAIL_BYTES),
                 is_error: true,
             });
             if !text.is_empty() {
                 conversation.push(ChatMessage::assistant(text));
             }
-            conversation.push(ChatMessage::user(repair_message(&why)));
+            conversation.push(ChatMessage::user(one_correction(&why)));
             continue;
         }
         let mut parts = Vec::new();
@@ -470,7 +385,6 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
         let mut results = Vec::new();
         for (id, name, input) in calls {
             if cancel.is_cancelled() {
-                // Answer every call so the conversation stays valid.
                 results.push(Part::ToolResult { id, content: "Stopped by the person.".into(), is_error: true });
                 continue;
             }
@@ -509,7 +423,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
                 ToolOutput::Err { code, message, .. } => (format!("Error ({code}): {message}"), true),
                 ToolOutput::InputRequired { .. } => ("This change needs the person's approval; it was not made.".to_string(), true),
             };
-            sink(RunEvent::ToolFinished { id: id.clone(), summary, detail: cut(&content, 2_000), is_error });
+            sink(RunEvent::ToolFinished { id: id.clone(), summary, detail: cut(&content, MAX_DETAIL_BYTES), is_error });
             results.push(Part::ToolResult { id, content, is_error });
         }
         conversation.push(ChatMessage { role: Role::Tool, parts: results });
@@ -517,7 +431,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
             sink(RunEvent::Stopped);
             return;
         }
-        if spec.limits.max_tokens > 0 && total.input_tokens + total.output_tokens > spec.limits.max_tokens {
+        if spec.limits.max_tokens != NO_TOKEN_LIMIT && total.input_tokens + total.output_tokens > spec.limits.max_tokens {
             sink(RunEvent::Failed(format!("Stopped: this message used its budget of {} tokens.", spec.limits.max_tokens)));
             return;
         }
@@ -526,9 +440,7 @@ pub fn run(spec: &RunSpec<'_>, conversation: &mut Vec<ChatMessage>, cancel: &Can
     sink(RunEvent::Done { usage: total, steps: spec.limits.max_steps });
 }
 
-/// Why a turn's calls can't be run, if one of them couldn't be read: no
-/// name, input that isn't an object, or the engine's `_unparsed` marker.
-fn unreadable(calls: &[(String, String, Value)]) -> Option<String> {
+fn why_a_call_is_unreadable(calls: &[(String, String, Value)]) -> Option<String> {
     calls.iter().find_map(|(_, name, input)| {
         if quire_ai::toolcall::is_unparsed(input) {
             Some(input["_error"].as_str().unwrap_or("it isn't valid JSON").to_string())
@@ -542,8 +454,7 @@ fn unreadable(calls: &[(String, String, Value)]) -> Option<String> {
     })
 }
 
-/// The one correction sent after a tool call that couldn't be read.
-fn repair_message(why: &str) -> String {
+fn one_correction(why: &str) -> String {
     format!(
         "Your last tool call couldn't be read ({why}), so nothing was run. Write it again as \
          <tool_call>{{\"name\": \"<tool>\", \"arguments\": {{…}}}}</tool_call> with double-quoted JSON \
@@ -551,7 +462,6 @@ fn repair_message(why: &str) -> String {
     )
 }
 
-/// `quire://note/Rope%20Notes.md` → `Rope Notes.md`.
 fn uri_path(uri: &str) -> String {
     let p = uri.strip_prefix("quire://note/").unwrap_or(uri);
     let mut out = Vec::new();
@@ -572,8 +482,6 @@ fn uri_path(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The panel's system prompt: Quire's conventions, the vault's zones, and
-/// its `AGENTS.md` when this device approved it.
 pub fn system_for(agent: &AgentStore, may_write: bool, tools: bool) -> String {
     use quire_agent::policy::ZoneRole;
     let mut s = crate::prompts::panel_system(may_write, tools);
@@ -599,39 +507,20 @@ pub fn system_for(agent: &AgentStore, may_write: bool, tools: bool) -> String {
     s
 }
 
-/// Cap a write grant on the store for this actor: read-only models can't
-/// write even if a tool slipped through.
 pub fn grant(agent: &AgentStore, actor: &Actor, cap: Capability) {
     agent.set_cap(&actor.id, if cap == Capability::ChatOnly { Mode::Read } else { Mode::Direct });
 }
 
-/// What of the person's context may go to `actor`, a panel agent.
-///
-/// The open note, the selection and the `@`-mentioned notes each go
-/// through the one policy check every agent path goes through
-/// ([`AgentStore::effective_mode`]: revoke, AI off, allow lists, deny
-/// zones, locked folders).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PanelContext {
-    /// The open note, if the agent may read it.
     pub note: Option<String>,
-    /// Its text (when asked for: chat-only models).
     pub note_text: Option<String>,
-    /// The selection, if the agent may read the open note.
     pub selection: Option<String>,
-    /// The mentioned notes it may read, and (when asked for) their texts.
     pub mentions: Vec<String>,
     pub texts: Vec<String>,
-    /// Notes left out because the agent may not read them.
     pub left_out: Vec<String>,
 }
 
-/// Build [`PanelContext`].
-///
-/// Refused outright (with the reason) when the client was revoked or AI is
-/// off for the vault. `open_text` gives an open note's text as typed
-/// (unsaved edits); other notes are read through the agent store's vault,
-/// which holds no keys.
 pub fn panel_context(
     agent: &AgentStore,
     actor: &Actor,
@@ -669,7 +558,6 @@ pub fn panel_context(
     Ok(cx)
 }
 
-/// The context line for the open note and selection (the panel's chips).
 pub fn context_message(note: Option<&str>, selection: Option<&str>, note_text: Option<&str>) -> String {
     let mut s = String::new();
     if let Some(n) = note {
@@ -685,22 +573,19 @@ pub fn context_message(note: Option<&str>, selection: Option<&str>, note_text: O
     }
     if let Some(t) = note_text {
         s.push_str("The note's text:\n<note>\n");
-        s.push_str(&cut(t, 9_000));
+        s.push_str(&cut(t, MAX_OPEN_NOTE_BYTES));
         s.push_str("\n</note>\n");
     }
     s
 }
 
-/// Notes and tags the person mentioned (`@note`, `#tag` chips in the
-/// composer). `texts` holds each note's text when the model has no tools
-/// (in the same order as `notes`; empty otherwise).
 pub fn mentions_message(notes: &[&str], tags: &[&str], texts: &[String]) -> String {
     let mut s = String::new();
     for (i, n) in notes.iter().enumerate() {
         let _ = writeln!(s, "They mention [[{}]] ({}).", stem(n), quire_mcp::resources::uri_for_path(&(*n).into()));
         if let Some(t) = texts.get(i) {
             s.push_str("Its text:\n<note>\n");
-            s.push_str(&cut(t, 6_000));
+            s.push_str(&cut(t, MAX_MENTIONED_NOTE_BYTES));
             s.push_str("\n</note>\n");
         }
     }
@@ -807,8 +692,10 @@ mod tests {
             "{events:?}"
         );
         assert!(matches!(events.last(), Some(RunEvent::Done { steps: 2, .. })), "{events:?}");
-        // The readable call in the same turn wasn't run either.
-        assert!(!events.iter().any(|e| matches!(e, RunEvent::ToolStarted { name, .. } if name == "delete")));
+        assert!(
+            !events.iter().any(|e| matches!(e, RunEvent::ToolStarted { name, .. } if name == "delete")),
+            "the readable call in the same turn is not run either"
+        );
         let second = &model.requests()[1].messages;
         assert!(
             second.last().is_some_and(|m| m.role == Role::User && m.text().contains("couldn't be read (the tool call isn't valid JSON)")),
@@ -824,8 +711,6 @@ mod tests {
         assert_eq!(model.remaining(), 0);
     }
 
-    /// 0.10.1 security review #3: a call in a reply that stopped at its
-    /// token limit is never run, even when it reads as complete JSON.
     #[test]
     fn a_call_cut_off_at_the_token_limit_is_never_run() {
         let cut_call =

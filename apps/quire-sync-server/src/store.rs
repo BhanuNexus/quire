@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `SQLite` storage: spaces, their wrapped keys, and each space's revision log.
-//!
-//! Everything stored here is either an opaque id, a number or ciphertext.
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -23,24 +20,20 @@ pub enum StoreError {
     BadParent,
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
-    /// 0.13: a key record for an epoch that isn't the next one.
     #[error("another device changed the vault's key at the same moment; try again")]
     KeyConflict,
-    /// 0.13: a revision sealed under a key epoch older than the space's.
     #[error("this revision is sealed with the vault's old key; take the new key first")]
     OldKey,
-    /// 0.13: the device was removed from the space.
     #[error("this device was removed from the sync vault")]
     Removed,
-    /// 0.13: the device already has a token of its own.
     #[error("this device already has a device token; to sync it again under a new token, turn sync off and on on it (a new device)")]
     Enrolled,
 }
 
-/// Roughly how much sealed data one page of changes carries.
-const PAGE_BYTES: usize = 8 * 1024 * 1024;
-/// The most sealed data one history reply carries.
-const HISTORY_BYTES: usize = 64 * 1024 * 1024;
+const PAGE_SEALED_BYTES: usize = 8 * 1024 * 1024;
+const HISTORY_SEALED_BYTES: usize = 64 * 1024 * 1024;
+const HISTORY_REVISIONS: u32 = 500;
+const TOMBSTONE_AND_LAST_TEXT: u32 = 2;
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -79,12 +72,10 @@ CREATE TABLE IF NOT EXISTS heads (
     PRIMARY KEY (space, file)
 );
 CREATE INDEX IF NOT EXISTS revisions_by_file ON revisions (space, file, seq);
--- 0.9: the oldest sync protocol a space accepts (design §B.5).
 CREATE TABLE IF NOT EXISTS space_settings (
     space        TEXT PRIMARY KEY REFERENCES spaces(id),
     min_protocol INTEGER NOT NULL DEFAULT 1
 );
--- 0.13: a token per device, its record, and when it was removed.
 CREATE TABLE IF NOT EXISTS devices (
     space      TEXT NOT NULL REFERENCES spaces(id),
     device     TEXT NOT NULL,
@@ -95,7 +86,6 @@ CREATE TABLE IF NOT EXISTS devices (
     enrolled   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space, device)
 );
--- 0.13: the vault's key changes, one per epoch (compare-and-swap).
 CREATE TABLE IF NOT EXISTS key_records (
     space  TEXT NOT NULL REFERENCES spaces(id),
     epoch  INTEGER NOT NULL,
@@ -104,21 +94,16 @@ CREATE TABLE IF NOT EXISTS key_records (
 );
 ";
 
-/// A device of a space, as the server knows it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceRow {
     pub device: String,
-    /// It has a device token (0.13).
     pub enrolled: bool,
     pub removed: bool,
-    /// Its newest revision in the log.
     pub last_seq: u64,
-    /// What it published about itself (sealed name, public key, version).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<serde_json::Value>,
 }
 
-/// Who a device token belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenOwner {
     pub space: SpaceId,
@@ -126,17 +111,22 @@ pub struct TokenOwner {
     pub removed: bool,
 }
 
-/// A new random device token (256 bits, hex).
-fn new_token() -> Result<String, StoreError> {
-    let a = quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    let b = quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    Ok(format!("qd_{}{}", a.0, b.0))
+fn new_device_token() -> Result<String, StoreError> {
+    let random_128_bits = || quire_sync::DeviceId::random().map_err(|e| StoreError::Corrupt(e.to_string()));
+    Ok(format!("qd_{}{}", random_128_bits()?.0, random_128_bits()?.0))
 }
 
-/// How tokens are kept: their SHA-256.
+fn hash_no_token_has() -> Result<Vec<u8>, StoreError> {
+    Ok(token_hash(&new_device_token()?))
+}
+
 pub fn token_hash(token: &str) -> Vec<u8> {
     use sha2::Digest;
     sha2::Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn sealed_before(rev: &Revision, key_epoch: i64) -> bool {
+    i64::from(quire_sync::crypto::sealed_epoch(&rev.sealed).unwrap_or(0)) < key_epoch
 }
 
 type Row = (u64, String, String, String, String, Vec<u8>, String);
@@ -167,14 +157,20 @@ impl Store {
 
     fn migrate(db: &Connection) -> Result<(), StoreError> {
         db.execute_batch(SCHEMA)?;
-        // 0.13: revisions name their first-parent ancestors (bound into v3 sealing).
+        Self::add_chain_to_revisions_from_before_0_13(db)?;
+        Self::add_enrolled_to_devices_of_early_0_13(db)
+    }
+
+    fn add_chain_to_revisions_from_before_0_13(db: &Connection) -> Result<(), StoreError> {
         let has_chain: bool =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info('revisions') WHERE name = 'chain'", [], |r| r.get::<_, i64>(0))? > 0;
         if !has_chain {
             db.execute_batch("ALTER TABLE revisions ADD COLUMN chain TEXT NOT NULL DEFAULT '[]'")?;
         }
-        // 0.13: whether a row's token is a device's own (rows made by a
-        // removal or a device record hold a placeholder).
+        Ok(())
+    }
+
+    fn add_enrolled_to_devices_of_early_0_13(db: &Connection) -> Result<(), StoreError> {
         let has_enrolled: bool =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'enrolled'", [], |r| r.get::<_, i64>(0))? > 0;
         if !has_enrolled {
@@ -209,7 +205,6 @@ impl Store {
         serde_json::from_str(&json).map_err(|e| StoreError::Corrupt(e.to_string()))
     }
 
-    /// Every space: id, creation time (unix seconds) and how many revisions it holds.
     pub fn spaces(&self) -> Result<Vec<(SpaceId, i64, u64)>, StoreError> {
         let db = self.db();
         let mut stmt = db.prepare_cached(
@@ -219,7 +214,6 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(StoreError::from)
     }
 
-    /// Replace the wrapped key (after a passphrase change).
     pub fn set_wrapped_key(&self, space: &SpaceId, key: &WrappedKey) -> Result<(), StoreError> {
         let json = serde_json::to_string(key).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let n = self.db().execute("UPDATE spaces SET wrapped_key = ?2 WHERE id = ?1", params![space.0, json])?;
@@ -231,7 +225,6 @@ impl Store {
         found.map(|_| ()).ok_or(StoreError::NoSpace)
     }
 
-    /// Revisions with `seq > after`, at most `limit`, in order.
     pub fn changes(&self, space: &SpaceId, after: u64, limit: u32) -> Result<Vec<Revision>, StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
@@ -239,36 +232,32 @@ impl Store {
             "SELECT seq, file, rev, parents, device, sealed, chain FROM revisions WHERE space = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![space.0, after.cast_signed(), limit], row_to_rev)?;
-        // Pages also stop at about 8 MB (attachments make big revisions); the
-        // client keeps asking until it reaches `latest`.
         let mut out = Vec::new();
         let mut bytes = 0;
         for r in rows {
             let rev = to_revision(r?)?;
             bytes += rev.sealed.len();
             out.push(rev);
-            if bytes > PAGE_BYTES {
+            if bytes > PAGE_SEALED_BYTES {
                 break;
             }
         }
         Ok(out)
     }
 
-    /// A file's revisions, oldest first: the newest 500, and fewer if they'd
-    /// pass about 64 MB (big attachments).
     pub fn file_history(&self, space: &SpaceId, file: &FileId) -> Result<Vec<Revision>, StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
         let mut stmt = db.prepare_cached(
-            "SELECT seq, file, rev, parents, device, sealed, chain FROM revisions WHERE space = ?1 AND file = ?2 ORDER BY seq DESC LIMIT 500",
+            "SELECT seq, file, rev, parents, device, sealed, chain FROM revisions WHERE space = ?1 AND file = ?2 ORDER BY seq DESC LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![space.0, file.0], row_to_rev)?;
+        let rows = stmt.query_map(params![space.0, file.0, HISTORY_REVISIONS], row_to_rev)?;
         let mut out = Vec::new();
         let mut bytes = 0;
         for r in rows {
             let rev = to_revision(r?)?;
             bytes += rev.sealed.len();
-            if bytes > HISTORY_BYTES && !out.is_empty() {
+            if bytes > HISTORY_SEALED_BYTES && !out.is_empty() {
                 break;
             }
             out.push(rev);
@@ -277,7 +266,6 @@ impl Store {
         Ok(out)
     }
 
-    /// The oldest protocol `space` accepts (1 unless raised).
     pub fn min_protocol(&self, space: &SpaceId) -> Result<u32, StoreError> {
         let db = self.db();
         let v: Option<i64> =
@@ -285,8 +273,6 @@ impl Store {
         Ok(v.map_or(1, |n| u32::try_from(n).unwrap_or(1)))
     }
 
-    /// Raise the oldest protocol `space` accepts; never lowers it. Returns
-    /// the value in force.
     pub fn raise_min_protocol(&self, space: &SpaceId, min: u32) -> Result<u32, StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
@@ -306,16 +292,15 @@ impl Store {
         Ok(n.cast_unsigned())
     }
 
-    /// Append `rev` if its first parent is still its file's head.
+    fn newest_key_epoch(db: &Connection, space: &SpaceId) -> Result<i64, StoreError> {
+        Ok(db.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?)
+    }
+
     pub fn push(&self, space: &SpaceId, rev: &Revision) -> Result<PushOutcome, StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        // 0.13: once the vault's key changed, only revisions sealed under
-        // the newest key are taken (a lagging device takes the key and retries).
-        let epoch: i64 =
-            tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if i64::from(quire_sync::crypto::sealed_epoch(&rev.sealed).unwrap_or(0)) < epoch {
+        if sealed_before(rev, Self::newest_key_epoch(&tx, space)?) {
             return Err(StoreError::OldKey);
         }
         let head: Option<Row> = tx
@@ -349,23 +334,12 @@ impl Store {
         Ok(PushOutcome::Accepted { seq: seq.cast_unsigned() })
     }
 
-    /// Push `revs` in order, in one transaction (0.14): each is checked
-    /// against its file's head as [`Self::push`] does (a later one of the
-    /// same file builds on an earlier one), and the whole batch commits
-    /// once. Any revision sealed under an older key epoch refuses the whole
-    /// batch, with nothing stored ([`StoreError::OldKey`]). A revision
-    /// already stored for its file, from the same device with the same
-    /// bytes (the batch sent again after its reply was lost), is accepted at
-    /// its position, so a resend stores no duplicate; the same ids with
-    /// anything else are a conflict.
-    /// Returns the outcomes and the log's latest position.
     pub fn push_many(&self, space: &SpaceId, revs: &[Revision]) -> Result<(Vec<WireOutcome>, u64), StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        let epoch: i64 =
-            tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if revs.iter().any(|r| i64::from(quire_sync::crypto::sealed_epoch(&r.sealed).unwrap_or(0)) < epoch) {
+        let newest = Self::newest_key_epoch(&tx, space)?;
+        if revs.iter().any(|r| sealed_before(r, newest)) {
             return Err(StoreError::OldKey);
         }
         let mut seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM revisions WHERE space = ?1", params![space.0], |r| r.get(0))?;
@@ -388,10 +362,8 @@ impl Store {
                     })
                     .optional()?;
                 if let Some((at, device, sealed)) = found {
-                    // Sent again (its reply was lost): the same revision only;
-                    // the same ids with other bytes or another device are not.
-                    let same = device == rev.device.0 && sealed == rev.sealed;
-                    outcomes.push(if same { WireOutcome::Accepted { seq: at.cast_unsigned() } } else { WireOutcome::Conflict {} });
+                    let sent_again = device == rev.device.0 && sealed == rev.sealed;
+                    outcomes.push(if sent_again { WireOutcome::Accepted { seq: at.cast_unsigned() } } else { WireOutcome::Conflict {} });
                     continue;
                 }
                 let now: Option<String> = head.query_row(params![space.0, rev.file.0], |r| r.get(0)).optional()?;
@@ -411,9 +383,6 @@ impl Store {
         Ok((outcomes, seq.cast_unsigned()))
     }
 
-    /// Give `device` a token for `space` (0.13), once: a device that has
-    /// one gets no other (whoever holds the server's token could otherwise
-    /// take over its identity), and a removed device gets none.
     pub fn enroll(&self, space: &SpaceId, device: &str) -> Result<String, StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -428,7 +397,7 @@ impl Store {
             Some((None, e)) if e != 0 => return Err(StoreError::Enrolled),
             _ => {}
         }
-        let token = new_token()?;
+        let token = new_device_token()?;
         tx.execute(
             "INSERT INTO devices (space, device, token_hash, enrolled) VALUES (?1, ?2, ?3, 1)
              ON CONFLICT (space, device) DO UPDATE SET token_hash = excluded.token_hash, enrolled = 1",
@@ -438,7 +407,6 @@ impl Store {
         Ok(token)
     }
 
-    /// Whose device token this is.
     pub fn token_owner(&self, token: &str) -> Result<Option<TokenOwner>, StoreError> {
         let db = self.db();
         Ok(db
@@ -448,34 +416,28 @@ impl Store {
             .optional()?)
     }
 
-    /// Stop taking `device`'s token, for good. A device that never had one
-    /// (it wrote with the server's token) is recorded as removed too.
     pub fn remove_device(&self, space: &SpaceId, device: &str) -> Result<(), StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
-        let placeholder = token_hash(&new_token()?);
         db.execute(
             "INSERT INTO devices (space, device, token_hash, removed) VALUES (?1, ?2, ?3, unixepoch())
              ON CONFLICT (space, device) DO UPDATE SET removed = COALESCE(removed, unixepoch())",
-            params![space.0, device, placeholder],
+            params![space.0, device, hash_no_token_has()?],
         )?;
         Ok(())
     }
 
-    /// Store what a device says about itself.
     pub fn set_device_record(&self, space: &SpaceId, device: &str, record: &str) -> Result<(), StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
-        let placeholder = token_hash(&new_token()?);
         db.execute(
             "INSERT INTO devices (space, device, token_hash, record) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (space, device) DO UPDATE SET record = excluded.record",
-            params![space.0, device, placeholder, record],
+            params![space.0, device, hash_no_token_has()?, record],
         )?;
         Ok(())
     }
 
-    /// Every device of a space: enrolled ones and those that wrote revisions.
     pub fn devices(&self, space: &SpaceId) -> Result<Vec<DeviceRow>, StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
@@ -498,7 +460,6 @@ impl Store {
         Ok(out.into_values().collect())
     }
 
-    /// The vault's key records, oldest first.
     pub fn key_records(&self, space: &SpaceId) -> Result<Vec<serde_json::Value>, StoreError> {
         let db = self.db();
         Self::require_space(&db, space)?;
@@ -511,13 +472,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Add the key record of `epoch`, only if it is the next one.
     pub fn put_key_record(&self, space: &SpaceId, epoch: u32, record: &str) -> Result<(), StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::require_space(&tx, space)?;
-        let max: i64 = tx.query_row("SELECT COALESCE(MAX(epoch), 0) FROM key_records WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        if i64::from(epoch) != max + 1 {
+        if i64::from(epoch) != Self::newest_key_epoch(&tx, space)? + 1 {
             return Err(StoreError::KeyConflict);
         }
         tx.execute("INSERT INTO key_records (space, epoch, record) VALUES (?1, ?2, ?3)", params![space.0, i64::from(epoch), record])?;
@@ -525,12 +484,6 @@ impl Store {
         Ok(())
     }
 
-    /// Fold old revisions away (0.13): of each file, keep its newest
-    /// `keep_versions` revisions (at least two: a deleted note's head is
-    /// its tombstone, and the one before holds its last text) and every revision
-    /// replaced within the last `keep_days` days. Returns how many went.
-    /// A device whose cursor is older gets each file's newest revision
-    /// and merges from what it last synced, as when it pulls a long log.
     pub fn compact(&self, keep_days: u32, keep_versions: u32) -> Result<usize, StoreError> {
         let db = self.db();
         let cutoff = i64::from(keep_days) * 86_400;
@@ -542,7 +495,7 @@ impl Store {
                         LEAD(created) OVER (PARTITION BY space, file ORDER BY seq) AS replaced
                  FROM revisions)
                WHERE rk > ?1 AND replaced IS NOT NULL AND replaced < unixepoch() - ?2)",
-            params![i64::from(keep_versions.max(2)), cutoff],
+            params![i64::from(keep_versions.max(TOMBSTONE_AND_LAST_TEXT)), cutoff],
         )?;
         Ok(n)
     }
