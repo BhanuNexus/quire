@@ -188,12 +188,12 @@ fn attachments_travel_rename_and_are_remembered_by_hash() {
     settle(&mut devs, &server);
     assert_eq!(devs[1].store.read("attachments/pixel.png").unwrap(), png);
     let state = serde_json::to_string(&devs[1].engine.state).unwrap();
-    assert!(!state.contains(png) && state.contains(&quire_sync::Print::of(png).to_hex()));
+    assert!(!state.contains(png) && state.contains(&quire_sync::Print::of(png).to_hex()), "the state keeps a hash, not the file");
     let before = server.len();
     let t = devs[1].store.0.remove("attachments/pixel.png").unwrap();
     put(&mut devs[1], "attachments/dot.png", &t);
     settle(&mut devs, &server);
-    assert_eq!(server.len(), before + 1);
+    assert_eq!(server.len(), before + 1, "a rename is one revision, not a delete and a new file");
     assert_eq!(devs[0].store.read("attachments/dot.png").unwrap(), png);
     assert!(devs[0].store.read("attachments/pixel.png").is_none());
 }
@@ -416,7 +416,7 @@ fn a_failed_write_is_retried_not_skipped() {
     sa.write("A.md", "one\n").unwrap();
     a.sync(&mut sa, &server, TODAY).unwrap();
     sb.seen.insert("A.md".into(), Some("something else".into()));
-    assert!(b.sync(&mut sb, &server, TODAY).is_err());
+    assert!(b.sync(&mut sb, &server, TODAY).is_err(), "A.md changed underneath");
     assert_eq!(b.state.cursor, 0, "the unapplied revision isn't skipped");
     sb.seen.clear();
     b.sync(&mut sb, &server, TODAY).unwrap();
@@ -556,7 +556,7 @@ fn a_note_that_is_still_there_is_never_sent_as_deleted() {
     sa.inner.remove("Plan.md").unwrap();
     a.sync(&mut sa, &server, TODAY).unwrap();
     b.sync(&mut sb, &server, TODAY).unwrap();
-    assert_eq!(sb.list().unwrap(), ["Ideas.md"]);
+    assert_eq!(sb.list().unwrap(), ["Ideas.md"], "gone for real: the delete goes");
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn an_empty_or_unreachable_server_deletes_nothing_here() {
     assert_eq!(sa.list().unwrap(), ["Plan.md"]);
     let empty = MemoryServer::new();
     let _ = a.sync(&mut sa, &empty, TODAY);
-    assert_eq!(sa.read("Plan.md").unwrap(), "plan\n");
+    assert_eq!(sa.read("Plan.md").unwrap(), "plan\n", "a server restored from nothing deletes nothing here");
 }
 
 #[derive(Debug, Default)]
@@ -847,5 +847,5 @@ fn the_many_deletes_record_stays_small() {
     age(&mut a, 61);
     lose(&mut sa, 1);
     a.sync(&mut sa, &server, TODAY).unwrap();
-    assert_eq!(a.state.deletes_sent.len(), 1);
+    assert_eq!(a.state.deletes_sent.len(), 1, "an hour later the earlier deletes no longer count");
 }

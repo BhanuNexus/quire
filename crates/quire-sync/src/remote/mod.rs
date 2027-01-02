@@ -37,15 +37,16 @@ pub const FORMAT: u32 = 3;
 pub const LEVEL_HARDENED: u32 = 4;
 pub const READER: u32 = 4;
 pub const MAX_OBJECT: u64 = 64 * 1024 * 1024;
-const MAX_SMALL: u64 = 256 * 1024;
+const MAX_METADATA_OBJECT: u64 = 256 * 1024;
 const PARALLEL: usize = 8;
 const MAX_FETCH_PER_PASS: u64 = 50_000;
-const BATCH: u64 = 32;
-const PASS_BYTES: u64 = 256 * 1024 * 1024;
-const RETRY_LOST: usize = 16;
-const MISSING_AFTER: Duration = Duration::from_mins(10);
-const RESTORE_SLACK: u64 = 64;
+const OBJECTS_HELD_IN_MEMORY: u64 = 32;
+const MAX_FETCH_BYTES_PER_PASS: u64 = 256 * 1024 * 1024;
+const LOST_RETRIED_AT_ONCE: usize = 16;
+const CALLED_MISSING_AFTER: Duration = Duration::from_mins(10);
+const TIP_MAY_EXCEED_OBJECTS_BY: u64 = 64;
 const MAX_DEVICES: usize = 1000;
+const MAX_VAULTS_LISTED: usize = 100;
 const MAGIC: &[u8] = b"quire-rev/1\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -184,7 +185,7 @@ pub fn create_space_at(store: &dyn ObjectStore, space: &SpaceId, key: &WrappedKe
 
 fn read_space(store: &dyn ObjectStore, space: &SpaceId) -> Result<SpaceFile, TransportError> {
     let bytes = store
-        .get(&format!("{}space.json", space_dir(space)), MAX_SMALL)?
+        .get(&format!("{}space.json", space_dir(space)), MAX_METADATA_OBJECT)?
         .ok_or_else(|| TransportError::Refused("this vault isn't in the storage".into()))?;
     let f: SpaceFile = serde_json::from_slice(&bytes)
         .map_err(|e| TransportError::Refused(format!("the vault's space.json in the storage is damaged ({e})")))?;
@@ -219,7 +220,7 @@ pub fn wrapped_key(store: &dyn ObjectStore, space: &SpaceId) -> Result<WrappedKe
 
 pub fn list_spaces(store: &dyn ObjectStore) -> Result<Vec<RemoteSpaceInfo>, TransportError> {
     let mut out = Vec::new();
-    for e in store.list(&format!("{ROOT}/"))?.into_iter().filter(|e| e.dir && is_id(&e.name)).take(100) {
+    for e in store.list(&format!("{ROOT}/"))?.into_iter().filter(|e| e.dir && is_id(&e.name)).take(MAX_VAULTS_LISTED) {
         let space = SpaceId(e.name);
         let Ok(f) = read_space(store, &space) else { continue };
         let devices = store.list(&format!("{}tips/", space_dir(&space)))?.iter().filter(|t| !t.dir && is_id(&t.name)).count();
@@ -264,7 +265,7 @@ pub fn probe(store: &dyn ObjectStore) -> Result<Probe, StoreError> {
         Some(Put::Done) => store.put(&key, body.as_bytes(), true) == Ok(Put::Exists),
         _ => false,
     };
-    let back = store.get(&key, MAX_SMALL)?;
+    let back = store.get(&key, MAX_METADATA_OBJECT)?;
     #[expect(clippy::let_underscore_must_use, reason = "a probe object left behind is harmless; what was read back decides")]
     let _ = store.delete(&key);
     if back.as_deref() != Some(body.as_bytes()) {
@@ -275,13 +276,14 @@ pub fn probe(store: &dyn ObjectStore) -> Result<Probe, StoreError> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Tip {
-    n: u64,
-    #[serde(default)]
-    w: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    s: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    k: u32,
+    #[serde(rename = "n")]
+    uploaded: u64,
+    #[serde(rename = "w", default)]
+    writer: String,
+    #[serde(rename = "s", default, skip_serializing_if = "String::is_empty")]
+    snapshot: String,
+    #[serde(rename = "k", default, skip_serializing_if = "is_zero")]
+    key_epoch: u32,
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
@@ -368,6 +370,16 @@ struct LostLine {
     lost: u64,
 }
 
+enum Placed {
+    Ours,
+    AnotherComputersRevision,
+}
+
+enum FetchStopped {
+    WhereObjectsEnd,
+    AtThePassLimit,
+}
+
 enum Got {
     Missing,
     Bad,
@@ -390,26 +402,38 @@ fn numbers(entries: &[Entry]) -> HashMap<u64, Option<u64>> {
         .collect()
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TipNews {
+    snapshot: String,
+    key_epoch: u32,
+}
+
+impl TipNews {
+    const fn is_nothing(&self) -> bool {
+        self.snapshot.is_empty() && self.key_epoch == 0
+    }
+}
+
 #[derive(Debug, Default)]
 struct Mirror {
     started: bool,
     fetched: HashMap<DeviceId, Progress>,
-    tried: HashMap<DeviceId, String>,
-    stuck: HashMap<DeviceId, (u64, Instant)>,
-    more: bool,
-    seen: HashMap<String, String>,
-    own: u64,
+    writer_when_lost_was_tried: HashMap<DeviceId, String>,
+    announced_but_missing: HashMap<DeviceId, (u64, Instant)>,
+    more_to_fetch: bool,
+    tip_etags_read: HashMap<String, String>,
+    own_count: u64,
     uploaded: u64,
     tip_written: Option<u64>,
     outbox: Vec<(u64, Revision)>,
     level: u32,
-    snaps: HashSet<String>,
-    tip_meta: (String, u32),
-    keys_news: bool,
+    snapshots_mirrored: HashSet<String>,
+    tip_last_said: TipNews,
+    a_tip_names_a_newer_key: bool,
     tidied: bool,
     tidy_note: Option<String>,
-    no_key: bool,
-    removed: HashMap<DeviceId, u64>,
+    needs_a_newer_key: bool,
+    removed_cuts: HashMap<DeviceId, u64>,
     problem: Option<String>,
     upload_error: Option<String>,
 }
@@ -472,17 +496,7 @@ fn append_raw(dir: &Path, lines: &[Vec<u8>]) -> Result<(), TransportError> {
     }
     let werr = |e: std::io::Error| io_err("can't write the sync mirror", &e);
     fs::create_dir_all(dir).map_err(werr)?;
-    let last = fs::read_dir(dir)
-        .map_err(werr)?
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().filter(|n| crate::folder::is_segment_name(n)).and_then(|n| n[..6].parse::<u32>().ok()))
-        .max();
-    let path = |n: u32| dir.join(format!("{n:06}.jsonl"));
-    let seg = match last {
-        Some(n) if fs::metadata(path(n)).map_or(0, |m| m.len()) < crate::folder::SEGMENT_LIMIT => path(n),
-        Some(n) => path(n + 1),
-        None => path(1),
-    };
+    let seg = crate::folder::segment_to_append_to(dir).map_err(werr)?;
     let mut f = OpenOptions::new().create(true).read(true).append(true).open(&seg).map_err(werr)?;
     let len = f.metadata().map_err(werr)?.len();
     let mut buf = Vec::new();
@@ -564,9 +578,9 @@ impl RemoteTransport {
         self.folder.set_keys(keys.clone());
         *self.keys.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
         let mut m = self.lock();
-        if m.no_key {
-            m.no_key = false;
-            m.seen.clear();
+        if m.needs_a_newer_key {
+            m.needs_a_newer_key = false;
+            m.tip_etags_read.clear();
         }
     }
 
@@ -602,13 +616,13 @@ impl RemoteTransport {
         let m = self.lock();
         let now = Instant::now();
         let mut out = Vec::new();
-        let mut stuck: Vec<(&DeviceId, &(u64, Instant))> = m.stuck.iter().collect();
+        let mut stuck: Vec<(&DeviceId, &(u64, Instant))> = m.announced_but_missing.iter().collect();
         stuck.sort_by_key(|(d, _)| *d);
-        let slow = stuck.iter().filter(|(_, (_, since))| now.duration_since(*since) < MISSING_AFTER).count();
+        let slow = stuck.iter().filter(|(_, (_, since))| now.duration_since(*since) < CALLED_MISSING_AFTER).count();
         if slow > 0 {
             out.push(format!("Waiting for {slow} device(s)' latest changes to finish uploading to the storage."));
         }
-        for (d, (n, _)) in stuck.iter().filter(|(_, (_, since))| now.duration_since(*since) >= MISSING_AFTER) {
+        for (d, (n, _)) in stuck.iter().filter(|(_, (_, since))| now.duration_since(*since) >= CALLED_MISSING_AFTER) {
             out.push(format!(
                 "Revision {n} of device {} is missing from the storage; that device's later changes arrive when it next syncs and uploads it again.",
                 short(d)
@@ -632,10 +646,10 @@ impl RemoteTransport {
                 which.join("; ")
             ));
         }
-        if m.more {
+        if m.more_to_fetch {
             out.push("Still downloading other devices' changes.".into());
         }
-        if m.no_key {
+        if m.needs_a_newer_key {
             out.push("Some changes use the vault's new key, which this device doesn't have yet.".into());
         }
         if let Some(n) = &m.tidy_note {
@@ -650,7 +664,7 @@ impl RemoteTransport {
     }
 
     pub fn more_to_fetch(&self) -> bool {
-        self.lock().more
+        self.lock().more_to_fetch
     }
 
     pub fn pending(&self) -> Option<String> {
@@ -690,18 +704,19 @@ impl RemoteTransport {
             }
         }
         let mut own = read_logs(&self.device_dir(&self.device));
-        if own.iter().any(|(_, r)| r.as_ref().is_some_and(|r| r.seq == 0)) {
-            self.rewrite_own(0)?;
+        let from_before_0_13 = own.iter().any(|(_, r)| r.as_ref().is_some_and(|r| r.seq == 0));
+        if from_before_0_13 {
+            self.number_own_lines()?;
             own = read_logs(&self.device_dir(&self.device));
         }
-        m.own = own.last().map_or(0, |(n, _)| *n);
+        m.own_count = own.last().map_or(0, |(n, _)| *n);
         m.level = match read_space(&*self.store, &self.space) {
             Ok(f) if f.min_reader < self.folder.floor() => return Err(TransportError::Refused(crate::folder::LOWERED.into())),
             Ok(f) => f.min_reader,
             Err(_) => FORMAT.max(self.folder.floor()).max(m.level),
         };
         self.folder.set_level(m.level);
-        let tip = self.read_tip(&self.device)?.map_or(0, |t| t.n);
+        let tip = self.read_tip(&self.device)?.map_or(0, |t| t.uploaded);
         let listed = if tip > 0 {
             match self.store.list(&format!("{}devices/{}/", space_dir(&self.space), self.device)) {
                 Ok(l) => Some(numbers(&l)),
@@ -711,10 +726,10 @@ impl RemoteTransport {
         } else {
             None
         };
-        if tip > m.own {
+        if tip > m.own_count {
             self.restore(m, tip, listed.as_ref())?;
             own = read_logs(&self.device_dir(&self.device));
-            m.own = own.last().map_or(0, |(n, _)| *n).max(m.own);
+            m.own_count = own.last().map_or(0, |(n, _)| *n).max(m.own_count);
         }
         m.uploaded = tip;
         m.outbox = own.iter().filter(|(n, _)| *n > tip).filter_map(|(n, r)| r.clone().map(|r| (*n, r))).collect();
@@ -726,7 +741,7 @@ impl RemoteTransport {
     }
 
     fn read_tip(&self, d: &DeviceId) -> Result<Option<Tip>, TransportError> {
-        Ok(self.store.get(&tip_key(&self.space, d), MAX_SMALL)?.and_then(|b| serde_json::from_slice::<Tip>(&b).ok()))
+        Ok(self.store.get(&tip_key(&self.space, d), MAX_METADATA_OBJECT)?.and_then(|b| serde_json::from_slice::<Tip>(&b).ok()))
     }
 
     fn check(&self, bytes: &[u8], d: &DeviceId) -> Got {
@@ -757,24 +772,24 @@ impl RemoteTransport {
 
     fn restore(&self, m: &mut Mirror, tip: u64, listed: Option<&HashMap<u64, Option<u64>>>) -> Result<(), TransportError> {
         if let Some(l) = listed {
-            let there = l.keys().filter(|&&n| n > m.own && n <= tip).count() as u64;
-            if tip - m.own > there + RESTORE_SLACK {
+            let there = l.keys().filter(|&&n| n > m.own_count && n <= tip).count() as u64;
+            if tip - m.own_count > there + TIP_MAY_EXCEED_OBJECTS_BY {
                 return Err(TransportError::Refused(format!(
                     "This device's tip in the storage says it uploaded {tip} revisions, but the storage holds only {there} of the {} missing here. Turn sync off and on again on this device.",
-                    tip - m.own
+                    tip - m.own_count
                 )));
             }
         }
         let dir = self.device_dir(&self.device);
-        if let Some(first) = listed.and_then(|l| l.keys().copied().filter(|&n| n > m.own).min())
-            && first > m.own + 1
+        if let Some(first) = listed.and_then(|l| l.keys().copied().filter(|&n| n > m.own_count).min())
+            && first > m.own_count + 1
         {
             append_raw(&dir, &[serde_json::to_vec(&LostLine { lost: first - 1 }).unwrap_or_default()])?;
-            m.own = first - 1;
+            m.own_count = first - 1;
         }
         let mut budget = u64::MAX;
-        while m.own < tip {
-            let nums: Vec<u64> = (m.own + 1..=tip.min(m.own + BATCH)).collect();
+        while m.own_count < tip {
+            let nums: Vec<u64> = (m.own_count + 1..=tip.min(m.own_count + OBJECTS_HELD_IN_MEMORY)).collect();
             let got = self.get_many(&self.device, &nums, &mut budget)?;
             let mut lines = Vec::new();
             let mut stopped = false;
@@ -789,7 +804,7 @@ impl RemoteTransport {
                 }
             }
             append_raw(&dir, &lines)?;
-            m.own += lines.len() as u64;
+            m.own_count += lines.len() as u64;
             if stopped {
                 return Err(TransportError::Offline("this device's own revisions aren't all readable in the storage yet".into()));
             }
@@ -817,31 +832,32 @@ impl RemoteTransport {
         let res = parallel(&todo, |(n, r, body, there)| self.place(&object_key(&self.space, &self.device, *n), r, body, *there));
         for r in res {
             match r {
-                Ok(true) => {}
-                Ok(false) => m.problem = Some(shared_identity()),
+                Ok(Placed::Ours) => {}
+                Ok(Placed::AnotherComputersRevision) => m.problem = Some(shared_identity()),
                 Err(e) => return Err(e.into()),
             }
         }
         Ok(())
     }
 
-    fn place(&self, key: &str, r: &Revision, body: &[u8], known_there: bool) -> Result<bool, StoreError> {
+    fn place(&self, key: &str, r: &Revision, body: &[u8], known_there: bool) -> Result<Placed, StoreError> {
         if !known_there && put_new(&*self.store, key, body, &self.conditional)? == Put::Done {
-            return Ok(true);
+            return Ok(Placed::Ours);
         }
+        let damaged = Some(Vec::new());
         let existing = match self.store.get(key, MAX_OBJECT) {
             Ok(b) => b,
-            Err(StoreError::Refused(_)) => Some(Vec::new()),
+            Err(StoreError::Refused(_)) => damaged,
             Err(e) => return Err(e),
         };
         match existing {
-            Some(b) if b == body => Ok(true),
-            Some(b) if decode_object(&b).is_some_and(|o| o.rev != r.rev) => Ok(false),
-            _ => self.store.put(key, body, false).map(|_| true),
+            Some(b) if b == body => Ok(Placed::Ours),
+            Some(b) if decode_object(&b).is_some_and(|o| o.rev != r.rev) => Ok(Placed::AnotherComputersRevision),
+            _ => self.store.put(key, body, false).map(|_| Placed::Ours),
         }
     }
 
-    fn fetch_into(&self, m: &mut Mirror, d: &DeviceId, upto: u64, budget: &mut u64) -> Result<bool, TransportError> {
+    fn fetch_into(&self, m: &mut Mirror, d: &DeviceId, upto: u64, budget: &mut u64) -> Result<FetchStopped, TransportError> {
         let first = m.fetched.get(d).map_or(0, |p| p.done);
         let cap = upto.min(first.saturating_add(MAX_FETCH_PER_PASS));
         let dir = self.device_dir(d);
@@ -849,22 +865,22 @@ impl RemoteTransport {
         loop {
             let done = m.fetched.get(d).map_or(0, |p| p.done);
             if done >= cap {
-                return Ok(done < upto);
+                return Ok(if done < upto { FetchStopped::AtThePassLimit } else { FetchStopped::WhereObjectsEnd });
             }
             if *budget == 0 {
-                return Ok(true);
+                return Ok(FetchStopped::AtThePassLimit);
             }
-            let mut nums: Vec<u64> = (done + 1..=cap.min(done + BATCH)).collect();
+            let mut nums: Vec<u64> = (done + 1..=cap.min(done + OBJECTS_HELD_IN_MEMORY)).collect();
             let mut got = self.get_many(d, &nums, budget)?;
             if let Some(i) = got.iter().position(|g| matches!(g, Got::NoKey)) {
-                m.no_key = true;
+                m.needs_a_newer_key = true;
                 got.truncate(i);
                 nums.truncate(i);
                 if nums.is_empty() {
-                    return Ok(false);
+                    return Ok(FetchStopped::WhereObjectsEnd);
                 }
             }
-            let cut = if let Some(i) = got.iter().rposition(|g| !matches!(g, Got::Missing)) {
+            let skip_up_to = if let Some(i) = got.iter().rposition(|g| !matches!(g, Got::Missing)) {
                 nums[i]
             } else {
                 if listed.is_none() {
@@ -872,13 +888,13 @@ impl RemoteTransport {
                 }
                 match listed.iter().flat_map(HashMap::keys).copied().filter(|&k| k > done + 1 && k <= cap).min() {
                     Some(k) => k - 1,
-                    None => return Ok(false),
+                    None => return Ok(FetchStopped::WhereObjectsEnd),
                 }
             };
             let mut revs = Vec::new();
             let mut lost = Vec::new();
             for (n, g) in nums.iter().zip(got) {
-                if *n > cut {
+                if *n > skip_up_to {
                     break;
                 }
                 match g {
@@ -891,15 +907,15 @@ impl RemoteTransport {
             for n in lost {
                 p.lose(n, n);
             }
-            p.lose(nums.last().map_or(done, |l| *l) + 1, cut);
-            p.done = cut;
+            p.lose(nums.last().map_or(done, |l| *l) + 1, skip_up_to);
+            p.done = skip_up_to;
             self.save_progress(m)?;
         }
     }
 
     fn retry_lost(&self, m: &mut Mirror, d: &DeviceId, budget: &mut u64) -> Result<(), TransportError> {
         loop {
-            let nums = m.fetched.get(d).map_or_default(|p| p.lost_numbers(RETRY_LOST));
+            let nums = m.fetched.get(d).map_or_default(|p| p.lost_numbers(LOST_RETRIED_AT_ONCE));
             if nums.is_empty() {
                 return Ok(());
             }
@@ -930,58 +946,60 @@ impl RemoteTransport {
 
     fn download(&self, m: &mut Mirror) -> Result<(), TransportError> {
         let tips = self.store.list(&format!("{}tips/", space_dir(&self.space)))?;
-        let trust_etags = self.store.etag_tracks_content();
-        let mut budget = PASS_BYTES;
+        let etags_tell_changes = self.store.etag_tracks_content();
+        let mut budget = MAX_FETCH_BYTES_PER_PASS;
         let mut devices = 0;
-        m.more = false;
+        m.more_to_fetch = false;
         for e in tips.into_iter().filter(|e| !e.dir && is_id(&e.name)) {
             devices += 1;
             if devices > MAX_DEVICES {
                 break;
             }
-            if trust_etags && !e.etag.is_empty() && m.seen.get(&e.name) == Some(&e.etag) {
+            if etags_tell_changes && !e.etag.is_empty() && m.tip_etags_read.get(&e.name) == Some(&e.etag) {
                 continue;
             }
             let d = DeviceId(e.name.clone());
             let Some(tip) = self.read_tip(&d)? else { continue };
-            if !tip.s.is_empty()
-                && !m.snaps.contains(&tip.s)
-                && crate::compact::parse_name(&tip.s).is_some()
-                && self.fetch_snapshot(&tip.s)?
+            if !tip.snapshot.is_empty()
+                && !m.snapshots_mirrored.contains(&tip.snapshot)
+                && crate::compact::parse_name(&tip.snapshot).is_some()
+                && self.fetch_snapshot(&tip.snapshot)?
             {
-                m.snaps.insert(tip.s.clone());
+                m.snapshots_mirrored.insert(tip.snapshot.clone());
             }
-            if tip.k > self.keyset().map_or(0, |k| k.current()) {
-                m.keys_news = true;
+            if tip.key_epoch > self.keyset().map_or(0, |k| k.current()) {
+                m.a_tip_names_a_newer_key = true;
             }
             if d == self.device {
-                if tip.w != self.nonce && (m.tip_written.is_some() || tip.n != m.uploaded) {
+                let another_computer_wrote_it = tip.writer != self.nonce && (m.tip_written.is_some() || tip.uploaded != m.uploaded);
+                if another_computer_wrote_it {
                     m.problem = Some(shared_identity());
                 }
-                m.seen.insert(e.name, e.etag);
+                m.tip_etags_read.insert(e.name, e.etag);
                 continue;
             }
-            if m.tried.get(&d) != Some(&tip.w) {
+            let has_synced_again = m.writer_when_lost_was_tried.get(&d) != Some(&tip.writer);
+            if has_synced_again {
                 self.retry_lost(m, &d, &mut budget)?;
-                m.tried.insert(d.clone(), tip.w.clone());
+                m.writer_when_lost_was_tried.insert(d.clone(), tip.writer.clone());
             }
             let done = m.fetched.get(&d).map_or(0, |p| p.done);
-            let upto = m.removed.get(&d).map_or(tip.n, |c| tip.n.min(*c));
+            let upto = m.removed_cuts.get(&d).map_or(tip.uploaded, |c| tip.uploaded.min(*c));
             if upto > done {
-                let limited = self.fetch_into(m, &d, upto, &mut budget)?;
+                let stopped = self.fetch_into(m, &d, upto, &mut budget)?;
                 let now = m.fetched.get(&d).map_or(0, |p| p.done);
                 if now < upto {
-                    if limited {
-                        m.more = true;
-                        m.stuck.remove(&d);
-                    } else if m.stuck.get(&d).is_none_or(|(n, _)| *n != now + 1) {
-                        m.stuck.insert(d, (now + 1, Instant::now()));
+                    if matches!(stopped, FetchStopped::AtThePassLimit) {
+                        m.more_to_fetch = true;
+                        m.announced_but_missing.remove(&d);
+                    } else if m.announced_but_missing.get(&d).is_none_or(|(n, _)| *n != now + 1) {
+                        m.announced_but_missing.insert(d, (now + 1, Instant::now()));
                     }
                     continue;
                 }
             }
-            m.stuck.remove(&d);
-            m.seen.insert(e.name, e.etag);
+            m.announced_but_missing.remove(&d);
+            m.tip_etags_read.insert(e.name, e.etag);
         }
         Ok(())
     }
@@ -995,8 +1013,8 @@ impl RemoteTransport {
         let mut err = None;
         for r in res {
             match r {
-                Ok(true) => done += 1,
-                Ok(false) => {
+                Ok(Placed::Ours) => done += 1,
+                Ok(Placed::AnotherComputersRevision) => {
                     m.problem = Some(shared_identity());
                     break;
                 }
@@ -1010,14 +1028,24 @@ impl RemoteTransport {
             m.uploaded = m.outbox[done - 1].0;
         }
         m.outbox.drain(..done);
-        let meta = (self.folder.generation().map_or_default(|(g, _)| g.name()), self.keyset().map_or(0, |k| k.current()));
-        let meta_changed = meta != m.tip_meta && (!meta.0.is_empty() || meta.1 > 0);
-        if (m.tip_written != Some(m.uploaded) || meta_changed) && (m.uploaded > 0 || m.tip_written.is_some() || meta_changed) {
-            let tip = serde_json::to_vec(&Tip { n: m.uploaded, w: self.nonce.clone(), s: meta.0.clone(), k: meta.1 }).unwrap_or_default();
+        let says = TipNews {
+            snapshot: self.folder.generation().map_or_default(|(g, _)| g.name()),
+            key_epoch: self.keyset().map_or(0, |k| k.current()),
+        };
+        let has_news = says != m.tip_last_said && !says.is_nothing();
+        let count_changed = m.tip_written != Some(m.uploaded) && (m.uploaded > 0 || m.tip_written.is_some());
+        if count_changed || has_news {
+            let tip = serde_json::to_vec(&Tip {
+                uploaded: m.uploaded,
+                writer: self.nonce.clone(),
+                snapshot: says.snapshot.clone(),
+                key_epoch: says.key_epoch,
+            })
+            .unwrap_or_default();
             match self.store.put(&tip_key(&self.space, &self.device), &tip, false) {
                 Ok(_) => {
                     m.tip_written = Some(m.uploaded);
-                    m.tip_meta = meta;
+                    m.tip_last_said = says;
                 }
                 Err(e) => err = err.or(Some(e)),
             }
@@ -1057,7 +1085,7 @@ impl RemoteTransport {
     pub fn level(&self) -> u32 {
         let mut m = self.lock();
         if !m.started {
-            #[expect(clippy::let_underscore_must_use, reason = "see above")]
+            #[expect(clippy::let_underscore_must_use, reason = "a getter: the next refresh or push starts again and gives the error")]
             let _ = self.start(&mut m);
         }
         m.level
@@ -1082,7 +1110,7 @@ impl RemoteTransport {
     }
 
     pub fn take_key_news(&self) -> bool {
-        std::mem::take(&mut self.lock().keys_news)
+        std::mem::take(&mut self.lock().a_tip_names_a_newer_key)
     }
 
     fn fetch_snapshot(&self, name: &str) -> Result<bool, TransportError> {
@@ -1104,7 +1132,7 @@ impl RemoteTransport {
             if c.is_empty() {
                 continue;
             }
-            if c.seg > 0 || !is_id(&d.0) || self.read_tip(d)?.is_none_or(|t| c.n > t.n) {
+            if c.seg > 0 || !is_id(&d.0) || self.read_tip(d)?.is_none_or(|t| c.n > t.uploaded) {
                 return Ok(false);
             }
         }
@@ -1138,32 +1166,40 @@ impl RemoteTransport {
         let name = g.name();
         let path = self.mirror.join("adopted");
         if fs::read_to_string(&path).ok().as_deref() == Some(name.as_str()) {
-            m.snaps.insert(name);
+            m.snapshots_mirrored.insert(name);
             return Ok(false);
         }
         for (d, c) in &g.cut {
             if c.n == 0 || !is_id(&d.0) {
                 continue;
             }
-            if *d == self.device {
+            let waits_for_tidy_as_another_snapshot_may_still_win = *d == self.device;
+            if waits_for_tidy_as_another_snapshot_may_still_win {
                 continue;
             }
-            #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the lines before the cut are in the snapshot, and copies left here read as the same revisions"
+            )]
             let _ = fs::remove_dir_all(self.device_dir(d));
             let p = m.fetched.entry(d.clone()).or_default();
             p.done = c.n;
             p.lost = p.lost.iter().filter(|(_, b)| *b > c.n).map(|&(a, b)| (a.max(c.n + 1), b)).collect();
         }
-        m.stuck.clear();
-        m.seen.clear();
+        m.announced_but_missing.clear();
+        m.tip_etags_read.clear();
         self.save_progress(m)?;
         write_atomic(&path, name.as_bytes(), Options::EXISTING_FOLDER).map_err(|e| io_err("can't write the sync mirror", &e))?;
-        m.snaps.insert(name);
+        m.snapshots_mirrored.insert(name);
         self.folder.reload();
         Ok(true)
     }
 
-    fn rewrite_own(&self, cut: u64) -> Result<(), TransportError> {
+    fn number_own_lines(&self) -> Result<(), TransportError> {
+        self.keep_own_lines_after(0)
+    }
+
+    fn keep_own_lines_after(&self, cut: u64) -> Result<(), TransportError> {
         let dir = self.device_dir(&self.device);
         let lines = read_logs(&dir);
         if lines.iter().all(|(n, r)| *n > cut && r.as_ref().is_none_or(|r| r.seq > 0)) {
@@ -1178,7 +1214,8 @@ impl RemoteTransport {
                 None => serde_json::to_vec(&LostLine { lost: *n }).unwrap_or_default(),
             })
             .collect();
-        if keep.is_empty() && max > 0 {
+        let numbering_would_restart = keep.is_empty() && max > 0;
+        if numbering_would_restart {
             keep.push(serde_json::to_vec(&LostLine { lost: max }).unwrap_or_default());
         }
         let werr = |e: std::io::Error| io_err("can't write the sync mirror", &e);
@@ -1207,7 +1244,7 @@ impl RemoteTransport {
         }
         let cut = g.cut.get(&self.device).map_or(0, |c| c.n).min(m.uploaded);
         if cut > 0 {
-            self.rewrite_own(cut).map_err(|e| e.to_string())?;
+            self.keep_own_lines_after(cut).map_err(|e| e.to_string())?;
             self.folder.reload();
         }
         let cant = |e: StoreError| format!("Old revisions stay in the storage: this device's key can't delete them ({e}).");
@@ -1232,7 +1269,7 @@ impl RemoteTransport {
             let base = format!("{}snapshots/{}/", space_dir(&self.space), e.name);
             for f in self.store.list(&base).unwrap_or_default().iter().filter(|f| !f.dir) {
                 if f.name == "manifest" || crate::compact::parse_part(&f.name) {
-                    #[expect(clippy::let_underscore_must_use, reason = "see above")]
+                    #[expect(clippy::let_underscore_must_use, reason = "one left behind is listed and deleted on the next tidy")]
                     let _ = self.store.delete(&format!("{base}{}", f.name));
                 }
             }
@@ -1264,7 +1301,10 @@ impl RemoteTransport {
         let local = self.mirror.join("snapshots").join(&name);
         let there = self.store.list(&format!("{}snapshots/", space_dir(&self.space)))?;
         if there.iter().any(|e| e.dir && crate::compact::parse_name(&e.name).is_some_and(|(g, _)| g >= man.generation)) {
-            #[expect(clippy::let_underscore_must_use, reason = "see above")]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a newer one is in the storage; this copy only makes the next fetch redo it"
+            )]
             let _ = fs::remove_dir_all(&local);
             self.folder.reload();
             return Ok(Compacted::Busy("another device is compacting".into()));
@@ -1279,7 +1319,7 @@ impl RemoteTransport {
         }
         let body = fs::read(local.join("manifest.json")).map_err(|e| io_err("can't read the sync mirror", &e))?;
         put_new(&*self.store, &format!("{base}manifest"), &body, &self.conditional)?;
-        m.snaps.insert(name);
+        m.snapshots_mirrored.insert(name);
         self.adopt(&mut m)?;
         self.upload(&mut m)?;
         Ok(res)
@@ -1295,10 +1335,12 @@ impl RemoteTransport {
             let bytes = if let Ok(b) = fs::read(&file) {
                 b
             } else {
-                let Some(b) = self.store.get(&format!("{}keys/{stem}.json", space_dir(&self.space)), MAX_SMALL)? else { continue };
-                #[expect(clippy::let_underscore_must_use, reason = "a cache, see above")]
+                let Some(b) = self.store.get(&format!("{}keys/{stem}.json", space_dir(&self.space)), MAX_METADATA_OBJECT)? else {
+                    continue;
+                };
+                #[expect(clippy::let_underscore_must_use, reason = "a cache: what isn't kept is fetched again")]
                 let _ = fs::create_dir_all(&cache);
-                #[expect(clippy::let_underscore_must_use, reason = "a cache, see above")]
+                #[expect(clippy::let_underscore_must_use, reason = "a cache: what isn't kept is fetched again")]
                 let _ = write_atomic(&file, &b, Options::EXISTING_FOLDER);
                 b
             };
@@ -1316,8 +1358,7 @@ impl RemoteTransport {
         let key = format!("{}keys/{}.json", space_dir(&self.space), crate::compact::name(r.epoch, &r.maker));
         match put_new(&*self.store, &key, &serde_json::to_vec_pretty(r).unwrap_or_default(), &self.conditional)? {
             Put::Done => {
-                let mut m = self.lock();
-                m.tip_meta = (String::new(), 0);
+                self.lock().tip_last_said = TipNews::default();
                 Ok(())
             }
             Put::Exists => Err(TransportError::Refused("that key record is already in the storage".into())),
@@ -1327,7 +1368,7 @@ impl RemoteTransport {
     pub fn device_records(&self) -> Result<Vec<DeviceRecord>, TransportError> {
         let listed = self.store.list(&format!("{}devices/", space_dir(&self.space)))?;
         let ids: Vec<String> = listed.into_iter().filter(|e| e.dir && is_id(&e.name)).map(|e| e.name).take(MAX_DEVICES).collect();
-        let got = parallel(&ids, |d| self.store.get(&format!("{}devices/{d}/device.json", space_dir(&self.space)), MAX_SMALL));
+        let got = parallel(&ids, |d| self.store.get(&format!("{}devices/{d}/device.json", space_dir(&self.space)), MAX_METADATA_OBJECT));
         let mut out = Vec::new();
         for (d, g) in ids.iter().zip(got) {
             if let Some(r) = g?.and_then(|b| serde_json::from_slice::<DeviceRecord>(&b).ok()).filter(|r| r.device.0 == *d) {
@@ -1354,7 +1395,7 @@ impl RemoteTransport {
         let mut out = std::collections::BTreeMap::new();
         for d in self.writers()? {
             if let Some(t) = self.read_tip(&d)? {
-                out.insert(d, LanePos { n: t.n, ..LanePos::default() });
+                out.insert(d, LanePos { n: t.uploaded, ..LanePos::default() });
             }
         }
         Ok(out)
@@ -1371,11 +1412,11 @@ impl RemoteTransport {
     pub fn own_end(&self) -> Result<LanePos, TransportError> {
         let mut m = self.lock();
         self.start(&mut m)?;
-        Ok(LanePos { n: m.own, ..LanePos::default() })
+        Ok(LanePos { n: m.own_count, ..LanePos::default() })
     }
 
     pub fn set_removed(&self, removed: std::collections::BTreeMap<DeviceId, LanePos>) {
-        self.lock().removed = removed.iter().map(|(d, p)| (d.clone(), p.n)).collect();
+        self.lock().removed_cuts = removed.iter().map(|(d, p)| (d.clone(), p.n)).collect();
         self.folder.set_removed(removed);
     }
 
@@ -1398,7 +1439,7 @@ pub fn fingerprint(store: &dyn ObjectStore, space: &SpaceId, device: &DeviceId) 
     let trust = store.etag_tracks_content();
     for e in tips {
         if !trust || e.etag.is_empty() {
-            store.get(&format!("{}tips/{}", space_dir(space), e.name), MAX_SMALL)?.hash(&mut h);
+            store.get(&format!("{}tips/{}", space_dir(space), e.name), MAX_METADATA_OBJECT)?.hash(&mut h);
         }
         (e.name, e.etag, e.stamp).hash(&mut h);
     }
@@ -1417,10 +1458,10 @@ impl Transport for RemoteTransport {
         if let Some(p) = &m.problem {
             return Err(TransportError::Refused(p.clone()));
         }
-        let out = self.folder.push_numbered(rev, m.own + 1)?;
+        let out = self.folder.push_numbered(rev, m.own_count + 1)?;
         if matches!(out, PushOutcome::Accepted { .. }) {
-            m.own += 1;
-            let n = m.own;
+            m.own_count += 1;
+            let n = m.own_count;
             m.outbox.push((n, Revision { seq: 0, ..rev.clone() }));
         }
         Ok(out)
@@ -1434,11 +1475,11 @@ impl Transport for RemoteTransport {
         if let Some(p) = &m.problem {
             return crate::transport::BatchReply { outcomes: Vec::new(), error: Some(TransportError::Refused(p.clone())) };
         }
-        let reply = self.folder.push_batch_numbered(revs, m.own + 1);
+        let reply = self.folder.push_batch_numbered(revs, m.own_count + 1);
         for (r, o) in revs.iter().zip(&reply.outcomes) {
             if matches!(o, crate::transport::BatchOutcome::Accepted { .. }) {
-                m.own += 1;
-                let n = m.own;
+                m.own_count += 1;
+                let n = m.own_count;
                 m.outbox.push((n, Revision { seq: 0, ..r.clone() }));
             }
         }
@@ -1476,9 +1517,11 @@ pub struct MemoryObjects {
     version: std::sync::atomic::AtomicU64,
 }
 
+const WRITES_NOT_LIMITED: u64 = u64::MAX;
+
 impl MemoryObjects {
     pub fn new() -> Self {
-        Self { writes_left: std::sync::atomic::AtomicU64::new(u64::MAX), ..Self::default() }
+        Self { writes_left: std::sync::atomic::AtomicU64::new(WRITES_NOT_LIMITED), ..Self::default() }
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -1524,7 +1567,7 @@ impl ObjectStore for MemoryObjects {
         }
         let took = self.writes_left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| match left {
             0 => None,
-            u64::MAX => Some(u64::MAX),
+            WRITES_NOT_LIMITED => Some(WRITES_NOT_LIMITED),
             n => Some(n - 1),
         });
         if took.is_err() {
@@ -1616,7 +1659,7 @@ mod tests {
         let mut odd = MAGIC.to_vec();
         odd.extend_from_slice(&serde_json::to_vec(&r).unwrap());
         odd.push(b'\n');
-        assert!(decode_object(&odd).is_none());
+        assert!(decode_object(&odd).is_none(), "hex `sealed` in the head isn't accepted");
     }
 
     #[test]
@@ -1646,9 +1689,9 @@ mod tests {
         assert_eq!(listed[0].space, s);
         assert!(wrapped_key(&store, &s).is_ok());
         let other = SpaceId::random().unwrap();
-        let raw = store.get(&format!("{ROOT}/{s}/space.json"), MAX_SMALL).unwrap().unwrap();
+        let raw = store.get(&format!("{ROOT}/{s}/space.json"), MAX_METADATA_OBJECT).unwrap().unwrap();
         store.set_raw(&format!("{ROOT}/{other}/space.json"), Some(raw.clone()));
-        assert!(wrapped_key(&store, &other).is_err());
+        assert!(wrapped_key(&store, &other).is_err(), "its space.json names another space");
         let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         v["min_reader"] = 9.into();
         store.set_raw(&format!("{ROOT}/{s}/space.json"), Some(serde_json::to_vec(&v).unwrap()));
@@ -1695,7 +1738,7 @@ mod tests {
         let (loser, lrev) = if winner == ra.rev { (&b, &rb.rev) } else { (&a, &ra.rev) };
         assert_eq!(loser.fork_base(&file, lrev, &ha).map(|r| r.rev), Some(root.rev));
         let keys = store.keys();
-        assert!(keys.iter().any(|k| k.ends_with(&format!("devices/{da}/000000000002.rev"))));
+        assert!(keys.iter().any(|k| k.ends_with(&format!("devices/{da}/000000000002.rev"))), "its second revision, by its number");
         assert!(keys.iter().any(|k| k.ends_with(&format!("tips/{db}"))));
     }
 
@@ -1717,13 +1760,13 @@ mod tests {
                 revs.push(r);
             }
             store.writes_left.store(2, Ordering::Relaxed);
-            assert!(matches!(t.flush(), Err(TransportError::Offline(_))));
+            assert!(matches!(t.flush(), Err(TransportError::Offline(_))), "cut after two uploads");
             assert!(t.pending().unwrap().contains("not uploaded yet"));
         }
-        store.writes_left.store(u64::MAX, Ordering::Relaxed);
+        store.writes_left.store(WRITES_NOT_LIMITED, Ordering::Relaxed);
         let t = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, d.clone(), Some(dir.path())).unwrap();
         t.pull(0).unwrap();
-        assert!(t.pending().is_none());
+        assert!(t.pending().is_none(), "a new process finishes the upload");
         drop(t);
         let other = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, DeviceId::random().unwrap(), None).unwrap();
         let got = other.pull(0).unwrap();
@@ -1731,7 +1774,7 @@ mod tests {
         assert_eq!(other.history(&file).unwrap().len(), 6, "every revision arrived, once");
         fs::remove_dir_all(dir.path().join("mirror")).unwrap();
         let t = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, d.clone(), Some(dir.path())).unwrap();
-        assert_eq!(t.pull(0).unwrap()[0].rev, revs.last().unwrap().rev);
+        assert_eq!(t.pull(0).unwrap()[0].rev, revs.last().unwrap().rev, "its own revisions come back from the storage");
         let next = rev(&file, &[&revs.last().unwrap().rev], &d);
         assert!(matches!(t.push(&next).unwrap(), PushOutcome::Accepted { .. }));
         t.flush().unwrap();
@@ -1753,7 +1796,7 @@ mod tests {
             one.push(&rev(&FileId::random().unwrap(), &[], &d)).unwrap();
             two.push(&rev(&FileId::random().unwrap(), &[], &d)).unwrap();
             one.flush().unwrap();
-            assert!(two.flush().is_err(), "conditional: {conditional}");
+            assert!(two.flush().is_err(), "its object number holds other bytes; conditional: {conditional}");
             assert!(two.problem().is_some_and(|p| p.contains("Another computer")));
             #[expect(clippy::let_underscore_must_use, reason = "the pull only makes `one` read the tip; the push below is the check")]
             let _ = one.pull(0);
@@ -1768,23 +1811,24 @@ mod tests {
         let db = DeviceId::random().unwrap();
         let b = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, db.clone(), None).unwrap();
         b.pull(0).unwrap();
-        for _ in 0..(BATCH * 3) {
+        for _ in 0..(OBJECTS_HELD_IN_MEMORY * 3) {
             b.push(&rev(&FileId::random().unwrap(), &[], &db)).unwrap();
         }
         b.flush().unwrap();
         let a = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, DeviceId::random().unwrap(), None).unwrap();
         let mut m = a.lock();
         a.start(&mut m).unwrap();
-        let mut budget = 1;
-        assert!(a.fetch_into(&mut m, &db, BATCH * 3, &mut budget).unwrap());
-        assert_eq!(m.fetched[&db].done, BATCH);
-        assert_eq!(read_logs(&a.device_dir(&db)).len() as u64, BATCH);
+        let mut smaller_than_one_batch = 1;
+        let stopped = a.fetch_into(&mut m, &db, OBJECTS_HELD_IN_MEMORY * 3, &mut smaller_than_one_batch).unwrap();
+        assert!(matches!(stopped, FetchStopped::AtThePassLimit));
+        assert_eq!(m.fetched[&db].done, OBJECTS_HELD_IN_MEMORY);
+        assert_eq!(read_logs(&a.device_dir(&db)).len() as u64, OBJECTS_HELD_IN_MEMORY);
         let saved: HashMap<String, Progress> = serde_json::from_slice(&fs::read(a.progress_path()).unwrap()).unwrap();
-        assert_eq!(saved[&db.0].done, BATCH);
+        assert_eq!(saved[&db.0].done, OBJECTS_HELD_IN_MEMORY);
         drop(m);
         a.pull(0).unwrap();
         assert!(!a.more_to_fetch());
-        assert_eq!(a.lock().fetched[&db].done, BATCH * 3);
+        assert_eq!(a.lock().fetched[&db].done, OBJECTS_HELD_IN_MEMORY * 3);
     }
 
     #[test]
@@ -1810,11 +1854,11 @@ mod tests {
         let (da, db) = (DeviceId::random().unwrap(), DeviceId::random().unwrap());
         store.set_raw(&format!("{ROOT}/{s}/tips/.."), Some(br#"{"n":5}"#.to_vec()));
         store.set_raw(&format!("{ROOT}/{s}/tips/x/y"), Some(br#"{"n":5}"#.to_vec()));
-        let liar = rev(&FileId::random().unwrap(), &[], &da);
-        store.set_raw(&object_key(&s, &db, 1), Some(encode_object(&liar)));
+        let says_it_is_from_a = rev(&FileId::random().unwrap(), &[], &da);
+        store.set_raw(&object_key(&s, &db, 1), Some(encode_object(&says_it_is_from_a)));
         store.set_raw(&tip_key(&s, &db), Some(br#"{"n":1,"w":"x"}"#.to_vec()));
-        let dc = DeviceId::random().unwrap();
-        store.set_raw(&tip_key(&s, &dc), Some(br#"{"n":1000000000000,"w":"x"}"#.to_vec()));
+        let promises_more_than_there_is = DeviceId::random().unwrap();
+        store.set_raw(&tip_key(&s, &promises_more_than_there_is), Some(br#"{"n":1000000000000,"w":"x"}"#.to_vec()));
         let a = RemoteTransport::new(Arc::<MemoryObjects>::clone(&store), &s, da, None).unwrap();
         assert_eq!(a.pull(0).unwrap(), []);
         assert!(a.waiting().is_some());

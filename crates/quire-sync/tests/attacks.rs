@@ -337,7 +337,7 @@ fn lines_written_into_another_devices_lane_with_the_old_key_are_refused() {
     assert!(a.text("AlsoInjected.md").is_none() && a.text("FromC.md").is_none());
     append(&d.id, "Later.md");
     a.sync();
-    assert!(a.text("Later.md").is_none());
+    assert!(a.text("Later.md").is_none(), "D's lane takes only lines under the new key from now on");
 }
 
 #[test]
@@ -381,7 +381,10 @@ fn a_planted_snapshot_is_never_taken() {
     assert_eq!(walk(&v.lane(&a.id)), a_files);
     plant(&a.keys, 999_998);
     a.sync();
-    assert!(a.t.generation().is_none() && a.text("Planted.md").is_none());
+    assert!(
+        a.t.generation().is_none() && a.text("Planted.md").is_none(),
+        "a cut past what is in the folder isn't taken, even under the current key"
+    );
     b.write("After.md", "still syncing\n");
     b.sync();
     a.sync();

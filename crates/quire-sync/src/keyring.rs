@@ -9,6 +9,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::crypto::{
     CryptoError, KEY_BOX, KdfParams, Keys, VaultKey, WrappedKey, derive32, hex, hex_bytes, open_with, random_bytes, seal_with, unhex,
+    without_a_passphrase,
 };
 use crate::protocol::{DeviceId, LanePos, SpaceId};
 
@@ -109,7 +110,7 @@ impl DeviceSecret {
     }
 }
 
-fn agree(me: &x25519_dalek::StaticSecret, them: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+fn agree_refusing_low_order_points(me: &x25519_dalek::StaticSecret, them: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
     let ss = me.diffie_hellman(&x25519_dalek::PublicKey::from(*them));
     if !ss.was_contributory() {
         return Err(CryptoError::Tampered);
@@ -121,7 +122,7 @@ fn box_key(eph_ss: &[u8; 32], static_ss: &[u8; 32], eph: &[u8; 32], to: &[u8; 32
     let mut ikm = [0u8; 64];
     ikm[..32].copy_from_slice(eph_ss);
     ikm[32..].copy_from_slice(static_ss);
-    let mut info = Vec::with_capacity(96 + context.len());
+    let mut info = Vec::with_capacity(eph.len() + to.len() + maker.len() + context.len());
     info.extend_from_slice(eph);
     info.extend_from_slice(to);
     info.extend_from_slice(maker);
@@ -134,7 +135,7 @@ fn box_key(eph_ss: &[u8; 32], static_ss: &[u8; 32], eph: &[u8; 32], to: &[u8; 32
 pub fn seal_to(maker: &DeviceSecret, to: &[u8; 32], plain: &[u8], context: &[u8]) -> Result<([u8; 32], Vec<u8>), CryptoError> {
     let eph = x25519_dalek::StaticSecret::from(random_bytes::<32>()?);
     let eph_pub = x25519_dalek::PublicKey::from(&eph).to_bytes();
-    let (mut a, mut b) = (agree(&eph, to)?, agree(&maker.secret(), to)?);
+    let (mut a, mut b) = (agree_refusing_low_order_points(&eph, to)?, agree_refusing_low_order_points(&maker.secret(), to)?);
     let mut k = box_key(&a, &b, &eph_pub, to, &maker.public(), context);
     let sealed = seal_with(&k, plain, context);
     a.zeroize();
@@ -145,9 +146,9 @@ pub fn seal_to(maker: &DeviceSecret, to: &[u8; 32], plain: &[u8], context: &[u8]
 
 pub fn open_from(me: &DeviceSecret, maker: &[u8; 32], eph: &[u8; 32], sealed: &[u8], context: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let s = me.secret();
-    let (mut a, mut b) = (agree(&s, eph)?, agree(&s, maker)?);
+    let (mut a, mut b) = (agree_refusing_low_order_points(&s, eph)?, agree_refusing_low_order_points(&s, maker)?);
     let mut k = box_key(&a, &b, eph, &me.public(), maker, context);
-    let out = open_with(&k, sealed, context).map_err(|e| if e == CryptoError::WrongPassphrase { CryptoError::Tampered } else { e });
+    let out = open_with(&k, sealed, context).map_err(without_a_passphrase);
     a.zeroize();
     b.zeroize();
     k.zeroize();
@@ -338,7 +339,7 @@ impl EpochRecord {
         let new = VaultKey::generate()?;
         let epoch = keys.current() + 1;
         let new_keys = new.keys();
-        let prev_sealed = seal_with(&new_bytes(&new), prev.as_bytes(), &Self::prev_aad(space, epoch))?;
+        let prev_sealed = seal_with(&raw_bytes(&new), prev.as_bytes(), &Self::prev_aad(space, epoch))?;
         let mut r = Self {
             format: 1,
             space: space.clone(),
@@ -412,7 +413,7 @@ impl EpochRecord {
     }
 
     pub fn prev_key(&self, key: &VaultKey) -> Result<VaultKey, KeyError> {
-        let mut bytes = open_with(&new_bytes(key), &self.prev, &Self::prev_aad(&self.space, self.epoch))
+        let mut bytes = open_with(&raw_bytes(key), &self.prev, &Self::prev_aad(&self.space, self.epoch))
             .map_err(|e| KeyError::Invalid(format!("the previous key doesn't open ({e})")))?;
         let arr: Option<[u8; 32]> = bytes.as_slice().try_into().ok();
         bytes.zeroize();
@@ -424,7 +425,7 @@ impl EpochRecord {
     }
 }
 
-fn new_bytes(k: &VaultKey) -> [u8; 32] {
+fn raw_bytes(k: &VaultKey) -> [u8; 32] {
     *k.as_bytes()
 }
 
@@ -441,19 +442,20 @@ pub struct Resolved {
     pub records: BTreeMap<u32, EpochRecord>,
     pub removed: BTreeMap<DeviceId, Removed>,
     pub stuck: Option<(u32, KeyError)>,
-    pub vouched: BTreeMap<DeviceId, (u32, BTreeMap<String, LanePos>, bool)>,
+    pub vouched: BTreeMap<DeviceId, VouchedLanes>,
 }
 
 impl Resolved {
     pub fn rules(&self, lane: &str) -> LaneRules {
+        let says_where_lanes_stood = |r: &EpochRecord| !r.seen.is_empty();
         LaneRules {
             changes: self
                 .records
                 .iter()
-                .filter(|(_, r)| !r.seen.is_empty())
+                .filter(|(_, r)| says_where_lanes_stood(r))
                 .map(|(e, r)| (*e, r.seen.iter().filter_map(|(d, l)| Some((d.clone(), *l.get(lane)?))).collect()))
                 .collect(),
-            vouched: self.vouched.iter().filter_map(|(d, (e, since, bound))| Some((d.clone(), (*e, *since.get(lane)?, *bound)))).collect(),
+            vouched: self.vouched.iter().filter_map(|(d, v)| Some((d.clone(), v.in_lane(lane)?))).collect(),
             snapshots: self
                 .records
                 .values()
@@ -463,30 +465,51 @@ impl Resolved {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VouchedLanes {
+    pub epoch: u32,
+    pub since: BTreeMap<String, LanePos>,
+    pub binds_headers: bool,
+}
+
+impl VouchedLanes {
+    fn in_lane(&self, lane: &str) -> Option<VouchedLane> {
+        Some(VouchedLane { epoch: self.epoch, since: *self.since.get(lane)?, binds_headers: self.binds_headers })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VouchedLane {
+    pub epoch: u32,
+    pub since: LanePos,
+    pub binds_headers: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaneRules {
     pub changes: Vec<(u32, BTreeMap<DeviceId, LanePos>)>,
-    pub vouched: BTreeMap<DeviceId, (u32, LanePos, bool)>,
+    pub vouched: BTreeMap<DeviceId, VouchedLane>,
     pub snapshots: Vec<(String, String)>,
 }
 
 impl LaneRules {
     pub fn allows(&self, dev: &DeviceId, seg: u32, line: u64, n: u64, sealed: &[u8]) -> bool {
         let epoch = crate::crypto::sealed_epoch(sealed).unwrap_or(0);
-        let v3 = sealed.first() == Some(&crate::crypto::SEALED_V2);
-        let own = self.vouched.get(dev);
-        let top = self.changes.iter().map(|c| c.0).max().unwrap_or(0);
-        if let Some((ve, since, true)) = own
-            && *ve >= top
-            && !v3
-            && !since.covers(seg, line, n)
+        let header_is_bound = sealed.first() == Some(&crate::crypto::SEALED_V2);
+        let vouched = self.vouched.get(dev);
+        let newest_change = self.changes.iter().map(|c| c.0).max().unwrap_or(0);
+        if let Some(v) = vouched
+            && v.binds_headers
+            && v.epoch >= newest_change
+            && !header_is_bound
+            && !v.since.covers(seg, line, n)
         {
             return false;
         }
         self.changes.iter().all(|(e, seen)| {
             epoch >= *e
                 || seen.get(dev).is_some_and(|p| p.covers(seg, line, n))
-                || own.is_some_and(|(ve, since, _)| *ve >= *e && since.covers(seg, line, n))
+                || vouched.is_some_and(|v| v.epoch >= *e && v.since.covers(seg, line, n))
         })
     }
 
@@ -527,17 +550,17 @@ pub fn resolve_trusting(
     let mut stuck = None;
     let mut e = out.current() + 1;
     while let Some(cands) = by_epoch.get(&e) {
-        let prev_members = taken.get(&(e - 1)).map(|r| &r.members);
+        let members_before = taken.get(&(e - 1)).map(|r| &r.members);
         let eligible: Vec<&EpochRecord> = ordered(cands)
             .into_iter()
             .filter(|r| {
-                prev_members.is_none_or(|m| m.contains_key(&r.maker))
-                    && !taken.values().any(|t| t.removes(&r.maker))
-                    && pins.get(&r.maker).is_some_and(|k| hex(&k) == r.maker_key)
+                let was_a_member = members_before.is_none_or(|m| m.contains_key(&r.maker));
+                let was_removed = taken.values().any(|t| t.removes(&r.maker));
+                let is_known_here_by_that_key = pins.get(&r.maker).is_some_and(|k| hex(&k) == r.maker_key);
+                was_a_member && !was_removed && is_known_here_by_that_key
             })
             .collect();
-        let conflict = eligible.iter().any(|a| eligible.iter().any(|b| a.maker != b.maker && a.removes(&b.maker) && b.removes(&a.maker)));
-        let chosen: Vec<&EpochRecord> = match (conflict, trust.get(&e)) {
+        let chosen: Vec<&EpochRecord> = match (two_remove_each_other(&eligible), trust.get(&e)) {
             (false, _) => eligible,
             (true, Some(m)) => eligible.into_iter().filter(|r| r.maker == *m).collect(),
             (true, None) => {
@@ -558,7 +581,9 @@ pub fn resolve_trusting(
             };
             match r.open_as(me, secret, &maker_key) {
                 Ok(k) => {
-                    if r.prev_key(&k).ok().as_ref().map(VaultKey::as_bytes) == out.raw(e - 1).map(VaultKey::as_bytes) {
+                    let follows_the_key_here =
+                        r.prev_key(&k).ok().as_ref().map(VaultKey::as_bytes) == out.raw(e - 1).map(VaultKey::as_bytes);
+                    if follows_the_key_here {
                         got = Some((r.clone(), k));
                         break;
                     }
@@ -586,6 +611,10 @@ pub fn resolve_trusting(
     Resolved { keys: out, records: taken, removed, stuck, vouched: BTreeMap::new() }
 }
 
+fn two_remove_each_other(records: &[&EpochRecord]) -> bool {
+    records.iter().any(|a| records.iter().any(|b| a.maker != b.maker && a.removes(&b.maker) && b.removes(&a.maker)))
+}
+
 pub fn join_with_passphrase(epoch0: &WrappedKey, records: &[EpochRecord], passphrase: &str) -> Result<KeySet, KeyError> {
     let mut best: Option<(u32, VaultKey)> = None;
     for r in records {
@@ -597,7 +626,8 @@ pub fn join_with_passphrase(epoch0: &WrappedKey, records: &[EpochRecord], passph
         }
     }
     let Some((epoch, key)) = best else {
-        if !records.is_empty() {
+        let key_was_changed = !records.is_empty();
+        if key_was_changed {
             return Err(KeyError::WrongPassphrase);
         }
         return epoch0.unwrap(passphrase).map(|k| KeySet::new(&k)).map_err(|e| passphrase_error(&e));
@@ -639,10 +669,10 @@ mod tests {
         let (maker, other, to) = (DeviceSecret::generate().unwrap(), DeviceSecret::generate().unwrap(), DeviceSecret::generate().unwrap());
         let (eph, sealed) = seal_to(&maker, &to.public(), b"secret", b"ctx").unwrap();
         assert_eq!(open_from(&to, &maker.public(), &eph, &sealed, b"ctx").unwrap(), b"secret");
-        assert!(open_from(&other, &maker.public(), &eph, &sealed, b"ctx").is_err());
-        assert!(open_from(&to, &other.public(), &eph, &sealed, b"ctx").is_err());
-        assert!(open_from(&to, &maker.public(), &eph, &sealed, b"other").is_err());
-        assert!(open_from(&to, &[0; 32], &eph, &sealed, b"ctx").is_err());
+        assert!(open_from(&other, &maker.public(), &eph, &sealed, b"ctx").is_err(), "another device");
+        assert!(open_from(&to, &other.public(), &eph, &sealed, b"ctx").is_err(), "another claimed maker");
+        assert!(open_from(&to, &maker.public(), &eph, &sealed, b"other").is_err(), "another context");
+        assert!(open_from(&to, &[0; 32], &eph, &sealed, b"ctx").is_err(), "a low-order point");
     }
 
     #[test]
@@ -680,9 +710,9 @@ mod tests {
         assert!(join_with_passphrase(&wrapped0, std::slice::from_ref(&rec), "old pass").is_err());
         let j = join_with_key(&k1, std::slice::from_ref(&rec));
         assert_eq!(j.raw(0).unwrap().as_bytes(), k0.as_bytes());
-        let mut bad = rec;
-        bad.removed.clear();
-        assert_eq!(resolve(&keys, &[bad], &b, Some(&sb), &pins).keys.current(), 0);
+        let mut changed_on_the_way = rec;
+        changed_on_the_way.removed.clear();
+        assert_eq!(resolve(&keys, &[changed_on_the_way], &b, Some(&sb), &pins).keys.current(), 0);
     }
 
     #[test]
@@ -706,13 +736,13 @@ mod tests {
             KdfParams::TEST,
         )
         .unwrap();
-        let (rogue, _) =
+        let (made_by_the_removed_device, _) =
             EpochRecord::make(&space, &keys, &r, &sr, &all(&[(&a, &sa), (&b, &sb), (&r, &sr)]), vec![], "p", KdfParams::TEST).unwrap();
-        for order in [vec![real.clone(), rogue.clone()], vec![rogue, real.clone()]] {
+        for order in [vec![real.clone(), made_by_the_removed_device.clone()], vec![made_by_the_removed_device, real.clone()]] {
             let got = resolve(&keys, &order, &b, Some(&sb), &pins);
             assert_eq!(got.keys.raw(1).unwrap().as_bytes(), k1.as_bytes());
         }
-        let (rogue, k_rogue) = EpochRecord::make(
+        let (removes_its_remover, k_rogue) = EpochRecord::make(
             &space,
             &keys,
             &r,
@@ -723,9 +753,9 @@ mod tests {
             KdfParams::TEST,
         )
         .unwrap();
-        for order in [vec![real.clone(), rogue.clone()], vec![rogue, real.clone()]] {
+        for order in [vec![real.clone(), removes_its_remover.clone()], vec![removes_its_remover, real.clone()]] {
             let got = resolve(&keys, &order, &b, Some(&sb), &pins);
-            assert_eq!(got.keys.current(), 0);
+            assert_eq!(got.keys.current(), 0, "no rule can tell which is honest, so neither is taken until the person chooses");
             assert!(matches!(got.stuck, Some((1, KeyError::Conflict(_)))), "{:?}", got.stuck);
             let trust = BTreeMap::from([(1, a.clone())]);
             let got = resolve_trusting(&keys, &order, &b, Some(&sb), &pins, &trust);
@@ -735,7 +765,8 @@ mod tests {
             assert_eq!(got.keys.raw(1).unwrap().as_bytes(), k_rogue.as_bytes(), "the person's choice, even a bad one");
         }
         let (m, sm) = dev();
-        let (fake, _) = EpochRecord::make(
+        assert!(pins.get(&m).is_none());
+        let (by_a_device_never_pinned, _) = EpochRecord::make(
             &space,
             &keys,
             &m,
@@ -746,7 +777,7 @@ mod tests {
             KdfParams::TEST,
         )
         .unwrap();
-        for order in [vec![real.clone(), fake.clone()], vec![fake, real]] {
+        for order in [vec![real.clone(), by_a_device_never_pinned.clone()], vec![by_a_device_never_pinned, real]] {
             let got = resolve(&keys, &order, &b, Some(&sb), &pins);
             assert_eq!(got.keys.raw(1).unwrap().as_bytes(), k1.as_bytes());
         }

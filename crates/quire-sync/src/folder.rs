@@ -21,18 +21,27 @@ use crate::transport::{BatchOutcome, BatchReply, Fork, Transport, TransportError
 pub const FOLDER_NAME: &str = "Quire Sync";
 pub(crate) const SEGMENT_LIMIT: u64 = 1 << 20;
 pub const SHARED_LANE: &str = "shared";
-const FORMAT: u32 = 1;
+const FORMAT_0_8_READS: u32 = 1;
+pub(crate) const LEVEL_BEFORE_MIN_READER: u32 = 1;
 pub const READER_FORMAT: u32 = 4;
 pub const LEVEL_HARDENED: u32 = 4;
 pub const LOWERED: &str = "The vault's sync format was lowered in the sync storage (Quire never does that; a removed device or someone else with access to the storage may have). Sync stopped on this device so nothing is sealed the old way.";
 pub const SETTLE_TICKS: u32 = 72;
-const TICK: i64 = 600;
+const TICK_SECS: i64 = 10 * 60;
+const NOT_NUMBERED: u64 = 0;
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_hours(24);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Seen {
     at: i64,
     ticks: u32,
     last: i64,
+}
+
+impl Seen {
+    const fn first(now: i64) -> Self {
+        Self { at: now, ticks: 0, last: now }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +54,12 @@ struct SpaceFile {
     min_reader: Option<u32>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl SpaceFile {
+    fn level(&self) -> u32 {
+        self.min_reader.unwrap_or(LEVEL_BEFORE_MIN_READER)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,24 +82,47 @@ fn unix_now() -> i64 {
 }
 
 pub(crate) fn is_segment_name(name: &str) -> bool {
-    name.len() == 12 && name.is_char_boundary(6) && &name[6..] == ".jsonl" && name[..6].bytes().all(|b| b.is_ascii_digit())
+    parse_segment_name(name).is_some()
+}
+
+fn parse_segment_name(name: &str) -> Option<u32> {
+    const DIGITS: usize = 6;
+    let digits = name.strip_suffix(".jsonl")?;
+    (digits.len() == DIGITS && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok())?
+}
+
+pub(crate) fn segment_path(device_dir: &Path, number: u32) -> PathBuf {
+    device_dir.join(format!("{number:06}.jsonl"))
+}
+
+fn last_segment(device_dir: &Path) -> std::io::Result<Option<u32>> {
+    Ok(fs::read_dir(device_dir)?.flatten().filter_map(|e| parse_segment_name(e.file_name().to_str()?)).max())
+}
+
+pub(crate) fn segment_to_append_to(device_dir: &Path) -> std::io::Result<PathBuf> {
+    let is_full = |n: u32| fs::metadata(segment_path(device_dir, n)).map_or(0, |m| m.len()) >= SEGMENT_LIMIT;
+    Ok(match last_segment(device_dir)? {
+        Some(n) if is_full(n) => segment_path(device_dir, n + 1),
+        Some(n) => segment_path(device_dir, n),
+        None => segment_path(device_dir, 1),
+    })
 }
 
 use quire_base::fs::{Options, sweep_leftovers, write_atomic};
 
 pub fn create_space(root: &Path, space: &SpaceId, key: &WrappedKey) -> Result<(), TransportError> {
-    create_space_at(root, space, key, 1)
+    create_space_at(root, space, key, LEVEL_BEFORE_MIN_READER)
 }
 
 pub fn create_space_at(root: &Path, space: &SpaceId, key: &WrappedKey, level: u32) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
     fs::create_dir_all(dir.join("devices")).map_err(|e| io_err("can't create the sync folder", &e))?;
     let file = SpaceFile {
-        format: FORMAT.max(level),
+        format: FORMAT_0_8_READS.max(level),
         space: space.clone(),
         created: unix_now(),
         wrapped_key: key.clone(),
-        min_reader: (level > 1).then_some(level),
+        min_reader: (level > LEVEL_BEFORE_MIN_READER).then_some(level),
         other: serde_json::Map::new(),
     };
     let json = serde_json::to_vec_pretty(&file).unwrap_or_default();
@@ -110,15 +148,14 @@ pub fn lane_exists(root: &Path, space: &SpaceId, lane: &str) -> bool {
 }
 
 pub fn min_reader(root: &Path, space: &SpaceId) -> Result<u32, TransportError> {
-    let f = read_space(&root.join(&space.0))?;
-    Ok(f.min_reader.unwrap_or(1))
+    Ok(read_space(&root.join(&space.0))?.level())
 }
 
 pub fn raise_min_reader(root: &Path, space: &SpaceId, min: u32) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
     let mut f = read_space(&dir)?;
     f.format = f.format.max(min);
-    f.min_reader = Some(f.min_reader.unwrap_or(1).max(min));
+    f.min_reader = Some(f.level().max(min));
     let json = serde_json::to_vec_pretty(&f).unwrap_or_default();
     write_atomic(&dir.join("space.json"), &json, Options::EXISTING_FOLDER).map_err(|e| io_err("can't write to the sync folder", &e))
 }
@@ -146,28 +183,23 @@ pub fn wrapped_key(root: &Path, space: &SpaceId) -> Result<WrappedKey, Transport
 }
 
 #[derive(Debug, Clone)]
-struct Loc {
+struct LinePlace {
     path: Arc<PathBuf>,
     offset: u64,
     len: usize,
 }
 
 #[derive(Debug, Clone)]
-struct Meta {
+struct KnownRevision {
     file: FileId,
     parents: Vec<RevId>,
     device: DeviceId,
-    loc: Loc,
-}
-
-#[derive(Debug, Clone)]
-struct Gen {
-    manifest: Manifest,
+    place: LinePlace,
 }
 
 #[derive(Debug, Default)]
 struct Index {
-    revs: HashMap<RevId, Meta>,
+    revs: HashMap<RevId, KnownRevision>,
     children: HashMap<RevId, Vec<RevId>>,
     roots: HashMap<FileId, Vec<RevId>>,
     read_to: HashMap<PathBuf, (u64, u64)>,
@@ -177,15 +209,29 @@ struct Index {
     scanned_once: bool,
     problem: Option<String>,
     waiting_for_download: usize,
-    snap: Option<Gen>,
-    checked: HashSet<String>,
-    bridges: HashMap<RevId, RevId>,
-    links: HashMap<RevId, Vec<RevId>>,
-    starts: HashMap<FileId, RevId>,
+    snapshot: Option<Manifest>,
+    snapshots_checked: HashSet<String>,
+    parents_of_missing: HashMap<RevId, RevId>,
+    links_across_dropped: HashMap<RevId, Vec<RevId>>,
+    starts_after_snapshot: HashMap<FileId, RevId>,
     lane_end: HashMap<DeviceId, LanePos>,
-    waiting_key: bool,
-    held: BTreeSet<DeviceId>,
-    dangling: HashMap<FileId, BTreeSet<RevId>>,
+    a_line_needs_a_newer_key: bool,
+    lanes_held: BTreeSet<DeviceId>,
+    oldest_named_but_missing: HashMap<FileId, BTreeSet<RevId>>,
+}
+
+impl Index {
+    fn forget_what_was_read(&mut self) {
+        *self = Self {
+            delivered: std::mem::take(&mut self.delivered),
+            seq: self.seq,
+            mine: std::mem::take(&mut self.mine),
+            scanned_once: self.scanned_once,
+            problem: self.problem.take(),
+            snapshots_checked: std::mem::take(&mut self.snapshots_checked),
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Debug)]
@@ -213,7 +259,7 @@ pub fn is_device_name(s: &str) -> bool {
 }
 
 fn segment_number(path: &Path) -> u32 {
-    path.file_name().and_then(|n| n.to_str()).filter(|n| is_segment_name(n)).and_then(|n| n[..6].parse().ok()).unwrap_or(0)
+    path.file_name().and_then(|n| n.to_str()).and_then(parse_segment_name).unwrap_or(0)
 }
 
 use crate::compact::sha256_hex;
@@ -225,7 +271,7 @@ impl FolderTransport {
         let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
         let seq = saved.unwrap_or(clock);
         let dir = root.join(&space.0);
-        let level = read_space(&dir).ok().map_or(1, |f| f.min_reader.unwrap_or(1));
+        let level = read_space(&dir).ok().map_or(LEVEL_BEFORE_MIN_READER, |f| f.level());
         Self {
             logs: dir.clone(),
             dir,
@@ -249,7 +295,10 @@ impl FolderTransport {
     pub fn lane(root: &Path, space: &SpaceId, device: DeviceId, state_dir: Option<&Path>, lane: &str) -> Self {
         let dir = state_dir.map(|d| d.join(format!("lane-{lane}")));
         if let Some(d) = &dir {
-            #[expect(clippy::let_underscore_must_use, reason = "best effort, see above")]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "without it only the lane's counters aren't kept, and nothing else is stored there"
+            )]
             let _ = fs::create_dir_all(d);
         }
         let mut t = Self::new(root, space, device, dir.as_deref());
@@ -265,9 +314,9 @@ impl FolderTransport {
     }
 
     pub fn set_keys(&self, keys: KeySet) {
-        let had_waiting = self.lock().waiting_key;
+        let lines_wait_for_a_key = self.lock().a_line_needs_a_newer_key;
         *self.keys.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
-        if had_waiting {
+        if lines_wait_for_a_key {
             self.reset();
         }
     }
@@ -339,16 +388,8 @@ impl FolderTransport {
 
     fn reset(&self) {
         let mut ix = self.lock();
-        let keep = Index {
-            delivered: std::mem::take(&mut ix.delivered),
-            seq: ix.seq,
-            mine: std::mem::take(&mut ix.mine),
-            scanned_once: false,
-            problem: ix.problem.take(),
-            checked: std::mem::take(&mut ix.checked),
-            ..Index::default()
-        };
-        *ix = keep;
+        ix.forget_what_was_read();
+        ix.scanned_once = false;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Index> {
@@ -383,11 +424,11 @@ impl FolderTransport {
                 "Waiting for {n} file(s) in the sync folder to download. In iCloud Drive, choose “Keep Downloaded” for the Quire Sync folder."
             ));
         }
-        if ix.waiting_key {
+        if ix.a_line_needs_a_newer_key {
             out.push("Some changes use the vault's new key, which this device doesn't have yet.".to_string());
         }
-        if !ix.held.is_empty() {
-            let who: Vec<&str> = ix.held.iter().map(|d| d.0.get(..8).unwrap_or(&d.0)).collect();
+        if !ix.lanes_held.is_empty() {
+            let who: Vec<&str> = ix.lanes_held.iter().map(|d| d.0.get(..8).unwrap_or(&d.0)).collect();
             out.push(format!(
                 "Changes from device(s) {} use the vault's old key after that device took the new one; they wait until it syncs again (if a removed device wrote them, they're never taken).",
                 who.join(", ")
@@ -431,7 +472,7 @@ impl FolderTransport {
     }
 
     pub fn read_level(&self) -> Result<u32, TransportError> {
-        let l = read_space(&self.dir)?.min_reader.unwrap_or(1);
+        let l = read_space(&self.dir)?.level();
         self.store_level(l)?;
         Ok(l)
     }
@@ -472,18 +513,18 @@ impl FolderTransport {
             if !Self::takes(&rules, &removed, &keys, &m, &bytes) {
                 continue;
             }
-            if self.check_lines && !ix.checked.contains(&name) && !self.cut_is_here(&m) {
+            if self.check_lines && !ix.snapshots_checked.contains(&name) && !self.cut_is_here(&m) {
                 continue;
             }
-            let ok = ix.checked.contains(&name)
+            let every_part_is_whole = ix.snapshots_checked.contains(&name)
                 || m.parts.iter().all(|p| {
                     crate::compact::parse_part(&p.name)
                         && fs::read(e.path().join(&p.name)).is_ok_and(|b| b.len() as u64 == p.size && sha256_hex(&b) == p.sha256)
                 });
-            if !ok {
+            if !every_part_is_whole {
                 continue;
             }
-            ix.checked.insert(name);
+            ix.snapshots_checked.insert(name);
             out.push(m);
         }
         out
@@ -510,18 +551,11 @@ impl FolderTransport {
                 return false;
             }
             let dir = self.logs.join("devices").join(&d.0);
-            let last = fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| e.file_name().to_str().filter(|n| is_segment_name(n)).and_then(|n| n[..6].parse::<u32>().ok()))
-                        .max()
-                })
-                .ok()
-                .flatten();
-            match last {
+            match last_segment(&dir).ok().flatten() {
                 Some(l) if l > c.seg => true,
-                Some(l) if l == c.seg => fs::read(dir.join(format!("{l:06}.jsonl")))
-                    .is_ok_and(|b| b.split(|&x| x == b'\n').count().saturating_sub(1) as u64 >= c.line),
+                Some(l) if l == c.seg => {
+                    fs::read(segment_path(&dir, l)).is_ok_and(|b| b.split(|&x| x == b'\n').count().saturating_sub(1) as u64 >= c.line)
+                }
                 _ => false,
             }
         })
@@ -531,8 +565,9 @@ impl FolderTransport {
         let Some(b) = self.seen_file.as_ref().and_then(|f| fs::read(f).ok()) else { return BTreeMap::new() };
         serde_json::from_slice(&b)
             .or_else(|_| {
-                serde_json::from_slice::<BTreeMap<String, i64>>(&b)
-                    .map(|m| m.into_iter().map(|(k, at)| (k, Seen { at, ticks: 0, last: at })).collect())
+                type SeenBefore0_13_1 = BTreeMap<String, i64>;
+                serde_json::from_slice::<SeenBefore0_13_1>(&b)
+                    .map(|first_seen| first_seen.into_iter().map(|(k, at)| (k, Seen::first(at))).collect())
             })
             .unwrap_or_default()
     }
@@ -541,7 +576,7 @@ impl FolderTransport {
         let mut seen = self.load_seen();
         let now = unix_now();
         let e = seen.entry(m.name()).or_insert_with(|| Seen { at: now.max(m.made), ticks: 0, last: now });
-        let changed = if now - e.last >= TICK {
+        let changed = if now - e.last >= TICK_SECS {
             e.ticks = e.ticks.saturating_add(1);
             e.last = now;
             true
@@ -550,7 +585,10 @@ impl FolderTransport {
         };
         let out = *e;
         if changed && let Some(f) = &self.seen_file {
-            #[expect(clippy::let_underscore_must_use, reason = "losing it only delays tidying, see above")]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "not kept, the snapshot counts as seen later, so old logs go later, never sooner"
+            )]
             let _ = write_atomic(f, &serde_json::to_vec(&seen).unwrap_or_default(), Options::EXISTING_FOLDER.lazy());
         }
         out
@@ -563,39 +601,30 @@ impl FolderTransport {
     fn scan(&self, ix: &mut Index) -> Result<(), TransportError> {
         self.check_folder()?;
         if let Ok(f) = read_space(&self.dir) {
-            self.store_level(f.min_reader.unwrap_or(1))?;
+            self.store_level(f.level())?;
         }
-        let snaps = self.snapshots(ix);
-        let win = crate::compact::winner(&snaps).cloned();
-        if win.as_ref().map(Manifest::name) != ix.snap.as_ref().map(|g| g.manifest.name()) {
-            let fresh = Index {
-                delivered: std::mem::take(&mut ix.delivered),
-                seq: ix.seq,
-                mine: std::mem::take(&mut ix.mine),
-                scanned_once: ix.scanned_once,
-                problem: ix.problem.take(),
-                checked: std::mem::take(&mut ix.checked),
-                ..Index::default()
-            };
-            *ix = fresh;
-            if let Some(m) = win {
+        let snapshots = self.snapshots(ix);
+        let winner = crate::compact::winner(&snapshots).cloned();
+        if winner.as_ref().map(Manifest::name) != ix.snapshot.as_ref().map(Manifest::name) {
+            ix.forget_what_was_read();
+            if let Some(m) = winner {
                 let dir = self.snapshots_dir().join(m.name());
                 let keys = self.keyset();
                 for p in &m.parts {
                     self.read_part(ix, &dir.join(&p.name), keys.as_ref());
                 }
                 for (a, b) in &m.links {
-                    ix.links.entry(a.clone()).or_default().push(b.clone());
+                    ix.links_across_dropped.entry(a.clone()).or_default().push(b.clone());
                 }
-                ix.starts = m.starts.iter().map(|(f, r)| (f.clone(), r.clone())).collect();
-                ix.snap = Some(Gen { manifest: m });
+                ix.starts_after_snapshot = m.starts.iter().map(|(f, r)| (f.clone(), r.clone())).collect();
+                ix.snapshot = Some(m);
             }
         }
-        if let Some(g) = &ix.snap {
-            self.mark_seen(&g.manifest);
+        if let Some(m) = &ix.snapshot {
+            self.mark_seen(m);
         }
         ix.waiting_for_download = 0;
-        ix.held.clear();
+        ix.lanes_held.clear();
         let Ok(devs) = fs::read_dir(self.logs.join("devices")) else { return Ok(()) };
         let mut logs = Vec::new();
         for dev in devs.flatten() {
@@ -619,7 +648,7 @@ impl FolderTransport {
         let removed = self.removed.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let rules = self.rules();
         for (dev, own, path) in logs {
-            if ix.held.contains(&dev) {
+            if ix.lanes_held.contains(&dev) {
                 continue;
             }
             self.read_log(ix, &dev, own, &path, keys.as_ref(), removed.get(&dev), &rules);
@@ -641,7 +670,7 @@ impl FolderTransport {
             if let Ok(r) = serde_json::from_slice::<Revision>(line)
                 && keys.is_none_or(|k| Content::open_set(k, &self.space, &r, true).is_ok())
             {
-                Self::insert(ix, &r, Loc { path: Arc::clone(&shared), offset: start as u64, len: line.len() });
+                Self::insert(ix, &r, LinePlace { path: Arc::clone(&shared), offset: start as u64, len: line.len() });
             }
             start += nl + 1;
         }
@@ -671,8 +700,8 @@ impl FolderTransport {
             return;
         }
         let seg = segment_number(path);
-        let noted = if own { self.own_len(path) } else { None };
-        let cut = ix.snap.as_ref().and_then(|g| g.manifest.cut.get(dev)).copied();
+        let own_noted_len = if own { self.own_len(path) } else { None };
+        let cut = ix.snapshot.as_ref().and_then(|m| m.cut.get(dev)).copied();
         let shared = Arc::new(path.to_path_buf());
         let mut start = 0;
         while let Some(nl) = buf[start..].iter().position(|&b| b == b'\n') {
@@ -682,10 +711,10 @@ impl FolderTransport {
             let pos_line = lines + 1;
             let covered = cut.is_some_and(|c| c.covers(seg, pos_line, n));
             let after_removal = cutoff.is_some_and(|c| !c.covers(seg, pos_line, n));
-            let foreign = noted.is_some_and(|l| from + start as u64 >= l);
-            if let Some(r) = parsed.filter(|_| !covered && !after_removal && !foreign) {
+            let past_what_we_wrote = own_noted_len.is_some_and(|l| from + start as u64 >= l);
+            if let Some(r) = parsed.filter(|_| !covered && !after_removal && !past_what_we_wrote) {
                 if !own && !rules.allows(dev, seg, pos_line, n, &r.sealed) {
-                    ix.held.insert(dev.clone());
+                    ix.lanes_held.insert(dev.clone());
                     break;
                 }
                 let check = if own || !self.check_lines {
@@ -694,15 +723,15 @@ impl FolderTransport {
                     keys.map_or(Ok(()), |k| Content::open_set(k, &self.space, &r, true).map(|_| ()))
                 };
                 if let Err(crate::crypto::CryptoError::UnknownEpoch(_)) = check {
-                    ix.waiting_key = true;
+                    ix.a_line_needs_a_newer_key = true;
                     break;
                 }
                 if check.is_ok() && r.device == *dev {
-                    let loc = Loc { path: Arc::clone(&shared), offset: from + start as u64, len: line.len() };
+                    let place = LinePlace { path: Arc::clone(&shared), offset: from + start as u64, len: line.len() };
                     if own && ix.scanned_once && !ix.mine.contains(&r.rev) && !ix.revs.contains_key(&r.rev) {
                         ix.problem = Some(Self::shared_identity());
                     }
-                    Self::insert(ix, &r, loc);
+                    Self::insert(ix, &r, place);
                 }
             }
             let end = ix.lane_end.entry(dev.clone()).or_default();
@@ -717,11 +746,11 @@ impl FolderTransport {
         ix.read_to.insert(path.to_path_buf(), (from + start as u64, lines));
     }
 
-    fn insert(ix: &mut Index, r: &Revision, loc: Loc) {
+    fn insert(ix: &mut Index, r: &Revision, place: LinePlace) {
         if ix.revs.contains_key(&r.rev) {
             return;
         }
-        if let Some(p) = ix.bridges.remove(&r.rev)
+        if let Some(p) = ix.parents_of_missing.remove(&r.rev)
             && let Some(c) = ix.children.get_mut(&p)
         {
             c.retain(|x| *x != r.rev);
@@ -735,43 +764,44 @@ impl FolderTransport {
             }
             None => ix.roots.entry(r.file.clone()).or_default().push(r.rev.clone()),
         }
-        let up: Vec<&RevId> = r.parents.first().into_iter().chain(r.chain.iter()).take(crate::protocol::CHAIN + 1).collect();
-        for w in up.windows(2) {
+        let named_ancestors: Vec<&RevId> = r.parents.first().into_iter().chain(r.chain.iter()).take(crate::protocol::CHAIN + 1).collect();
+        for w in named_ancestors.windows(2) {
             let (x, px) = (w[0], w[1]);
-            if !ix.revs.contains_key(x) && !ix.bridges.contains_key(x) {
-                ix.bridges.insert(x.clone(), px.clone());
+            if !ix.revs.contains_key(x) && !ix.parents_of_missing.contains_key(x) {
+                ix.parents_of_missing.insert(x.clone(), px.clone());
                 let c = ix.children.entry(px.clone()).or_default();
                 if !c.contains(x) {
                     c.push(x.clone());
                 }
             }
         }
-        if let Some(top) = up.last().filter(|t| !ix.revs.contains_key(*t)) {
+        if let Some(top) = named_ancestors.last().filter(|t| !ix.revs.contains_key(*t)) {
             let top = (*top).clone();
-            ix.dangling.entry(r.file.clone()).or_default().insert(top);
+            ix.oldest_named_but_missing.entry(r.file.clone()).or_default().insert(top);
         }
-        if let Some(d) = ix.dangling.get_mut(&r.file) {
+        if let Some(d) = ix.oldest_named_but_missing.get_mut(&r.file) {
             d.remove(&r.rev);
         }
-        ix.revs.insert(r.rev.clone(), Meta { file: r.file.clone(), parents: r.parents.clone(), device: r.device.clone(), loc });
+        ix.revs.insert(r.rev.clone(), KnownRevision { file: r.file.clone(), parents: r.parents.clone(), device: r.device.clone(), place });
     }
 
     fn files(ix: &Index) -> Vec<FileId> {
-        let mut files: Vec<FileId> = ix.roots.keys().chain(ix.starts.keys()).chain(ix.dangling.keys()).cloned().collect();
+        let mut files: Vec<FileId> =
+            ix.roots.keys().chain(ix.starts_after_snapshot.keys()).chain(ix.oldest_named_but_missing.keys()).cloned().collect();
         files.sort();
         files.dedup();
         files
     }
 
     fn head(ix: &Index, file: &FileId) -> Option<RevId> {
-        let mut cur = match ix.starts.get(file).filter(|s| ix.revs.contains_key(*s)) {
+        let mut cur = match ix.starts_after_snapshot.get(file).filter(|s| ix.revs.contains_key(*s)) {
             Some(s) => s,
             None => match ix.roots.get(file).and_then(|r| r.iter().min()) {
                 Some(r) => r,
-                None => ix.dangling.get(file)?.iter().find(|d| !ix.revs.contains_key(*d))?,
+                None => ix.oldest_named_but_missing.get(file)?.iter().find(|d| !ix.revs.contains_key(*d))?,
             },
         };
-        for _ in 0..=ix.revs.len() + ix.bridges.len() {
+        for _ in 0..=ix.revs.len() + ix.parents_of_missing.len() {
             match ix.children.get(cur).and_then(|c| c.iter().min()) {
                 Some(next) => cur = next,
                 None => break,
@@ -782,9 +812,9 @@ impl FolderTransport {
 
     fn read_rev(ix: &Index, rev: &RevId) -> Result<Revision, TransportError> {
         let m = ix.revs.get(rev).ok_or_else(|| TransportError::Refused("a revision went missing from the sync folder".into()))?;
-        let mut f = File::open(&*m.loc.path).map_err(|e| io_err("can't read the sync folder", &e))?;
-        f.seek(SeekFrom::Start(m.loc.offset)).map_err(|e| io_err("can't read the sync folder", &e))?;
-        let mut buf = vec![0; m.loc.len];
+        let mut f = File::open(&*m.place.path).map_err(|e| io_err("can't read the sync folder", &e))?;
+        f.seek(SeekFrom::Start(m.place.offset)).map_err(|e| io_err("can't read the sync folder", &e))?;
+        let mut buf = vec![0; m.place.len];
         f.read_exact(&mut buf).map_err(|e| io_err("can't read the sync folder", &e))?;
         serde_json::from_slice(&buf)
             .map_err(|e| TransportError::Refused(format!("a log file in the sync folder changed unexpectedly ({e})")))
@@ -797,19 +827,22 @@ impl FolderTransport {
 
     fn save_seq(&self, ix: &Index) {
         #[cfg(test)]
-        COUNTS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        WRITES.with(|w| w.set(Writes { counter_saves: w.get().counter_saves + 1, ..w.get() }));
         if let Some(f) = &self.seq_file {
-            #[expect(clippy::let_underscore_must_use, reason = "the next pull makes up for it, see above")]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "not kept, it starts lower after a restart, and the pull before every push raises it past the engine's cursor"
+            )]
             let _ = write_atomic(f, ix.seq.to_string().as_bytes(), Options::EXISTING_FOLDER.lazy());
         }
     }
 
-    fn ups(ix: &Index, r: &RevId) -> Vec<RevId> {
+    fn builds_on(ix: &Index, r: &RevId) -> Vec<RevId> {
         let mut out: Vec<RevId> = match ix.revs.get(r) {
             Some(m) => m.parents.clone(),
-            None => ix.bridges.get(r).cloned().into_iter().collect(),
+            None => ix.parents_of_missing.get(r).cloned().into_iter().collect(),
         };
-        out.extend(ix.links.get(r).into_iter().flatten().cloned());
+        out.extend(ix.links_across_dropped.get(r).into_iter().flatten().cloned());
         out
     }
 
@@ -818,7 +851,7 @@ impl FolderTransport {
         let mut todo = vec![rev.clone()];
         while let Some(r) = todo.pop() {
             if seen.insert(r.clone()) {
-                todo.extend(Self::ups(ix, &r).into_iter().filter(|p| !seen.contains(p)));
+                todo.extend(Self::builds_on(ix, &r).into_iter().filter(|p| !seen.contains(p)));
             }
         }
         seen
@@ -827,17 +860,7 @@ impl FolderTransport {
     fn current_segment(&self) -> Result<PathBuf, TransportError> {
         let dir = self.own_dir();
         fs::create_dir_all(&dir).map_err(|e| io_err("can't write to the sync folder", &e))?;
-        let last = fs::read_dir(&dir)
-            .map_err(|e| io_err("can't read the sync folder", &e))?
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().filter(|n| is_segment_name(n)).and_then(|n| n[..6].parse::<u32>().ok()))
-            .max();
-        let path = |n: u32| dir.join(format!("{n:06}.jsonl"));
-        Ok(match last {
-            Some(n) if fs::metadata(path(n)).map_or(0, |m| m.len()) < SEGMENT_LIMIT => path(n),
-            Some(n) => path(n + 1),
-            None => path(1),
-        })
+        segment_to_append_to(&dir).map_err(|e| io_err("can't read the sync folder", &e))
     }
 
     fn append_many(&self, ix: &mut Index, items: &[(&Revision, u64)]) -> (usize, Option<TransportError>) {
@@ -871,11 +894,11 @@ impl FolderTransport {
                 f.write_all(&buf).map_err(werr)?;
                 f.sync_data().map_err(werr)?;
                 #[cfg(test)]
-                COUNTS.with(|c| c.set((c.get().0 + 1, c.get().1)));
+                WRITES.with(|w| w.set(Writes { log_flushes: w.get().log_flushes + 1, ..w.get() }));
                 let path = Arc::new(path);
                 for ((r, _), (offset, len)) in items[done..i].iter().zip(locs) {
                     ix.mine.insert(r.rev.clone());
-                    Self::insert(ix, r, Loc { path: Arc::clone(&path), offset, len });
+                    Self::insert(ix, r, LinePlace { path: Arc::clone(&path), offset, len });
                 }
                 Ok(i)
             })();
@@ -965,7 +988,7 @@ impl FolderTransport {
                 }
             }
             heads.insert(r.file.clone(), r.rev.clone());
-            let n = if first == 0 { 0 } else { first + take.len() as u64 };
+            let n = if first == NOT_NUMBERED { NOT_NUMBERED } else { first + take.len() as u64 };
             take.push((r, n));
             at.push(i);
             outcomes.push(BatchOutcome::Accepted { seq: 0 });
@@ -989,8 +1012,8 @@ impl FolderTransport {
         let mut ix = self.lock();
         self.scan(&mut ix)?;
         let mut out: BTreeMap<DeviceId, LanePos> = ix.lane_end.iter().map(|(d, p)| (d.clone(), *p)).collect();
-        if let Some(g) = &ix.snap {
-            for (d, c) in &g.manifest.cut {
+        if let Some(m) = &ix.snapshot {
+            for (d, c) in &m.cut {
                 let e = out.entry(d.clone()).or_default();
                 if e.is_empty() || (c.n > 0 && e.n < c.n) {
                     *e = LanePos { seg: e.seg.max(c.seg), line: if e.seg > c.seg { e.line } else { e.line.max(c.line) }, n: e.n.max(c.n) };
@@ -1031,9 +1054,9 @@ impl FolderTransport {
     pub fn generation_settled(&self) -> Option<(Manifest, i64, bool)> {
         let mut ix = self.lock();
         let read = self.scan(&mut ix).is_ok();
-        let m = ix.snap.as_ref()?.manifest.clone();
+        let m = ix.snapshot.clone()?;
         let now = unix_now();
-        let seen = self.load_seen().get(&m.name()).copied().unwrap_or(Seen { at: now, ticks: 0, last: now });
+        let seen = self.load_seen().get(&m.name()).copied().unwrap_or_else(|| Seen::first(now));
         Some((m, seen.at, read && self.settled(&seen, now)))
     }
 
@@ -1045,10 +1068,10 @@ impl FolderTransport {
             if end.seg == 0 {
                 return true;
             }
-            let base = ix.snap.as_ref().and_then(|g| g.manifest.cut.get(d)).map_or(1, |c| c.seg.max(1));
+            let base = ix.snapshot.as_ref().and_then(|m| m.cut.get(d)).map_or(1, |c| c.seg.max(1));
             let dir = self.logs.join("devices").join(&d.0);
             (base..end.seg).all(|s| {
-                let p = dir.join(format!("{s:06}.jsonl"));
+                let p = segment_path(&dir, s);
                 let len = fs::metadata(&p).map_or(None, |m| Some(m.len()));
                 len.is_some_and(|l| ix.read_to.get(&p).is_some_and(|(r, _)| *r == l))
             })
@@ -1062,20 +1085,20 @@ impl FolderTransport {
         if self.level() < LEVEL_HARDENED {
             return Ok(Compacted::NotUpgraded);
         }
-        if ix.waiting_key {
+        if ix.a_line_needs_a_newer_key {
             return Ok(Compacted::Busy("some changes use a key this device doesn't have yet".into()));
         }
         if !self.lanes_whole(&ix) {
             return Ok(Compacted::Busy("some sync files haven't arrived yet".into()));
         }
         let now = unix_now();
-        let generation = match &ix.snap {
-            Some(g) => {
-                let seen = self.load_seen().get(&g.manifest.name()).copied().unwrap_or(Seen { at: now, ticks: 0, last: now });
+        let generation = match &ix.snapshot {
+            Some(m) => {
+                let seen = self.load_seen().get(&m.name()).copied().unwrap_or_else(|| Seen::first(now));
                 if !self.settled(&seen, now) {
                     return Ok(Compacted::Settling { until: (seen.at + self.settle).max(now) });
                 }
-                g.manifest.generation + 1
+                m.generation + 1
             }
             None => 1,
         };
@@ -1089,7 +1112,7 @@ impl FolderTransport {
         for id in ids {
             let r = Self::read_rev(&ix, &id)?;
             let opened = Content::open_set(&keys, &self.space, &r, true);
-            let bytes = ix.revs.get(&id).map_or(0, |m| m.loc.len as u64);
+            let bytes = ix.revs.get(&id).map_or(0, |m| m.place.len as u64);
             nodes.insert(
                 id,
                 Node { at: opened.as_ref().map_or(0, |c| c.at), bytes, opaque: opened.is_err(), file: r.file, parents: r.parents },
@@ -1097,18 +1120,19 @@ impl FolderTransport {
         }
         let files = Self::files(&ix);
         let heads: BTreeMap<FileId, RevId> = files.iter().filter_map(|f| Some((f.clone(), Self::head(&ix, f)?))).collect();
-        if ix.revs.values().any(|m| !heads.contains_key(&m.file)) {
+        let a_note_has_no_current_revision = ix.revs.values().any(|m| !heads.contains_key(&m.file));
+        if a_note_has_no_current_revision {
             return Ok(Compacted::Busy("some sync files haven't arrived yet".into()));
         }
-        let links: HashMap<RevId, Vec<RevId>> = ix.links.clone();
+        let links: HashMap<RevId, Vec<RevId>> = ix.links_across_dropped.clone();
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let plan = crate::compact::plan(&nodes, &heads, &links, policy, now_ms);
         if plan.stats.dropped == 0 || (!force && !crate::compact::worth_it(&plan.stats)) {
             return Ok(Compacted::NotWorthIt(plan.stats));
         }
         let mut cut = cut.unwrap_or_else(|| ix.lane_end.iter().map(|(d, p)| (d.clone(), *p)).collect());
-        if let Some(g) = &ix.snap {
-            for (d, c) in &g.manifest.cut {
+        if let Some(m) = &ix.snapshot {
+            for (d, c) in &m.cut {
                 cut.entry(d.clone()).or_insert(*c);
             }
         }
@@ -1119,8 +1143,8 @@ impl FolderTransport {
         #[expect(clippy::let_underscore_must_use, reason = "a crash's leftover; a stray file in it isn't in the manifest")]
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).map_err(werr)?;
-        let mut kept: Vec<(&RevId, &Meta)> = ix.revs.iter().filter(|(id, _)| plan.keep.contains(*id)).collect();
-        kept.sort_by(|a, b| (&*a.1.loc.path, a.1.loc.offset).cmp(&(&*b.1.loc.path, b.1.loc.offset)));
+        let mut kept: Vec<(&RevId, &KnownRevision)> = ix.revs.iter().filter(|(id, _)| plan.keep.contains(*id)).collect();
+        kept.sort_by(|a, b| (&*a.1.place.path, a.1.place.offset).cmp(&(&*b.1.place.path, b.1.place.offset)));
         let mut parts = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let mut lines = 0;
@@ -1128,7 +1152,7 @@ impl FolderTransport {
             if buf.is_empty() {
                 return Ok(());
             }
-            let pname = format!("part-{:06}.jsonl", parts.len() + 1);
+            let pname = crate::compact::part_name(parts.len() + 1);
             write_atomic(&tmp.join(&pname), buf, Options::EXISTING_FOLDER).map_err(werr)?;
             parts.push(Part { name: pname, size: buf.len() as u64, sha256: sha256_hex(buf), lines: *lines });
             buf.clear();
@@ -1171,10 +1195,9 @@ impl FolderTransport {
     }
 
     pub fn tidy(&self) -> usize {
-        let day = std::time::Duration::from_hours(24);
-        let mut swept = sweep_leftovers(&self.dir, day) + sweep_leftovers(&self.dir.join("keys"), day);
+        let mut swept = sweep_leftovers(&self.dir, LEFTOVER_AGE) + sweep_leftovers(&self.dir.join("keys"), LEFTOVER_AGE);
         if let Ok(rd) = fs::read_dir(self.dir.join("devices")) {
-            swept += rd.flatten().map(|e| sweep_leftovers(&e.path(), day)).sum::<usize>();
+            swept += rd.flatten().map(|e| sweep_leftovers(&e.path(), LEFTOVER_AGE)).sum::<usize>();
         }
         let Some((m, _, settled)) = self.generation_settled() else { return swept };
         if !settled {
@@ -1285,11 +1308,11 @@ impl Transport for FolderTransport {
     }
 
     fn push(&self, rev: &Revision) -> Result<PushOutcome, TransportError> {
-        self.push_numbered(rev, 0)
+        self.push_numbered(rev, NOT_NUMBERED)
     }
 
     fn push_batch(&self, revs: &[Revision]) -> BatchReply {
-        self.push_batch_numbered(revs, 0)
+        self.push_batch_numbered(revs, NOT_NUMBERED)
     }
 
     fn history(&self, file: &FileId) -> Result<Vec<Revision>, TransportError> {
@@ -1312,7 +1335,7 @@ impl Transport for FolderTransport {
         if theirs_has.contains(ours) {
             return Fork::Builds;
         }
-        let (mut written_here, mut base, mut gap) = (false, None, false);
+        let (mut written_here, mut base, mut runs_into_missing) = (false, None, false);
         let mut todo = VecDeque::from([ours.clone()]);
         let mut seen = HashSet::new();
         while let Some(r) = todo.pop_front() {
@@ -1326,10 +1349,10 @@ impl Transport for FolderTransport {
             match ix.revs.get(&r) {
                 Some(m) => {
                     written_here |= m.device == self.device;
-                    todo.extend(Self::ups(&ix, &r));
+                    todo.extend(Self::builds_on(&ix, &r));
                 }
-                None if ix.bridges.contains_key(&r) => todo.extend(Self::ups(&ix, &r)),
-                None => gap |= r != *ours,
+                None if ix.parents_of_missing.contains_key(&r) => todo.extend(Self::builds_on(&ix, &r)),
+                None => runs_into_missing |= r != *ours,
             }
         }
         if !written_here {
@@ -1337,7 +1360,7 @@ impl Transport for FolderTransport {
         }
         match base.and_then(|b| Self::read_rev(&ix, &b).ok()) {
             Some(b) => Fork::Base(b),
-            None if gap || ix.snap.is_some() => Fork::Unknown,
+            None if runs_into_missing || ix.snapshot.is_some() => Fork::Unknown,
             None => Fork::Builds,
         }
     }
@@ -1348,8 +1371,15 @@ impl Transport for FolderTransport {
 }
 
 #[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Writes {
+    log_flushes: usize,
+    counter_saves: usize,
+}
+
+#[cfg(test)]
 thread_local! {
-    static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static WRITES: std::cell::Cell<Writes> = const { std::cell::Cell::new(Writes { log_flushes: 0, counter_saves: 0 }) };
 }
 
 #[cfg(test)]
@@ -1357,8 +1387,8 @@ mod tests {
     use super::*;
     use crate::crypto::{KdfParams, VaultKey};
 
-    fn counts() -> (usize, usize) {
-        COUNTS.with(|c| c.replace((0, 0)))
+    fn writes_since_last_asked() -> Writes {
+        WRITES.with(std::cell::Cell::take)
     }
 
     #[test]
@@ -1373,25 +1403,26 @@ mod tests {
         let d = DeviceId::random().unwrap();
         let t = FolderTransport::new(&root, &space, d.clone(), Some(&state));
         let small: Vec<Revision> = (0..300).map(|_| rev(&FileId::random().unwrap(), &[], &d)).collect();
-        counts();
+        writes_since_last_asked();
         let reply = t.push_batch(&small);
         assert!(reply.error.is_none() && reply.outcomes.iter().all(|o| matches!(o, BatchOutcome::Accepted { .. })));
-        assert_eq!(counts(), (1, 1), "one flush, one counter write");
+        assert_eq!(writes_since_last_asked(), Writes { log_flushes: 1, counter_saves: 1 }, "300 small revisions fit one segment");
         let big: Vec<Revision> = (0..300).map(|_| Revision { sealed: vec![7; 5000], ..rev(&FileId::random().unwrap(), &[], &d) }).collect();
         t.push_batch(&big);
         let segments = fs::read_dir(t.own_dir()).unwrap().flatten().filter(|e| is_segment_name(&e.file_name().to_string_lossy())).count();
-        let (flushes, seqs) = counts();
-        assert!(segments >= 3 && flushes <= segments, "{flushes} flushes for {segments} segments");
-        assert_eq!(seqs, 1);
+        let Writes { log_flushes, counter_saves } = writes_since_last_asked();
+        assert!(segments >= 3 && log_flushes <= segments, "{log_flushes} flushes for {segments} segments");
+        assert_eq!(counter_saves, 1);
         let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
         let got = other.pull(0).unwrap();
-        assert_eq!(got.len(), 600);
+        assert_eq!(got.len(), 600, "another device reads every line");
         let f = FileId::random().unwrap();
         let a = rev(&f, &[], &d);
         let b = rev(&f, &[&a.rev], &d);
         let stale = rev(&small[0].file, &[&RevId::random().unwrap()], &d);
         let lost = rev(&FileId::random().unwrap(), &[&RevId::random().unwrap()], &d);
-        let reply = t.push_batch(&[a, stale, lost, b]);
+        let built_on_a_in_the_same_batch = b;
+        let reply = t.push_batch(&[a, stale, lost, built_on_a_in_the_same_batch]);
         assert!(matches!(reply.outcomes[0], BatchOutcome::Accepted { .. }));
         assert_eq!(reply.outcomes[1], BatchOutcome::Conflict);
         assert_eq!(reply.outcomes[2], BatchOutcome::LostParent);
@@ -1412,9 +1443,9 @@ mod tests {
         let state = dir.path().join("state");
         fs::create_dir_all(&state).unwrap();
         let reader = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), Some(&state));
-        counts();
+        writes_since_last_asked();
         assert_eq!(reader.pull(0).unwrap().len(), 50);
-        assert_eq!(counts().1, 1, "one counter write for 50 revisions handed out");
+        assert_eq!(writes_since_last_asked().counter_saves, 1, "one counter write for 50 revisions handed out");
     }
 
     fn rev(file: &FileId, parents: &[&RevId], device: &DeviceId) -> Revision {
@@ -1451,7 +1482,7 @@ mod tests {
         assert!(lane_exists(&root, &space, SHARED_LANE));
         assert!(root.join(&space.0).join("shared/devices").join(&d.0).join("000001.jsonl").is_file());
         let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
-        assert_eq!(other.pull(0).unwrap(), []);
+        assert_eq!(other.pull(0).unwrap(), [], "the main logs, all that 0.8 reads, don't have it");
         assert_eq!(main.pull(0).unwrap(), []);
         let main_rev = rev(&FileId::random().unwrap(), &[], &d);
         main.push(&main_rev).unwrap();
@@ -1477,7 +1508,11 @@ mod tests {
         assert!(!readable_by_0_8(&sdir), "0.8 stops at a min-2 space");
         assert_eq!(min_reader(&root, &space).unwrap(), 2);
         let v: serde_json::Value = serde_json::from_slice(&fs::read(sdir.join("space.json")).unwrap()).unwrap();
-        assert_eq!((v["format"].clone(), v["min_reader"].clone(), v["future"]["x"].clone()), (2.into(), 2.into(), 1.into()));
+        assert_eq!(
+            (v["format"].clone(), v["min_reader"].clone(), v["future"]["x"].clone()),
+            (2.into(), 2.into(), 1.into()),
+            "a newer Quire's fields survive"
+        );
         assert!(wrapped_key(&root, &space).is_ok());
         raise_min_reader(&root, &space, 1).unwrap();
         assert_eq!(min_reader(&root, &space).unwrap(), 2, "never lowered");
@@ -1530,14 +1565,14 @@ mod tests {
         assert_eq!((&ha.rev, &hb.rev), (&winner, &winner));
         let (loser, loser_rev) = if winner == ra.rev { (&b, &rb.rev) } else { (&a, &ra.rev) };
         let winner_t = if winner == ra.rev { &a } else { &b };
-        assert_eq!(loser.fork_base(&file, loser_rev, &ha).map(|r| r.rev), Some(root.rev));
-        assert_eq!(winner_t.fork_base(&file, &winner, &ha), None);
+        assert_eq!(loser.fork_base(&file, loser_rev, &ha).map(|r| r.rev), Some(root.rev), "it merges again, from the root");
+        assert_eq!(winner_t.fork_base(&file, &winner, &ha), None, "only the loser merges again");
 
         let seg = dir.path().join(&space.0).join("devices").join(&da.0).join("000001.jsonl");
         let late = rev(&file, &[&winner], &da);
         let line = serde_json::to_vec(&late).unwrap();
         OpenOptions::new().append(true).open(&seg).unwrap().write_all(&line[..10]).unwrap();
-        assert!(!b.pull(0).unwrap().iter().any(|r| r.rev == late.rev));
+        assert!(!b.pull(0).unwrap().iter().any(|r| r.rev == late.rev), "half a line, still downloading, isn't read");
         let mut rest = line[10..].to_vec();
         rest.push(b'\n');
         OpenOptions::new().append(true).open(&seg).unwrap().write_all(&rest).unwrap();

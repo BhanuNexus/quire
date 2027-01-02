@@ -91,7 +91,7 @@ fn a_server_without_batches_takes_one_revision_a_request() {
         devs[0].store.write(&format!("{i}.md"), "x\n").unwrap();
     }
     sync(&mut devs[0], &server);
-    assert_eq!(server.requests(), 30);
+    assert_eq!(server.requests(), 30, "a transport that can't batch sends one at a time");
     sync(&mut devs[1], &server);
     assert_eq!(devs[1].store, devs[0].store);
 }
@@ -322,7 +322,7 @@ fn new_files_that_cant_be_read_take_no_room_and_start_no_pass() {
     assert!(!r.more_to_send(), "a pass that sent nothing starts no other at once");
     assert_eq!(server.len(), 3);
     let stuck = quire_sync::Report { left: 5000, ..quire_sync::Report::default() };
-    assert!(!stuck.more_to_send());
+    assert!(!stuck.more_to_send(), "left work but sent nothing: wait for the usual poll");
 }
 
 #[test]

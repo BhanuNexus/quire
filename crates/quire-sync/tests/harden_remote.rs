@@ -132,7 +132,7 @@ fn compaction_in_storage_frees_old_objects_and_an_offline_device_catches_up() {
     let mut d = Dev::new(&store, &space, &keys, "d");
     d.sync();
     a.sync();
-    assert_eq!(d.local.read("Shared.md"), c.local.read("Shared.md"));
+    assert_eq!(d.local.read("Shared.md"), c.local.read("Shared.md"), "a newcomer starts from the snapshot");
     assert_eq!(d.local.read("B.md").unwrap(), "b 19\n");
 }
 
@@ -234,7 +234,7 @@ fn a_removed_device_cant_read_new_objects_or_get_its_own_taken() {
     let _ = r.t.flush();
     a.sync();
     b.sync();
-    assert!(a.local.read("Planted.md").is_none() && b.local.read("Planted.md").is_none());
+    assert!(a.local.read("Planted.md").is_none() && b.local.read("Planted.md").is_none(), "what a removed device uploads is ignored");
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn after_a_key_change_a_remote_device_seals_at_the_vaults_new_level() {
             assert!(d.refresh(&space).is_none());
             d.sync();
         }
-        assert_eq!(b.t.sealing(), Sealing::Bound);
+        assert_eq!(b.t.sealing(), Sealing::Bound, "this session read the level before the upgrade");
         admin::upgrade(&a.t).unwrap();
         let ends = a.t.lane_ends().unwrap();
         let removal = Removal {
@@ -329,7 +329,7 @@ fn a_recorded_012_storage_is_read_by_013_and_upgraded() {
     admin::upgrade(&d.t).unwrap();
     let sj: serde_json::Value =
         serde_json::from_slice(&store.get(&format!("quire-sync/{space}/space.json"), 1 << 20).unwrap().unwrap()).unwrap();
-    assert!(sj["min_reader"].as_u64().unwrap() > 3);
+    assert!(sj["min_reader"].as_u64().unwrap() > 3, "Quire 0.12 reads at most 3");
     let mut d2 = Dev::new(&store, &space, &keys, "another 0.13");
     d2.sync();
     d2.write("Remote.md", "remote one\nremote two\nthree\n");

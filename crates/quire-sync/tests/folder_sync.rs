@@ -497,11 +497,11 @@ fn a_line_whose_length_cant_be_noted_is_not_written() {
     let mut e = Engine::new(c.space.clone(), d.id.clone(), "device", c.key.keys(), SyncState::default());
     let mut store = MemoryStore::default();
     store.write("Plan.md", "plan\n").unwrap();
-    assert!(e.sync(&mut store, &t, TODAY).is_err());
+    assert!(e.sync(&mut store, &t, TODAY).is_err(), "without a state folder the length can't be noted");
     let lane = d.root.join(&c.space.0).join("devices").join(&d.id.0);
     let written: u64 = fs::read_dir(&lane).into_iter().flatten().flatten().map(|f| f.metadata().unwrap().len()).sum();
     assert_eq!(written, 0, "no line in the log");
     let mut e = Engine::new(c.space.clone(), d.id.clone(), "device", c.key.keys(), SyncState::default());
     e.sync(&mut store, &d.transport, TODAY).unwrap();
-    assert_eq!(d.transport.problem(), None);
+    assert_eq!(d.transport.problem(), None, "its own lines don't read as another computer's");
 }

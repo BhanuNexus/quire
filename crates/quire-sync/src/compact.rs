@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::BuildHasher;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +10,12 @@ use crate::crypto::hex;
 use crate::keyring::KeySet;
 use crate::protocol::{DeviceId, FileId, LanePos, RevId, SpaceId};
 
-pub const SETTLE: i64 = 7 * 24 * 3600;
+const DAY_SECS: i64 = 24 * 3600;
+const DAY_MS: i64 = DAY_SECS * 1000;
+pub const SETTLE: i64 = 7 * DAY_SECS;
 pub const PART_BYTES: usize = 1 << 20;
 pub const FORMAT: u32 = 1;
+const DROPPED_REVISIONS_WORTH_A_SNAPSHOT: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
@@ -104,8 +108,12 @@ pub fn parse_name(s: &str) -> Option<(u32, DeviceId)> {
     Some((g.parse().ok()?, DeviceId(d.to_string())))
 }
 
+pub(crate) fn part_name(number: usize) -> String {
+    format!("part-{number:06}.jsonl")
+}
+
 pub fn parse_part(s: &str) -> bool {
-    s.len() == 17 && s.starts_with("part-") && s.get(11..) == Some(".jsonl") && s[5..11].bytes().all(|b| b.is_ascii_digit())
+    s.strip_prefix("part-").is_some_and(crate::folder::is_segment_name)
 }
 
 pub fn winner<'a>(complete: impl IntoIterator<Item = &'a Manifest>) -> Option<&'a Manifest> {
@@ -129,11 +137,10 @@ pub struct Plan {
     pub stats: Stats,
 }
 
-fn ancestry<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
-    nodes: &HashMap<RevId, Node, S>,
-    links: &HashMap<RevId, Vec<RevId>, T>,
-    r: &RevId,
-) -> HashSet<RevId> {
+type Nodes<S> = HashMap<RevId, Node, S>;
+type Links<T> = HashMap<RevId, Vec<RevId>, T>;
+
+fn ancestry<S: BuildHasher, T: BuildHasher>(nodes: &Nodes<S>, links: &Links<T>, r: &RevId) -> HashSet<RevId> {
     let mut seen = HashSet::new();
     let mut todo = vec![r.clone()];
     while let Some(x) = todo.pop() {
@@ -150,18 +157,19 @@ fn ancestry<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
     seen
 }
 
-pub fn plan<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
+pub fn plan<S: BuildHasher, T: BuildHasher>(
     nodes: &HashMap<RevId, Node, S>,
     heads: &BTreeMap<FileId, RevId>,
     links: &HashMap<RevId, Vec<RevId>, T>,
     policy: Policy,
     now: i64,
 ) -> Plan {
-    let recent = now - i64::from(policy.keep_days) * 24 * 3600 * 1000;
+    let recent = now - i64::from(policy.keep_days) * DAY_MS;
     let mut keep: HashSet<RevId> = HashSet::new();
     #[expect(clippy::iter_over_hash_type, reason = "fills a set")]
     for (id, n) in nodes {
-        if n.at >= recent || n.opaque || !heads.contains_key(&n.file) {
+        let has_no_current_revision = !heads.contains_key(&n.file);
+        if n.at >= recent || n.opaque || has_no_current_revision {
             keep.insert(id.clone());
         }
     }
@@ -176,45 +184,71 @@ pub fn plan<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
             continue;
         }
         let ancestors = ancestry(nodes, links, head);
-        let mut cur = head.clone();
-        let mut i = 0;
-        keep.insert(cur.clone());
-        while let Some(next) = nodes.get(&cur).and_then(|n| n.parents.first()).filter(|p| nodes.contains_key(*p)).cloned() {
-            let replaced_at = nodes.get(&cur).map_or(0, |n| if n.opaque { now } else { n.at });
-            i += 1;
-            if i < policy.min_versions || replaced_at >= recent {
-                keep.insert(next.clone());
-            }
-            if i > nodes.len() {
-                break;
-            }
-            cur = next;
+        keep_newest_versions(&mut keep, nodes, head, policy, now, recent);
+        for unmerged in by_file.get(file).into_iter().flatten().filter(|id| !ancestors.contains(**id)) {
+            keep_back_to_its_fork(&mut keep, nodes, unmerged, &ancestors);
         }
-        for id in by_file.get(file).into_iter().flatten() {
-            if ancestors.contains(*id) {
-                continue;
-            }
-            keep.insert((*id).clone());
-            let mut c = (*id).clone();
-            for _ in 0..nodes.len() {
-                let Some(p) = nodes.get(&c).and_then(|n| n.parents.first()).cloned() else { break };
-                keep.insert(p.clone());
-                if ancestors.contains(&p) || !nodes.contains_key(&p) {
-                    break;
-                }
-                c = p;
-            }
-        }
-        let mut start = head.clone();
-        while let Some(p) = nodes.get(&start).and_then(|n| n.parents.first()).filter(|p| keep.contains(*p) && nodes.contains_key(*p)) {
-            start = p.clone();
-        }
-        starts.insert(file.clone(), start);
+        starts.insert(file.clone(), oldest_kept_on_the_way_to(head, &keep, nodes));
     }
     keep.retain(|k| nodes.contains_key(k));
+    let links = links_across_dropped(&keep, nodes, links);
+    let mut stats = Stats::default();
+    #[expect(clippy::iter_over_hash_type, reason = "adds up counts")]
+    for (id, n) in nodes {
+        if keep.contains(id) {
+            stats.kept += 1;
+            stats.kept_bytes += n.bytes;
+        } else {
+            stats.dropped += 1;
+            stats.dropped_bytes += n.bytes;
+        }
+    }
+    Plan { keep, starts, links, stats }
+}
+
+fn keep_newest_versions<S: BuildHasher>(keep: &mut HashSet<RevId>, nodes: &Nodes<S>, head: &RevId, policy: Policy, now: i64, recent: i64) {
+    let mut cur = head.clone();
+    let mut versions = 0;
+    keep.insert(cur.clone());
+    while let Some(replaced) = nodes.get(&cur).and_then(|n| n.parents.first()).filter(|p| nodes.contains_key(*p)).cloned() {
+        let replaced_at = nodes.get(&cur).map_or(0, |n| if n.opaque { now } else { n.at });
+        versions += 1;
+        if versions < policy.min_versions || replaced_at >= recent {
+            keep.insert(replaced.clone());
+        }
+        let runs_in_a_circle = versions > nodes.len();
+        if runs_in_a_circle {
+            break;
+        }
+        cur = replaced;
+    }
+}
+
+fn keep_back_to_its_fork<S: BuildHasher>(keep: &mut HashSet<RevId>, nodes: &Nodes<S>, unmerged: &RevId, heads_ancestors: &HashSet<RevId>) {
+    keep.insert(unmerged.clone());
+    let mut cur = unmerged.clone();
+    for _ in 0..nodes.len() {
+        let Some(parent) = nodes.get(&cur).and_then(|n| n.parents.first()).cloned() else { break };
+        keep.insert(parent.clone());
+        if heads_ancestors.contains(&parent) || !nodes.contains_key(&parent) {
+            break;
+        }
+        cur = parent;
+    }
+}
+
+fn oldest_kept_on_the_way_to<S: BuildHasher>(head: &RevId, keep: &HashSet<RevId>, nodes: &Nodes<S>) -> RevId {
+    let mut start = head.clone();
+    while let Some(p) = nodes.get(&start).and_then(|n| n.parents.first()).filter(|p| keep.contains(*p) && nodes.contains_key(*p)) {
+        start = p.clone();
+    }
+    start
+}
+
+fn links_across_dropped<S: BuildHasher, T: BuildHasher>(keep: &HashSet<RevId>, nodes: &Nodes<S>, links: &Links<T>) -> Vec<(RevId, RevId)> {
     let mut out_links = Vec::new();
     #[expect(clippy::iter_over_hash_type, reason = "the links found are sorted below")]
-    for k in &keep {
+    for k in keep {
         let Some(n) = nodes.get(k) else { continue };
         let mut todo: VecDeque<RevId> = n.parents.iter().filter(|p| !keep.contains(*p)).cloned().collect();
         todo.extend(links.get(k).into_iter().flatten().cloned());
@@ -235,22 +269,11 @@ pub fn plan<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
     }
     out_links.sort();
     out_links.dedup();
-    let mut stats = Stats::default();
-    #[expect(clippy::iter_over_hash_type, reason = "adds up counts")]
-    for (id, n) in nodes {
-        if keep.contains(id) {
-            stats.kept += 1;
-            stats.kept_bytes += n.bytes;
-        } else {
-            stats.dropped += 1;
-            stats.dropped_bytes += n.bytes;
-        }
-    }
-    Plan { keep, starts, links: out_links, stats }
+    out_links
 }
 
 pub const fn worth_it(s: &Stats) -> bool {
-    s.dropped >= 1000 && s.dropped_bytes >= s.kept_bytes
+    s.dropped >= DROPPED_REVISIONS_WORTH_A_SNAPSHOT && s.dropped_bytes >= s.kept_bytes
 }
 
 #[cfg(test)]
@@ -268,35 +291,34 @@ mod tests {
     #[test]
     fn old_history_goes_ties_and_their_fork_points_stay() {
         let f = FileId("f".repeat(32));
-        let day = 24 * 3600 * 1000;
-        let now = 1000 * day;
+        let now = 1000 * DAY_MS;
         let mut nodes = HashMap::new();
-        nodes.insert(id(1), node(&f, &[], day));
+        nodes.insert(id(1), node(&f, &[], DAY_MS));
         for n in 2..=30 {
-            nodes.insert(id(n), node(&f, &[n - 1], i64::from(n) * day));
+            nodes.insert(id(n), node(&f, &[n - 1], i64::from(n) * DAY_MS));
         }
-        nodes.insert(id(31), node(&f, &[5], 6 * day));
-        let heads = BTreeMap::from([(f.clone(), id(30))]);
+        let (head, fork_point, lost_a_tie_and_never_merged) = (30, 5, 31);
+        nodes.insert(id(lost_a_tie_and_never_merged), node(&f, &[fork_point], 6 * DAY_MS));
+        let heads = BTreeMap::from([(f.clone(), id(head))]);
         let p = plan(&nodes, &heads, &HashMap::new(), Policy { keep_days: 90, min_versions: 3 }, now);
         let kept: HashSet<u32> = (1..=31).filter(|n| p.keep.contains(&id(*n))).collect();
-        assert_eq!(kept, HashSet::from([28, 29, 30, 31, 5]));
+        assert_eq!(kept, HashSet::from([28, 29, head, lost_a_tie_and_never_merged, fork_point]));
         assert_eq!(p.starts[&f], id(28));
-        assert!(p.links.contains(&(id(28), id(5))), "{:?}", p.links);
+        assert!(p.links.contains(&(id(28), id(fork_point))), "the way from 28 to 5 was dropped, so a link says it: {:?}", p.links);
         assert_eq!(p.stats.dropped, 26);
     }
 
     #[test]
     fn recent_history_and_unreadable_revisions_stay() {
         let f = FileId("a".repeat(32));
-        let day = 24 * 3600 * 1000;
-        let now = 1000 * day;
+        let now = 1000 * DAY_MS;
         let mut nodes = HashMap::new();
         nodes.insert(id(1), node(&f, &[], 1));
-        nodes.insert(id(2), node(&f, &[1], now - 10 * day));
+        nodes.insert(id(2), node(&f, &[1], now - 10 * DAY_MS));
         nodes.insert(id(3), Node { opaque: true, ..node(&f, &[2], 0) });
         let heads = BTreeMap::from([(f.clone(), id(3))]);
         let p = plan(&nodes, &heads, &HashMap::new(), Policy { keep_days: 90, min_versions: 1 }, now);
-        assert_eq!(p.keep.len(), 3);
+        assert_eq!(p.keep.len(), 3, "1 is old, but was replaced only 10 days ago");
         assert_eq!(p.starts[&f], id(1));
     }
 
@@ -320,8 +342,8 @@ mod tests {
         };
         let all = [m(2, "b"), m(2, "a"), m(1, "0")];
         assert_eq!(winner(&all).unwrap().maker.0, "a".repeat(32));
-        let rev: Vec<Manifest> = all.iter().rev().cloned().collect();
-        assert_eq!(winner(&rev).unwrap().maker.0, "a".repeat(32));
+        let read_in_another_order: Vec<Manifest> = all.iter().rev().cloned().collect();
+        assert_eq!(winner(&read_in_another_order).unwrap().maker.0, "a".repeat(32));
         assert_eq!(parse_name(&all[0].name()), Some((2, DeviceId("b".repeat(32)))));
         assert_eq!(parse_name("2-x"), None);
     }

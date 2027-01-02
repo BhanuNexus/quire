@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::crypto::{CryptoError, KdfParams, VaultKey};
 use crate::keyring::{
-    DeviceRecord, DeviceSecret, EpochRecord, KeyError, KeySet, LaneRules, Pins, Removed, Resolved, resolve, resolve_trusting,
+    DeviceRecord, DeviceSecret, EpochRecord, KeyError, KeySet, LaneRules, Pins, Removed, Resolved, VouchedLanes, resolve, resolve_trusting,
 };
 use crate::protocol::{DeviceId, LanePos, SpaceId};
 use crate::transport::TransportError;
@@ -59,36 +59,53 @@ impl DeviceInfo {
     }
 }
 
-fn verified(
+struct VerifiedDevice {
+    id: DeviceId,
+    key: [u8; 32],
+    name: String,
+    quire: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NeverSeenDevices {
+    Pin,
+    Ignore,
+}
+
+impl NeverSeenDevices {
+    fn unless_a_key_change_waits(records: &[EpochRecord], keys: &KeySet) -> Self {
+        if records.iter().any(|r| r.epoch > keys.current()) { Self::Ignore } else { Self::Pin }
+    }
+}
+
+fn pin_verified(
     space: &SpaceId,
     keys: &KeySet,
     records: &[DeviceRecord],
     pins: &mut Pins,
     latest: Option<&EpochRecord>,
-    allow_new: bool,
-) -> Vec<(DeviceId, [u8; 32], String, String)> {
+    never_seen: NeverSeenDevices,
+) -> Vec<VerifiedDevice> {
     let mut out = Vec::new();
     for r in records {
-        let Some((k, name)) = r.verify(keys, space, &r.device) else { continue };
-        let fresh = latest.is_none_or(|l| r.epoch >= l.epoch || l.members.get(&r.device).is_some_and(|m| m.key == crate::crypto::hex(&k)));
-        let known = pins.get(&r.device).is_some();
-        if fresh && (known || allow_new) && pins.pin(&r.device, &k) {
-            out.push((r.device.clone(), k, name, r.quire.clone()));
+        let Some((key, name)) = r.verify(keys, space, &r.device) else { continue };
+        let still_trusted = latest.is_none_or(|change| {
+            let names_this_key = change.members.get(&r.device).is_some_and(|m| m.key == crate::crypto::hex(&key));
+            r.epoch >= change.epoch || names_this_key
+        });
+        let may_be_pinned = pins.get(&r.device).is_some() || never_seen == NeverSeenDevices::Pin;
+        if still_trusted && may_be_pinned && pins.pin(&r.device, &key) {
+            out.push(VerifiedDevice { id: r.device.clone(), key, name, quire: r.quire.clone() });
         }
     }
     out
 }
 
-fn vouched(
-    space: &SpaceId,
-    keys: &KeySet,
-    records: &[DeviceRecord],
-    pins: &Pins,
-) -> BTreeMap<DeviceId, (u32, BTreeMap<String, LanePos>, bool)> {
+fn vouched(space: &SpaceId, keys: &KeySet, records: &[DeviceRecord], pins: &Pins) -> BTreeMap<DeviceId, VouchedLanes> {
     records
         .iter()
         .filter(|r| r.verify(keys, space, &r.device).is_some_and(|(k, _)| pins.get(&r.device) == Some(k)))
-        .map(|r| (r.device.clone(), (r.epoch, r.since.clone(), r.bound)))
+        .map(|r| (r.device.clone(), VouchedLanes { epoch: r.epoch, since: r.since.clone(), binds_headers: r.bound }))
         .collect()
 }
 
@@ -104,18 +121,19 @@ pub fn publish_self(
     let records = admin.device_records()?;
     let bound = admin.level()? >= HARDENED;
     let mine = records.iter().find(|r| r.device == *me && r.verify(keys, space, me).is_some_and(|(k, _)| k == secret.public()));
-    let same_epoch = mine.filter(|r| r.epoch == keys.current() && (r.bound || !bound));
-    let current = same_epoch.is_some_and(|r| {
+    let has_nothing_to_vouch_for = keys.current() == 0 && !bound;
+    let still_valid = mine.filter(|r| r.epoch == keys.current() && (r.bound || !bound));
+    let up_to_date = still_valid.is_some_and(|r| {
         r.quire == env!("CARGO_PKG_VERSION")
             && r.verify(keys, space, me).is_some_and(|(_, n)| n == name)
-            && ((keys.current() == 0 && !bound) || !r.since.is_empty())
+            && (has_nothing_to_vouch_for || !r.since.is_empty())
     });
-    if current {
+    if up_to_date {
         return Ok(());
     }
-    let since = match same_epoch {
+    let since = match still_valid {
         Some(r) if !r.since.is_empty() => r.since.clone(),
-        _ if keys.current() == 0 && !bound => BTreeMap::new(),
+        _ if has_nothing_to_vouch_for => BTreeMap::new(),
         _ => {
             let mut lanes = other_lanes.clone();
             lanes.insert(String::new(), admin.own_end()?);
@@ -150,17 +168,25 @@ pub fn refresh_keys_trusting(
     trust: &BTreeMap<u32, DeviceId>,
 ) -> Result<Resolved, TransportError> {
     let records = admin.key_records()?;
+    let server_may_be_older_than_0_13 = records.is_empty();
     let devs = match admin.device_records() {
         Ok(d) => d,
-        Err(_) if records.is_empty() => Vec::new(),
+        Err(_) if server_may_be_older_than_0_13 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let pending = |k: &KeySet| records.iter().any(|r| r.epoch > k.current());
     let before = resolve(keys, &records, me, None, pins);
-    verified(space, keys, &devs, pins, before.records.values().next_back(), !pending(keys));
+    pin_verified(
+        space,
+        keys,
+        &devs,
+        pins,
+        before.records.values().next_back(),
+        NeverSeenDevices::unless_a_key_change_waits(&records, keys),
+    );
     let mut r = resolve_trusting(keys, &records, me, secret, pins, trust);
     if r.keys.current() > keys.current() {
-        verified(space, &r.keys, &devs, pins, r.records.values().next_back(), !pending(&r.keys));
+        let never_seen = NeverSeenDevices::unless_a_key_change_waits(&records, &r.keys);
+        pin_verified(space, &r.keys, &devs, pins, r.records.values().next_back(), never_seen);
         admin.level()?;
     }
     r.vouched = vouched(space, &r.keys, &devs, pins);
@@ -178,20 +204,21 @@ pub fn devices(
 ) -> Result<Vec<DeviceInfo>, TransportError> {
     let records = admin.device_records()?;
     let key_records = admin.key_records()?;
-    let pending = key_records.iter().any(|r| r.epoch > keys.current());
+    let never_seen = NeverSeenDevices::unless_a_key_change_waits(&key_records, keys);
     let latest = resolve(keys, &key_records, me, None, pins).records.into_values().next_back();
-    let good = verified(space, keys, &records, pins, latest.as_ref(), !pending);
+    let good = pin_verified(space, keys, &records, pins, latest.as_ref(), never_seen);
     let mut ids: BTreeSet<DeviceId> = admin.writers()?.into_iter().collect();
-    ids.extend(good.iter().map(|g| g.0.clone()));
+    ids.extend(good.iter().map(|g| g.id.clone()));
     ids.insert(me.clone());
     let mut out: Vec<DeviceInfo> = ids
         .into_iter()
         .map(|id| {
-            let g = good.iter().find(|g| g.0 == id);
-            let shown = g.map(|g| (g.2.clone(), g.3.clone())).or_else(|| {
+            let g = good.iter().find(|g| g.id == id);
+            let name_of_a_removed_device = || {
                 let r = records.iter().find(|r| r.device == id && removed.contains(&id))?;
                 r.verify(keys, space, &id).map(|(_, name)| (name, r.quire.clone()))
-            });
+            };
+            let shown = g.map(|g| (g.name.clone(), g.quire.clone())).or_else(name_of_a_removed_device);
             DeviceInfo {
                 this: id == *me,
                 removed: removed.contains(&id),
@@ -259,11 +286,11 @@ pub fn remove_device(admin: &dyn SpaceAdmin, r: &Removal<'_>, pins: &mut Pins) -
     }
     let keys = fresh.keys;
     let records = admin.device_records()?;
-    let good = verified(r.space, &keys, &records, pins, fresh.records.values().next_back(), true);
+    let good = pin_verified(r.space, &keys, &records, pins, fresh.records.values().next_back(), NeverSeenDevices::Pin);
     let mut members: Vec<(DeviceId, [u8; 32])> = good
         .iter()
-        .filter(|g| g.0 != *r.target && !r.removed.contains(&g.0) && !fresh.removed.contains_key(&g.0))
-        .map(|g| (g.0.clone(), g.1))
+        .filter(|g| g.id != *r.target && !r.removed.contains(&g.id) && !fresh.removed.contains_key(&g.id))
+        .map(|g| (g.id.clone(), g.key))
         .collect();
     if !members.iter().any(|(d, _)| d == r.me) {
         members.push((r.me.clone(), r.secret.public()));
@@ -397,7 +424,7 @@ impl SpaceAdmin for crate::remote::RemoteTransport {
 #[cfg(feature = "http")]
 impl SpaceAdmin for crate::http::HttpTransport {
     fn level(&self) -> Result<u32, TransportError> {
-        Ok(if self.min_protocol()? >= crate::protocol::HARDENED_PROTOCOL { HARDENED } else { 1 })
+        Ok(if self.min_protocol()? >= crate::protocol::HARDENED_PROTOCOL { HARDENED } else { crate::folder::LEVEL_BEFORE_MIN_READER })
     }
     fn upgrade(&self) -> Result<(), TransportError> {
         self.set_min_protocol(crate::protocol::HARDENED_PROTOCOL)?;

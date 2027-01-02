@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use zeroize::Zeroizing;
 
-use super::net::{Http, Reply, check_scheme};
+use super::net::{Http, Reply, Scheme, check_scheme};
 use super::sigv4::encode_path;
 use super::{Entry, ObjectStore, Put, StoreError, xml};
 
@@ -30,7 +30,9 @@ impl std::fmt::Debug for WebDavCredentials {
     }
 }
 
-const SMALL: u64 = 16 * 1024 * 1024;
+const MAX_REPLY_WITHOUT_AN_OBJECT: u64 = 16 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+const REQUEST_TIMEOUT: Duration = Duration::from_mins(2);
 
 const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"#;
@@ -42,7 +44,7 @@ pub struct WebDavStore {
     host: String,
     base_path: String,
     auth: Zeroizing<String>,
-    made: Mutex<HashSet<String>>,
+    folders_known: Mutex<HashSet<String>>,
 }
 
 impl WebDavStore {
@@ -71,12 +73,12 @@ impl WebDavStore {
         let host = uri.host().unwrap_or_default().to_string();
         let authority = uri.authority().map_or_else(|| host.clone(), |a| a.as_str().to_string());
         Ok(Self {
-            http: Http::new(Duration::from_mins(2), scheme == "http"),
+            http: Http::new(REQUEST_TIMEOUT, Scheme::of(&uri)),
             origin: format!("{scheme}://{authority}"),
             host,
             base_path,
             auth: Zeroizing::new(format!("Basic {basic}")),
-            made: Mutex::new(HashSet::new()),
+            folders_known: Mutex::new(HashSet::new()),
         })
     }
 
@@ -117,15 +119,15 @@ impl WebDavStore {
         let parts: Vec<&str> = key.split('/').collect();
         for i in 1..parts.len() {
             let dir = format!("{}/", parts[..i].join("/"));
-            if self.made.lock().unwrap_or_else(PoisonError::into_inner).contains(&dir) {
+            if self.folders_known.lock().unwrap_or_else(PoisonError::into_inner).contains(&dir) {
                 continue;
             }
-            let r = self.request("MKCOL", &dir, &[], &[], SMALL)?;
-            match r.status {
-                200 | 201 | 204 | 405 => {}
-                _ => return Err(Self::error(&r)),
+            let r = self.request("MKCOL", &dir, &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
+            let made_or_already_there = matches!(r.status, 200 | 201 | 204 | 405);
+            if !made_or_already_there {
+                return Err(Self::error(&r));
             }
-            self.made.lock().unwrap_or_else(PoisonError::into_inner).insert(dir);
+            self.folders_known.lock().unwrap_or_else(PoisonError::into_inner).insert(dir);
         }
         Ok(())
     }
@@ -142,7 +144,7 @@ impl ObjectStore for WebDavStore {
     }
 
     fn exists(&self, key: &str) -> Result<bool, StoreError> {
-        let r = self.request("HEAD", key, &[], &[], SMALL)?;
+        let r = self.request("HEAD", key, &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
         match r.status {
             200 | 204 => Ok(true),
             404 | 410 => Ok(false),
@@ -155,15 +157,15 @@ impl ObjectStore for WebDavStore {
         if create_only {
             extra.push(("if-none-match", "*"));
         }
-        let mut made = false;
+        let mut made_parents = false;
         loop {
-            let r = self.request("PUT", key, &extra, body, SMALL)?;
+            let r = self.request("PUT", key, &extra, body, MAX_REPLY_WITHOUT_AN_OBJECT)?;
             match r.status {
                 200 | 201 | 204 => return Ok(Put::Done),
                 412 if create_only => return Ok(Put::Exists),
-                404 | 409 if !made => {
+                404 | 409 if !made_parents => {
                     self.make_parents(key)?;
-                    made = true;
+                    made_parents = true;
                 }
                 423 => return Err(StoreError::Offline("the file is locked on the WebDAV server; trying again later".into())),
                 _ => return Err(Self::error(&r)),
@@ -173,14 +175,14 @@ impl ObjectStore for WebDavStore {
 
     fn list(&self, dir: &str) -> Result<Vec<Entry>, StoreError> {
         let headers = [("depth", "1"), ("content-type", "application/xml; charset=utf-8")];
-        let r = self.request("PROPFIND", dir, &headers, PROPFIND.as_bytes(), SMALL)?;
+        let r = self.request("PROPFIND", dir, &headers, PROPFIND.as_bytes(), MAX_REPLY_WITHOUT_AN_OBJECT)?;
         match r.status {
             207 => {
                 let list = xml::dav_list(&r.body, &self.host, &format!("{}{dir}", self.base_path))?;
-                if list.len() > 100_000 {
-                    return Err(StoreError::Refused("the WebDAV server listed over 100000 entries in one folder; refused".into()));
+                if list.len() > MAX_ENTRIES {
+                    return Err(StoreError::Refused(format!("the WebDAV server listed over {MAX_ENTRIES} entries in one folder; refused")));
                 }
-                self.made.lock().unwrap_or_else(PoisonError::into_inner).insert(dir.to_string());
+                self.folders_known.lock().unwrap_or_else(PoisonError::into_inner).insert(dir.to_string());
                 Ok(list)
             }
             404 => Ok(Vec::new()),
@@ -189,7 +191,7 @@ impl ObjectStore for WebDavStore {
     }
 
     fn delete(&self, key: &str) -> Result<(), StoreError> {
-        let r = self.request("DELETE", key, &[], &[], SMALL)?;
+        let r = self.request("DELETE", key, &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
         match r.status {
             200 | 204 | 404 => Ok(()),
             _ => Err(Self::error(&r)),

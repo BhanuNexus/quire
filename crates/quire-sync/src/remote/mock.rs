@@ -87,6 +87,9 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+pub const DROP_THE_CONNECTION: u16 = 0;
+const NO_LIMIT: u64 = u64::MAX;
+
 impl MockServer {
     pub fn start(kind: Kind) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
@@ -94,7 +97,7 @@ impl MockServer {
         let state = Arc::new(State {
             page_size: AtomicUsize::new(1000),
             conditional: AtomicBool::new(true),
-            puts_left: AtomicU64::new(u64::MAX),
+            puts_left: AtomicU64::new(NO_LIMIT),
             ..State::default()
         });
         state.dirs.lock().unwrap_or_else(PoisonError::into_inner).insert(String::new());
@@ -197,13 +200,13 @@ fn serve(mut conn: TcpStream, st: &State, kind: &Kind, port: u16) {
         if left == 0 {
             return;
         }
-        if left != u64::MAX {
+        if left != NO_LIMIT {
             st.puts_left.fetch_sub(1, Ordering::Relaxed);
         }
     }
     let fail = st.fail_next.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
     let res = match fail {
-        Some(0) => return,
+        Some(DROP_THE_CONNECTION) => return,
         Some(s) => resp(s, "busy"),
         None => {
             let hostile = *st.hostile.lock().unwrap_or_else(PoisonError::into_inner);
@@ -238,6 +241,8 @@ fn serve(mut conn: TcpStream, st: &State, kind: &Kind, port: u16) {
     let _ = conn.flush();
 }
 
+const SKEW_ALLOWED_SECS: i64 = 15 * 60;
+
 fn s3_auth(st: &State, req: &Req, access: &str, secret: &str, region: &str, port: u16) -> Result<(), Resp> {
     let auth = req.header("authorization").ok_or_else(|| s3_error(403, "AccessDenied", "no signature"))?;
     let cred = auth.split("Credential=").nth(1).and_then(|s| s.split(',').next()).unwrap_or_default();
@@ -258,7 +263,7 @@ fn s3_auth(st: &State, req: &Req, access: &str, secret: &str, region: &str, port
         .and_then(|d| quire_base::dates::ms_at_offset(d, 0))
         .map_or(0, |ms| ms.div_euclid(1000));
     let now = quire_base::time::now_ms().div_euclid(1000) + st.skew_secs.load(Ordering::Relaxed);
-    if (now - when).abs() > 15 * 60 || !amz_date.starts_with(date) {
+    if (now - when).abs() > SKEW_ALLOWED_SECS || !amz_date.starts_with(date) {
         return Err(s3_error(403, "RequestTimeTooSkewed", "The difference between the request time and the current time is too large."));
     }
     let payload = req.header("x-amz-content-sha256").unwrap_or_default();

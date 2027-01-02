@@ -293,7 +293,10 @@ fn credentials_clock_and_region_errors_say_what_to_fix() {
     assert!(matches!(remote::probe(&dav_with(&dsrv, "nope")), Err(StoreError::Auth(m)) if m.contains("user name or password")));
     let cfg = WebDavConfig { url: "http://nas.example/dav".into(), allow_http: false };
     let creds = WebDavCredentials { user: "a".into(), password: Zeroizing::new("SECRETPW".into()) };
-    assert!(matches!(WebDavStore::new(&cfg, &creds), Err(StoreError::Config(_))));
+    assert!(
+        matches!(WebDavStore::new(&cfg, &creds), Err(StoreError::Config(_))),
+        "plain http to another computer must be allowed in so many words"
+    );
     assert!(!format!("{creds:?}").contains("SECRETPW"));
     let s3c = S3Credentials {
         access_key: "AK".into(),

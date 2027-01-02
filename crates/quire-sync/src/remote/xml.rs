@@ -86,7 +86,8 @@ pub fn dav_list(body: &[u8], host: &str, dir_path: &str) -> Result<Vec<Entry>, S
     for resp in root.children().filter(|n| is(n, "response")) {
         let Some(href) = resp.children().find(|n| is(n, "href")).and_then(|n| n.text()) else { continue };
         let href = href.trim();
-        let path = if href.starts_with("http://") || href.starts_with("https://") {
+        let is_absolute = href.starts_with("http://") || href.starts_with("https://");
+        let path = if is_absolute {
             let Ok(u) = href.parse::<ureq::http::Uri>() else { continue };
             if !u.host().is_some_and(|h| h.eq_ignore_ascii_case(host)) {
                 continue;
@@ -104,8 +105,8 @@ pub fn dav_list(body: &[u8], host: &str, dir_path: &str) -> Result<Vec<Entry>, S
         let mut dir = rest.ends_with('/');
         let (mut etag, mut stamp, mut size) = (String::new(), String::new(), None);
         for ps in resp.children().filter(|n| is(n, "propstat")) {
-            let ok = ps.children().find(|n| is(n, "status")).and_then(|n| n.text()).is_none_or(|s| s.contains(" 200"));
-            let Some(prop) = ps.children().find(|n| is(n, "prop")).filter(|_| ok) else { continue };
+            let was_found = ps.children().find(|n| is(n, "status")).and_then(|n| n.text()).is_none_or(|s| s.contains(" 200"));
+            let Some(prop) = ps.children().find(|n| is(n, "prop")).filter(|_| was_found) else { continue };
             for p in prop.children().filter(roxmltree::Node::is_element) {
                 match p.tag_name().name() {
                     "resourcetype" => dir |= p.children().any(|c| is(&c, "collection")),
@@ -146,7 +147,7 @@ mod tests {
         assert!(page.truncated);
         assert_eq!(page.next.as_deref(), Some("tok=="));
         let names: Vec<(&str, bool)> = page.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        assert_eq!(names, [("space.json", false), ("devices", true), ("..", true)]);
+        assert_eq!(names, [("space.json", false), ("devices", true), ("..", true)], "`..` is a name here: the transport accepts only ids");
         assert_eq!((page.entries[0].etag.as_str(), page.entries[0].stamp.as_str()), ("\"abc\"", "12|"));
         assert_eq!(page.entries[0].size, Some(12));
         let err = br"<Error><Code>SignatureDoesNotMatch</Code><Message>nope</Message></Error>";

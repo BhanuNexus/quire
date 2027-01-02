@@ -48,7 +48,7 @@ fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-fn canonical_headers(headers: &[(String, String)]) -> (String, String) {
+fn canonical_block_and_signed_names(headers: &[(String, String)]) -> (String, String) {
     let mut hs: Vec<(String, String)> =
         headers.iter().map(|(k, v)| (k.trim().to_ascii_lowercase(), v.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
     hs.sort();
@@ -73,7 +73,7 @@ fn canonical_headers(headers: &[(String, String)]) -> (String, String) {
 
 impl Signer<'_> {
     pub fn canonical_request(req: &Request<'_>) -> String {
-        let (headers, signed) = canonical_headers(req.headers);
+        let (headers, signed) = canonical_block_and_signed_names(req.headers);
         format!("{}\n{}\n{}\n{headers}\n{signed}\n{}", req.method, req.path, canonical_query(req.query), req.payload_hash)
     }
 
@@ -93,7 +93,7 @@ impl Signer<'_> {
     }
 
     pub fn authorization(&self, req: &Request<'_>) -> String {
-        let (_, signed) = canonical_headers(req.headers);
+        let (_, signed) = canonical_block_and_signed_names(req.headers);
         let date = req.amz_date.get(..8).unwrap_or_default();
         format!(
             "{ALGORITHM} Credential={}/{}, SignedHeaders={signed}, Signature={}",
@@ -112,9 +112,9 @@ mod tests {
         pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
     }
 
-    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const SHA256_OF_NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    fn suite() -> Signer<'static> {
+    fn aws_test_suite_signer() -> Signer<'static> {
         Signer {
             access_key: "AKIDEXAMPLE",
             secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
@@ -126,30 +126,51 @@ mod tests {
     #[test]
     fn aws_test_suite_get_vanilla() {
         let headers = h(&[("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")]);
-        let req = Request { method: "GET", path: "/", query: &[], headers: &headers, payload_hash: EMPTY, amz_date: "20150830T123600Z" };
+        let req = Request {
+            method: "GET",
+            path: "/",
+            query: &[],
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20150830T123600Z",
+        };
         assert_eq!(
             Signer::canonical_request(&req),
-            format!("GET\n/\n\nhost:example.amazonaws.com\nx-amz-date:20150830T123600Z\n\nhost;x-amz-date\n{EMPTY}")
+            format!("GET\n/\n\nhost:example.amazonaws.com\nx-amz-date:20150830T123600Z\n\nhost;x-amz-date\n{SHA256_OF_NOTHING}")
         );
-        assert_eq!(suite().signature(&req), "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31");
+        assert_eq!(aws_test_suite_signer().signature(&req), "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31");
         assert_eq!(
-            suite().authorization(&req),
+            aws_test_suite_signer().authorization(&req),
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, \
              Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         );
     }
 
     #[test]
-    fn aws_test_suite_post_vanilla_and_query_order() {
+    fn aws_test_suite_post_vanilla_and_get_vanilla_query_order_key_case() {
         let headers = h(&[("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")]);
-        let post = Request { method: "POST", path: "/", query: &[], headers: &headers, payload_hash: EMPTY, amz_date: "20150830T123600Z" };
-        assert_eq!(suite().signature(&post), "5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b");
+        let post = Request {
+            method: "POST",
+            path: "/",
+            query: &[],
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20150830T123600Z",
+        };
+        assert_eq!(aws_test_suite_signer().signature(&post), "5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b");
         let q = vec![("Param2".to_string(), "value2".to_string()), ("Param1".to_string(), "value1".to_string())];
-        let get = Request { method: "GET", path: "/", query: &q, headers: &headers, payload_hash: EMPTY, amz_date: "20150830T123600Z" };
-        assert_eq!(suite().signature(&get), "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500");
+        let get = Request {
+            method: "GET",
+            path: "/",
+            query: &q,
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20150830T123600Z",
+        };
+        assert_eq!(aws_test_suite_signer().signature(&get), "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500");
     }
 
-    fn s3_example() -> Signer<'static> {
+    fn s3_api_reference_signer() -> Signer<'static> {
         Signer {
             access_key: "AKIAIOSFODNN7EXAMPLE",
             secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
@@ -163,12 +184,18 @@ mod tests {
         let headers = h(&[
             ("Host", "examplebucket.s3.amazonaws.com"),
             ("Range", "bytes=0-9"),
-            ("x-amz-content-sha256", EMPTY),
+            ("x-amz-content-sha256", SHA256_OF_NOTHING),
             ("x-amz-date", "20130524T000000Z"),
         ]);
-        let req =
-            Request { method: "GET", path: "/test.txt", query: &[], headers: &headers, payload_hash: EMPTY, amz_date: "20130524T000000Z" };
-        assert_eq!(s3_example().signature(&req), "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
+        let req = Request {
+            method: "GET",
+            path: "/test.txt",
+            query: &[],
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20130524T000000Z",
+        };
+        assert_eq!(s3_api_reference_signer().signature(&req), "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
     }
 
     #[test]
@@ -191,18 +218,36 @@ mod tests {
             amz_date: "20130524T000000Z",
         };
         assert_eq!(req.path, "/test%24file.text");
-        assert_eq!(s3_example().signature(&req), "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd");
+        assert_eq!(s3_api_reference_signer().signature(&req), "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd");
     }
 
     #[test]
     fn s3_reference_get_lifecycle_and_list() {
-        let headers = h(&[("Host", "examplebucket.s3.amazonaws.com"), ("x-amz-date", "20130524T000000Z"), ("x-amz-content-sha256", EMPTY)]);
+        let headers = h(&[
+            ("Host", "examplebucket.s3.amazonaws.com"),
+            ("x-amz-date", "20130524T000000Z"),
+            ("x-amz-content-sha256", SHA256_OF_NOTHING),
+        ]);
         let q = vec![("lifecycle".to_string(), String::new())];
-        let req = Request { method: "GET", path: "/", query: &q, headers: &headers, payload_hash: EMPTY, amz_date: "20130524T000000Z" };
-        assert_eq!(s3_example().signature(&req), "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543");
+        let req = Request {
+            method: "GET",
+            path: "/",
+            query: &q,
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20130524T000000Z",
+        };
+        assert_eq!(s3_api_reference_signer().signature(&req), "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543");
         let q = vec![("max-keys".to_string(), "2".to_string()), ("prefix".to_string(), "J".to_string())];
-        let req = Request { method: "GET", path: "/", query: &q, headers: &headers, payload_hash: EMPTY, amz_date: "20130524T000000Z" };
-        assert_eq!(s3_example().signature(&req), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
+        let req = Request {
+            method: "GET",
+            path: "/",
+            query: &q,
+            headers: &headers,
+            payload_hash: SHA256_OF_NOTHING,
+            amz_date: "20130524T000000Z",
+        };
+        assert_eq!(s3_api_reference_signer().signature(&req), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7");
     }
 
     #[test]
@@ -234,7 +279,7 @@ mod tests {
         assert_eq!(encode_path("/bucket/quire-sync/ü"), "/bucket/quire-sync/%C3%BC");
         let q = vec![("prefix".to_string(), "a/b".to_string()), ("delimiter".to_string(), "/".to_string())];
         assert_eq!(canonical_query(&q), "delimiter=%2F&prefix=a%2Fb");
-        let (block, names) = canonical_headers(&h(&[("My-Header1", "  a   b   c "), ("Host", "x")]));
-        assert_eq!((block.as_str(), names.as_str()), ("host:x\nmy-header1:a b c\n", "host;my-header1"));
+        let (block, names) = canonical_block_and_signed_names(&h(&[("My-Header1", "  a   b   c "), ("Host", "x")]));
+        assert_eq!((block.as_str(), names.as_str()), ("host:x\nmy-header1:a b c\n", "host;my-header1"), "trimmed, inner spaces collapsed");
     }
 }

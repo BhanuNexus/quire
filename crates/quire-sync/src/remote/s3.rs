@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use super::net::{Http, Reply, check_scheme, skew_message, skew_secs};
+use super::net::{Http, Reply, Scheme, check_scheme, skew_message, skew_secs};
 use super::sigv4::{Signer, canonical_query, encode_path, sha256_hex};
 use super::{Entry, ObjectStore, Put, StoreError, xml};
 
@@ -21,7 +21,9 @@ pub struct S3Config {
 
 impl S3Config {
     pub fn default_virtual_hosted(endpoint: &str, bucket: &str) -> bool {
-        super::net::host_of(endpoint).is_some_and(|h| h.ends_with(".amazonaws.com")) && !bucket.contains('.')
+        let on_aws = super::net::host_of(endpoint).is_some_and(|h| h.ends_with(".amazonaws.com"));
+        let matches_the_certificate = !bucket.contains('.');
+        on_aws && matches_the_certificate
     }
 }
 
@@ -38,7 +40,11 @@ impl std::fmt::Debug for S3Credentials {
     }
 }
 
-const SMALL: u64 = 8 * 1024 * 1024;
+const MAX_REPLY_WITHOUT_AN_OBJECT: u64 = 8 * 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_mins(2);
+const SKEW_WORTH_BLAMING_SECS: i64 = 5 * 60;
+const LEAST_SKEW_S3_REFUSES_SECS: i64 = 16 * 60;
+const TRIES_WHEN_CONDITIONAL_WRITES_RACE: usize = 3;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_PAGES: usize = 150;
 
@@ -85,14 +91,7 @@ impl S3Store {
         let host = port.map_or_else(|| host.clone(), |p| format!("{host}:{p}"));
         let bucket_path = if cfg.virtual_hosted { String::new() } else { format!("/{bucket}") };
         let cfg = S3Config { prefix: super::clean_prefix(&cfg.prefix)?, endpoint, ..cfg };
-        Ok(Self {
-            origin: format!("{scheme}://{host}"),
-            host,
-            bucket_path,
-            http: Http::new(Duration::from_mins(2), scheme == "http"),
-            creds,
-            cfg,
-        })
+        Ok(Self { origin: format!("{scheme}://{host}"), host, bucket_path, http: Http::new(REQUEST_TIMEOUT, Scheme::of(&uri)), creds, cfg })
     }
 
     #[must_use]
@@ -144,9 +143,9 @@ impl S3Store {
 
     fn error(&self, reply: &Reply) -> StoreError {
         let (code, message) = xml::s3_error(&reply.body).unwrap_or_default();
-        let skew = reply.header("date").and_then(skew_secs).filter(|s| s.abs() > 5 * 60);
+        let skew = reply.header("date").and_then(skew_secs).filter(|s| s.abs() > SKEW_WORTH_BLAMING_SECS);
         match (reply.status, code.as_str()) {
-            (_, "RequestTimeTooSkewed") => StoreError::ClockSkew(skew_message(skew.unwrap_or(16 * 60))),
+            (_, "RequestTimeTooSkewed") => StoreError::ClockSkew(skew_message(skew.unwrap_or(LEAST_SKEW_S3_REFUSES_SECS))),
             (403, _) if skew.is_some() => StoreError::ClockSkew(skew_message(skew.unwrap_or_default())),
             (_, "ExpiredToken" | "TokenRefreshRequired") => {
                 StoreError::Auth("The storage credentials have expired. Enter new ones in Settings → Sync.".into())
@@ -184,7 +183,7 @@ impl ObjectStore for S3Store {
     }
 
     fn exists(&self, key: &str) -> Result<bool, StoreError> {
-        let r = self.request("HEAD", &self.path(&self.object_key(key)), &[], &[], &[], SMALL)?;
+        let r = self.request("HEAD", &self.path(&self.object_key(key)), &[], &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
         match r.status {
             200 => Ok(true),
             404 => Ok(false),
@@ -198,8 +197,8 @@ impl ObjectStore for S3Store {
             extra.push(("if-none-match".to_string(), "*".to_string()));
         }
         let path = self.path(&self.object_key(key));
-        for _ in 0..3 {
-            let r = self.request("PUT", &path, &[], &extra, body, SMALL)?;
+        for _ in 0..TRIES_WHEN_CONDITIONAL_WRITES_RACE {
+            let r = self.request("PUT", &path, &[], &extra, body, MAX_REPLY_WITHOUT_AN_OBJECT)?;
             return match r.status {
                 200 | 201 | 204 => Ok(Put::Done),
                 412 if create_only => Ok(Put::Exists),
@@ -229,7 +228,7 @@ impl ObjectStore for S3Store {
             if let Some(t) = &token {
                 q.push(("continuation-token".to_string(), t.clone()));
             }
-            let r = self.request("GET", &format!("{}/", self.bucket_path), &q, &[], &[], SMALL)?;
+            let r = self.request("GET", &format!("{}/", self.bucket_path), &q, &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
             if r.status != 200 {
                 return Err(self.error(&r));
             }
@@ -248,7 +247,7 @@ impl ObjectStore for S3Store {
     }
 
     fn delete(&self, key: &str) -> Result<(), StoreError> {
-        let r = self.request("DELETE", &self.path(&self.object_key(key)), &[], &[], &[], SMALL)?;
+        let r = self.request("DELETE", &self.path(&self.object_key(key)), &[], &[], &[], MAX_REPLY_WITHOUT_AN_OBJECT)?;
         match r.status {
             200 | 204 | 404 => Ok(()),
             _ => Err(self.error(&r)),

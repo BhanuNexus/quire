@@ -33,7 +33,7 @@ fn rfc_7748_vector() {
     let alice = x25519_dalek::StaticSecret::from(unhex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"));
     let bob = x25519_dalek::StaticSecret::from(unhex32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"));
     let (alice_pub, bob_pub) = (x25519_dalek::PublicKey::from(&alice), x25519_dalek::PublicKey::from(&bob));
-    assert_eq!(alice_pub.to_bytes(), unhex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+    assert_eq!(alice_pub.to_bytes(), unhex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"), "RFC 7748 section 6.1");
     assert_eq!(bob_pub.to_bytes(), unhex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
     let shared = unhex32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
     assert_eq!(alice.diffie_hellman(&bob_pub).to_bytes(), shared);
@@ -76,7 +76,7 @@ fn a_0_13_device_secret_has_the_same_public_key() {
 fn the_shared_secret_is_the_one_0_13_derived() {
     let s = x25519_dalek::StaticSecret::from([0xab; 32]);
     let ss = s.diffie_hellman(&x25519_dalek::PublicKey::from(unhex32(PUBLIC_B)));
-    assert!(ss.was_contributory());
+    assert!(ss.was_contributory(), "checked with a secret that needs clamping");
     assert_eq!(ss.to_bytes(), unhex32("235101b705734aae8d4c2d9d0f1baf90bbb2a8c233d831a80d43815bb47ead10"));
 }
 
@@ -89,15 +89,18 @@ const BOX_SEALED: &str =
 fn a_box_sealed_by_0_13_opens() {
     let (b, eph, sealed) = (device(SECRET_B), unhex32(BOX_EPH), unhex(BOX_SEALED));
     let plain = keyring::open_from(&b, &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).unwrap();
-    assert_eq!(plain, b"quire 0.13 device box");
-    assert!(keyring::open_from(&device(SECRET_C), &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).is_err());
+    assert_eq!(plain, b"quire 0.13 device box", "both agreements, ephemeral and static, give 0.13's secrets");
+    assert!(
+        keyring::open_from(&device(SECRET_C), &unhex32(PUBLIC_A), &eph, &sealed, BOX_CONTEXT).is_err(),
+        "only the device it was sealed for opens it"
+    );
 }
 
 #[test]
 fn low_order_points_are_still_refused() {
     let b = device(SECRET_B);
     let (eph, sealed) = (unhex32(BOX_EPH), unhex(BOX_SEALED));
-    for point in [
+    let small_order_points = [
         "0000000000000000000000000000000000000000000000000000000000000000",
         "0100000000000000000000000000000000000000000000000000000000000000",
         "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
@@ -110,7 +113,8 @@ fn low_order_points_are_still_refused() {
         "d9ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "daffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "dbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-    ] {
+    ];
+    for point in small_order_points {
         let point = unhex32(point);
         assert_eq!(keyring::open_from(&b, &point, &eph, &sealed, BOX_CONTEXT), Err(quire_sync::CryptoError::Tampered));
         assert_eq!(keyring::open_from(&b, &unhex32(PUBLIC_A), &point, &sealed, BOX_CONTEXT), Err(quire_sync::CryptoError::Tampered));
@@ -144,7 +148,7 @@ fn a_0_13_key_change_is_taken_by_the_devices_that_stay() {
         assert_eq!(r.keys.raw(0).unwrap().as_bytes(), k0.as_bytes());
     }
     let r = keyring::resolve(&keys, std::slice::from_ref(&rec), &c, Some(&device(SECRET_C)), &pins);
-    assert_eq!(r.keys.current(), 0);
+    assert_eq!(r.keys.current(), 0, "the removed device doesn't get the new key");
     assert_eq!(r.stuck.unwrap().1, KeyError::Removed);
-    assert_eq!(rec.open_with_passphrase("compat pass").unwrap().as_bytes(), &k1);
+    assert_eq!(rec.open_with_passphrase("compat pass").unwrap().as_bytes(), &k1, "the passphrase opens it too");
 }

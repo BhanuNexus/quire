@@ -9,11 +9,13 @@ use sha2::{Digest as _, Sha256};
 use crate::engine::{DeleteMark, KeptCopy, LeftCopy, Skipped, SyncState, Tracked, is_attachment};
 use crate::protocol::{FileId, RevId};
 
-fn ser_hex<S: Serializer>(b: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+pub(crate) const ATTACHMENT_FINGERPRINT_0_13: &str = "sha256:";
+
+fn write_as_hex<S: Serializer>(b: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&quire_base::enc::hex(b))
 }
 
-fn de_hex<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+fn read_from_hex<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
     let s = String::deserialize(d)?;
     parse_hex(&s).ok_or_else(|| serde::de::Error::custom("expected 64 hex digits"))
 }
@@ -23,7 +25,7 @@ fn parse_hex(s: &str) -> Option<[u8; 32]> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Print(#[serde(serialize_with = "ser_hex", deserialize_with = "de_hex")] pub [u8; 32]);
+pub struct Print(#[serde(serialize_with = "write_as_hex", deserialize_with = "read_from_hex")] pub [u8; 32]);
 
 impl Print {
     pub fn of(text: &str) -> Self {
@@ -46,7 +48,7 @@ impl std::fmt::Debug for Print {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Stamp(#[serde(serialize_with = "ser_hex", deserialize_with = "de_hex")] pub [u8; 32]);
+pub struct Stamp(#[serde(serialize_with = "write_as_hex", deserialize_with = "read_from_hex")] pub [u8; 32]);
 
 impl std::fmt::Debug for Stamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,10 +120,8 @@ pub struct LeftCopy13 {
 
 fn print_13(path: &str, base: &str, bases: &mut dyn Bases) -> Result<Print, String> {
     if is_attachment(path) {
-        if let Some(p) = base.strip_prefix("sha256:").and_then(Print::from_hex) {
-            return Ok(p);
-        }
-        return Ok(Print::of(base));
+        let hash_in_the_fingerprint = base.strip_prefix(ATTACHMENT_FINGERPRINT_0_13).and_then(Print::from_hex);
+        return Ok(hash_in_the_fingerprint.unwrap_or_else(|| Print::of(base)));
     }
     let p = Print::of(base);
     bases.put(p, base)?;
@@ -167,7 +167,7 @@ impl State13 {
     pub fn from_state(state: &SyncState, bases: &dyn Bases) -> Option<Self> {
         let text = |path: &str, p: &Print| -> Option<String> {
             if is_attachment(path) {
-                Some(format!("sha256:{}", p.to_hex()))
+                Some(format!("{ATTACHMENT_FINGERPRINT_0_13}{}", p.to_hex()))
             } else if *p == Print::of("") {
                 Some(String::new())
             } else {
@@ -225,6 +225,13 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_0_13_kept_over_a_delete_has_the_print_of_an_empty_text() {
+        let mut bases = MemoryBases::default();
+        assert_eq!(print_13("pic.png", "", &mut bases), Ok(Print::of("")));
+        assert_eq!(bases, MemoryBases::default());
+    }
+
+    #[test]
     fn a_013_state_turns_into_prints_and_back() {
         let json = r#"{"cursor":7,"files":{
             "f1":{"path":"Plan.md","synced_path":"Plan.md","head":"r1","head_seq":3,"base":"one\n","deleted":false,
@@ -238,7 +245,7 @@ mod tests {
         let state = old.clone().into_state(&mut bases).unwrap();
         assert_eq!(state.cursor, 7);
         let f1 = &state.files[&FileId("f1".into())];
-        assert_eq!((f1.base, f1.disk), (Print::of("one\n"), None));
+        assert_eq!((f1.base, f1.disk), (Print::of("one\n"), None), "no stamp is known yet, so the first pass reads the note");
         assert_eq!(bases.get(&f1.base).unwrap().as_deref(), Some("one\n"));
         assert_eq!(bases.get(&f1.kept.as_ref().unwrap().base).unwrap().as_deref(), Some("zero\n"));
         let png = &state.files[&FileId("f2".into())];

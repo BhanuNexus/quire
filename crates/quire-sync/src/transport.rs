@@ -12,10 +12,14 @@ pub const LOST_PARENT: &str = "parent doesn't exist";
 pub const BATCH_REVISIONS: usize = 1000;
 pub const BATCH_BYTES: usize = 4 * 1024 * 1024;
 
+const JSON_OF_A_REVISIONS_FIELD_NAMES: usize = 120;
+const JSON_QUOTES_AND_COMMA: usize = "\"\",".len();
+const HEX_DIGITS_A_BYTE: usize = 2;
+
 pub fn request_len(rev: &Revision) -> usize {
     let ids = rev.file.0.len() + rev.rev.0.len() + rev.device.0.len();
-    let links: usize = rev.parents.iter().chain(&rev.chain).map(|r| r.0.len() + 3).sum();
-    120 + ids + links + rev.sealed.len() * 2
+    let links: usize = rev.parents.iter().chain(&rev.chain).map(|r| r.0.len() + JSON_QUOTES_AND_COMMA).sum();
+    JSON_OF_A_REVISIONS_FIELD_NAMES + ids + links + rev.sealed.len() * HEX_DIGITS_A_BYTE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,9 +179,9 @@ impl Transport for MemoryServer {
         let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
         let mut outcomes = Vec::with_capacity(revs.len());
         for r in revs {
-            if let Some(x) = log.revs.iter().find(|x| x.rev == r.rev && x.file == r.file) {
-                let same = x.device == r.device && x.sealed == r.sealed;
-                outcomes.push(if same { BatchOutcome::Accepted { seq: x.seq } } else { BatchOutcome::Conflict });
+            if let Some(stored) = log.revs.iter().find(|x| x.rev == r.rev && x.file == r.file) {
+                let sent_again = stored.device == r.device && stored.sealed == r.sealed;
+                outcomes.push(if sent_again { BatchOutcome::Accepted { seq: stored.seq } } else { BatchOutcome::Conflict });
                 continue;
             }
             outcomes.push(match Self::push_to(&mut log, r) {

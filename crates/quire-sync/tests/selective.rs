@@ -346,7 +346,11 @@ fn a_delete_inside_the_selection_is_never_a_rename_onto_another_note() {
     w.part.1.disk.remove("Work/Standup.md");
     w.part.1.disk.remove("Work/Empty.md");
     w.settle();
-    assert_eq!(names(&w.full.1.0), ["Home/Also empty.md", "Home/Template.md"]);
+    assert_eq!(
+        names(&w.full.1.0),
+        ["Home/Also empty.md", "Home/Template.md"],
+        "an older file with the same text is not where the note moved"
+    );
     let mut deletes = w.deletes();
     deletes.sort();
     assert_eq!(deletes, ["Work/Empty.md", "Work/Standup.md"]);

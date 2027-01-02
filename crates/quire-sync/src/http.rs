@@ -31,11 +31,17 @@ pub struct HttpTransport {
     cut_in_pass: Arc<AtomicBool>,
 }
 
+const MIN_PROTOCOL_NOT_READ: u32 = 0;
+const PROTOCOL_BEFORE_MIN_PROTOCOL: u32 = 1;
+const PROTOCOL_OF_A_0_8_SERVER: u32 = 1;
+const FIRST_PROTOCOL_SHARING_SETTINGS: u32 = 2;
+const FIRST_PROTOCOL_OF_0_9: u32 = 2;
+
 const BATCH_UNKNOWN: u8 = 0;
 const BATCH_ON: u8 = 1;
 const BATCH_OFF: u8 = 2;
 
-fn is_cut(e: &ureq::Error) -> bool {
+fn is_connection_cut(e: &ureq::Error) -> bool {
     use std::io::ErrorKind;
     match e {
         ureq::Error::Io(io) => {
@@ -92,7 +98,7 @@ pub enum Negotiated {
 impl Negotiated {
     pub fn notice(self) -> Option<String> {
         match self {
-            Self::Version(v) if v < 2 => {
+            Self::Version(v) if v < FIRST_PROTOCOL_SHARING_SETTINGS => {
                 Some("This sync server is older; some features (sharing vault settings across devices) are off until it's updated.".into())
             }
             Self::Version(_) => None,
@@ -109,6 +115,7 @@ struct Changes {
 }
 
 const MAX_REPLY: u64 = 96 * 1024 * 1024;
+const MAX_INFO_REPLY: u64 = 64 * 1024;
 
 #[derive(Deserialize)]
 struct Latest {
@@ -134,9 +141,17 @@ struct ErrorBody {
 }
 
 const PAGE: u32 = 1000;
+const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
+const NEGOTIATE_TIMEOUT: Duration = Duration::from_secs(20);
+const LONG_POLL_GRACE_SECS: u64 = 15;
+const REDIRECTS_FOLLOWED: u32 = 10;
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    quire_base::net::agent("", quire_base::net::Timeouts::total(timeout), quire_base::net::Redirects::Follow(10))
+    quire_base::net::agent("", quire_base::net::Timeouts::total(timeout), quire_base::net::Redirects::Follow(REDIRECTS_FOLLOWED))
+}
+
+fn names_no_vault(reply: &str) -> bool {
+    !reply.contains("vault")
 }
 
 impl HttpTransport {
@@ -145,9 +160,9 @@ impl HttpTransport {
             base: base.trim_end_matches('/').to_string(),
             space,
             token: token.to_string(),
-            agent: agent(Duration::from_mins(1)),
+            agent: agent(REQUEST_TIMEOUT),
             protocol: PROTOCOL,
-            min: Arc::new(AtomicU32::new(0)),
+            min: Arc::new(AtomicU32::new(MIN_PROTOCOL_NOT_READ)),
             removed: Arc::new(Mutex::new(BTreeMap::new())),
             batches: Arc::new(AtomicU8::new(BATCH_UNKNOWN)),
             batch_cap: Arc::new(AtomicUsize::new(BATCH_BYTES)),
@@ -179,10 +194,36 @@ impl HttpTransport {
         self.batch_cap.load(Ordering::Relaxed)
     }
 
+    fn next_batch(&self, revs: &[Revision]) -> (usize, usize) {
+        let cap = self.batch_cap();
+        let (mut count, mut bytes) = (0, 0);
+        for r in revs.iter().take(BATCH_REVISIONS) {
+            let size = request_len(r);
+            if count > 0 && bytes + size > cap {
+                break;
+            }
+            bytes += size;
+            count += 1;
+        }
+        (count, bytes)
+    }
+
+    fn halve_cap_for_the_session(&self, refused_bytes: usize) {
+        let half = (refused_bytes / 2).max(1);
+        self.batch_cap.store(half, Ordering::Relaxed);
+        self.refused_cap.fetch_min(half, Ordering::Relaxed);
+    }
+
+    fn halve_cap_for_this_pass(&self, cut_bytes: usize) {
+        self.batch_cap.store((cut_bytes / 2).max(1), Ordering::Relaxed);
+        self.cut_in_pass.store(true, Ordering::Relaxed);
+    }
+
     fn info(&self) -> Result<ServerInfo, TransportError> {
         let mut res = self.agent.get(format!("{}/v1/info", self.base)).call().map_err(|e| TransportError::Offline(e.to_string()))?;
         let status = res.status().as_u16();
-        let body = res.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
+        let body =
+            res.body_mut().with_config().limit(MAX_INFO_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
         if status != 200 {
             return Err(Self::fail(status, &body));
         }
@@ -191,10 +232,10 @@ impl HttpTransport {
 
     fn post_batch(&self, revs: &[Revision]) -> Result<Sent, TransportError> {
         #[derive(Serialize)]
-        struct Borrowed<'a> {
+        struct BorrowedBatchRequest<'a> {
             revisions: &'a [Revision],
         }
-        let body = serde_json::to_string(&Borrowed { revisions: revs }).map_err(|e| TransportError::Refused(e.to_string()))?;
+        let body = serde_json::to_string(&BorrowedBatchRequest { revisions: revs }).map_err(|e| TransportError::Refused(e.to_string()))?;
         let res = self
             .agent
             .post(self.url("/revisions/batch"))
@@ -204,7 +245,7 @@ impl HttpTransport {
             .send(body.as_str());
         let mut res = match res {
             Ok(r) => r,
-            Err(e) if is_cut(&e) => return Ok(Sent::Cut),
+            Err(e) if is_connection_cut(&e) => return Ok(Sent::Cut),
             Err(e) => return Err(TransportError::Offline(e.to_string())),
         };
         let status = res.status().as_u16();
@@ -212,7 +253,7 @@ impl HttpTransport {
         match status {
             200 => serde_json::from_str(&text).map(Sent::Done).map_err(|e| TransportError::Refused(format!("unexpected reply: {e}"))),
             413 => Ok(Sent::TooLarge),
-            404 | 405 if !text.contains("vault") => Ok(Sent::NoRoute),
+            404 | 405 if names_no_vault(&text) => Ok(Sent::NoRoute),
             _ => Err(Self::fail(status, &text)),
         }
     }
@@ -225,7 +266,7 @@ impl HttpTransport {
             200 => serde_json::from_str::<Enrolled>(&text)
                 .map(|e| e.token)
                 .map_err(|e| TransportError::Refused(format!("unexpected reply: {e}"))),
-            404 | 405 if !text.contains("vault") => Err(TransportError::Refused("Update your sync server first.".into())),
+            404 | 405 if names_no_vault(&text) => Err(TransportError::Refused("Update your sync server first.".into())),
             _ => Err(Self::fail(status, &text)),
         }
     }
@@ -263,11 +304,12 @@ impl HttpTransport {
             200 => serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v.get("min")?.as_u64())
-                .map_or(1, |m| u32::try_from(m).unwrap_or(1)),
-            404 | 405 if !text.contains("vault") => 1,
+                .map_or(PROTOCOL_BEFORE_MIN_PROTOCOL, |m| u32::try_from(m).unwrap_or(PROTOCOL_BEFORE_MIN_PROTOCOL)),
+            404 | 405 if names_no_vault(&text) => PROTOCOL_BEFORE_MIN_PROTOCOL,
             _ => return Err(Self::fail(status, &text)),
         };
-        if min < self.min.load(Ordering::Relaxed) {
+        let was_lowered = min < self.min.load(Ordering::Relaxed);
+        if was_lowered {
             return Err(TransportError::Refused(crate::folder::LOWERED.into()));
         }
         self.min.store(min, Ordering::Relaxed);
@@ -315,13 +357,14 @@ impl HttpTransport {
     }
 
     pub fn negotiate(base: &str) -> Result<Negotiated, TransportError> {
-        let a = agent(Duration::from_secs(20));
+        let a = agent(NEGOTIATE_TIMEOUT);
         let mut res =
             a.get(format!("{}/v1/info", base.trim_end_matches('/'))).call().map_err(|e| TransportError::Offline(e.to_string()))?;
         let status = res.status().as_u16();
-        let body = res.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
+        let body =
+            res.body_mut().with_config().limit(MAX_INFO_REPLY).read_to_string().map_err(|e| TransportError::Offline(e.to_string()))?;
         if status == 404 {
-            return Ok(Negotiated::Version(1));
+            return Ok(Negotiated::Version(PROTOCOL_OF_A_0_8_SERVER));
         }
         if status != 200 {
             return Err(Self::fail(status, &body));
@@ -347,7 +390,7 @@ impl HttpTransport {
         let text = res.body_mut().read_to_string().unwrap_or_default();
         match status {
             200 | 204 => Ok(()),
-            404 if !text.contains("vault") => Err(TransportError::Refused("Update your sync server first.".into())),
+            404 if names_no_vault(&text) => Err(TransportError::Refused("Update your sync server first.".into())),
             _ => Err(Self::fail(status, &text)),
         }
     }
@@ -367,9 +410,9 @@ impl HttpTransport {
             404 => TransportError::Refused("this vault isn't on the server".into()),
             426 => {
                 let min = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v.get("min")?.as_u64()).unwrap_or(0);
-                TransportError::Refused(if min >= 3 {
+                TransportError::Refused(if min >= u64::from(HARDENED_PROTOCOL) {
                     "This vault now needs Quire 0.13 or later on every device; update Quire.".into()
-                } else if min >= 2 {
+                } else if min >= u64::from(FIRST_PROTOCOL_OF_0_9) {
                     "This vault now needs Quire 0.9 or later on every device; update Quire.".into()
                 } else {
                     format!("This server needs a newer Quire: {msg}")
@@ -422,7 +465,7 @@ impl HttpTransport {
     }
 
     pub fn wait(&self, after: u64, secs: u64) -> Result<u64, TransportError> {
-        let long = agent(Duration::from_secs(secs + 15));
+        let long = agent(Duration::from_secs(secs + LONG_POLL_GRACE_SECS));
         let l: Latest = self.get_json(&long, &self.url(&format!("/wait?after={after}&timeout={secs}")))?;
         Ok(l.latest)
     }
@@ -431,16 +474,17 @@ impl HttpTransport {
 impl Transport for HttpTransport {
     fn sealing(&self) -> Sealing {
         let mut min = self.min.load(Ordering::Relaxed);
-        if min == 0 {
-            min = self.min_protocol().unwrap_or(1);
+        if min == MIN_PROTOCOL_NOT_READ {
+            min = self.min_protocol().unwrap_or(PROTOCOL_BEFORE_MIN_PROTOCOL);
         }
         if min >= HARDENED_PROTOCOL { Sealing::Epoch } else { Sealing::Plain }
     }
 
     fn history(&self, file: &crate::protocol::FileId) -> Result<Vec<Revision>, TransportError> {
+        let server_has_no_such_route = |why: &str| why.contains("isn't on the server") || why.contains("HTTP 404");
         match self.get_json::<Changes>(&self.agent, &self.url(&format!("/files/{file}"))) {
             Ok(c) => Ok(c.revisions),
-            Err(TransportError::Refused(m)) if m.contains("isn't on the server") || m.contains("HTTP 404") => {
+            Err(TransportError::Refused(why)) if server_has_no_such_route(&why) => {
                 Err(TransportError::Refused("this sync server is too old to show history; update it".into()))
             }
             Err(e) => Err(e),
@@ -452,13 +496,13 @@ impl Transport for HttpTransport {
         let mut cursor = after;
         loop {
             let page: Changes = self.get_json(&self.agent, &self.url(&format!("/changes?after={cursor}&limit={PAGE}")))?;
-            let n = page.revisions.len();
+            let page_is_empty = page.revisions.is_empty();
             if let Some(last) = page.revisions.last() {
                 cursor = last.seq;
             }
             let removed = self.removed.lock().unwrap_or_else(PoisonError::into_inner).clone();
             out.extend(page.revisions.into_iter().filter(|r| removed.get(&r.device).is_none_or(|p| r.seq <= p.n)));
-            if n == 0 || cursor >= page.latest {
+            if page_is_empty || cursor >= page.latest {
                 return Ok(out);
             }
         }
@@ -477,40 +521,24 @@ impl Transport for HttpTransport {
                 out.error = rest.error;
                 return out;
             }
-            let cap = self.batch_cap();
-            let mut end = at;
-            let mut bytes = 0;
-            while end < revs.len() && end - at < BATCH_REVISIONS {
-                let n = request_len(&revs[end]);
-                if end > at && bytes + n > cap {
-                    break;
-                }
-                bytes += n;
-                end += 1;
-            }
+            let (count, bytes) = self.next_batch(&revs[at..]);
+            let end = at + count;
             match self.post_batch(&revs[at..end]) {
                 Ok(Sent::Done(reply)) => {
-                    let handled = reply.outcomes.len().min(end - at);
+                    let handled = reply.outcomes.len().min(count);
                     out.outcomes.extend(reply.outcomes.into_iter().take(handled).map(|o| match o {
                         WireOutcome::Accepted { seq } => BatchOutcome::Accepted { seq },
                         WireOutcome::Conflict {} => BatchOutcome::Conflict,
                         WireOutcome::LostParent {} => BatchOutcome::LostParent,
                     }));
-                    if handled < end - at {
+                    if handled < count {
                         out.error = Some(TransportError::Refused("the server answered fewer revisions than it was sent".into()));
                         return out;
                     }
                     at = end;
                 }
-                Ok(Sent::TooLarge) if end - at > 1 => {
-                    let half = (bytes / 2).max(1);
-                    self.batch_cap.store(half, Ordering::Relaxed);
-                    self.refused_cap.fetch_min(half, Ordering::Relaxed);
-                }
-                Ok(Sent::Cut) if end - at > 1 => {
-                    self.batch_cap.store((bytes / 2).max(1), Ordering::Relaxed);
-                    self.cut_in_pass.store(true, Ordering::Relaxed);
-                }
+                Ok(Sent::TooLarge) if count > 1 => self.halve_cap_for_the_session(bytes),
+                Ok(Sent::Cut) if count > 1 => self.halve_cap_for_this_pass(bytes),
                 Ok(Sent::Cut) => {
                     self.cut_in_pass.store(true, Ordering::Relaxed);
                     out.error = Some(TransportError::Offline("the connection was cut while sending".into()));

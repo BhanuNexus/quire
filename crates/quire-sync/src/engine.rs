@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use quire_base::time::now_ms;
 use quire_text::merge;
 
-use crate::bases::{Bases, MemoryBases, Print, Stamp};
+use crate::bases::{ATTACHMENT_FINGERPRINT_0_13, Bases, MemoryBases, Print, Stamp};
 use crate::crypto::CryptoError;
 use crate::keyring::KeySet;
 use crate::protocol::{CHAIN, Content, DeviceId, FileId, PushOutcome, RevId, Revision, Sealing, SpaceId};
@@ -74,7 +74,7 @@ pub fn is_attachment(path: &str) -> bool {
 }
 
 pub fn fingerprint(path: &str, text: &str) -> String {
-    if is_attachment(path) { format!("sha256:{}", Print::of(text).to_hex()) } else { text.to_string() }
+    if is_attachment(path) { format!("{ATTACHMENT_FINGERPRINT_0_13}{}", Print::of(text).to_hex()) } else { text.to_string() }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -109,7 +109,7 @@ fn many_deletes_text(count: usize, earlier: usize, of: usize) -> String {
     format!("{gone}. So that a folder that went missing doesn't delete them on your other devices, sync sent nothing")
 }
 
-pub const DELETE_WINDOW_MS: i64 = 3_600_000;
+pub const DELETE_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 pub const MANY_DELETES: usize = 10;
 
@@ -175,8 +175,8 @@ pub const MAX_DELETE_MARKS: usize = 64;
 pub const MANY_SETTINGS_DELETES: usize = 1;
 
 const fn within_hour(m: &DeleteMark, now: i64) -> bool {
-    let at = if m.at > now { now } else { m.at };
-    now - at < DELETE_WINDOW_MS
+    let clock_was_set_back = m.at > now;
+    clock_was_set_back || now - m.at < DELETE_WINDOW_MS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +253,9 @@ impl std::fmt::Debug for Engine {
 const MAX_ROUNDS: usize = 16;
 
 fn backoff(round: usize) {
-    let cap = 5u64 << round.min(7);
+    const FIRST_MS: u64 = 5;
+    const DOUBLINGS: usize = 7;
+    let cap = FIRST_MS << round.min(DOUBLINGS);
     let jitter = crate::crypto::random_bytes::<2>().map_or(0, |b| u64::from(u16::from_le_bytes(b)));
     std::thread::sleep(std::time::Duration::from_millis(cap / 2 + jitter % (cap / 2 + 1)));
 }
@@ -391,8 +393,8 @@ impl Engine {
         let due: Vec<(String, FileId)> =
             self.state.left.iter().filter(|(p, _)| local.in_scope(p)).map(|(p, l)| (p.clone(), l.file.clone())).collect();
         for (path, file) in due {
-            let lives = self.state.files.iter().any(|(id, t)| !t.deleted && t.path == path && (t.held() || *id == file));
-            if lives || local.read(&path).is_none() {
+            let a_note_lives_there = self.state.files.iter().any(|(id, t)| !t.deleted && t.path == path && (t.held() || *id == file));
+            if a_note_lives_there || local.read(&path).is_none() {
                 self.state.left.remove(&path);
             } else if self.is_version_of(local, server, &path, &file) {
                 remove(local, &path)?;
@@ -461,24 +463,24 @@ impl Engine {
         }
         let latest: std::collections::HashMap<FileId, usize> = latest.into_iter().map(|(f, i)| (f.clone(), i)).collect();
         let mut opened: std::collections::HashMap<usize, Content> = std::collections::HashMap::new();
-        let several: BTreeSet<&FileId> =
+        let with_earlier_revisions: BTreeSet<&FileId> =
             revs.iter().enumerate().filter(|(i, r)| latest.get(&r.file).is_some_and(|l| l != i)).map(|(_, r)| &r.file).collect();
         for (i, r) in revs.iter().enumerate() {
-            if several.contains(&r.file) {
+            if with_earlier_revisions.contains(&r.file) {
                 opened.insert(i, self.open(server, r)?);
             }
         }
-        let mut old: Vec<(String, Print)> = Vec::new();
+        let mut old_copies: Vec<(String, Print)> = Vec::new();
         #[expect(clippy::iter_over_hash_type, reason = "sorted below")]
         for (i, c) in &opened {
             let last = &opened[&latest[&revs[*i].file]];
             if latest[&revs[*i].file] != *i && !c.deleted && (last.deleted || last.path != c.path) && local.in_scope(&c.path) {
-                old.push((c.path.clone(), Print::of(&c.text)));
+                old_copies.push((c.path.clone(), Print::of(&c.text)));
             }
         }
-        old.sort();
-        old.dedup();
-        for (path, print) in old {
+        old_copies.sort();
+        old_copies.dedup();
+        for (path, print) in old_copies {
             let lives = self.state.files.values().any(|t| !t.deleted && t.held() && t.path == path);
             if !lives
                 && local.unstorable(&path, None).is_none()
@@ -588,131 +590,38 @@ impl Engine {
         report: &mut Report,
     ) -> Result<(), SyncError> {
         local.incoming(c);
-        let waiting = self.state.files.get(&r.file).filter(|t| Self::waiting(&*local, t)).map(|t| t.kept.clone());
-        let tracked = if waiting.is_some() { None } else { self.state.files.get(&r.file).cloned() };
-        let Some(t) = tracked else {
-            let mut path = c.path.clone();
-            let mut disk = None;
-            if !c.deleted && local.in_scope(&c.path) {
-                if self.same_note_as_holder(local, r, c)? {
-                    return Ok(());
-                }
-                path = self.claim_path(local, &c.path, &r.file)?;
-                let text = self.arriving(local, server, &path, &r.file, c, report)?;
-                write(local, &path, &text)?;
-                if text == c.text {
-                    disk = stamp_written(&*local, &path);
-                }
-            }
-            self.track_at(r, c, &path, disk)?;
-            if let Some(kept) = waiting.flatten().filter(|_| !local.in_scope(&path))
-                && let Some(t) = self.state.files.get_mut(&r.file)
-            {
-                t.kept = Some(kept);
-            }
-            return Ok(());
+        let fetched_into_a_grown_selection = self.state.files.get(&r.file).filter(|t| Self::waiting(&*local, t)).map(|t| t.kept.clone());
+        let t = match (fetched_into_a_grown_selection, self.state.files.get(&r.file)) {
+            (Some(kept), _) => return self.apply_unseen(local, server, r, c, kept, report),
+            (None, None) => return self.apply_unseen(local, server, r, c, None, report),
+            (None, Some(t)) => t.clone(),
         };
-
-        let fork = if r.parents.first() == Some(&t.head) || Self::rejoining(&t) { Fork::Builds } else { server.fork(&r.file, &t.head, r) };
-        let unknown_base = fork == Fork::Unknown;
-        let lost_tie = !matches!(fork, Fork::Builds);
-        let (base_print, shared_text, base_deleted) = match fork {
-            Fork::Base(shared) => {
-                let s = self.open(server, &shared)?;
-                (Print::of(&s.text), Some(s.text), s.deleted)
-            }
-            Fork::Unknown => (Print::of(""), None, true),
-            Fork::Builds => (t.base, None, t.deleted),
-        };
-        let merge_base = |eng: &Self| -> Result<Option<String>, SyncError> {
-            if unknown_base || base_deleted || is_attachment(&t.path) {
-                return Ok(None);
-            }
-            match &shared_text {
-                Some(s) => Ok(Some(s.clone())),
-                None => eng.base_text(&base_print),
-            }
-        };
+        let ancestor = self.ancestor(server, r, &t)?;
         if !local.in_scope(&t.path) {
-            if c.path != t.path {
-                let base = t.kept.clone().filter(|k| k.path == t.path).map(|k| k.base);
-                self.state.left.insert(t.path.clone(), LeftCopy { file: r.file.clone(), base });
-            }
-            let kept = t.kept.clone();
-            if !c.deleted && local.in_scope(&c.path) {
-                let to = self.claim_path(local, &c.path, &r.file)?;
-                if let Some(k) = kept {
-                    self.state.left.insert(k.path, LeftCopy { file: r.file.clone(), base: Some(k.base) });
-                }
-                let text = self.arriving(local, server, &to, &r.file, c, report)?;
-                write(local, &to, &text)?;
-                let disk = if text == c.text { stamp_written(&*local, &to) } else { None };
-                self.track_at(r, c, &to, disk)?;
-            } else {
-                self.track_at(r, c, &c.path, None)?;
-                if let Some(t) = self.state.files.get_mut(&r.file) {
-                    t.outside = true;
-                    t.kept = kept;
-                }
-            }
-            return Ok(());
+            return self.apply_outside_selection(local, server, r, c, &t, report);
         }
-        let here = if t.deleted && self.held_by_other(&t.path, &r.file) { None } else { local.read(&t.path) };
-        if unknown_base && !c.deleted && local.in_scope(&c.path) && here.as_deref().is_some_and(|h| h == c.text) {
-            self.track_at(r, c, &t.path, None)?;
-            return Ok(());
+        let path_is_another_notes_now = t.deleted && self.held_by_other(&t.path, &r.file);
+        let here = if path_is_another_notes_now { None } else { local.read(&t.path) };
+        let same_text_already = here.as_deref().is_some_and(|h| h == c.text);
+        if ancestor.text == AncestorText::Unknown && !c.deleted && local.in_scope(&c.path) && same_text_already {
+            return self.track_at(r, c, &t.path, None);
         }
-        let changed_here = match (&here, base_deleted) {
-            (None, deleted) => !deleted,
+        let changed_here = match (&here, ancestor.deleted) {
+            (None, was_deleted) => !was_deleted,
             (Some(_), true) => true,
-            (Some(x), false) => Print::of(x) != base_print,
+            (Some(text), false) => Print::of(text) != ancestor.print,
         };
         if !c.deleted && !local.in_scope(&c.path) {
-            if let Some(mine) = here.as_ref().filter(|_| changed_here) {
-                let merged = merge_base(self)?.map(|base| merge::merge3(&base, mine, &c.text)).filter(merge::MergeResult::is_clean);
-                if let Some(m) = merged {
-                    let content = Content {
-                        actor: local.actor(&t.path),
-                        path: c.path.clone(),
-                        deleted: false,
-                        text: m.text,
-                        from: String::new(),
-                        at: 0,
-                    };
-                    if self.push_one(server, &r.file, Some(&r.rev), &content, None, report)? {
-                        remove(local, &t.path)?;
-                        report.merged.push(c.path.clone());
-                    }
-                    return Ok(());
-                }
-                report.conflict_copies.push(t.path.clone());
-            } else {
-                remove(local, &t.path)?;
-            }
-            self.track_at(r, c, &c.path, None)?;
-            return Ok(());
+            let mine = here.as_deref().filter(|_| changed_here);
+            return self.apply_moved_out_of_selection(local, server, r, c, &t, mine, &ancestor, report);
         }
-
         if !changed_here {
-            let to = if c.deleted { t.path.clone() } else { self.claim_path(local, &c.path, &r.file)? };
-            if (t.path != to || c.deleted) && here.is_some() {
-                remove(local, &t.path)?;
-            }
-            let disk = if c.deleted {
-                None
-            } else {
-                self.protect_unsynced(local, &to, &c.text)?;
-                write(local, &to, &c.text)?;
-                stamp_written(&*local, &to)
-            };
-            self.track_at(r, c, &to, disk)?;
-            return Ok(());
+            return self.apply_over_unchanged(local, r, c, &t, here.is_some());
         }
-
         match (here, c.deleted) {
-            (Some(_), true) => {
+            (Some(_edited_here), true) => {
                 report.kept_over_delete.push(t.path.clone());
-                self.track_keep_local(r, &t.path, true)?;
+                self.track_keep_local(r, &t.path, true)
             }
             (None, false) => {
                 let to = self.claim_path(local, &c.path, &r.file)?;
@@ -720,41 +629,198 @@ impl Engine {
                 write(local, &to, &c.text)?;
                 report.kept_over_delete.push(to.clone());
                 let disk = stamp_written(&*local, &to);
-                self.track_at(r, c, &to, disk)?;
+                self.track_at(r, c, &to, disk)
             }
-            (None, true) => self.track_at(r, c, &t.path, None)?,
-            (Some(mine), false) => {
-                let to = self.claim_path(local, &c.path, &r.file)?;
-                if t.path != to {
-                    remove(local, &t.path)?;
-                }
-                if t.path != to {
-                    self.protect_unsynced(local, &to, &mine)?;
-                }
-                let merged = merge_base(self)?
-                    .filter(|_| !is_attachment(&to))
-                    .map(|base| merge::merge3(&base, &mine, &c.text))
-                    .filter(merge::MergeResult::is_clean);
-                let mut disk = None;
-                if let Some(m) = merged {
-                    write(local, &to, &m.text)?;
-                    report.merged.push(to.clone());
-                } else if lost_tie {
-                    write(local, &to, &c.text)?;
-                    disk = stamp_written(&*local, &to);
-                    let copy = self.conflict_copy_path(local, &to, &self.device_name, today);
-                    write(local, &copy, &mine)?;
-                    report.conflict_copies.push(copy);
-                } else {
-                    write(local, &to, &mine)?;
-                    let copy = self.conflict_copy_path(local, &to, &c.from, today);
-                    write(local, &copy, &c.text)?;
-                    report.conflict_copies.push(copy);
-                }
-                self.track_at(r, c, &to, disk)?;
+            (None, true) => self.track_at(r, c, &t.path, None),
+            (Some(mine), false) => self.apply_edited_on_both_sides(local, r, c, &t, &mine, &ancestor, today, report),
+        }
+    }
+
+    fn ancestor(&self, server: &dyn Transport, r: &Revision, t: &Tracked) -> Result<Ancestor, SyncError> {
+        let builds_on_ours = r.parents.first() == Some(&t.head) || Self::rejoining(t);
+        let fork = if builds_on_ours { Fork::Builds } else { server.fork(&r.file, &t.head, r) };
+        Ok(match fork {
+            Fork::Builds => Ancestor { print: t.base, deleted: t.deleted, text: AncestorText::LastSynced },
+            Fork::Base(shared) => {
+                let shared = self.open(server, &shared)?;
+                Ancestor { print: Print::of(&shared.text), deleted: shared.deleted, text: AncestorText::Shared(shared.text) }
             }
+            Fork::Unknown => Ancestor { print: Print::of(""), deleted: true, text: AncestorText::Unknown },
+        })
+    }
+
+    fn merged(&self, t: &Tracked, ancestor: &Ancestor, mine: &str, theirs: &str) -> Result<Option<String>, SyncError> {
+        if ancestor.deleted || is_attachment(&t.path) {
+            return Ok(None);
+        }
+        let base = match &ancestor.text {
+            AncestorText::Unknown => None,
+            AncestorText::Shared(text) => Some(text.clone()),
+            AncestorText::LastSynced => self.base_text(&ancestor.print)?,
+        };
+        Ok(base.map(|base| merge::merge3(&base, mine, theirs)).filter(merge::MergeResult::is_clean).map(|m| m.text))
+    }
+
+    fn apply_unseen(
+        &mut self,
+        local: &mut dyn LocalStore,
+        server: &dyn Transport,
+        r: &Revision,
+        c: &Content,
+        kept: Option<KeptCopy>,
+        report: &mut Report,
+    ) -> Result<(), SyncError> {
+        let (path, disk) = if !c.deleted && local.in_scope(&c.path) {
+            if self.same_note_as_holder(local, r, c)? {
+                return Ok(());
+            }
+            let path = self.claim_path(local, &c.path, &r.file)?;
+            let disk = self.write_arriving(local, server, &path, r, c, report)?;
+            (path, disk)
+        } else {
+            (c.path.clone(), None)
+        };
+        self.track_at(r, c, &path, disk)?;
+        let still_out_of_reach = !local.in_scope(&path);
+        if let Some(kept) = kept.filter(|_| still_out_of_reach)
+            && let Some(t) = self.state.files.get_mut(&r.file)
+        {
+            t.kept = Some(kept);
         }
         Ok(())
+    }
+
+    fn write_arriving(
+        &mut self,
+        local: &mut dyn LocalStore,
+        server: &dyn Transport,
+        path: &str,
+        r: &Revision,
+        c: &Content,
+        report: &mut Report,
+    ) -> Result<Option<Stamp>, SyncError> {
+        let text = self.arriving(local, server, path, &r.file, c, report)?;
+        write(local, path, &text)?;
+        Ok(if text == c.text { stamp_written(&*local, path) } else { None })
+    }
+
+    fn apply_outside_selection(
+        &mut self,
+        local: &mut dyn LocalStore,
+        server: &dyn Transport,
+        r: &Revision,
+        c: &Content,
+        t: &Tracked,
+        report: &mut Report,
+    ) -> Result<(), SyncError> {
+        if c.path != t.path {
+            let base = t.kept.as_ref().filter(|k| k.path == t.path).map(|k| k.base);
+            self.state.left.insert(t.path.clone(), LeftCopy { file: r.file.clone(), base });
+        }
+        let kept = t.kept.clone();
+        let moved_into_selection = !c.deleted && local.in_scope(&c.path);
+        if moved_into_selection {
+            let to = self.claim_path(local, &c.path, &r.file)?;
+            if let Some(k) = kept {
+                self.state.left.insert(k.path, LeftCopy { file: r.file.clone(), base: Some(k.base) });
+            }
+            let disk = self.write_arriving(local, server, &to, r, c, report)?;
+            return self.track_at(r, c, &to, disk);
+        }
+        self.track_at(r, c, &c.path, None)?;
+        if let Some(t) = self.state.files.get_mut(&r.file) {
+            t.outside = true;
+            t.kept = kept;
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one case of `apply`, with what it worked out")]
+    fn apply_moved_out_of_selection(
+        &mut self,
+        local: &mut dyn LocalStore,
+        server: &dyn Transport,
+        r: &Revision,
+        c: &Content,
+        t: &Tracked,
+        changed_here: Option<&str>,
+        ancestor: &Ancestor,
+        report: &mut Report,
+    ) -> Result<(), SyncError> {
+        if let Some(mine) = changed_here {
+            if let Some(merged) = self.merged(t, ancestor, mine, &c.text)? {
+                let content = unsealed(c.path.clone(), merged, local.actor(&t.path));
+                let sent_before_another_change = self.push_one(server, &r.file, Some(&r.rev), &content, None, report)?;
+                if sent_before_another_change {
+                    remove(local, &t.path)?;
+                    report.merged.push(c.path.clone());
+                }
+                return Ok(());
+            }
+            report.conflict_copies.push(t.path.clone());
+        } else {
+            remove(local, &t.path)?;
+        }
+        self.track_at(r, c, &c.path, None)
+    }
+
+    fn apply_over_unchanged(
+        &mut self,
+        local: &mut dyn LocalStore,
+        r: &Revision,
+        c: &Content,
+        t: &Tracked,
+        is_here: bool,
+    ) -> Result<(), SyncError> {
+        let to = if c.deleted { t.path.clone() } else { self.claim_path(local, &c.path, &r.file)? };
+        if (t.path != to || c.deleted) && is_here {
+            remove(local, &t.path)?;
+        }
+        let disk = if c.deleted {
+            None
+        } else {
+            self.protect_unsynced(local, &to, &c.text)?;
+            write(local, &to, &c.text)?;
+            stamp_written(&*local, &to)
+        };
+        self.track_at(r, c, &to, disk)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one case of `apply`, with what it worked out")]
+    fn apply_edited_on_both_sides(
+        &mut self,
+        local: &mut dyn LocalStore,
+        r: &Revision,
+        c: &Content,
+        t: &Tracked,
+        mine: &str,
+        ancestor: &Ancestor,
+        today: &str,
+        report: &mut Report,
+    ) -> Result<(), SyncError> {
+        let to = self.claim_path(local, &c.path, &r.file)?;
+        if t.path != to {
+            remove(local, &t.path)?;
+            self.protect_unsynced(local, &to, mine)?;
+        }
+        let merged = self.merged(t, ancestor, mine, &c.text)?.filter(|_| !is_attachment(&to));
+        let mut disk = None;
+        if let Some(merged) = merged {
+            write(local, &to, &merged)?;
+            report.merged.push(to.clone());
+        } else if ancestor.ours_lost_the_tie() {
+            write(local, &to, &c.text)?;
+            disk = stamp_written(&*local, &to);
+            let ours_beside_it = self.conflict_copy_path(local, &to, &self.device_name, today);
+            write(local, &ours_beside_it, mine)?;
+            report.conflict_copies.push(ours_beside_it);
+        } else {
+            write(local, &to, mine)?;
+            let theirs_beside_it = self.conflict_copy_path(local, &to, &c.from, today);
+            write(local, &theirs_beside_it, &c.text)?;
+            report.conflict_copies.push(theirs_beside_it);
+        }
+        self.track_at(r, c, &to, disk)
     }
 
     pub fn history(&self, server: &dyn Transport, path: &str) -> Result<Vec<Version>, SyncError> {
@@ -803,11 +869,7 @@ impl Engine {
         let holder =
             self.state.files.iter().find(|(id, t)| *id != file && !t.deleted && t.held() && t.path == wanted).map(|(id, _)| id.clone());
         let Some(holder) = holder.filter(|h| file < h) else { return Ok(self.free_path(local, wanted, file)) };
-        let (stem, ext) = split_ext(wanted);
-        let aside = (2..10_000)
-            .map(|n| format!("{stem} ({n}){ext}"))
-            .find(|p| local.read(p).is_none() && !self.is_tracked_path(p))
-            .unwrap_or_else(|| format!("{stem} (moved){ext}"));
+        let aside = self.free_name_beside(&*local, wanted, "moved");
         if let Some(text) = local.read(wanted) {
             write(local, &aside, &text)?;
             remove(local, wanted)?;
@@ -818,26 +880,25 @@ impl Engine {
         Ok(wanted.to_string())
     }
 
+    fn free_name_beside(&self, local: &dyn LocalStore, path: &str, when_all_numbers_are_taken: &str) -> String {
+        numbered_names(path).find(|p| local.read(p).is_none() && !self.is_tracked_path(p)).unwrap_or_else(|| {
+            let (stem, ext) = split_ext(path);
+            format!("{stem} ({when_all_numbers_are_taken}){ext}")
+        })
+    }
+
     fn free_path(&self, local: &dyn LocalStore, wanted: &str, file: &FileId) -> String {
         let taken = |p: &str| self.state.files.iter().any(|(id, t)| id != file && !t.deleted && t.path == p);
         if !taken(wanted) {
             return wanted.to_string();
         }
-        let (stem, ext) = split_ext(wanted);
-        (2..10_000)
-            .map(|n| format!("{stem} ({n}){ext}"))
-            .find(|p| !taken(p) && local.read(p).is_none())
-            .unwrap_or_else(|| wanted.to_string())
+        numbered_names(wanted).find(|p| !taken(p) && local.read(p).is_none()).unwrap_or_else(|| wanted.to_string())
     }
 
     fn protect_unsynced(&self, local: &mut dyn LocalStore, path: &str, text: &str) -> Result<(), SyncError> {
         let tracked = self.state.files.values().any(|t| t.path == path && t.held());
         let Some(existing) = local.read(path).filter(|e| e != text && !tracked) else { return Ok(()) };
-        let (stem, ext) = split_ext(path);
-        let aside = (2..10_000)
-            .map(|n| format!("{stem} ({n}){ext}"))
-            .find(|p| local.read(p).is_none() && !self.is_tracked_path(p))
-            .unwrap_or_else(|| format!("{stem} (unsynced){ext}"));
+        let aside = self.free_name_beside(&*local, path, "unsynced");
         write(local, &aside, &existing)
     }
 
@@ -907,8 +968,8 @@ impl Engine {
             let tracked: std::collections::HashSet<&str> = self.state.files.values().map(|t| t.path.as_str()).collect();
             present.iter().filter(|p| !tracked.contains(p.as_str())).cloned().collect()
         };
-        let mut live: Option<BTreeSet<String>> = None;
-        let mut known: Option<BTreeSet<String>> = None;
+        let mut live_paths: Option<BTreeSet<String>> = None;
+        let mut known_paths: Option<BTreeSet<String>> = None;
 
         let mut plan: Vec<(FileId, RevId, Content, Option<Stamp>)> = Vec::new();
         let room = self.chunk.saturating_sub(self.sent_in_pass);
@@ -918,39 +979,22 @@ impl Engine {
         let mut settings: Vec<(FileId, String)> = Vec::new();
         let ids: Vec<FileId> = self.state.files.keys().cloned().collect();
         for id in ids {
-            {
-                let t = &self.state.files[&id];
-                if t.outside || !local.in_scope(&t.path) || Self::rejoining(t) || self.state.skipped.contains_key(&id) {
-                    continue;
-                }
-                if !t.absorbed
-                    && !t.deleted
-                    && t.disk.is_some()
-                    && t.path == t.synced_path
-                    && present.contains(&t.path)
-                    && local.stamp(&t.path) == t.disk
-                {
-                    held += 1;
-                    continue;
-                }
-            }
-            let t = self.state.files[&id].clone();
-            if t.outside || !local.in_scope(&t.path) || Self::rejoining(&t) {
+            let t = &self.state.files[&id];
+            let newer_revision_not_stored_here = self.state.skipped.contains_key(&id);
+            if t.outside || !local.in_scope(&t.path) || Self::rejoining(t) || newer_revision_not_stored_here {
                 continue;
-            }
-            if self.state.skipped.contains_key(&id) {
-                continue;
-            }
-            if t.absorbed {
-                let content = Content { path: t.path.clone(), deleted: true, text: String::new(), from: String::new(), at: 0, actor: None };
-                plan.push((id, t.head, content, None));
-                continue;
-            }
-            if !t.deleted {
-                held += 1;
             }
             let listed = present.contains(&t.path);
-            if listed && !t.deleted && t.disk.is_some() && t.path == t.synced_path && local.stamp(&t.path) == t.disk {
+            if !t.absorbed && !t.deleted {
+                held += 1;
+                let unchanged = t.disk.is_some() && t.path == t.synced_path && listed && local.stamp(&t.path) == t.disk;
+                if unchanged {
+                    continue;
+                }
+            }
+            let t = t.clone();
+            if t.absorbed {
+                plan.push((id, t.head, tombstone(t.path), None));
                 continue;
             }
             let here = if !listed {
@@ -961,20 +1005,20 @@ impl Engine {
                 local.read_stamped(&t.path).map(|(x, s)| (Print::of(&x), s, Some(x)))
             };
             let full = |p: &str, x: Option<String>, s: Option<Stamp>| x.map(|x| (x, s)).or_else(|| local.read_stamped(p));
-            let taken = t.deleted
+            let path_is_a_live_notes = t.deleted
                 && here.is_some()
-                && live
+                && live_paths
                     .get_or_insert_with(|| self.state.files.values().filter(|t| !t.deleted).map(|t| t.path.clone()).collect())
                     .contains(&t.path);
             let (content, stamp) = match (here, t.deleted) {
-                (Some(_), true) if taken => continue,
+                (Some(_), true) if path_is_a_live_notes => continue,
                 (Some((_, s, x)), true) => {
                     let Some((x, s)) = full(&t.path, x, s) else { continue };
-                    (Content { actor: local.actor(&t.path), path: t.path.clone(), deleted: false, text: x, from: String::new(), at: 0 }, s)
+                    (unsealed(t.path.clone(), x, local.actor(&t.path)), s)
                 }
                 (Some((p, s, x)), false) if p != t.base || t.path != t.synced_path => {
                     let Some((x, s)) = full(&t.path, x, s) else { continue };
-                    (Content { actor: local.actor(&t.path), path: t.path.clone(), deleted: false, text: x, from: String::new(), at: 0 }, s)
+                    (unsealed(t.path.clone(), x, local.actor(&t.path)), s)
                 }
                 (Some((_, s, _)), false) => {
                     if s.is_some()
@@ -993,16 +1037,16 @@ impl Engine {
                     if let Some(i) = untracked.iter().position(|p| local.print(p) == Some(t.base)) {
                         let to = untracked.remove(i);
                         let Some((text, s)) = local.read_stamped(&to) else { continue };
-                        (Content { actor: local.actor(&to), path: to, deleted: false, text, from: String::new(), at: 0 }, s)
+                        (unsealed(to.clone(), text, local.actor(&to)), s)
                     } else if let Some((to, text)) = (t.base != Print::of(""))
                         .then(|| {
-                            let known = known.get_or_insert_with(|| self.state.files.values().map(|t| t.path.clone()).collect());
+                            let known = known_paths.get_or_insert_with(|| self.state.files.values().map(|t| t.path.clone()).collect());
                             local.moved_out(&t.base, known).filter(|(to, text)| !known.contains(to) && !text.trim().is_empty())
                         })
                         .flatten()
                     {
-                        known.get_or_insert_with(BTreeSet::new).insert(to.clone());
-                        (Content { actor: None, path: to, deleted: false, text, from: String::new(), at: 0 }, None)
+                        known_paths.get_or_insert_with(BTreeSet::new).insert(to.clone());
+                        (unsealed(to, text, None), None)
                     } else if let Some(why) = local.unstorable(&t.path, Some(&t.path)) {
                         report.skipped.push((t.path.clone(), why.clone()));
                         self.state.skipped.insert(id.clone(), Skipped { path: t.path.clone(), rev: t.head.clone(), why });
@@ -1013,10 +1057,7 @@ impl Engine {
                         } else if local.is_settings(&t.path) {
                             settings.push((id.clone(), t.path.clone()));
                         }
-                        (
-                            Content { path: t.path.clone(), deleted: true, text: String::new(), from: String::new(), at: 0, actor: None },
-                            None,
-                        )
+                        (tombstone(t.path.clone()), None)
                     } else {
                         continue;
                     }
@@ -1036,28 +1077,7 @@ impl Engine {
         }
 
         let counting: BTreeSet<FileId> = counted.iter().map(|(id, _)| id.clone()).collect();
-        let allowed = !counting.is_empty() && counting.iter().all(|id| self.allowed_deletes.contains(id));
-        let mut mark = None;
-        if !counting.is_empty() {
-            let now = now_ms();
-            self.state.deletes_sent.retain(|m| within_hour(m, now));
-            let earlier: usize = self.state.deletes_sent.iter().map(|m| m.sent).sum();
-            let of = self.state.deletes_sent.iter().map(|m| m.held).fold(held, usize::max);
-            let total = earlier + counting.len();
-            if total > MANY_DELETES && total * 2 > of {
-                if !allowed {
-                    return Err(SyncError::ManyDeletes { count: counting.len(), earlier, of, notes: counted });
-                }
-                self.state.deletes_sent.clear();
-            } else {
-                if self.state.deletes_sent.len() >= MAX_DELETE_MARKS {
-                    let (a, b) = (self.state.deletes_sent.remove(0), self.state.deletes_sent[0]);
-                    self.state.deletes_sent[0] = DeleteMark { at: a.at.max(b.at), held: a.held.max(b.held), sent: a.sent + b.sent };
-                }
-                self.state.deletes_sent.push(DeleteMark { at: now, held, sent: 0 });
-                mark = Some(self.state.deletes_sent.len() - 1);
-            }
-        }
+        let mark = if counted.is_empty() { None } else { self.count_deletes(counted, held, now_ms())? };
         let mut jobs: Vec<Job> = Vec::new();
         let (deletes, changes): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(_, _, c, _)| c.deleted);
         for (id, head, content, stamp) in deletes.into_iter().chain(changes) {
@@ -1068,6 +1088,28 @@ impl Engine {
         let done = self.send(local, server, jobs, room, mark, report)?;
         report.left += deferred;
         Ok(done)
+    }
+
+    fn count_deletes(&mut self, notes: Vec<(FileId, String)>, held: usize, now: i64) -> Result<Option<usize>, SyncError> {
+        self.state.deletes_sent.retain(|m| within_hour(m, now));
+        let earlier: usize = self.state.deletes_sent.iter().map(|m| m.sent).sum();
+        let of = self.state.deletes_sent.iter().map(|m| m.held).fold(held, usize::max);
+        let total = earlier + notes.len();
+        let looks_like_a_vanished_folder = total > MANY_DELETES && total * 2 > of;
+        if looks_like_a_vanished_folder {
+            let person_allowed_them_all = notes.iter().all(|(id, _)| self.allowed_deletes.contains(id));
+            if !person_allowed_them_all {
+                return Err(SyncError::ManyDeletes { count: notes.len(), earlier, of, notes });
+            }
+            self.state.deletes_sent.clear();
+            return Ok(None);
+        }
+        if self.state.deletes_sent.len() >= MAX_DELETE_MARKS {
+            let (a, b) = (self.state.deletes_sent.remove(0), self.state.deletes_sent[0]);
+            self.state.deletes_sent[0] = DeleteMark { at: a.at.max(b.at), held: a.held.max(b.held), sent: a.sent + b.sent };
+        }
+        self.state.deletes_sent.push(DeleteMark { at: now, held, sent: 0 });
+        Ok(Some(self.state.deletes_sent.len() - 1))
     }
 
     fn send(
@@ -1081,14 +1123,14 @@ impl Engine {
     ) -> Result<bool, SyncError> {
         let mut jobs = jobs.into_iter().peekable();
         report.left = 0;
-        let mut waiting: std::collections::VecDeque<Item> = std::collections::VecDeque::new();
+        let mut built_not_sent: std::collections::VecDeque<Item> = std::collections::VecDeque::new();
         let mut conflict = false;
         loop {
             let how = server.sealing();
             let mut batch: Vec<Item> = Vec::new();
             let mut bytes = 0;
             while batch.len() < BATCH_REVISIONS {
-                let item = match waiting.pop_front() {
+                let item = match built_not_sent.pop_front() {
                     Some(i) if i.how != how => self.reseal(how, &i)?,
                     Some(i) => i,
                     None => {
@@ -1110,7 +1152,7 @@ impl Engine {
                     continue;
                 }
                 if !batch.is_empty() && bytes + size > BATCH_BYTES {
-                    waiting.push_front(item);
+                    built_not_sent.push_front(item);
                     break;
                 }
                 bytes += size;
@@ -1130,7 +1172,7 @@ impl Engine {
                     BatchOutcome::Accepted { seq } => self.accepted(local, server, &item, seq, mark, report)?,
                     BatchOutcome::Conflict => conflict = true,
                     BatchOutcome::LostParent if !item.r.parents.is_empty() => {
-                        waiting.push_back(self.as_first(how, item)?);
+                        built_not_sent.push_back(self.as_first(how, item)?);
                     }
                     BatchOutcome::LostParent => {
                         return Err(SyncError::Transport(TransportError::Refused(crate::transport::LOST_PARENT.into())));
@@ -1154,7 +1196,8 @@ impl Engine {
             }
             Job::New(path) => {
                 let Some((text, stamp)) = local.read_stamped(&path) else { return Ok(None) };
-                let content = Content { actor: local.actor(&path), path, deleted: false, text, from: String::new(), at: 0 };
+                let actor = local.actor(&path);
+                let content = unsealed(path, text, actor);
                 (FileId::random()?, None, content, stamp, false)
             }
         };
@@ -1309,6 +1352,38 @@ impl Engine {
             PushOutcome::Conflict { .. } => Ok(false),
         }
     }
+}
+
+struct Ancestor {
+    print: Print,
+    deleted: bool,
+    text: AncestorText,
+}
+
+#[derive(PartialEq, Eq)]
+enum AncestorText {
+    LastSynced,
+    Shared(String),
+    Unknown,
+}
+
+impl Ancestor {
+    fn ours_lost_the_tie(&self) -> bool {
+        self.text != AncestorText::LastSynced
+    }
+}
+
+const fn unsealed(path: String, text: String, actor: Option<crate::protocol::ActorRef>) -> Content {
+    Content { path, text, actor, deleted: false, from: String::new(), at: 0 }
+}
+
+const fn tombstone(path: String) -> Content {
+    Content { path, text: String::new(), actor: None, deleted: true, from: String::new(), at: 0 }
+}
+
+fn numbered_names(path: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, ext) = split_ext(path);
+    (2..10_000).map(move |n| format!("{stem} ({n}){ext}"))
 }
 
 enum Job {

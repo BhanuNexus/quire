@@ -13,6 +13,12 @@ pub struct Reply {
 }
 
 impl Reply {
+    fn is_worth_a_retry(&self) -> bool {
+        const TOO_MANY_REQUESTS: u16 = 429;
+        const NOT_IMPLEMENTED: u16 = 501;
+        self.status == TOO_MANY_REQUESTS || (500..600).contains(&self.status) && self.status != NOT_IMPLEMENTED
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
@@ -48,6 +54,20 @@ pub struct Http {
     pub retry: Retry,
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    Https,
+    PlainHttp,
+}
+
+impl Scheme {
+    pub fn of(uri: &ureq::http::Uri) -> Self {
+        if uri.scheme_str() == Some("http") { Self::PlainHttp } else { Self::Https }
+    }
+}
+
 pub fn check_scheme(url: &str, allow_http: bool) -> Result<(), StoreError> {
     if has_userinfo(url) {
         return Err(StoreError::Config(
@@ -79,10 +99,10 @@ pub fn has_userinfo(url: &str) -> bool {
 }
 
 impl Http {
-    pub fn new(timeout: Duration, plain_http: bool) -> Self {
-        let timeouts = quire_base::net::Timeouts { total: Some(timeout), connect: Some(Duration::from_secs(15)), ..Default::default() };
+    pub fn new(timeout: Duration, scheme: Scheme) -> Self {
+        let timeouts = quire_base::net::Timeouts { total: Some(timeout), connect: Some(CONNECT_TIMEOUT), ..Default::default() };
         let mut config = quire_base::net::config("", timeouts, quire_base::net::Redirects::Refuse).allow_non_standard_methods(true);
-        if plain_http {
+        if scheme == Scheme::PlainHttp {
             config = config.proxy(None);
         }
         let agent = config.build().into();
@@ -137,7 +157,7 @@ impl Http {
             let r = self.once(method, url, &build(), body, limit);
             attempt += 1;
             let retry_after = match &r {
-                Ok(reply) if reply.status == 429 || (500..600).contains(&reply.status) && reply.status != 501 => {
+                Ok(reply) if reply.is_worth_a_retry() => {
                     Some(reply.header("retry-after").and_then(|s| s.trim().parse::<u64>().ok()).map(Duration::from_secs))
                 }
                 Err(StoreError::Offline(_)) => Some(None),
@@ -206,7 +226,7 @@ mod tests {
 
     #[test]
     fn plain_http_never_goes_through_an_environment_proxy() {
-        let plain = Http::new(Duration::from_secs(5), true);
+        let plain = Http::new(Duration::from_secs(5), Scheme::PlainHttp);
         assert!(plain.agent.config().proxy().is_none());
         let creds =
             super::super::S3Credentials { access_key: "a".into(), secret_key: zeroize::Zeroizing::new("b".into()), session_token: None };

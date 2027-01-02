@@ -153,10 +153,14 @@ fn an_upgraded_vault_binds_headers_keeps_old_readers_out_and_reads_old_revisions
     old.write("Phone.md", "from 0.12\n");
     old.sync();
     let listed = admin::old_devices(&a.t, &v.space, &a.id, &a.keys).unwrap();
-    assert_eq!(listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), vec![old.id.clone()]);
+    assert_eq!(
+        listed.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+        vec![old.id.clone()],
+        "only the device that never published a record is listed as old"
+    );
     admin::upgrade(&a.t).unwrap();
     let sj: serde_json::Value = serde_json::from_slice(&fs::read(v.root.join(&v.space.0).join("space.json")).unwrap()).unwrap();
-    assert!(sj["min_reader"].as_u64().unwrap() > 2 && sj["format"].as_u64().unwrap() > 1);
+    assert!(sj["min_reader"].as_u64().unwrap() > 2 && sj["format"].as_u64().unwrap() > 1, "Quire 0.8 to 0.12 refuse the vault");
     a.write("Plan.md", "one\ntwo\n");
     a.sync();
     b.sync();
@@ -230,7 +234,11 @@ fn a_long_offline_device_catches_up_after_compaction_and_keeps_its_edits() {
     a.sync();
     assert_eq!(b.text("Shared.md").unwrap(), "intro 29\n\nmiddle\n\nend\n");
     c.sync();
-    assert_eq!(c.text("Shared.md").unwrap(), "intro 29\n\nmiddle\n\nend\nadded offline\n");
+    assert_eq!(
+        c.text("Shared.md").unwrap(),
+        "intro 29\n\nmiddle\n\nend\nadded offline\n",
+        "the offline line is merged onto the current text"
+    );
     assert_eq!(c.text("Quiet.md").unwrap(), "untouched\n");
     assert_eq!(c.text("B29.md").unwrap(), "note 29\n");
     a.sync();
@@ -296,7 +304,7 @@ fn two_devices_compacting_at_once_agree_on_one_snapshot() {
     assert_eq!((c.text("A.md").unwrap(), c.text("B.md").unwrap()), ("a 9\n".into(), "b 9\n".into()));
     a.t.tidy();
     let left: Vec<String> = fs::read_dir(&snaps).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(left, vec![winner]);
+    assert_eq!(left, vec![winner], "once settled, the loser goes");
     assert!(matches!(b.t.compact(ALL, None, true).unwrap(), Compacted::NotWorthIt(_)));
     for i in 10..13 {
         a.write("A.md", &format!("a {i}\n"));
@@ -323,7 +331,7 @@ fn a_compaction_cut_short_is_ignored_and_done_again() {
     assert!(b.t.generation().is_none());
     assert_eq!(b.text("N.md").unwrap(), "4\n");
     let Compacted::Done(m) = a.t.compact(ALL, None, true).unwrap() else { panic!("a fresh compaction") };
-    assert!(!snaps.join(format!(".000001-{}.tmp", a.id)).exists());
+    assert!(!snaps.join(format!(".000001-{}.tmp", a.id)).exists(), "the crash's leftover is replaced");
     let part = snaps.join(m.name()).join(&m.parts[0].name);
     let whole = fs::read(&part).unwrap();
     fs::write(&part, &whole[..whole.len() / 2]).unwrap();
@@ -331,7 +339,7 @@ fn a_compaction_cut_short_is_ignored_and_done_again() {
     c.sync();
     assert!(c.t.generation().is_none());
     assert_eq!(c.text("N.md").unwrap(), "4\n");
-    assert!(matches!(c.t.compact(ALL, None, true).unwrap(), Compacted::Busy(_)));
+    assert!(matches!(c.t.compact(ALL, None, true).unwrap(), Compacted::Busy(_)), "no second snapshot while the first is still arriving");
     fs::write(&part, &whole).unwrap();
     c.sync();
     assert_eq!(c.t.generation().unwrap().0.name(), m.name());
@@ -420,7 +428,10 @@ fn removing_a_device_shuts_it_out_of_new_content_and_ignores_what_it_writes() {
     assert!(a.text("Rogue.md").is_none() && b.text("Rogue.md").is_none());
     let w = folder::wrapped_key(&v.root, &v.space).unwrap();
     let recs = a.t.key_records();
-    assert!(quire_sync::keyring::join_with_passphrase(&w, &recs, "pass phrase").is_err());
+    assert!(
+        quire_sync::keyring::join_with_passphrase(&w, &recs, "pass phrase").is_err(),
+        "a device joining later needs the new passphrase"
+    );
     let joined = quire_sync::keyring::join_with_passphrase(&w, &recs, "a new pass phrase").unwrap();
     assert_eq!(joined.current(), 1);
     let mut n = v.device("new");
@@ -491,7 +502,7 @@ fn a_revision_lost_for_good_doesnt_hold_its_note_back() {
     b.write("N.md", "version 3\nfrom b\n");
     b.sync();
     a.sync();
-    assert_eq!(a.text("N.md").unwrap(), "version 3\nfrom b\n");
+    assert_eq!(a.text("N.md").unwrap(), "version 3\nfrom b\n", "the recovered note can be edited on both devices");
 }
 
 #[test]

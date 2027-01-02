@@ -119,7 +119,10 @@ fn one_lost_or_damaged_object_is_skipped_named_and_put_back() {
                 assert!(a.t.waiting().is_none(), "{how:?}: {:?}", a.t.waiting());
             }
             Damage::Corrupted => {
-                assert!(a.t.waiting().is_some_and(|w| w.contains("revision 2")));
+                assert!(
+                    a.t.waiting().is_some_and(|w| w.contains("revision 2")),
+                    "same size, damaged bytes: the listing can't tell its writer, so readers keep saying so"
+                );
                 assert_eq!(a.local.0.len(), 7);
             }
         }
@@ -169,7 +172,7 @@ fn missing_newest_objects_wait_rather_than_skip() {
     mem.set_raw(&vault.object(&b.id, 8), None);
     let mut a = vault.device(&DeviceId::random().unwrap(), None, None);
     a.pass().unwrap();
-    assert_eq!(a.local.0.len(), 6);
+    assert_eq!(a.local.0.len(), 6, "2 is skipped as 3 to 7 are there; 8 waits, with nothing after it");
     let w = a.t.waiting().unwrap();
     assert!(w.contains("Waiting for 1 device(s)") && w.contains("revision 2"), "{w}");
 }
@@ -227,7 +230,7 @@ fn a_lost_mirror_is_restored_around_a_lost_own_object() {
     b.local = local;
     b.local.0.insert("n9.md".into(), "note 9\n".into());
     b.pass().unwrap();
-    assert!(b.t.problem().is_none());
+    assert!(b.t.problem().is_none(), "a cut upload of our own is not another computer");
     assert!(mem.get(&vault.object(&b.id, 9), u64::MAX).unwrap().is_some());
 }
 
