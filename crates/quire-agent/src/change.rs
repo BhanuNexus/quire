@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What a non-human writer asks for ([`ChangeSet`]) and what it gets back
-//! ([`SubmitOutcome`] or a [`WriteError`] with a stable code, `docs/design/0.9.md` §4.4).
 
 use quire_markdown::Value;
 use quire_vault::{ContentHash, NotePath};
@@ -11,36 +9,17 @@ use crate::actor::{Actor, SourceRef};
 use crate::ids::{ProposalId, RunId};
 use crate::policy::Mode;
 
-/// One change to the vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Change {
-    Create {
-        path: NotePath,
-        text: String,
-    },
-    Edit {
-        path: NotePath,
-        new_text: String,
-    },
-    Rename {
-        from: NotePath,
-        to: NotePath,
-        update_links: bool,
-    },
-    /// To `.trash/`.
-    Delete {
-        path: NotePath,
-    },
-    SetProperties {
-        path: NotePath,
-        set: Vec<(String, Value)>,
-        remove: Vec<String>,
-    },
+    Create { path: NotePath, text: String },
+    Edit { path: NotePath, new_text: String },
+    Rename { from: NotePath, to: NotePath, update_links: bool },
+    Delete { path: NotePath },
+    SetProperties { path: NotePath, set: Vec<(String, Value)>, remove: Vec<String> },
 }
 
 impl Change {
-    /// The path the change is about (the old path for a rename).
     pub const fn path(&self) -> &NotePath {
         match self {
             Self::Create { path, .. } | Self::Edit { path, .. } | Self::Delete { path } | Self::SetProperties { path, .. } => path,
@@ -49,26 +28,19 @@ impl Change {
     }
 }
 
-/// Changes submitted together: applied together, or proposed together.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ChangeSet {
     pub changes: Vec<Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunId>,
-    /// One line for the inbox: "Add undo details to Rope Notes".
     #[serde(default)]
     pub title: String,
-    /// The agent's reason; shown as plain text, never interpreted.
     #[serde(default)]
     pub rationale: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceRef>,
-    /// Versions the writer last read; a mismatch is a `VersionConflict`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected: Vec<(NotePath, ContentHash)>,
-    /// The person approved this agent's change outside Quire's review (in
-    /// the agent's own app, `docs/design/0.9.md` §4.5). The submitting actor is the
-    /// person; provenance and the ledger name the agent as the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_from: Option<Actor>,
 }
@@ -88,14 +60,10 @@ impl ChangeSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SubmitOutcome {
-    /// Written to disk; the new version of each written note.
     Applied { versions: Vec<(NotePath, ContentHash)> },
-    /// Stored as a proposal for the person to review; the files are untouched.
-    /// `amended` when it extended the writer's own pending proposal.
     Proposed { id: ProposalId, amended: bool },
 }
 
-/// A broken write contract rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Violation {
     pub field: String,
@@ -103,7 +71,6 @@ pub struct Violation {
     pub message: String,
 }
 
-/// Why a write was refused. [`WriteError::code`] is the stable code agents see.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
     #[error("{path} is in zone {zone}, where you may only {mode:?}")]
@@ -135,7 +102,6 @@ pub enum WriteError {
 }
 
 impl WriteError {
-    /// The stable `snake_case` code (`structuredContent.error` in MCP).
     pub const fn code(&self) -> &'static str {
         match self {
             Self::PermissionDenied { .. } => "permission_denied",
@@ -154,7 +120,6 @@ impl WriteError {
         }
     }
 
-    /// `{"error": code, …details}` for structured tool results.
     pub fn to_json(&self) -> serde_json::Value {
         use serde_json::json;
         let mut v = match self {

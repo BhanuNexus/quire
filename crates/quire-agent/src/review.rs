@@ -1,24 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hunk review: an edit proposal rebased on the note as it is now, split
-//! into hunks the person accepts, rejects or edits one by one (`docs/design/0.9.md` §A.4).
-//!
-//! Everything here is pure text work; [`crate::AgentStore`] loads and saves
-//! the proposal around it.
-//!
-//! * The hunks of a change come from a three-way merge of the agent's base
-//!   (what it read), the current text (the open note's buffer, or the file)
-//!   and the agent's text. Lines only the agent changed are normal hunks;
-//!   lines both changed differently are **conflict** hunks ("you changed
-//!   this after the agent read it"). Lines only the person changed are left
-//!   alone. When the current text equals the base, every hunk is normal.
-//! * A hunk id depends only on the path and the hunk's old and new lines,
-//!   so a decision stays attached to its hunk when the note is rebased.
-//! * Deciding gives three texts: the note with the accepted hunks applied,
-//!   and the proposal's new base and new text, so the hunks still pending
-//!   come back unchanged (conflicts stay conflicts) at the next review.
-//!
-//! Lines keep their line endings, so joining lines rebuilds a text exactly.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,7 +9,6 @@ use quire_vault::{ContentHash, NotePath};
 
 use crate::proposal::{Hunk, HunkAction, HunkDecision};
 
-/// The lines of `text`, each with its line ending.
 pub fn split_lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
@@ -37,10 +17,6 @@ fn owned(lines: &[String]) -> Vec<String> {
     lines.to_vec()
 }
 
-/// `h_` + 12 hex of SHA-256 over the path, the old lines and the new lines.
-///
-/// The `n`th repeat of the same change in one file (`n > 0`) gets its
-/// number mixed in, so two identical hunks can be decided separately.
 pub fn hunk_id(path: &NotePath, old: &[String], new: &[String], n: usize) -> String {
     let mut s = String::with_capacity(64);
     s.push_str(path.as_str());
@@ -59,8 +35,6 @@ pub fn hunk_id(path: &NotePath, old: &[String], new: &[String], n: usize) -> Str
     format!("h_{}", &ContentHash::of(&s).hex()[..12])
 }
 
-/// The hunks that turn `current` into the agent's `new` text, rebased from
-/// `base` (the text the agent read), in document order.
 pub fn hunks(path: &NotePath, base: &str, current: &str, new: &str) -> Vec<Hunk> {
     let mine = if current == base { base } else { current };
     let regions = merge3_regions(base, mine, new);
@@ -100,19 +74,15 @@ pub fn hunks(path: &NotePath, base: &str, current: &str, new: &str) -> Vec<Hunk>
     out
 }
 
-/// What happens to one hunk when a decision is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Accept,
-    /// Accept with the person's own text instead of the agent's.
     Edit(String),
     Reject,
-    /// Not decided yet.
     Pending,
 }
 
 impl Choice {
-    /// The choice a stored decision stands for.
     pub fn of(d: &HunkDecision) -> Self {
         match d.action {
             HunkAction::Accepted => Self::Accept,
@@ -122,24 +92,17 @@ impl Choice {
     }
 }
 
-/// The result of applying choices to the current text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
-    /// The current text with the accepted (and edited) hunks applied.
     pub text: String,
-    /// The proposal's new base: what the agent's pending hunks change.
     pub base: String,
-    /// The proposal's new text: `text` plus the pending hunks.
     pub new_text: String,
     pub accepted: usize,
     pub rejected: usize,
     pub pending: usize,
-    /// The hunks still pending, with their lines in `text`. Reviewing `text`
-    /// again gives exactly these (see [`ReviewCache`]), so their ids stay put.
     pub remaining: Vec<Hunk>,
 }
 
-/// The edited text as lines; it ends with a newline when the agent's lines did.
 fn edited_lines(text: &str, like: &[String]) -> Vec<String> {
     let mut t = text.to_string();
     let want_nl = like.last().is_none_or(|l| l.ends_with('\n'));
@@ -149,14 +112,11 @@ fn edited_lines(text: &str, like: &[String]) -> Vec<String> {
     split_lines(&t).into_iter().map(str::to_string).collect()
 }
 
-/// Apply `choice(hunk)` to every hunk of `current` (hunks as [`hunks`]
-/// returned them, in document order).
 pub fn apply(current: &str, hunks: &[Hunk], choice: impl Fn(&Hunk) -> Choice) -> Applied {
     let lines = split_lines(current);
     let (mut text, mut base, mut new_text) = (String::new(), String::new(), String::new());
     let (mut accepted, mut rejected, mut pending) = (0, 0, 0);
     let mut remaining = Vec::new();
-    // Lines written to `text` so far.
     let mut out_lines = 0_usize;
     let mut cursor = 0_usize;
     let mut order: Vec<&Hunk> = hunks.iter().collect();
@@ -165,8 +125,8 @@ pub fn apply(current: &str, hunks: &[Hunk], choice: impl Fn(&Hunk) -> Choice) ->
     for h in order {
         let Range { start, end } = h.range_in_current;
         let (start, end) = (usize::try_from(start).unwrap_or(usize::MAX), usize::try_from(end).unwrap_or(usize::MAX));
-        // A hunk that no longer fits (shouldn't happen) is skipped, never half-applied.
-        if start < cursor || end > lines.len() || start > end {
+        let no_longer_fits = start < cursor || end > lines.len() || start > end;
+        if no_longer_fits {
             continue;
         }
         for l in &lines[cursor..start] {
@@ -209,8 +169,6 @@ pub fn apply(current: &str, hunks: &[Hunk], choice: impl Fn(&Hunk) -> Choice) ->
                 moved.range_in_current = at..at.saturating_add(u32::try_from(len).unwrap_or(u32::MAX));
                 remaining.push(moved);
                 push(&mut text, &h.old_lines);
-                // The agent's view of these lines: for a conflict, what it read,
-                // so the hunk is still a conflict next time.
                 push(&mut base, &h.base_lines);
                 push(&mut new_text, &h.new_lines);
             }
@@ -225,25 +183,15 @@ pub fn apply(current: &str, hunks: &[Hunk], choice: impl Fn(&Hunk) -> Choice) ->
     Applied { text, base, new_text, accepted, rejected, pending, remaining }
 }
 
-/// The hunks worked out at the last decision, for the text it produced.
-///
-/// A line diff can align repeated lines differently once some hunks are
-/// applied, which would regroup the remaining hunks under new ids. So the
-/// remaining hunks are kept with the proposal, and reused while the note
-/// is still exactly that text; once the person edits it, the hunks are
-/// worked out again from the base (a rebase).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewCache {
-    /// Hash of the text the hunks are for.
     pub current: ContentHash,
     pub hunks: Vec<StoredHunk>,
 }
 
-/// A [`Hunk`] as stored in a proposal file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredHunk {
     pub id: String,
-    /// First line (0-based) in the text the cache is for.
     pub start: u32,
     pub old: Vec<String>,
     pub new: Vec<String>,
@@ -271,7 +219,6 @@ impl ReviewCache {
         }
     }
 
-    /// The hunks, if they are for `current` and still fit it.
     pub fn hunks_for(&self, current: &str) -> Option<Vec<Hunk>> {
         if ContentHash::of(current) != self.current {
             return None;
@@ -298,33 +245,18 @@ impl ReviewCache {
     }
 }
 
-/// The hunks of a change for `current`: the cached ones when they are for
-/// exactly this text, otherwise rebased from `base`.
 pub fn review_hunks(path: &NotePath, base: &str, current: &str, new: &str, cache: Option<&ReviewCache>) -> Vec<Hunk> {
     cache.and_then(|c| c.hunks_for(current)).unwrap_or_else(|| hunks(path, base, current, new))
 }
 
-/// The choice for each hunk from `decisions` (by hunk id); others pending.
 pub fn choices_from(decisions: &[HunkDecision]) -> impl Fn(&Hunk) -> Choice + '_ {
     move |h: &Hunk| decisions.iter().rev().find(|d| d.hunk == h.id).map_or(Choice::Pending, Choice::of)
 }
 
-// ------------------------------------------------------------ decided content
-
-/// Similarity at which two normalised lines are at the same *place*.
-///
-/// Normalised Levenshtein, 0–1: the lines around a suggestion may be
-/// rewritten. Whether a line is the same *suggestion* is stricter
-/// ([`same_line`]).
 pub const DECIDED_LINE_SIMILARITY: f64 = 0.85;
 
-/// Hunks or records longer than this many lines are compared by exact
-/// normalised lines only (the fuzzy comparison is quadratic).
 const FUZZY_MAX_LINES: usize = 200;
 
-/// A line as decisions compare it: Unicode NFC, whitespace runs collapsed
-/// to one space, trimmed, lower case. Empty lines normalise to "" and are
-/// left out of records.
 pub fn normalise_line(line: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     let nfc: String = line.nfc().collect();
@@ -335,18 +267,8 @@ fn normalised(lines: &[String]) -> Vec<String> {
     lines.iter().map(|l| normalise_line(l)).filter(|l| !l.is_empty()).collect()
 }
 
-/// Context lines shorter than this (in characters) must be equal apart
-/// from closing punctuation to mark the same place.
 pub const DECIDED_FUZZY_MIN_CHARS: usize = 20;
 
-/// Whether two normalised lines are the same suggestion.
-///
-/// Equal apart from trivial differences only, which normalising already
-/// took out (letter case, spacing) or which are taken out here
-/// (punctuation at the end). Any other difference, a digit, a date, a number or a word, makes it a
-/// different suggestion, so a corrected value the agent brings back is
-/// always asked about (0.10.1 data review #7: "March 14" rejected must not
-/// hide "March 21", nor "$1,200" hide "$1,250").
 pub fn same_line(a: &str, b: &str) -> bool {
     a == b || bare(a) == bare(b)
 }
@@ -355,11 +277,7 @@ fn bare(s: &str) -> &str {
     s.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '…'))
 }
 
-/// Whether two normalised lines are at the same place: the same line, or
-/// (for longer lines, when `fuzzy`) one rewritten a little. Used only to
-/// find where a decided change was, never to decide that two suggestions
-/// are the same.
-fn near(a: &str, b: &str, fuzzy: bool) -> bool {
+fn at_same_place(a: &str, b: &str, fuzzy: bool) -> bool {
     if same_line(a, b) {
         return true;
     }
@@ -369,13 +287,6 @@ fn near(a: &str, b: &str, fuzzy: bool) -> bool {
         && strsim::normalized_levenshtein(x, y) >= DECIDED_LINE_SIMILARITY
 }
 
-/// The content of a hunk the person decided.
-///
-/// The lines it would replace and the agent's lines (normalised), with the
-/// nearest non-empty line on each side for its place. Kept with the change
-/// (`decided` in the file), so a hunk the agent brings back reworded a
-/// little, or with the lines around it rewritten, isn't asked about again,
-/// on this device or another.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecidedContent {
     pub action: HunkAction,
@@ -386,14 +297,12 @@ pub struct DecidedContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     pub at: i64,
-    /// The device it was decided on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(flatten)]
     pub other: crate::actor::Other,
 }
 
-/// The nearest non-empty line before and after `range` in `lines`, normalised.
 pub fn context_of(lines: &[&str], range: &Range<u32>) -> (Option<String>, Option<String>) {
     let start = usize::try_from(range.start).unwrap_or(usize::MAX).min(lines.len());
     let end = usize::try_from(range.end).unwrap_or(usize::MAX).min(lines.len());
@@ -403,7 +312,6 @@ pub fn context_of(lines: &[&str], range: &Range<u32>) -> (Option<String>, Option
 }
 
 impl DecidedContent {
-    /// The record of deciding `h` (a hunk of `current`) with `action`.
     pub fn of(h: &Hunk, current: &str, action: HunkAction, at: i64, device: Option<&str>) -> Self {
         let (before, after) = context_of(&split_lines(current), &h.range_in_current);
         Self {
@@ -418,25 +326,12 @@ impl DecidedContent {
         }
     }
 
-    /// Whether hunk `h` (with `before`/`after`, its normalised context) only
-    /// brings back this decided change at the same place:
-    ///
-    /// * every line it adds is a line this change added, and every line it
-    ///   removes is a line this change would have replaced, apart from
-    ///   letter case, spacing and closing punctuation ([`same_line`]); a
-    ///   hunk that adds or removes anything else (another word, digit,
-    ///   date or number included) is asked about again;
-    /// * and it is at the same place: one of its replaced lines or its
-    ///   context matches one of this change's replaced lines or context
-    ///   (here a line rewritten a little still counts,
-    ///   [`DECIDED_LINE_SIMILARITY`]).
     pub fn covers(&self, h: &Hunk, before: Option<&str>, after: Option<&str>) -> bool {
         let old = normalised(&h.old_lines);
         let new = normalised(&h.new_lines);
         let added: Vec<&String> = new.iter().filter(|l| !old.contains(l)).collect();
         let removed: Vec<&String> = old.iter().filter(|l| !new.contains(l)).collect();
         if added.is_empty() && removed.is_empty() {
-            // Only blank lines or spacing change: nothing to match against.
             return false;
         }
         let fuzzy = old.len() + new.len() <= FUZZY_MAX_LINES && self.old.len() + self.new.len() <= FUZZY_MAX_LINES;
@@ -444,21 +339,14 @@ impl DecidedContent {
         if !added.iter().all(|l| same(l, &self.new)) || !removed.iter().all(|l| same(l, &self.old)) {
             return false;
         }
-        let within = |l: &str, set: &[String]| set.iter().any(|x| near(l, x, fuzzy));
+        let within = |l: &str, set: &[String]| set.iter().any(|x| at_same_place(l, x, fuzzy));
         let mine: Vec<&str> = old.iter().map(String::as_str).chain(before).chain(after).collect();
         let theirs: Vec<String> = self.old.iter().cloned().chain(self.before.clone()).chain(self.after.clone()).collect();
-        // Nothing around either (a note that was empty): the same place.
         (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| within(l, &theirs))
     }
 }
 
 impl DecidedContent {
-    /// The agent's lines of hunk `h` with this rejected change taken out,
-    /// when `h` also changes other lines (the agent rewrote a line next to
-    /// one the person rejected, so both are in one hunk): each added line
-    /// that matches a line this change added goes back to the line it
-    /// replaced (or goes, for an insertion). `None` when nothing matches or
-    /// `h` is elsewhere. Only the agent's text changes, never the note.
     pub fn strip(&self, h: &Hunk, before: Option<&str>, after: Option<&str>) -> Option<Vec<String>> {
         if self.action != HunkAction::Rejected || h.old_lines.len() + h.new_lines.len() > FUZZY_MAX_LINES {
             return None;
@@ -467,11 +355,10 @@ impl DecidedContent {
         let new_n: Vec<String> = h.new_lines.iter().map(|l| normalise_line(l)).collect();
         let theirs: Vec<String> = self.old.iter().cloned().chain(self.before.clone()).chain(self.after.clone()).collect();
         let mine: Vec<&str> = old_n.iter().map(String::as_str).filter(|l| !l.is_empty()).chain(before).chain(after).collect();
-        let place = (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| theirs.iter().any(|x| near(l, x, true)));
+        let place = (mine.is_empty() && theirs.is_empty()) || mine.iter().any(|l| theirs.iter().any(|x| at_same_place(l, x, true)));
         if !place {
             return None;
         }
-        // Lines the hunk removes that the rejected change would have replaced.
         let mut spare: Vec<usize> = (0..old_n.len())
             .filter(|&i| !old_n[i].is_empty() && !new_n.contains(&old_n[i]) && self.old.iter().any(|x| same_line(&old_n[i], x)))
             .collect();
@@ -491,7 +378,6 @@ impl DecidedContent {
                 out.push(line.clone());
             }
         }
-        // A line put back from the end of a note may have no line ending.
         let n = out.len();
         let last_nl = h.new_lines.last().is_some_and(|l| l.ends_with('\n'));
         for (i, l) in out.iter_mut().enumerate() {
@@ -503,13 +389,6 @@ impl DecidedContent {
     }
 }
 
-/// The hunks still to show.
-///
-/// `hunks` without those already decided (by id, [`HunkDecision`]s) and
-/// without those that only bring back a decided change
-/// ([`DecidedContent::covers`]): every rejection, and acceptances made on
-/// another device than `here` (this device's own are already in the
-/// proposal's base). Hiding a hunk keeps the current lines.
 pub fn visible(current: &str, hunks: Vec<Hunk>, decisions: &[HunkDecision], decided: &[DecidedContent], here: &str) -> Vec<Hunk> {
     let relevant: Vec<&DecidedContent> =
         decided.iter().filter(|d| d.action == HunkAction::Rejected || d.device.as_deref().is_some_and(|dev| dev != here)).collect();
@@ -529,8 +408,6 @@ pub fn visible(current: &str, hunks: Vec<Hunk>, decisions: &[HunkDecision], deci
         .collect()
 }
 
-/// The character range (in chars, for the editor) of a line range of `text`:
-/// from the start of line `lines.start` to the start of line `lines.end`.
 pub fn char_range_of_lines(text: &str, lines: &Range<u32>) -> Range<usize> {
     let mut start = None;
     let mut chars = 0;
@@ -583,7 +460,6 @@ mod tests {
     fn rebase_keeps_human_edits_and_flags_conflicts() {
         let base = "a\nb\nc\nd\ne\nf\n";
         let agent = "a\nB\nc\nd\ne\nF\n";
-        // The person edited line d (no overlap) and line f (overlap) since.
         let current = "a\nb\nc\nd!\ne\nf?\n";
         let hs = hunks(&p(), base, current, agent);
         assert_eq!(hs.len(), 2);
@@ -594,7 +470,6 @@ mod tests {
         assert_eq!(hs[1].new_lines, ["F\n"]);
         assert_eq!(hs[1].base_lines, ["f\n"]);
         assert_eq!(accept_all(current, &hs), "a\nB\nc\nd!\ne\nF\n");
-        // A pending conflict stays a conflict at the next review.
         let step = apply(current, &hs, |h| if h.conflict { Choice::Pending } else { Choice::Accept });
         assert_eq!(step.text, "a\nB\nc\nd!\ne\nf?\n");
         assert_eq!(step.remaining.len(), 1);
@@ -627,8 +502,6 @@ mod tests {
         assert_eq!(char_range_of_lines(t, &(3..3)), 8..8);
         assert_eq!(char_range_of_lines(t, &(0..0)), 0..0);
     }
-
-    // ---- property tests (seeded, deterministic)
 
     struct Rng(u64);
     impl Rng {
@@ -699,7 +572,6 @@ mod tests {
             }
             let subset: Vec<String> = hs.iter().filter(|_| r.below(2) == 0).map(|h| h.id.clone()).collect();
             let at_once = apply(&base, &hs, |h| if subset.contains(&h.id) { Choice::Accept } else { Choice::Reject }).text;
-            // One at a time, in a random order, rebasing in between.
             let mut ids: Vec<String> = hs.iter().map(|h| h.id.clone()).collect();
             for i in (1..ids.len()).rev() {
                 ids.swap(i, r.below(i + 1));
@@ -714,10 +586,10 @@ mod tests {
                 let step = apply(&cur, &now, |h| if h.id == target { c.clone() } else { Choice::Pending });
                 cache = Some(ReviewCache::new(&step.text, &step.remaining));
                 (cur, b, n) = (step.text, step.base, step.new_text);
-                // Without the cache, a rebase still lands on the same text.
                 assert_eq!(
                     apply(&cur, &hunks(&p(), &b, &cur, &n), |_| Choice::Accept).text,
-                    apply(&cur, &step.remaining, |_| Choice::Accept).text
+                    apply(&cur, &step.remaining, |_| Choice::Accept).text,
+                    "case {case}: a rebase without the cache lands on another text"
                 );
             }
             assert_eq!(cur, at_once, "case {case}: base {base:?} new {new:?} subset {subset:?}");
@@ -733,8 +605,6 @@ mod tests {
             let agent = mutate(&mut r, &base);
             let human = mutate(&mut r, &base);
             let hs = hunks(&p(), &base, &human, &agent);
-            // Accept everything that isn't a conflict: the person's lines
-            // outside those hunks are all still there, in order.
             let out = apply(&human, &hs, |h| if h.conflict { Choice::Reject } else { Choice::Accept }).text;
             let touched: Vec<Range<u32>> = hs.iter().filter(|h| !h.conflict).map(|h| h.range_in_current.clone()).collect();
             let kept: Vec<&str> = split_lines(&human)
@@ -753,21 +623,16 @@ mod tests {
                     "case {case}: lost {l:?} from {human:?} → {out:?}"
                 );
             }
-            // Non-conflict hunks only replace lines the person didn't change.
             for h in hs.iter().filter(|h| !h.conflict) {
-                assert_eq!(h.old_lines, h.base_lines, "case {case}");
+                assert_eq!(h.old_lines, h.base_lines, "case {case}: a hunk without a conflict replaces a line the person changed");
             }
         }
     }
-
-    // ---- decided content: rejected suggestions stay rejected (0.10)
 
     fn rejected(h: &Hunk, current: &str) -> DecidedContent {
         DecidedContent::of(h, current, HunkAction::Rejected, 1, Some("d_desk"))
     }
 
-    /// The same line as the person would read it: other case, other spacing,
-    /// and (for longer lines) a full stop.
     fn reword(r: &mut Rng, line: &str) -> String {
         let body = line.trim_end_matches('\n');
         let mut out = match r.below(3) {
@@ -793,7 +658,6 @@ mod tests {
         assert_eq!(r.old, ["bring snacks."]);
         assert_eq!(r.new, ["bring snacks and water."]);
         assert_eq!(r.before.as_deref(), Some("we ship on monday."));
-        // Reworded, with the line before it rewritten too (the hunk grows).
         let again = "# Launch\nThe venue is booked.\nWe ship on Monday.\nbring snacks and Water\n";
         let h2 = hunks(&p(), base, base, again);
         assert_ne!(h2[0].id, hs[0].id, "a different hunk id");
@@ -806,18 +670,27 @@ mod tests {
         let shown = visible(base, hunks(&p(), base, base, around), &[], std::slice::from_ref(&r), "d_desk");
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].new_lines, ["The venue is booked for Friday.\n"]);
-        // Different words at the same place, or the same words elsewhere: asked about.
         let other = "# Launch\nThe venue is booked.\nWe ship on Monday.\nBring a first-aid kit.\n";
-        assert_eq!(visible(base, hunks(&p(), base, base, other), &[], std::slice::from_ref(&r), "d_desk").len(), 1);
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, other), &[], std::slice::from_ref(&r), "d_desk").len(),
+            1,
+            "other words at the same place"
+        );
         let elsewhere = "# Launch\nBring snacks and water.\nThe venue is booked.\nWe ship on Monday.\nBring snacks.\n";
-        assert_eq!(visible(base, hunks(&p(), base, base, elsewhere), &[], std::slice::from_ref(&r), "d_desk").len(), 1);
-        // Accepted on this device: already in the base, not used to hide.
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, elsewhere), &[], std::slice::from_ref(&r), "d_desk").len(),
+            1,
+            "the same words elsewhere"
+        );
         let mine = DecidedContent { action: HunkAction::Accepted, ..r };
-        assert_eq!(visible(base, hunks(&p(), base, base, agent), &[], std::slice::from_ref(&mine), "d_desk").len(), 1);
+        assert_eq!(
+            visible(base, hunks(&p(), base, base, agent), &[], std::slice::from_ref(&mine), "d_desk").len(),
+            1,
+            "accepted here it is in the base already, so it hides nothing"
+        );
         assert!(visible(base, hunks(&p(), base, base, agent), &[], &[mine], "d_server").is_empty(), "accepted on another device");
     }
 
-    /// The data review's case: a corrected date and time at the same place.
     #[test]
     fn a_corrected_date_or_number_is_asked_about_again() {
         let base = "# Trip\nThe flight leaves on March 12, 2026 at 09:40.\nPack light.\n";
@@ -831,7 +704,6 @@ mod tests {
         assert_eq!(visible(base, hunks(&p(), base, base, right), &[], &[accepted_elsewhere], "d_desk").len(), 1);
     }
 
-    /// A long line of words, numbers and dates for the properties below.
     fn sentence(r: &mut Rng) -> Vec<String> {
         const W: &[&str] = &[
             "the", "flight", "invoice", "leaves", "total", "is", "due", "on", "for", "rent", "meeting", "starts", "at", "room", "budget",
@@ -851,8 +723,6 @@ mod tests {
         out
     }
 
-    /// The test for both properties: `old` → `first` rejected, then the
-    /// agent writes `second` at the same place. Hidden or shown?
     fn hidden_after_rejecting(first: &str, second: &str) -> bool {
         let base = "# Notes\nKeep this line.\nThe old line here.\nAnd this one.\n".to_string();
         let with = |l: &str| base.replace("The old line here.", l);
@@ -860,9 +730,6 @@ mod tests {
         visible(&base, hunks(&p(), &base, &base, &with(second)), &[], std::slice::from_ref(&rec), "d_desk").is_empty()
     }
 
-    /// Property (0.10.1 data review #7): once a line is rejected, the agent
-    /// bringing it back with any digit, number, date or word changed is a
-    /// different suggestion and is always shown.
     #[test]
     fn property_a_changed_digit_date_number_or_word_is_never_hidden() {
         let mut r = Rng(0xD47E_5EED);
@@ -872,7 +739,6 @@ mod tests {
             let mut changed = words;
             let i = r.below(changed.len());
             match r.below(4) {
-                // One digit somewhere in the line, +1.
                 0 => {
                     let digits: Vec<usize> = first.char_indices().filter(|(_, c)| c.is_ascii_digit()).map(|(i, _)| i).collect();
                     if digits.is_empty() {
@@ -885,7 +751,6 @@ mod tests {
                         changed = vec![s.into_iter().collect()];
                     }
                 }
-                // A word swapped for another, or a word added or taken out.
                 1 => changed[i] = format!("{}x", changed[i]),
                 2 => changed.insert(i, "not".into()),
                 _ if changed.len() > 1 => {
@@ -900,13 +765,10 @@ mod tests {
                 continue;
             }
             assert!(!hidden_after_rejecting(&first, &second), "case {case}: {first:?} rejected hid {second:?}");
-            // Reworded trivially as well, it is still a different suggestion.
-            assert!(!hidden_after_rejecting(&first, &format!("  {}.", second.to_uppercase())), "case {case}");
+            assert!(!hidden_after_rejecting(&first, &format!("  {}.", second.to_uppercase())), "case {case}: hidden once reworded as well");
         }
     }
 
-    /// Property: rewording only in letter case, spacing or closing
-    /// punctuation is the same suggestion, and stays hidden.
     #[test]
     fn property_trivial_rewordings_stay_hidden() {
         let mut r = Rng(0x7121_A1A1);
@@ -942,14 +804,12 @@ mod tests {
             }
             let h = &hs[r.below(hs.len())];
             if normalised(&h.new_lines).iter().all(|l| normalised(&h.old_lines).contains(l)) {
-                continue; // only blank lines change
+                continue;
             }
             let rec = rejected(h, &base);
-            // The agent writes its text again with that hunk's lines reworded.
             let reworded: String = h.new_lines.iter().map(|l| reword(&mut r, l)).collect();
             let again = apply(&base, &hs, |x| if x.id == h.id { Choice::Edit(reworded.clone()) } else { Choice::Accept }).text;
             let shown = visible(&base, hunks(&p(), &base, &base, &again), &[], std::slice::from_ref(&rec), "d_desk");
-            // Where the rejected hunk was: nothing there that only repeats it.
             let at = &h.range_in_current;
             for s in shown.iter().filter(|s| s.range_in_current.start <= at.end && at.start <= s.range_in_current.end) {
                 let added: Vec<String> = normalised(&s.new_lines).into_iter().filter(|l| !normalised(&s.old_lines).contains(l)).collect();
@@ -968,7 +828,6 @@ mod tests {
             let base = random_text(&mut r);
             let a1 = mutate(&mut r, &base);
             let recs: Vec<DecidedContent> = hunks(&p(), &base, &base, &a1).iter().map(|h| rejected(h, &base)).collect();
-            // A second text that adds a line no rejection has.
             let mut lines: Vec<String> = split_lines(&a1).iter().map(|l| (*l).to_string()).collect();
             let at = r.below(lines.len() + 1);
             lines.insert(at, format!("brand new {case} qqzx\n"));
@@ -976,16 +835,13 @@ mod tests {
             let all = hunks(&p(), &base, &base, &a2);
             let shown = visible(&base, all.clone(), &[], &recs, "d_desk");
             assert!(shown.iter().any(|h| h.new_lines.concat().contains("qqzx")), "case {case}: {all:?} {recs:?}");
-            // Hiding keeps the current lines: accepting what is shown is
-            // applying it with the hidden hunks rejected.
             let ids: Vec<&str> = shown.iter().map(|h| h.id.as_str()).collect();
             let via_shown = apply(&base, &shown, |_| Choice::Accept).text;
             let via_all = apply(&base, &all, |h| if ids.contains(&h.id.as_str()) { Choice::Accept } else { Choice::Reject }).text;
-            assert_eq!(via_shown, via_all, "case {case}");
-            // Every hidden hunk only repeats a rejection.
+            assert_eq!(via_shown, via_all, "case {case}: hiding a hunk keeps the current lines");
             for h in all.iter().filter(|h| !ids.contains(&h.id.as_str())) {
                 let (b, a) = context_of(&split_lines(&base), &h.range_in_current);
-                assert!(recs.iter().any(|x| x.covers(h, b.as_deref(), a.as_deref())), "case {case}");
+                assert!(recs.iter().any(|x| x.covers(h, b.as_deref(), a.as_deref())), "case {case}: hidden without repeating a rejection");
             }
         }
     }
@@ -1000,8 +856,6 @@ mod tests {
             let hs = hunks(&p(), &base, &base, &agent);
             let Some(h) = hs.get(r.below(hs.len().max(1))) else { continue };
             let rec = rejected(h, &base);
-            // The agent writes again: the rejected lines reworded, and the
-            // line before them rewritten too (one bigger hunk).
             let reworded: String = h.new_lines.iter().map(|l| reword(&mut r, l)).collect();
             let mut again = apply(&base, &hs, |x| if x.id == h.id { Choice::Edit(reworded.clone()) } else { Choice::Accept }).text;
             let mut lines: Vec<String> = split_lines(&again).iter().map(|l| (*l).to_string()).collect();
@@ -1014,7 +868,6 @@ mod tests {
             c.decided.push(rec.clone());
             stripped += usize::from(c.drop_rejected());
             let out = c.new_text.clone().unwrap();
-            // Nothing invented: every line comes from the agent's text or the base.
             let from: Vec<&str> = split_lines(&again).into_iter().chain(split_lines(&base)).map(|l| l.trim_end_matches('\n')).collect();
             for l in split_lines(&out) {
                 assert!(
@@ -1022,7 +875,6 @@ mod tests {
                     "case {case}: {l:?} from nowhere\nbase {base:?}\nagain {again:?}\nout {out:?}"
                 );
             }
-            // Nothing new lost: the agent's lines that don't repeat the rejection stay.
             let count = |t: &str, l: &str| split_lines(t).into_iter().filter(|x| *x == l).count();
             for l in split_lines(&again) {
                 let n = normalise_line(l);

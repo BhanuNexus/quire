@@ -1,46 +1,48 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Ids that sort by time: a prefix, 13 base32 characters of Unix ms and 8
-//! random base32 characters (`p_01JB9Q7H2K3M4X7Q2W9Z`). Crockford's
-//! alphabet, so ids read unambiguously. See docs/formats/README.md.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const BITS_PER_CHAR: u32 = 5;
+const TIME_CHARS: u32 = u64::BITS.div_ceil(BITS_PER_CHAR);
+const RANDOM_CHARS: usize = 8;
 
-/// 13 characters: 65 bits, most significant first, so ids sort by time.
-fn time_part(ms: i64) -> String {
+fn sortable_time_part(ms: i64) -> String {
     let v = u64::try_from(ms.max(0)).unwrap_or(0);
-    (0..13).rev().map(|i| char::from(ALPHABET[usize::try_from((u128::from(v) >> (i * 5)) & 31).unwrap_or(0)])).collect()
+    (0..TIME_CHARS)
+        .rev()
+        .map(|i| char::from(CROCKFORD_BASE32[usize::try_from((u128::from(v) >> (i * BITS_PER_CHAR)) & 31).unwrap_or(0)]))
+        .collect()
 }
 
-/// `n` random characters. Falls back to a time-and-counter mix when the
-/// OS has no randomness to give (ids stay unique within a process).
 fn random_part(n: usize) -> String {
     let mut bytes = vec![0_u8; n];
     if quire_base::rand::fill(&mut bytes).is_err() {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let mut x = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0) ^ COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
-        for b in &mut bytes {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            *b = x.to_le_bytes()[0];
-        }
+        fill_from_time_and_counter(&mut bytes);
     }
-    bytes.iter().map(|b| char::from(ALPHABET[usize::from(b & 31)])).collect()
+    bytes.iter().map(|b| char::from(CROCKFORD_BASE32[usize::from(b & 31)])).collect()
 }
 
-/// A new id: `prefix` + time + randomness.
+fn fill_from_time_and_counter(bytes: &mut [u8]) {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut x = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0) ^ COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    for b in bytes {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = x.to_le_bytes()[0];
+    }
+}
+
 pub fn new_id(prefix: &str, now_ms: i64) -> String {
-    format!("{prefix}{}{}", time_part(now_ms), random_part(8))
+    format!("{prefix}{}{}", sortable_time_part(now_ms), random_part(RANDOM_CHARS))
 }
 
-/// `prefix` + `n` random characters (device ids).
 pub fn random_id(prefix: &str, n: usize) -> String {
     format!("{prefix}{}", random_part(n))
 }
@@ -50,8 +52,7 @@ fn valid(s: &str, prefix: &str) -> bool {
 }
 
 macro_rules! id_type {
-    ($(#[$doc:meta])* $name:ident, $prefix:literal) => {
-        $(#[$doc])*
+    ($name:ident, $prefix:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
@@ -63,8 +64,6 @@ macro_rules! id_type {
                 Self(new_id($prefix, now_ms))
             }
 
-            /// Accepts any id with the right prefix and safe characters (it
-            /// becomes a file name).
             pub fn parse(s: &str) -> Option<Self> {
                 valid(s, $prefix).then(|| Self(s.to_string()))
             }
@@ -95,21 +94,9 @@ macro_rules! id_type {
     };
 }
 
-id_type!(
-    /// A proposal (`p_…`).
-    ProposalId,
-    "p_"
-);
-id_type!(
-    /// An agent run: the changes one task made, revertable together (`r_…`).
-    RunId,
-    "r_"
-);
-id_type!(
-    /// One batch of writes applied together, undone together (`b_…`).
-    BatchId,
-    "b_"
-);
+id_type!(ProposalId, "p_");
+id_type!(RunId, "r_");
+id_type!(BatchId, "b_");
 
 #[cfg(test)]
 mod tests {
@@ -127,6 +114,6 @@ mod tests {
         assert_eq!(serde_json::from_str::<ProposalId>(&json).unwrap(), a);
         assert!(serde_json::from_str::<ProposalId>("\"r_X\"").is_err());
         assert!(ProposalId::parse("p_../../etc").is_none());
-        assert_eq!(time_part(0), "0000000000000");
+        assert_eq!(sortable_time_part(0), "0000000000000");
     }
 }

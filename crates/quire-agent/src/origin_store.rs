@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use quire_vault::{ContentHash, NotePath};
 
-use crate::actor::{Actor, ActorKind, Op, SourceRef, Trust};
+use crate::actor::{Actor, ActorKind, HOUR_MS, Op, SourceRef, Trust};
 use crate::ledger::{Ledger, LedgerEntry, LedgerQuery, LogStamp};
 use crate::origin::{Basis, OriginRecord, record_change, record_return, record_typing, record_whole_note_as_untrusted};
 use crate::origin_index::{
@@ -18,7 +18,7 @@ use crate::origin_index::{
 use crate::statement::{Statement, StatementId, statements};
 use crate::store::AgentStore;
 
-const GIVEN_MS: i64 = 12 * 3_600_000;
+const GIVEN_MS: i64 = 12 * HOUR_MS;
 const GIVEN_MAX: usize = 64;
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(50);
 const SOURCES_PER_CHANGE: usize = 16;
