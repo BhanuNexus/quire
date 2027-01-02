@@ -40,6 +40,8 @@ pub mod protocol;
 pub mod resources;
 pub mod served;
 pub mod server;
+#[cfg(unix)]
+pub mod shared;
 pub mod stdio;
 pub mod subs;
 pub mod tokens;
@@ -71,7 +73,7 @@ pub fn require_folder(root: &std::path::Path) -> Result<(), String> {
     }
 }
 
-pub use server::{Conn, Principal, Reply, Server, ServerConfig};
+pub use server::{Conn, LocalSession, Principal, Reply, Server, ServerConfig};
 pub use tools::{Tool, ToolCx, ToolOutput, ToolRegistry, ToolSpec};
 
 #[cfg(test)]

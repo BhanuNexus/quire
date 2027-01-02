@@ -22,13 +22,40 @@ struct Job {
     cancel: CancelFlag,
 }
 
-pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
+pub fn serve(server: &Server, conn: Conn, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
+    serve_with(server, conn, input, output, &|_| {})
+}
+
+#[cfg(unix)]
+pub(crate) fn serve_a_relay(server: &Server, conn: Conn, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
+    use crate::shared::ToRelay;
+    let conn_id = conn.id;
+    let last_sent = Mutex::new(Value::Null);
+    serve_with(server, conn, input, output, &|to_relay| {
+        let mut last_sent = last_sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = ToRelay::Remember(server.memory_of(conn_id)).message();
+        if *last_sent != now {
+            last_sent.clone_from(&now);
+            send_unless_closed(to_relay, now);
+        }
+    })
+}
+
+type BeforeAnAnswer<'a> = &'a (dyn Fn(&mpsc::Sender<Value>) + Sync);
+
+fn serve_with(
+    server: &Server,
+    conn: Conn,
+    input: impl BufRead,
+    output: impl Write + Send,
+    before_an_answer: BeforeAnAnswer<'_>,
+) -> std::io::Result<()> {
     let (out_tx, out_rx) = mpsc::channel::<Value>();
     let (job_tx, job_rx) = mpsc::channel::<Job>();
     let job_rx = Arc::new(Mutex::new(job_rx));
     let in_flight: Arc<Mutex<HashMap<String, CancelFlag>>> = Arc::default();
-    let conn_id = server.new_conn();
-    let mut conn = Conn::stdio(conn_id);
+    let mut conn = conn;
+    let conn_id = conn.id;
     let mut write_err = None;
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || -> std::io::Result<()> {
@@ -54,6 +81,7 @@ pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) ->
                         continue;
                     }
                     if let Reply::Response(v) = reply {
+                        before_an_answer(&tx);
                         send_unless_closed(&tx, v);
                     }
                 }
@@ -96,6 +124,7 @@ pub fn serve(server: &Server, input: impl BufRead, output: impl Write + Send) ->
                         conn.legacy = Some(version);
                         conn.client = client;
                         conn.client_caps = caps;
+                        before_an_answer(&out_tx);
                         send_unless_closed(&out_tx, response);
                     }
                     Reply::Listen { id, filter, sees } => {

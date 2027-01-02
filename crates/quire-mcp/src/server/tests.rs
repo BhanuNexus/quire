@@ -980,7 +980,7 @@ fn a_bare_discover_does_not_fix_the_client_as_unknown() {
     let info = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "vault_info", "arguments": {}, "_meta": meta}});
 
     let srv = Server::with_config(vault(), None, config(false));
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     assert!(call(&srv, &conn, &discover).get("error").is_none());
     let r = call(&srv, &conn, &info);
     assert_eq!(r["result"]["structuredContent"]["you"]["id"], "mcp:modern-client?", "{r}");
@@ -989,7 +989,7 @@ fn a_bare_discover_does_not_fix_the_client_as_unknown() {
     let store = AgentStore::open(&v, DeviceInfo { id: "d_test".into(), name: "test".into() }, FixedClock::new(1_793_577_600_000));
     store.write_policy("format = 1\n[clients.\"mcp:modern-client\"]\nrevoked = true\n").unwrap();
     let srv = Server::with_config(v, None, config(false));
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     assert!(call(&srv, &conn, &discover).get("error").is_none());
     let r = call(&srv, &conn, &info);
     assert!(r.get("error").is_some(), "a revoked client is refused: {r}");

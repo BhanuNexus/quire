@@ -632,7 +632,7 @@ fn mcp_with_a_tenth_of_the_notes_denied(files: &[(&str, &str)], runs: usize) {
         ServerConfig { device: Some(device), state_dir: Some(state.0.clone()), ..ServerConfig::default() },
     );
     srv.index().flush();
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     let SearchAndAskP95 { search, ask, worst_prefix } = search_and_ask(&srv, &conn, runs);
     emit("mcp", "search_restricted_p95_ms", search);
     emit("mcp", "ask_restricted_p95_ms", ask);
@@ -676,7 +676,7 @@ fn mcp_suite(runs: usize) {
         ServerConfig { device: Some(DeviceInfo { id: "bench".into(), name: "bench".into() }), ..ServerConfig::default() },
     );
     srv.index().flush();
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     let mut view = Vec::new();
     for i in 0..(50 * runs) {
         let t = Instant::now();
@@ -802,7 +802,7 @@ fn mcp_pdfs_suite(runs: usize) {
             None,
             ServerConfig { device: Some(DeviceInfo { id: "bench".into(), name: "bench".into() }), ..ServerConfig::default() },
         );
-        let conn = Conn::stdio(srv.new_conn());
+        let conn = srv.local_conn();
         let _ = mcp_call(&srv, &conn, "search", &json!({"query": "rope", "kind": "all"}));
         first.push(ms(t.elapsed()));
         let _ = srv.wait_for_pdfs(Duration::from_mins(5));

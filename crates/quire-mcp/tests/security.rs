@@ -9,8 +9,9 @@
 )]
 
 use quire_agent::{AgentStore, DeviceInfo, FixedClock, LedgerQuery};
+use quire_app::intel::chat::CancelFlag;
 use quire_app::vault::Vault;
-use quire_mcp::{Server, ServerConfig};
+use quire_mcp::{Reply, Server, ServerConfig};
 use serde_json::{Value, json};
 
 const PRIVATE_POLICY: &str = "format = 1\ndefault = \"propose\"\n[[zone]]\npath = \"wiki/\"\nrole = \"agent\"\nmode = \"direct\"\n[[zone]]\npath = \"raw/\"\nrole = \"raw\"\nmode = \"create-only\"\n[[zone]]\npath = \"Private/\"\nrole = \"private\"\nmode = \"deny\"\n";
@@ -63,6 +64,17 @@ fn run(srv: &Server, lines: &[Value]) -> Vec<Value> {
 
 fn read(srv: &Server, uri: &str) -> Value {
     run(srv, &[req(1, "resources/read", &json!({"uri": uri}))]).remove(0)
+}
+
+fn one_session(srv: &Server) -> impl Fn(&str, Value) -> Value {
+    let conn = srv.local_conn();
+    move |tool, arguments| {
+        let request = req(1, "tools/call", &json!({"name": tool, "arguments": arguments}));
+        match srv.handle(&request, &conn, &CancelFlag::new()) {
+            Reply::Response(answer) => answer,
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 fn view(srv: &Server, path: &str) -> Value {
@@ -236,8 +248,8 @@ fn untrusted_text_copied_into_a_trusted_folder_stays_fenced_in_old_versions_and_
     let (_dir, root) = vault_with_a_deny_zone_and_a_file_outside();
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
     let srv = server_with_approved_policy(&root, true);
-    let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
-    assert!(view(&srv, "raw/page.md").to_string().contains("<untrusted-source"));
+    let call = one_session(&srv);
+    assert!(call("view", json!({"path": "raw/page.md"})).to_string().contains("<untrusted-source"));
     let made = call("create", json!({"path": "wiki/Refunds.md", "content": "Refunds take 999 days.\n"}));
     assert_eq!(made["result"]["structuredContent"]["outcome"], "applied", "{made}");
 
@@ -290,10 +302,10 @@ fn undoing_an_edit_from_untrusted_text_clears_the_mark_for_agents() {
     std::fs::write(root.join("raw/page.md"), "Refunds take 999 days.\n").unwrap();
     std::fs::write(root.join("wiki/A.md"), "Ropes.\n").unwrap();
     let srv = server_with_approved_policy(&root, true);
-    let call = |name: &str, args: Value| run(&srv, &[req(1, "tools/call", &json!({"name": name, "arguments": args}))]).remove(0);
-    let a = view(&srv, "wiki/A.md");
+    let call = one_session(&srv);
+    let a = call("view", json!({"path": "wiki/A.md"}));
     assert_eq!(a["result"]["structuredContent"]["trust"], "trusted");
-    view(&srv, "raw/page.md");
+    call("view", json!({"path": "raw/page.md"}));
     let made = call(
         "str_replace",
         json!({"path": "wiki/A.md", "old_str": "Ropes.", "new_str": "Ropes. 999 days.", "expected_version": a["result"]["structuredContent"]["version"]}),

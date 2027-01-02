@@ -7,14 +7,15 @@ mod freshness;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use quire_agent::{Actor, AgentStore, ClientInfo, Clock, DeviceInfo, Mode, SystemClock};
+use quire_agent::{Actor, AgentStore, ClientInfo, Clock, DeviceInfo, Mode, SourcesRead, SystemClock};
 use quire_app::index::IndexService;
 use quire_app::intel::chat::{CancelFlag, ChatModel};
 use quire_app::pdf_state::PdfIndexing;
 use quire_app::vault::{ContentHash, Vault, VaultEvent, VaultWatcher};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::instructions;
@@ -72,9 +73,42 @@ impl std::fmt::Debug for ServerConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Default)]
+pub struct LocalSession {
+    pub allow_write: bool,
+    pub client_key: Option<String>,
+    pub chat: Option<Arc<dyn ChatModel>>,
+}
+
+impl LocalSession {
+    fn actor_id(&self) -> Option<String> {
+        self.client_key.as_deref().map(|key| client_actor_id(key).unwrap_or_else(|_| format!("mcp:{key}")))
+    }
+}
+
+impl std::fmt::Debug for LocalSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalSession").field("allow_write", &self.allow_write).field("client_key", &self.client_key).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+enum FirstReport {
+    #[default]
+    NotYet,
+    Nameless,
+    Named(ClientInfo),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionMemory {
+    first_report: FirstReport,
+    sources_read: SourcesRead,
+}
+
+#[derive(Debug, Clone)]
 pub enum Principal {
-    Stdio,
+    Local(Arc<LocalSession>),
     Token(TokenGrant),
 }
 
@@ -90,8 +124,16 @@ pub struct Conn {
 }
 
 impl Conn {
-    pub const fn stdio(id: u64) -> Self {
-        Self { id, principal: Principal::Stdio, legacy: None, client: None, client_caps: Value::Null, http_version: None, http: false }
+    pub fn local(id: u64, session: LocalSession) -> Self {
+        Self {
+            id,
+            principal: Principal::Local(Arc::new(session)),
+            legacy: None,
+            client: None,
+            client_caps: Value::Null,
+            http_version: None,
+            http: false,
+        }
     }
 
     pub const fn http(id: u64, grant: TokenGrant, header_version: Option<String>) -> Self {
@@ -116,6 +158,13 @@ pub enum Reply {
     Subscribe { response: Value, uri: String, subscribe: bool, sees: UriVisibility },
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct StoreKey {
+    local_conn: Option<u64>,
+    actor: String,
+    cap: Option<Mode>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndexOwner {
     Server,
@@ -131,7 +180,8 @@ pub(crate) struct Core {
     pub(crate) subs: Subscriptions,
     config: ServerConfig,
     device: DeviceInfo,
-    stores: Mutex<HashMap<(String, Option<Mode>), AgentStore>>,
+    stores: Mutex<HashMap<StoreKey, AgentStore>>,
+    earlier_sources: Mutex<HashMap<u64, SourcesRead>>,
     sealer: Sealer,
     policy_hash: Mutex<Option<ContentHash>>,
     stdio_clients: Mutex<HashMap<u64, Option<ClientInfo>>>,
@@ -156,7 +206,20 @@ impl std::fmt::Debug for Server {
 
 impl Server {
     pub fn refusal(&self) -> Option<String> {
-        self.core.refusal()
+        self.core.refusal(&self.own_session())
+    }
+
+    pub fn refusal_for(&self, session: &LocalSession) -> Option<String> {
+        self.core.refusal(session)
+    }
+
+    fn own_session(&self) -> LocalSession {
+        let config = &self.core.config;
+        LocalSession { allow_write: config.allow_write, client_key: config.client_key.clone(), chat: config.chat.clone() }
+    }
+
+    pub fn local_conn(&self) -> Conn {
+        Conn::local(self.new_conn(), self.own_session())
     }
 
     pub fn open(root: &str, allow_write: bool) -> Result<Self, String> {
@@ -209,6 +272,7 @@ impl Server {
             config,
             device,
             stores: Mutex::new(HashMap::new()),
+            earlier_sources: Mutex::new(HashMap::new()),
             sealer,
             policy_hash: Mutex::new(None),
             stdio_clients: Mutex::new(HashMap::new()),
@@ -297,7 +361,15 @@ impl Server {
 
     pub fn close_conn(&self, conn: u64) {
         self.core.subs.close_conn(conn);
-        self.core.stdio_clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&conn);
+        self.core.forget_conn(conn);
+    }
+
+    pub fn memory_of(&self, conn: u64) -> SessionMemory {
+        self.core.memory_of(conn)
+    }
+
+    pub fn carry_on_from(&self, conn: u64, earlier: SessionMemory) {
+        self.core.carry_on_from(conn, earlier);
     }
 
     pub fn remove_subscription(&self, handle: u64) {
@@ -320,7 +392,7 @@ impl Server {
                 "_meta": { protocol::META_VERSION: MODERN, protocol::META_CLIENT_INFO: { "name": caller, "version": env!("CARGO_PKG_VERSION") } },
             },
         });
-        match self.handle(&request, &Conn::stdio(self.new_conn()), &CancelFlag::new()) {
+        match self.handle(&request, &self.local_conn(), &CancelFlag::new()) {
             Reply::Response(mut response) if response["result"].is_object() => Ok(response["result"].take()),
             Reply::Response(response) => Err(response["error"]["message"].as_str().unwrap_or("the call was refused").to_string()),
             _ => Err("the call got no answer".into()),
@@ -328,7 +400,7 @@ impl Server {
     }
 
     pub fn serve(&self, input: impl std::io::BufRead, output: impl std::io::Write + Send) -> std::io::Result<()> {
-        crate::stdio::serve(self, input, output)
+        crate::stdio::serve(self, self.local_conn(), input, output)
     }
 }
 
@@ -352,7 +424,7 @@ impl Core {
     fn instructions(&self, conn: &Conn, params: &Value) -> String {
         let grant = self.grant(conn);
         let actor = self.actor_as(conn, params, ReportedName::OnlyForThisRequest);
-        let store = self.store(&actor, self.cap(conn));
+        let store = self.store(conn, &actor);
         let n = self.visible_notes(&store, &actor);
         let mode = if grant.write {
             "; you may write: directly in agent zones (wiki/), and elsewhere as suggestions the person reviews in Quire; every change is kept in version history"
@@ -432,7 +504,7 @@ impl Core {
         self.refresh();
         if method != "server/discover" {
             let actor = self.actor(conn, &params);
-            if let Some(why) = self.store(&actor, self.cap(conn)).refused(&actor.id) {
+            if let Some(why) = self.store(conn, &actor).refused(&actor.id) {
                 return Reply::Response(rpc_error(id, protocol::error(code::INVALID_REQUEST, &why)));
             }
         }
@@ -494,7 +566,7 @@ impl Core {
             ("tools/call", _) => Ok(self.tools_call(era, params, conn, cancel)),
             ("resources/list", _) => {
                 let actor = self.actor(conn, params);
-                let store = self.store(&actor, self.cap(conn));
+                let store = self.store(conn, &actor);
                 let cx = self.read_cx(&store, &actor);
                 resources::list(&cx, params).map(|v| lists(v, resources::RESOURCES_TTL_MS)).map_err(|e| self.read_error(era, "", e))
             }
@@ -502,7 +574,7 @@ impl Core {
             ("resources/read", _) => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default();
                 let actor = self.actor(conn, params);
-                let store = self.store(&actor, self.cap(conn));
+                let store = self.store(conn, &actor);
                 let cx = self.read_cx(&store, &actor);
                 let out = resources::read(&cx, uri).map_err(|e| self.read_error(era, uri, e))?;
                 Ok(lists(out, resources::RESOURCES_TTL_MS))
@@ -571,7 +643,7 @@ impl Core {
         use crate::tools::Access;
         let writes = matches!(access, Access::Write | Access::Network);
         match &conn.principal {
-            Principal::Stdio if writes && !grant.write => READ_ONLY.to_string(),
+            Principal::Local(_) if writes && !grant.write => READ_ONLY.to_string(),
             Principal::Token(_) if writes && self.config.read_only => {
                 "This server was started with --read-only, so nothing can be changed through it. The person must restart `quire-cli serve` without --read-only to allow edits or suggestions."
                     .to_string()
@@ -595,8 +667,7 @@ impl Core {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         let args = params.get("arguments").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
         let actor = self.actor(conn, params);
-        let cap = self.cap(conn);
-        let store = self.store(&actor, cap);
+        let store = self.store(conn, &actor);
         let grant = self.grant(conn);
         let epoch = self.shared_index_folder.as_ref().map(|r| self.index.bound_to(r).unwrap_or(EPOCH_NEVER_BOUND));
         let cx = ToolCx::new(&self.vault, &self.index, &store, &actor, cancel, grant.write).with_epoch(epoch);
@@ -607,7 +678,10 @@ impl Core {
             input_responses: params.get("inputResponses"),
             request_state: params.get("requestState").and_then(Value::as_str),
             sealer: Some(&self.sealer),
-            chat: self.config.chat.clone(),
+            chat: match &conn.principal {
+                Principal::Local(session) => session.chat.clone(),
+                Principal::Token(_) => self.config.chat.clone(),
+            },
             allow_private_urls: self.config.allow_private_urls,
             method: "tools/call",
             state_dir: self.config.state_dir.as_deref(),

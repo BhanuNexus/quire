@@ -344,7 +344,7 @@ pub fn run_with(suite: &Suite, k: usize, semantic: Option<quire_app::index::Embe
     let sem = srv.index().semantic();
     let embedder = sem.as_deref().map_or_else(|| "none".to_string(), |s| s.embedder_name().to_string());
     let mut retrieved: Vec<Retrieved> = Vec::new();
-    let conn = Conn::stdio(srv.new_conn());
+    let conn = srv.local_conn();
     let (mut found, mut answerable, mut note_found) = (0usize, 0usize, 0usize);
     let (mut span_ok, mut cited) = (0usize, 0usize);
     let (mut abstain_right, mut abstained, mut should_abstain) = (0usize, 0usize, 0usize);

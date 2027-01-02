@@ -54,6 +54,10 @@ pub fn write_atomic_parts(path: &Path, parts: &[&[u8]], opts: Options) -> std::i
     Prepared::from_parts(path, parts, opts)?.place(path)
 }
 
+pub fn can_write_in(folder: &Path) -> bool {
+    tempfile::tempfile_in(folder).is_ok()
+}
+
 pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);

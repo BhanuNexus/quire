@@ -29,13 +29,21 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - A refresh can narrow the scopes, never widen them, and a token works only for the endpoint and the client it was issued to. [test] `oauth_tokens_are_bound_rotate_and_detect_replay`
 
 ## Who is calling (`server/caller.rs`)
-- There is one `AgentStore` per actor and cap, so one caller's grant never reaches another. [review only]
+- There is one `AgentStore` per actor and cap, and on this computer per session too, so one caller's grant, and what it read, never reaches another. [test] `a_reading_session_gains_nothing_from_a_writing_one_beside_it`, `what_a_session_read_still_counts_after_it_moves_to_another_server_and_only_for_it`
 - A stdio client without `--client` names itself. That name is fixed at its first request, so it can't get a new rate limit or another client's ledger by renaming itself, and its actor id ends in `?`, so it is never a verified client's id. [test] `an_unverified_client_keeps_its_first_name`
 - The handshake doesn't fix the name: a bare `server/discover` would make every later request `mcp:unknown?` and escape the `[clients]` entry of the name the client reports. [test] `a_bare_discover_does_not_fix_the_client_as_unknown`
 - Over stdio `ask` may use the person's AI provider without `--allow-write`: that provider is their own setting. Over HTTP it needs `notes:ask`. [review only]
 - A key with the prefix `acp:` or `mcp:` is used as it is: Quire starts an external agent's MCP server with `--client acp:<name>`, so its tool calls and file requests are one actor. [review only]
 - The note count in the handshake is of the notes that connection may see: the full count would tell how many are hidden. [test] `connection_info_does_not_count_hidden_notes`, `a_tag_limited_clients_handshake_counts_its_notes`
 - `CallExt::basic` and `instructions::approved` default to less access, never more: without a state folder nothing is approved. [test] `instructions_need_approval_on_this_device` (`CallExt`: [review only])
+
+## One server for the sessions on a vault (`shared/`)
+- A session's terms (may it write, its `--client` key) are its first line on the socket and never change. They are a claim, as the command's flags are: whoever can open the socket is the same user and could start `quire-cli mcp --allow-write` too. The folder that holds the socket is open to that user only. [test] `one_server_answers_at_a_meeting_point_and_leaves_once_it_is_empty`, `each_change_is_recorded_under_the_session_that_made_it`
+- The server runs with the rights of the session that started it. A session that can't write to the vault itself may be confined, so it gets its own server: it would gain writing from another's, or start one that can't write for the others. So does one that may fetch private addresses. A session confined only in its network can still have `capture` fetch a public page. [review only]
+- Sessions meet only with the same program file, vault, API keys, proxy and `QUIRE_` variables, as a server answers with its own environment. The name of the meeting point is a hash of these, and keys never cross the socket. [test] `one_server_answers_at_a_meeting_point_and_leaves_once_it_is_empty`
+- The server tells the relay what the session's next server must know (the name it first gave, what it read), before each answer. Without it, stopping the server would let an agent change its name, or write from an untrusted page as if it had not read it. [test] `a_session_keeps_the_name_it_first_gave_when_it_moves_to_another_server`, `what_a_session_read_still_counts_after_it_moves_to_another_server_and_only_for_it`
+- After a loss the relay repeats a read once, so one that stops every server can't go on for ever, and never a change: that is answered `outcome_unknown`. After three losses in a minute the session serves itself. [test] `a_question_that_stops_the_server_twice_is_given_up`, `a_read_is_answered_and_a_change_is_called_uncertain_when_the_server_stops_in_between`, `a_session_serves_itself_when_the_shared_server_keeps_stopping` (`apps/quire-cli/tests/shared_server.rs`)
+- Windows has no shared server: limiting a named pipe to one user needs `unsafe` code. [review only]
 
 ## Approval in the client (`mrtr.rs`)
 - It widens what a client may do, so a policy file turns it on only once the person approved that file on this device, and never for an unverified client. [review only]

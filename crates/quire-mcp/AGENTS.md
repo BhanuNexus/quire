@@ -56,6 +56,8 @@ Edition: both (P5). HTTP servers (`axum`, `tokio`) are allowed here by `deny.tom
   Canvas and link tools: `tools/canvas.rs`, `tools/links.rs`. Add the name to the order test in `tools/mod.rs`.
 - The server core: `server.rs` (messages and answers), `server/caller.rs` (who calls and what they may do),
   `server/freshness.rs` (the watcher, the index, the PDF pass).
+- The server that local sessions share: `shared/host.rs` (the server), `shared/relay.rs` (what `quire-cli mcp` runs), `shared/meeting.rs`
+  (where they meet). Settings of one session go in `LocalSession`, never in `ServerConfig`, which every session gets.
 - Set `Access` and the matching `Annotations` constant (`READ`, `WRITE`, `CREATE`, ...). Tell agents about it: `skills/quire/SKILL.md`,
   `docs/agents.md`, `instructions.rs`. The protocol and its eras: `protocol.rs`; HTTP, tokens and consent: `http/`, `tokens.rs`, `consent.rs`.
 
