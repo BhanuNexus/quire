@@ -334,6 +334,7 @@ pub(crate) mod samples {
                 score: 0.5,
                 sim: 0.4,
                 coverage: 0.8,
+                asked: [].into(),
             })
             .collect()
     }

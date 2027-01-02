@@ -71,6 +71,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Search:** a misspelled word (`kubrenetes`), another form of a word (`rotating` for "rotate") or a word split in two (`note book`) finds its note, in every search box and for agents. A question in plain words finds the notes with most of its rarer words instead of nothing.
 - **Search:** a note whose name, alias or heading is what you typed comes first, before notes that only repeat the word, and words found side by side count for more than the same words apart.
 - **Quick open:** when no note name has the letters you typed, the names with the nearest spelling are listed (`bugdet` finds Budget).
+- **Ask your notes:** the offline answer quotes the sentence that says what you asked, also when only its heading names the subject, before sentences that share a common word with the question. Notes in Chinese, Japanese and Thai can be quoted too.
 
 ## [0.14.0] - 2027-01-02
 
