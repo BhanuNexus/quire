@@ -64,6 +64,7 @@ if [[ -n "$engine" ]]; then
   files+=(quire-ai-engine.exe)
 fi
 
+export CARGO_PROFILE_RELEASE_LTO=fat
 cargo build --release --locked --target "$target" -p quire-desktop -p quire-cli ${features[@]+"${features[@]}"}
 
 cp "target/$target/release/quire.exe" "target/$target/release/quire-cli.exe" "$stage/"

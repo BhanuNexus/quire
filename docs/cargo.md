@@ -38,12 +38,16 @@ beside them in the root `Cargo.toml`.
 - `axum` has no default features: `tracing`, `tower-log`, `matched-path` and `original-uri` are unused.
 - egui's `monochrome_emoji_fonts` has the icons, the task dates (📅 ⏳) and ▸ ▾ in every edition.
 
+## Windows
+- `+crt-static` in `.cargo/config.toml` puts the C runtime into each program. A new Windows has no Visual C++ runtime, and without it
+  Quire would not start. [test] `packaging/windows/check-no-runtime-needed.sh`, which the release runs on every program
+
 ## Profiles
 Measurements: `docs/design/0.10-perf.md`. [test] The CI `perf` job checks the speed budgets with these settings, and
 `packaging/check-size.sh` the sizes.
 - `panic = "unwind"`: math, diagram and PDF rendering run other people's layout code on whatever was typed. quire-typeset catches its
   panics, so a bad formula shows an error and the app stays open.
-- Link-time optimization is `"thin"`, except for the Linux packages: `packaging/linux/package.sh` asks for `"fat"`, which makes the
+- Link-time optimization is `"thin"`, except for the Linux and Windows packages and the Flatpak, which ask for `"fat"`: it makes the
   installed program 12% smaller. The download stays the same size. It is not for macOS, as linking takes over 6 GB of memory and GitHub's
   Mac has 7, nor for everyday release builds, as it is much slower.
 - Dependencies are built for size (`"z"`), except those that draw, edit, search, decode, compare, hash, encrypt or run the AI
