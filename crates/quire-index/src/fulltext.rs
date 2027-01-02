@@ -193,8 +193,43 @@ impl DocId {
     }
 }
 
-/// One term's documents and their weighted term frequency.
-type Postings = HashMap<DocId, f32, FastHash>;
+/// One term's documents and their weighted term frequency, in id order.
+#[derive(Debug, Default)]
+struct Postings(Vec<(DocId, f32)>);
+
+impl Postings {
+    fn find(&self, id: DocId) -> Result<usize, usize> {
+        match self.0.last() {
+            Some((last, _)) if *last < id => Err(self.0.len()),
+            _ => self.0.binary_search_by_key(&id, |(d, _)| *d),
+        }
+    }
+
+    fn set(&mut self, id: DocId, tf: f32) {
+        match self.find(id) {
+            Ok(i) => self.0[i].1 = tf,
+            Err(i) => self.0.insert(i, (id, tf)),
+        }
+    }
+
+    fn remove(&mut self, id: DocId) {
+        if let Ok(i) = self.find(id) {
+            self.0.remove(i);
+        }
+    }
+
+    fn get(&self, id: DocId) -> Option<f32> {
+        self.find(id).ok().map(|i| self.0[i].1)
+    }
+
+    const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// Inverted index with BM25 ranking over interned terms and dense, stable
 /// document ids. IDF, N and the average length are computed when a query
@@ -286,12 +321,12 @@ impl FullText {
 
     /// The weighted frequency of a term in a document, if it has the term.
     pub fn weight(&self, term: TermId, doc: DocId) -> Option<f32> {
-        self.postings.get(term.index()).and_then(|p| p.get(&doc).copied())
+        self.postings.get(term.index()).and_then(|p| p.get(doc))
     }
 
     /// How many documents use `term`.
     pub fn doc_freq(&self, term: TermId) -> usize {
-        self.postings.get(term.index()).map_or(0, HashMap::len)
+        self.postings.get(term.index()).map_or(0, Postings::len)
     }
 
     /// How many documents are indexed.
@@ -347,7 +382,7 @@ impl FullText {
         };
         let mut terms = Vec::with_capacity(tf.len());
         for &(tid, f) in tf {
-            self.postings[tid.index()].insert(id, f);
+            self.postings[tid.index()].set(id, f);
             terms.push(tid);
         }
         self.doc_terms[id.index()] = terms;
@@ -362,7 +397,7 @@ impl FullText {
         self.total_len -= f64::from(std::mem::take(&mut self.doc_len[i]));
         for t in std::mem::take(&mut self.doc_terms[i]) {
             let p = &mut self.postings[t.index()];
-            p.remove(&id);
+            p.remove(id);
             if p.is_empty() {
                 // Give the memory back; the id stays until the next load.
                 *p = Postings::default();
@@ -391,7 +426,7 @@ impl FullText {
 
     /// How many documents of `stats` (all without one) use the posting list's term.
     fn doc_freq_in(postings: &Postings, stats: Option<&DocStats>) -> usize {
-        stats.map_or(postings.len(), |s| postings.keys().filter(|id| s.contains(**id)).count())
+        stats.map_or(postings.len(), |s| postings.0.iter().filter(|(id, _)| s.contains(*id)).count())
     }
 
     /// The inverse document frequency of `term` among the documents of
@@ -407,11 +442,9 @@ impl FullText {
     /// `buf`. Their count is the term's document frequency among them.
     fn members_of(postings: &Postings, stats: Option<&DocStats>, buf: &mut Vec<(DocId, f32)>) {
         buf.clear();
-        #[expect(clippy::iter_over_hash_type, reason = "each id gets one addition per term, so the order between ids changes no sum")]
-        for (&id, &tf) in postings {
-            if stats.is_none_or(|s| s.contains(id)) {
-                buf.push((id, tf));
-            }
+        match stats {
+            None => buf.extend_from_slice(&postings.0),
+            Some(s) => buf.extend(postings.0.iter().filter(|(id, _)| s.contains(*id))),
         }
     }
 
@@ -485,7 +518,7 @@ impl FullText {
         };
         for term in &q.exclude {
             if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| !p.contains_key(id));
+                out.retain(|(id, _)| p.find(*id).is_err());
             }
         }
         out
@@ -533,7 +566,7 @@ impl FullText {
             .collect();
         for term in &q.exclude {
             if let Some(p) = self.live(term) {
-                out.retain(|(id, _)| !p.contains_key(id));
+                out.retain(|(id, _)| p.find(*id).is_err());
             }
         }
         out
@@ -650,6 +683,29 @@ pub(crate) fn snippet(plain: &str, terms: &[String], width: usize) -> (String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postings_match_a_sorted_map() {
+        let mut p = Postings::default();
+        let mut want = std::collections::BTreeMap::new();
+        let mut x = 0x9e37_79b9_u64;
+        for step in 0..5_000_u32 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let id = DocId(u32::try_from(x % 300).expect("small"));
+            if x.is_multiple_of(3) {
+                p.remove(id);
+                want.remove(&id);
+            } else {
+                p.set(id, step as f32);
+                want.insert(id, step as f32);
+            }
+            assert_eq!(p.get(id), want.get(&id).copied());
+            assert_eq!(p.len(), want.len());
+        }
+        assert_eq!(p.0, want.into_iter().collect::<Vec<_>>());
+    }
 
     #[test]
     fn parses_queries() {
