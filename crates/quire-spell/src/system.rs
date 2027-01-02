@@ -1,39 +1,29 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Finding Hunspell dictionaries that are already installed on the system,
-//! and decoding their (sometimes legacy 8-bit) text.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::SpellError;
 
-/// Where a dictionary comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DictionarySource {
-    /// Compiled into Quire (see `crates/quire-spell/dictionaries`).
     Bundled,
-    /// A Hunspell `.aff` + `.dic` pair on disk.
     Files { aff: PathBuf, dic: PathBuf },
 }
 
-/// A dictionary the user can pick.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DictionaryInfo {
-    /// Language tag as Hunspell names it, e.g. `en_US`, `de_DE_frami`, `fr`.
     pub lang: String,
     pub source: DictionarySource,
 }
 
-/// Languages compiled into this crate.
 pub const BUNDLED_LANGUAGES: [&str; 2] = ["en_US", "en_GB"];
 
-/// The bundled dictionaries.
 pub fn bundled_dictionaries() -> Vec<DictionaryInfo> {
     BUNDLED_LANGUAGES.iter().map(|&lang| DictionaryInfo { lang: lang.to_owned(), source: DictionarySource::Bundled }).collect()
 }
 
-/// Bundled dictionaries first, then installed ones for other languages.
 pub fn available_dictionaries() -> Vec<DictionaryInfo> {
     let mut all = bundled_dictionaries();
     let bundled: HashSet<String> = all.iter().map(|d| normalize_lang(&d.lang)).collect();
@@ -41,10 +31,6 @@ pub fn available_dictionaries() -> Vec<DictionaryInfo> {
     all
 }
 
-/// Hunspell dictionaries installed on this machine, sorted by language.
-///
-/// Looks in `$DICPATH` and the usual system locations. Unreadable folders are
-/// skipped; an empty list just means none were found.
 pub fn system_dictionaries() -> Vec<DictionaryInfo> {
     let mut found = Vec::new();
     let mut seen_files = HashSet::new();
@@ -68,7 +54,6 @@ fn search_dirs() -> Vec<PathBuf> {
         }
         dirs.extend(["/Library/Spelling", "/opt/homebrew/share/hunspell", "/usr/local/share/hunspell"].map(PathBuf::from));
     } else if cfg!(windows) {
-        // LibreOffice ships each language as an extension folder holding an .aff/.dic pair.
         for var in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(root) = std::env::var_os(var) {
                 let extensions = PathBuf::from(root).join("LibreOffice").join("share").join("extensions");
@@ -100,7 +85,6 @@ fn scan_dir(dir: &Path, found: &mut Vec<DictionaryInfo>, seen_files: &mut HashSe
             continue;
         }
         let Some(lang) = aff.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
-        // Distributions symlink the same files under several names and folders.
         let canonical = std::fs::canonicalize(&dic).unwrap_or_else(|_| dic.clone());
         if !seen_files.insert(canonical) || !seen_langs.insert(lang.clone()) {
             continue;
@@ -109,19 +93,15 @@ fn scan_dir(dir: &Path, found: &mut Vec<DictionaryInfo>, seen_files: &mut HashSe
     }
 }
 
-/// `en-us`, `en_US` and `EN_us` all compare equal.
 pub(crate) fn normalize_lang(lang: &str) -> String {
     lang.trim().replace('-', "_").to_ascii_lowercase()
 }
 
-/// Reads a dictionary file as UTF-8 text, decoding Latin-1 / Latin-9 files
-/// (common in older distributions) according to the `.aff` `SET` line.
 pub(crate) fn read_dictionary_text(path: &Path, encoding: Encoding) -> Result<String, SpellError> {
     let bytes = std::fs::read(path).map_err(|source| SpellError::Io { path: path.to_owned(), source })?;
     decode(bytes, encoding).ok_or_else(|| SpellError::Encoding { path: path.to_owned() })
 }
 
-/// Text encodings we can read. Hunspell defaults to ISO-8859-1 when no `SET` is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Encoding {
     Utf8,
@@ -130,7 +110,6 @@ pub(crate) enum Encoding {
     Unsupported,
 }
 
-/// The encoding named by the `SET` line of raw `.aff` bytes.
 pub(crate) fn aff_encoding(aff: &[u8]) -> Encoding {
     for line in aff.split(|&b| b == b'\n') {
         let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
@@ -148,7 +127,6 @@ pub(crate) fn aff_encoding(aff: &[u8]) -> Encoding {
 }
 
 fn decode(bytes: Vec<u8>, encoding: Encoding) -> Option<String> {
-    // Many "Latin-1" files are really UTF-8 (or plain ASCII); trust valid UTF-8 first.
     let bytes = match String::from_utf8(bytes) {
         Ok(text) => return Some(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text)),
         Err(e) => e.into_bytes(),
@@ -160,7 +138,6 @@ fn decode(bytes: Vec<u8>, encoding: Encoding) -> Option<String> {
     }
 }
 
-/// ISO-8859-15 differs from Latin-1 in eight positions.
 fn latin9(b: u8) -> char {
     match b {
         0xA4 => '€',
@@ -175,7 +152,6 @@ fn latin9(b: u8) -> char {
     }
 }
 
-/// Rewrites the `SET` line to UTF-8 now that the text has been decoded.
 pub(crate) fn force_utf8_set(aff: &str) -> String {
     let mut out = String::with_capacity(aff.len());
     for line in aff.split_inclusive('\n') {

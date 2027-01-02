@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A small bounded cache of per-line results, so an editor can ask for the
-//! misspellings of every visible line on every frame.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -10,12 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::LineContext;
 
-/// Entries per generation; the cache holds at most twice this many lines.
 const GENERATION_SIZE: usize = 2048;
 
-/// Two-generation cache (an approximation of LRU): new results go into
-/// `current`; when it fills up it becomes `previous` and the old `previous`
-/// is dropped. Hits in `previous` are promoted.
 #[derive(Debug, Default)]
 pub(crate) struct LineCache {
     inner: Mutex<Inner>,
@@ -24,7 +18,6 @@ pub(crate) struct LineCache {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// Bumped whenever cached results become stale (word lists changed).
     epoch: u64,
     current: HashMap<u64, Entry>,
     previous: HashMap<u64, Entry>,
@@ -47,7 +40,6 @@ impl LineCache {
         self.hasher.hash_one((line, before))
     }
 
-    /// Cached ranges and the context after `line`, if present.
     pub(crate) fn get(&self, line: &str, before: LineContext) -> Option<(Vec<Range<usize>>, LineContext)> {
         let key = self.key(line, before);
         let mut inner = self.lock();
@@ -61,8 +53,6 @@ impl LineCache {
         Some(hit)
     }
 
-    /// The current epoch; pass it back to [`insert`](Self::insert) so results
-    /// computed before an invalidation are not stored.
     pub(crate) fn epoch(&self) -> u64 {
         self.lock().epoch
     }
@@ -118,7 +108,6 @@ mod tests {
         assert!(cache.get(&last, other).is_none(), "the context is part of the key");
         cache.clear();
         assert!(cache.get(&last, ctx).is_none());
-        // A result computed before the clear is not stored.
         cache.insert("stale", ctx, ctx, vec![], epoch);
         assert!(cache.get("stale", ctx).is_none());
     }
