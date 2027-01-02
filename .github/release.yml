@@ -1,4 +1,3 @@
-# Categories for auto-generated release notes, by PR label.
 changelog:
   exclude:
     labels: ["skip-changelog"]

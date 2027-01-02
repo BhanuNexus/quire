@@ -80,3 +80,18 @@ Releasing step by step: `RELEASING.md`. Design notes: `docs/design/0.14-health-c
   `docs/formats/model-catalog.md`, and review and commit the reference record with its pin. The reference machine is the 4-core
   `ubuntu-latest` of a public repository (a private one has 2). The bf16 reference needs 10 GB for 4B and 24 GB for 9B, more than
   that runner has. URLs must name a 40-hex commit, as a branch could change under the record.
+
+## Dependabot and the config files
+- `dependabot.yml`: heavy families get their own group, so that one breaking change doesn't hold up the small updates; the limit of 10
+  leaves room beside them (security updates have their own). `vello*` and `skrifa` follow epaint. CodeQL's `init` and `analyze` must
+  run one version. `tokenizers` 1 waits for candle, or the AI engine has two copies. Other ignores: `docs/dependency-ignores.md`.
+  A pip bump is done in `packaging/flatpak/pin-requirements.py`, which writes the hashes.
+- `.config/nextest.toml`: no retries, as a retry hides a flaky test; a hung test ends at 5 minutes, not with the job.
+- `.cargo/mutants.toml`: skips what is not logic: fixtures, `Debug` and `Display` text, and `deep_yaml`, which only checks stack
+  depth and is slow. The `wikilink_at` mutant changes nothing: `\n` and the `]` of `]]` are never the same byte.
+- `clippy.toml`: the only one, as a crate's own would replace it, not add to it (rust-clippy #7353). Each `reason` is printed under
+  the error, so it says what to use. `".."` in `doc-valid-idents` keeps clippy's defaults. Exceptions: `docs/design/0.14-health-base.md`.
+- `deny.toml`: every allowed licence must be compatible with AGPL-3.0-or-later. `wrappers` are the only direct parents allowed.
+- `_typos.toml`: skips text that is not prose (word stems, key sequences, fuzz bytes, other languages) and misspellings on purpose.
+  `ket` and `braket` are LaTeX, `arange` is candle's, `flate` is the crate `flate2`, `fo` and `ba` are Whisper's language codes.
+- `rust-toolchain.toml` may be newer than `rust-version` in `Cargo.toml`, which the Flatpak SDK holds down (`RELEASING.md`).

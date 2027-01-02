@@ -1,6 +1,3 @@
-# Pinned so every machine and CI build with the same compiler and clippy.
-# It can be newer than `rust-version` in Cargo.toml (the oldest Rust that builds
-# Quire, held down by the Flatpak SDK). Bump it, and fix any new lints, together with CI.
 [toolchain]
 channel = "1.101.0"
 components = ["rustfmt", "clippy"]

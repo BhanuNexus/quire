@@ -1,11 +1,3 @@
-# Coverage-guided fuzzing (cargo-fuzz / libFuzzer) of the parsers that read bytes
-# another device or server can send. See fuzz/README.md; weekly in
-# .github/workflows/fuzz.yml.
-#
-# A separate workspace on purpose: `cargo ... --workspace`, `cargo deny`, the
-# layering check and the release never see this crate, and the project stays
-# stable-only (running a target needs a nightly compiler for libFuzzer's
-# sanitizer flags; `cargo check` on stable is enough to keep it compiling).
 [package]
 name = "quire-fuzz"
 version = "0.0.0"
