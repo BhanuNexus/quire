@@ -73,7 +73,6 @@ pub struct ReviewEvent {
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<Rating>,
-    #[serde(default)]
     pub elapsed_days: f64,
     pub device: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,7 +371,7 @@ not json"#;
     }
 
     #[test]
-    fn a_0_13_review_log_schedules_the_same() {
+    fn a_review_log_of_two_devices_schedules_as_recorded() {
         let phone = r#"{"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1767225600000,"rating":3,"elapsed_days":0.0,"device":"d_phone"}
 {"v":1,"card":"k_3f2a","note":"Biology/Cells.md","at":1767484800000,"rating":3,"elapsed_days":3.0,"device":"d_phone"}
 {"v":1,"card":"k_77c1","note":"Biology/Cells.md","at":1767484800000,"rating":1,"elapsed_days":0.0,"device":"d_phone"}
@@ -386,12 +385,12 @@ not json"#;
         let mut got: Vec<_> =
             state.iter().map(|(k, s)| (k.clone(), s.memory.stability, s.memory.difficulty, s.due, s.reviews, s.lapses)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
-        let computed_by_0_13_3 = [
+        let recorded = [
             ("cell-wall", 10.811_505_094_558_683, 7.380_074_263_507_19, 1_770_163_200_000, 4, 1),
             ("k_77c1", 7.581_581_696_786_107, 6.772_365_417_380_021, 1_773_100_800_000, 4, 0),
         ];
-        assert_eq!(got.len(), computed_by_0_13_3.len());
-        for (g, w) in got.iter().zip(computed_by_0_13_3) {
+        assert_eq!(got.len(), recorded.len());
+        for (g, w) in got.iter().zip(recorded) {
             assert_eq!((g.0.as_str(), g.3, g.4, g.5), (w.0, w.3, w.4, w.5));
             assert!((g.1 - w.1).abs() <= 1e-9 * w.1 && (g.2 - w.2).abs() <= 1e-9 * w.2, "{g:?} vs {w:?}");
         }

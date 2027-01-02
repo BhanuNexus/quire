@@ -43,7 +43,6 @@ pub struct TextLine {
 pub struct PageText {
     pub chars: Vec<(char, Quad)>,
     pub lines: Vec<TextLine>,
-    #[serde(default)]
     pub image_only: bool,
 }
 

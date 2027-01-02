@@ -37,13 +37,10 @@ pub struct Claim {
     pub id: String,
     pub text: String,
     pub span: (usize, usize),
-    #[serde(default)]
     pub subject: String,
-    #[serde(default)]
     pub polarity: Polarity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
-    #[serde(default)]
     pub kind: ClaimKind,
 }
 
