@@ -1,6 +1,5 @@
 [workspace]
 resolver = "3"
-# fuzz/ is its own workspace (cargo-fuzz, nightly only): keep it out of every --workspace command.
 exclude = ["fuzz"]
 members = [
     "crates/quire-base",
@@ -32,18 +31,12 @@ members = [
 [workspace.package]
 version = "0.14.0"
 edition = "2024"
-# The oldest Rust that builds Quire. It can be older than rust-toolchain.toml: the
-# Flatpak is built with the Rust of the SDK extension (1.100.1 for 26.08), and a
-# newer minimum than that stops the release build.
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/BhanuNexus/quire"
-# Not on crates.io (yet); the crates ship together as the Quire app.
 publish = false
 
 [workspace.dependencies]
-# The bottom crate: shared helpers (atomic writes, random bytes, path rules,
-# encodings, the HTTP client builder behind `net`). No workspace dependencies.
 quire-base = { path = "crates/quire-base" }
 quire-text = { path = "crates/quire-text" }
 quire-markdown = { path = "crates/quire-markdown" }
@@ -58,23 +51,18 @@ quire-typeset = { path = "crates/quire-typeset" }
 quire-agent = { path = "crates/quire-agent" }
 quire-plan = { path = "crates/quire-plan" }
 quire-canvas = { path = "crates/quire-canvas" }
-# `text` (both editions) is on by default; `render` comes with the full edition.
 quire-pdf = { path = "crates/quire-pdf" }
-# Consumers add `features = ["client"]`; the engine sidecar uses the protocol only.
 quire-ai = { path = "crates/quire-ai", default-features = false }
 quire-mcp = { path = "crates/quire-mcp" }
 quire-assistant = { path = "crates/quire-assistant" }
-# 0.10: the web app of `quire-cli serve`.
 quire-web = { path = "crates/quire-web" }
 
 ropey = "1.6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-# 0.10.1: note HTML is cleaned to an allow-list for the web app and published sites.
 ammonia = "4.2"
 nucleo-matcher = "0.3"
 notify = "9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# 0.14: dates and times (chrono is kept only as the oracle of `quire-base`'s format tests and through `rrule`, a test oracle too).
 jiff = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -88,8 +76,6 @@ similar = "3"
 ureq = { version = "3", features = ["json", "platform-verifier"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "glow", "x11", "wayland", "persistence"] }
 egui = "0.38"
-# "Copy as HTML": the system clipboard with HTML and a plain-text fallback.
-# Already in the tree through egui-winit (eframe's "clipboard"), same version.
 arboard = { version = "3.7", default-features = false }
 egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
 rfd = "0.18"
@@ -101,8 +87,6 @@ global-hotkey = "0.11"
 resvg = { version = "0.47", default-features = false, features = ["text"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# Typesetting (quire-typeset): Typst as a library, LaTeX math via MiTeX,
-# Mermaid diagrams in pure Rust.
 typst = "0.15"
 typst-layout = "0.15"
 typst-svg = "0.15"
@@ -110,13 +94,9 @@ typst-pdf = "0.15"
 mitex = "0.2"
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 
-# Added for 0.9 (docs/design/0.9.md §5). Listed here once so workstreams never
-# edit this file; a crate depends on one only when it uses it.
 sha2 = "0.11"
 getrandom = "0.4"
 base64 = "0.23"
-# 0.10 perf: without the `tracing`, `tower-log`, `matched-path` and
-# `original-uri` defaults, which nothing here uses.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "form"] }
 tokio = { version = "1.54.1", default-features = false }
 toml_edit = "0.25"
@@ -124,40 +104,25 @@ unicode-normalization = "0.1.26"
 strsim = "0.11.1"
 dom_smoothie = "0.20.0"
 htmd = "0.8.1"
-# The tokenizer of the parser htmd and dom_smoothie use (web capture's cost guard).
 html5ever = "0.40.1"
 encoding_rs = "0.8.44"
 yaml-rust2 = "0.13.0"
 notify-rust = "4.18.2"
-# Typst 0.15 links hayro 0.7 (and resvg/usvg 0.47), so Quire stays on the same
-# versions: one copy of each in the tree. Move all of them together when Typst does.
 hayro = "0.7"
 hayro-interpret = "0.7"
-# The geometry types of hayro-interpret's `Device` trait (quire-pdf).
 kurbo = "0.13"
 biblatex = "0.12.0"
 half = "2.7.1"
-# Engine sidecar only (apps/quire-ai-engine); the WS-D spike decides whether they are used.
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
-# candle-core 0.11 links tokenizers 0.23, so the engine stays on it: 1.0 beside it is two
-# copies, and 1.0 pulls in benchmark crates. Move both together when candle does.
 tokenizers = { version = "0.23.2", default-features = false }
 ocrs = "0.14"
-# ocrs 0.14 is built on rten 0.28; keep the two on one version (one copy, and ocrs takes rten::Model).
 rten = "0.28"
-# Encryption of sync data (quire-sync) and of MCP request states (quire-mcp).
 chacha20poly1305 = "0.11"
-# The `Stream` trait for MCP event streams (already in the tree through axum).
 futures-core = { version = "0.3", default-features = false }
-# 0.10 voice notes: microphone capture in the desktop app (full edition;
-# links the system ALSA library on Linux).
 cpal = { version = "0.18.2", default-features = false }
-# 0.11 editor: background index threads run at the lowest priority (a safe
-# API over setpriority, pthread_setschedparam and SetThreadPriority).
 thread-priority = "3.1"
-# Dev-dependencies only (test oracles and interop clients).
 rrule = "0.14.0"
 fsrs = "7.0.0"
 
@@ -176,13 +141,10 @@ unused_import_braces = "warn"
 non_ascii_idents = "forbid"
 
 [workspace.lints.clippy]
-# Groups: everything correctness/style/perf, plus the stricter pedantic and
-# nursery sets. CI runs with -D warnings, so all of these are hard errors.
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
-# Hand-picked restriction lints.
 unwrap_used = "warn"                      # use `expect("why it can't fail")` or handle it (tests are exempt, see clippy.toml)
 dbg_macro = "warn"
 todo = "warn"
@@ -218,7 +180,6 @@ non_zero_suggestions = "warn"
 unneeded_field_pattern = "warn"
 pub_without_shorthand = "warn"
 
-# Deliberately off, with reasons:
 must_use_candidate = "allow"         # would add #[must_use] to ~200 internal fns; we use it where ignoring a result is a real bug
 missing_errors_doc = "allow"         # internal crates, not published; errors are typed and self-describing
 missing_panics_doc = "allow"         # same; remaining expects carry their reason inline
@@ -243,25 +204,12 @@ suspicious_operation_groupings = "allow" # nursery; flags correct range/selectio
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-# Unwind, not abort: math, diagram and PDF rendering run third-party layout
-# code on whatever the user typed, and catch its panics (quire-typeset) so a
-# bad formula shows an error instead of closing the app.
 panic = "unwind"
 strip = true
 
-# Size (0.10, docs/design/0.10-perf.md): dependencies are optimized for size
-# ("z"), except those on a hot path (drawing frames, editing, search, PDF
-# pages, images, diffs, hashing and encryption, and the AI engine's
-# inference), which stay at full speed. Our own crates stay at opt-level 3,
-# except the ones off the hot path below ("s"). The CI `perf` job checks
-# the speed budgets with these settings (`[profile.perf]` inherits them).
 [profile.release.package."*"]
 opt-level = "z"
 
-# Our crates off the hot path: MCP and agents (their §9 budgets are checked
-# by the perf job), importers, the web app, sync, the assistant and AI
-# client, planning, the typesetter's glue. "z" since 0.13.1 (was "s"):
-# they run once per action, and the perf job's MCP budgets hold.
 [profile.release.package.quire-mcp]
 opt-level = "z"
 [profile.release.package.quire-agent]
@@ -280,18 +228,9 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.quire-typeset]
 opt-level = "z"
-# The two binaries say `strip = true` again: when a binary's package has a
-# `[profile.release.package.X]` override that doesn't set `strip`, Cargo
-# (1.97) links it with `-C strip=debuginfo`, not the `strip = true` above.
-# The symbol tables were then 16 MiB of the Lite binary, and 0.10.1's
-# release build failed the size budget at 57 MiB (docs/design/0.10-perf.md
-# §2). `packaging/check-size.sh` now also fails on an unstripped binary.
 [profile.release.package.quire-cli]
 opt-level = "s"
 strip = true
-# The app's state and its UI: what a frame runs is mostly egui and the
-# editor crates (quire-text, quire-markdown, quire-index), which stay at 3;
-# the typing and canvas budgets are checked by the perf job.
 [profile.release.package.quire-app]
 opt-level = "s"
 [profile.release.package.quire-desktop]
@@ -404,7 +343,6 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.blake2]
 opt-level = 3
-# The on-device AI engine (apps/quire-ai-engine): inference at full speed.
 [profile.release.package.candle-core]
 opt-level = 3
 [profile.release.package.candle-nn]
@@ -468,15 +406,11 @@ opt-level = 3
 [profile.release.package.safetensors]
 opt-level = 3
 
-# The CI `perf` job (design §9 speed budgets, docs/design/0.10-perf.md):
-# release code generation without LTO, so it builds in minutes. Release
-# builds are a little faster still, so budgets met here are met there.
 [profile.perf]
 inherits = "release"
 lto = false
 codegen-units = 16
 strip = false
-# The release overrides strip these two; keep their symbols for profiling.
 [profile.perf.package.quire-cli]
 strip = false
 [profile.perf.package.quire-desktop]
@@ -484,6 +418,4 @@ strip = false
 
 [profile.dev.package."*"]
 opt-level = 2
-# No debug info for dependencies: Typst alone made every test binary ~1 GB.
-# Our own crates keep full debug info.
 debug = false
