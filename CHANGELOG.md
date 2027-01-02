@@ -10,6 +10,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Link previews:** rest the pointer on a link to another note to see how that note, or the linked section, begins.
 - Save the page you are reading, or the part you selected, from Chrome, Edge, Brave, Vivaldi or Firefox with the Quire browser extension. Turn it on in Settings → Connections; pages you are signed in to work too.
 - Links such as `quire://note/Plan.md` in other apps open that note in Quire (Linux and Windows), and "Copy link for other apps" makes one. A link can only show a note or a search, never change anything.
+- **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
 
 ### Security
 - **Agents:** what an agent writes within 12 hours of reading an untrusted note (a captured page, an import) is now marked untrusted as well, so a claim copied into the wiki reaches the next agent as data, not as fact. Old versions and comparisons of an untrusted note are marked the same way.
