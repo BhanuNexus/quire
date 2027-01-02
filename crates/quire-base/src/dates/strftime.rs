@@ -1,65 +1,42 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! strftime patterns, written exactly as chrono 0.4 (without locales) wrote them.
-//!
-//! People type these patterns into templates (`{{date:%A %-d %B}}`) and
-//! periodic-note settings, so the text they give must not change when the
-//! date library does. This is a port of chrono's `StrftimeItems` and
-//! `DelayedFormat` driven by jiff values; `tests/chrono_oracle.rs` checks it
-//! against chrono over a grid of patterns, dates, times and offsets
-//! (`docs/design/0.14-jiff.md` §3).
 
 use std::fmt::Write as _;
 
 use jiff::civil::{Date, DateTime, Time, Weekday};
 
-/// What a pattern is applied to: a date, a time, or both, with or without
-/// an offset (chrono's `NaiveDate`, `NaiveTime`, `NaiveDateTime`,
-/// `DateTime<FixedOffset>`, `DateTime<Utc>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
     pub date: Option<Date>,
     pub time: Option<Time>,
-    /// Seconds east of UTC, and whether to name the zone `UTC` (for `%Z`)
-    /// rather than by the offset (`+01:00`).
     pub offset: Option<(i32, bool)>,
 }
 
 impl Moment {
-    /// A date alone (`%H` and the zone can't be written).
     pub const fn date(d: Date) -> Self {
         Self { date: Some(d), time: None, offset: None }
     }
 
-    /// A time alone.
     pub const fn time(t: Time) -> Self {
         Self { date: None, time: Some(t), offset: None }
     }
 
-    /// A date and time with no zone (`%z` can't be written).
     pub fn naive(dt: DateTime) -> Self {
         Self { date: Some(dt.date()), time: Some(dt.time()), offset: None }
     }
 
-    /// A local date and time at `offset_seconds` east of UTC; `%Z` is the
-    /// offset (`+01:00`), as chrono wrote it for `Local` and `FixedOffset`.
     pub fn at_offset(dt: DateTime, offset_seconds: i32) -> Self {
         Self { date: Some(dt.date()), time: Some(dt.time()), offset: Some((offset_seconds, false)) }
     }
 
-    /// A date and time in UTC; `%Z` is `UTC`.
     pub fn utc(dt: DateTime) -> Self {
         Self { date: Some(dt.date()), time: Some(dt.time()), offset: Some((0, true)) }
     }
 }
 
-/// Why a pattern gave no text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatError {
-    /// The pattern itself is not one (an unknown `%x`, a `%` at the end).
     BadPattern,
-    /// The pattern asks for what the value doesn't have (`%H` of a date,
-    /// `%z` without a zone), or can't be written (`%#z`).
     Unwritable,
 }
 
@@ -103,7 +80,6 @@ pub(super) enum Fixed {
     LongWeekdayName,
     LowerAmPm,
     UpperAmPm,
-    /// `%.f`
     Nanosecond,
     Nanosecond3,
     Nanosecond6,
@@ -116,7 +92,6 @@ pub(super) enum Fixed {
     TimezoneOffsetColon,
     TimezoneOffsetDoubleColon,
     TimezoneOffsetTripleColon,
-    /// `%#z`: chrono parses it but has no way to write it.
     TimezoneOffsetPermissive,
     Rfc3339,
 }
@@ -168,15 +143,11 @@ const T_FMT_AMPM: &[Item<'static>] = &[
     Item::Fixed(Fixed::UpperAmPm),
 ];
 
-/// The items of `pattern`, as chrono's `StrftimeItems` reads it; `Err` where
-/// chrono gives `Item::Error`.
 pub(super) fn items(pattern: &str) -> Result<Vec<Item<'_>>, FormatError> {
     let mut out = Vec::new();
     let mut rest = pattern;
     while let Some(c) = rest.chars().next() {
         if c.is_whitespace() {
-            // A run of spaces: written as it is, and matches any run of
-            // spaces (or none) when parsing.
             let end = rest.find(|c: char| !c.is_whitespace()).unwrap_or(rest.len());
             out.push(Item::Space(&rest[..end]));
             rest = &rest[end..];
@@ -217,7 +188,6 @@ pub(super) fn items(pattern: &str) -> Result<Vec<Item<'_>>, FormatError> {
             _ => None,
         };
         if let Some(several) = several {
-            // A padding flag is only for one number.
             if pad.is_some() {
                 return Err(FormatError::BadPattern);
             }
@@ -309,18 +279,10 @@ pub(super) fn items(pattern: &str) -> Result<Vec<Item<'_>>, FormatError> {
     Ok(out)
 }
 
-/// Whether `pattern` is one chrono accepted (templates and periodic-note
-/// settings check this before using a pattern).
 pub fn is_valid(pattern: &str) -> bool {
     items(pattern).is_ok()
 }
 
-/// `m` written with `pattern`, as chrono 0.4 wrote it.
-///
-/// # Errors
-/// [`FormatError::BadPattern`] where chrono's items had an error;
-/// [`FormatError::Unwritable`] where chrono's `write_to` failed (its
-/// `to_string` panicked there: `%#z`, `%H` of a date, `%z` without a zone).
 pub fn format(pattern: &str, m: &Moment) -> Result<String, FormatError> {
     let mut out = String::with_capacity(pattern.len() + 16);
     for item in items(pattern)? {
@@ -334,13 +296,10 @@ pub fn format(pattern: &str, m: &Moment) -> Result<String, FormatError> {
     Ok(out)
 }
 
-/// [`format()`] for a pattern known to be good and to fit the value (the
-/// patterns written in Quire's code): the text, or empty if not.
 pub fn fmt(pattern: &str, m: &Moment) -> String {
     format(pattern, m).unwrap_or_default()
 }
 
-/// Append `s`; for arms that answer `Option<()>`.
 #[expect(clippy::unnecessary_wraps, reason = "every arm of `fixed` answers an Option")]
 fn put(out: &mut String, s: &str) -> Option<()> {
     out.push_str(s);
@@ -348,7 +307,6 @@ fn put(out: &mut String, s: &str) -> Option<()> {
 }
 
 fn two(out: &mut String, v: i64, pad: Pad) -> Option<()> {
-    // chrono casts to u8 first.
     let v = u8::try_from(v.rem_euclid(256)).ok()?;
     let ones = char::from(b'0' + v % 10);
     match (v / 10, pad) {
@@ -388,17 +346,14 @@ fn year(out: &mut String, y: i64, pad: Pad) -> Option<()> {
     }
 }
 
-/// Monday 0 .. Sunday 6.
 fn from_monday(w: Weekday) -> i64 {
     i64::from(w.to_monday_zero_offset())
 }
 
-/// Sunday 0 .. Saturday 6.
 fn from_sunday(w: Weekday) -> i64 {
     i64::from(w.to_sunday_zero_offset())
 }
 
-/// chrono's `weeks_from`: the week of the year, weeks starting on `start`.
 fn weeks_from(d: Date, start_monday: bool) -> i64 {
     let days_since = if start_monday { from_monday(d.weekday()) } else { from_sunday(d.weekday()) };
     (i64::from(d.day_of_year()) - days_since + 6) / 7
@@ -438,7 +393,6 @@ fn numeric(out: &mut String, m: &Moment, n: Num, pad: Pad) -> Option<()> {
         (Second, _, Some(t)) => two(out, i64::from(t.second()), pad),
         (Nanosecond, _, Some(t)) => write_n(out, 9, i64::from(t.subsec_nanosecond()), pad, false),
         (Timestamp, Some(d), Some(t)) => {
-            // Whole seconds of the wall clock (a fraction never rounds toward 1970).
             let utc = days_from_civil(d) * 86_400 + i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second());
             let off = m.offset.map_or(0, |(o, _)| i64::from(o));
             write_n(out, 9, utc - off, pad, false)
@@ -447,7 +401,6 @@ fn numeric(out: &mut String, m: &Moment, n: Num, pad: Pad) -> Option<()> {
     }
 }
 
-/// Days from 1970-01-01 to `d` (proleptic Gregorian, any year jiff has).
 pub(super) fn days_from_civil(d: Date) -> i64 {
     let (m, day) = (i64::from(d.month()), i64::from(d.day()));
     let y = i64::from(d.year()) - i64::from(m <= 2);
@@ -464,12 +417,10 @@ const LONG_MONTHS: [&str; 12] =
 const SHORT_WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LONG_WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/// Short English month name, January = 1.
 pub fn short_month(month: i8) -> &'static str {
     SHORT_MONTHS[usize::try_from(month - 1).unwrap_or(0) % 12]
 }
 
-/// Short English weekday name.
 pub fn short_weekday(w: Weekday) -> &'static str {
     SHORT_WEEKDAYS[usize::try_from(w.to_sunday_zero_offset()).unwrap_or(0) % 7]
 }
@@ -482,7 +433,6 @@ fn weekday_index(d: Date) -> usize {
     usize::try_from(d.weekday().to_sunday_zero_offset()).unwrap_or(0) % 7
 }
 
-/// chrono's offset writer: `colons`, and the precision (0 hours, 1 minutes, 2 seconds).
 fn offset(out: &mut String, off: i32, colons: bool, precision: u8) -> Option<()> {
     let sign = if off < 0 { '-' } else { '+' };
     let off = i64::from(off).abs();
@@ -511,7 +461,6 @@ fn offset(out: &mut String, off: i32, colons: bool, precision: u8) -> Option<()>
     Some(())
 }
 
-/// chrono's `Display` of a `FixedOffset`: `+01:00`, `+05:30:15`.
 pub fn offset_name(off: i32) -> String {
     let sign = if off < 0 { '-' } else { '+' };
     let o = off.unsigned_abs();
@@ -569,7 +518,6 @@ fn fixed(out: &mut String, m: &Moment, f: Fixed) -> Option<()> {
     }
 }
 
-/// `.123`, `.123456` or `.123456789`: the shortest of the three that is exact.
 fn auto_si(out: &mut String, nano: i64) -> Option<()> {
     if nano % 1_000_000 == 0 {
         write!(out, ".{:03}", nano / 1_000_000)
@@ -581,7 +529,6 @@ fn auto_si(out: &mut String, nano: i64) -> Option<()> {
     .ok()
 }
 
-/// RFC 2822 as chrono's `to_rfc2822` wrote it: `Tue, 1 Jul 2003 10:52:37 +0200`.
 pub fn rfc2822(dt: DateTime, offset_seconds: i32) -> Option<String> {
     let d = dt.date();
     let y = i64::from(d.year());

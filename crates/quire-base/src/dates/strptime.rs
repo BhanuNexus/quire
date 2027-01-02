@@ -1,25 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reading text back with a strftime pattern, as chrono 0.4's
-//! `parse_from_str` did: padding-agnostic numbers (`2026-1-5` reads with
-//! `%Y-%m-%d`), spaces in the pattern match any run of spaces or none,
-//! names in any letter case, and every field given must agree with the
-//! date found. A port of chrono's `parse_internal` and `Parsed`, checked
-//! against chrono by `tests/chrono_oracle.rs`.
 
 use jiff::civil::{Date, DateTime, Time, Weekday};
 
 use super::strftime::{Fixed, FormatError, Item, Num, items};
 
-/// Why text didn't read as a date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseError {
     BadPattern,
-    /// The text doesn't match the pattern, or has text left over.
     Invalid,
-    /// A field is out of range, or two fields disagree.
     Impossible,
-    /// The pattern doesn't give enough to make the value (no day, no minute).
     NotEnough,
 }
 
@@ -143,7 +133,6 @@ impl Parsed {
     }
 }
 
-/// Up to `max` digits (at least `min`): chrono's `scan::number`.
 fn number(s: &str, min: usize, max: usize) -> R<(&str, i64)> {
     let b = s.as_bytes();
     if b.len() < min {
@@ -214,8 +203,6 @@ fn weekday(s: &str, long: bool) -> R<(&str, Weekday)> {
     Ok((s, *w))
 }
 
-/// chrono's `scan::timezone_offset` with `colon_or_space` between hours
-/// and minutes: `+01:00`, `+0100`, `-05 30`, `Z` when `zulu`.
 fn offset(s: &str, zulu: bool, missing_minutes: bool) -> R<(&str, i64)> {
     if zulu && matches!(s.as_bytes().first(), Some(b'Z' | b'z')) {
         return Ok((&s[1..], 0));
@@ -469,8 +456,6 @@ impl Parsed {
         Ok(d)
     }
 
-    /// The time; a leap second (`:60`) reads as the last nanosecond of
-    /// second 59 (jiff has no leap seconds; chrono kept it).
     fn to_time(&self) -> R<Time> {
         let div = self.hour_div_12.ok_or(ParseError::NotEnough)?;
         let m = self.hour_mod_12.ok_or(ParseError::NotEnough)?;
@@ -535,43 +520,24 @@ fn utc_seconds(dt: DateTime) -> R<i64> {
     Ok(dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).map_err(|_| ParseError::Impossible)?.timestamp().as_second())
 }
 
-/// `s` read with `pattern` as a date (chrono's `NaiveDate::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid date.
 pub fn parse_date(s: &str, pattern: &str) -> R<Date> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_date()
 }
 
-/// `s` read with `pattern` as a time of day (chrono's `NaiveTime::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid time.
 pub fn parse_time_of_day(s: &str, pattern: &str) -> R<Time> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_time()
 }
 
-/// `s` read with `pattern` as a date and time with no zone (chrono's
-/// `NaiveDateTime::parse_from_str`).
-///
-/// # Errors
-/// When `s` doesn't match `pattern` or gives no valid date and time.
 pub fn parse_datetime(s: &str, pattern: &str) -> R<DateTime> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
     p.to_datetime(0)
 }
 
-/// `s` read with `pattern` as a date and time with its offset in seconds
-/// east of UTC (chrono's `DateTime::<FixedOffset>::parse_from_str`; a Unix
-/// timestamp alone means UTC).
-///
-/// # Errors
-/// When `s` doesn't match `pattern`, gives no valid date and time, or no offset.
 pub fn parse_with_offset(s: &str, pattern: &str) -> R<(DateTime, i32)> {
     let mut p = Parsed::default();
     parse_into(&mut p, s, pattern)?;
@@ -587,14 +553,6 @@ pub fn parse_with_offset(s: &str, pattern: &str) -> R<(DateTime, i32)> {
     Ok((p.to_datetime(off)?, off32))
 }
 
-/// RFC 3339 as chrono's `parse_from_rfc3339` read it.
-///
-/// `T`, `t` or a space between date and time, any number of fraction
-/// digits, `Z`/`z` or `±hh:mm`. The date and time as written, and the
-/// offset in seconds east of UTC.
-///
-/// # Errors
-/// When `s` is not RFC 3339.
 pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
     let b = s.as_bytes();
     if b.len() < 19 {
@@ -625,7 +583,6 @@ pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
     let n = |v: i64| i8::try_from(v).map_err(|_| ParseError::Impossible);
     let time = Time::new(n(hour)?, n(min)?, n(sec)?, i32::try_from(nano).map_err(|_| ParseError::Impossible)?)
         .map_err(|_| ParseError::Impossible)?;
-    // The offset: `Z`, or `±hh:mm` with exactly one colon.
     let off = if matches!(rest.as_bytes().first(), Some(b'Z' | b'z')) {
         rest = &rest[1..];
         0
@@ -659,20 +616,11 @@ pub fn parse_rfc3339(s: &str) -> R<(DateTime, i32)> {
     Ok((date.to_datetime(time), off))
 }
 
-/// At least one space, then the rest.
 fn space(s: &str) -> R<&str> {
     let t = s.trim_start();
     if t.len() < s.len() { Ok(t) } else { Err(ParseError::Invalid) }
 }
 
-/// An HTTP `Date` header (RFC 2822 / RFC 7231), as a UTC date and time.
-///
-/// `Tue, 1 Jul 2003 10:52:37 +0200` or `Sun, 06 Nov 1994 08:49:37 GMT`, as
-/// chrono's `parse_from_rfc2822` read it (no comments, two-digit years
-/// 2000-2049 and 1950-1999).
-///
-/// # Errors
-/// When `s` is not such a date.
 pub fn parse_rfc2822(s: &str) -> R<DateTime> {
     let mut s = s.trim_start();
     let weekday_given = if let Ok((r, w)) = weekday(s, false) {
@@ -704,7 +652,6 @@ pub fn parse_rfc2822(s: &str) -> R<DateTime> {
         r = t;
     }
     let r = space(r)?;
-    // The zone: an offset or a name.
     let upto = r.bytes().position(|c| !c.is_ascii_alphabetic()).unwrap_or(r.len());
     let (r, off) = if upto > 0 {
         let name = r[..upto].to_ascii_lowercase();

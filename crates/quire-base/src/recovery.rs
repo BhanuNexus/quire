@@ -1,18 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The recovery-key codec: a 32-byte key in a form people can write down.
-//!
-//! 52 Crockford base32 characters (no I, L, O or U, so it's hard to
-//! misread) and a 4-character checksum (the first bytes of the key's
-//! SHA-256), in groups of four joined by `-`. Sync's vault key
-//! (`quire_sync::RecoveryKey`) and locked folders (`quire_vault::lock`)
-//! write the same format. It is persisted on paper: never change it.
-//!
-//! The codec only: the callers keep the key in their own wiped types.
 
 use sha2::{Digest as _, Sha256};
 
-/// Crockford base32.
 const B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 fn checksum(key: &[u8; 32]) -> [u8; 4] {
@@ -20,7 +10,6 @@ fn checksum(key: &[u8; 32]) -> [u8; 4] {
     [d[0], d[1], d[2], d[3]]
 }
 
-/// `key` as a recovery key (`XXXX-XXXX-…`, 69 characters).
 pub fn encode(key: &[u8; 32]) -> String {
     let mut bits: u64 = 0;
     let mut n = 0;
@@ -44,9 +33,6 @@ pub fn encode(key: &[u8; 32]) -> String {
     grouped.join("-")
 }
 
-/// The key `text` stands for, or `None` if it isn't one or its checksum
-/// doesn't match. Lower case, spaces or no separators, `O` for `0` and
-/// `I`/`L` for `1` are all accepted.
 pub fn decode(text: &str) -> Option<[u8; 32]> {
     let mut vals = Vec::with_capacity(56);
     for c in text.chars().filter(|c| !c.is_whitespace() && *c != '-') {
@@ -85,8 +71,6 @@ pub fn decode(text: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
-    /// The 0.12 vector of `quire-sync`'s `format_v1_vectors`: the format
-    /// is the same after the move.
     #[test]
     fn the_format_is_pinned() {
         assert_eq!(encode(&[42; 32]), "58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N2-MAHA-58N0-ME2E");
