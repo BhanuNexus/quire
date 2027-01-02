@@ -1,8 +1,3 @@
-# Weekly: coverage-guided fuzzing of the parsers (fuzz/README.md lists the
-# targets). Runs on a nightly compiler, which libFuzzer's sanitizer flags need;
-# the rest of the project stays on the pinned stable toolchain, so `+nightly`
-# is passed to cargo explicitly and nothing here touches rust-toolchain.toml.
-# A crash fails the run and is uploaded as an artifact (fuzz/artifacts/).
 name: Fuzz
 
 on:
@@ -49,12 +44,10 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
-      - name: Fuzz ${{ matrix.target }}
+      - name: Fuzz ${{ matrix.target }} (inputs that once crashed run first)
         env:
           TARGET: ${{ matrix.target }}
           SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
-        # Inputs that once crashed (fuzz/regressions/<target>, kept in git) run first, each
-        # week; new finds go to the cached corpus, the first directory.
         run: |
           mkdir -p "fuzz/corpus/$TARGET"
           set -- "fuzz/corpus/$TARGET"

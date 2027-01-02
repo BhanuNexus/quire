@@ -1,8 +1,3 @@
-# Weekly check of the dependency advisories (RustSec). `cargo deny check
-# advisories` also runs on every push and pull request (ci.yml, `deny`), but an
-# advisory published between pushes only shows on the next push, which may be a
-# week away. A failed run here is reported by GitHub like any failed workflow.
-# What each ignore in deny.toml waits for: docs/dependency-ignores.md.
 name: Audit
 
 on:

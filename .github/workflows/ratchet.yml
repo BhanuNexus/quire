@@ -1,15 +1,3 @@
-# Weekly (and on demand): a count of three rules that cannot be at zero yet, which
-# may only go down: `Result::unwrap_or_default` (a failed read becomes empty data,
-# the shape of the 0.13.2 sync mass-delete bug), the wall clock (`SystemTime::now`,
-# jiff's `Zoned::now` and `Timestamp::now`, and `quire_base::dates`' `now_local`,
-# `today`, `now_fmt` and `today_ymd`) and `std::env::var`, in non-test code.
-#
-# Clippy runs with its own configuration (packaging/ratchet/clippy.toml, through
-# CLIPPY_CONF_DIR), so the main clippy.toml and the merge-blocking lint job are not
-# touched. packaging/ratchet.py counts the hits, prints a table to the job summary
-# and fails when a count is above the baseline in packaging/ratchet.toml. After
-# removing uses, lowering a baseline is a one-line edit of that file; a rule at 0
-# moves into clippy.toml.
 name: Ratchet
 
 on:
@@ -30,7 +18,6 @@ env:
 jobs:
   count:
     runs-on: ubuntu-latest
-    # A cold cache builds candle's type information: the lint job's time.
     timeout-minutes: 40
     permissions:
       contents: read # check out the code
@@ -48,11 +35,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The ratchet script's own tests
         run: python3 -I packaging/test-ratchet.py
-      - name: Clippy over the non-test code, with the ratchet configuration
+      - name: Clippy over the non-test code, with only the ratchet's own lint
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}/packaging/ratchet
-        # Library and binary targets only: no #[cfg(test)] code, no tests/, benches or examples.
-        # Everything but the ratchet's own lint is allowed, so only its hits are in the output.
         run: >-
           cargo clippy --workspace --lib --bins --locked --message-format=json
           -- -A clippy::all -A clippy::pedantic -A clippy::nursery -W clippy::disallowed_methods
