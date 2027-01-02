@@ -53,7 +53,7 @@ pub use sessions::{ChangedBy, Session, SessionReport};
 pub use shared::{ImportReport, device_label};
 pub use statement::{Statement, StatementId, statements};
 pub use store::{AgentStore, PolicyState};
-pub use tool_watch::ToolCall;
+pub use tool_watch::{ToolCall, ToolEnd};
 pub use vault_path::{Resolved, canonical_path, resolve_at, resolve_in, vault_file, vault_file_at};
 pub use visibility::{Predicate, Visibility};
 

@@ -36,13 +36,13 @@ impl Guarded {
         let call = ToolCall::Writes(path.into());
         self.store().tool_starts(&self.session, "call_1", call.clone()).unwrap();
         self.outside(path, text);
-        self.store().tool_ended(&claude(), &self.session, "call_1", &call);
+        self.store().tool_ended(&claude(), &self.session, "call_1", &call, &ToolEnd::default());
     }
 
     fn runs(&self, command: impl FnOnce()) {
         self.store().tool_starts(&self.session, "call_2", ToolCall::RunsACommand).unwrap();
         command();
-        self.store().tool_ended(&claude(), &self.session, "call_2", &ToolCall::RunsACommand);
+        self.store().tool_ended(&claude(), &self.session, "call_2", &ToolCall::RunsACommand, &ToolEnd::default());
     }
 
     fn reads(&self, path: &str) {
@@ -85,7 +85,7 @@ fn the_app_leaves_a_file_to_the_tool_that_is_writing_it() {
     g.store().tool_starts(&g.session, "call_1", ToolCall::Writes("A.md".into())).unwrap();
     g.outside("A.md", "Two.\n");
     g.store().noticed(&"A.md".into(), Some("One.\n"), Some("Two.\n"));
-    g.store().tool_ended(&claude(), &g.session, "call_1", &ToolCall::Writes("A.md".into()));
+    g.store().tool_ended(&claude(), &g.session, "call_1", &ToolCall::Writes("A.md".into()), &ToolEnd::default());
     assert_eq!(g.maker("A.md"), ActorKind::Agent);
 }
 
@@ -207,7 +207,7 @@ fn a_store_for_one_session_uses_what_that_session_read() {
     writing.works_for_one_session(&g.session);
     writing.tool_starts(&g.session, "call_1", call.clone()).unwrap();
     g.outside("A.md", "Written without reading the page.\n");
-    writing.tool_ended(&claude(), &g.session, "call_1", &call);
+    writing.tool_ended(&claude(), &g.session, "call_1", &call, &ToolEnd::default());
     assert_eq!(g.trust("A.md"), Trust::Trusted);
 }
 

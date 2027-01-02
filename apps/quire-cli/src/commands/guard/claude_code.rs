@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use quire_agent::{Actor, AgentStore, Session, ToolCall, Via};
+use quire_agent::{Actor, AgentStore, Session, ToolCall, ToolEnd, Via};
 use quire_app::vault::NotePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +41,7 @@ struct Event {
     tool_input: Value,
     #[serde(default)]
     tool_response: Value,
+    duration_ms: Option<i64>,
 }
 
 pub(super) fn name_of(agent: &str) -> &str {
@@ -66,7 +67,7 @@ pub(super) fn answer(store: &AgentStore, input: impl std::io::Read) -> Result<St
         "PostToolUse" | "PostToolUseFailure" => {
             event.note_reads(store, &claude);
             if let Some(call) = event.call(store) {
-                store.tool_ended(&claude, &session, &event.tool_use_id, &call);
+                store.tool_ended(&claude, &session, &event.tool_use_id, &call, &event.tool_end());
             }
         }
         "Stop" => {
@@ -85,6 +86,14 @@ impl Event {
             "Edit" | "Write" => self.named_note(store).map(ToolCall::Writes),
             "Bash" | "PowerShell" => Some(ToolCall::RunsACommand),
             _ => None,
+        }
+    }
+
+    fn tool_end(&self) -> ToolEnd {
+        ToolEnd {
+            failed: self.hook_event_name == "PostToolUseFailure",
+            ran_since: self.duration_ms.map(|took| quire_base::time::now_ms() - took),
+            note_before: self.tool_response.get("originalFile").and_then(Value::as_str).map(str::to_string),
         }
     }
 

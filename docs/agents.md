@@ -432,10 +432,11 @@ What Guard can tell:
 * **Edits by Claude's own tools** are logged as Claude Code's.
 * **What changes while Claude's shell command runs** is most likely that
   command's work. The report marks it, and undo takes it back: if you typed in a
-  note during a long command, read the preview first.
+  note during a long command, read the preview first. Time spent waiting for your
+  permission doesn't count as running.
 * **What changes at any other time** may be yours. The report lists it apart, and
   undo leaves it, unless you add `--all`. A command Claude left running in the
-  background is seen this way too.
+  background is seen this way too, and so is a command you stopped.
 * **What Claude read** counts when it used its own tools, when a shell command or
   its output names the note, and when a command such as `curl` fetches a page. A
   script that opens notes by itself and a page fetched through another MCP server

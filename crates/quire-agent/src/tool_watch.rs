@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::collections::HashSet;
-use std::time::{Duration, UNIX_EPOCH};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use quire_vault::NotePath;
 use serde::{Deserialize, Serialize};
@@ -15,13 +16,21 @@ use crate::sessions::{SESSIONS_DIR, Session};
 use crate::store::AgentStore;
 
 const TOOL_FORGOTTEN_AFTER_MS: i64 = 15 * 60_000;
-const FILE_TIMES_ARE_THIS_COARSE: Duration = Duration::from_secs(2);
+const FILE_TIMES_ARE_THIS_COARSE_MS: i64 = 2_000;
+const HOOKS_START_THIS_LATE_MS: i64 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCall {
     Writes(NotePath),
     RunsACommand,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolEnd {
+    pub failed: bool,
+    pub ran_since: Option<i64>,
+    pub note_before: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,41 +55,87 @@ fn reads_file(session: &str) -> NotePath {
     NotePath::new(format!("{SESSIONS_DIR}/{session}.reads"))
 }
 
+#[cfg(unix)]
+fn moved_or_written_at(file: &Path) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(file).ok()?;
+    Some(meta.ctime() * 1_000 + meta.ctime_nsec() / 1_000_000)
+}
+
+#[cfg(not(unix))]
+const fn moved_or_written_at(_: &Path) -> Option<i64> {
+    None
+}
+
 impl AgentStore {
     pub fn tool_starts(&self, session: &Session, call_id: &str, call: ToolCall) -> Result<(), String> {
         match &call {
             ToolCall::Writes(path) => {
                 let at_start = self.notes_at_start(&session.id).unwrap_or_default();
-                self.notice_change_since_start(session, &at_start, path);
+                self.notice_change_since_start(session, &at_start, path, &[]);
                 if let Some(text) = self.text_now(path).map_err(|e| e.to_string())?.filter(|_| !self.is_locked(path)) {
                     self.keep_if_new(path, &text, self.now_ms())?;
                 }
             }
-            ToolCall::RunsACommand => self.notice_changes(session),
+            ToolCall::RunsACommand => self.notice_changes(session, |_| Vec::new()),
         }
         self.write_json(&tool_file(&session.id, call_id), &Running { call, since: self.now_ms() })
     }
 
-    pub fn tool_ended(&self, actor: &Actor, session: &Session, call_id: &str, call: &ToolCall) {
+    pub fn tool_ended(&self, actor: &Actor, session: &Session, call_id: &str, call: &ToolCall, end: &ToolEnd) {
+        let mark = tool_file(&session.id, call_id);
         match call {
-            ToolCall::Writes(path) => self.log_tool_write(actor, session, path),
-            ToolCall::RunsACommand => self.notice_changes(session),
+            ToolCall::Writes(path) if end.failed => {
+                self.forget_file(&mark);
+                let at_start = self.notes_at_start(&session.id).unwrap_or_default();
+                self.notice_change_since_start(session, &at_start, path, &[]);
+            }
+            ToolCall::Writes(path) => {
+                if let Some(before) = &end.note_before {
+                    self.log_typed_before_the_tool_ran(session, path, before);
+                }
+                self.log_tool_write(actor, session, path);
+            }
+            ToolCall::RunsACommand => {
+                let marked_at = self.read_json::<Running>(&mark).map(|r| r.since);
+                let running = self.sessions_running_a_command();
+                self.forget_file(&mark);
+                self.notice_changes(session, |path| {
+                    let waited = marked_at.zip(end.ran_since);
+                    let typed_while_it_waited = waited.zip(self.changed_at(path)).is_some_and(|((marked_at, ran_since), changed_at)| {
+                        marked_at <= changed_at && changed_at < ran_since - HOOKS_START_THIS_LATE_MS
+                    });
+                    if typed_while_it_waited { Vec::new() } else { running.clone() }
+                });
+            }
         }
-        self.forget_file(&tool_file(&session.id, call_id));
+        self.forget_file(&mark);
     }
 
     pub fn turn_ended(&self, session: &Session) {
+        self.forget_running_tools(session);
+        self.notice_changes(session, |_| Vec::new());
+    }
+
+    pub(crate) fn forget_running_tools(&self, session: &Session) {
         let of_session = format!("{}.tool.", session.id);
-        let marks = self.session_files().into_iter().filter(|f| f.file_name().starts_with(&of_session));
-        let is_write = |f: &NotePath| self.read_json::<Running>(f).is_some_and(|r| matches!(r.call, ToolCall::Writes(_)));
-        let (interrupted_writes, commands): (Vec<_>, Vec<_>) = marks.partition(is_write);
-        for mark in &interrupted_writes {
-            self.forget_file(mark);
+        for mark in self.session_files().into_iter().filter(|f| f.file_name().starts_with(&of_session)) {
+            self.forget_file(&mark);
         }
-        self.notice_changes(session);
-        for mark in &commands {
-            self.forget_file(mark);
-        }
+    }
+
+    fn changed_at(&self, path: &NotePath) -> Option<i64> {
+        let storage = self.vault().storage();
+        let written = storage.modified(path).ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let written = i64::try_from(written.as_millis()).ok()?;
+        Some(written.max(storage.absolute(path).and_then(|file| moved_or_written_at(&file)).unwrap_or(written)))
+    }
+
+    fn log_typed_before_the_tool_ran(&self, session: &Session, path: &NotePath, before: &str) {
+        let known = self.known_version(session, &self.notes_at_start(&session.id).unwrap_or_default(), path);
+        let Some(known) = self.text_of(path, &known) else { return };
+        let before = if known.contains("\r\n") { before.replace("\r\n", "\n").replace('\n', "\r\n") } else { before.to_string() };
+        self.log_noticed(path, Some(&known), Some(&before), &[]);
     }
 
     fn log_tool_write(&self, actor: &Actor, session: &Session, path: &NotePath) {
@@ -104,20 +159,17 @@ impl AgentStore {
         self.log_written_file(entry, before.as_deref(), after.as_deref(), trust, &sources);
     }
 
-    fn notice_changes(&self, session: &Session) {
+    fn notice_changes(&self, session: &Session, by_commands_of: impl Fn(&NotePath) -> Vec<Session>) {
         let at_start = self.notes_at_start(&session.id).unwrap_or_default();
         let Ok(notes) = self.vault().notes() else { return };
-        let started = UNIX_EPOCH + Duration::from_millis(session.started.unsigned_abs());
         let touched = |path: &NotePath| {
             let is_new = !at_start.contains_key(path);
-            is_new || self.vault().storage().modified(path).is_ok_and(|at| at + FILE_TIMES_ARE_THIS_COARSE >= started)
+            is_new || self.changed_at(path).is_some_and(|at| at + FILE_TIMES_ARE_THIS_COARSE_MS >= session.started)
         };
-        for path in notes.iter().filter(|p| touched(p)) {
-            self.notice_change_since_start(session, &at_start, path);
-        }
         let here: HashSet<&NotePath> = notes.iter().collect();
-        for path in at_start.keys().filter(|p| !here.contains(p)) {
-            self.notice_change_since_start(session, &at_start, path);
+        let gone = at_start.keys().filter(|p| !here.contains(p));
+        for path in notes.iter().filter(|p| touched(p)).chain(gone) {
+            self.notice_change_since_start(session, &at_start, path, &by_commands_of(path));
         }
     }
 

@@ -84,11 +84,12 @@ impl AgentStore {
         let Some(session) = self.open_sessions().into_iter().find(|s| s.id == id) else {
             return Err(format!("no session “{id}” is open in this vault"));
         };
+        self.forget_running_tools(&session);
         let at_start = self.notes_at_start(id).ok_or("the session's list of notes can't be read")?;
         let notes = self.vault().notes().map_err(|e| e.to_string())?;
         let all: BTreeSet<NotePath> = notes.into_iter().chain(at_start.keys().cloned()).collect();
         for path in &all {
-            self.notice_change_since_start(&session, &at_start, path);
+            self.notice_change_since_start(&session, &at_start, path, &[]);
         }
         self.log_session(&session, "end")?;
         let changes = self.session_changes(&session);
@@ -100,11 +101,22 @@ impl AgentStore {
         self.read_json(&notes_file(id))
     }
 
-    pub(crate) fn notice_change_since_start(&self, session: &Session, at_start: &NotesAtStart, path: &NotePath) {
+    pub(crate) fn notice_change_since_start(
+        &self,
+        session: &Session,
+        at_start: &NotesAtStart,
+        path: &NotePath,
+        by_commands_of: &[Session],
+    ) {
         let Ok(now) = self.text_now(path) else { return };
         let known = self.known_version(session, at_start, path);
         if VersionLeft::from(now.as_deref().map(ContentHash::of)) != known {
-            self.noticed(path, self.text_of(path, &known).as_deref(), now.as_deref());
+            let before = self.text_of(path, &known);
+            if by_commands_of.is_empty() {
+                self.noticed(path, before.as_deref(), now.as_deref());
+            } else {
+                self.log_noticed(path, before.as_deref(), now.as_deref(), by_commands_of);
+            }
         }
     }
 
@@ -142,14 +154,20 @@ impl AgentStore {
     }
 
     pub fn noticed(&self, path: &NotePath, before: Option<&str>, after: Option<&str>) {
+        let told_when_the_tool_ends = self.is_being_written_by_a_tool(path) || !self.sessions_running_a_command().is_empty();
+        if !told_when_the_tool_ends {
+            self.log_noticed(path, before, after, &[]);
+        }
+    }
+
+    pub(crate) fn log_noticed(&self, path: &NotePath, before: Option<&str>, after: Option<&str>, by_commands_of: &[Session]) {
         let after_hash = after.map(ContentHash::of);
         let already_logged = self.logged_version(path, i64::MIN) == Some(after_hash.into());
-        if before == after || self.is_locked(path) || already_logged || self.is_being_written_by_a_tool(path) {
+        if before == after || self.is_locked(path) || already_logged {
             return;
         }
-        let running_a_command = self.sessions_running_a_command();
-        let by_command = !running_a_command.is_empty();
-        let during = if by_command { running_a_command } else { self.open_sessions() };
+        let by_command = !by_commands_of.is_empty();
+        let during = if by_command { by_commands_of.to_vec() } else { self.open_sessions() };
         let was_trusted = before.is_none_or(|b| self.doubtful_statements(path, b).is_empty() && self.trust_of(path, before).is_trusted());
         if during.is_empty() && was_trusted {
             return;

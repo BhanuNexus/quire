@@ -211,3 +211,70 @@ fn a_place_names_a_note_and_a_line() {
         assert!(note_and_line(wrong).is_err(), "{wrong}");
     }
 }
+
+const YOURS: &str = "First plain line of mine.\n\nTyped while Claude was waiting.\n";
+
+fn with_one_note() -> Folder {
+    let f = Folder::with(&[("A.md", "First plain line of mine.\n")]);
+    f.hook("SessionStart", &json!({}));
+    f
+}
+
+fn undo_leaves_what_you_typed(f: &Folder) {
+    f.hook("Stop", &json!({}));
+    f.guard(&["undo", "--session", "abc-1"]).unwrap();
+    assert_eq!(f.read("A.md"), YOURS);
+}
+
+#[test]
+fn what_you_typed_before_an_edit_failed_is_yours() {
+    let f = with_one_note();
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": "A.md"}, "duration_ms": 3});
+    f.hook("PreToolUse", &edit);
+    f.write("A.md", YOURS);
+    f.hook("PostToolUseFailure", &edit);
+    undo_leaves_what_you_typed(&f);
+}
+
+#[test]
+fn what_you_typed_while_claude_waited_for_permission_is_yours() {
+    let f = with_one_note();
+    f.hook("PreToolUse", &json!({"tool_name": "Bash", "tool_input": {"command": "make"}}));
+    f.write("A.md", YOURS);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    f.write("Made.md", "Made by the command just now.\n");
+    f.hook("PostToolUse", &json!({"tool_name": "Bash", "tool_input": {"command": "make"}, "duration_ms": 1}));
+    undo_leaves_what_you_typed(&f);
+    assert!(!f.path().join("Made.md").exists());
+}
+
+#[test]
+fn what_you_typed_before_an_edit_was_allowed_is_yours() {
+    let f = with_one_note();
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": "A.md"}, "tool_response": {"originalFile": YOURS}});
+    f.hook("PreToolUse", &edit);
+    f.write("A.md", &format!("{YOURS}\nClaude added this whole line.\n"));
+    f.hook("PostToolUse", &edit);
+    assert!(f.guard(&["why", "A.md:3"]).unwrap().contains("by you or another program"));
+    undo_leaves_what_you_typed(&f);
+}
+
+#[test]
+fn what_you_typed_before_you_refused_a_command_is_yours() {
+    let f = with_one_note();
+    f.hook("PreToolUse", &json!({"tool_name": "Bash", "tool_input": {"command": "make"}}));
+    f.write("A.md", YOURS);
+    undo_leaves_what_you_typed(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_note_moved_over_another_is_the_commands_change() {
+    let f = Folder::with(&[("A.md", "First plain line of mine.\n"), ("Old.md", "An older note of mine.\n")]);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(3);
+    std::fs::File::options().write(true).open(f.path().join("Old.md")).unwrap().set_modified(long_ago).unwrap();
+    f.hook("SessionStart", &json!({}));
+    f.tool("Bash", &json!({"command": "mv Old.md A.md"}), || std::fs::rename(f.path().join("Old.md"), f.path().join("A.md")).unwrap());
+    f.guard(&["undo"]).unwrap();
+    assert_eq!((f.read("A.md").as_str(), f.read("Old.md").as_str()), ("First plain line of mine.\n", "An older note of mine.\n"));
+}
