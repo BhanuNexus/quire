@@ -10,7 +10,6 @@ const MAX_IMAGE = 5 * MB;
 const MAX_IMAGES = 40 * MB;
 const AT_ONCE = 4;
 
-/** An error whose message is a sentence for the person. */
 export class ClipError extends Error {
   constructor(code, message) {
     super(message);
@@ -18,7 +17,6 @@ export class ClipError extends Error {
   }
 }
 
-/** A conversation with Quire: one answer for each question. */
 export class Quire {
   #port;
   #waiting = null;
@@ -62,7 +60,6 @@ export class Quire {
     const waiting = this.#waiting;
     this.#waiting = null;
     if (!waiting) {
-      // Told between two questions: the next one fails with it.
       this.#closed ??= error ?? null;
       return;
     }
@@ -96,7 +93,6 @@ async function inPage(tabId, func, args = []) {
   return frame?.result;
 }
 
-/** What is on the tab now. */
 export async function grab(tabId) {
   let page;
   try {
@@ -111,7 +107,6 @@ export async function grab(tabId) {
   return page;
 }
 
-/** Save `page` from `tabId` in Quire, and what it answered. */
 export async function save(quire, tabId, page, { vault, title, selection }) {
   if (new Blob([page.html]).size > MAX_PAGE) {
     throw new ClipError('too_large', 'This page is larger than 10 MB, which is more than Quire can save.');
@@ -143,7 +138,6 @@ async function sendImages(quire, tabId, srcs) {
   await Promise.all(Array.from({ length: AT_ONCE }, worker));
 }
 
-/** The vault used last, if Quire still knows it; otherwise the newest. */
 export async function preferredVault(vaults) {
   const { vault } = await chrome.storage.local.get('vault');
   return vaults.find((v) => v.id === vault) ?? vaults[0];

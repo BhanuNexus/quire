@@ -96,7 +96,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let start_with = app_links_ui::StartWith::from_argument(std::env::args_os().nth(1));
-    if start_with.was_handed_over() {
+    if start_with.was_taken_by_running_quire() {
         return Ok(());
     }
     // Quire Lite's bundled fonts are gzipped: unpack them while the window opens.

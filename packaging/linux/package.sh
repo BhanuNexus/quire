@@ -179,8 +179,8 @@ if [[ -n "${APPIMAGETOOL:-}" && -n "${APPIMAGE_RUNTIME:-}" ]]; then
   cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-# A browser starts the image for the web clipper (crates/quire-app/src/clipper.rs).
-case "${1:-} ${2:-}" in
+web_clipper_call="${1:-} ${2:-}"
+case "$web_clipper_call" in
   chrome-extension://*) exec "$HERE/usr/bin/quire-cli" "$@" ;;
   */io.github.bhanunexus.quire.json\ *) exec "$HERE/usr/bin/quire-cli" "$@" ;;
 esac

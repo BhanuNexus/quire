@@ -246,6 +246,12 @@ impl Surfaces {
         }
     }
 
+    pub(crate) fn forget_all_saved(&mut self) {
+        self.open.retain(|s| s.unsaved());
+        self.active = None;
+        self.stuck = None;
+    }
+
     /// Once a frame: every surface not shown does its background work; one
     /// done goes away, and of two open on the same file (a drawing that
     /// followed a rename to a file open in another tab) the shown one stays.

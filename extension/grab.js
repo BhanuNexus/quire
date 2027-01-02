@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Both functions run inside the page: the browser copies their source there,
-// so they can use nothing from outside their own body.
 
-/** The page as it is on screen, without what a note never needs. */
 export function grabPage() {
   if (document.contentType === 'application/pdf' || document.querySelector('embed[type="application/pdf"]')) {
     return { pdf: true };
@@ -18,7 +15,6 @@ export function grabPage() {
   };
   const isPicture = (value) => value && !/^data:image\/(gif|svg)/i.test(value);
 
-  // `shown` holds the pictures of the live page in the same order as in the copy.
   const clean = (root, shown) => {
     root.querySelectorAll('img').forEach((img, i) => {
       const lazy = img.getAttribute('data-src') || img.getAttribute('data-original');
@@ -68,7 +64,6 @@ export function grabPage() {
   };
 }
 
-/** One picture as base64, or null when the page itself may not read it. */
 export async function readImage(src, limit) {
   try {
     const answer = await fetch(src, { credentials: 'same-origin', signal: AbortSignal.timeout(10_000) });

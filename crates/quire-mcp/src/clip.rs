@@ -1,11 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The web clipper's end in Quire (`docs/design/0.15-clipper.md` §2): what
-//! `quire-cli` answers when a browser starts it for the extension.
-//!
-//! Messages are JSON, each after its length (native messaging). A page
-//! arrives as the person sees it and is saved by `capture::save`, as
-//! `import:clip`: the same note, trust and provenance as a captured URL.
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -21,9 +15,8 @@ use serde_json::{Value, json};
 use crate::capture::{self, CaptureError, Options};
 
 pub const PROTOCOL: u32 = 1;
-/// The most a browser may send in one message.
-const MAX_MESSAGE: usize = 64 * 1024 * 1024;
-const MAX_ALL_IMAGES: usize = 40 * 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IMAGE_BYTES_PER_CLIP: usize = 40 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -35,15 +28,14 @@ enum Request {
     Open { vault: String, path: String },
 }
 
-/// A failure the person reads in the browser.
 struct Refusal {
     code: &'static str,
     message: String,
 }
 
 impl Refusal {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+    fn new(code: &'static str, message_for_the_person: impl Into<String>) -> Self {
+        Self { code, message: message_for_the_person.into() }
     }
 }
 
@@ -66,7 +58,6 @@ impl From<CaptureError> for Refusal {
     }
 }
 
-/// A page waiting for the images the browser can read.
 struct PendingClip {
     vault: KnownVault,
     url: HttpUrl,
@@ -77,18 +68,15 @@ struct PendingClip {
     image_bytes: usize,
 }
 
-/// What the clipper may use of this device.
 pub struct Host<'a> {
     pub vaults: Vec<KnownVault>,
     pub fetch: FetchOptions,
-    /// Show a note in Quire.
-    pub open: &'a dyn Fn(&KnownVault, &NotePath) -> Result<(), String>,
+    pub show_note: &'a dyn Fn(&KnownVault, &NotePath) -> Result<(), String>,
 }
 
-/// Answer the extension until it hangs up.
-pub fn serve(host: &Host<'_>, mut input: impl Read, mut output: impl Write) -> std::io::Result<()> {
+pub fn answer_until_hang_up(host: &Host<'_>, mut input: impl Read, mut output: impl Write) -> std::io::Result<()> {
     let mut pending = None;
-    while let Some(message) = read_message(&mut input)? {
+    while let Some(message) = read_message_unless_hung_up(&mut input)? {
         let answer = serde_json::from_slice(&message)
             .map_err(|e| {
                 Refusal::new(
@@ -102,15 +90,14 @@ pub fn serve(host: &Host<'_>, mut input: impl Read, mut output: impl Write) -> s
             Ok(Some(reply)) => write_message(&mut output, &reply)?,
             Err(refusal) => {
                 pending = None;
-                refuse(&mut output, refusal.code, &refusal.message)?;
+                write_refusal(&mut output, refusal.code, &refusal.message)?;
             }
         }
     }
     Ok(())
 }
 
-/// Send one error message.
-pub fn refuse(output: &mut impl Write, code: &str, message: &str) -> std::io::Result<()> {
+pub fn write_refusal(output: &mut impl Write, code: &str, message: &str) -> std::io::Result<()> {
     write_message(output, &json!({"type": "error", "code": code, "message": message}))
 }
 
@@ -125,7 +112,7 @@ fn answer(host: &Host<'_>, request: Request, pending: &mut Option<PendingClip>) 
         }))),
         Request::Clip { vault, url, title, html, selection } => {
             let vault = find_vault(host, &vault)?.clone();
-            let (url, article) = web::from_browser(&url, &html, selection.as_deref(), &host.fetch)?;
+            let (url, article) = web::article_from_browser(&url, &html, selection.as_deref(), &host.fetch)?;
             let wanted = web::image_sources(&article, host.fetch.max_images);
             let reply = json!({"type": "images", "srcs": wanted});
             *pending = Some(PendingClip { vault, url, article, title, wanted, images: HashMap::new(), image_bytes: 0 });
@@ -133,7 +120,7 @@ fn answer(host: &Host<'_>, request: Request, pending: &mut Option<PendingClip>) 
         }
         Request::Image { src, data } => {
             if let Some(clip) = pending {
-                keep_image(clip, src, &data);
+                keep_image_if_wanted(clip, src, &data);
             }
             Ok(None)
         }
@@ -143,25 +130,23 @@ fn answer(host: &Host<'_>, request: Request, pending: &mut Option<PendingClip>) 
         }
         Request::Open { vault, path } => {
             let vault = find_vault(host, &vault)?;
-            (host.open)(vault, &NotePath::new(path)).map_err(|e| Refusal::new("not_opened", e))?;
+            (host.show_note)(vault, &NotePath::new(path)).map_err(|e| Refusal::new("not_opened", e))?;
             Ok(Some(json!({"type": "opened"})))
         }
     }
 }
 
 fn find_vault<'a>(host: &'a Host<'_>, wanted: &str) -> Result<&'a KnownVault, Refusal> {
-    known_vaults::find(&host.vaults, wanted)
+    known_vaults::find_by_id_or_name(&host.vaults, wanted)
         .ok_or_else(|| Refusal::new("no_vault", "That vault isn't on this computer any more. Open it in Quire once, then try again."))
 }
 
-/// An image that wasn't asked for, or is past the limits, is left out; the
-/// page then keeps its link.
-fn keep_image(clip: &mut PendingClip, src: String, data: &str) {
-    if !clip.wanted.contains(&src) || clip.image_bytes + data.len() > MAX_ALL_IMAGES * 4 / 3 {
+fn keep_image_if_wanted(clip: &mut PendingClip, src: String, data: &str) {
+    if !clip.wanted.contains(&src) || clip.image_bytes + data.len() * 3 / 4 > MAX_IMAGE_BYTES_PER_CLIP {
         return;
     }
     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
-        clip.image_bytes += data.len();
+        clip.image_bytes += bytes.len();
         clip.images.insert(src, bytes);
     }
 }
@@ -184,8 +169,7 @@ fn open_vault(vault: &KnownVault) -> Result<Vault, Refusal> {
     quire_app::secure_state::open_vault(&vault.path).map_err(|e| Refusal::new("no_vault", format!("Quire can't open {}: {e}", vault.name)))
 }
 
-/// The next message, or `None` once the browser has hung up.
-fn read_message(input: &mut impl Read) -> std::io::Result<Option<Vec<u8>>> {
+fn read_message_unless_hung_up(input: &mut impl Read) -> std::io::Result<Option<Vec<u8>>> {
     let mut length = [0; 4];
     match input.read_exact(&mut length) {
         Ok(()) => {}
@@ -193,7 +177,7 @@ fn read_message(input: &mut impl Read) -> std::io::Result<Option<Vec<u8>>> {
         Err(e) => return Err(e),
     }
     let length = u32::from_ne_bytes(length) as usize;
-    if length > MAX_MESSAGE {
+    if length > MAX_MESSAGE_BYTES {
         return Err(std::io::Error::new(ErrorKind::InvalidData, "a message from the browser is too long"));
     }
     let mut message = Vec::new();
@@ -215,6 +199,7 @@ mod tests {
 
     use super::*;
 
+    const CLOSED_PORT: &str = "http://127.0.0.1:1";
     const PROSE: &str = "<p>Ropes store text in a tree, so an edit in the middle of a long note costs little, whatever its length.</p>";
 
     fn png() -> Vec<u8> {
@@ -223,14 +208,12 @@ mod tests {
             .unwrap()
     }
 
-    /// What the host answers to `requests`, with one vault at `root`.
     fn talk(root: &std::path::Path, requests: &[Value]) -> Vec<Value> {
         let opened = RefCell::new(Vec::new());
         let host = Host {
             vaults: vec![KnownVault::new(root)],
-            // Nothing may be fetched in a test.
-            fetch: FetchOptions { proxy: Some("http://127.0.0.1:1".into()), ..FetchOptions::default() },
-            open: &|_, path| {
+            fetch: FetchOptions { proxy: Some(CLOSED_PORT.into()), ..FetchOptions::default() },
+            show_note: &|_, path| {
                 opened.borrow_mut().push(path.to_string());
                 Ok(())
             },
@@ -240,9 +223,9 @@ mod tests {
             write_message(&mut input, r).unwrap();
         }
         let mut output = Vec::new();
-        serve(&host, input.as_slice(), &mut output).unwrap();
+        answer_until_hang_up(&host, input.as_slice(), &mut output).unwrap();
         let mut rest = output.as_slice();
-        std::iter::from_fn(|| read_message(&mut rest).unwrap()).map(|m| serde_json::from_slice(&m).unwrap()).collect()
+        std::iter::from_fn(|| read_message_unless_hung_up(&mut rest).unwrap()).map(|m| serde_json::from_slice(&m).unwrap()).collect()
     }
 
     #[test]
@@ -301,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_cut_off_or_oversized_message_ends_the_talk() {
-        assert!(read_message(&mut [9_u8, 0, 0, 0, b'{'].as_slice()).unwrap().is_none());
-        assert!(read_message(&mut u32::MAX.to_ne_bytes().as_slice()).is_err());
+        assert!(read_message_unless_hung_up(&mut [9_u8, 0, 0, 0, b'{'].as_slice()).unwrap().is_none());
+        assert!(read_message_unless_hung_up(&mut u32::MAX.to_ne_bytes().as_slice()).is_err());
     }
 }

@@ -1,20 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Connecting browsers to Quire for the web clipper (`docs/design/0.15-clipper.md` §2).
-//!
-//! The extension talks to `quire-cli` through the browser's native messaging:
-//! the browser starts the program named in a small file in its own folder,
-//! and only for the extensions that file lists. So there is no port and no
-//! token, and it works while Quire is closed. Those files are the setting:
-//! the clipper is on for a browser when its file is there.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
 pub const HOST: &str = "io.github.bhanunexus.quire";
-/// Extension ids that may talk to Quire. The first is the one the `key` in
-/// `extension/manifest.json` gives; a store adds its own.
 pub const CHROME_IDS: &[&str] = &["gaaohjgepaccjfdbjbmamhldejpgomae"];
 pub const FIREFOX_ID: &str = "clipper@quire.bhanunexus.github.io";
 
@@ -24,28 +15,36 @@ enum Family {
     Firefox,
 }
 
-/// A browser Quire can connect, and where its file goes.
 #[derive(Debug, Clone)]
 struct Browser {
     name: &'static str,
     family: Family,
-    /// There when the browser has been used on this account.
-    profile: PathBuf,
+    profile_folder: PathBuf,
     manifest: PathBuf,
-    /// Windows: the registry key that names the manifest.
-    key: Option<String>,
+    registry_key: Option<String>,
 }
 
-/// Who a browser says is calling, when `args` are how a browser starts a
-/// native host: `Some(true)` for Quire's own extension.
-pub fn caller(args: &[String]) -> Option<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    OurExtension,
+    OtherExtension,
+}
+
+pub fn browser_caller(args: &[String]) -> Option<Caller> {
     let first = args.first()?;
-    if let Some(id) = first.strip_prefix("chrome-extension://") {
-        return Some(CHROME_IDS.contains(&id.trim_end_matches('/')));
-    }
-    // Firefox passes the manifest's path, then the extension's id.
-    (args.len() == 2 && Path::new(first).file_name().is_some_and(|n| n.to_string_lossy() == format!("{HOST}.json")))
-        .then(|| args[1] == FIREFOX_ID)
+    let is_ours = if let Some(id) = first.strip_prefix("chrome-extension://") {
+        CHROME_IDS.contains(&id.trim_end_matches('/'))
+    } else if args.len() == 2 && is_our_manifest(Path::new(first)) {
+        let firefox_extension_id = &args[1];
+        firefox_extension_id == FIREFOX_ID
+    } else {
+        return None;
+    };
+    Some(if is_ours { Caller::OurExtension } else { Caller::OtherExtension })
+}
+
+fn is_our_manifest(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy() == format!("{HOST}.json"))
 }
 
 fn browsers() -> Vec<Browser> {
@@ -82,13 +81,11 @@ fn macos(support: &Path) -> Vec<Browser> {
     ]
     .map(|(name, dir)| at(name, Family::Chrome, support.join(dir), "NativeMessagingHosts"))
     .into();
-    // Firefox reads `Mozilla/`, which may not be there; its profiles are in `Firefox/`.
     let manifest = support.join("Mozilla/NativeMessagingHosts").join(format!("{HOST}.json"));
-    all.push(Browser { name: "Firefox", family: Family::Firefox, profile: support.join("Firefox"), manifest, key: None });
+    all.push(Browser { name: "Firefox", family: Family::Firefox, profile_folder: support.join("Firefox"), manifest, registry_key: None });
     all
 }
 
-/// Windows browsers find the file through the registry. Brave and Vivaldi read Chrome's key.
 fn windows(dir: &Path) -> Vec<Browser> {
     [
         ("Chrome, Brave, Vivaldi", Family::Chrome, "chrome", "Google\\Chrome"),
@@ -99,17 +96,16 @@ fn windows(dir: &Path) -> Vec<Browser> {
     .map(|(name, family, sub, vendor)| Browser {
         name,
         family,
-        profile: PathBuf::new(),
-        // Firefox passes this path to the host, which knows it by its name.
+        profile_folder: PathBuf::new(),
         manifest: dir.join(sub).join(format!("{HOST}.json")),
-        key: Some(format!("HKCU\\Software\\{vendor}\\NativeMessagingHosts\\{HOST}")),
+        registry_key: Some(format!("HKCU\\Software\\{vendor}\\NativeMessagingHosts\\{HOST}")),
     })
     .into()
 }
 
-fn at(name: &'static str, family: Family, profile: PathBuf, hosts: &str) -> Browser {
-    let manifest = profile.join(hosts).join(format!("{HOST}.json"));
-    Browser { name, family, profile, manifest, key: None }
+fn at(name: &'static str, family: Family, profile_folder: PathBuf, hosts: &str) -> Browser {
+    let manifest = profile_folder.join(hosts).join(format!("{HOST}.json"));
+    Browser { name, family, profile_folder, manifest, registry_key: None }
 }
 
 fn manifest(family: Family, program: &Path) -> String {
@@ -126,15 +122,23 @@ fn manifest(family: Family, program: &Path) -> String {
     format!("{m:#}\n")
 }
 
-/// The program a browser starts: `quire-cli` next to this one, or the
-/// `AppImage`, whose own start script passes a browser's call to it.
-pub fn program() -> Result<PathBuf, String> {
+pub fn running_appimage() -> Option<PathBuf> {
+    let mounted_at = std::env::var_os("APPDIR").map(PathBuf::from)?;
+    let image = std::env::var_os("APPIMAGE").map(PathBuf::from)?;
+    appimage_of(&std::env::current_exe().ok()?, &mounted_at, image)
+}
+
+fn appimage_of(program: &Path, mounted_at: &Path, image: PathBuf) -> Option<PathBuf> {
+    (!mounted_at.as_os_str().is_empty() && program.starts_with(mounted_at)).then_some(image)
+}
+
+fn native_host_program() -> Result<PathBuf, String> {
     if Path::new("/.flatpak-info").exists() {
         return Err(
             "The Flatpak can't connect browsers, because it is kept apart from them. Use the .deb, the AppImage or the archive.".into()
         );
     }
-    if let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(image) = running_appimage() {
         return Ok(image);
     }
     let here = std::env::current_exe().map_err(|e| format!("Quire can't find its own program: {e}"))?;
@@ -142,18 +146,17 @@ pub fn program() -> Result<PathBuf, String> {
     if cli.is_file() { Ok(cli) } else { Err(format!("{} is missing, and the clipper needs it. Install Quire again.", cli.display())) }
 }
 
-/// Connect every browser used on this account. Their names, or why not.
 pub fn connect() -> Result<Vec<&'static str>, String> {
-    connect_to(&browsers(), &program()?)
+    connect_to(&browsers(), &native_host_program()?)
 }
 
 fn connect_to(browsers: &[Browser], program: &Path) -> Result<Vec<&'static str>, String> {
     let mut done = Vec::new();
-    for b in browsers.iter().filter(|b| b.key.is_some() || b.profile.is_dir()) {
+    for b in browsers.iter().filter(|b| b.registry_key.is_some() || b.profile_folder.is_dir()) {
         let text = manifest(b.family, program);
         quire_base::fs::write_atomic(&b.manifest, text.as_bytes(), quire_base::fs::Options::STATE)
             .map_err(|e| format!("Couldn't connect {}: {e}", b.name))?;
-        if let Some(key) = &b.key {
+        if let Some(key) = &b.registry_key {
             registry(&["add", key, "/ve", "/t", "REG_SZ", "/d", &b.manifest.to_string_lossy(), "/f"])
                 .map_err(|e| format!("Couldn't connect {}: {e}", b.name))?;
         }
@@ -166,14 +169,13 @@ fn connect_to(browsers: &[Browser], program: &Path) -> Result<Vec<&'static str>,
     }
 }
 
-/// Turn the clipper off in every browser.
 pub fn disconnect() -> Result<(), String> {
     disconnect_from(&browsers())
 }
 
 fn disconnect_from(browsers: &[Browser]) -> Result<(), String> {
     for b in browsers.iter().filter(|b| b.manifest.is_file()) {
-        if let Some(key) = &b.key {
+        if let Some(key) = &b.registry_key {
             registry(&["delete", key, "/f"]).map_err(|e| format!("Couldn't disconnect {}: {e}", b.name))?;
         }
         std::fs::remove_file(&b.manifest).map_err(|e| format!("Couldn't disconnect {}: {e}", b.name))?;
@@ -181,18 +183,16 @@ fn disconnect_from(browsers: &[Browser]) -> Result<(), String> {
     Ok(())
 }
 
-/// The browsers that are connected.
 pub fn connected() -> Vec<&'static str> {
     browsers().iter().filter(|b| b.manifest.is_file()).map(|b| b.name).collect()
 }
 
-/// Point connected browsers at where Quire is now (an update can move it).
-pub fn refresh() -> Result<(), String> {
+pub fn point_connected_browsers_at_this_install() -> Result<(), String> {
     let on: Vec<Browser> = browsers().into_iter().filter(|b| b.manifest.is_file()).collect();
     if on.is_empty() {
         return Ok(());
     }
-    let program = program()?;
+    let program = native_host_program()?;
     let stale: Vec<Browser> =
         on.into_iter().filter(|b| std::fs::read_to_string(&b.manifest).ok() != Some(manifest(b.family, &program))).collect();
     if stale.is_empty() { Ok(()) } else { connect_to(&stale, &program).map(drop) }
@@ -244,16 +244,27 @@ mod tests {
     #[test]
     fn a_browsers_call_is_told_from_a_command() {
         let args = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        assert_eq!(caller(&args(&[&format!("chrome-extension://{}/", CHROME_IDS[0]), "--parent-window=0"])), Some(true));
-        assert_eq!(caller(&args(&["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"])), Some(false));
+        assert_eq!(
+            browser_caller(&args(&[&format!("chrome-extension://{}/", CHROME_IDS[0]), "--parent-window=0"])),
+            Some(Caller::OurExtension)
+        );
+        assert_eq!(browser_caller(&args(&["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"])), Some(Caller::OtherExtension));
         let path = format!("/home/me/.mozilla/native-messaging-hosts/{HOST}.json");
-        assert_eq!(caller(&args(&[&path, FIREFOX_ID])), Some(true));
-        assert_eq!(caller(&args(&[&path, "other@example.org"])), Some(false));
-        assert_eq!(caller(&args(&["capture", "/vault", "hello"])), None);
-        assert_eq!(caller(&[]), None);
+        assert_eq!(browser_caller(&args(&[&path, FIREFOX_ID])), Some(Caller::OurExtension));
+        assert_eq!(browser_caller(&args(&[&path, "other@example.org"])), Some(Caller::OtherExtension));
+        assert_eq!(browser_caller(&args(&["capture", "/vault", "hello"])), None);
+        assert_eq!(browser_caller(&[]), None);
     }
 
-    /// The id in the code is the one the extension's key gives.
+    #[test]
+    fn an_appimage_inherited_from_another_app_is_not_ours() {
+        let image = PathBuf::from("/home/me/Quire.AppImage");
+        let ours = Path::new("/tmp/.mount_Quire1/usr/bin/quire");
+        assert_eq!(appimage_of(ours, Path::new("/tmp/.mount_Quire1"), image.clone()), Some(image.clone()));
+        assert_eq!(appimage_of(Path::new("/usr/bin/quire"), Path::new("/tmp/.mount_Other2"), image.clone()), None);
+        assert_eq!(appimage_of(ours, Path::new(""), image), None);
+    }
+
     #[test]
     fn the_extension_has_the_allowed_ids() {
         use base64::Engine as _;

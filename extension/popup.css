@@ -1,7 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 The Quire contributors */
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
-/* Quire's own colours; the light muted one is darker here, for contrast at this size. */
 :root {
   --bg: #fdfcfa;
   --field: #ffffff;

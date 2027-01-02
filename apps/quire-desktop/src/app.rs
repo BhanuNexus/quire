@@ -250,12 +250,12 @@ impl QuireApp {
     }
 
     fn follow_app_link(&mut self) {
-        match self.app_links.follow(&mut self.ws, self.overlay.is_some()) {
+        match self.app_links.follow_unless_dialog_open(&mut self.ws, &mut self.surfaces, self.overlay.is_some()) {
             Some(Follow::ShowNote { path, place }) => {
                 self.open_file(&path);
                 match place {
-                    Some(Place::Section(heading)) => self.ws.jump_to_heading(&heading),
-                    Some(Place::Line(line)) => self.ws.jump_to_line(line),
+                    Some(Place::HeadingOrBlockId(heading)) => self.ws.jump_to_heading(&heading),
+                    Some(Place::LineFromOne(line)) => self.ws.jump_to_line(line),
                     None => {}
                 }
                 self.reveal_caret();
@@ -840,11 +840,11 @@ impl eframe::App for QuireApp {
         } else {
             self.first_frame_shown = true;
             self.app_links.listen(ctx);
-            crate::clipper_ui::refresh_in_background();
+            crate::clipper_ui::keep_browsers_connected_after_an_update();
             ctx.request_repaint();
         }
         self.app_links.receive(ctx);
-        self.app_links.remember_vault(&mut self.ws);
+        self.app_links.let_links_name_open_vault(&mut self.ws);
         crate::drawing_ui::set_vault_root(self.ws.vault().and_then(|v| v.storage().absolute(&NotePath::new(""))));
         let now = Instant::now();
         let changed = self.ws.tick(now);

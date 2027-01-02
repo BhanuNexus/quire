@@ -33,7 +33,6 @@ chrome.contextMenus.onClicked.addListener(async (item, tab) => {
   }
 });
 
-// The tab can be closed meanwhile.
 function mark(tabId, text, color, title) {
   const quietly = (p) => p?.catch(() => {});
   quietly(chrome.action.setBadgeText({ tabId, text }));

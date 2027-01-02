@@ -1,19 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Save pages from your browser" in Settings, Connections.
 
 use egui::RichText;
 use quire_app::clipper;
 
 use crate::theme::Palette;
 
-/// An update can move Quire: browsers that are connected must find it again.
-pub(crate) fn refresh_in_background() {
-    let refresh = || drop(clipper::refresh());
-    drop(std::thread::Builder::new().name("quire-clipper".into()).spawn(refresh));
+pub(crate) fn keep_browsers_connected_after_an_update() {
+    let repoint = || drop(clipper::point_connected_browsers_at_this_install());
+    drop(std::thread::Builder::new().name("quire-clipper".into()).spawn(repoint));
 }
 
-/// What the section shows: read from disk when opened and after a change.
 #[derive(Default)]
 pub(crate) struct ClipperUi {
     connected: Option<Vec<&'static str>>,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Capture a web page into the vault (`docs/design/0.9.md` §B.3): the MCP tool
 //! `capture_url`, `quire-cli capture --url`, the app's "Capture web page…"
-//! and a clip from the browser (`clip.rs`) all come here.
+//! and browser clips (`clip.rs`) all come here.
 //!
 //! The page is fetched and converted by `quire_import::web`. Its images
 //! (PNG, JPEG, GIF and WebP that decode; never SVG) are saved as attachments
@@ -11,7 +11,7 @@
 //! within `max_write_bytes` and `max_files_per_change`, and leaving one write
 //! for the note. Images it can't save stay links. The note goes through
 //! `AgentStore::submit` as the caller (`import:url` for the CLI and the app,
-//! `import:clip` for the browser, the agent for MCP), so policy decides whether it is written or proposed.
+//! the agent for MCP), so policy decides whether it is written or proposed.
 //! It lands in `raw/` by default, with front matter that marks it untrusted.
 
 use std::collections::HashMap;
@@ -111,7 +111,6 @@ pub fn capture(vault: &Vault, agent: &AgentStore, actor: &Actor, url: &str, opts
     save(vault, agent, actor, &c, opts)
 }
 
-/// Write a captured page into `vault` as `actor`: its images, then its note.
 pub fn save(vault: &Vault, agent: &AgentStore, actor: &Actor, c: &web::Captured, opts: &Options) -> Result<Done, CaptureError> {
     let title = opts.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| c.article.title.clone());
     let folder = opts.folder.trim().trim_matches('/').to_string();
