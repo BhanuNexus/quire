@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Dialogs: Settings (with its built-in Editor, Sync and About tabs; the
-//! other tabs are registered in `registry::SETTINGS_TABS`), version
-//! history, projects, publish, folders, the tour and sync conflicts.
 
 use crossbeam_channel::Receiver;
 use egui::{RichText, Ui};
@@ -21,27 +18,20 @@ fn modal_width(ctx: &egui::Context, want: f32) -> f32 {
     want.min(ctx.content_rect().width() - 48.0)
 }
 
-/// Height for a modal's scrolling body: `want`, or less on a short window so
-/// the `chrome` around it (title, notes, buttons) still fits on screen.
 fn modal_body_height(ctx: &egui::Context, want: f32, chrome: f32) -> f32 {
     want.min(ctx.content_rect().height() - chrome).max(120.0)
 }
 
-/// A modal on the panel colour, so text fields (drawn on the page colour) stand out.
 fn modal(ctx: &egui::Context, name: &str, pal: &Palette) -> egui::Modal {
     crate::design::parts::dialog(ctx, name, pal)
 }
-
-// ------------------------------------------------------------------ settings
 
 #[derive(Default)]
 pub(crate) struct SettingsState {
     tab: SettingsTab,
     sync: SyncForm,
-    /// Show `tab` even if its feature isn't offered (layout tests).
     #[cfg(test)]
     force_tab: bool,
-    /// State of feature tabs (`registry::SETTINGS_TABS`).
     features: crate::registry::FeatureUi,
 }
 
@@ -50,12 +40,10 @@ impl SettingsState {
         Self { tab: SettingsTab::Sync, ..Default::default() }
     }
 
-    /// Open on a feature's tab (`registry::SETTINGS_TABS` id).
     pub(crate) fn feature_tab(id: &'static str) -> Self {
         Self { tab: SettingsTab::Feature(id), ..Default::default() }
     }
 
-    /// Every tab, built in and registered (offered or not), for `layout_check`.
     #[cfg(test)]
     pub(crate) fn every_tab() -> Vec<(&'static str, Self)> {
         let builtin =
@@ -65,19 +53,16 @@ impl SettingsState {
             .chain(crate::registry::SETTINGS_TABS.iter().map(|t| ("settings: feature tab", SettingsTab::Feature(t.id))))
             .map(|(name, tab)| (name, Self { tab, force_tab: true, ..Default::default() }))
             .collect();
-        // 0.12: the S3 and WebDAV forms, with a long error and a test result.
         for (name, via) in [("settings: sync s3", SyncVia::S3), ("settings: sync webdav", SyncVia::WebDav)] {
             let mut sync = SyncForm { via, ..Default::default() };
             sync.test_result = Some(Err("The storage refused the access key: SignatureDoesNotMatch (The request signature we calculated does not match the signature you provided.)".into()));
             sync.mode = SyncMode::Join;
             all.push((name, Self { tab: SettingsTab::Sync, force_tab: true, sync, ..Default::default() }));
         }
-        // 0.13: Devices, removing one (with a long name), and the upgrade warning.
         for step in 0..3 {
             let sync = SyncForm { devices: DevicesPanel::sample(step), ..Default::default() };
             all.push(("settings: sync devices", Self { tab: SettingsTab::Sync, force_tab: true, sync, ..Default::default() }));
         }
-        // 0.13.2: deletes held back, with the list of notes open.
         let notes = (0..300)
             .map(|i| quire_app::vault_sync::HeldNote {
                 file: format!("{i:032x}"),
@@ -102,7 +87,6 @@ enum SettingsTab {
     Editor,
     Sync,
     About,
-    /// A tab registered in `registry::SETTINGS_TABS`, by id (AI is one).
     Feature(&'static str),
 }
 
@@ -113,20 +97,15 @@ enum SyncMode {
     Join,
 }
 
-/// How a new sync vault reaches the other devices.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum SyncVia {
-    /// A folder Dropbox, iCloud Drive and the like already sync. Free.
     #[default]
     Folder,
     Server,
-    /// 0.12: AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO…
     S3,
-    /// 0.12: Nextcloud, ownCloud, Fastmail, Synology, rclone…
     WebDav,
 }
 
-/// S3 providers: a starting endpoint and region.
 const S3_PRESETS: &[(&str, &str, &str)] = &[
     ("AWS", "https://s3.us-east-1.amazonaws.com", "us-east-1"),
     ("Cloudflare R2", "https://ACCOUNT_ID.r2.cloudflarestorage.com", "auto"),
@@ -150,13 +129,10 @@ struct SyncForm {
     spaces: Option<Result<Vec<quire_app::vault_sync::SyncVaultInfo>, String>>,
     chosen: Option<usize>,
     error: Option<String>,
-    /// Shown once after creating a vault.
     recovery: Option<String>,
     show_key: bool,
     confirm_stop: bool,
-    /// "Also sync vault settings…" turned on: the sync server is being asked.
     shared_pending: Option<(bool, Receiver<Result<(), String>>)>,
-    // 0.12: S3-compatible storage and WebDAV.
     s3_endpoint: String,
     s3_region: String,
     s3_bucket: String,
@@ -166,44 +142,29 @@ struct SyncForm {
     dav_url: String,
     dav_user: String,
     dav_password: String,
-    /// `http://` to a computer on the network.
     allow_http: bool,
-    /// "Test connection" running, and its last result.
     test: Option<Receiver<Result<String, String>>>,
     test_result: Option<Result<String, String>>,
-    /// "Update credentials" open, for a vault set up with S3 or WebDAV.
     edit_credentials: bool,
-    /// New credentials being checked and saved.
     saving_credentials: Option<Receiver<Result<String, String>>>,
-    /// 0.13: Settings → Sync → Devices and the sync format.
     devices: DevicesPanel,
-    /// 0.13.2: deletes held back because they were many: the list shown.
     show_held: bool,
-    /// Why "Send these deletes" was refused (the set changed meanwhile).
     held_error: Option<String>,
-    /// For layout checks: held-back deletes to show without a vault.
     #[cfg(test)]
     held_sample: Option<quire_app::vault_sync::HeldDeletes>,
-    // 0.13.1: "Find vaults", "Start syncing" and "Join and sync" run off the
-    // UI thread, in the workspace (see `Workspace::sync_setup_running`), so
-    // closing this dialog never drops what they finish.
 }
 
-/// Settings → Sync → Devices and the sync format (0.13).
 #[derive(Default)]
 struct DevicesPanel {
     loading: Option<Receiver<Result<quire_app::vault_sync::SyncDevices, String>>>,
     list: Option<Result<quire_app::vault_sync::SyncDevices, String>>,
-    /// The device "Remove this device" was clicked for: its id and label.
     removing: Option<(String, String)>,
     pass: String,
     pass2: String,
     removed: Option<Result<quire_app::vault_sync::DeviceRemoved, String>>,
     upgrade_info: Option<Receiver<Result<quire_app::vault_sync::UpgradeInfo, String>>>,
-    /// "Upgrade sync format…" clicked: what it would mean.
     upgrade: Option<Result<quire_app::vault_sync::UpgradeInfo, String>>,
     upgrading: Option<Receiver<Result<(), String>>>,
-    /// Layout checks: show the panel with sample devices and no vault.
     sample: bool,
 }
 
@@ -227,19 +188,16 @@ impl SyncForm {
         self.token.clear();
     }
 
-    /// After sync was set up: secrets and the last test go.
     fn done_setting_up(&mut self) {
         self.clear_secrets();
         self.test_result = None;
     }
 
-    /// Start "Test connection" for `target` in the background.
     fn start_test(&mut self, target: quire_app::vault_sync::SyncTarget) {
         self.test_result = None;
         self.test = Some(Workspace::sync_test_in_background(target));
     }
 
-    /// The test's result, once it's in; asks for repaints meanwhile.
     fn poll_test(&mut self, ui: &Ui) {
         if let Some(rx) = &self.test {
             match rx.try_recv() {
@@ -272,15 +230,12 @@ impl SyncForm {
     }
 }
 
-/// Returns whether the dialog should close, and a command a tab asked for.
 pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Workspace, pal: &Palette) -> (bool, Option<Command>) {
     let mut close = false;
     let mut run = None;
     let before = ws.settings.clone();
     modal(ctx, "quire-settings", pal).show(ctx, |ui| {
         let w = modal_width(ctx, 720.0);
-        // Every tab gets the same fixed-height body, scrolled when it needs
-        // more: the dialog keeps its size between tabs and on small windows.
         let body_h = modal_body_height(ctx, 500.0, 150.0);
         ui.set_width(w);
         ui.set_max_width(w);
@@ -299,9 +254,7 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
         ui.separator();
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), body_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.set_height(body_h);
-            // Scrolls on a short window: there are more tabs than 480 points hold.
             egui::ScrollArea::vertical().id_salt("quire-settings-tabs").max_height(body_h).auto_shrink([true, false]).show(ui, |ui| {
-                // The scroll area keeps the parent's (sideways) layout: stack the tabs.
                 ui.vertical(|ui| {
                     ui.set_width(148.0);
                     let mut tab = |ui: &mut Ui, value: SettingsTab, icon: Icon, label: String| {
@@ -373,10 +326,6 @@ pub(crate) fn settings(ctx: &egui::Context, st: &mut SettingsState, ws: &mut Wor
 
 pub(crate) const SOURCE_URL: &str = "https://github.com/BhanuNexus/quire";
 
-// ------------------------------------------------------------------ sync
-
-/// Deletes sync held back because they were many (0.13.2): what happened,
-/// which notes, and "Send these deletes".
 fn held_deletes(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, h: &quire_app::vault_sync::HeldDeletes, pal: &Palette) {
     let n = h.notes.len();
     let allowed = h.allowed_until.is_some_and(|u| u > quire_base::time::now_ms());
@@ -403,8 +352,6 @@ fn held_deletes(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, h: &quire_app
             if allowed {
                 ui.label(RichText::new("Sending at the next sync…").color(pal.accent));
             } else if ui.button(format!("Send these {n} deletes")).clicked() {
-                // Exactly the set shown here: if it changed meanwhile, the
-                // approval is refused and the new list shows instead.
                 f.held_error = ws.sync_allow_deletes(&h.id()).err();
             }
             let label = if f.show_held { "Hide the list" } else { "Show which" };
@@ -556,7 +503,6 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
                 .add_enabled(f.shared_pending.is_none(), egui::Checkbox::new(&mut shared, "Also sync vault settings and review history"))
                 .on_hover_text("Agent permissions, suggestions and their history travel with the vault.");
             if r.changed() {
-                // Turning it on asks the sync server first, off the UI thread.
                 match ws.sync_share_vault_settings_in_background(shared) {
                     Ok(rx) => {
                         f.error = None;
@@ -837,8 +783,6 @@ fn sync_settings(ui: &mut Ui, f: &mut SyncForm, ws: &mut Workspace, pal: &Palett
     }
 }
 
-/// Take in what "Find vaults", "Start syncing" and "Join and sync" finished
-/// (the workspace started sync already); asks for repaints meanwhile.
 fn poll_setup(ui: &Ui, f: &mut SyncForm, ws: &mut Workspace) {
     use quire_app::vault_sync::SetupDone;
     for done in ws.take_sync_setup() {
@@ -888,7 +832,6 @@ fn sync_target(f: &SyncForm) -> quire_app::vault_sync::SyncTarget {
     }
 }
 
-/// Every S3 or WebDAV field filled in.
 fn remote_ready(f: &SyncForm) -> bool {
     match f.via {
         SyncVia::S3 => [&f.s3_endpoint, &f.s3_region, &f.s3_bucket, &f.s3_access_key, &f.s3_secret].iter().all(|s| !s.trim().is_empty()),
@@ -959,8 +902,6 @@ fn dav_secret_fields(ui: &mut Ui, f: &mut SyncForm) {
     ui.end_row();
 }
 
-/// A vault set up with S3 or WebDAV: test the connection, or enter new
-/// credentials (they expired, or were rotated).
 fn remote_configured(
     ui: &mut Ui,
     f: &mut SyncForm,
@@ -1031,7 +972,6 @@ fn remote_configured(
     f.show_test(ui, pal);
 }
 
-/// The math font's licence, in builds that include it.
 const MATH_FONT_NOTICE: &[(&str, &str)] = &[
     #[cfg(feature = "typeset")]
     ("STIX Two Math", quire_typeset::fonts::STIX_TWO_MATH_LICENSE),
@@ -1191,39 +1131,27 @@ fn editor_settings(ui: &mut Ui, ws: &mut Workspace) {
     });
 }
 
-// ------------------------------------------------------------------ history
-
-/// Which versions the history dialog lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum HistoryView {
-    /// Quire's own history on this device.
     #[default]
     Local,
-    /// Every device's, from the sync log.
     AllDevices,
-    /// The note's git commits.
     Git,
 }
 
 pub(crate) struct HistoryState {
     snapshots: Vec<Snapshot>,
     selected: usize,
-    /// (index, text) of the loaded snapshot.
     loaded: Option<(usize, String)>,
-    /// Who made each version (read as rows are drawn): `None` inside means
-    /// the person typing, or a version from before 0.9.
     provenance: std::collections::HashMap<usize, Option<quire_app::agent::Provenance>>,
     view: HistoryView,
-    /// The Git tab's state (the Git panel's drawing code).
     git: crate::git_ui::GitUi,
     sync_rx: Option<Receiver<Result<Vec<quire_app::vault_sync::SyncVersion>, String>>>,
-    /// Newest first.
     sync: Option<Result<Vec<quire_app::vault_sync::SyncVersion>, String>>,
     sync_selected: usize,
     diffed: Option<Diffed>,
 }
 
-/// The diff on screen, kept until the texts it compares change.
 struct Diffed {
     key: u64,
     lines: Vec<quire_app::history_ops::DiffLine>,
@@ -1231,7 +1159,6 @@ struct Diffed {
 }
 
 impl HistoryState {
-    /// The All devices view, already showing `versions` (newest first).
     #[cfg(test)]
     pub(crate) fn all_devices(ws: &Workspace, versions: Result<Vec<quire_app::vault_sync::SyncVersion>, String>) -> Self {
         Self { view: HistoryView::AllDevices, sync: Some(versions), ..Self::new(ws) }
@@ -1239,8 +1166,6 @@ impl HistoryState {
 
     pub(crate) fn new(ws: &Workspace) -> Self {
         let snapshots = ws.note_history();
-        // The newest snapshot is usually the text you're looking at; start
-        // on the one before it so the dialog opens on an actual change.
         let current = ws.active_doc().map(|d| d.text().to_string());
         let same = snapshots.first().and_then(|s| ws.snapshot_text(s)) == current;
         let selected = usize::from(same && snapshots.len() > 1);
@@ -1259,7 +1184,6 @@ impl HistoryState {
     }
 }
 
-/// Returns whether the dialog should close, and a command to run after.
 pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Workspace, pal: &Palette) -> (bool, Option<Command>) {
     let mut close = false;
     let mut restore = None;
@@ -1292,7 +1216,6 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
         st.loaded = ws.snapshot_text(s).map(|t| (st.selected, t));
     }
     let when = |ms: i64, fmt: &str| dates::fmt_local_ms(ms, fmt).unwrap_or_default();
-    // The text being compared: a local snapshot, or a version from the sync log.
     let shown: Option<String> = if st.view == HistoryView::AllDevices {
         match &st.sync {
             Some(Ok(v)) => v.get(st.sync_selected).filter(|x| !x.deleted).map(|x| x.text.clone()),
@@ -1307,10 +1230,6 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
     let mut run: Option<Command> = None;
     modal(ctx, "quire-history", pal).show(ctx, |ui| {
         let w = modal_width(ctx, 820.0);
-        // The lists scroll inside a body of fixed height that leaves room for
-        // the title and buttons on small windows. It must be fixed: a modal
-        // lays out in last frame's size, so anything sized by the space left
-        // (like the divider between the lists) would grow it every repaint.
         let body_h = modal_body_height(ctx, 440.0, 200.0);
         ui.set_width(w);
         ui.set_max_width(w);
@@ -1459,7 +1378,6 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                     ui.label(RichText::new("This version deleted the note.").color(pal.muted));
                 }
                 if let Some(old) = &shown {
-                    // Diffing the whole note is too slow to redo every frame.
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1477,7 +1395,6 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
                     if d.lines.iter().all(|l| l.kind == DiffKind::Same) {
                         ui.label(RichText::new("Identical to the current text.").color(pal.muted));
                     }
-                    // Every line, however long the diff, but only the visible rows are drawn.
                     let font = egui::FontId::monospace(font::SMALL);
                     let row_h = 19.0;
                     egui::ScrollArea::vertical().id_salt("hist-diff").max_height(body_h - 44.0).auto_shrink([false, true]).show_rows(
@@ -1549,7 +1466,6 @@ pub(crate) fn history(ctx: &egui::Context, st: &mut HistoryState, ws: &mut Works
     (close || run.is_some(), run)
 }
 
-/// Who made a version, in a few words.
 fn provenance_words(p: &quire_app::agent::Provenance) -> String {
     use quire_app::agent::{ActorKind, Op};
     if let Some(from) = &p.accepted_from {
@@ -1564,8 +1480,6 @@ fn provenance_words(p: &quire_app::agent::Provenance) -> String {
     }
 }
 
-// ------------------------------------------------------------------ projects
-
 #[derive(Default)]
 pub(crate) struct ProjectState {
     p: quire_app::projects::NewProject,
@@ -1573,7 +1487,6 @@ pub(crate) struct ProjectState {
     error: Option<String>,
 }
 
-/// Returns (close, opened a note).
 pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut Workspace, pal: &Palette) -> (bool, bool) {
     let (mut close, mut create) = (false, false);
     if st.p.status.is_empty() {
@@ -1632,8 +1545,6 @@ pub(crate) fn new_project(ctx: &egui::Context, st: &mut ProjectState, ws: &mut W
     (close, false)
 }
 
-// ------------------------------------------------------------------ publish
-
 pub(crate) struct PublishState {
     title: String,
     out: String,
@@ -1648,7 +1559,6 @@ impl PublishState {
     }
 }
 
-/// Returns true when the dialog should close.
 pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Workspace, pal: &Palette) -> bool {
     use quire_app::publish::Selection;
     let mut close = false;
@@ -1716,8 +1626,6 @@ pub(crate) fn publish(ctx: &egui::Context, st: &mut PublishState, ws: &mut Works
     close
 }
 
-// ------------------------------------------------------------------ folders
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderMode {
     NewNote,
@@ -1734,14 +1642,12 @@ pub(crate) struct FolderState {
 
 impl FolderState {
     pub(crate) fn new(ws: &Workspace, mode: FolderMode) -> Self {
-        // New notes default to the current note's folder; moves start empty.
         let current = ws.active_doc().and_then(|d| d.path.as_ref()).map_or_default(|p| p.folder().to_string());
         let input = if mode == FolderMode::NewNote { current } else { String::new() };
         Self { mode, input, folders: ws.folders(), focused: false, error: None }
     }
 }
 
-/// Returns (close, opened/moved a note).
 pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut Workspace, pal: &Palette) -> (bool, bool) {
     let (mut close, mut go) = (false, false);
     let title = ws.active_doc().map_or_default(quire_app::Document::title);
@@ -1800,9 +1706,6 @@ pub(crate) fn folder_picker(ctx: &egui::Context, st: &mut FolderState, ws: &mut 
     (close, false)
 }
 
-// ------------------------------------------------------------------ tour
-
-/// (title, body, keys to try). Short on purpose: one idea per card.
 #[cfg(test)]
 pub(crate) const TOUR_STEPS: usize = TOUR.len();
 
@@ -1834,7 +1737,6 @@ const TOUR: [(&str, &str, &str); 5] = [
     ),
 ];
 
-/// Returns true when the tour should close (finished or skipped).
 pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pal: &Palette) -> bool {
     let mut close = false;
     let last = TOUR.len() - 1;
@@ -1862,7 +1764,6 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
         }
         ui.add_space(space::ROOMY);
         ui.horizontal(|ui| {
-            // Progress dots.
             for i in 0..TOUR.len() {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 let c = if i == *step { pal.accent } else { pal.border };
@@ -1889,10 +1790,6 @@ pub(crate) fn tour(ctx: &egui::Context, step: &mut usize, ws: &mut Workspace, pa
     close
 }
 
-// ------------------------------------------------------------------ sync conflicts
-
-/// Conflict copies left by sync tools, with a merge preview for each.
-/// Returns (close, opened a note).
 pub(crate) fn sync_conflicts(ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> (bool, bool) {
     let (mut close, mut opened) = (false, false);
     let copies = ws.conflict_copies();
@@ -1979,7 +1876,6 @@ pub(crate) fn sync_conflicts(ctx: &egui::Context, ws: &mut Workspace, pal: &Pale
 }
 
 impl DevicesPanel {
-    /// For layout checks: the list (0), removing a device (1), the upgrade warning (2).
     #[cfg(test)]
     fn sample(step: usize) -> Self {
         use quire_app::vault_sync::{SyncDevice, SyncDevices, UpgradeInfo};
@@ -2012,7 +1908,6 @@ impl DevicesPanel {
     }
 }
 
-/// Repaint until `rx` answers; then its value.
 fn poll_rx<T>(ui: &Ui, rx: &mut Option<Receiver<T>>) -> Option<T> {
     let r = rx.as_ref()?.try_recv();
     match r {
@@ -2031,8 +1926,6 @@ fn poll_rx<T>(ui: &Ui, rx: &mut Option<Receiver<T>>) -> Option<T> {
     }
 }
 
-/// Settings → Sync → Devices and sync format (0.13): the vault's devices,
-/// "Remove this device", "Upgrade sync format…" and "Compact now".
 fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here: bool, pal: &Palette) {
     if p.list.is_none() && p.loading.is_none() && !p.sample {
         match ws.sync_devices_in_background() {
@@ -2043,8 +1936,6 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
     if let Some(r) = poll_rx(ui, &mut p.loading) {
         p.list = Some(r);
     }
-    // The removal runs in the workspace, so its recovery key waits there
-    // if Settings closes meanwhile.
     let removing_now = !p.sample && ws.sync_removal_running();
     if removing_now {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -2077,7 +1968,6 @@ fn sync_devices(ui: &mut Ui, p: &mut DevicesPanel, ws: &Workspace, compacts_here
             let mut clicked = None;
             for d in &list.devices {
                 ui.horizontal(|ui| {
-                    // The name and notes wrap in what's left beside the button.
                     let w = (ui.available_width() - 160.0).max(160.0);
                     ui.vertical(|ui| {
                         ui.set_width(w);

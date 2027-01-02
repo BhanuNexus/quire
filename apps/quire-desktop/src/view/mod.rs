@@ -1,12 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The fast editor: a rope-backed, virtualized, multi-cursor text view.
-//!
-//! Only lines inside the viewport are laid out and painted. Line heights live
-//! in a [`HeightIndex`]; the document's line-delta log keeps it in sync with
-//! edits without re-measuring. Every edit is a `Transaction` built by the
-//! core (`quire_text::multi`, `quire_text::motion`, workspace smart edits),
-//! so undo, autosave and indexing are unchanged.
 
 mod a11y;
 mod heights;
@@ -38,9 +31,7 @@ use heights::HeightIndex;
 
 const TOP_MARGIN: f32 = 36.0;
 const BOTTOM_MARGIN: f32 = 240.0;
-/// Notes up to this size are highlighted whole (exact); larger ones by window.
 const FULL_HIGHLIGHT_BYTES: usize = 256 * 1024;
-/// Lines of context highlighted around the viewport in window mode.
 const WINDOW_SLACK_LINES: usize = 120;
 const MAX_IMAGE_HEIGHT: f32 = 360.0;
 const BLINK: Duration = Duration::from_millis(530);
@@ -60,7 +51,6 @@ struct DocView {
     synced_rev: u64,
     layout_key: (u32, u32, bool, bool),
     heights: HeightIndex,
-    /// Secondary cursors (the primary lives in the Document).
     extra: Vec<Selection>,
     preedit: Option<String>,
     drag: Option<DragMode>,
@@ -69,42 +59,23 @@ struct DocView {
     preferred_x: Option<f32>,
     runs: Option<(u64, Range<usize>, Rc<Vec<StyleRun>>)>,
     blocks: Option<(u64, Rc<Vec<Range<usize>>>)>,
-    /// `quire-view` blocks, rendered under their closing fence.
     view_blocks: Option<(u64, Rc<Vec<ViewBlock>>)>,
-    /// Display math and diagrams, for a revision.
     figures: Option<(u64, Rc<Vec<blocks::Figure>>)>,
-    /// 0.11: heading lines and levels for a revision (fold arrows, every frame).
     headings: Option<(u64, HeadingLines)>,
     spell_menu: Option<SpellMenu>,
-    /// `block_of` answers for a revision (it walks up through quotes).
     block_memo: (u64, HashMap<usize, Block>),
-    /// Where views were drawn last frame (screen space); the editor
-    /// ignores presses there so the view's own widgets get them.
     view_rects: Vec<Rect>,
-    /// Scroll-state key last used; when the note is renamed, its scroll
-    /// position moves to the new key.
     scroll_key: Option<String>,
-    /// Revision produced by this view's own last edit.
     own_rev: u64,
-    /// The suggestion list at the caret: which item is highlighted, for
-    /// which trigger, and a trigger the user dismissed with Escape.
     suggest_pick: usize,
     suggest_for: Option<(usize, SuggestKind, String)>,
     suggest_dismissed: Option<(usize, SuggestKind)>,
-    /// Checkboxes drawn last frame (screen rect, char index of the box's
-    /// inside), so a click toggles the task instead of moving the caret.
     task_boxes: Vec<(Rect, usize, bool)>,
-    /// Lines of folded headings, sorted.
     folded: Vec<usize>,
-    /// Lines hidden by folds, worked out for one revision.
     hidden: Option<HiddenLines>,
-    /// Fold arrows drawn last frame: (screen rect, heading line).
     fold_toggles: Vec<(Rect, usize)>,
-    /// Pictures of math and diagrams last frame: clicking one edits its source (first line).
     figure_boxes: Vec<(Rect, usize, usize)>,
-    /// `![[Note]]` lines (edited in place under the line), for a revision.
     embeds: Option<(u64, EmbedLines)>,
-    /// Where you were in the note was put back (first frame only).
     restored: bool,
 }
 
@@ -144,28 +115,17 @@ impl DocView {
     }
 }
 
-/// Something drawn in place of hidden Markdown syntax in live preview.
-/// Columns are char offsets within the line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Deco {
-    /// `-`, `*` or `+` starting a list item: a dot.
     Bullet(usize),
-    /// `[ ]` or `[x]`: a checkbox you can click. `col` is the `[`.
     Task { col: usize, done: bool },
-    /// `---` on its own line: a thin rule.
     Rule,
-    /// Under a table's header row, and between its rows: a line this wide.
     TableLine { width: f32, strong: bool },
-    /// A callout's icon (index into `callout::KINDS`) left of the title at
-    /// `col`; with `label`, the kind's name is drawn too (no title written).
     Callout { kind: usize, col: usize, label: bool },
-    /// Inline math drawn in place of `$…$`, whose first (hidden) char is at `col`.
     Math { col: usize, tex: egui::TextureId, w: f32, h: f32, baseline: f32 },
-    /// A misspelled word, chars `start..end`: a wavy underline.
     Misspelled { start: usize, end: usize },
 }
 
-/// Width kept free for a callout's icon.
 fn callout_icon_width(size: f32) -> f32 {
     (size * 1.55).round()
 }
@@ -174,14 +134,11 @@ fn callout_color(kind: &quire_app::markdown::callout::CalloutKind) -> Color32 {
     Color32::from_rgb(kind.color[0], kind.color[1], kind.color[2])
 }
 
-/// A quote line: up to three spaces, then `>`.
 fn is_quote_line(t: &str) -> bool {
     let trimmed = t.trim_start_matches(' ');
     t.len() - trimmed.len() <= 3 && trimmed.starts_with('>')
 }
 
-/// How a Markdown table is drawn in live preview: each column as wide as
-/// its widest cell. `widths[row][cell]` is each cell's own width.
 #[derive(Debug, Clone)]
 struct TableLayout {
     first: usize,
@@ -201,8 +158,6 @@ impl TableLayout {
     }
 }
 
-/// The table `line` is in: (first, last, separator line). A table is a run
-/// of lines starting with `|` whose second line is `| --- |`.
 fn table_range(buf: &Buffer, line: usize) -> Option<(usize, usize, usize)> {
     let is_row = |l: usize| buf.line(l).trim_start().starts_with('|');
     if !is_row(line) {
@@ -221,7 +176,6 @@ fn table_range(buf: &Buffer, line: usize) -> Option<(usize, usize, usize)> {
     is_sep.then_some((a, b, a + 1))
 }
 
-/// Byte ranges of each cell's text (trimmed) in a table row.
 fn table_cells(text: &str) -> Vec<Range<usize>> {
     let mut cells = Vec::new();
     let mut start = None;
@@ -250,7 +204,6 @@ fn table_cells(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Split sections so none crosses a byte in `cuts`.
 fn split_sections(job: &mut egui::text::LayoutJob, cuts: &[usize]) {
     let mut out = Vec::with_capacity(job.sections.len() + cuts.len());
     for sec in job.sections.drain(..) {
@@ -265,9 +218,6 @@ fn split_sections(job: &mut egui::text::LayoutJob, cuts: &[usize]) {
     job.sections = out;
 }
 
-/// Lay a table row out as cells: pipes and padding vanish, the header is
-/// bold, and with `place` each cell starts at its column (`place` holds the
-/// column widths and this row's own cell widths).
 fn table_row_job(
     mut job: egui::text::LayoutJob,
     text: &str,
@@ -309,46 +259,33 @@ fn table_row_job(
     job
 }
 
-/// `![[Note]]` lines of a note: (line, what it embeds).
 type EmbedLines = Rc<Vec<(usize, crate::embed_edit::Embed)>>;
 
-/// Lines hidden by folds, for a revision and a set of folded headings.
 type HiddenLines = (u64, Vec<usize>, Rc<Vec<Range<usize>>>);
 
-/// Lines drawn as one block: a background behind code and front matter, a
-/// bar beside quotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Block {
     None,
     Code,
     FrontMatter,
     Quote,
-    /// A quote that starts with `[!type]`: index into `callout::KINDS`.
     Callout(usize),
 }
 
-/// Per-frame layout parameters.
 struct Cx<'a> {
     pal: &'a Palette,
     fonts: FontSupport,
     size: f32,
     wrap: f32,
-    /// Live preview: hide Markdown syntax on lines outside these ranges.
     live: Option<Vec<Range<usize>>>,
-    /// Theme colours beyond the highlighter's (heading levels, links,
-    /// quotes, tag colours, a text font); `None` when they're all default.
     theme: Option<ThemeCx>,
 }
 
-/// What [`recolor`] needs from the theme.
 struct ThemeCx {
     tag_colors: Vec<(String, Color32)>,
     text_font: bool,
 }
 
-/// Apply the theme's colours that the shared highlighter doesn't know:
-/// a colour per heading level, link, quote and conflict colours, tag
-/// colours from the vault, and the theme's font for note text.
 fn recolor(job: &mut egui::text::LayoutJob, text: &str, runs: &[StyleRun], cx: &Cx<'_>) {
     let Some(t) = &cx.theme else { return };
     let pal = cx.pal;
@@ -398,7 +335,6 @@ fn recolor(job: &mut egui::text::LayoutJob, text: &str, runs: &[StyleRun], cx: &
     }
 }
 
-/// The theme colours `recolor` applies, or `None` when they change nothing.
 fn theme_cx(ws: &Workspace, pal: &Palette) -> Option<ThemeCx> {
     let tags = &ws.features.themes.tag_colors;
     let text_font = crate::theme::text_font();
@@ -409,9 +345,6 @@ fn theme_cx(ws: &Workspace, pal: &Palette) -> Option<ThemeCx> {
     Some(ThemeCx { tag_colors: tags.iter().map(|(k, v)| (k.clone(), crate::theme::color(*v))).collect(), text_font })
 }
 
-/// Should this syntax marker disappear in live preview? List bullets, task
-/// boxes, quote markers, HTML, rules and code fences stay visible.
-/// `line_start` is true when only whitespace comes before the marker.
 fn hideable_marker(text: &str, line_start: bool) -> bool {
     let t = text.trim();
     if t.is_empty() {
@@ -426,18 +359,13 @@ fn hideable_marker(text: &str, line_start: bool) -> bool {
     !(bullet || task || html || rule || t.starts_with('>') || t.starts_with("```") || t.starts_with("~~~"))
 }
 
-/// [`heading_lines`] shared between frames.
 type HeadingLines = Rc<Vec<(usize, u8)>>;
 
-/// Heading lines and levels, from the note's outline (so headings inside
-/// code blocks don't count).
 fn heading_lines(doc: &Document) -> Vec<(usize, u8)> {
     let buf = doc.buffer();
     doc.extracted().headings.iter().map(|h| (buf.char_to_line(doc.byte_to_char(h.offset)), h.level)).collect()
 }
 
-/// The lines a folded heading hides: up to the next heading of the same or
-/// a higher level, keeping blank lines before it visible.
 fn fold_range(headings: &[(usize, u8)], line: usize, len_lines: usize, blank: impl Fn(usize) -> bool) -> Option<Range<usize>> {
     let i = headings.iter().position(|(l, _)| *l == line)?;
     let level = headings[i].1;
@@ -448,12 +376,10 @@ fn fold_range(headings: &[(usize, u8)], line: usize, len_lines: usize, blank: im
     (line + 1 < end).then(|| line + 1..end)
 }
 
-/// Whether a line is empty or only whitespace.
 fn blank_line(buf: &Buffer, line: usize) -> bool {
     buf.line(line).trim().is_empty()
 }
 
-/// `---`, `***` or `___` (three or more) on a line of its own.
 fn hideable_rule(t: &str) -> bool {
     t.len() >= 3 && b"-*_".iter().any(|c| t.bytes().all(|b| b == *c))
 }
@@ -471,22 +397,14 @@ pub(crate) struct FastEditor {
     pub scroll_to_caret: bool,
     pub request_focus: bool,
     galleys: HashMap<usize, Arc<Galley>>,
-    /// Live-preview decorations for the lines in `galleys`.
     decos: HashMap<usize, Vec<Deco>>,
-    /// Tables laid out this frame, by first line.
     tables: HashMap<usize, Rc<TableLayout>>,
-    /// The spell checker for this frame (`None` while off or loading).
     spell: Option<Arc<quire_spell::Speller>>,
-    /// Vim keys: what the adapter keeps between frames.
     vim: vim::VimView,
-    /// Notes edited in place under `![[embed]]` lines.
     embeds: crate::embed_edit::EmbedEditors,
-    /// 0.11: the start of the selection on screen, while text is selected
-    /// in the focused editor (the floating toolbar goes above it).
     pub selection_rect: Option<Rect>,
 }
 
-/// Right-click on a misspelled word: its char range and what to offer.
 #[derive(Debug, Clone)]
 struct SpellMenu {
     range: Range<usize>,
@@ -500,7 +418,6 @@ fn all_selections(primary: Selection, extra: &[Selection]) -> Vec<Selection> {
     multi::normalize(v)
 }
 
-/// A scroll area that starts at `offset` (where you were in the note), if given.
 fn restored_scroll(area: egui::ScrollArea, offset: Option<f32>) -> egui::ScrollArea {
     match offset {
         Some(off) => area.vertical_scroll_offset(off),
@@ -508,7 +425,6 @@ fn restored_scroll(area: egui::ScrollArea, offset: Option<f32>) -> egui::ScrollA
     }
 }
 
-/// Pick the selection nearest `head` as primary; the rest become secondary.
 fn split_primary(sels: Vec<Selection>, head: usize) -> (Selection, Vec<Selection>) {
     let i = sels.iter().enumerate().min_by_key(|(_, s)| s.head.abs_diff(head)).map_or(0, |(i, _)| i);
     let mut rest = sels;
@@ -516,7 +432,6 @@ fn split_primary(sels: Vec<Selection>, head: usize) -> (Selection, Vec<Selection
     (p, rest)
 }
 
-/// (row index, row start column) for a caret column in a line galley.
 fn row_of(g: &Galley, col: usize) -> (usize, usize) {
     let mut start = 0;
     let last = g.rows.len().saturating_sub(1);
@@ -530,7 +445,6 @@ fn row_of(g: &Galley, col: usize) -> (usize, usize) {
     (0, 0)
 }
 
-/// Where the primary selection sits in a normalized list.
 fn primary_index(all: &[Selection], primary: Selection) -> usize {
     all.iter()
         .position(|s| *s == primary)
@@ -552,13 +466,10 @@ impl FastEditor {
         self.views.get(&doc).is_some_and(|v| !v.extra.is_empty())
     }
 
-    /// Whether the suggestion list was showing last frame (it owns Escape).
     pub(crate) const fn suggesting(&self) -> bool {
         self.suggesting
     }
 
-    /// Suggestions at the caret, unless dismissed. Resets the highlight when
-    /// the trigger or its query changes.
     fn current_suggestions(view: &mut DocView, ws: &Workspace) -> Option<Suggestions> {
         if !view.extra.is_empty() {
             return None;
@@ -578,13 +489,11 @@ impl FastEditor {
         Some(s)
     }
 
-    /// The list under the caret. Returns the item clicked.
     fn suggestion_popup(ctx: &egui::Context, id: Id, caret: Rect, s: &Suggestions, pick: usize, pal: &Palette) -> Option<usize> {
         let mut clicked = None;
         let screen = ctx.content_rect();
         let width = 320.0_f32.min(screen.width() - 16.0);
         let rows = s.items.len() as f32 * 26.0 + 12.0;
-        // Below the caret, or above it when there's no room.
         let below = caret.bottom() + 4.0;
         let y = if below + rows > screen.bottom() { (caret.top() - 4.0 - rows).max(screen.top()) } else { below };
         let x = caret.left().min(screen.right() - width - 8.0).max(screen.left() + 8.0);
@@ -607,7 +516,6 @@ impl FastEditor {
                         let label_w = label.size().x;
                         ui.painter().galley(Pos2::new(rect.left() + 8.0, rect.center().y - label.size().y / 2.0), label, pal.strong);
                         if !item.detail.is_empty() {
-                            // Keep the end of long details (a folder path's last parts matter most).
                             let room = ((rect.width() - label_w - 28.0) / 6.5).max(4.0) as usize;
                             let n = item.detail.chars().count();
                             let detail = if n > room {
@@ -633,8 +541,6 @@ impl FastEditor {
         clicked
     }
 
-    // ------------------------------------------------------------ layout
-
     fn estimate(buf: &Buffer, line: usize, cx: &Cx<'_>) -> f32 {
         let chars = buf.line_range(line).len() as f32;
         let per_row = (cx.wrap / (cx.size * 0.52)).max(8.0);
@@ -650,7 +556,6 @@ impl FastEditor {
                 Some(ds) => {
                     for d in ds {
                         view.heights.splice(d.start_line, d.old_lines, d.new_lines, cx.row_h());
-                        // Folds move with their heading; an edited heading line keeps its fold.
                         let shift = d.new_lines as isize - d.old_lines as isize;
                         view.folded.retain(|&l| l < d.start_line + 1 || l >= d.start_line + d.old_lines);
                         for l in &mut view.folded {
@@ -672,7 +577,6 @@ impl FastEditor {
             view.layout_key = key;
         }
         if view.synced_rev != doc.revision() {
-            // Secondary cursors don't survive edits made elsewhere (undo, commands).
             if doc.revision() != view.own_rev {
                 view.extra.clear();
             }
@@ -680,7 +584,6 @@ impl FastEditor {
         }
     }
 
-    /// Style runs covering `lines`, highlighting a window for big notes.
     fn runs_for(view: &mut DocView, doc: &Document, lines: Range<usize>) -> Rc<Vec<StyleRun>> {
         let buf = doc.buffer();
         let rev = doc.revision();
@@ -712,7 +615,6 @@ impl FastEditor {
         runs
     }
 
-    /// [`heading_lines`] for the note's revision, kept between frames.
     fn headings_of(view: &mut DocView, doc: &Document) -> HeadingLines {
         if let Some((rev, h)) = &view.headings
             && *rev == doc.revision()
@@ -724,7 +626,6 @@ impl FastEditor {
         h
     }
 
-    /// Line ranges hidden by folds (merged, sorted).
     fn hidden(view: &mut DocView, doc: &Document) -> Rc<Vec<Range<usize>>> {
         if view.folded.is_empty() {
             return Rc::default();
@@ -736,7 +637,6 @@ impl FastEditor {
             return Rc::clone(h);
         }
         let headings = heading_lines(doc);
-        // Folds on lines that are no longer headings are dropped.
         view.folded.retain(|l| headings.iter().any(|(h, _)| h == l));
         let n = doc.buffer().len_lines();
         let mut ranges: Vec<Range<usize>> =
@@ -758,8 +658,6 @@ impl FastEditor {
         Self::hidden(view, doc).iter().any(|r| r.contains(&line))
     }
 
-    /// Fold or unfold the heading at `line`; lines it shows again get an
-    /// estimated height until they're drawn.
     fn toggle_fold(view: &mut DocView, doc: &Document, line: usize, cx_row_h: f32) {
         if let Some(i) = view.folded.iter().position(|l| *l == line) {
             let range = fold_range(&heading_lines(doc), line, doc.buffer().len_lines(), |x| blank_line(doc.buffer(), x));
@@ -774,7 +672,6 @@ impl FastEditor {
         view.hidden = None;
     }
 
-    /// Make `line` visible by unfolding whatever hides it.
     fn reveal_line(view: &mut DocView, doc: &Document, line: usize, row_h: f32) {
         while Self::is_hidden(view, doc, line) {
             let headings = heading_lines(doc);
@@ -790,7 +687,6 @@ impl FastEditor {
         }
     }
 
-    /// The nearest visible line above (`dir < 0`) or below `line`.
     fn visible_neighbor(view: &mut DocView, doc: &Document, line: usize, dir: i32) -> Option<usize> {
         let hidden = Self::hidden(view, doc);
         let n = doc.buffer().len_lines();
@@ -808,7 +704,6 @@ impl FastEditor {
         }
     }
 
-    /// A line's text and the style runs inside it (byte offsets in the line).
     fn line_runs(view: &mut DocView, doc: &Document, line: usize) -> (String, Vec<StyleRun>) {
         let buf = doc.buffer();
         let lr = buf.line_range(line);
@@ -826,7 +721,6 @@ impl FastEditor {
         (text, local)
     }
 
-    /// Column widths for the table in lines `first..=last`, measured once a frame.
     fn table_layout(
         &mut self,
         ui: &Ui,
@@ -883,7 +777,6 @@ impl FastEditor {
             .map(|r| StyleRun { range: r.range.start.max(b0) - b0..r.range.end.min(b1) - b0, style: r.style })
             .filter(|r| r.range.start < r.range.end)
             .collect();
-        // IME pre-edit is laid out inside the caret's line, underlined.
         let caret = doc.selection().head;
         let (text, local, pre_range) = match view.preedit.as_deref().filter(|p| !p.is_empty()) {
             Some(pre) if buf.char_to_line(caret) == line => {
@@ -913,7 +806,6 @@ impl FastEditor {
         let mut job = build_job(&text, &local, cx.pal, cx.size, cx.fonts);
         recolor(&mut job, &text, &local, cx);
         let mut decos = Vec::new();
-        // Tables render as a grid unless the caret is somewhere in them.
         let table = cx
             .live
             .as_ref()
@@ -947,8 +839,6 @@ impl FastEditor {
                 let t = raw.trim();
                 let line_start = text[..run.range.start].trim().is_empty();
                 let col = text[..run.range.start + (raw.len() - raw.trim_start().len())].chars().count();
-                // Markers drawn as something else keep their width (so the text
-                // doesn't jump) but turn invisible.
                 let replaced = match t {
                     "-" | "*" | "+" if line_start => {
                         if !is_task {
@@ -966,7 +856,6 @@ impl FastEditor {
                     }
                     _ => false,
                 };
-                // A quote's `>` gives way to the bar drawn beside the quote.
                 let hide = !replaced && (hideable_marker(raw, line_start) || (line_start && t == ">"));
                 if !replaced && !hide {
                     continue;
@@ -985,8 +874,6 @@ impl FastEditor {
                 }
             }
         }
-        // Spelling: words in prose only (not code, math or front matter), and
-        // not the word the caret is in while it's being typed.
         if let Some(sp) = &self.spell
             && pre_range.is_none()
             && !local.iter().any(|r| r.style.code_block || r.style.front_matter || r.style.conflict)
@@ -1002,9 +889,7 @@ impl FastEditor {
                 decos.push(Deco::Misspelled { start: a, end: b });
             }
         }
-        // Live preview: inline `$math$` drawn as math once it's rendered.
         let revealed_line = cx.live.as_ref().is_none_or(|revealed| revealed.iter().any(|r| r.contains(&line)));
-        // Math that starts or ends on another line belongs to a display block, drawn whole or not at all.
         let math_crosses_lines =
             runs[i..].iter().take_while(|r| r.range.start < b1).any(|r| r.style.math && (r.range.start < b0 || r.range.end > b1));
         let in_figure = Self::figures_of(view, doc).iter().any(|f| f.first_line <= line && line <= f.last_line);
@@ -1076,7 +961,6 @@ impl FastEditor {
                 }
             }
         }
-        // Live preview, outside the lines being edited: callout titles and paragraph ids.
         let revealed_here = cx.live.as_ref().is_none_or(|revealed| revealed.iter().any(|r| r.contains(&line)));
         if !revealed_here && pre_range.is_none() && table.is_none() && !local.iter().any(|r| r.style.code_block || r.style.front_matter) {
             if let Some(h) = quire_app::markdown::callout::parse_header(&text) {
@@ -1137,7 +1021,6 @@ impl FastEditor {
         g
     }
 
-    /// Display math and diagram blocks, cached per revision.
     fn figures_of(view: &mut DocView, doc: &Document) -> Rc<Vec<blocks::Figure>> {
         match &view.figures {
             Some((r, f)) if *r == doc.revision() => Rc::clone(f),
@@ -1149,8 +1032,6 @@ impl FastEditor {
         }
     }
 
-    /// `![[Note]]` lines to edit in place, cached per revision (none in
-    /// code blocks, none for very large notes).
     fn embeds_of(view: &mut DocView, doc: &Document) -> EmbedLines {
         if let Some((r, e)) = &view.embeds
             && *r == doc.revision()
@@ -1180,7 +1061,6 @@ impl FastEditor {
         e
     }
 
-    /// Which block a line belongs to (memoized per revision).
     fn block_of(view: &mut DocView, doc: &Document, line: usize) -> Block {
         if view.block_memo.0 != doc.revision() {
             view.block_memo = (doc.revision(), HashMap::new());
@@ -1216,7 +1096,6 @@ impl FastEditor {
         if !quote {
             return Block::None;
         }
-        // Walk up to the quote's first line: is it a callout?
         let mut l = line;
         loop {
             let t = buf.line(l);
@@ -1231,18 +1110,15 @@ impl FastEditor {
         }
     }
 
-    /// Image shown under a line that only embeds an image.
     fn line_image(ctx: &egui::Context, ws: &Workspace, doc: &Document, line: usize) -> Option<String> {
         if !ws.settings.inline_images {
             return None;
         }
         let text = doc.buffer().line(line);
         let target = quire_app::attach::image_embed(&text)?;
-        // 0.12: a picture in a locked folder shows from memory while it is unlocked.
         crate::locked_media::uri(ctx, ws, target)
     }
 
-    /// Display size of an inline image (scaled down to fit), if it loads.
     fn image_size(ui: &Ui, uri: &str, width: f32) -> Option<Vec2> {
         let img = egui::Image::new(uri.to_string());
         match img.load_for_size(ui.ctx(), Vec2::new(width, MAX_IMAGE_HEIGHT)) {
@@ -1259,9 +1135,6 @@ impl FastEditor {
         }
     }
 
-    // ------------------------------------------------------------ geometry
-
-    /// Char index under a point in content coordinates.
     fn hit(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, origin: Pos2, x0: f32, pos: Pos2) -> usize {
         let buf = doc.buffer();
         let y = pos.y - origin.y - TOP_MARGIN;
@@ -1276,7 +1149,6 @@ impl FastEditor {
         lr.start + c.index.0.min(lr.len())
     }
 
-    /// Caret rectangle in content coordinates.
     fn caret_rect(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, origin: Pos2, x0: f32, pos: usize) -> Rect {
         let buf = doc.buffer();
         let line = buf.char_to_line(pos);
@@ -1286,7 +1158,6 @@ impl FastEditor {
         r.translate(Vec2::new(x0, origin.y + TOP_MARGIN + view.heights.top(line)))
     }
 
-    /// Move `pos` one visual row up (`dir < 0`) or down, keeping column `x`.
     fn vertical(&mut self, ui: &Ui, view: &mut DocView, doc: &Document, cx: &Cx<'_>, pos: usize, dir: i32, x: Option<f32>) -> (usize, f32) {
         let buf = doc.buffer();
         let line = buf.char_to_line(pos);
@@ -1316,8 +1187,6 @@ impl FastEditor {
         let lr = buf.line_range(tline);
         (lr.start + col.min(lr.len()), x)
     }
-
-    // ------------------------------------------------------------ editing helpers
 
     fn apply_multi(
         view: &mut DocView,
@@ -1358,8 +1227,6 @@ impl FastEditor {
         all.iter().filter(|s| !s.is_empty()).map(|s| doc.buffer().slice(s.range())).collect::<Vec<_>>().join("\n")
     }
 
-    // ------------------------------------------------------------ commands from the app
-
     pub(crate) fn command(&mut self, cmd: Command, ws: &mut Workspace) {
         let Some(doc) = ws.active_doc() else { return };
         let id = doc.id;
@@ -1388,7 +1255,6 @@ impl FastEditor {
                 let row_h = ws.settings.font_size * 1.55;
                 match cmd {
                     Command::ToggleFold => {
-                        // The heading the caret is under (or on).
                         if let Some(&(h, _)) = headings.iter().rev().find(|(l, _)| *l <= caret_line) {
                             Self::toggle_fold(view, doc, h, row_h);
                             if h != caret_line {
@@ -1405,7 +1271,6 @@ impl FastEditor {
                             .map(|(l, _)| *l)
                             .collect();
                         view.hidden = None;
-                        // The caret moves up to its heading if its line got hidden.
                         if let Some(&(h, _)) = headings.iter().rev().find(|(l, _)| *l <= caret_line)
                             && Self::is_hidden(view, doc, caret_line)
                         {
@@ -1430,7 +1295,6 @@ impl FastEditor {
         };
         let prefer = match cmd {
             Command::AddNextOccurrence | Command::AddCursorAbove | Command::AddCursorBelow => {
-                // The newest cursor becomes primary so the view follows it.
                 new.iter().map(|s| s.head).find(|h| !all.iter().any(|a| a.head == *h)).unwrap_or(head)
             }
             _ => head,
@@ -1440,7 +1304,6 @@ impl FastEditor {
         self.request_focus = true;
     }
 
-    /// 0.11: a formatting command on every cursor (one undo step).
     pub(crate) fn format(&mut self, cmd: Command, ws: &mut Workspace) {
         let Some(id) = ws.active_doc().map(|d| d.id) else { return };
         let view = self.views.entry(id).or_insert_with(DocView::new);
@@ -1453,14 +1316,10 @@ impl FastEditor {
         self.request_focus = true;
     }
 
-    // ------------------------------------------------------------ the widget
-
     pub(crate) fn show(&mut self, ui: &mut Ui, ws: &mut Workspace, pal: &Palette, fonts: FontSupport) {
         self.show_pane(ui, ws, pal, fonts, true);
     }
 
-    /// Draw the active note. `primary` is false for the other half of a split
-    /// editor: it doesn't take pending focus or scroll requests.
     pub(crate) fn show_pane(&mut self, ui: &mut Ui, ws: &mut Workspace, pal: &Palette, fonts: FontSupport, primary: bool) {
         crate::theme::sync(ui.ctx(), ws);
         let main_pane = primary;
@@ -1478,7 +1337,6 @@ impl FastEditor {
         let find_current = ws.find_current();
 
         let mut view = self.views.remove(&doc_id).unwrap_or_else(DocView::new);
-        // The note's first frame: the caret and the view go back where you left them.
         let restore_line = if view.restored {
             None
         } else {
@@ -1511,13 +1369,10 @@ impl FastEditor {
         let total = view.heights.total() + TOP_MARGIN + BOTTOM_MARGIN;
         let mut view_action: Option<ViewAction> = None;
         let mut open_drawing: Option<quire_app::vault::NotePath> = None;
-        // Clicks on feature decorations (handled after drawing).
         let mut decor_clicks: Vec<quire_app::decor::DecorationEvent> = Vec::new();
         let mut clicked_suggestion: Option<(Suggestions, usize)> = None;
         let mut suggesting = false;
 
-        // Keyed by the note (tab ids restart each launch, and egui remembers
-        // scroll offsets across launches), so a note reopens where you left it.
         let scroll_key =
             ws.active_doc().and_then(|d| d.path.as_ref()).map_or_else(|| format!("doc-{}", doc_id.0), |p| p.as_str().to_string());
         if let Some(old) = view.scroll_key.replace(scroll_key.clone())
@@ -1547,8 +1402,6 @@ impl FastEditor {
             if resp.hovered() {
                 ctx.set_cursor_icon(CursorIcon::Text);
             }
-            // Features' tooltips over the text (a citation's reference…),
-            // once the pointer rests and no button is down.
             if resp.hovered()
                 && let Some(p) = ui.input(|i| (!i.pointer.any_down() && i.pointer.is_still()).then(|| i.pointer.hover_pos()).flatten())
             {
@@ -1565,8 +1418,6 @@ impl FastEditor {
                     crate::link_preview_ui::preview_on_hover(&resp, ws, &link, pal);
                 }
             }
-            // Screen readers: a multi-line text input named after the note,
-            // whose value is the caret's line.
             {
                 let doc = ws.active_doc().expect("checked");
                 let buf = doc.buffer();
@@ -1587,12 +1438,9 @@ impl FastEditor {
             if vim_on && focused {
                 Self::vim_observe(ws);
             }
-            // Vim's Normal and Visual modes don't type, so nothing to suggest.
             let typing = !vim_on || ws.features.nav.vim.typing();
             let mut sugg = if focused && typing { Self::current_suggestions(&mut view, ws) } else { None };
             if focused {
-                // While the suggestion list is open, Escape closes it rather than leaving the editor.
-                // With Vim keys, Escape always belongs to the editor.
                 let escape = sugg.is_some() || vim_on;
                 ui.memory_mut(|m| {
                     m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape });
@@ -1601,7 +1449,6 @@ impl FastEditor {
             let mut moved = false;
             let mut edited = false;
 
-            // ---------------- spelling: right-click a flagged word
             if resp.secondary_clicked() {
                 view.spell_menu = None;
                 if let (Some(p), Some(sp)) = (resp.interact_pointer_pos(), self.spell.clone()) {
@@ -1611,7 +1458,6 @@ impl FastEditor {
                     let line = buf.char_to_line(at);
                     let lr = buf.line_range(line);
                     let col = at - lr.start;
-                    // The same words the underlines mark (code, math and front matter excluded).
                     let flagged = self.decos.get(&line).and_then(|ds| {
                         ds.iter().find_map(|d| match *d {
                             Deco::Misspelled { start, end } if col >= start && col <= end => Some((start, end)),
@@ -1663,7 +1509,6 @@ impl FastEditor {
                 view.spell_menu = None;
             }
 
-            // ---------------- mouse
             let (pressed, pointer, mods, primary_down) =
                 ui.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.modifiers, i.pointer.primary_down()));
             let over_view = pointer.is_some_and(|p| view.view_rects.iter().any(|r| r.contains(p)));
@@ -1683,8 +1528,6 @@ impl FastEditor {
                     && !over_view
                     && let Some((first, last)) = figure_hit
                 {
-                    // Clicking a picture opens its source for editing: the first line
-                    // inside the block, or the line itself for `$$x$$`.
                     resp.request_focus();
                     let line = if first == last { first } else { first + 1 };
                     let at = doc.buffer().line_to_char(line.min(doc.buffer().len_lines().saturating_sub(1)));
@@ -1696,7 +1539,6 @@ impl FastEditor {
                 {
                     resp.request_focus();
                     Self::toggle_fold(&mut view, doc, line, cx.row_h());
-                    // Keep the caret out of what was just folded.
                     let caret_line = doc.buffer().char_to_line(doc.selection().head);
                     if Self::is_hidden(&mut view, doc, caret_line) {
                         let at = doc.buffer().line_to_char(line);
@@ -1748,7 +1590,6 @@ impl FastEditor {
                     Self::set_selections(&mut view, ws, sels, at);
                     moved = true;
                     if mods.command && count == 1 {
-                        // Ctrl+click: a link opens in a tab of its own; `[[Folder/]]` shows the folder.
                         let folder = ws.link_at_caret().map(|(t, _)| t).filter(|t| t.trim_end().ends_with('/'));
                         ws.features.nav.open_pinned = true;
                         let followed = match folder {
@@ -1780,7 +1621,6 @@ impl FastEditor {
                         d.set_selection(sel);
                     }
                     view.extra.clear();
-                    // Auto-scroll while dragging past the edges.
                     let vis = viewport.translate(origin.to_vec2());
                     if p.y < vis.top() + 8.0 || p.y > vis.bottom() - 8.0 {
                         ui.scroll_to_rect(Rect::from_center_size(p, Vec2::splat(24.0)), None);
@@ -1792,13 +1632,11 @@ impl FastEditor {
                 view.drag = None;
             }
 
-            // ---------------- keyboard & text
             if focused {
                 let events = ui.input(|i| i.events.clone());
                 let mac = cfg!(target_os = "macos");
                 for ev in events {
                     let Some(rev_before) = ws.active_doc().map(Document::revision) else { break };
-                    // Vim keys first; Insert mode's typing falls through.
                     if vim_on {
                         let page = (viewport.height() / cx.row_h()).max(1.0) as usize;
                         if let Some((m, e)) = self.vim_event(&ev, ui, &mut view, ws, &cx, page) {
@@ -1816,7 +1654,6 @@ impl FastEditor {
                         }
                     }
                     let Some(doc) = ws.active_doc() else { break };
-                    // The suggestion list takes ↑ ↓ Enter Tab and Escape.
                     if let (Some(s), Event::Key { key, pressed: true, modifiers, .. }) = (&sugg, &ev)
                         && modifiers.is_none()
                         && matches!(key, Key::ArrowUp | Key::ArrowDown | Key::Enter | Key::Tab | Key::Escape)
@@ -1864,7 +1701,6 @@ impl FastEditor {
                             let all = all_selections(doc.selection(), &view.extra);
                             let whole_lines = all.iter().all(Selection::is_empty);
                             let text = if whole_lines {
-                                // VS Code style: copy/cut the current line(s) when nothing is selected.
                                 all.iter().map(|s| doc.buffer().slice(motion::line_with_break(doc.buffer(), s.head))).collect::<String>()
                             } else {
                                 Self::selected_text(doc, &view.extra)
@@ -1890,7 +1726,6 @@ impl FastEditor {
                             let all = all_selections(doc.selection(), &view.extra);
                             let is_url = text.starts_with("http://") || text.starts_with("https://");
                             if is_url && all.len() == 1 && !all[0].is_empty() && !text.contains(char::is_whitespace) {
-                                // Paste a URL over a selection → Markdown link.
                                 let label = doc.buffer().slice(all[0].range());
                                 let link = format!("[{label}]({text})");
                                 edited |= Self::apply_multi(&mut view, ws, EditKind::Other, |_, s| Some(multi::insert(s, &link)));
@@ -1938,7 +1773,6 @@ impl FastEditor {
                                 Key::ArrowUp | Key::ArrowDown => {
                                     let dir = if key == Key::ArrowUp { -1 } else { 1 };
                                     if line_mod || (!mac && m.ctrl) {
-                                        // Ctrl+Up/Down scrolls; ⌘+Up/Down jumps to the ends.
                                         if line_mod {
                                             let to = if dir < 0 { 0 } else { doc.buffer().len_chars() };
                                             let a = if m.shift { doc.selection().anchor } else { to };
@@ -2033,8 +1867,6 @@ impl FastEditor {
                         }
                         _ => {}
                     }
-                    // Keep geometry in step with each edit so later events in
-                    // the same frame (e.g. typing then ↓) see the new text.
                     if let Some(doc) = ws.active_doc()
                         && doc.revision() != rev_before
                     {
@@ -2048,7 +1880,6 @@ impl FastEditor {
             }
 
             let Some(doc) = ws.active_doc() else { return };
-            // The caret never hides inside a fold: going there opens it.
             if moved || edited || scroll_to_caret {
                 let line = doc.buffer().char_to_line(doc.selection().head);
                 Self::reveal_line(&mut view, doc, line, cx.row_h());
@@ -2061,13 +1892,11 @@ impl FastEditor {
                 view.blink_start = Instant::now();
             }
 
-            // ---------------- paint visible lines
             let buf = doc.buffer();
             let vis_top = (viewport.min.y - TOP_MARGIN).max(0.0);
             let vis_bot = viewport.max.y - TOP_MARGIN;
             let first = view.heights.line_at(vis_top);
             let last = view.heights.line_at(vis_bot.max(0.0)).min(buf.len_lines().saturating_sub(1));
-            // Make sure the highlight window covers what's on screen.
             let _ = Self::runs_for(&mut view, doc, first..last + 1);
 
             let view_blocks = match &view.view_blocks {
@@ -2080,14 +1909,10 @@ impl FastEditor {
             };
             let figures = Self::figures_of(&mut view, doc);
             let embeds = Self::embeds_of(&mut view, doc);
-            // Vim's cursor is a block on a character (Normal and Visual modes).
             let vim_block = (vim_on && focused && !ws.features.nav.vim.typing()).then(|| {
                 let replace = ws.features.nav.vim.mode() == quire_app::text::vim::Mode::Replace;
                 (ws.features.nav.vim.cursor_pos(doc.buffer(), doc.selection()), replace)
             });
-            // In live preview a figure shows as its picture unless the caret is in
-            // it; while it's being edited (or with live preview off) it's source only,
-            // so nothing is rendered per keystroke.
             let figure_at = |line: usize| -> Option<(blocks::Figure, bool)> {
                 if !crate::typeset_ui::AVAILABLE {
                     return None;
@@ -2110,14 +1935,11 @@ impl FastEditor {
             let mut caret_rect_primary = None;
             let mut task_boxes = Vec::new();
             let now = Instant::now();
-            // Only blink while the window has focus; in the background the
-            // caret stays still and the app stops repainting.
             let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
             let blink_on =
                 focused && (!window_focused || (now.duration_since(view.blink_start).as_millis() / BLINK.as_millis()).is_multiple_of(2));
 
             let hidden = Self::hidden(&mut view, doc);
-            // What features draw on this note (review hunks, drift markers…).
             let feature_decos = ws.decorations(doc_id);
             let headings = if doc.large { Rc::default() } else { Self::headings_of(&mut view, doc) };
             let mut fold_toggles = Vec::new();
@@ -2127,7 +1949,6 @@ impl FastEditor {
                     view.heights.set(line, 0.0);
                     continue;
                 }
-                // A figure shown as a picture: its source lines collapse into the last one.
                 let figure = figure_at(line).map(|(f, collapsed)| {
                     let job = match f.kind {
                         blocks::FigureKind::Math => crate::typeset_ui::Job::Math {
@@ -2148,7 +1969,6 @@ impl FastEditor {
                 }
                 let g = self.galley(ui, &mut view, doc, line, &cx);
                 let top = origin.y + TOP_MARGIN + view.heights.top(line);
-                // Fold arrows beside headings: shown on hover, or while folded.
                 if headings.iter().any(|(l, _)| *l == line) {
                     let folded = view.folded.contains(&line);
                     let row = Rect::from_min_size(Pos2::new(x0 - 40.0, top), Vec2::new(cx.wrap + 40.0, g.size().y));
@@ -2173,7 +1993,6 @@ impl FastEditor {
                         fold_toggles.push((arrow, line));
                     }
                     if folded {
-                        // A pill after the heading says there's more inside.
                         let end = g
                             .rows
                             .last()
@@ -2193,7 +2012,6 @@ impl FastEditor {
                     painter.rect_filled(Rect::from_min_size(pos, Vec2::new(cx.wrap, g.size().y)), 2.0, crate::decor::tone_color(tone, pal));
                 }
 
-                // Range highlights: find matches, then selections.
                 let paint_range = |s: usize, e: usize, color: Color32, eol: bool| {
                     let (a, b) = (s.max(ls) - ls, e.min(le) - ls);
                     let mut rs = 0;
@@ -2227,7 +2045,6 @@ impl FastEditor {
                     paint_range(s.start(), s.end(), sel_color, s.end() > le);
                 }
 
-                // Blocks: one background behind code and front matter, a bar beside quotes.
                 let block = if collapsed_here { Block::None } else { Self::block_of(&mut view, doc, line) };
                 if block != Block::None {
                     let joined_above = line > 0 && Self::block_of(&mut view, doc, line - 1) == block;
@@ -2278,20 +2095,17 @@ impl FastEditor {
                         crate::decor::paint_strike(&painter, &g, pos, pal);
                     }
                 }
-                // Live preview: bullets, checkboxes and rules drawn over hidden syntax.
                 let no_decos: &[Deco] = &[];
                 for d in if collapsed_here { no_decos } else { self.decos.get(&line).map_or_default(Vec::as_slice) } {
                     let at = |col: usize| g.pos_from_cursor(CCursor::new(col)).translate(pos.to_vec2());
                     match *d {
                         Deco::Math { col, tex, w, h, baseline } => {
                             let a = at(col);
-                            // Sit the formula's baseline on the text's.
                             let text_baseline = a.center().y + cx.size * 0.33;
                             let r = Rect::from_min_size(Pos2::new(a.left() - w - 1.0, text_baseline - baseline), Vec2::new(w, h));
                             painter.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
                         Deco::Misspelled { start, end } => {
-                            // Per row, so a word wrapped onto the next row is underlined there.
                             let mut rs = 0;
                             for row in &g.rows {
                                 let len = row.glyphs.len();
@@ -2378,17 +2192,14 @@ impl FastEditor {
                             painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + cx.wrap, y)], Stroke::new(stroke::HAIRLINE, pal.border));
                         }
                         Deco::TableLine { width, strong } => {
-                            // The separator row is a line; body rows get a hairline below.
                             let y = if strong { top + g.size().y / 2.0 } else { top + g.size().y };
                             let c = if strong { pal.faint } else { pal.border };
                             painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + width, y)], Stroke::new(stroke::HAIRLINE, c));
                         }
                     }
                 }
-                // A table's `| --- |` row shrinks to the line drawn in it.
                 let thin = self.decos.get(&line).is_some_and(|d| d.iter().any(|d| matches!(d, Deco::TableLine { strong: true, .. })));
                 let mut h = if thin { g.size().y } else { g.size().y.max(cx.row_h() * 0.9) };
-                // The figure's picture (or why it couldn't be drawn), under its last line.
                 if let Some((f, _, out)) = &figure
                     && line == f.last_line
                 {
@@ -2400,8 +2211,6 @@ impl FastEditor {
                             let x = if f.kind == blocks::FigureKind::Math { x0 + (cx.wrap - size.x) / 2.0 } else { x0 };
                             let r = Rect::from_min_size(Pos2::new(x, base + 8.0), size);
                             if f.kind == blocks::FigureKind::Diagram {
-                                // 0.11: drag, zoom and full screen; its button opens the source.
-                                // The editor leaves the pointer over it alone (like a view's).
                                 new_view_rects.push(r);
                                 if crate::diagram_ui::show(ui, r, p, &f.source, pal, true) == Some(crate::diagram_ui::Asked::Edit) {
                                     open_figure = Some((f.first_line, f.last_line));
@@ -2443,7 +2252,6 @@ impl FastEditor {
                 {
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 4.0), size);
                     egui::Image::new(uri).corner_radius(radius::CHIP).paint_at(ui, r);
-                    // 0.13: a drawing opens in the drawing editor with a click.
                     if let Some(target) = quire_app::attach::image_embed(&doc.buffer().line(line))
                         && let Some(p) = crate::drawing_edit::embed_target(ws, target)
                     {
@@ -2459,7 +2267,6 @@ impl FastEditor {
                     h += size.y + 10.0;
                 }
 
-                // A voice note (or other recording): a small player, not a link.
                 if !collapsed_here && let Some(target) = crate::audio_ui::audio_embed(&doc.buffer().line(line)) {
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 4.0), Vec2::new(cx.wrap.min(560.0), cx.row_h().max(26.0)));
                     let key = Id::unique(("quire-audio", doc_id.0, line));
@@ -2471,7 +2278,6 @@ impl FastEditor {
                     let key = Id::unique(("quire-view", doc_id.0, vb.open_line));
                     let prev_h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(80.0);
                     let r = Rect::from_min_size(Pos2::new(x0, top + h + 6.0), Vec2::new(cx.wrap, prev_h));
-                    // Cover the view so clicks on it don't move the caret.
                     let _ = ui.interact(r, key.with("cover"), Sense::click());
                     let mut child = ui.new_child(
                         UiBuilder::new()
@@ -2491,8 +2297,6 @@ impl FastEditor {
                     h += used + 14.0;
                 }
 
-                // A note embedded on this line, edited in place (drawn after the
-                // loop with last frame's height, which lays the lines out now).
                 if let Some((_, e)) = embeds.iter().find(|(l, _)| *l == line) {
                     let key = Id::unique(("quire-embed-height", doc_id.0, line));
                     let prev_h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(96.0);
@@ -2503,7 +2307,6 @@ impl FastEditor {
                     h += prev_h + 12.0;
                 }
 
-                // Feature ghost lines and widgets after this line.
                 let (extra, action) = crate::decor::paint_after(
                     ui,
                     ws,
@@ -2522,7 +2325,6 @@ impl FastEditor {
                     anchor_shift += d;
                 }
 
-                // Vim's block cursor.
                 if let Some((at, replace)) = vim_block.filter(|(at, _)| *at >= ls && *at <= le) {
                     let col = at - ls;
                     let a = g.pos_from_cursor(CCursor::new(col)).translate(pos.to_vec2());
@@ -2539,7 +2341,6 @@ impl FastEditor {
                         }
                     }
                 }
-                // Carets.
                 for s in all.iter().filter(|s| s.head >= ls && s.head <= le && (vim_block.is_none() || s.head != primary.head)) {
                     let is_primary_head = s.head == primary.head;
                     let col = s.head - ls + if is_primary_head { preedit_chars } else { 0 };
@@ -2560,7 +2361,6 @@ impl FastEditor {
             view.task_boxes = task_boxes;
             view.figure_boxes = figure_clicks;
             view.fold_toggles = fold_toggles;
-            // Screen readers (issue #5): the visible lines as text runs, and the selection.
             if ctx.has_accesskit_node(id) {
                 let lines: Vec<a11y::Line> = (first..=last)
                     .filter(|l| !hidden.iter().any(|r| r.contains(l)))
@@ -2580,7 +2380,6 @@ impl FastEditor {
                 };
                 a11y::publish(ui, id, &lines, at(primary.anchor), at(primary.head));
             }
-            // Empty new note: say how it gets its name.
             if doc.auto_name && buf.len_chars() == 0 && view.preedit.is_none() {
                 painter.text(
                     Pos2::new(x0 + 4.0, origin.y + TOP_MARGIN),
@@ -2590,16 +2389,13 @@ impl FastEditor {
                     pal.faint,
                 );
             }
-            // Where you are, for when the note is opened again.
             top_line = Some((doc.selection().head, view.heights.line_at(vis_top)));
-            // 0.11: the floating toolbar goes above the selection's start (kept in view).
             if main_pane && focused && !primary.is_empty() {
                 let shown = viewport.translate(origin.to_vec2());
                 let r = self.caret_rect(ui, &mut view, doc, &cx, origin, x0, primary.start());
                 let top = r.top().clamp(shown.top(), shown.bottom());
                 self.selection_rect = Some(Rect::from_min_size(Pos2::new(r.left(), top), r.size()));
             }
-            // Vim's Normal and Visual modes take keys, not text: no input method there.
             if focused && vim_block.is_none() {
                 let cr = caret_rect_primary.unwrap_or_else(|| Rect::from_min_size(origin, Vec2::new(2.0, cx.row_h())));
                 ctx.output_mut(|o| {
@@ -2627,7 +2423,6 @@ impl FastEditor {
             if anchor_shift.abs() > 0.5 {
                 ui.scroll_with_delta(Vec2::new(0.0, -anchor_shift));
             }
-            // Keep the caret visible after keyboard work; centre it for jumps.
             if scroll_to_caret || moved || edited {
                 let r = match caret_rect_primary {
                     Some(r) => r,
@@ -2636,15 +2431,12 @@ impl FastEditor {
                 let align = (scroll_to_caret && caret_rect_primary.is_none()).then_some(Align::Center);
                 ui.scroll_to_rect(r.expand2(Vec2::new(0.0, cx.row_h())), align);
                 if scroll_to_caret && caret_rect_primary.is_none() {
-                    // Heights near the target were estimates; settle next frame.
                     self.scroll_to_caret = true;
                 }
             }
-            // Measurements changed the total: lay out again next frame.
             if (view.heights.total() + TOP_MARGIN + BOTTOM_MARGIN - total).abs() > 0.5 {
                 ctx.request_repaint();
             }
-            // A diagram's "Edit source": the caret goes into its block.
             if let Some((first, last)) = open_figure
                 && let Some(doc) = ws.active_doc()
             {
@@ -2653,7 +2445,6 @@ impl FastEditor {
                 Self::set_selections(&mut view, ws, vec![Selection::cursor(at)], at);
                 resp.request_focus();
             }
-            // Embedded notes, now that nothing borrows the note.
             let host_path = ws.active_doc().and_then(|d| d.path.clone());
             for (line, e, r) in std::mem::take(&mut embeds_drawn) {
                 let mut child = ui.new_child(
@@ -2715,7 +2506,6 @@ impl FastEditor {
                 ws.notify(quire_app::workspace::NoticeLevel::Info, format!("{} → {field}: {value}", path.stem()));
             }
             Some(ViewAction::Edit { path, field, text }) => {
-                // Keep lists as lists.
                 let was_list = ws
                     .index()
                     .read()
@@ -2769,7 +2559,6 @@ mod tests {
         assert_eq!(fold_range(&h, 5, 12, |_| false), None, "nothing between it and the next H2");
         assert_eq!(fold_range(&h, 8, 12, |_| false), Some(9..12), "the last section runs to the end");
         assert_eq!(fold_range(&h, 4, 12, |_| false), None, "not a heading");
-        // Blank lines before the next heading stay visible, so sections keep their spacing.
         assert_eq!(fold_range(&h, 2, 12, |l| l == 4), Some(3..4));
     }
 
@@ -2785,7 +2574,6 @@ mod tests {
         let escaped = "|a\\|b| c";
         let cells: Vec<&str> = table_cells(escaped).into_iter().map(|r| &escaped[r]).collect();
         assert_eq!(cells, ["a\\|b", "c"]);
-        // Not a table without the | --- | line.
         assert_eq!(table_range(&Buffer::from("| a |\n| b |"), 0), None);
         assert!(hideable_rule("---") && hideable_rule("***") && !hideable_rule("--") && !hideable_rule("-*-"));
     }

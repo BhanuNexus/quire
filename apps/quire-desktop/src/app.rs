@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The egui application: wires panels, editor and overlays to the workspace.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,21 +39,14 @@ const SAMPLE: &[(&str, &str)] = &[
 pub(crate) struct QuireApp {
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Run>,
-    /// Set by the first frame; the vault is read from the second on.
     first_frame_shown: bool,
     ws: Workspace,
     editor: EditorState,
     fast: FastEditor,
     focus_find: bool,
-    /// Text a command wants on the clipboard (copied at the end of the frame).
     clipboard: Option<String>,
-    /// HTML a command wants on the clipboard ("Copy as HTML").
     clipboard_html: Option<quire_app::copy_html::CopiedHtml>,
-    /// The system clipboard for HTML, made on first use and kept: on Linux
-    /// the copy lasts only while it exists.
     html_board: Option<arboard::Clipboard>,
-    /// The global quick-capture shortcut while it's registered; `capture_key_failed`
-    /// stops retrying after it couldn't be.
     capture_key: Option<crate::capture_key::CaptureKey>,
     capture_key_failed: bool,
     app_links: AppLinks,
@@ -65,24 +57,14 @@ pub(crate) struct QuireApp {
     applied: Option<(bool, u32)>,
     last_title: String,
     last_version: u64,
-    /// Split editor: the note in the other half, and whether that half is on
-    /// the left (the active note is always in the other half).
     split: Option<DocId>,
     split_left: bool,
     last_active: Option<DocId>,
-    /// Quick open was shown to pick the other half's note; this note stays.
     pick_side: Option<DocId>,
-    /// UI state of 0.9 feature panels (`registry.rs`).
     features: crate::registry::FeatureUi,
-    /// The right panel's tab (`registry::RIGHT_TABS` id).
     right_tab: &'static str,
-    /// Open non-Markdown files (canvas, PDF, `.base`).
     surfaces: crate::surfaces::Surfaces,
-    /// Frames in which text typed with Alt is dropped (an Alt shortcut fired).
     drop_alt_text: u8,
-    /// The active note and how many notes were open, last frame: a note
-    /// opened from anywhere (a dialog, a job) takes the central panel back
-    /// from a PDF or canvas.
     front_note: (Option<DocId>, usize),
 }
 
@@ -119,10 +101,7 @@ impl QuireApp {
         if let Some(problem) = settings_problem {
             ws.notify(NoticeLevel::Warn, problem);
         }
-        // 0.10: "Record voice note…" is offered when this build can record.
         ws.features.ai.voice.can_record = crate::voice_ui::CAN_RECORD;
-        // 0.12: a Markdown file as the argument (`quire notes.md`, a file association) opens in
-        // its vault, or on its own when it is in none (`quire_app::single_file`).
         let (dir_arg, file_arg) = match vault_arg {
             Some(p) if p.is_file() => (None, Some(p)),
             other => (other, None),
@@ -147,7 +126,6 @@ impl QuireApp {
                 ws.notify(NoticeLevel::Error, e);
             }
         } else if let Some(dir) = target {
-            // The index and the watcher start after the first frame (`logic`).
             match ws.open_vault_deferred(&dir) {
                 Ok(()) => {
                     if session.vault.as_deref().map(Path::canonicalize).and_then(Result::ok) == dir.canonicalize().ok() {
@@ -172,7 +150,6 @@ impl QuireApp {
 
     pub(crate) fn with_workspace(ctx: &egui::Context, fonts: FontSupport, ws: Workspace) -> Self {
         egui_extras::install_image_loaders(ctx);
-        // Quire sketches (`*-ink-*.svg`) as pictures in notes, both editions.
         crate::canvas_ui::install_sketch_loader(ctx);
         crate::drawing_ui::install(ctx);
         let mut editor = EditorState::default();
@@ -212,7 +189,6 @@ impl QuireApp {
         }
     }
 
-    /// Show a feature's UI (`UiRequest::Feature`), or say it isn't there yet.
     fn show_feature(&mut self, cmd: Command) {
         use crate::registry::{RIGHT_TABS, SETTINGS_TABS, SIDEBAR_TABS, UiTarget, tab_offered, ui_target};
         match ui_target(cmd) {
@@ -238,16 +214,13 @@ impl QuireApp {
         }
     }
 
-    /// Replace the overlay, telling a feature dialog that it went away.
     fn set_overlay(&mut self, overlay: Option<Overlay>) {
         if let Some(Overlay::Feature(mut old)) = std::mem::replace(&mut self.overlay, overlay) {
             old.closed(&mut self.ws);
         }
     }
 
-    /// Open a file that isn't a note in its surface (`registry::open_surface`).
     pub(crate) fn open_file(&mut self, path: &NotePath) {
-        // 0.13: a drawing (`.excalidraw`, or an `.excalidraw.md` note) opens in the drawing editor.
         if quire_canvas::excalidraw::is_drawing(path.as_str()) {
             crate::drawing_edit::open(&mut self.ws, &mut self.surfaces, path);
         } else if path.is_markdown() {
@@ -282,7 +255,6 @@ impl QuireApp {
         }
     }
 
-    /// UI the workspace asked for outside a command (`Workspace::request_ui`).
     fn take_ui_requests(&mut self) {
         for req in self.ws.take_ui_requests() {
             self.request(req);
@@ -327,7 +299,6 @@ impl QuireApp {
     }
 
     pub(crate) fn run(&mut self, cmd: Command) {
-        // 0.11: formatting goes to every cursor of the fast editor, as one undo step.
         if quire_app::format_cmds::handles(cmd) && !self.classic() && self.surfaces.active.is_none() && self.ws.active_doc().is_some() {
             self.fast.format(cmd, &mut self.ws);
             self.focus_editor();
@@ -344,7 +315,6 @@ impl QuireApp {
         if let Some(req) = self.ws.run(cmd) {
             self.request(req);
         } else {
-            // Most commands edit or move the caret; keep the editor focused.
             self.focus_editor();
             if matches!(
                 cmd,
@@ -362,7 +332,6 @@ impl QuireApp {
         }
     }
 
-    /// A shortcut, toolbar button or palette entry: a command or a macro.
     fn run_action(&mut self, action: Action) {
         match action {
             Action::Command(c) => self.run(c),
@@ -370,9 +339,6 @@ impl QuireApp {
         }
     }
 
-    /// Run a macro's commands in order. It stops at a command that opens
-    /// a dialog (the rest would run behind it) and skips commands this
-    /// version doesn't have.
     fn run_macro(&mut self, name: &str) {
         let Some(m) = self.ws.settings.commands.macros.iter().find(|m| m.name == name).cloned() else {
             self.ws.notify(NoticeLevel::Warn, format!("There's no macro called “{name}” any more"));
@@ -396,8 +362,6 @@ impl QuireApp {
         }
     }
 
-    /// Insert image or attachment: pick files, copy them into the vault,
-    /// link them at the caret.
     fn insert_attachment(&mut self) {
         if self.ws.vault().is_none() || self.ws.active_doc().is_none() {
             self.ws.notify(NoticeLevel::Info, "Open a note first, then insert into it");
@@ -409,8 +373,6 @@ impl QuireApp {
         self.focus_editor();
     }
 
-    /// Vim's Normal and Visual modes take Ctrl+V (Visual block) for
-    /// themselves while the note has the keyboard.
     fn vim_takes_ctrl_v(&self, ctx: &egui::Context) -> bool {
         self.ws.settings.editing.vim
             && !self.ws.features.nav.vim.typing()
@@ -419,7 +381,6 @@ impl QuireApp {
             && self.ws.active_doc().is_some_and(|d| ctx.memory(|m| m.has_focus(crate::view::editor_id(d.id))))
     }
 
-    /// Show what a command or a feature asked for.
     fn request(&mut self, req: UiRequest) {
         let next = match req {
             UiRequest::QuickOpen => Overlay::palette(Mode::Notes),
@@ -518,12 +479,8 @@ impl QuireApp {
         if self.overlay.is_some() {
             return;
         }
-        // When a text field outside the note has focus (find bar, properties,
-        // search), editing shortcuts like Ctrl+A or Ctrl+Z belong to that field.
         let editor = self.ws.active_doc().map(|d| crate::editor::editor_id(d.id));
         let other_field_focused = ctx.memory(egui::Memory::focused).is_some_and(|f| Some(f) != editor);
-        // egui ignores extra Shift/Alt when matching, so try the most specific combos first.
-        // 0.11: the shortcuts in effect (Settings → Commands), macros included.
         let keymap = Keymap::new(&self.ws.settings.commands);
         let vim_keys = self.vim_takes_ctrl_v(ctx);
         let mut combos: Vec<(u8, Action, KeyboardShortcut)> = Vec::new();
@@ -534,7 +491,6 @@ impl QuireApp {
                     if other_field_focused && matches!(info.category, "Edit" | "Format" | "Review") {
                         continue;
                     }
-                    // Features that aren't ready have no keys yet.
                     if !self.ws.command_available(*c) {
                         continue;
                     }
@@ -542,8 +498,6 @@ impl QuireApp {
                 Action::Macro(_) if other_field_focused => continue,
                 Action::Macro(_) => {}
             }
-            // Vim's Normal mode keeps Ctrl+V and Ctrl+Q (Visual block), and
-            // (0.12, a setting, on by default) Ctrl+B, F, D and U to scroll.
             if vim_keys && k.cmd && !k.alt && !k.shift && vim_keeps(k.key, self.ws.settings.editing.vim_ctrl_scroll) {
                 continue;
             }
@@ -577,10 +531,6 @@ impl QuireApp {
                 }
             }
         });
-        // The key of an Alt shortcut also types its character (Alt+] gives
-        // "]" on Linux and Windows, "‘" with Option on macOS): keep it out
-        // of the note, this frame and the next (it can arrive a frame late,
-        // and Alt may be up again by the end of the frame).
         if alt_only {
             self.drop_alt_text = 2;
         }
@@ -593,7 +543,6 @@ impl QuireApp {
         }
     }
 
-    /// Keep the split editor consistent with what's open and active.
     fn settle_split(&mut self) {
         let Some(other) = self.split else { return };
         let active = self.ws.active_doc().map(|d| d.id);
@@ -603,8 +552,6 @@ impl QuireApp {
             return;
         }
         if active == Some(other) {
-            // The other half's note was chosen (a tab, a link): the halves
-            // trade roles, each note staying where it is.
             match self.last_active.filter(|a| open(*a) && Some(*a) != active) {
                 Some(prev) => {
                     self.split = Some(prev);
@@ -615,7 +562,6 @@ impl QuireApp {
         }
     }
 
-    /// Split the editor in two, or go back to one.
     fn toggle_split(&mut self) {
         if self.split.take().is_some() {
             return;
@@ -625,21 +571,17 @@ impl QuireApp {
             return;
         }
         let Some(active) = self.ws.active_doc().map(|d| d.id) else { return };
-        // The other half shows the most recently opened other note.
         let other = self.ws.docs().iter().rev().map(|d| d.id).find(|id| *id != active);
         if let Some(id) = other {
             self.ws.settings.show_preview = false;
             self.split = Some(id);
             self.split_left = false;
         } else {
-            // Nothing else open: pick the note for the other half.
             self.pick_side = Some(active);
             self.overlay = Some(Overlay::palette(Mode::Notes));
         }
     }
 
-    /// `a` on the left, `b` on the right and active, whether or not a split
-    /// was open.
     fn side_by_side(&mut self, a: &NotePath, b: &NotePath) {
         if self.classic() {
             self.ws.notify(NoticeLevel::Info, "Split view needs the fast editor (View: Switch editor)");
@@ -656,7 +598,6 @@ impl QuireApp {
         self.last_active = Some(id_b);
     }
 
-    /// Open `p` in the other half of the editor (splitting it if needed).
     fn open_side(&mut self, p: &NotePath) {
         let Some(active) = self.ws.active_doc().map(|d| d.id) else {
             self.ws.open_note(p);
@@ -671,10 +612,6 @@ impl QuireApp {
         }
     }
 
-    /// "Copy as HTML": HTML with the Markdown as plain text, so a paste
-    /// into mail or a document keeps the formatting. Where the system
-    /// clipboard won't take HTML, the HTML source goes as text, and the
-    /// notice says so.
     fn copy_html(&mut self, ctx: &egui::Context, c: quire_app::copy_html::CopiedHtml) {
         let what = if c.selection { "the selection" } else { "the note" };
         if self.html_board.is_none() {
@@ -707,7 +644,6 @@ impl QuireApp {
             self.run(c);
         }
         if out.jumped {
-            // A note was opened or chosen: notes get the central panel again.
             self.surfaces.active = None;
             self.focus_editor();
             self.reveal_caret();
@@ -717,8 +653,6 @@ impl QuireApp {
         }
     }
 
-    /// Two notes side by side: the active one and `other`, each with a slim
-    /// title bar. Clicking into either makes it the active note.
     fn split_panes(&mut self, ui: &mut egui::Ui, other: DocId, pal: &Palette) {
         let full = ui.available_rect_before_wrap();
         let mid = full.center().x;
@@ -746,12 +680,10 @@ impl QuireApp {
             }
             resp.clicked()
         };
-        // The active note first: it gets this frame's keys, focus and scroll requests.
         let mut a = ui.new_child(egui::UiBuilder::new().max_rect(active_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let Some(active) = self.ws.active_doc().map(|d| d.id) else { return };
         header(&mut a, &self.ws, active, true);
         self.fast.show_pane(&mut a, &mut self.ws, pal, self.fonts, true);
-        // The active note may have changed (a followed link); the other half keeps its note.
         let active = self.ws.active_doc().map_or(active, |d| d.id);
         if !self.ws.activate(other) {
             self.split = None;
@@ -765,7 +697,6 @@ impl QuireApp {
             ctx.memory_mut(|m| m.request_focus(crate::view::editor_id(other)));
         }
         if header_clicked || ctx.memory(|m| m.has_focus(crate::view::editor_id(other))) {
-            // The other half was clicked into: it becomes the active note.
             self.split = Some(active);
             self.split_left = !self.split_left;
             self.last_active = Some(other);
@@ -774,7 +705,6 @@ impl QuireApp {
         }
     }
 
-    /// The right panel: Insights, plus any feature tabs that are offered.
     fn right_panel(&mut self, ui: &mut egui::Ui, pal: &Palette) -> PanelOut {
         self.features.active_surface = self.surfaces.active.and_then(|i| self.surfaces.open.get(i)).map(|s| s.path().clone());
         let tabs = crate::registry::offered(crate::registry::RIGHT_TABS, &self.ws);
@@ -818,10 +748,6 @@ impl QuireApp {
     }
 }
 
-/// Whether Vim's Normal and Visual mode keep Ctrl with `key` from Quire's
-/// shortcuts: Ctrl+V and Ctrl+Q always; Ctrl+B, F, D and U (page and half
-/// page) with `scroll` (Settings → Editing). On macOS Quire's shortcuts are
-/// ⌘ and Vim's keys ⌃, so only V and Q ever meet.
 pub(crate) fn vim_keeps(key: &str, scroll: bool) -> bool {
     matches!(key, "V" | "Q") || (scroll && !cfg!(target_os = "macos") && matches!(key, "B" | "F" | "D" | "U"))
 }
@@ -834,15 +760,10 @@ impl eframe::App for QuireApp {
             let indexed = !index.status().busy && !index.semantic_busy() && index.semantic_version() > 0;
             b.input(raw_input, indexed);
         }
-        // egui closes the window on Ctrl+Q (⌘Q on macOS) at the end of every
-        // frame (`Options::quit_shortcuts`), after Vim has seen the key. In
-        // Vim's Normal and Visual mode Ctrl+Q is Visual block on Windows and
-        // Linux, so it doesn't quit then; ⌘Q on macOS always does.
         let vim_keys = self.vim_takes_ctrl_v(ctx);
         let quit =
             if vim_keys && !cfg!(target_os = "macos") { Vec::new() } else { vec![KeyboardShortcut::new(Modifiers::COMMAND, Key::Q)] };
         ctx.options_mut(|o| o.quit_shortcuts = quit);
-        // Copy, cut and paste keys (main.rs turns off egui-winit's own handling).
         let keep = if crate::commands_ui::recording(ctx) {
             ClipboardKeys::KeepAll
         } else if vim_keys {
@@ -850,8 +771,6 @@ impl eframe::App for QuireApp {
         } else {
             ClipboardKeys::Translate
         };
-        // Ctrl+Shift+X cuts too, unless the note has focus and a shortcut
-        // owns it (Strikethrough, by default).
         let editor = self.ws.active_doc().map(|d| crate::editor::editor_id(d.id));
         let in_editor = editor.is_some() && ctx.memory(egui::Memory::focused) == editor;
         let shift_x_bound =
@@ -864,7 +783,6 @@ impl eframe::App for QuireApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The first frame is on screen: now read the vault.
         if self.first_frame_shown {
             self.ws.start_deferred();
         } else {
@@ -902,18 +820,15 @@ impl eframe::App for QuireApp {
         if let Some(t) = self.ws.next_deadline() {
             ctx.request_repaint_after(t.saturating_duration_since(now));
         }
-        // Poll for outside edits even when idle.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
-        // 0.11: idle locking of locked folders counts from the last input.
         if ui.ctx().input(|i| i.events.iter().any(|e| !matches!(e, egui::Event::WindowFocused(_)))) {
             self.ws.note_user_activity();
         }
         let now = (self.ws.active_doc().map(|d| d.id), self.ws.docs().len());
-        // A different note became active and none was closed: it was opened.
         if now.0.is_some() && now.0 != self.front_note.0 && now.1 >= self.front_note.1 {
             self.surfaces.active = None;
         }
@@ -925,11 +840,9 @@ impl eframe::App for QuireApp {
             self.open_file(&NotePath::new(note));
         }
         self.ui_inner(ui, frame);
-        // Links leave Quire only for the web and mail (and Quire's own folders).
         for notice in crate::links_out::filter(ui.ctx()) {
             self.ws.notify(NoticeLevel::Info, notice);
         }
-        // 0.12: pictures of folders locked again leave memory.
         crate::locked_media::sweep(ui.ctx(), &self.ws);
         self.ask_before_losing_locked_edits(ui.ctx());
         #[cfg(feature = "bench")]
@@ -942,7 +855,6 @@ impl eframe::App for QuireApp {
         if let Some(c) = self.clipboard_html.take() {
             self.copy_html(ui.ctx(), c);
         }
-        // QUIRE_TRACE=1 prints how long each frame's UI work took.
         #[expect(clippy::print_stderr, reason = "QUIRE_TRACE: frame timings for a developer at a terminal")]
         if std::env::var_os("QUIRE_TRACE").is_some() {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -953,10 +865,6 @@ impl eframe::App for QuireApp {
 }
 
 impl QuireApp {
-    /// 0.11: closing the window while notes in a locked folder have edits
-    /// that can't be saved (the folder was locked and Quire has no key)
-    /// asks first: unlock to save them, or quit without them. 0.13.2: so
-    /// does any canvas, sketch or note whose edits still couldn't be written.
     fn ask_before_losing_locked_edits(&mut self, ctx: &egui::Context) {
         if self.ws.take_quit_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -965,7 +873,6 @@ impl QuireApp {
         if !ctx.input(|i| i.viewport().close_requested()) || self.ws.quit_confirmed() {
             return;
         }
-        // Write what is unwritten once more; then whatever is still unsaved is asked about.
         self.surfaces.close_all(&mut self.ws);
         let notes = self.ws.unsaveable_locked_notes();
         let mut files = self.surfaces.unsaved_titles();
@@ -976,7 +883,6 @@ impl QuireApp {
         }
     }
 
-    /// A toolbar button was pressed, or the keyboard left the toolbar.
     fn toolbar_pressed(&mut self, pressed: Option<crate::toolbar_ui::Pressed>) {
         match pressed {
             Some(crate::toolbar_ui::Pressed::Run(a)) => {
@@ -988,14 +894,11 @@ impl QuireApp {
         }
     }
 
-    /// Keep the global shortcut registered as the setting says, and answer it:
-    /// bring the window up with the capture box.
     fn quick_capture_key(&mut self, ctx: &egui::Context) {
         let want = self.ws.settings.capture_shortcut && self.ws.vault().is_some();
         if want && self.capture_key.is_none() && !self.capture_key_failed {
             match crate::capture_key::CaptureKey::register(ctx) {
                 Ok(k) => self.capture_key = Some(k),
-                // Settings shows why (e.g. a Wayland session); no toast on every launch.
                 Err(_) => self.capture_key_failed = true,
             }
         } else if !want {
@@ -1008,12 +911,10 @@ impl QuireApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             match &mut self.overlay {
-                // Already capturing: keep the draft, just give it the keyboard again.
                 Some(Overlay::Capture { focused, minimize, .. }) => {
                     *focused = false;
                     *minimize |= minimized;
                 }
-                // Lists and views can give way; a dialog with typing in it can't.
                 None | Some(Overlay::Palette { .. } | Overlay::Graph(_) | Overlay::Tour { .. }) => {
                     self.overlay = Some(Overlay::Capture { text: String::new(), focused: false, minimize: minimized });
                 }
@@ -1031,14 +932,10 @@ impl QuireApp {
         self.apply_theme(&ctx);
         crate::view_ui::set_date_format(&ctx, &self.ws.settings.editing.date_format);
         let pal = self.palette(&ctx);
-        // Background jobs wait while a dialog is open.
         self.ws.jobs.set_modal_open(self.overlay.is_some());
         self.handle_shortcuts(&ctx);
         self.take_ui_requests();
         self.follow_app_link();
-        // 0.13: a drawing note opened as a note opens in the drawing editor
-        // (not while a dialog acts on it, such as Rename), and drawings not
-        // shown autosave.
         if self.overlay.is_none() {
             crate::drawing_edit::route(&mut self.ws, &mut self.surfaces);
         }
@@ -1046,9 +943,7 @@ impl QuireApp {
         if self.overlay.is_none() && self.classic() {
             EditorState::handle_smart_keys(&ctx, &mut self.ws);
         }
-        // Escape closes the find bar (unless it's clearing extra cursors).
         let extra_cursors = self.ws.active_doc().is_some_and(|d| self.fast.has_extra_cursors(d.id)) || self.fast.suggesting();
-        // With Vim keys, Escape in Insert mode is Vim's (back to Normal mode).
         let vim_typing = self.ws.settings.editing.vim && self.ws.features.nav.vim.typing();
         if self.overlay.is_none()
             && self.ws.find.open
@@ -1059,9 +954,7 @@ impl QuireApp {
             self.ws.find.open = false;
             self.focus_editor();
         }
-        // Files dropped on the window become attachments / notes.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        // 0.12: with no vault open (or a single file), a dropped Markdown file opens on its own.
         let dropped_md = (self.ws.vault().is_none() || self.ws.single_file().is_some())
             .then(|| dropped.iter().find(|p| quire_app::single_file::is_markdown(p)).cloned())
             .flatten();
@@ -1112,7 +1005,6 @@ impl QuireApp {
                 .inner;
             self.after_panel(&status);
             if self.ws.settings.show_sidebar && !focus {
-                // A PDF or canvas in front is what the Files tab marks.
                 self.sidebar.active_surface = self.surfaces.active.and_then(|i| self.surfaces.open.get(i)).map(|s| s.path().clone());
                 let out = egui::Panel::left("quire-sidebar")
                     .resizable(true)
@@ -1167,7 +1059,6 @@ impl QuireApp {
                     .inner;
                 self.after_panel(&out);
             }
-            // Feature bars above the note (`registry::EDITOR_BANNERS`): the review banner.
             if self.surfaces.active.is_none() {
                 for b in crate::registry::EDITOR_BANNERS {
                     if !(b.available)(&self.ws) {
@@ -1185,7 +1076,6 @@ impl QuireApp {
                     self.after_panel(&out);
                 }
             }
-            // 0.11: the formatting toolbar.
             if self.surfaces.active.is_none() && self.ws.active_doc().is_some() && !focus && self.features.toolbar.visible(&self.ws) {
                 let keymap = Keymap::new(&self.ws.settings.commands);
                 let pressed = egui::Panel::top("quire-toolbar")
@@ -1203,7 +1093,6 @@ impl QuireApp {
             }
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.bg)).show(ui, |ui| {
                 if let Some(out) = self.surfaces.show_active(ui, &mut self.ws, pal) {
-                    // `jumped` (a note opened from a `.base`) gives notes the panel again.
                     self.after_panel(&out);
                 } else if self.ws.active_doc().is_some() {
                     self.settle_split();
@@ -1238,11 +1127,9 @@ impl QuireApp {
             });
         }
 
-        // 0.11: a diagram's full-screen button.
         if let Some(source) = crate::diagram_ui::take_fullscreen(&ctx) {
             self.set_overlay(Some(Overlay::Feature(Box::new(crate::diagram_ui::DiagramOverlay::new(source)))));
         }
-        // 0.11: the small toolbar above selected text.
         if self.ws.settings.toolbar.floating
             && self.overlay.is_none()
             && !self.classic()
@@ -1256,16 +1143,13 @@ impl QuireApp {
             let pressed = crate::toolbar_ui::floating(&ctx, at, &items, &keymap, pal, &mut self.features.toolbar);
             self.toolbar_pressed(pressed);
         }
-        // What panels and widgets asked for while drawing.
         self.take_ui_requests();
-        // First run: a short tour once there's a vault to look at.
         if self.overlay.is_none() && !self.ws.settings.tour_done && self.ws.vault().is_some() {
             self.overlay = Some(Overlay::Tour { step: 0 });
         }
         if let Some(ov) = self.overlay.as_mut() {
             let was_tour = matches!(ov, Overlay::Tour { .. });
             let res = overlays::show(&ctx, ov, &mut self.ws, pal);
-            // However the tour closes (finish, skip, Escape), don't show it again.
             if res.close && was_tour && !self.ws.settings.tour_done {
                 self.ws.settings.tour_done = true;
                 let _ = self.ws.settings.save();
@@ -1291,7 +1175,6 @@ impl QuireApp {
                 self.run(c);
             }
         }
-        // 0.11: a macro chosen in the command palette.
         if let Some(name) = self.ws.features.nav.run_macro.take() {
             self.run_macro(&name);
         }
@@ -1304,42 +1187,21 @@ impl QuireApp {
     }
 }
 
-/// On Windows `AltGr` arrives as Ctrl+Alt (and `AltGr`+Shift as Ctrl+Alt+Shift):
-/// when a character was typed this frame (é, ł, €, Ü…), a Ctrl+Alt
-/// "shortcut" is really that character.
 fn altgr_typed(m: Modifiers, typed: bool) -> bool {
     typed && m.alt && m.command
 }
 
-/// Take out typed text: right after an Alt shortcut (not `AltGr`, which is
-/// Ctrl+Alt on Windows and types real characters), it is the shortcut key's.
 fn drop_typed_text(events: &mut Vec<egui::Event>) {
     events.retain(|e| !matches!(e, egui::Event::Text(_)));
 }
 
-/// What [`clipboard_keys`] leaves as keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClipboardKeys {
-    /// Copy, cut and paste become clipboard events (what egui-winit does).
     Translate,
-    /// Vim's Normal mode: Ctrl+V stays a key (Visual block), even with
-    /// nothing on the clipboard; copy and cut are translated.
     KeepPaste,
-    /// Settings → Commands is recording a shortcut: every key stays a key.
     KeepAll,
 }
 
-/// The copy, cut and paste keys, as egui-winit would handle them, except
-/// what `keep` says. egui-winit turns Ctrl+V into a paste of the clipboard
-/// and drops the key, and with an empty clipboard sends nothing at all, so
-/// Vim never saw Ctrl+V; `main.rs` turns that off and this takes its
-/// place. Returns true when the clipboard should be pasted
-/// (`ViewportCommand::RequestPaste`).
-///
-/// With Shift too, as terminals and many editors take them: Ctrl+Shift+C
-/// copies and Ctrl+Shift+V pastes (Quire pastes plain text either way);
-/// Ctrl+Shift+X cuts when `shift_x_cuts` (in the note it is Strikethrough
-/// by default).
 fn clipboard_keys(events: &mut Vec<egui::Event>, keep: ClipboardKeys, shift_x_cuts: bool) -> bool {
     if keep == ClipboardKeys::KeepAll {
         return false;
@@ -1376,7 +1238,6 @@ fn clipboard_keys(events: &mut Vec<egui::Event>, keep: ClipboardKeys, shift_x_cu
     paste
 }
 
-/// With `QUIRE_TRACE` set, report sections slower than 8 ms.
 #[expect(clippy::print_stderr, reason = "QUIRE_TRACE: slow sections for a developer at a terminal")]
 fn trace(what: &str, since: Instant) {
     let ms = since.elapsed().as_secs_f64() * 1000.0;
@@ -1387,7 +1248,6 @@ fn trace(what: &str, since: Instant) {
 
 impl Drop for QuireApp {
     fn drop(&mut self) {
-        // Drawings write what is unwritten while history and sync can still hear of it.
         self.surfaces.close_all(&mut self.ws);
         self.ws.shutdown();
     }
@@ -1397,7 +1257,6 @@ impl Drop for QuireApp {
 mod tests {
     use super::*;
 
-    /// 0.12: Vim keeps Ctrl+B, F, D and U for scrolling (a setting, on by default).
     #[test]
     fn vim_keeps_its_scroll_keys_unless_told_not_to() {
         assert!(vim_keeps("V", false) && vim_keeps("Q", false));
@@ -1440,16 +1299,13 @@ mod tests {
         let mut ev = typed();
         assert!(!clipboard_keys(&mut ev, ClipboardKeys::KeepAll, true));
         assert_eq!(ev, typed(), "recording a shortcut: keys stay keys");
-        // 0.11 review L3: with Shift too (Ctrl+Shift+V pastes plain text).
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut ev = vec![key(Key::V, cs), key(Key::C, cs), key(Key::X, cs)];
         assert!(clipboard_keys(&mut ev, ClipboardKeys::Translate, true));
         assert_eq!(ev, vec![egui::Event::Copy, egui::Event::Cut]);
-        // In the note, Ctrl+Shift+X is Strikethrough's when it is bound.
         let mut ev = vec![key(Key::X, cs)];
         assert!(!clipboard_keys(&mut ev, ClipboardKeys::Translate, false));
         assert_eq!(ev, vec![key(Key::X, cs)]);
-        // Vim's Normal mode keeps Ctrl+Shift+V a key too; Alt combos stay keys.
         let mut ev = vec![key(Key::V, cs)];
         assert!(!clipboard_keys(&mut ev, ClipboardKeys::KeepPaste, true));
         assert_eq!(ev, vec![key(Key::V, cs)]);

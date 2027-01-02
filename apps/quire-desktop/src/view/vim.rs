@@ -1,25 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Vim keys in the fast editor: egui events in, the state machine's
-//! outcomes (`quire_text::vim`) applied to the note.
-//!
-//! Insert mode is the editor's own typing (smart Enter, lists, IME and
-//! multiple cursors keep working); only Escape goes to Vim there. In Normal
-//! and Visual mode every key goes to Vim and the input method is off. An
-//! insert session becomes one undo step when it ends.
-//!
-//! Visual-block mode shows its rows as the editor's extra selections, and
-//! a block insert (`I`, `A`, `c`) types at one cursor a row. Ctrl+V and
-//! Ctrl+Q start it. Until 0.11 Ctrl+V never arrived as a key: egui-winit
-//! turned it into a paste of the clipboard (nothing at all when the
-//! clipboard was empty). The app now handles the clipboard keys itself
-//! (`app::clipboard_keys`) and leaves Ctrl+V a key in Normal and Visual
-//! mode; in Insert mode it pastes. A paste in Normal mode (the `"+p`
-//! answer, or from elsewhere) puts the text before the cursor. Ctrl+Q,
-//! Vim's other key for Visual block, used to close the window: egui quits
-//! on Ctrl+Q at the end of each frame (`Options::quit_shortcuts`); the app
-//! turns that off while Vim has the keys (on Windows and Linux; ⌘Q on
-//! macOS still quits).
 
 use egui::{Event, Key, Modifiers, Ui, ViewportCommand};
 use quire_app::document::DocId;
@@ -29,14 +9,10 @@ use quire_app::{Workspace, nav};
 
 use super::{Cx, DocView, FastEditor};
 
-/// What the adapter keeps between frames.
 #[derive(Default)]
 pub(crate) struct VimView {
-    /// The note when an insert session began: (text, revision, note).
     base: Option<(Buffer, u64, DocId)>,
-    /// `"+p` is waiting for the clipboard (asked with `RequestPaste`).
     paste: Option<(DocId, Paste)>,
-    /// A `:` command to carry out after drawing (it may close the note).
     ex: Option<Ex>,
 }
 
@@ -46,13 +22,10 @@ impl VimView {
     }
 }
 
-/// The Vim key for a key event, if Vim has a use for it.
 fn vim_key(key: Key, m: Modifiers) -> Option<VKey> {
     if m.ctrl && !m.alt {
         return Some(match key {
             Key::OpenBracket => VKey::Ctrl('['),
-            // Ctrl+C and X stay copy and cut (Ctrl+V is Visual block here;
-            // in Insert mode the app has made it a paste).
             Key::C | Key::X => return None,
             k => {
                 let name = k.name();
@@ -83,8 +56,6 @@ fn vim_key(key: Key, m: Modifiers) -> Option<VKey> {
 }
 
 impl FastEditor {
-    /// Fit the selection to the mode: a mouse selection is Visual mode, and
-    /// the Normal-mode cursor never rests past a line's last character.
     pub(super) fn vim_observe(ws: &mut Workspace) {
         let Some(doc) = ws.active_doc() else { return };
         let (buf, sel) = (doc.buffer().clone(), doc.selection());
@@ -95,9 +66,6 @@ impl FastEditor {
         }
     }
 
-    /// Give one event to Vim. `None`: the editor handles it as usual
-    /// (typing in Insert mode); otherwise whether the caret moved and the
-    /// text changed.
     pub(super) fn vim_event(
         &mut self,
         ev: &Event,
@@ -110,7 +78,6 @@ impl FastEditor {
         let typing = ws.features.nav.vim.typing();
         let keys: Vec<VKey> = match ev {
             Event::Text(t) | Event::Ime(egui::ImeEvent::Commit(t)) if typing => {
-                // A macro being recorded keeps what the editor types.
                 ws.features.nav.vim.typed(t);
                 return None;
             }
@@ -118,11 +85,9 @@ impl FastEditor {
             Event::Key { key, pressed: true, modifiers, .. } => match vim_key(*key, *modifiers) {
                 Some(k) => vec![k],
                 None if typing => return None,
-                // Letters come as text; other keys do nothing in Normal mode.
                 None => return Some((false, false)),
             },
             Event::Paste(text) if !typing => return Some(self.vim_paste(text, ui, view, ws)),
-            // Key releases, and no input method outside Insert mode.
             Event::Key { .. } | Event::Ime(_) if !typing => return Some((false, false)),
             _ => return None,
         };
@@ -130,7 +95,6 @@ impl FastEditor {
         let mut edited = false;
         for k in keys {
             if k == VKey::Esc && ws.features.nav.vim.mode() == Mode::Normal && !view.extra.is_empty() {
-                // Escape clears extra cursors.
                 view.extra.clear();
             }
             let mut machine = std::mem::take(&mut ws.features.nav.vim);
@@ -153,7 +117,6 @@ impl FastEditor {
                 nav::vim_say(ws, m);
             }
             if !out.consumed {
-                // Insert mode: the editor types it.
                 return (moved || edited).then_some((moved, edited));
             }
             let (m, e) = self.apply_vim(out, ui, view, ws);
@@ -163,8 +126,6 @@ impl FastEditor {
         Some((moved, edited))
     }
 
-    /// Text from the clipboard: the answer to `"+p`, or Ctrl+V in Normal
-    /// mode (put before the cursor). In Visual mode it replaces the selection.
     fn vim_paste(&mut self, text: &str, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> (bool, bool) {
         let Some(doc) = ws.active_doc() else { return (false, false) };
         let (id, buf, sel) = (doc.id, doc.buffer().clone(), doc.selection());
@@ -187,7 +148,6 @@ impl FastEditor {
         self.apply_vim(out, ui, view, ws)
     }
 
-    /// Carry out what Vim asked for. Returns (moved, edited).
     fn apply_vim(&mut self, out: Outcome, ui: &Ui, view: &mut DocView, ws: &mut Workspace) -> (bool, bool) {
         let ctx = ui.ctx();
         let Some(doc) = ws.active_doc_mut() else { return (false, false) };
@@ -207,7 +167,6 @@ impl FastEditor {
             doc.set_selection(s);
         }
         if let Some(extra) = out.extra {
-            // A Visual block's other rows, or one cursor a row to type at.
             view.extra = extra;
         }
         if out.group == vim::Group::End
@@ -246,7 +205,6 @@ mod tests {
 
     use super::*;
 
-    /// egui events for keys in Vim notation, as a keyboard sends them.
     fn events(keys: &str) -> Vec<Event> {
         let key = |k: Key, modifiers: Modifiers| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers };
         VKey::parse_seq(keys)
@@ -278,15 +236,12 @@ mod tests {
             crate::theme::install_fonts(&ctx);
             let fast = FastEditor { request_focus: true, ..FastEditor::default() };
             let mut e = Self { ctx, fast, ws };
-            // egui lets the editor keep Escape (its focus filter) only from
-            // the frame after it took focus.
             for _ in 0..3 {
                 e.keys("");
             }
             e
         }
 
-        /// One frame with these keys.
         fn keys(&mut self, keys: &str) -> String {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
@@ -300,7 +255,6 @@ mod tests {
             self.ws.active_doc().map_or_default(|d| d.text().to_string())
         }
 
-        /// Ctrl+V as the system sends it: a paste of the clipboard.
         fn paste(&mut self, text: &str) {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
@@ -329,9 +283,7 @@ mod tests {
         assert_eq!(e.keys("ggddp"), "three\none TWO\n");
         assert_eq!(e.keys("Vd"), "three\n");
         assert_eq!(e.ws.features.nav.vim.mode(), Mode::Normal);
-        // :s goes through the workspace.
         assert_eq!(e.keys(":%s/r/R/<CR>"), "thRee\n");
-        // Vim keys off: the editor types again.
         e.ws.settings.editing.vim = false;
         assert_eq!(e.keys("x"), "xthRee\n");
     }
@@ -348,11 +300,9 @@ mod tests {
         assert_eq!(e.keys("<Esc>"), "-abc\n-def\n-ghi\n");
         assert!(!e.fast.has_extra_cursors(id));
         assert_eq!(e.keys("u"), "abc\ndef\nghi\n", "the block insert is one undo step");
-        // Again with Ctrl+Q, Vim's other key for it.
         e.keys("<C-q>");
         assert_eq!(e.ws.features.nav.vim.mode(), Mode::VisualBlock);
         assert_eq!(e.keys("jd"), "bc\nef\nghi\n");
-        // A paste in Normal mode puts the text before the cursor.
         e.paste("x");
         assert_eq!(&*e.ws.active_doc().unwrap().text(), "xbc\nef\nghi\n");
     }
@@ -363,7 +313,6 @@ mod tests {
         assert_eq!(e.keys("qaA!<Esc>jq"), "a!\nb\nc\n");
         assert_eq!(e.keys("@a"), "a!\nb!\nc\n", "the typed ! was recorded");
         assert_eq!(e.keys("u"), "a!\nb\nc\n");
-        // Marks: set, edit above, jump back.
         assert_eq!(e.keys("ggjjmaggOtop<Esc>'ax"), "top\na!\nb\n\n", "the mark moved down with its line");
     }
 

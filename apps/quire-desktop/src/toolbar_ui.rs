@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The formatting toolbar (0.11): a row of buttons above the editor and a
-//! compact one next to the selection. Both are off by default (View:
-//! Formatting toolbar, Settings → Toolbar). A button runs a command or a
-//! macro; the app sends formatting to every cursor as one undo step. Each
-//! bar has its own buttons, customised the same way (0.12 for the small one).
-//!
-//! Keyboard: F10 (Move focus to the formatting toolbar) puts the focus on
-//! the first button, even while the toolbar is off; ← → (and Tab) Home End
-//! move, Enter or Space presses, Escape goes back to the note.
 
 use egui::{Key, Modifiers, RichText, Ui};
 use quire_app::Workspace;
@@ -18,19 +9,13 @@ use quire_app::settings::ToolbarItem;
 use crate::design::tokens::{font, inset, radius, space, stroke};
 use crate::theme::Palette;
 
-/// The heading menu: a toolbar-only button with H1–H6 and Paragraph.
 pub(crate) const HEADING_MENU: &str = "menu:headings";
 
-/// What the toolbar keeps between frames.
 #[derive(Default)]
 pub(crate) struct ToolbarUi {
-    /// The button with keyboard focus (F10), while the toolbar has it.
     focus: Option<usize>,
-    /// F10 moved focus here: show the bar even while it is off.
     pub keyboard: bool,
-    /// Give the first button focus next frame.
     take_focus: bool,
-    /// Where the floating toolbar was last drawn: (the selection's start, the bar).
     last_floating: Option<(egui::Rect, egui::Rect)>,
 }
 
@@ -40,8 +25,6 @@ impl ToolbarUi {
         self.take_focus = true;
     }
 
-    /// The floating toolbar stays while a button on it is being pressed:
-    /// the press takes the keyboard from the note, and the bar would go.
     pub(crate) fn floating_held(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         let (sel, bar) = self.last_floating?;
         let pressing =
@@ -49,21 +32,16 @@ impl ToolbarUi {
         pressing.then_some(sel)
     }
 
-    /// Whether the bar should be drawn this frame.
     pub(crate) const fn visible(&self, ws: &Workspace) -> bool {
         ws.settings.toolbar.show || self.keyboard
     }
 }
 
-/// What a click asked for.
 pub(crate) enum Pressed {
     Run(Action),
-    /// The keyboard left the toolbar (Escape): back to the note.
     Leave,
 }
 
-/// The default icon and how it's styled, for commands without one of their own.
-/// Only glyphs the bundled fonts have (Inter and egui's emoji fonts).
 fn default_icon(id: &str) -> Option<RichText> {
     let t = |s: &str| RichText::new(s.to_string());
     Some(match id {
@@ -100,8 +78,6 @@ fn default_icon(id: &str) -> Option<RichText> {
     })
 }
 
-/// The icon a button shows: its own, the command's default, or the first
-/// letters of its title.
 pub(crate) fn icon(item: &ToolbarItem) -> RichText {
     if !item.icon.trim().is_empty() {
         return RichText::new(item.icon.trim());
@@ -114,7 +90,6 @@ pub(crate) fn icon(item: &ToolbarItem) -> RichText {
     RichText::new(short.trim_end_matches('…').trim().to_string())
 }
 
-/// The name a button goes by: its label, or the command's title.
 pub(crate) fn title(item: &ToolbarItem) -> String {
     if !item.label.trim().is_empty() {
         return item.label.trim().to_string();
@@ -125,7 +100,6 @@ pub(crate) fn title(item: &ToolbarItem) -> String {
     Action::from_id(&item.command).map_or_else(|| format!("{} (not in this version)", item.command), |a| a.title())
 }
 
-/// The tooltip: what it does, and its shortcut.
 fn tooltip(item: &ToolbarItem, keymap: &Keymap, mac: bool) -> String {
     let name = title(item);
     let keys = Action::from_id(&item.command).and_then(|a| keymap.keys(&a).first().map(|k| k.label(mac)));
@@ -145,13 +119,11 @@ const HEADINGS: [(&str, &str); 7] = [
     ("Paragraph", "Paragraph"),
 ];
 
-/// Draw one row of buttons. Returns what was pressed.
 fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, st: &mut ToolbarUi, place: &str) -> Option<Pressed> {
     let mac = cfg!(target_os = "macos");
     let mut pressed = None;
     let ids: Vec<egui::Id> = (0..items.len()).map(|i| egui::Id::unique(("quire-toolbar", place, i))).collect();
     let focusable: Vec<usize> = items.iter().enumerate().filter(|(_, it)| !it.is_separator()).map(|(i, _)| i).collect();
-    // Keyboard: which button has focus, and moving between them.
     let focused = ui.memory(egui::Memory::focused).and_then(|f| ids.iter().position(|i| *i == f));
     st.focus = focused;
     if std::mem::take(&mut st.take_focus)
@@ -160,8 +132,6 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
         ui.memory_mut(|m| m.request_focus(ids[first]));
     }
     if let Some(at) = focused {
-        // ← → and Tab move between buttons (egui moves focus by direction);
-        // Home and End go to the first and last.
         let (home, end, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::Home),
@@ -230,7 +200,6 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
             }
             ui.painter().galley(rect.center() - galley.size() / 2.0, galley, pal.text);
         }
-        // The keyboard's button shows its tooltip too.
         if resp.has_focus() {
             resp.show_tooltip_text(&tip);
         }
@@ -240,8 +209,6 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
             && let Some(a) = known
         {
             if by_keyboard {
-                // Enter or Space pressed the button: the note doesn't get them too
-                // (it takes the keyboard back in this frame).
                 ui.input_mut(|i| {
                     i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Key { key: Key::Enter | Key::Space, .. }));
                 });
@@ -252,7 +219,6 @@ fn buttons(ui: &mut Ui, items: &[ToolbarItem], keymap: &Keymap, pal: &Palette, s
     pressed
 }
 
-/// The toolbar above the editor.
 pub(crate) fn bar(ui: &mut Ui, ws: &Workspace, keymap: &Keymap, pal: &Palette, st: &mut ToolbarUi) -> Option<Pressed> {
     let items = ws.settings.toolbar.items();
     let pressed = ui.horizontal_wrapped(|ui| buttons(ui, &items, keymap, pal, st, "bar")).inner;
@@ -262,9 +228,6 @@ pub(crate) fn bar(ui: &mut Ui, ws: &Workspace, keymap: &Keymap, pal: &Palette, s
     pressed
 }
 
-/// The compact toolbar above the selection (`at` is the selection's
-/// start), with `items` (0.12: `[toolbar] floating_items`, Settings →
-/// Toolbar). No buttons: no bar.
 pub(crate) fn floating(
     ctx: &egui::Context,
     at: egui::Rect,
@@ -277,7 +240,6 @@ pub(crate) fn floating(
         st.last_floating = None;
         return None;
     }
-    // Its width as last drawn (icons can be words), else an estimate.
     let width = st.last_floating.map_or(32.0 * items.len() as f32, |(_, bar)| bar.width());
     let screen = ctx.content_rect();
     let x = at.left().clamp(screen.left() + 4.0, (screen.right() - width - 8.0).max(screen.left() + 4.0));

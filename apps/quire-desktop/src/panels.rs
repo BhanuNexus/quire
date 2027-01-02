@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tab bar, sidebar (files / search / tags / tasks), insights panel, status
-//! bar, preview and the welcome screen.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -33,7 +31,6 @@ pub(crate) enum SidebarTab {
     Search,
     Tags,
     Tasks,
-    /// A tab registered in `registry::SIDEBAR_TABS`, by id.
     Feature(&'static str),
 }
 
@@ -44,58 +41,36 @@ pub(crate) struct SidebarState {
     pub query: String,
     pub focus_query: bool,
     cache: Option<(String, u64, u64, Vec<HybridHit>)>,
-    /// The file of the surface in front of the notes (set every frame).
     pub active_surface: Option<NotePath>,
-    /// Pages of PDFs (and images) matching the same query.
     page_hits: Vec<quire_app::index::SectionHit>,
     open_tag: Option<String>,
-    /// 0.12: nested tags (`a/b`) folded under their parent in the Tags tab.
     collapsed_tags: std::collections::HashSet<String>,
-    /// Two-pane browser: the folder whose notes are listed.
     browse_folder: Option<String>,
-    /// The two-pane setting last frame (turning it on shows the Files tab).
     two_pane_seen: bool,
-    /// The Files tab's tree, sorted, kept while nothing it shows changed:
-    /// building and sorting it every frame took most of a frame in a
-    /// 10,000-note vault (0.10 perf).
     files: Option<FilesCache>,
-    /// 0.13.1: the Tags tab's list (index version, tags), the open tag's
-    /// notes, and the Tasks tab's open tasks (notes version, tasks): each
-    /// was gathered from every note on every frame.
     tags: Option<(u64, TagCounts)>,
     tag_notes: Option<(u64, String, Rc<Vec<NotePath>>)>,
     tasks: Option<((u64, u64), OpenTasks)>,
 }
 
-/// Every tag with how many notes have it.
 type TagCounts = Rc<Vec<(String, usize)>>;
 
-/// Every open task, with its note.
 type OpenTasks = Rc<Vec<(NotePath, quire_app::markdown::Task)>>;
 
-/// What the Files tab lists, and what it was built from.
 struct FilesCache {
     key: (u64, u64, Vec<NotePath>, Option<NotePath>),
-    /// Every listed path (notes and files with an editor of their own).
     count: usize,
     tree: BTreeMap<String, Vec<NotePath>>,
-    /// The tree's folders with their notes in the folder's sort order.
     ordered: Vec<(String, Vec<NotePath>)>,
 }
 
-/// What a panel asks the app to do after drawing.
 #[derive(Default)]
 pub(crate) struct PanelOut {
     pub run: Option<Command>,
-    /// Focus the editor and scroll to the caret.
     pub jumped: bool,
-    /// Scroll to the caret without taking focus.
     pub reveal_only: bool,
-    /// Hide the available update until a newer one appears.
     pub skip_update: bool,
-    /// Open this note in the other half of a split editor.
     pub open_side: Option<NotePath>,
-    /// Copy this note as HTML.
     pub copy_html: Option<NotePath>,
 }
 
@@ -103,9 +78,6 @@ fn section(ui: &mut egui::Ui, pal: &Palette, title: &str) {
     section_title(ui, title, pal);
 }
 
-// ---------------------------------------------------------------- merge banner
-
-/// Shown above a note whose outside change conflicts with unsaved edits.
 pub(crate) fn merge_banner(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let Some(doc) = ws.active_doc() else { return out };
@@ -138,8 +110,6 @@ pub(crate) fn merge_banner(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette)
     out
 }
 
-// ---------------------------------------------------------------- note menu
-
 #[derive(Clone, Copy)]
 enum NoteAction {
     OpenSide,
@@ -153,7 +123,6 @@ enum NoteAction {
     Trash,
 }
 
-/// Right-click menu shared by sidebar entries and tabs.
 fn note_menu(resp: &egui::Response, ws: &Workspace, path: &NotePath) -> Option<NoteAction> {
     let mut act = None;
     resp.context_menu(|ui| {
@@ -198,7 +167,6 @@ fn apply_note_action(ctx: &egui::Context, ws: &mut Workspace, path: &NotePath, a
             }
         }
         NoteAction::Rename | NoteAction::Move | NoteAction::History | NoteAction::Trash => {
-            // These act on the open note, so open it first.
             if ws.active_doc().and_then(|d| d.path.as_ref()) != Some(path) && ws.open_note(path).is_none() {
                 return;
             }
@@ -212,14 +180,11 @@ fn apply_note_action(ctx: &egui::Context, ws: &mut Workspace, path: &NotePath, a
     }
 }
 
-// ---------------------------------------------------------------- tab bar
-
 const TITLE_BAR_ACTIONS_WIDTH: f32 = 380.0;
 
 pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crate::surfaces::Surfaces, pal: &Palette) -> PanelOut {
     crate::theme::sync(ui.ctx(), ws);
     let mut out = PanelOut::default();
-    // Names for the tabs: display titles and icons.
     let names: Vec<String> = ws
         .docs()
         .iter()
@@ -260,7 +225,6 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crat
                         ""
                     };
                     let label = format!("{}{dot}", names.get(i).cloned().unwrap_or_else(|| d.title()));
-                    // The preview tab (reuse mode) is in italics until it's kept.
                     let is_preview = preview == Some(d.id);
                     let text = if is_preview { RichText::new(label).italics() } else { RichText::new(label) };
                     let tab = document_tab(ui, text, active && !surface_in_front, &close_name, pal);
@@ -330,8 +294,6 @@ pub(crate) fn tab_bar(ui: &mut egui::Ui, ws: &mut Workspace, surfaces: &mut crat
     out
 }
 
-// ---------------------------------------------------------------- sidebar
-
 fn folder_tree(paths: &[NotePath]) -> BTreeMap<String, Vec<NotePath>> {
     let mut m: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
     for p in paths {
@@ -343,28 +305,20 @@ fn folder_tree(paths: &[NotePath]) -> BTreeMap<String, Vec<NotePath>> {
     m
 }
 
-/// What the Files tab asks for after drawing.
 #[derive(Default)]
 struct FileEvents {
-    /// A note to open, and whether in a tab of its own (Ctrl+click, middle click).
     open: Option<(NotePath, bool)>,
     file_action: Option<(NotePath, NoteAction)>,
     folder_action: Option<(String, Command)>,
-    /// Keep this tab (double-click on the preview tab's note).
     pin: Option<quire_app::DocId>,
-    /// (folder, mode, the folder's notes as shown).
     sort: Option<(String, quire_app::nav::SortMode, Vec<NotePath>)>,
-    /// Manual order: (folder, notes as shown, the note moved, the note it goes before).
     reorder: Option<(String, Vec<NotePath>, NotePath, Option<NotePath>)>,
-    /// (folder, icon or "" to remove it).
     icon: Option<(String, String)>,
     bookmark: Option<Bookmark>,
 }
 
-/// Icons offered for folders.
 const FOLDER_ICONS: &[&str] = &["📁", "🗂", "📂", "📚", "📘", "📒", "📝", "🗒", "💡", "⭐", "🏠", "💼", "🧪", "🎯", "🗓", "📦"];
 
-/// A note's row label: its icon and its name (or title).
 fn note_label(ws: &Workspace, p: &NotePath) -> String {
     let name = quire_app::nav::display_name(ws, p);
     match quire_app::themes::note_icon(ws, p) {
@@ -373,9 +327,6 @@ fn note_label(ws: &Workspace, p: &NotePath) -> String {
     }
 }
 
-/// One note in the Files tab. In a manually ordered folder rows can be
-/// dragged; a drop puts the dragged note before this one.
-/// The height of a row of the Files tab.
 const NOTE_ROW_HEIGHT: f32 = 26.0;
 
 fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&NotePath>, draggable: bool, pal: &Palette) -> egui::Response {
@@ -401,8 +352,6 @@ fn note_row(ui: &mut egui::Ui, ws: &Workspace, p: &NotePath, active: Option<&Not
     r.on_hover_text(p.as_str())
 }
 
-/// The pinned agent instructions: the file, and a badge that says whether
-/// this device approved them.
 fn instructions_row(ui: &mut egui::Ui, path: &NotePath, approved: bool, active: bool, pal: &Palette) -> egui::Response {
     let (badge, color) = if approved { ("Agent instructions", pal.muted) } else { ("Review changes", pal.warn) };
     let name = path.file_name().to_string();
@@ -430,8 +379,6 @@ fn instructions_row(ui: &mut egui::Ui, path: &NotePath, approved: bool, active: 
     r.on_hover_text(hint)
 }
 
-/// Clicks on a note row: open (in a tab of its own with Ctrl or the middle
-/// button), keep on double-click, the context menu.
 fn note_row_events(ui: &egui::Ui, ws: &Workspace, r: &egui::Response, p: &NotePath, ev: &mut FileEvents) {
     let mods = ui.input(|i| i.modifiers);
     if r.clicked() {
@@ -450,7 +397,6 @@ fn note_row_events(ui: &egui::Ui, ws: &Workspace, r: &egui::Response, p: &NotePa
     }
 }
 
-/// The context menu of a folder: new note, sort order, icon.
 fn folder_menu(ui: &mut egui::Ui, ws: &Workspace, folder: &str, shown: &[NotePath], ev: &mut FileEvents) {
     if ui.button("New note here").clicked() {
         ev.folder_action = Some((folder.to_string(), Command::NewInFolder));
@@ -492,9 +438,7 @@ fn folder_menu(ui: &mut egui::Ui, ws: &Workspace, folder: &str, shown: &[NotePat
     }
 }
 
-/// A folder's name with its icon.
 fn folder_label(ws: &Workspace, folder: &str) -> String {
-    // 0.11: a locked folder shows its lock (crate::lock_ui).
     if let Some(badge) = crate::lock_ui::folder_badge(ws, folder) {
         return format!("{badge} {folder}");
     }
@@ -504,14 +448,12 @@ fn folder_label(ws: &Workspace, folder: &str) -> String {
     }
 }
 
-/// The notes of a folder in the folder's order.
 fn sorted_notes(ws: &mut Workspace, folder: &str, notes: &[NotePath]) -> Vec<NotePath> {
     let mut v = notes.to_vec();
     quire_app::nav::sorted(ws, folder, &mut v);
     v
 }
 
-/// Folders and their notes, one tree.
 fn file_tree(
     ui: &mut egui::Ui,
     ws: &mut Workspace,
@@ -528,8 +470,6 @@ fn file_tree(
                 ui.spacing_mut().item_spacing.y = space::HAIR;
                 let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
                 for (i, p) in notes.iter().enumerate() {
-                    // Rows out of view only take their space: a 10,000-note
-                    // vault laid every row out every frame (0.10 perf).
                     let next = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), NOTE_ROW_HEIGHT));
                     if !ui.is_rect_visible(next) && !dragging && active != Some(p) && i + 1 < notes.len() {
                         ui.allocate_exact_size(next.size(), egui::Sense::hover());
@@ -542,7 +482,6 @@ fn file_tree(
                             ev.reorder = Some((folder.clone(), notes.clone(), (*dragged).clone(), Some(p.clone())));
                         }
                     } else if manual && i + 1 == notes.len() {
-                        // Below the last row: put the dragged note last.
                         let (rest, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
                         if let Some(dragged) = resp.dnd_release_payload::<NotePath>()
                             && dragged.folder() == p.folder()
@@ -583,8 +522,6 @@ fn file_tree(
     });
 }
 
-/// The two-pane browser: folders on the left, the folder's notes on the
-/// right with their title, date and the start of their text.
 fn two_pane(
     ui: &mut egui::Ui,
     ws: &mut Workspace,
@@ -643,7 +580,6 @@ fn two_pane(
         let ix = ws.index().read();
         let previews: Vec<String> = notes
             .iter()
-            // The first 160 characters, without copying the rest of the note (every frame).
             .map(|p| ix.get(p).map_or_default(|r| r.plain.trim().chars().take(160).map(|c| if c == '\n' { ' ' } else { c }).collect()))
             .collect();
         drop(ix);
@@ -731,7 +667,6 @@ pub(crate) fn sidebar(
         st.focus_query |= st.tab == SidebarTab::Search;
     }
     ui.separator();
-    // A followed `[[Folder/]]` link, or the two-pane browser just turned on: the Files tab.
     if ws.features.nav.reveal_folder.is_some() || (ws.settings.editing.two_pane && !st.two_pane_seen) {
         st.tab = SidebarTab::Files;
     }
@@ -774,10 +709,8 @@ pub(crate) fn sidebar(
                 }
             });
             st.bookmarks.show(ui, ws, pal);
-            // Files with an editor of their own (`.base`, `.canvas`, `.pdf`) next to the notes.
             let others: Vec<NotePath> = ws.other_files().into_iter().filter(crate::registry::has_surface).collect();
             let mut ev = FileEvents::default();
-            // The agent instructions (`AGENTS.md`/`CLAUDE.md`) pinned on top.
             let instructions = ws.features.agent.inbox.instructions.as_ref().map(|i| (i.path.clone(), i.approved));
             if let Some((pinned, approved)) = &instructions {
                 let r = instructions_row(ui, pinned, *approved, active_path.as_ref() == Some(pinned), pal);
@@ -902,14 +835,12 @@ pub(crate) fn sidebar(
                         })
                         .inner;
                     if resp.clicked() {
-                        // Jump to the first occurrence of the first term.
                         let ix = ws.index().read();
                         let term = quire_app::index::Query::parse(&st.query).highlight_terms().into_iter().next();
                         let at = term.and_then(|t| ix.source(&h.path).and_then(|s| s.to_lowercase().find(&t))).or(h.offset);
                         open = Some((h.path.clone(), at));
                     }
                 }
-                // 0.11: notes of unlocked locked folders (crate::lock_ui).
                 if let Some(p) = crate::lock_ui::search_section(ui, ws, &st.query, pal) {
                     open = Some((p, None));
                 }
@@ -963,7 +894,6 @@ pub(crate) fn sidebar(
             let mut tag_color: Option<(String, Option<quire_app::themes::Rgba>)> = None;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, (tag, count)) in tags.iter().enumerate() {
-                    // Under a folded parent: not shown (the list is in tree order).
                     if tag.match_indices('/').any(|(at, _)| st.collapsed_tags.contains(&tag[..at])) {
                         continue;
                     }
@@ -1042,7 +972,6 @@ pub(crate) fn sidebar(
         }
         SidebarTab::Tasks => {
             panel_title(ui, "Tasks", pal, |_| {});
-            // 0.12: with the tasks of unlocked folders (memory only).
             let version = ws.notes_version();
             if st.tasks.as_ref().is_none_or(|(v, _)| *v != version)
                 && let Some(t) = ws.try_with_notes(|n| n.tasks(false))
@@ -1079,7 +1008,6 @@ pub(crate) fn sidebar(
     }
     if let Some((folder, cmd)) = folder_action {
         if cmd == Command::NewInFolder {
-            // Straight into a new note there; the dialog is for picking.
             if let Err(e) = ws.new_note_in(&folder) {
                 ws.notify(quire_app::workspace::NoticeLevel::Error, e);
             } else {
@@ -1090,7 +1018,6 @@ pub(crate) fn sidebar(
         }
     }
     if let Some((p, _)) = open.as_ref().filter(|(p, _)| !p.is_markdown()) {
-        // A `.base`, canvas or PDF: its surface (`registry::open_surface`).
         ws.request_ui(quire_app::workspace::UiRequest::OpenFile(p.clone()));
     } else if let Some((p, at)) = open
         && ws.open_note(&p).is_some()
@@ -1099,22 +1026,15 @@ pub(crate) fn sidebar(
             ws.jump_to_byte(b);
         }
         out.jumped = true;
-        // The preview tab is settled on the next frame.
         ui.ctx().request_repaint();
     }
     out
 }
 
-// ---------------------------------------------------------------- insights
-
-/// Insights while a file that isn't a note is open (a `.base`, a canvas, a
-/// PDF): what it is, and for a base its views. Notes' outline, backlinks
-/// and related notes don't apply.
 pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePath, pal: &Palette) {
     egui::ScrollArea::vertical().id_salt("quire-surface-insights").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(space::SNUG);
         let ext = path.as_str().rsplit_once('.').map_or_default(|(_, e)| e.to_ascii_lowercase());
-        // Home has no file: its name is a label, not a path.
         let name = if ext == "quire-home" { "Home" } else { path.file_name() };
         ui.label(RichText::new(name).strong().color(pal.strong));
         let what = match ext.as_str() {
@@ -1166,19 +1086,12 @@ pub(crate) fn surface_insights(ui: &mut egui::Ui, ws: &Workspace, path: &NotePat
     });
 }
 
-/// 0.11: the Insights panel's outline and links, kept between frames.
-///
-/// They follow the note once typing pauses ([`SETTLE`]), not on every
-/// keystroke, and only the rows in view are laid out and drawn: a 100 KB
-/// note has about a thousand of them.
 #[derive(Default)]
 pub(crate) struct InsightsRows {
-    /// (note, revision, index version) shown, and the latest seen with when it was first seen.
     shown: Option<(quire_app::DocId, u64, u64)>,
     seen: Option<((quire_app::DocId, u64, u64), std::time::Instant)>,
     outline: Rc<Vec<quire_app::markdown::Heading>>,
     outgoing: Rc<Vec<(String, Option<NotePath>)>>,
-    /// Where each link goes in the wrapped list, for a panel width.
     links_at: Option<(f32, Vec<egui::Rect>, f32)>,
     mentions: MentionWords,
 }
@@ -1204,12 +1117,9 @@ impl MentionWords {
 
 const MENTIONS_SHOWN: usize = 8;
 
-/// How long typing must pause before the outline and links follow it.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl InsightsRows {
-    /// Bring the rows up to date when the note changed and typing paused
-    /// (another note: at once).
     fn refresh(&mut self, ws: &Workspace, ctx: &egui::Context) {
         let Some(doc) = ws.active_doc() else { return };
         let key = (doc.id, doc.revision(), ws.index().version());
@@ -1233,7 +1143,6 @@ impl InsightsRows {
     }
 }
 
-/// One clickable row of text in `r`, cut to fit.
 fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: egui::Color32) -> egui::Response {
     let resp = ui.interact(r, id, egui::Sense::click());
     let g = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width(), egui::TextStyle::Body);
@@ -1247,7 +1156,6 @@ fn text_row(ui: &egui::Ui, r: egui::Rect, id: egui::Id, text: RichText, hover: e
     resp
 }
 
-/// The range of `n` rows of height `h` from `top` that the clip rect shows.
 fn rows_in_view(ui: &egui::Ui, top: f32, h: f32, n: usize) -> std::ops::Range<usize> {
     let clip = ui.clip_rect();
     let first = ((clip.top() - top) / h).floor().max(0.0) as usize;
@@ -1288,7 +1196,6 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
         }
         if !outline.is_empty() {
             section(ui, pal, "Outline");
-            // Only the rows in view are laid out (a long note has hundreds).
             let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h * outline.len() as f32), egui::Sense::hover());
             for i in rows_in_view(ui, rect.top(), row_h, outline.len()) {
@@ -1313,7 +1220,6 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
             }
         }
 
-        // 0.12: typed links first, grouped by type; the backlinks below are the untyped ones.
         let rel = ws.note_relations();
         if !rel.is_empty() {
             section(ui, pal, "Links by type");
@@ -1343,7 +1249,6 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
 
         if !outgoing.is_empty() {
             section(ui, pal, "Links");
-            // Wrapped like words; where each goes is worked out once per width.
             let width = ui.available_width();
             let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
             if rows.links_at.as_ref().is_none_or(|(w, _, _)| (w - width).abs() > 0.5) {
@@ -1524,10 +1429,6 @@ pub(crate) fn insights(ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, row
     out
 }
 
-// ---------------------------------------------------------------- status bar
-
-/// `640 / 1,500 words · 43% · 3,812 chars · 3 min read`, with "✓ goal" in
-/// the success colour once a `goal` property is reached (issue #16).
 fn word_count(ui: &mut egui::Ui, pal: &Palette, st: &quire_app::markdown::Stats, goal: Option<usize>) {
     use quire_app::word_goal;
     let wc = word_goal::word_count(st.words, goal);
@@ -1536,8 +1437,6 @@ fn word_count(ui: &mut egui::Ui, pal: &Palette, st: &quire_app::markdown::Stats,
     let mut job = LayoutJob::default();
     job.append(&wc.text, 0.0, fmt(pal.muted));
     if wc.reached {
-        // Inter has U+2713; a theme's own UI font may not, and then egui
-        // would draw a box, so say it in words instead.
         let check = ui.fonts_mut(|f| f.has_glyph(&font, '✓'));
         job.append(" · ", 0.0, fmt(pal.muted));
         job.append(if check { word_goal::REACHED } else { word_goal::REACHED_TEXT }, 0.0, fmt(pal.added));
@@ -1550,8 +1449,6 @@ fn word_count(ui: &mut egui::Ui, pal: &Palette, st: &quire_app::markdown::Stats,
     }
 }
 
-/// `surface`: a base, canvas or PDF has the central panel, so the note
-/// open before it isn't described.
 pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surface: bool) -> PanelOut {
     let mut out = PanelOut::default();
     ui.horizontal(|ui| {
@@ -1580,7 +1477,6 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Feature slots: the inbox badge, Vim mode, due cards, the engine.
             for item in ws.status_items() {
                 let color = if item.warn { pal.warn } else { pal.muted };
                 let r = ui
@@ -1680,9 +1576,6 @@ pub(crate) fn status_bar(ui: &mut egui::Ui, ws: &Workspace, pal: &Palette, surfa
     out
 }
 
-// ---------------------------------------------------------------- preview
-
-/// Obsidian's callout types as the preview's alert boxes.
 pub(crate) fn callout_alerts() -> egui_commonmark::AlertBundle {
     egui_commonmark::AlertBundle::from_alerts(
         quire_app::markdown::callout::KINDS
@@ -1706,9 +1599,7 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
         ui.label(RichText::new("Preview is off for very large files.").color(pal.muted));
         return out;
     }
-    // Mermaid blocks become display math holding a marker; the math hook draws the diagram.
     let text = doc.text().to_string();
-    // ⚠ after footnotes whose cited text changed (as the editor shows).
     let text = match doc.path.clone() {
         Some(p) => crate::trust_ui::mark_flagged_citations(ws, &p, text),
         None => text,
@@ -1721,7 +1612,6 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
         let mut i = 0;
         while i < lines.len() {
             if let Some(f) = figures.iter().find(|f| f.first_line == i && f.kind == quire_app::markdown::blocks::FigureKind::Diagram) {
-                // Keep the block's indent so a diagram inside a list stays in it.
                 let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
                 out.push(format!("{indent}$$quire-diagram:{}$$", diagrams.len()));
                 diagrams.push(f.source.clone());
@@ -1735,9 +1625,7 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
     } else {
         text
     };
-    // `[@key]` citations as author-date text and a reference list.
     let text = quire_app::citations::render_source(ws, &text);
-    // 0.12: pictures in locked folders show from memory while unlocked.
     let ctx = ui.ctx().clone();
     let md = for_preview(&text, &|t| crate::locked_media::uri(&ctx, ws, t));
     let urls: Vec<String> =
@@ -1765,7 +1653,6 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
                     crate::typeset_ui::Out::Ready(p) => {
                         let scale = (ui.available_width() / p.size.x).min(1.0);
                         if let Some(source) = diagram {
-                            // 0.11: drag, zoom and full screen.
                             let (r, _) = ui.allocate_exact_size(p.size * scale, egui::Sense::hover());
                             let _ = crate::diagram_ui::show(ui, r, &p, source, &pal_c, false);
                         } else {
@@ -1780,7 +1667,6 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
                     }
                 }
             };
-            // Quire Lite has no typesetter: math stays as its source.
             CommonMarkViewer::new()
                 .alerts(callout_alerts())
                 .render_math_fn(crate::typeset_ui::AVAILABLE.then_some(&math as &egui_commonmark::RenderMathFn))
@@ -1799,8 +1685,6 @@ pub(crate) fn preview(ui: &mut egui::Ui, ws: &mut Workspace, cache: &mut CommonM
     }
     out
 }
-
-// ---------------------------------------------------------------- welcome
 
 pub(crate) enum WelcomeAction {
     None,
@@ -1834,8 +1718,6 @@ pub(crate) fn welcome(ui: &mut egui::Ui, pal: &Palette) -> WelcomeAction {
     act
 }
 
-// ---------------------------------------------------------------- find bar
-
 fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str, pal: &Palette) -> bool {
     let text = RichText::new(label).monospace().color(if *on { pal.accent } else { pal.muted });
     let r = ui.selectable_label(*on, text).on_hover_text(tip);
@@ -1845,7 +1727,6 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str, pal: &Palett
     r.clicked()
 }
 
-/// In-note find & replace. Enter = next, Shift+Enter = previous, Esc closes.
 pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, pal: &Palette) -> PanelOut {
     let mut out = PanelOut::default();
     let mut step: Option<bool> = None;
@@ -1857,7 +1738,6 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
             q.request_focus();
         }
         if q.changed() {
-            // Incremental search: re-select from where the current match starts.
             if let Some(d) = ws.active_doc_mut() {
                 let s = d.selection().start();
                 d.set_selection(quire_app::text::Selection::cursor(s));
@@ -1906,7 +1786,6 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
         } else if ui
             .small_button("Replace…")
             .on_hover_ui(|ui| {
-                // The key differs by platform and may have been changed.
                 let keys = quire_app::keymap::Keymap::new(&ws.settings.commands).label(Command::FindReplace, cfg!(target_os = "macos"));
                 ui.label(keys);
             })
@@ -1925,7 +1804,6 @@ pub(crate) fn find_bar(ui: &mut egui::Ui, ws: &mut Workspace, focus: &mut bool, 
     if let Some(back) = step
         && ws.find_step(back)
     {
-        // Scroll to the match but keep typing in the find field.
         out.reveal_only = true;
     }
     out

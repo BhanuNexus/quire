@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Editing: Vim keys, tab mode, display titles, the homepage
-//! and the file browser layout (`[editing]` in settings.toml).
 
 use egui::{RichText, Ui};
 use quire_app::Workspace;
@@ -19,7 +17,6 @@ fn note(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(font::SMALL).color(pal.muted)).wrap());
 }
 
-/// Settings → Editing (the Settings dialog scrolls it).
 pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     editing(ui, ws, pal);
     PanelOut::default()
@@ -105,7 +102,6 @@ fn editing(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     }
 }
 
-/// Settings → Editing → Dates: how dates look in properties and views.
 fn date_format(ui: &mut Ui, ws: &mut Workspace, pal: &Palette) {
     use quire_app::datefmt::{PRESETS, display, round_trips, valid};
     ui.label(RichText::new("Dates in properties and views").strong());
