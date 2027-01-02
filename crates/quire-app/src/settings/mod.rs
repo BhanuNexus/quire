@@ -227,6 +227,28 @@ const KEYS_08: &[&str] = &[
     "spell_language",
 ];
 
+/// Where `settings.toml` and `session.json` are. Unit tests get none, or
+/// the folder they chose with [`use_test_dir`].
+#[cfg(not(test))]
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    config_dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    TEST_DIR.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+pub(crate) fn use_test_dir(dir: &Path) {
+    TEST_DIR.set(Some(dir.to_path_buf()));
+}
+
 /// The sidecar of `path`: what only 0.9 and later know.
 pub fn sidecar_path(path: &Path) -> PathBuf {
     path.with_file_name("settings.v09.toml")
@@ -243,10 +265,7 @@ fn older_than_09(written_by: Option<&toml::Value>) -> bool {
 impl Settings {
     /// The settings file. Unit tests get none, so they never touch real settings.
     pub fn path() -> Option<PathBuf> {
-        if cfg!(test) {
-            return None;
-        }
-        config_dir().map(|d| d.join("settings.toml"))
+        state_dir().map(|d| d.join("settings.toml"))
     }
 
     /// Settings from `path`; defaults if it's missing. A file that can't be

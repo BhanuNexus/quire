@@ -7,6 +7,9 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ### Changed
 - **Libraries:** the libraries Quire is built from are updated, among them the one that draws the desktop app; spacing around inline code may look slightly different.
 
+### Fixed
+- **Settings:** a switch such as Vim keys, the toolbar or the two-pane browser that can't be saved now says so, instead of quietly going back at the next start.
+
 ## [0.14.0] - 2027-01-02
 
 Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server and `quire-cli serve` start from a cache and read only the notes changed since the last start. The first sync of a large vault is much faster, and a sync pass with nothing to send no longer reads every note. Agents' searches rank only the notes they may see, every list an agent can ask for comes in pages, and a link clicked in the app opens outside Quire only when it is a web or mail address.

@@ -250,7 +250,7 @@ impl Workspace {
     pub fn skip_update(&mut self) {
         if let Some(r) = self.updates.available.take() {
             self.settings.skip_update_version = r.version;
-            let _ = self.settings.save();
+            self.save_settings();
         }
     }
 }

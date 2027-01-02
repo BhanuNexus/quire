@@ -158,7 +158,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         Command::ToggleVim => {
             ws.settings.editing.vim = !ws.settings.editing.vim;
             ws.features.nav.vim.reset();
-            let _ = ws.settings.save();
+            ws.save_settings();
             let msg = if ws.settings.editing.vim { "Vim keys on (Esc for Normal mode, i to type)" } else { "Vim keys off" };
             ws.notify(NoticeLevel::Info, msg);
         }
@@ -166,7 +166,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
             ws.settings.editing.two_pane = !ws.settings.editing.two_pane;
             ws.settings.show_sidebar = true;
             ws.focus_mode = false;
-            let _ = ws.settings.save();
+            ws.save_settings();
         }
         Command::OpenHomepage => open_homepage(ws, true),
         // 0.11 editor: Settings → Commands, the attachment picker and the toolbar's keyboard focus are UI.
@@ -180,7 +180,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
         // 0.11 editor (formatting commands run in `format_cmds` before this).
         Command::ToggleToolbar => {
             ws.settings.toolbar.show = !ws.settings.toolbar.show;
-            let _ = ws.settings.save();
+            ws.save_settings();
         }
         _ => ws.notify(NoticeLevel::Info, format!("{} isn't available yet", cmd.info().title.trim_end_matches('…'))),
     }
@@ -315,6 +315,22 @@ mod tests {
         ws.attach_vault(Vault::in_memory(files));
         ws.index().flush();
         ws
+    }
+
+    #[test]
+    fn a_setting_that_cant_be_saved_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::settings::use_test_dir(dir.path());
+        let mut ws = ws_with(&[("A.md", "# A\n")]);
+        let told = |ws: &Workspace| ws.notices.iter().filter(|n| n.text.contains("Couldn't save your settings")).count();
+        ws.run(Command::ToggleToolbar);
+        assert_eq!(told(&ws), 0);
+        // A folder stands where the file goes.
+        let file = dir.path().join("settings.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        ws.run(Command::ToggleToolbar);
+        assert_eq!(told(&ws), 1);
     }
 
     #[test]

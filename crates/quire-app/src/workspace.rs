@@ -307,6 +307,16 @@ impl Workspace {
         }
     }
 
+    /// Save the settings after the person changed one, and say so if that fails.
+    pub fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.notify(
+                NoticeLevel::Error,
+                format!("Couldn't save your settings: {e}. This change may be gone the next time Quire starts."),
+            );
+        }
+    }
+
     /// Notices younger than `max_age`, newest last.
     pub fn notices(&self, max_age: Duration) -> impl Iterator<Item = &Notice> {
         let now = Instant::now();

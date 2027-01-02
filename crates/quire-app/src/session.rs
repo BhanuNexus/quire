@@ -89,10 +89,7 @@ impl Session {
     /// `session.json` in the config folder. Unit tests get none, so they
     /// never touch a real session.
     pub fn path() -> Option<PathBuf> {
-        if cfg!(test) {
-            return None;
-        }
-        crate::settings::config_dir().map(|d| d.join("session.json"))
+        crate::settings::state_dir().map(|d| d.join("session.json"))
     }
 
     pub fn load_from(p: &Path) -> Self {
