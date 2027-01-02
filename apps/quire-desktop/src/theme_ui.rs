@@ -186,7 +186,7 @@ fn new_theme_file() -> Result<String, String> {
     let name =
         (1..100).map(|i| if i == 1 { "My theme.toml".to_string() } else { format!("My theme {i}.toml") }).find(|n| !dir.join(n).exists());
     let name = name.ok_or("Too many themes named “My theme”")?;
-    quire_app::atomic::write(&dir.join(&name), text.as_bytes(), false).map_err(|e| e.to_string())?;
+    quire_base::fs::write_atomic(&dir.join(&name), text.as_bytes(), quire_base::fs::Options::STATE).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
