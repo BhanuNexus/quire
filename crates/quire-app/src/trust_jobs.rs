@@ -517,7 +517,7 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
 
 /// Whether a Trust-owned command is ready to offer.
 pub(crate) const fn available(ws: &Workspace, cmd: Command) -> bool {
-    matches!(cmd, Command::CheckCitations | Command::ThinkingTimeline | Command::MarkReviewed) && ws.agent_store().is_some()
+    matches!(cmd.owner(), Owner::Trust) && ws.agent_store().is_some()
 }
 
 /// A Trust-owned command ([`Command::owner`]).
@@ -542,7 +542,7 @@ pub(crate) fn run(ws: &mut Workspace, cmd: Command) -> Option<UiRequest> {
             }
             None
         }
-        _ => None,
+        _ => crate::sentence_checks::run(ws, cmd),
     }
 }
 

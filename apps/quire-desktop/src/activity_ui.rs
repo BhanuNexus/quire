@@ -261,7 +261,7 @@ fn lanes(ui: &mut egui::Ui, runs: &[&Run], now: i64, range: Range, pal: &Palette
             let (a, b) = (x_of(r.start), x_of(r.end).max(x_of(r.start) + 5.0));
             let bar = Rect::from_min_max(Pos2::new(a, y - 5.0), Pos2::new(b, y + 5.0));
             let color = match r.kind {
-                ActorKind::Human => pal.muted,
+                ActorKind::Human | ActorKind::Unknown => pal.muted,
                 ActorKind::Job => pal.tag,
                 ActorKind::Import => pal.warn,
                 ActorKind::Agent => added(pal),
@@ -316,6 +316,10 @@ fn event_words(e: &LedgerEntry) -> String {
         }
         Op::Read => format!("read {path}"),
         Op::Batch => "finished a batch".into(),
+        Op::Observe => format!("changed {path} outside Quire"),
+        Op::Carry => format!("untrusted text in {path} kept its mark"),
+        Op::Check => format!("checked statements in {path}"),
+        Op::Session => "worked in the vault's folder".into(),
     }
 }
 

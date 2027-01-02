@@ -234,15 +234,14 @@ impl AcpHost for VaultHost<'_> {
             Some((t, _)) => t,
             None => self.agent.vault().read(&np).map_err(|e| e.to_string())?,
         };
-        self.agent.record_read(&self.actor, &np);
+        let trust = self.agent.gave(&self.actor, &np, &text);
         let start = line.map_or(0, |l| l.saturating_sub(1) as usize);
         let part: String = match (line, limit) {
             (None, None) => text.clone(),
             _ => text.split_inclusive('\n').skip(start).take(limit.map_or(usize::MAX, |l| l as usize)).collect(),
         };
         // Untrusted text reaches the agent as data (P8), as over MCP.
-        if self.agent.trust_of(&np, Some(&text)) == Trust::Untrusted {
-            self.agent.gave_untrusted(&self.actor, &np);
+        if trust == Trust::Untrusted {
             let origin =
                 quire_app::markdown::frontmatter::parse(&text).and_then(|fm| fm.get("source").and_then(|v| v.as_str().map(str::to_string)));
             return Ok(quire_agent::fence::fence_untrusted(np.as_str(), origin.as_deref(), &part));

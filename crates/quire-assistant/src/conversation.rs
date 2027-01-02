@@ -175,15 +175,32 @@ pub fn list(root: &Path, now_ms: i64) -> Vec<Conversation> {
     out
 }
 
-pub fn delete(root: &Path, id: &str) {
-    if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        let _ = std::fs::remove_file(dir(root).join(format!("{id}.json")));
+pub fn delete(root: &Path, id: &str) -> std::io::Result<()> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    match std::fs::remove_file(dir(root).join(format!("{id}.json"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_reports_a_conversation_that_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = Conversation::new(1_000);
+        save(tmp.path(), &c).unwrap();
+        delete(tmp.path(), &c.id).unwrap();
+        assert_eq!(list(tmp.path(), 2_000), []);
+        delete(tmp.path(), &c.id).unwrap();
+        std::fs::create_dir_all(dir(tmp.path()).join(format!("{}.json", c.id)).join("in-the-way")).unwrap();
+        delete(tmp.path(), &c.id).unwrap_err();
+        delete(tmp.path(), "../outside").unwrap_err();
+    }
 
     #[test]
     fn conversations_persist_expire_and_become_notes() {

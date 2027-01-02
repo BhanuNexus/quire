@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use quire_agent::{Mode, OpKind, SubmitOutcome, Trust, WriteError, canonical_path};
+use quire_agent::{Mode, OpKind, SubmitOutcome, WriteError, canonical_path};
 use quire_app::vault::{ContentHash, NotePath, Vault};
 use serde_json::{Value, json};
 
@@ -229,27 +229,15 @@ pub fn existing(cx: &ToolCx<'_>, a: &Value, k: &str) -> Result<NotePath, ToolOut
 /// Zone roles come from every policy that limits agents plus the defaults
 /// (`AgentStore::trust_of`), so an unapproved policy file can't relabel raw/.
 pub fn trust(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> (bool, Option<String>) {
-    let fm = quire_app::markdown::frontmatter::parse(text);
-    let origin = fm.as_ref().and_then(|f| f.get("source").and_then(|v| v.as_str().map(str::to_string)));
-    let labelled = cx.agent.trust_of(path, Some(text)) == Trust::Untrusted;
-    let imported = || {
-        // The oldest version with provenance says who created the note.
-        let created = cx.vault.history(path).iter().rev().find_map(|s| cx.vault.read_provenance(s));
-        created.is_some_and(|p| p.get("actor").and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("import"))
-    };
-    (labelled || imported(), origin)
+    (!cx.agent.trust_of(path, Some(text)).is_trusted(), stated_source(text))
 }
 
-/// [`trust`] for a read that hands the agent the note's text.
-///
-/// Untrusted text is remembered, and marks what this agent writes next as based on it. A search
-/// result is not such a read: its snippets come unasked, and would soon mark everything.
+fn stated_source(text: &str) -> Option<String> {
+    quire_app::markdown::frontmatter::parse(text)?.get("source")?.as_str().map(str::to_string)
+}
+
 pub fn trust_of_read(cx: &ToolCx<'_>, path: &NotePath, text: &str) -> (bool, Option<String>) {
-    let (untrusted, origin) = trust(cx, path, text);
-    if untrusted {
-        cx.agent.gave_untrusted(cx.actor, path);
-    }
-    (untrusted, origin)
+    (!cx.agent.gave(cx.actor, path, text).is_trusted(), stated_source(text))
 }
 
 /// Wrap untrusted text so an agent treats it as data: the

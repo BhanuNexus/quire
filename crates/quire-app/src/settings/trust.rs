@@ -21,6 +21,7 @@ pub struct TrustSettings {
     pub staleness: bool,
     /// Check that cited passages still say what was quoted.
     pub verify_citations: bool,
+    pub read_log_notice_seen: bool,
     #[serde(flatten)]
     pub other: toml::Table,
 }
@@ -33,6 +34,7 @@ impl Default for TrustSettings {
             ask_before_tell: false,
             staleness: true,
             verify_citations: true,
+            read_log_notice_seen: false,
             other: toml::Table::new(),
         }
     }

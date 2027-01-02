@@ -294,6 +294,12 @@ pub(crate) const EDITOR_BANNERS: &[BannerDef] = &[
     // ---- Agent: "Claude Code suggests 4 changes · Why … · ◀ Prev  Next ▶ · …"
     BannerDef { id: "review", available: crate::inbox_ui::review_ui::banner_available, show: crate::inbox_ui::review_ui::banner },
     // ---- Trust: "2 citations in this note no longer match the cited text · Check again"
+    BannerDef {
+        id: "unchecked-sentences",
+        available: crate::sentence_origin_ui::banner_available,
+        show: crate::sentence_origin_ui::banner,
+    },
+    BannerDef { id: "read-log", available: Workspace::read_log_notice_is_due, show: crate::read_log_ui::notice },
     BannerDef { id: "citations", available: crate::trust_ui::banner_available, show: crate::trust_ui::banner },
     // ---- AI: "New in 0.9: AI is your choice…" for people upgrading from 0.8
     BannerDef { id: "ai-upgrade", available: crate::onboarding_ui::banner_available, show: crate::onboarding_ui::banner },
@@ -376,6 +382,8 @@ pub(crate) const fn ui_target(cmd: Command) -> Option<UiTarget> {
         Command::UndoAgentChanges => UiTarget::Overlay(crate::activity_ui::RevertOverlay::make),
         // 0.11: Connections is a view of the Agents tab (`secure_state` picks it).
         Command::AgentSettings | Command::AgentConnections => UiTarget::Settings("agents"),
+        Command::ShowSentenceOrigin => UiTarget::Overlay(crate::sentence_origin_ui::OriginDialog::make),
+        Command::ShowReadLog => UiTarget::Overlay(crate::read_log_ui::ReadLogDialog::make),
         // ---- MCP
         Command::ConnectAgent => UiTarget::Settings("mcp"),
         Command::CaptureWebPage => UiTarget::Overlay(crate::mcp_ui::CaptureDialog::make),
@@ -488,6 +496,9 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         // ---- Agent
         ("undo agent changes", Overlay::Feature(crate::activity_ui::RevertOverlay::make(ws))),
         ("undo agent changes: plan", Overlay::Feature(Box::new(crate::activity_ui::RevertOverlay::sample()))),
+        ("where a sentence comes from", Overlay::Feature(Box::new(crate::sentence_origin_ui::OriginDialog::sample()))),
+        ("what agents have read", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(false)))),
+        ("what agents have read: erase?", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(true)))),
         // ---- MCP
         ("mcp: consent", crate::mcp_ui::layout_sample(0)),
         ("mcp: consent, error", crate::mcp_ui::layout_sample(1)),

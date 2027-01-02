@@ -68,6 +68,8 @@ pub struct Features {
     pub links: links_state::LinksState,
     /// 0.12: tidy (the linter), Home, import undo (`switch_state.rs`).
     pub switch: switch_state::SwitchState,
+    pub sentence_checks: crate::sentence_checks::SentenceChecks,
+    pub read_log_notice: crate::read_log::ReadLogNotice,
     /// Bump to make every document's decorations be asked for again.
     pub decor_generation: u64,
     decor_cache: DecorCache,
@@ -87,6 +89,8 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         | crate::history_ops::tick(ws, now)
         | links_state::tick(ws, now)
         | switch_state::tick(ws, now)
+        | crate::sentence_checks::tick(ws)
+        | crate::read_log::tick(ws)
 }
 
 /// The earliest instant any feature has time-driven work.
@@ -102,6 +106,8 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
         secure_state::next_deadline(ws),
         links_state::next_deadline(ws),
         switch_state::next_deadline(ws),
+        crate::sentence_checks::next_deadline(ws),
+        crate::read_log::next_deadline(ws),
     ]
     .into_iter()
     .flatten()
@@ -168,6 +174,7 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
     secure_state::vault_opened(ws);
     links_state::vault_opened(ws);
     switch_state::vault_opened(ws);
+    crate::read_log::vault_opened(ws);
 }
 
 impl Workspace {

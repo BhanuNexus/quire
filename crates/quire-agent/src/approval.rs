@@ -36,8 +36,7 @@ pub struct DeviceState {
     /// Hash of the approved `AGENTS.md`/`CLAUDE.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_instructions: Option<ContentHash>,
-    /// Log which notes agents read (`read` ledger events, kept 30 days).
-    pub log_reads: bool,
+    pub read_log: bool,
     /// Inbox items hidden until a time: fingerprint → Unix ms.
     pub snoozed: BTreeMap<String, i64>,
     /// When the person last looked at checks and staleness (Unix ms): those
@@ -54,7 +53,7 @@ impl Default for DeviceState {
             format: STATE_FORMAT,
             approved_policy: None,
             approved_instructions: None,
-            log_reads: false,
+            read_log: true,
             snoozed: BTreeMap::new(),
             digest_seen: 0,
             other: toml::Table::new(),
@@ -161,13 +160,15 @@ mod tests {
         let text = std::fs::read_to_string(sd.path().join(STATE_FILE)).unwrap();
         assert!(text.contains("approved_policy = \"sha256:"), "{text}");
         std::fs::write(sd.path().join(STATE_FILE), format!("future = 1\n{text}")).unwrap();
-        sd.update(|s| s.log_reads = true).unwrap();
+        sd.update(|s| s.read_log = false).unwrap();
         let back = sd.load();
-        assert!(back.log_reads && back.other.contains_key("future"));
+        assert!(!back.read_log && back.other.contains_key("future"));
         assert_eq!(back.snoozed["abcd"], 5);
         // A newer Quire's file is read, never rewritten.
-        std::fs::write(sd.path().join(STATE_FILE), "format = 2\nlog_reads = true\n").unwrap();
-        assert!(sd.load().log_reads);
+        std::fs::write(sd.path().join(STATE_FILE), "format = 2\nread_log = false\n").unwrap();
+        assert!(!sd.load().read_log);
+        std::fs::write(sd.path().join(STATE_FILE), "format = 2\nlog_reads = false\n").unwrap();
+        assert!(sd.load().read_log, "older versions wrote their default, which nobody chose");
         assert!(sd.save(&DeviceState::default()).is_err());
         assert_eq!(vault_key(Path::new("/x/Notes")).len(), 16);
         assert_eq!(vault_key(Path::new("/x/Notes")), vault_key(Path::new("/x/notes")));

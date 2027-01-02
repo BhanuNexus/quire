@@ -21,7 +21,7 @@ workstream; every key defaults to off or unchanged.
 | `[onboarding]` | WS-D | `ai_done`, `ai_choice`, `upgrade_card_done` |
 | `[ai_local]` | WS-D | `pack` (0.14: written only when the person turns on-device AI on; until then `llm`, `ocr` and `embeddings` are ignored, `docs/design/0.14-local-ai.md` §3.8; 0.13 keeps it as an unknown key), `experimental` (voice transcription on this computer and the older models; it also lets the other keys work, as before), `engine`, `embeddings`, `llm`, `ocr`, `embed_model`, `llm_model` (0.14: empty by default, no model chosen), `threads`, `gpu`, `idle_unload_s`, `mirror_url`, `fast_prompts` |
 | `[agent_panel]` | WS-D | `enabled`, `backend`, `model` (`""`, `"provider"` or `"device"`), `max_steps`, `acp_command`, `acp_args`, `acp_risk_ack` |
-| `[trust]` | WS-C | `contradictions`, `claims_daily_cap`, `ask_before_tell`, `staleness`, `verify_citations` |
+| `[trust]` | WS-C | `contradictions`, `claims_daily_cap`, `ask_before_tell`, `staleness`, `verify_citations`, `read_log_notice_seen` (the message about the list of notes agents read was answered) |
 | `[mcp_http]` | WS-B | `enabled`, `bind`, `port`, `public_url` |
 | `[editing]` | WS-F | `vim`, `vim_ctrl_scroll` (0.12, default on: with Vim keys, Ctrl+B, F, D and U scroll in Normal and Visual mode instead of running Quire's commands; not on macOS, where those are ⌘ keys), `tab_mode` (`"reuse"` or `"new"`), `display_titles`, `homepage` (a note's name or path), `two_pane`, `new_note_folder` (`"current"` or `"root"`), `date_format` (0.12: a strftime format such as `"%d.%m.%Y"` for how dates look in properties and views; empty: as stored; files always keep ISO dates) |
 | `[tasks]` | WS-E | `reminders`, `new_occurrence`, `format` |

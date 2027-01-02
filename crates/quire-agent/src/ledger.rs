@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actor::{Actor, Op, Other};
 use crate::ids::{ProposalId, RunId};
+use crate::origin::OriginRecord;
 
 pub const LEDGER_DIR: &str = ".quire/agent/ledger";
 pub const LEDGER_VERSION: u32 = 1;
@@ -51,6 +52,8 @@ pub struct LedgerEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(flatten)]
+    pub origin: OriginRecord,
+    #[serde(flatten)]
     pub other: Other,
 }
 
@@ -72,6 +75,7 @@ impl LedgerEntry {
             bytes: None,
             batch: None,
             from: None,
+            origin: OriginRecord::default(),
             other: Other::new(),
         }
     }
@@ -93,11 +97,19 @@ pub struct LedgerQuery {
     pub run: Option<RunId>,
 }
 
+const READS_DIR: &str = ".quire/agent/reads";
+
 /// The ledger of one device.
 #[derive(Clone)]
 pub struct Ledger {
     vault: Vault,
     device: String,
+}
+
+pub(crate) type LogStamp = Vec<(NotePath, Option<std::time::SystemTime>)>;
+
+fn parse_line(line: &str) -> Option<LedgerEntry> {
+    serde_json::from_str::<LedgerEntry>(line).ok().filter(|e| e.v <= LEDGER_VERSION)
 }
 
 fn month_of(at_ms: i64) -> String {
@@ -113,10 +125,15 @@ impl Ledger {
         format!("{LEDGER_DIR}/{}", self.device)
     }
 
+    fn reads_folder(&self) -> String {
+        format!("{READS_DIR}/{}", self.device)
+    }
+
     /// Append one entry (one locked write of one line).
     pub fn append(&self, entry: &LedgerEntry) -> Result<(), String> {
         let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
-        let file = NotePath::new(format!("{}/{}.jsonl", self.folder(), month_of(entry.at)));
+        let folder = if entry.op == Op::Read { self.reads_folder() } else { self.folder() };
+        let file = NotePath::new(format!("{folder}/{}.jsonl", month_of(entry.at)));
         self.vault.storage().append_line(&file, &line).map_err(|e| e.to_string())
     }
 
@@ -125,10 +142,25 @@ impl Ledger {
     /// lines, including ones this version can't read, are kept as they are.
     /// Returns how many lines were dropped.
     pub fn prune_reads(&self, before: i64, now_ms: i64) -> usize {
-        let current = month_of(now_ms);
+        self.drop_reads(&self.folder(), before, &month_of(now_ms)) + self.drop_reads(&self.reads_folder(), before, &month_of(now_ms))
+    }
+
+    pub(crate) fn erase_reads(&self, now_ms: i64) -> usize {
+        let storage = self.vault.storage();
+        let mut erased = self.drop_reads(&self.folder(), i64::MAX, &month_of(now_ms));
+        for file in storage.list_under(&self.reads_folder()).unwrap_or_default() {
+            let lines = storage.read(&file).map_or(0, |text| text.lines().count());
+            if storage.remove(&file).is_ok() {
+                erased += lines;
+            }
+        }
+        erased
+    }
+
+    fn drop_reads(&self, folder: &str, before: i64, first_month_kept: &str) -> usize {
         let mut dropped = 0;
-        for f in self.vault.storage().list_under(&self.folder()).unwrap_or_default() {
-            if f.file_name().strip_suffix(".jsonl").is_none_or(|m| m >= current.as_str()) {
+        for f in self.vault.storage().list_under(folder).unwrap_or_default() {
+            if f.file_name().strip_suffix(".jsonl").is_none_or(|m| m >= first_month_kept) {
                 continue;
             }
             let Ok(text) = self.vault.storage().read(&f) else { continue };
@@ -154,9 +186,17 @@ impl Ledger {
         dropped
     }
 
+    pub(crate) fn read_from(&self, file: &NotePath, from: usize) -> Option<(Vec<LedgerEntry>, usize)> {
+        let text = self.vault.storage().read(file).ok()?;
+        let starts_on_a_line = from == 0 || text.as_bytes().get(from - 1) == Some(&b'\n');
+        let end = text.rfind('\n').map_or(0, |i| i + 1);
+        let rest = text.get(from..end).filter(|_| starts_on_a_line)?;
+        Some((rest.lines().filter_map(parse_line).collect(), end))
+    }
+
     /// The ledger files and when they last changed (to notice new entries
     /// from other processes).
-    pub fn stamp(&self) -> Vec<(NotePath, Option<std::time::SystemTime>)> {
+    pub(crate) fn stamp(&self) -> LogStamp {
         let mut files = self.vault.storage().list_under(&self.folder()).unwrap_or_default();
         files.sort();
         files.into_iter().map(|f| (f.clone(), self.vault.storage().modified(&f).ok())).collect()
@@ -165,7 +205,14 @@ impl Ledger {
     /// Matching entries, oldest first. Unreadable lines and lines from a
     /// newer version are skipped (and stay in the file).
     pub fn read(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
-        Self::read_folder(&self.vault, &self.folder(), q)
+        let mut all = Self::read_folder(&self.vault, &self.folder(), q);
+        all.extend(self.read_reads(q));
+        all.sort_by_key(|e| e.at);
+        all
+    }
+
+    pub(crate) fn read_reads(&self, q: &LedgerQuery) -> Vec<LedgerEntry> {
+        Self::read_folder(&self.vault, &self.reads_folder(), q)
     }
 
     /// Matching entries of the month files in `folder` (one device's
@@ -178,8 +225,7 @@ impl Ledger {
         let mut out: Vec<LedgerEntry> = files
             .iter()
             .filter_map(|f| vault.storage().read(f).ok())
-            .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str::<LedgerEntry>(l).ok()).collect::<Vec<_>>())
-            .filter(|e| e.v <= LEDGER_VERSION)
+            .flat_map(|text| text.lines().filter_map(parse_line).collect::<Vec<_>>())
             .filter(|e| q.since.is_none_or(|s| e.at >= s))
             .filter(|e| q.actor.as_deref().is_none_or(|a| e.actor.id == a))
             .filter(|e| q.run.as_ref().is_none_or(|r| e.run.as_ref() == Some(r)))
