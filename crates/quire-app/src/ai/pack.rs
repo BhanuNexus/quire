@@ -38,7 +38,7 @@ pub struct PackRow {
 pub const PACK_ROWS: &[PackRow] = &[
     PackRow { id: "qwen3.5-4b-q4km", kind: PackKind::Writing, label: "Writing and the agent: Qwen 3.5 4B" },
     PackRow { id: "qwen3.5-9b-q4km", kind: PackKind::Writing, label: "Writing and the agent: Qwen 3.5 9B" },
-    PackRow { id: "ocrs", kind: PackKind::Ocr, label: "Text in images and scanned PDFs (Latin script)" },
+    PackRow { id: "ocrs", kind: PackKind::Ocr, label: "Text in images and scanned PDFs (English and other text without accents)" },
 ];
 
 /// A row as offered on this computer.
@@ -426,7 +426,11 @@ mod tests {
         let (t, on) = off_text(&offer(&no_ocr, Some(16), true));
         assert!(on && t.starts_with("Qwen 3.5 for writing and the agent, on this computer"), "{t}");
         let (t, on) = off_text(&offer(&Catalog::builtin(), Some(16), true));
-        assert!(!on && t.contains("no on-device models to download"), "this build pins nothing yet: {t}");
+        assert!(on && t.starts_with("Text in images") && !t.contains("Qwen"), "this build offers OCR only: {t}");
+        let mut nothing = pinned();
+        nothing.models.clear();
+        let (t, on) = off_text(&offer(&nothing, Some(16), true));
+        assert!(!on && t.contains("no on-device models to download"), "{t}");
     }
 
     #[test]

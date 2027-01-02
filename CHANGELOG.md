@@ -16,6 +16,9 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Agents:** agents are told `unknown`, no longer `human`, when Quire has no record of who wrote a note, because another program may have written it. A suggestion accepted or rejected with `quire-cli agent` is recorded as `human?`, since an agent can run that command too.
 - **Locked folders:** Quire now says when caches from before a folder was locked can't be deleted, or when old versions of its notes on this computer can't be encrypted, as both can hold the notes' text.
 
+### Added
+- **Text in images and scanned PDFs:** Settings → AI → "Turn on on-device AI…" now works: after a 12 MB download, Quire reads the text in your pictures and scans on this computer, so search finds it. It reads English and other text without accents.
+
 ### Changed
 - **A clearer main window:** the sidebar and the right panel switch with one row of icons instead of up to three rows of words, notes and files share one row of tabs with the close button inside each tab, and Home groups its sections into cards.
 - **Easier to read:** faint text and marks in all ten colour palettes were made stronger to meet the accessibility guidelines for contrast, small text is larger, and text fields have a visible border. Dialogs have more room around their content.
