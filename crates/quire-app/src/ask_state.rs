@@ -1,14 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Ask your vault: state and workspace operations (`docs/design/0.9.md` §C.4).
-//!
-//! A question is answered from the vault's passages: by the AI model when
-//! one is set up (citing `[n]`, or `NOT_FOUND`), else by quoting the best
-//! sentences. When the notes don't hold the answer, the answer says so and
-//! lists the nearest passages. With ask-before-tell, the person first says
-//! what they expect, then sees the evidence grouped by topic, then the
-//! answer (which, from a model, says where the evidence agrees with them).
-//! An answer can be saved as a note with its citations as footnotes.
 
 use quire_base::dates;
 use std::sync::Arc;
@@ -26,13 +17,13 @@ use quire_vault::NotePath;
 
 use crate::workspace::{NoticeLevel, Workspace};
 
-/// What the answering thread sends: pieces of the reply, then the end.
+const MAX_NAME_CHARS: usize = 80;
+
 enum AskMsg {
     Text(String),
     Done(Result<(), LlmError>),
 }
 
-/// A model answer being written.
 struct PendingAnswer {
     sources: Vec<Source>,
     rx: Receiver<AskMsg>,
@@ -40,17 +31,12 @@ struct PendingAnswer {
     by: String,
 }
 
-/// Where an ask is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AskStep {
-    /// Typing the question.
     #[default]
     Question,
-    /// Ask-before-tell 1: "What do you expect the answer to be?"
     Expect,
-    /// Ask-before-tell 2: the evidence, grouped.
     Evidence,
-    /// The answer (or waiting for it).
     Answer,
 }
 
@@ -58,19 +44,14 @@ pub enum AskStep {
 pub struct AskState {
     pub open: bool,
     pub question: String,
-    /// Ask before telling, for this question (starts from the setting).
     pub before_tell: bool,
-    /// What the person expected (ask-before-tell; may be empty).
     pub hypothesis: String,
     pub step: AskStep,
-    /// The passages found for the question.
     pub sources: Vec<Source>,
     pub clusters: Vec<Cluster>,
     pub answer: Option<Answer>,
     pub error: Option<String>,
-    /// The note the answer was saved to.
     pub saved: Option<NotePath>,
-    /// The model's answer so far, while it writes (see [`AskState::partial`]).
     streamed: String,
     pending: Option<PendingAnswer>,
 }
@@ -80,22 +61,17 @@ impl AskState {
         self.pending.is_some()
     }
 
-    /// The answer as far as the model has written it (empty before the
-    /// first words, and while it could still be the `NOT_FOUND` reply).
     pub fn partial(&self) -> &str {
         let t = self.streamed.trim_start();
         if self.pending.is_none() || ask::NOT_FOUND.starts_with(t.trim_end()) || t.starts_with(ask::NOT_FOUND) { "" } else { t }
     }
 
-    /// Back to an empty question (keeps the ask-before-tell choice).
     pub fn reset(&mut self, before_tell: bool) {
         *self = Self { open: self.open, before_tell, ..Self::default() };
     }
 }
 
 impl Workspace {
-    /// Start answering `self.ask.question`: with ask-before-tell, go to the
-    /// "what do you expect" step; otherwise answer now.
     pub fn ask(&mut self) {
         let q = self.ask.question.trim().to_string();
         if q.is_empty() {
@@ -117,7 +93,6 @@ impl Workspace {
         self.ask_answer();
     }
 
-    /// Ask-before-tell: show the evidence (after the expectation, or Skip).
     pub fn ask_evidence(&mut self) {
         let sem = self.index.semantic();
         let q = self.ask.question.clone();
@@ -128,8 +103,6 @@ impl Workspace {
         self.ask.step = AskStep::Evidence;
     }
 
-    /// Answer from the sources already found. Offline answers are instant;
-    /// model answers arrive via [`Workspace::tick`].
     pub fn ask_answer(&mut self) {
         self.ask.step = AskStep::Answer;
         let q = self.ask.question.trim().to_string();
@@ -153,14 +126,12 @@ impl Workspace {
         self.ask.pending = Some(stream_answer(model, req, sources));
     }
 
-    /// Stop the model's answer; what it wrote so far stays, marked as cut.
     pub fn stop_ask(&self) {
         if let Some(p) = &self.ask.pending {
             p.cancel.cancel();
         }
     }
 
-    /// The answer with its span citations, or "not found" (`markdown: None`).
     fn finish_answer(&self, markdown: Option<String>, sources: Vec<Source>, by: String) -> Answer {
         let Some(markdown) = markdown.filter(|m| !ask::model_abstained(m)) else {
             return Answer { markdown: ask::abstain_markdown(&sources), sources, by, abstained: true, citations: Vec::new() };
@@ -203,7 +174,6 @@ impl Workspace {
             }
             Err(LlmError::Cancelled) => self.ask.step = AskStep::Question,
             Err(e) => {
-                // Fall back to an extractive answer so the user still gets something.
                 let sem = self.index.semantic();
                 let q = self.ask.question.clone();
                 let abstain = ask::should_abstain(&sources, sem.as_deref());
@@ -215,8 +185,6 @@ impl Workspace {
         true
     }
 
-    /// Where "Save answer as note" saves: `wiki/answers/` when the vault has
-    /// an agent-owned `wiki` zone, else `Answers/`.
     pub fn answer_folder(&self) -> &'static str {
         let wiki = self.agent_store().is_some_and(|s| {
             s.policy().zones.iter().any(|z| z.role == ZoneRole::Agent && z.path.trim_end_matches('/').eq_ignore_ascii_case("wiki"))
@@ -224,16 +192,13 @@ impl Workspace {
         ask::answer_folder(wiki)
     }
 
-    /// Save the answer as a note (the person's own write, with history),
-    /// then open it. Its citations are checked in the background, with the
-    /// AI model when citation checks are on.
     pub fn save_answer_note(&mut self) -> Option<NotePath> {
         let a = self.ask.answer.clone().filter(|a| !a.abstained)?;
         let q = self.ask.question.trim().to_string();
         let (Some(vault), Some(store)) = (self.vault.clone(), self.agent_store().cloned()) else { return None };
         let folder = self.answer_folder();
         let mut name = quire_vault::sanitize_title(&q);
-        name.truncate(name.char_indices().nth(80).map_or(name.len(), |(i, _)| i));
+        name.truncate(name.char_indices().nth(MAX_NAME_CHARS).map_or(name.len(), |(i, _)| i));
         if name.trim().is_empty() {
             name = "Answer".into();
         }
@@ -246,8 +211,6 @@ impl Workspace {
         };
         let date = dates::today_ymd();
         let model = if a.by.starts_with("extractive") { "Quire (quoting your notes)".to_string() } else { a.by.clone() };
-        // The person saved it; the answer itself was written by a model (or
-        // quoted from the notes by Quire), and the note says which.
         let by = answered_by(&a.by);
         let text = ask::answer_note(&AnswerMeta { question: &q, date: &date, model: &model, answered_by: &by }, &a);
         let mut cs = ChangeSet::one(Change::Create { path: path.clone(), text: text.clone() });
@@ -258,7 +221,6 @@ impl Workspace {
                 self.index.flush();
                 self.ask.saved = Some(path.clone());
                 self.open_note(&path);
-                // Check the citations: with the model when it answered and checks are on.
                 if !a.citations.is_empty() {
                     let verify = self.settings.trust.verify_citations && !a.by.starts_with("extractive") && self.trust_chat().is_some();
                     let shared = &self.features.trust.shared;
@@ -277,7 +239,6 @@ impl Workspace {
         }
     }
 
-    /// Insert the answer and its sources at the end of the active note.
     pub fn insert_answer(&mut self) -> bool {
         let Some(a) = self.ask.answer.clone() else { return false };
         let q = self.ask.question.clone();
@@ -290,7 +251,6 @@ impl Workspace {
     }
 }
 
-/// Run the model on its own thread, sending the reply as it is written.
 fn stream_answer(model: Arc<dyn ChatModel>, req: quire_intel::chat::ChatRequest, sources: Vec<Source>) -> PendingAnswer {
     let (tx, rx) = crossbeam_channel::unbounded();
     let cancel = CancelFlag::new();
@@ -310,8 +270,6 @@ fn stream_answer(model: Arc<dyn ChatModel>, req: quire_intel::chat::ChatRequest,
     PendingAnswer { sources, rx, cancel, by }
 }
 
-/// `answered_by` of a saved answer: `quire:extractive` when Quire quoted
-/// the notes, else `model:<name>` for the model that wrote it.
 fn answered_by(by: &str) -> String {
     if by.starts_with("extractive") { "quire:extractive".into() } else { format!("model:{by}") }
 }
