@@ -195,7 +195,7 @@ impl AgentStore {
     }
 
     pub(crate) fn doubtful_statements(&self, path: &NotePath, text: &str) -> HashSet<StatementId> {
-        let origins = self.origins(path, text);
+        let origins = self.with_origins(|index| index.origins(path, text));
         origins.into_iter().filter(|o| o.trust != StatementTrust::Trusted).map(|o| o.id).collect()
     }
 

@@ -62,7 +62,10 @@ impl AgentStore {
                 (Some(_), Some(_)) => ChangeKind::Edited,
             };
             let was = hash.and_then(|h| self.text_at_version(&note, &h)).unwrap_or_default();
-            let removed = self.origins(&note, &was).into_iter().filter(|o| !still_somewhere.contains(&o.id) && self.may_be_yours(&note, o));
+            let removed = self
+                .with_origins(|index| index.origins(&note, &was))
+                .into_iter()
+                .filter(|o| !still_somewhere.contains(&o.id) && self.may_be_yours(&note, o));
             let removed_of_yours = removed.map(|o| was[o.range].to_string()).collect();
             Some(NoteChange { note, kind, by, removed_of_yours })
         });

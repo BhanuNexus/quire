@@ -59,7 +59,7 @@ pub enum ClaimStep {
     Traced(Box<ClaimTrace>),
     CorrectionSuggested,
     NothingToCorrect,
-    TakenBack,
+    Listed(Vec<FalseClaim>),
 }
 
 pub type ClaimWork = Bg<Result<ClaimStep, String>>;
@@ -74,11 +74,15 @@ fn traced(agent: &AgentStore, claim: FalseClaim) -> ClaimStep {
     ClaimStep::Traced(Box::new(ClaimTrace { claim, resting }))
 }
 
+fn listed(agent: &AgentStore) -> ClaimStep {
+    let mut claims = agent.false_claims();
+    claims.sort_by_key(|claim| std::cmp::Reverse(claim.at));
+    ClaimStep::Listed(claims)
+}
+
 impl Workspace {
-    pub fn false_claims(&self) -> Vec<FalseClaim> {
-        let mut claims = self.agent_store().map_or_default(AgentStore::false_claims);
-        claims.sort_by_key(|claim| std::cmp::Reverse(claim.at));
-        claims
+    pub fn list_false_claims(&self, work: &mut ClaimWork) {
+        self.work_on_claims(work, |agent| Ok(listed(agent)));
     }
 
     pub fn accuse_sentence(&mut self, range: Range<usize>, words_read: &str) {
@@ -129,7 +133,7 @@ impl Workspace {
     }
 
     pub fn take_back_claim(&self, claim: FalseClaim, work: &mut ClaimWork) {
-        self.work_on_claims(work, move |agent| agent.take_back_claim(&claim).map(|()| ClaimStep::TakenBack));
+        self.work_on_claims(work, move |agent| agent.take_back_claim(&claim).map(|()| listed(agent)));
     }
 
     fn work_on_claims(&self, work: &mut ClaimWork, step: impl FnOnce(&AgentStore) -> Result<ClaimStep, String> + Send + 'static) {
@@ -208,8 +212,7 @@ mod tests {
         ws.suggest_correction(trace.claim.clone(), &mut work);
         assert_eq!(finish(&mut ws, &mut work), ClaimStep::CorrectionSuggested);
         ws.take_back_claim(trace.claim, &mut work);
-        assert_eq!(finish(&mut ws, &mut work), ClaimStep::TakenBack);
+        assert_eq!(finish(&mut ws, &mut work), ClaimStep::Listed(Vec::new()));
         wait_for_concern(&mut ws, None);
-        assert_eq!(ws.false_claims(), []);
     }
 }

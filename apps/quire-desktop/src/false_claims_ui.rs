@@ -32,6 +32,7 @@ enum Stage {
     Accusing { accused: Accused, instead: String },
     Tracing(FalseClaim),
     Traced { trace: ClaimTrace, correction: Correction },
+    LoadingList,
     Listing(Vec<FalseClaim>),
 }
 
@@ -61,11 +62,11 @@ pub(crate) struct FalseClaimsDialog {
 
 impl FalseClaimsDialog {
     pub(crate) fn make(ws: &mut Workspace) -> Box<dyn OverlayView> {
-        let mut dialog = Self::at(Stage::Listing(Vec::new()));
+        let mut dialog = Self::at(Stage::LoadingList);
         match ws.take_claim_topic() {
             Some(ClaimTopic::Accuse(accused)) => dialog.stage = Stage::Accusing { accused, instead: String::new() },
             Some(ClaimTopic::Trace(claim)) => dialog.trace(ws, *claim),
-            None => dialog.stage = Stage::Listing(ws.false_claims()),
+            None => dialog.list(ws),
         }
         Box::new(dialog)
     }
@@ -79,6 +80,11 @@ impl FalseClaimsDialog {
         self.stage = Stage::Tracing(claim);
     }
 
+    fn list(&mut self, ws: &Workspace) {
+        ws.list_false_claims(&mut self.work);
+        self.stage = if self.work.busy() { Stage::LoadingList } else { Stage::Listing(Vec::new()) };
+    }
+
     fn take_finished(&mut self, ws: &mut Workspace) {
         let Some(finished) = ws.finished_claim_step(&mut self.work) else { return };
         self.problem = None;
@@ -86,7 +92,7 @@ impl FalseClaimsDialog {
             Ok(ClaimStep::Traced(trace)) => self.stage = Stage::Traced { trace: *trace, correction: Correction::NotAsked },
             Ok(ClaimStep::CorrectionSuggested) => self.correction_is(Correction::Suggested),
             Ok(ClaimStep::NothingToCorrect) => self.correction_is(Correction::NothingToCorrect),
-            Ok(ClaimStep::TakenBack) => self.stage = Stage::Listing(ws.false_claims()),
+            Ok(ClaimStep::Listed(claims)) => self.stage = Stage::Listing(claims),
             Err(why) => self.problem = Some(why),
         }
     }
@@ -101,7 +107,7 @@ impl FalseClaimsDialog {
         match self.stage {
             Stage::Accusing { .. } => "This sentence is false",
             Stage::Tracing(_) | Stage::Traced { .. } => "What rests on this false sentence",
-            Stage::Listing(_) => "Sentences marked false",
+            Stage::LoadingList | Stage::Listing(_) => "Sentences marked false",
         }
     }
 
@@ -114,6 +120,10 @@ impl FalseClaimsDialog {
                 None
             }
             Stage::Traced { trace, correction } => show_trace(ui, trace, *correction, pal),
+            Stage::LoadingList => {
+                hint(ui, "Loading…", pal);
+                None
+            }
             Stage::Listing(claims) => list_claims(ui, claims, pal),
         }
     }
@@ -126,7 +136,7 @@ impl FalseClaimsDialog {
             (Press::Suggest, Stage::Traced { trace, .. }) => ws.suggest_correction(trace.claim.clone(), &mut self.work),
             (Press::TakeBack, Stage::Traced { trace, .. }) => ws.take_back_claim(trace.claim.clone(), &mut self.work),
             (Press::Trace(claim), _) => self.trace(ws, *claim),
-            (Press::ShowAll, _) => self.stage = Stage::Listing(ws.false_claims()),
+            (Press::ShowAll, _) => self.list(ws),
             (Press::OpenInbox, _) => result = OverlayResult { close: true, run: Some(Command::OpenInbox), ..OverlayResult::default() },
             (Press::Open(resting), _) if ws.open_note(&resting.note).is_some() => {
                 ws.jump_to_byte(resting.range.start);

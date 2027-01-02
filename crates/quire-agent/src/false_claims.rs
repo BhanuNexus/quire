@@ -399,7 +399,9 @@ fn strength(claim: &FalseClaim, followed: &Followed, sentence: &Statement, note:
         return None;
     }
     let same_subject = share_telling_words(&told, &says);
-    let is_heading = note[..sentence.range.start].trim_end().ends_with('#');
+    let start = sentence.range.start;
+    let line_start = note[..start].rfind('\n').map_or(0, |i| i + 1);
+    let is_heading = note[line_start..start].trim_end().ends_with('#') && only_marks_before(note, line_start, start);
     match followed.by {
         _ if is_heading && !same_subject => None,
         RestsBy::ReadingIt => same_subject.then_some(Strength::Maybe),

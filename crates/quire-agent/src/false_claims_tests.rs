@@ -285,6 +285,20 @@ fn a_heading_is_neither_what_a_quote_names_nor_what_rests_on_it() {
 }
 
 #[test]
+fn a_sentence_below_a_line_that_ends_in_a_hash_is_no_heading() {
+    let d = Desk::new(&[("Facts.md", &format!("{CLAIM}\n"))]);
+    for (note, above) in [("wiki/A.md", "## Promises ##\n\n"), ("wiki/B.md", "We use C#\n\n")] {
+        d.writes(note, &format!("{above}We promise customers a month.\n"), vec![named("Facts.md", Some(CLAIM))]);
+    }
+    d.mark("Facts.md", None);
+    for note in ["wiki/A.md", "wiki/B.md"] {
+        let text = d.read(note);
+        let doubtful: Vec<&str> = d.store.doubts_in(&note.into(), &text).into_iter().map(|(range, _)| &text[range]).collect();
+        assert!(doubtful.contains(&"We promise customers a month."), "{note}: {doubtful:?}");
+    }
+}
+
+#[test]
 fn what_named_a_note_is_found_after_the_note_is_renamed() {
     let d = Desk::new(&[]);
     d.writes("wiki/Facts.md", "Takes thirty days.\n", vec![]);
