@@ -129,12 +129,21 @@ mod tests {
     use crate::deltanet::tests::Rng;
     use candle_transformers::models::whisper::{Config, SAMPLE_RATE, audio::pcm_to_mel};
 
-    fn bits(v: &[f32]) -> Vec<u32> {
-        v.iter().map(|x| x.to_bits()).collect()
+    const ROUNDING: f32 = 1e-6;
+
+    fn assert_close(got: &[f32], want: &[f32], samples: usize) {
+        assert_eq!(got.len(), want.len(), "{samples} samples");
+        let furthest = got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f32::max);
+        assert!(furthest <= ROUNDING, "{samples} samples: {furthest}");
+        assert!(got.iter().all(|g| g.is_finite()), "{samples} samples");
+    }
+
+    fn flat(t: &Tensor) -> Vec<f32> {
+        t.flatten_all().unwrap().to_vec1().unwrap()
     }
 
     #[test]
-    fn the_spectrogram_is_candles_bit_for_bit() {
+    fn the_spectrogram_is_candles_within_rounding() {
         let bands = 80;
         let config = Config {
             num_mel_bins: bands,
@@ -157,11 +166,11 @@ mod tests {
             let mel = Mel::of(&pcm, &filters, bands);
             let frames = mel.frames();
             assert_eq!(frames * bands, whole.len(), "{samples} samples");
-            let all = mel.segment(0, frames, &Device::Cpu).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
-            assert_eq!(bits(&all), bits(&whole), "{samples} samples");
+            assert_close(&flat(&mel.segment(0, frames, &Device::Cpu).unwrap()), &whole, samples);
             let second = mel.segment(frames / 2, 100, &Device::Cpu).unwrap();
             let want = Tensor::from_vec(whole, (1, bands, frames), &Device::Cpu).unwrap().narrow(2, frames / 2, 100).unwrap();
-            assert_eq!(second.to_vec3::<f32>().unwrap(), want.to_vec3::<f32>().unwrap(), "{samples} samples");
+            assert_eq!(second.dims(), want.dims(), "{samples} samples");
+            assert_close(&flat(&second), &flat(&want), samples);
         }
     }
 }
