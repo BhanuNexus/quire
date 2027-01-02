@@ -422,9 +422,9 @@ impl SemanticIndex {
         // fit the same model (the fit sorts its texts too).
         let mut chunks = chunks;
         chunks.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
-        let lsa = {
+        let (lsa, columns) = {
             let texts: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
-            Lsa::fit(&texts, 96)
+            Lsa::fit_columns(&texts, 96)
         };
         let fitted = fitted_of(&chunks);
         let dims = Some(lsa.dims);
@@ -442,9 +442,10 @@ impl SemanticIndex {
         let Model::Lsa(lsa) = ix.model.clone() else { unreachable!("made above") };
         let rows: Vec<Row> = chunks
             .into_iter()
-            .map(|c| Row {
+            .zip(columns)
+            .map(|(c, column)| Row {
                 text_key: text_hash("lsa", &c.text),
-                vector: Vector::of(&lsa.project(&c.text), dims),
+                vector: Vector::of(&lsa.project_column(&column), dims),
                 passage: Passage { path: c.path, heading: c.heading.map(Into::into), range: c.range },
             })
             .collect();
@@ -786,6 +787,9 @@ pub struct Lsa {
     dims: usize,
 }
 
+/// A passage's terms and their weights, in term order, unit length.
+type Column = Vec<(u32, f32)>;
+
 /// Deterministic xorshift for reproducible random projections.
 struct Rng(u64);
 
@@ -800,23 +804,24 @@ impl Rng {
 
 /// Orthonormalize the columns of `m` (rows × cols, row-major) in place.
 fn orthonormalize(m: &mut [Vec<f32>], cols: usize) {
-    for j in 0..cols {
-        for p in 0..j {
-            let d: f32 = m.iter().map(|r| r[j] * r[p]).sum();
-            for r in m.iter_mut() {
-                r[j] -= d * r[p];
-            }
+    let mut dots = vec![0.0f32; cols];
+    for p in 0..cols {
+        let n = m.iter().map(|r| r[p] * r[p]).sum::<f32>().sqrt();
+        dots.fill(0.0);
+        for r in m.iter_mut() {
+            r[p] = if n > 1e-8 { r[p] / n } else { 0.0 };
+            add_scaled(&mut dots[p + 1..], r[p], &r[p + 1..]);
         }
-        let n = m.iter().map(|r| r[j] * r[j]).sum::<f32>().sqrt();
-        if n > 1e-8 {
-            for r in m.iter_mut() {
-                r[j] /= n;
-            }
-        } else {
-            for r in m.iter_mut() {
-                r[j] = 0.0;
-            }
+        for r in m.iter_mut() {
+            let by = -r[p];
+            add_scaled(&mut r[p + 1..], by, &dots[p + 1..]);
         }
+    }
+}
+
+fn add_scaled(to: &mut [f32], by: f32, row: &[f32]) {
+    for (a, b) in to.iter_mut().zip(row) {
+        *a += by * b;
     }
 }
 
@@ -868,20 +873,24 @@ fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 impl Lsa {
     /// Fit on passages. `max_dims` caps the latent dimensionality.
     pub fn fit(texts: &[&str], max_dims: usize) -> Self {
+        Self::fit_columns(texts, max_dims).0
+    }
+
+    fn fit_columns(texts: &[&str], max_dims: usize) -> (Self, Vec<Column>) {
         // Every float sum below runs in a fixed order, so equal passages give equal bits whatever
         // order they arrive in (`docs/design/0.14-agent-index.md` §3.4). Equal texts are
         // interchangeable, so sorting them loses nothing.
-        let mut sorted = texts.to_vec();
-        sorted.sort_unstable();
+        let mut sorted: Vec<usize> = (0..texts.len()).collect();
+        sorted.sort_unstable_by_key(|&i| texts[i]);
         // Terms counted by a number, each word's text kept once: most of a fit's transient
         // memory was a map of words per passage (`docs/design/0.14-index-startup.md` §3.3).
         let mut ids: HashMap<String, u32> = HashMap::new();
         let mut names: Vec<String> = Vec::new();
         let docs: Vec<Vec<(u32, u32)>> = sorted
             .iter()
-            .map(|t| {
+            .map(|&t| {
                 let mut tf: Vec<(u32, u32)> = Vec::new();
-                for tok in content_tokens(t) {
+                for tok in content_tokens(texts[t]) {
                     let id = *ids.entry(tok).or_insert_with_key(|k| {
                         names.push(k.clone());
                         u32::try_from(names.len() - 1).unwrap_or(u32::MAX)
@@ -928,7 +937,7 @@ impl Lsa {
         let v = vocab.len();
 
         // Sparse columns (term, weight), unit length.
-        let cols: Vec<Vec<(u32, f32)>> = docs
+        let cols: Vec<Column> = docs
             .iter()
             .map(|d| {
                 let mut c: Vec<(u32, f32)> = d
@@ -952,7 +961,7 @@ impl Lsa {
         // Generalisation needs far fewer dimensions than passages.
         let k = max_dims.min((1.2 * (n as f32).sqrt()).ceil() as usize).min(v.saturating_sub(1)).min(n.saturating_sub(1)).max(1);
         if v == 0 {
-            return Self { vocab, idf, term_vecs: Vec::new(), dims: 0 };
+            return (Self { vocab, idf, term_vecs: Vec::new(), dims: 0 }, cols);
         }
         let l = (k + 10).min(v).min(n.max(1));
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -965,8 +974,7 @@ impl Lsa {
             }
             for (j, col) in cols.iter().enumerate() {
                 for &(t, w) in col {
-                    let (row, rj) = (&mut y[t as usize], &right[j]);
-                    row.iter_mut().zip(rj).for_each(|(a, b)| *a += w * b);
+                    add_scaled(&mut y[t as usize], w, &right[j]);
                 }
             }
         };
@@ -975,7 +983,7 @@ impl Lsa {
                 .map(|col| {
                     let mut out = vec![0.0f32; l];
                     for &(t, w) in col {
-                        out.iter_mut().zip(&q[t as usize]).for_each(|(a, b)| *a += w * b);
+                        add_scaled(&mut out, w, &q[t as usize]);
                     }
                     out
                 })
@@ -989,7 +997,7 @@ impl Lsa {
                 *x = rng.next_f32();
             }
             for &(t, w) in col {
-                y[t as usize].iter_mut().zip(&omega_j).for_each(|(a, b)| *a += w * b);
+                add_scaled(&mut y[t as usize], w, &omega_j);
             }
         }
         orthonormalize(&mut y, l);
@@ -1001,14 +1009,12 @@ impl Lsa {
         // B = Qᵀ A (l × n); eigen of B Bᵀ gives U_b and Σ².
         let bt = at_times(&y); // n × l, i.e. Bᵀ
         let mut bbt = vec![vec![0.0f64; l]; l];
+        let mut wide = vec![0.0f64; l];
         for row in &bt {
-            for i in 0..l {
-                if row[i] == 0.0 {
-                    continue;
-                }
-                for j in i..l {
-                    bbt[i][j] += f64::from(row[i]) * f64::from(row[j]);
-                }
+            wide.iter_mut().zip(row).for_each(|(a, b)| *a = f64::from(*b));
+            for (i, sums) in bbt.iter_mut().enumerate() {
+                let by = wide[i];
+                sums[i..].iter_mut().zip(&wide[i..]).for_each(|(a, b)| *a += by * b);
             }
         }
         for i in 0..l {
@@ -1023,9 +1029,22 @@ impl Lsa {
         let dims = order.len();
 
         // U_k = Q U_b, rows are term loadings.
-        let term_vecs: Vec<Vec<f32>> =
-            y.iter().map(|qrow| order.iter().map(|&e| (0..l).map(|i| qrow[i] * vecs[i][e] as f32).sum()).collect()).collect();
-        Self { vocab, idf, term_vecs, dims }
+        let kept: Vec<Vec<f32>> = vecs.iter().map(|row| order.iter().map(|&e| row[e] as f32).collect()).collect();
+        let term_vecs: Vec<Vec<f32>> = y
+            .iter()
+            .map(|qrow| {
+                let mut out = vec![0.0f32; dims];
+                for (by, row) in qrow.iter().zip(&kept) {
+                    add_scaled(&mut out, *by, row);
+                }
+                out
+            })
+            .collect();
+        let mut columns = vec![Column::new(); texts.len()];
+        for (i, col) in sorted.into_iter().zip(cols) {
+            columns[i] = col;
+        }
+        (Self { vocab, idf, term_vecs, dims }, columns)
     }
 
     pub fn dims(&self) -> usize {
@@ -1052,6 +1071,22 @@ impl Lsa {
         normalize(&mut v);
         v
     }
+
+    fn project_column(&self, column: &[(u32, f32)]) -> Vec<f32> {
+        let mut v = self.embed_column(column);
+        normalize(&mut v);
+        v
+    }
+
+    fn embed_column(&self, column: &[(u32, f32)]) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.dims + HASH_DIMS];
+        for &(i, w) in column {
+            add_scaled(&mut out[..self.dims], w, &self.term_vecs[i as usize]);
+            let bucket = u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+            out[self.dims + (bucket as usize % HASH_DIMS)] += LEXICAL_WEIGHT * w;
+        }
+        out
+    }
 }
 
 impl Embedder for Lsa {
@@ -1065,24 +1100,21 @@ impl Embedder for Lsa {
     /// lexical part keeps passages the latent space barely represents (small
     /// topics in a small vault) from collapsing onto noise.
     fn embed(&self, text: &str) -> Vec<f32> {
-        let mut out = vec![0.0f32; self.dims + HASH_DIMS];
         let mut tf: HashMap<usize, u32> = HashMap::new();
         for tok in content_tokens(text) {
             if let Some(&i) = self.vocab.get(&tok) {
                 *tf.entry(i).or_default() += 1;
             }
         }
-        let mut weights: Vec<(usize, f32)> = tf.into_iter().map(|(i, f)| (i, (1.0 + (f as f32).ln()) * self.idf[i])).collect();
+        let mut weights: Column =
+            tf.into_iter().map(|(i, f)| (u32::try_from(i).unwrap_or(u32::MAX), (1.0 + (f as f32).ln()) * self.idf[i])).collect();
         // Hash order would change the float sums: add in term-index order.
         weights.sort_unstable_by_key(|&(i, _)| i);
         let norm = weights.iter().map(|(_, w)| w * w).sum::<f32>().sqrt().max(1e-9);
-        for (i, w) in weights {
-            let w = w / norm;
-            out[..self.dims].iter_mut().zip(&self.term_vecs[i]).for_each(|(a, b)| *a += w * b);
-            let bucket = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
-            out[self.dims + (bucket as usize % HASH_DIMS)] += LEXICAL_WEIGHT * w;
+        for (_, w) in &mut weights {
+            *w /= norm;
         }
-        out
+        self.embed_column(&weights)
     }
 }
 
@@ -1176,6 +1208,35 @@ mod tests {
         let mut other = VectorCache::open(&path, "m2");
         SemanticIndex::try_with_cache(chunks, std::sync::Arc::new(CountingEmbedder(std::sync::Arc::clone(&count))), &mut other).unwrap();
         assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2 * n, "a different model re-embeds");
+    }
+
+    #[test]
+    fn orthonormalize_gives_the_bits_of_column_by_column_gram_schmidt() {
+        let mut rng = Rng(7);
+        let start: Vec<Vec<f32>> = (0..50)
+            .map(|_| {
+                let mut row: Vec<f32> = (0..9).map(|_| rng.next_f32()).collect();
+                row[4] = 0.0;
+                row[6] = row[2];
+                row
+            })
+            .collect();
+        let mut want = start.clone();
+        for j in 0..9 {
+            for p in 0..j {
+                let d: f32 = want.iter().map(|r| r[j] * r[p]).sum();
+                for r in &mut want {
+                    r[j] -= d * r[p];
+                }
+            }
+            let n = want.iter().map(|r| r[j] * r[j]).sum::<f32>().sqrt();
+            for r in &mut want {
+                r[j] = if n > 1e-8 { r[j] / n } else { 0.0 };
+            }
+        }
+        let mut got = start;
+        orthonormalize(&mut got, 9);
+        assert_eq!(got, want);
     }
 
     #[test]
