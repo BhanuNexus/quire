@@ -35,6 +35,8 @@ formulas, sources and deviations: `docs/design/0.14-local-ai.md` §3 and "As bui
 ## Running models (`models.rs`, `whisper.rs`)
 - A prompt that is too long loses its oldest turns first. It is read in chunks so that the attention matrix stays small.
 - 64 passages of 256 tokens embedded at once took 1.8 GB; 16 take about a quarter.
+- ocrs reads up to 20 text lines at once on every core, which took 1.3 GB for a full page. It is given 4 lines a thread
+  instead: the same text and about the same speed for under half the memory.
 - The prompt-reuse snapshot is in memory only, and unloading the model drops it.
 - Qwen 3.5's presence penalty is for plain chat: in JSON and tool calls, repeating a key is right.
 - Images and PDF pages are untrusted: a page's size comes from the file. One with a 20,000 pt box asked for 17 GB.

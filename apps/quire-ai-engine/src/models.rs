@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use candle_core::quantized::gguf_file;
 use candle_core::{D, DType, Device, Tensor};
@@ -23,6 +24,7 @@ use crate::{Backend, Failure};
 const CONTEXT_WHEN_NOT_GIVEN: usize = 8192;
 const EMBEDDER_MAX_TOKENS: usize = 512;
 const TEXTS_EMBEDDED_AT_ONCE: usize = 16;
+const OCR_LINES_READ_AT_ONCE: usize = 4;
 const PROMPT_TOKENS_READ_AT_ONCE: usize = 256;
 
 struct SamplingValues {
@@ -368,12 +370,13 @@ impl Backend for RealBackend {
         }
         let src = ocrs::ImageSource::from_bytes(&rgb, (w, h)).map_err(failed)?;
         let input = m.engine.prepare_input(src).map_err(failed)?;
+        drop(rgb);
         let words = m.engine.detect_words(&input).map_err(failed)?;
         let lines = m.engine.find_text_lines(&input, &words);
         if cancel.load(Ordering::Acquire) {
             return Err((code::CANCELLED, "cancelled".into()));
         }
-        let texts = m.engine.recognize_text(&input, &lines).map_err(failed)?;
+        let texts = a_part_per_thread(&lines, OCR_LINES_READ_AT_ONCE, |part| m.engine.recognize_text(&input, part).map_err(failed))?;
         Ok(texts
             .into_iter()
             .flatten()
@@ -467,6 +470,31 @@ fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usiz
     Ok((dims, flat))
 }
 
+fn a_part_per_thread<T: Sync, R: Send>(
+    items: &[T],
+    per_part: usize,
+    run: impl Fn(&[T]) -> Result<Vec<R>, Failure> + Sync,
+) -> Result<Vec<R>, Failure> {
+    let waiting = Mutex::new(items.chunks(per_part).enumerate());
+    let take = || waiting.lock().unwrap_or_else(PoisonError::into_inner).next();
+    let done = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(items.len().div_ceil(per_part));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some((n, part)) = take() {
+                    let results = run(part);
+                    done.lock().unwrap_or_else(PoisonError::into_inner).push((n, results));
+                }
+            });
+        }
+    });
+    let mut parts = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    parts.sort_by_key(|(n, _)| *n);
+    let parts: Vec<Vec<R>> = parts.into_iter().map(|(_, results)| results).collect::<Result<_, _>>()?;
+    Ok(parts.into_iter().flatten().collect())
+}
+
 const MAX_PIXELS: f64 = 40_000_000.0;
 const MAX_SIDE: f64 = 8_000.0;
 
@@ -505,7 +533,7 @@ fn render_page(path: &str, page: u32, dpi: u32) -> Result<(Vec<u8>, u32, u32), F
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PIXELS, MAX_SIDE, page_scale, render_page};
+    use super::{MAX_PIXELS, MAX_SIDE, a_part_per_thread, page_scale, render_page};
 
     fn pdf_with_media_box(media_box: &str) -> Vec<u8> {
         let objs = [
@@ -527,6 +555,18 @@ mod tests {
         }
         out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
         out
+    }
+
+    #[test]
+    fn parts_run_on_threads_come_back_in_order() {
+        let items: Vec<usize> = (0..103).collect();
+        for per_part in [1, 4, 103, 500] {
+            let doubled = a_part_per_thread(&items, per_part, |part| Ok(part.iter().map(|x| x * 2).collect())).unwrap();
+            assert_eq!(doubled, items.iter().map(|x| x * 2).collect::<Vec<_>>(), "{per_part} at a time");
+        }
+        assert_eq!(a_part_per_thread(&[0; 0], 4, |part| Ok(part.to_vec())).unwrap(), [0; 0]);
+        let one_fails = a_part_per_thread(&items, 4, |part| if part.contains(&50) { Err(super::failed("no")) } else { Ok(part.to_vec()) });
+        assert_eq!(one_fails.unwrap_err().1, "no");
     }
 
     #[test]
