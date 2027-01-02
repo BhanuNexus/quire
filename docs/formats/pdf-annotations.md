@@ -55,5 +55,11 @@ bytes, hex), written by the `pdf-text` job:
 * `image_only`: 1-based pages with no text whose images cover at least half
   the page (scans); queued for OCR when on-device OCR is on.
 * `ocr`: pages whose text came from OCR.
+* Deleted when no PDF in the vault has these bytes any more and the file was
+  written over 30 days ago. The `pdf-text` job checks this once each time the
+  vault opens, after it listed the vault and read every PDF in it. If the
+  listing failed or left out a folder it can't open, or one PDF couldn't be
+  read, nothing is deleted. An encrypted PDF in a locked folder is not read
+  and doesn't count; locking a folder empties this cache anyway.
 * The index gets the pages as an attachment document
   (`IndexMsg::UpsertAttachment`, `TextSource::Embedded` or `Ocr`).

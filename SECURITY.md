@@ -10,9 +10,13 @@ Please include the affected version, the steps to reproduce, and the impact you 
 
 Only the latest release gets security fixes while Quire is pre-1.0.
 
+## Official downloads
+
+Quire is published only on [GitHub Releases](https://github.com/BhanuNexus/quire/releases). Each release lists SHA-256 checksums and has a build attestation ([how to check a download](README.md#install)).
+
 ## Scope notes
 
-These areas matter most:
+What Quire stores, changes and sends is listed in [docs/what-quire-changes.md](docs/what-quire-changes.md). These areas matter most:
 
 - **Notes are plain files** in the folder you choose. Quire never uploads them unless you configure an AI provider or embeddings endpoint in Settings.
 - **API keys** are stored in the OS keychain. A 0600 file is the fallback when no keychain exists. Keys are never written to the settings file.

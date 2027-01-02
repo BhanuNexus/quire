@@ -28,10 +28,10 @@ fn history(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     };
     let limit = int(a, "limit", 20, 1, 200);
     let mut snaps = cx.vault.history(&path);
-    let key = |s: &quire_app::vault::Snapshot| format!("{}\u{0}{}", bounds::newest_first(s.at_ms), s.file);
+    let key = |s: &quire_app::vault::Snapshot| bounds::newest_first(s.at_ms);
     snaps.sort_by_cached_key(key);
     let render = |snap: &quire_app::vault::Snapshot| {
-        let i = snaps.iter().position(|s| s.file == snap.file).unwrap_or(0);
+        let i = snaps.iter().position(|s| s.at_ms == snap.at_ms).unwrap_or(0);
         let Ok(t) = cx.vault.read_snapshot(snap) else { return Value::Null };
         let prev = snaps.get(i + 1).and_then(|s| cx.vault.read_snapshot(s).ok()).unwrap_or_default();
         let (added, removed) = quire_app::history_ops::diff_stats(&prev, &t);

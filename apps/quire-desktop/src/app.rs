@@ -1186,7 +1186,7 @@ impl QuireApp {
         if let Some(name) = self.ws.features.nav.run_macro.take() {
             self.run_macro(&name);
         }
-        overlays::toasts(&ctx, &self.ws, pal);
+        overlays::notices(&ctx, &mut self.ws, pal);
         self.last_active = self.ws.active_doc().map(|d| d.id);
         let ids: Vec<_> = self.ws.docs().iter().map(|d| d.id).collect();
         self.editor.forget(&ids);
