@@ -17,7 +17,7 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `v` | 1 |
 | `at` | Unix ms |
 | `actor` | as in [provenance.md](provenance.md) |
-| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch`; since 0.15 also `observe`, `carry`, `check`, `retract`, `session` (below) |
+| `op` | `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`, `revert`, `read`, `batch`, `observe`, `carry`, `check`, `retract`, `session` (below) |
 | `path`, `to` | the note; `to` is a rename's new path |
 | `before`, `after` | content hashes |
 | `snap_before`, `snap_after` | history snapshot times (`<ms>` of `.md.gz`) holding those texts |
@@ -25,7 +25,7 @@ Owner: WS-A. Type: `quire_agent::LedgerEntry`.
 | `bytes` | size written |
 | `batch` | shared by every entry of one batch; undone together |
 | `from` | on `accept`, `reject` (and a rename or delete accepted from a proposal): the agent whose suggestion it was |
-| `sources`, `made`, `bulk`, `gone`, `trust` | where the text came from (below); since 0.15 |
+| `sources`, `made`, `bulk`, `gone`, `trust` | where the text came from (below) |
 | `during` | on `observe` and `session`: the ids of the sessions under way; on any other `op`: the sessions of the agent that did it |
 | `by_command` | `true` on an `observe` made while a shell command of the sessions in `during` ran |
 
@@ -36,8 +36,7 @@ Optional fields are left out. Readers skip unparsable lines and lines with
   `.quire/agent/reads/<device-id>/<yyyy-mm>.jsonl`, so that erasing them never
   rewrites the ledger. They record the path and, in `before`, the version read,
   are kept for 30 days and never leave the device. Settings → Agents turns them
-  off (`read_log` in [agent-state.md](agent-state.md)) and erases them. Before
-  0.15 they were in the ledger; those leave it once their month is over.
+  off (`read_log` in [agent-state.md](agent-state.md)) and erases them.
 * A rename with `update_links` logs a `write` for every note whose links it
   rewrote, in the rename's batch.
 * A revert (`job:revert`) logs `revert` for restored notes, `delete` for
@@ -120,5 +119,3 @@ Other devices' entries can make a statement untrusted, and say that one left
 the note, as on this device; they can't check one.
 Statement names are hashes of sentences, so nothing is logged for a locked
 note.
-
-Quire before 0.15 skips the new `op` values and ignores the new fields.

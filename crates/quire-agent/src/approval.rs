@@ -139,8 +139,6 @@ mod tests {
         assert_eq!(back.snoozed["abcd"], 5);
         std::fs::write(sd.path().join(STATE_FILE), "format = 2\nread_log = false\n").unwrap();
         assert!(!sd.load().read_log);
-        std::fs::write(sd.path().join(STATE_FILE), "format = 2\nlog_reads = false\n").unwrap();
-        assert!(sd.load().read_log, "older versions wrote their default, which nobody chose");
         assert!(sd.save(&DeviceState::default()).is_err());
         assert_eq!(vault_key(Path::new("/x/Notes")).len(), 16);
         assert_eq!(vault_key(Path::new("/x/Notes")), vault_key(Path::new("/x/notes")));

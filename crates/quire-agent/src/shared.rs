@@ -171,9 +171,6 @@ impl ImportReport {
 
 fn line_to_share(line: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    if value.get("op").and_then(|o| o.as_str()) == Some("read") {
-        return None;
-    }
     let names_sources = value.get("sources").is_some();
     match serde_json::from_value::<LedgerEntry>(value) {
         Ok(mut entry) if names_sources => {
@@ -318,8 +315,6 @@ impl AgentStore {
         let mut keep = BTreeSet::new();
         let mut n = 0;
         for (p, _) in recent {
-            let here = self.made_here(p);
-            let mine = |dev: Option<&str>| dev.map_or(here, |d| d == me);
             let mut f = DecisionsFile {
                 format: SHARED_FORMAT,
                 proposal: p.id.clone(),
@@ -332,19 +327,17 @@ impl AgentStore {
             };
             for c in &p.changes {
                 let Some(path) = c.subject().cloned() else { continue };
-                for d in c.decisions.iter().filter(|d| mine(d.device())) {
+                for d in c.decisions.iter().filter(|d| d.device() == Some(me)) {
                     f.hunks.push(SharedHunk { path: path.clone(), hunk: d.hunk.clone(), action: d.action, at: d.at, text: d.text.clone() });
                     f.updated = f.updated.max(d.at);
                 }
-                for d in c.decided.iter().filter(|d| mine(d.device.as_deref())) {
-                    let mut content = d.clone();
-                    content.device = Some(me.to_string());
-                    f.decided.push(SharedDecided { path: path.clone(), content });
+                for d in c.decided.iter().filter(|d| d.device == me) {
+                    f.decided.push(SharedDecided { path: path.clone(), content: d.clone() });
                 }
                 if let Some(state) = c.state
-                    && mine(c.state_by().map(|(d, _)| d))
+                    && let Some((device, at)) = c.state_by()
+                    && device == me
                 {
-                    let at = c.state_by().map_or(p.updated, |(_, at)| at);
                     f.changes.push(SharedState { path, op: c.op, state, at });
                     f.updated = f.updated.max(at);
                 }
@@ -703,7 +696,7 @@ impl AgentStore {
         for x in d.decided.iter().filter(|x| x.content.at > reopened) {
             let Some(c) = change_mut(&mut p, &x.path, None) else { continue };
             let mut content = x.content.clone();
-            content.device = Some(d.device.clone());
+            content.device.clone_from(&d.device);
             if !c.decided.contains(&content) {
                 c.decided.push(content);
                 touched.insert(x.path.clone());
@@ -799,8 +792,8 @@ impl AgentStore {
             },
         };
         for c in &mut p.changes {
-            c.decisions.retain(|d| d.device().is_none_or(|dev| dev == me));
-            c.decided.retain(|d| d.device.as_deref().is_none_or(|dev| dev == me));
+            c.decisions.retain(|d| d.device() == Some(me.as_str()));
+            c.decided.retain(|d| d.device == me);
             if c.state_by().is_some_and(|(dev, _)| dev != me) {
                 c.state = None;
                 c.other.remove("state_device");

@@ -98,9 +98,7 @@ impl AgentStore {
 
     pub fn erase_read_log(&self) -> usize {
         self.given().values_mut().for_each(|list| list.retain(|g| !g.source.trust.is_trusted()));
-        let erased = self.ledger().erase_reads(self.now_ms());
-        *self.origins_lock().lock().unwrap_or_else(PoisonError::into_inner) = OriginCache::default();
-        erased
+        self.ledger().erase_reads()
     }
 
     fn given(&self) -> MutexGuard<'_, HashMap<String, Vec<Given>>> {
@@ -145,9 +143,8 @@ impl AgentStore {
 
     fn with_trust(&self, source: &SourceRef) -> SourceRef {
         let mut source = source.clone();
-        let stored_before_sources_had_trust = source.was_read() && source.version.is_none();
         let from_the_web = ["http://", "https://"].iter().any(|scheme| source.uri.trim().starts_with(scheme));
-        if stored_before_sources_had_trust || from_the_web {
+        if from_the_web {
             source.trust = Trust::Untrusted;
         } else if let Some(path) = source.note_path().filter(|_| source.version.is_none()) {
             let text = self.vault().storage().read(&path).ok();

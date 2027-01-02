@@ -3,8 +3,7 @@
 Who made a version of a note. It sits next to the history snapshot with the
 same `<ms>` and is written before the snapshot, so a snapshot is never
 visible without it. Absent means nobody recorded the writer: the person
-typing in Quire, another program writing the file, or a version from before
-0.9. These look the same, so agents are told `unknown`, never `human`. Owner: WS-A. Type: `quire_agent::Provenance`.
+typing in Quire or another program writing the file. These look the same, so agents are told `unknown`, never `human`. Owner: WS-A. Type: `quire_agent::Provenance`.
 
 ```json
 {
@@ -35,9 +34,8 @@ typing in Quire, another program writing the file, or a version from before
   with `quire-cli agent accept` or `reject`: the person, or a program running
   the command for them. It has `kind: human`, `via: cli` and `unverified: true`.
 * `via`: `mcp-stdio`, `mcp-http`, `panel`, `acp`, `cli`, `app`,
-  `client-approval`, `sync`, and from 0.10 `web` (an edit in the web app of
-  `quire-cli serve`; `actor.device_name` then names the server). Quire 0.9
-  can't read a record with `web` and shows that version as a plain save.
+  `client-approval`, `sync`, `web` (an edit in the web app of
+  `quire-cli serve`; `actor.device_name` then names the server).
 * `op`: `write`, `create`, `rename`, `delete`, `propose`, `accept`, `reject`,
   `revert`, `read`, `batch`.
 * `accepted_from` is set when a person accepted an agent's suggestion; then
@@ -50,7 +48,7 @@ typing in Quire, another program writing the file, or a version from before
   can't leave it out.
 * `trust` is `untrusted` for imports and for content derived from untrusted
   sources, those with `read: true` too, and for a version that still holds
-  untrusted statements. Since 0.15 the ledger says which statements those are
+  untrusted statements. The ledger says which statements those are
   ([ledger.md](ledger.md)), and this field decides only for a note it has no
   record of. Sync carries it to other devices. Optional fields are left out when empty.
 
@@ -59,7 +57,7 @@ replaces the newest snapshot only when that snapshot was also a typing save
 (no provenance) made less than two minutes earlier, so a human save right
 after an agent's change never removes the agent's version. Pruning removes a
 provenance file with its snapshot, and removes provenance files whose
-snapshot is gone (0.8 prunes without knowing about them). Thinning (the
+snapshot is gone. Thinning (the
 newest version per hour, day and week) never removes, for 90 days, a
 snapshot with provenance or the snapshot just before it: undoing that change
 needs both.
