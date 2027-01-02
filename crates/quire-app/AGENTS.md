@@ -14,7 +14,7 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
   that cannot be saved is listed before quit. [test] `unsaved_edits_in_a_locked_folder_survive_locking_and_quitting`,
   `notes_that_cant_be_saved_are_listed_before_quitting` (`secure_state/tests.rs`), `quitting_writes_the_merged_text_a_refused_save_left_behind` (`nav/embed.rs`)
 - Settings keep keys they do not know (`#[serde(flatten)]` in `settings/mod.rs`) and an unreadable file is copied to
-  `settings.toml.unreadable` before defaults are saved over it. A renamed key needs a migration in `settings/compat.rs`.
+  `settings.toml.unreadable` before defaults are saved over it.
   [test] `settings_from_another_version_or_edition_survive_a_save`, `an_unreadable_settings_file_is_kept_not_overwritten`
 - Sync glue never turns a failed listing into deletes, and holds mass deletes for the person (`vault_sync/deletes.rs`).
   [test] `a_vault_that_cant_be_listed_sends_no_deletes`, `many_deletes_wait_until_the_person_allows_them` (`vault_sync/tests.rs`)
@@ -29,7 +29,7 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 
 ## Do not
 - Write app state with `fs::write` or your own temporary file: `quire_base::fs::write_atomic` with `Options::STATE`, or
-  `Options::SECRET` for keys and tokens. `atomic::write` is an old path to the same code. [lint] `clippy.toml`
+  `Options::SECRET` for keys and tokens. [lint] `clippy.toml`
 - Put a vault preference in device settings: `.quire/shared/vault.toml` (`docs/formats/vault-prefs.md`) is the place.
 - Call `process::exit`, start another program, or build an HTTP client by hand (`quire_base::net`). [lint] `clippy.toml`
 
@@ -44,7 +44,7 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 ## Before you finish
 - `cargo test -p quire-app --locked` (a large crate: filter by test name while iterating), then clippy for it, and the Lite pair
   `cargo clippy -p quire-desktop -p quire-cli --no-default-features --all-targets --locked -- -D warnings`.
-- A persisted-format change: `docs/formats/<file>.md` and a fixture of the old format. A user-visible change: a changelog bullet.
+- A persisted-format change: `docs/formats/<file>.md`. A user-visible change: a changelog bullet.
 
 ## Read first (only when changing that area)
 - `DECISIONS.md` beside this file: git trust, HTML cleaning, secrets, locked folders, sync, AI, imports, keys, reminders, saves.

@@ -210,7 +210,7 @@ mod tests {
         for i in 0..good.len() {
             assert_eq!(damaged(&|b| b[i] ^= 0x01), None, "byte {i} flipped");
         }
-        assert_eq!(damaged(&|b| b[7] = b'1'), None, "QUIRECA1, whose hash left out the header, is never trusted");
+        assert_eq!(damaged(&|b| b[7] = b'1'), None, "another magic");
         assert_eq!(damaged(&|b| b[22..30].copy_from_slice(&u64::MAX.to_le_bytes())), None, "a length bigger than the file");
         assert_eq!(read(dir.path(), K, 1, 1), None, "a folder where the file should be");
     }

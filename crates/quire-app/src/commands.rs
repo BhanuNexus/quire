@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn the_0_9_keys_are_the_documented_ones() {
+    fn the_keys_of_review_and_the_agent_are_the_documented_ones() {
         let label = |c: Command| c.info().keys.first().map_or_default(|k| k.label(false));
         for (c, keys) in [
             (Command::NextHunk, "Alt+]"),
