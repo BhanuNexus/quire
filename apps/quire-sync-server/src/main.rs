@@ -1,17 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `quire-sync-server`: run your own end-to-end encrypted sync for Quire.
-//!
-//! Configuration comes from the environment:
-//!
-//! | Variable | Default | Meaning |
-//! |---|---|---|
-//! | `QUIRE_SYNC_TOKEN` | (required) | Shared secret devices send as a bearer token. Use 32+ random characters |
-//! | `QUIRE_SYNC_TOKEN_FILE` | | Read the token from this file instead |
-//! | `QUIRE_SYNC_ADDR` | `127.0.0.1:8787` | Address to listen on. Put it behind HTTPS (Caddy, nginx) |
-//! | `QUIRE_SYNC_DB` | `quire-sync.sqlite` | Database file |
-//! | `QUIRE_SYNC_KEEP_DAYS` | (keep everything) | 0.13: once a day, drop revisions replaced more than this many days ago |
-//! | `QUIRE_SYNC_KEEP_VERSIONS` | `20` | …but always keep each file's newest this many (at least 2) |
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,

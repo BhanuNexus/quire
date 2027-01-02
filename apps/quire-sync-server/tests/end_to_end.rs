@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The real server over HTTP, with real engines on both ends.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -21,7 +20,6 @@ use quire_sync_server::{AppState, Store, app};
 
 const TOKEN: &str = "test-token-0123456789abcdef";
 
-/// Start a server on a free port; returns its base URL. It runs until the test ends.
 fn serve(store: Store) -> String {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -48,7 +46,6 @@ fn two_devices_sync_through_the_server() {
     http.create_space(&WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap()).unwrap();
     assert!(http.create_space(&WrappedKey::wrap(&key, "x", KdfParams::TEST).unwrap()).is_err(), "can't create twice");
 
-    // A second device finds the space on the server and joins with the passphrase.
     let listed = HttpTransport::list_spaces(&base, TOKEN).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].space, space);
@@ -61,7 +58,6 @@ fn two_devices_sync_through_the_server() {
     b.sync(&mut sb, &http, "2026-11-01").unwrap();
     assert_eq!(sb.read("Plan.md").unwrap(), "# Plan\none\ntwo\n");
 
-    // Concurrent edits to different lines merge across the wire.
     sa.write("Plan.md", "# Plan\nONE\ntwo\n").unwrap();
     sb.write("Plan.md", "# Plan\none\nTWO\n").unwrap();
     a.sync(&mut sa, &http, "2026-11-01").unwrap();
@@ -102,7 +98,6 @@ fn wait_wakes_when_another_device_pushes() {
     a.sync(&mut sa, &http, "2026-11-01").unwrap();
     assert_eq!(handle.join().unwrap(), 1);
     assert!(started.elapsed() < Duration::from_secs(10), "woke on push, not on timeout");
-    // Already past: returns at once.
     assert_eq!(http.wait(0, 20).unwrap(), 1);
 }
 
@@ -125,7 +120,6 @@ fn data_survives_a_server_restart() {
     let (mut b, mut sb) = device(&space, &key, "phone");
     b.sync(&mut sb, &http, "2026-11-01").unwrap();
     assert_eq!(sb.read("A.md").unwrap(), "kept\n");
-    // The database holds no readable names or text.
     let raw = std::fs::read(&path).unwrap();
     assert!(!String::from_utf8_lossy(&raw).contains("kept") && !String::from_utf8_lossy(&raw).contains("A.md"));
 }
@@ -141,7 +135,6 @@ fn concurrent_pushes_keep_one_linear_history_per_note() {
     s0.write("Shared.md", "start\n").unwrap();
     seed.sync(&mut s0, &http, "2026-11-01").unwrap();
 
-    // Eight devices each add a line at the same time, many times over.
     #[expect(clippy::needless_collect, reason = "spawn every thread before joining any, so they run at once")]
     let handles: Vec<_> = (0..8)
         .map(|i| {
@@ -186,7 +179,6 @@ fn a_ten_megabyte_attachment_fits_through_the_server() {
     http.create_space(&WrappedKey::wrap(&key, "pass phrase", KdfParams::TEST).unwrap()).unwrap();
     let (mut a, mut sa) = device(&space, &key, "laptop");
     let (mut b, mut sb) = device(&space, &key, "phone");
-    // The largest file the app syncs (10 MiB), as base64 like the app sends it.
     let bytes: Vec<u8> = (0..10 * 1024 * 1024).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     let text = base64::engine::general_purpose::STANDARD.encode(&bytes);
     sa.write("video/clip.bin", &text).unwrap();
@@ -212,7 +204,6 @@ fn a_big_attachment_that_loses_a_race_still_syncs() {
     sa.write("scan.pdf", &big(2_654_435_761)).unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
     b.sync(&mut sb, &http, "2026-11-02").unwrap();
-    // Both change it; the second push gets a conflict reply carrying the 6 MB head.
     sa.write("scan.pdf", &big(40_503)).unwrap();
     sb.write("scan.pdf", &big(97)).unwrap();
     a.sync(&mut sa, &http, "2026-11-02").unwrap();
