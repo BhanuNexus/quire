@@ -47,7 +47,7 @@ One short section per job: where the code goes, what to register, which test mus
 ## Change sync
 
 - Never drop text. Edits beat deletes. A failed listing or read is an error, never a set of deletes (tests: `a_listing_that_lost_a_folder_is_retried_then_refused` in `crates/quire-vault/src/storage.rs` and the held-deletes tests).
-- The wire format is `docs/formats/sync-protocol.md`; the engine is `crates/quire-sync/src/engine.rs` (read its `//!` header first); the app side is `crates/quire-app/src/vault_sync/`.
+- The wire format is `docs/formats/sync-protocol.md`; the engine is `crates/quire-sync/src/engine.rs` (read `crates/quire-sync/AGENTS.md` first); the app side is `crates/quire-app/src/vault_sync/`.
 - State files are written with the atomic writer, not `fs::write`.
 - The randomised folder tests (`crates/quire-sync/tests/folder_sync.rs`) are the guard: 150 seeds by default, `SYNC_SEEDS=<n>` to change. They must pass on Linux, macOS and Windows; do not weaken them to go faster, and do not loop them on a small machine.
 - File names Windows cannot store are handled in `quire_sync::names`.
