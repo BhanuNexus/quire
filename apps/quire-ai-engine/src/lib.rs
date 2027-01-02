@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use quire_ai::protocol::{
     EmbedParams, EmbedResult, GenUsage, GenerateParams, HelloParams, HelloResult, LoadParams, LoadResult, LoadedModel,
-    MIN_PROTOCOL_VERSION, OcrLine, OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams,
+    MIN_PROTOCOL_VERSION, ModelKind, OcrLine, OcrParams, OcrResult, PROTOCOL_VERSION, Reply, Request, StatusResult, TranscribeParams,
     TranscribeResult, code, method,
 };
 use serde_json::{Value, json};
@@ -53,9 +53,10 @@ pub trait Backend: Send + 'static {
 
 pub const DEFAULT_IDLE_UNLOAD: Duration = Duration::from_mins(5);
 pub const EXIT_WHEN_EMPTY: Duration = Duration::from_mins(10);
+const MAX_TEXTS_PER_REQUEST: usize = 64;
 
 struct Loaded {
-    kind: quire_ai::protocol::ModelKind,
+    kind: ModelKind,
     mem: u64,
     idle_after: Duration,
     last_used: Instant,
@@ -186,7 +187,7 @@ fn control(
         method::STATUS => {
             let st = lock(state);
             let loaded = st.loaded.iter().map(|(m, l)| LoadedModel { model: m.clone(), kind: l.kind, mem_bytes: l.mem }).collect();
-            let rss = rss_bytes().unwrap_or_else(|| st.loaded.values().map(|l| l.mem).sum());
+            let rss = rss_bytes_on_linux().unwrap_or_else(|| st.loaded.values().map(|l| l.mem).sum());
             Control::Reply(Reply::ok(req.id, serde_json::to_value(StatusResult { loaded, rss_bytes: rss }).unwrap_or_default()))
         }
         method::LOAD | method::UNLOAD | method::EMBED | method::GENERATE | method::OCR | method::TRANSCRIBE => {
@@ -284,6 +285,17 @@ fn not_loaded(id: u64, model: &str) -> Reply {
     Reply::err(id, code::MODEL_NOT_LOADED, format!("{model} isn't loaded"))
 }
 
+fn unload_other_language_models<B: Backend>(backend: &mut B, state: &Mutex<State>, keep: &str) {
+    let others: Vec<String> = {
+        let st = lock(state);
+        st.loaded.iter().filter(|(m, l)| l.kind == ModelKind::Llm && *m != keep).map(|(m, _)| m.clone()).collect()
+    };
+    for m in others {
+        backend.unload(&m);
+        lock(state).loaded.remove(&m);
+    }
+}
+
 fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) -> Reply {
     let id = job.req.id;
     let params = job.req.params.clone();
@@ -294,19 +306,8 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
                 Ok(p) => p,
                 Err(e) => return bad(e),
             };
-            if p.kind == quire_ai::protocol::ModelKind::Llm {
-                let others: Vec<String> = {
-                    let st = lock(state);
-                    st.loaded
-                        .iter()
-                        .filter(|(m, l)| l.kind == quire_ai::protocol::ModelKind::Llm && **m != p.model)
-                        .map(|(m, _)| m.clone())
-                        .collect()
-                };
-                for m in others {
-                    backend.unload(&m);
-                    lock(state).loaded.remove(&m);
-                }
+            if p.kind == ModelKind::Llm {
+                unload_other_language_models(backend, state, &p.model);
             }
             match backend.load(&p) {
                 Ok(mem) => {
@@ -334,8 +335,8 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
                 Ok(p) => p,
                 Err(e) => return bad(e),
             };
-            if p.texts.len() > 64 {
-                return Reply::err(id, code::BAD_PARAMS, "at most 64 texts per request");
+            if p.texts.len() > MAX_TEXTS_PER_REQUEST {
+                return Reply::err(id, code::BAD_PARAMS, format!("at most {MAX_TEXTS_PER_REQUEST} texts per request"));
             }
             if !touch(state, &p.model) {
                 return not_loaded(id, &p.model);
@@ -398,10 +399,11 @@ fn run<B: Backend>(backend: &mut B, job: &Job, out: &Out, state: &Mutex<State>) 
     }
 }
 
-fn rss_bytes() -> Option<u64> {
+fn rss_bytes_on_linux() -> Option<u64> {
+    const PAGE_BYTES: u64 = 4096;
     let s = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages * 4096)
+    Some(pages * PAGE_BYTES)
 }
 
 #[expect(clippy::print_stdout, reason = "`--version` answers on stdout")]
@@ -447,7 +449,7 @@ mod tests {
         loaded.sort();
         assert_eq!(loaded, ["bge", "ocrs", "qwen3.5-9b"]);
         assert!(run(&mut backend, &load(9, "qwen3.5-9b", "llm"), &out, &state).error.is_none());
-        assert!(lock(&state).loaded.contains_key("qwen3.5-9b"));
+        assert!(lock(&state).loaded.contains_key("qwen3.5-9b"), "loading the same model again keeps it");
     }
 
     #[test]
@@ -469,7 +471,7 @@ mod tests {
         assert_eq!(call(&newer, &mut greeted).unwrap().error.unwrap().code, code::VERSION_MISMATCH, "a protocol from the future");
         let hello = format!(r#"{{"id":3,"method":"hello","params":{{"app_version":"{}","protocol":1}}}}"#, env!("CARGO_PKG_VERSION"));
         let h: HelloResult = serde_json::from_value(call(&hello, &mut greeted).unwrap().result.unwrap()).unwrap();
-        assert_eq!(h.protocol, PROTOCOL_VERSION);
+        assert_eq!(h.protocol, PROTOCOL_VERSION, "protocol 1, from before `transcribe`, is accepted");
         assert!(h.devices.contains(&"cpu".to_string()));
         assert!(call(r#"{"id":4,"method":"embed","params":{}}"#, &mut greeted).is_none(), "model work is queued");
         assert!(matches!(rx.try_recv(), Ok(Work::Job(_))));

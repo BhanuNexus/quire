@@ -39,7 +39,7 @@ const STRUCTURE_TAGS: [&str; 18] = [
 
 const ZWSP: char = '\u{200B}';
 
-fn escape_run(s: &str, at: usize) -> Option<(usize, usize)> {
+fn zero_width_run_before_a_tag(s: &str, at: usize) -> Option<(usize, usize)> {
     let start = at + 1;
     let rest = s.get(start..)?;
     let end = start + rest.len() - rest.trim_start_matches(ZWSP).len();
@@ -50,7 +50,7 @@ fn escape_run(s: &str, at: usize) -> Option<(usize, usize)> {
 fn escape_content(s: &str, out: &mut String) {
     let mut done = 0;
     for (at, _) in s.match_indices('<') {
-        if let Some((start, _)) = escape_run(s, at) {
+        if let Some((start, _)) = zero_width_run_before_a_tag(s, at) {
             out.push_str(&s[done..start]);
             out.push(ZWSP);
             done = start;
@@ -66,7 +66,7 @@ pub fn unescape_content(s: &str) -> std::borrow::Cow<'_, str> {
     let mut out = String::with_capacity(s.len());
     let mut done = 0;
     for (at, _) in s.match_indices('<') {
-        if let Some((start, end)) = escape_run(s, at)
+        if let Some((start, end)) = zero_width_run_before_a_tag(s, at)
             && end > start
         {
             out.push_str(&s[done..start]);
@@ -118,7 +118,7 @@ impl Prompt {
         escape_content(s, &mut self.text);
     }
 
-    pub fn push_content(&mut self, s: &str) {
+    pub fn push_unescaped_document(&mut self, s: &str) {
         self.text.push_str(s);
     }
 
@@ -456,8 +456,8 @@ pub struct ReplyParser {
     started: bool,
     tools: Vec<String>,
     tool_defs: Vec<Value>,
-    holding: bool,
-    ended: bool,
+    holding_bare_json: bool,
+    imagining_a_result: bool,
 }
 
 const OPEN_CALL: &str = "<tool_call>";
@@ -488,7 +488,7 @@ impl ReplyParser {
     }
 
     pub fn push(&mut self, delta: &str) -> Vec<Piece> {
-        if self.ended {
+        if self.imagining_a_result {
             return Vec::new();
         }
         self.pending.push_str(delta);
@@ -507,7 +507,7 @@ impl ReplyParser {
             if self.in_call {
                 let close = self.pending.find(CLOSE_CALL);
                 let reopen = self.pending.find(OPEN_CALL);
-                let (end, skip, closed) = match (close, reopen) {
+                let (end, skip, closed_by_the_model) = match (close, reopen) {
                     (Some(c), Some(o)) if o < c => (o, 0, false),
                     (Some(c), _) => (c, CLOSE_CALL.len(), true),
                     (None, Some(o)) => (o, 0, false),
@@ -516,7 +516,7 @@ impl ReplyParser {
                 let body = self.pending[..end].to_string();
                 self.pending.drain(..end + skip);
                 self.in_call = false;
-                self.read_block(&body, closed, &mut out);
+                self.read_block(&body, closed_by_the_model, &mut out);
                 continue;
             }
             if !self.started && !self.tools.is_empty() {
@@ -525,14 +525,14 @@ impl ReplyParser {
                     return out;
                 }
                 if lead.starts_with('{') || lead.starts_with('[') || lead.starts_with("```") {
-                    self.holding = true;
+                    self.holding_bare_json = true;
                 }
             }
-            if self.holding {
+            if self.holding_bare_json {
                 if !self.pending.contains(OPEN_CALL) {
                     return out;
                 }
-                self.holding = false;
+                self.holding_bare_json = false;
             }
             let next = TAGS.iter().filter_map(|t| self.pending.find(t).map(|i| (i, *t))).min_by_key(|(i, _)| *i);
             if let Some((i, tag)) = next {
@@ -543,7 +543,7 @@ impl ReplyParser {
                     OPEN_CALL => self.in_call = true,
                     OPEN_THINK => self.in_think = true,
                     OPEN_RESPONSE => {
-                        self.ended = true;
+                        self.imagining_a_result = true;
                         self.pending.clear();
                         return out;
                     }
@@ -559,24 +559,24 @@ impl ReplyParser {
         }
     }
 
-    pub fn finish(&mut self, ended_turn: bool) -> Vec<Piece> {
+    pub fn finish(&mut self, model_ended_its_turn: bool) -> Vec<Piece> {
         let mut out = Vec::new();
         let rest = std::mem::take(&mut self.pending);
-        if self.ended {
+        if self.imagining_a_result {
             return out;
         }
         if self.in_call {
             self.in_call = false;
-            if ended_turn {
+            if model_ended_its_turn {
                 self.read_block(&rest, false, &mut out);
             } else {
                 self.bad_call(&rest, CUT_OFF, &mut out);
             }
-        } else if self.holding {
-            self.holding = false;
+        } else if self.holding_bare_json {
+            self.holding_bare_json = false;
             let offered = |calls: &[quire_ai::toolcall::ToolCall]| calls.iter().all(|c| self.tools.contains(&c.name));
             match quire_ai::toolcall::read_calls(&rest, false) {
-                Ok(calls) if offered(&calls) && ended_turn => {
+                Ok(calls) if offered(&calls) && model_ended_its_turn => {
                     for c in calls {
                         self.calls += 1;
                         out.push(Piece::ToolCall { id: format!("call_{}", self.calls), name: c.name, input: c.arguments });
@@ -614,11 +614,11 @@ impl ReplyParser {
         }
     }
 
-    fn read_block(&mut self, body: &str, closed: bool, out: &mut Vec<Piece>) {
+    fn read_block(&mut self, body: &str, closed_by_the_model: bool, out: &mut Vec<Piece>) {
         let read = if body.trim_start().starts_with("<function=") {
-            quire_ai::toolcall::read_xml_calls(body, closed, &self.tool_defs)
+            quire_ai::toolcall::read_xml_calls(body, closed_by_the_model, &self.tool_defs)
         } else {
-            quire_ai::toolcall::read_calls(body, closed)
+            quire_ai::toolcall::read_calls(body, closed_by_the_model)
         };
         match read {
             Ok(calls) => {
@@ -733,7 +733,7 @@ mod tests {
             let edited = note.replacen(old, new, 1);
             assert_eq!(edited, "# Plan\nThe model wrote <think> here.\nFix: new name.\n", "only the edit changed");
         }
-        assert_eq!(unescape_content("a\u{200B}b <\u{200B}x>"), "a\u{200B}b <\u{200B}x>");
+        assert_eq!(unescape_content("a\u{200B}b <\u{200B}x>"), "a\u{200B}b <\u{200B}x>", "not the escaping's");
     }
 
     fn escape(s: &str) -> String {
@@ -758,7 +758,8 @@ mod tests {
             assert_eq!(escape(&text), shown, "{text:?}");
             assert_eq!(unescape_content(&shown), text, "{text:?}");
         }
-        assert_eq!(unescape_content(&escape(&format!("x <{z}think> y"))), format!("x <{z}think> y"));
+        let typed_by_a_person = format!("x <{z}think> y");
+        assert_eq!(unescape_content(&escape(&typed_by_a_person)), typed_by_a_person, "never turned into a real tag");
     }
 
     #[test]
@@ -843,11 +844,12 @@ mod tests {
             got.iter().filter(|p| !matches!(p, Piece::Text(_))).collect::<Vec<_>>(),
             [&Piece::ToolCall { id: "call_1".into(), name: "delete_lines".into(), input: json!({"path": "Plan.md", "lines": [3, 4]}) }]
         );
-        let unclosed = call.trim_end_matches("</tool_call>");
-        assert!(matches!(&run(unclosed, false)[..], [Piece::BadCall { .. }]));
-        assert!(matches!(&run("<tool_call>\n<function=delete_lines>\n<parameter=path>\nPla", true)[..], [Piece::BadCall { .. }]));
+        let whole_but_unclosed = call.trim_end_matches("</tool_call>");
+        assert!(matches!(&run(whole_but_unclosed, false)[..], [Piece::BadCall { .. }]), "stopped at its token limit");
+        let inside_a_parameter = "<tool_call>\n<function=delete_lines>\n<parameter=path>\nPla";
+        assert!(matches!(&run(inside_a_parameter, true)[..], [Piece::BadCall { .. }]), "even if the model ended its turn");
         let got = run("<tool_call>\n<function=delete_lines>\n<parameter=path>\nA.md\n</parameter>\n</tool_call>", true);
-        assert!(matches!(&got[..], [Piece::ToolCall { .. }]), "{got:?}");
+        assert!(matches!(&got[..], [Piece::ToolCall { .. }]), "closed by the model without </function>: {got:?}");
     }
 
     #[test]
@@ -857,13 +859,13 @@ mod tests {
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4");
         let got = p.finish(true);
-        assert!(only_bad(&got), "{got:?}");
+        assert!(only_bad(&got), "bare JSON never gets its missing brackets: {got:?}");
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4]}}");
-        assert!(only_bad(&p.finish(false)));
+        assert!(only_bad(&p.finish(false)), "whole, but the reply stopped at its limit");
         let mut p = ReplyParser::with_tools(tools());
         p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4]}}");
-        assert!(matches!(&p.finish(true)[..], [Piece::ToolCall { .. }]));
+        assert!(matches!(&p.finish(true)[..], [Piece::ToolCall { .. }]), "the same reply, ended by the model");
         let mut p = ReplyParser::with_tools(tools());
         p.push("<tool_call>{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4");
         assert!(only_bad(&p.finish(false)));
@@ -874,7 +876,10 @@ mod tests {
         let mut got = p.push("<tool_call>{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"Plan.md\",\"lines\":[3,4<tool_call>");
         got.extend(p.push("{\"name\":\"delete_lines\",\"arguments\":{\"path\":\"A.md\",\"lines\":[1]}}</tool_call>"));
         got.extend(p.finish(true));
-        assert!(matches!(&got[..], [Piece::BadCall { .. }, Piece::ToolCall { .. }]), "{got:?}");
+        assert!(
+            matches!(&got[..], [Piece::BadCall { .. }, Piece::ToolCall { .. }]),
+            "a block ended by the next one wasn't closed: {got:?}"
+        );
         assert!(quire_ai::toolcall::read_calls("{\"name\":\"delete_lines\",\"arguments\":{\"lines\":[3,4", false).is_err());
     }
 }

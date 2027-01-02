@@ -10,7 +10,8 @@ pub fn silu(x: f32) -> f32 {
 }
 
 pub fn softplus(x: f32) -> f32 {
-    if x > 20.0 { x } else { x.exp().ln_1p() }
+    const LINEAR_ABOVE_LIKE_TORCH: f32 = 20.0;
+    if x > LINEAR_ABOVE_LIKE_TORCH { x } else { x.exp().ln_1p() }
 }
 
 pub fn rms_norm_rows(x: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
@@ -49,18 +50,17 @@ pub fn gated_rms_norm(o: &[f32], z: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
 
 pub fn causal_conv_silu(x: &[f32], w: &[f32], tail: &mut [f32], channels: usize, kernel: usize) -> Vec<f32> {
     let l = x.len() / channels;
-    let keep = kernel - 1;
-    let at = |t: usize, c: usize| if t < keep { tail[t * channels + c] } else { x[(t - keep) * channels + c] };
+    let carried = kernel - 1;
+    let at = |t: usize, c: usize| if t < carried { tail[t * channels + c] } else { x[(t - carried) * channels + c] };
     let mut out = vec![0f32; l * channels];
     for t in 0..l {
         for c in 0..channels {
-            let taps = &w[c * kernel..(c + 1) * kernel];
-            let s: f32 = taps.iter().enumerate().map(|(j, w)| w * at(t + j, c)).sum();
+            let taps_oldest_first = &w[c * kernel..(c + 1) * kernel];
+            let s: f32 = taps_oldest_first.iter().enumerate().map(|(j, w)| w * at(t + j, c)).sum();
             out[t * channels + c] = silu(s);
         }
     }
-    let total = keep + l;
-    let new_tail: Vec<f32> = (total - keep..total).flat_map(|t| (0..channels).map(move |c| (t, c))).map(|(t, c)| at(t, c)).collect();
+    let new_tail: Vec<f32> = (l..l + carried).flat_map(|t| (0..channels).map(move |c| (t, c))).map(|(t, c)| at(t, c)).collect();
     tail.copy_from_slice(&new_tail);
     out
 }
@@ -95,7 +95,7 @@ pub fn gated_delta_rule(
     let DeltaShape { k_heads, v_heads, dim } = shape;
     let l = g.len() / v_heads;
     let per_thread = v_heads.div_ceil(threads.clamp(1, v_heads.max(1)));
-    let mut per_head = vec![0f32; v_heads * l * dim];
+    let mut head_then_token = vec![0f32; v_heads * l * dim];
     let scale = 1.0 / (dim as f32).sqrt();
     let run = |h0: usize, states: &mut [f32], outs: &mut [f32]| {
         for (i, (s, out)) in states.chunks_exact_mut(dim * dim).zip(outs.chunks_exact_mut(l * dim)).enumerate() {
@@ -126,22 +126,24 @@ pub fn gated_delta_rule(
         }
     };
     if per_thread >= v_heads {
-        run(0, state, &mut per_head);
+        run(0, state, &mut head_then_token);
     } else {
         std::thread::scope(|scope| {
-            for (n, (states, outs)) in state.chunks_mut(per_thread * dim * dim).zip(per_head.chunks_mut(per_thread * l * dim)).enumerate() {
+            for (n, (states, outs)) in
+                state.chunks_mut(per_thread * dim * dim).zip(head_then_token.chunks_mut(per_thread * l * dim)).enumerate()
+            {
                 let run = &run;
                 scope.spawn(move || run(n * per_thread, states, outs));
             }
         });
     }
-    let mut o = vec![0f32; l * v_heads * dim];
+    let mut token_then_head = vec![0f32; l * v_heads * dim];
     for h in 0..v_heads {
         for t in 0..l {
-            o[(t * v_heads + h) * dim..][..dim].copy_from_slice(&per_head[(h * l + t) * dim..][..dim]);
+            token_then_head[(t * v_heads + h) * dim..][..dim].copy_from_slice(&head_then_token[(h * l + t) * dim..][..dim]);
         }
     }
-    o
+    token_then_head
 }
 
 #[derive(Debug, Clone)]
@@ -159,9 +161,9 @@ impl PartialRotary {
         let mut sin = Vec::with_capacity(max_pos * half);
         for p in 0..max_pos {
             for f in &inv {
-                let a = p as f32 * f;
-                cos.push(a.cos());
-                sin.push(a.sin());
+                let angle_in_f32_like_transformers = p as f32 * f;
+                cos.push(angle_in_f32_like_transformers.cos());
+                sin.push(angle_in_f32_like_transformers.sin());
             }
         }
         Self { rot_dim, cos, sin }
@@ -326,7 +328,8 @@ pub(crate) mod tests {
         for (a, b) in o.iter().zip(want) {
             assert!((a - b).abs() < 1e-6, "{o:?} vs {want:?}");
         }
-        let want_s = [0.5, 6.0, 1.0, 8.0];
+        let key_by_value = [[0.5, 1.0], [6.0, 8.0]];
+        let want_s = [key_by_value[0][0], key_by_value[1][0], key_by_value[0][1], key_by_value[1][1]];
         for (a, b) in s.iter().zip(want_s) {
             assert!((a - b).abs() < 1e-6, "{s:?} vs {want_s:?}");
         }
@@ -344,7 +347,7 @@ pub(crate) mod tests {
         for (a, b) in o.iter().zip(v) {
             assert!((a - b * r).abs() < 1e-6, "{o:?}");
         }
-        assert_eq!(&s[4..8], &[0.0, 2.0, 0.0, 2.0]);
+        assert_eq!(&s[4..8], &[0.0, 2.0, 0.0, 2.0], "head 1 reads key head 1; the grouped order would give key head 0");
     }
 
     #[test]
@@ -411,7 +414,7 @@ pub(crate) mod tests {
             t += n;
         }
         close(&got, &want, 1e-6);
-        assert_eq!(tail, x[(l - (kk - 1)) * c..]);
+        assert_eq!(tail, x[(l - (kk - 1)) * c..], "the tail is the last K - 1 inputs");
     }
 
     #[test]
@@ -447,8 +450,8 @@ pub(crate) mod tests {
             .collect();
         close(&y, &want_l2, 1e-6);
         let ones = vec![1f32; n];
-        let via_rms: Vec<f32> = rms_norm_rows(&x, &ones, 1e-6 / n as f32).iter().map(|v| v / (n as f32).sqrt()).collect();
-        close(&via_rms, &want_l2, 1e-5);
+        let like_llama_cpp: Vec<f32> = rms_norm_rows(&x, &ones, 1e-6 / n as f32).iter().map(|v| v / (n as f32).sqrt()).collect();
+        close(&like_llama_cpp, &want_l2, 1e-5);
         assert!((softplus(0.0) - 2f32.ln()).abs() < 1e-7 && (softplus(30.0) - 30.0).abs() < 1e-6 && softplus(-30.0) > 0.0);
     }
 
@@ -511,6 +514,6 @@ pub(crate) mod tests {
             rotate(&mut b, &cos, &sin);
             assert_eq!(a, b, "position {p}");
         }
-        assert_ne!(sectioned([5, 6, 7]), sectioned([5, 5, 5]));
+        assert_ne!(sectioned([5, 6, 7]), sectioned([5, 5, 5]), "different rows give different angles");
     }
 }

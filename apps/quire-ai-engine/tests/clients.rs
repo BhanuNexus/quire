@@ -72,7 +72,7 @@ fn the_embedder_batches_caches_as_f16_and_survives_a_missing_engine() {
     let e = LocalEmbedder::new(engine, entry, &setup(tmp.path()), Some(&cache));
     let again = e.embed_batch(&refs[..3]).unwrap();
     assert!((again[1][0] - v[1][0]).abs() < 1e-3, "from the f16 cache");
-    assert!(e.embed_batch(&["something new"]).is_err());
+    assert!(e.embed_batch(&["something new"]).is_err(), "not cached, and the engine is gone");
     assert!(e.embed("query").is_empty(), "a failed query embeds to nothing (search falls back)");
 }
 
@@ -136,7 +136,7 @@ fn short_memory_and_a_stopped_engine_give_clear_messages() {
     let (text, _) = quire_intel::chat::chat_text(&roomy, &ChatRequest::simple("", "hello there", 50), &CancelFlag::new()).unwrap();
     assert_eq!(text, "You said: hello there");
     let (text, _) = quire_intel::chat::chat_text(&short, &ChatRequest::simple("", "again", 50), &CancelFlag::new()).unwrap();
-    assert_eq!(text, "You said: again");
+    assert_eq!(text, "You said: again", "a loaded model is not refused when memory is short");
     for i in 0..4 {
         let mut events = Vec::new();
         let err =
@@ -216,9 +216,9 @@ fn voice_notes_are_transcribed_through_protocol_two_and_stop_works() {
     assert_eq!((r.text.as_str(), r.language.as_str()), ("Buy milk, then call Sam.", "en"));
     assert!((r.seconds - 3.0).abs() < 0.01);
     assert_eq!(engine.protocol(), Some(quire_ai::protocol::PROTOCOL_VERSION));
-    let bad = tmp.path().join("bad.wav");
-    std::fs::write(&bad, b"OggS").unwrap();
-    assert!(t.transcribe(&bad, "", &CancelFlag::new()).is_err());
+    let not_a_wav = tmp.path().join("bad.wav");
+    std::fs::write(&not_a_wav, b"OggS").unwrap();
+    assert!(t.transcribe(&not_a_wav, "", &CancelFlag::new()).is_err());
     let slow = tmp.path().join("__slow__.wav");
     std::fs::write(&slow, quire_ai::wav::encode_pcm16(&[0.0; 1600], 16_000)).unwrap();
     let cancel = CancelFlag::new();

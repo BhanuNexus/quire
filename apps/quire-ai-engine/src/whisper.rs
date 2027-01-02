@@ -32,8 +32,8 @@ pub struct Transcriber {
     transcribe: u32,
     no_timestamps: u32,
     no_speech: Option<u32>,
-    languages: Vec<(&'static str, u32)>,
-    suppress: Vec<u32>,
+    language_tokens: Vec<(&'static str, u32)>,
+    never_produced: Vec<u32>,
 }
 
 pub fn mel_filters(sr: f32, n_fft: usize, n_mels: usize) -> Vec<f32> {
@@ -78,23 +78,23 @@ impl Transcriber {
         let (sot, eot, transcribe, no_timestamps) =
             (id(w::SOT_TOKEN)?, id(w::EOT_TOKEN)?, id(w::TRANSCRIBE_TOKEN)?, id(w::NO_TIMESTAMPS_TOKEN)?);
         let no_speech = w::NO_SPEECH_TOKENS.iter().find_map(|t| tok.token_to_id(t));
-        let languages = LANGUAGES.iter().filter_map(|l| tok.token_to_id(&format!("<|{l}|>")).map(|t| (*l, t))).collect();
-        let mut suppress: Vec<u32> = model.config.suppress_tokens.clone();
-        if let Some(ts) = tok.token_to_id("<|0.00|>") {
-            suppress.extend(ts..u32::try_from(model.config.vocab_size).unwrap_or(u32::MAX));
+        let language_tokens = LANGUAGES.iter().filter_map(|l| tok.token_to_id(&format!("<|{l}|>")).map(|t| (*l, t))).collect();
+        let mut never_produced: Vec<u32> = model.config.suppress_tokens.clone();
+        if let Some(first_timestamp) = tok.token_to_id("<|0.00|>") {
+            never_produced.extend(first_timestamp..u32::try_from(model.config.vocab_size).unwrap_or(u32::MAX));
         }
         let filters = mel_filters(w::SAMPLE_RATE as f32, w::N_FFT, model.config.num_mel_bins);
-        Ok(Self { model, tok, device, filters, sot, eot, transcribe, no_timestamps, no_speech, languages, suppress })
+        Ok(Self { model, tok, device, filters, sot, eot, transcribe, no_timestamps, no_speech, language_tokens, never_produced })
     }
 
-    pub fn run(&mut self, pcm: &[f32], language: &str, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
-        let seconds = pcm.len() as f32 / w::SAMPLE_RATE as f32;
+    pub fn run(&mut self, pcm_16khz_mono: &[f32], language: &str, cancel: &AtomicBool) -> Result<TranscribeResult, Failure> {
+        let seconds = pcm_16khz_mono.len() as f32 / w::SAMPLE_RATE as f32;
         let n_mels = self.model.config.num_mel_bins;
-        let mel = w::audio::pcm_to_mel(&self.model.config, pcm, &self.filters);
+        let mel = w::audio::pcm_to_mel(&self.model.config, pcm_16khz_mono, &self.filters);
         let frames = mel.len() / n_mels;
         let mel = Tensor::from_vec(mel, (1, n_mels, frames), &self.device).map_err(failed)?;
-        let content = pcm.len() / w::HOP_LENGTH;
-        let mut lang = if language.is_empty() { None } else { self.languages.iter().find(|(c, _)| *c == language).copied() };
+        let content = pcm_16khz_mono.len() / w::HOP_LENGTH;
+        let mut lang = if language.is_empty() { None } else { self.language_tokens.iter().find(|(c, _)| *c == language).copied() };
         if !language.is_empty() && lang.is_none() {
             return Err((code::BAD_PARAMS, format!("Whisper doesn't know the language {language}")));
         }
@@ -131,14 +131,14 @@ impl Transcriber {
     }
 
     fn detect_language(&mut self, features: &Tensor) -> Result<Option<(&'static str, u32)>, Failure> {
-        if self.languages.is_empty() {
+        if self.language_tokens.is_empty() {
             return Ok(None);
         }
         let logits = self.logits(&[self.sot], features, true)?;
-        let ids: Vec<u32> = self.languages.iter().map(|(_, t)| *t).collect();
+        let ids: Vec<u32> = self.language_tokens.iter().map(|(_, t)| *t).collect();
         let picked = logits.index_select(&Tensor::new(ids.as_slice(), &self.device).map_err(failed)?, 0).map_err(failed)?;
         let best = picked.argmax(D::Minus1).and_then(|t| t.to_scalar::<u32>()).map_err(failed)? as usize;
-        Ok(self.languages.get(best).copied())
+        Ok(self.language_tokens.get(best).copied())
     }
 
     fn decode(&mut self, features: &Tensor, lang: Option<u32>, cancel: &AtomicBool) -> Result<String, Failure> {
@@ -148,7 +148,7 @@ impl Transcriber {
         let start = tokens.len();
         let vocab = self.model.config.vocab_size;
         let mut mask = vec![0f32; vocab];
-        for &t in &self.suppress {
+        for &t in &self.never_produced {
             if let Some(m) = mask.get_mut(t as usize) {
                 *m = f32::NEG_INFINITY;
             }
@@ -184,16 +184,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mel_filters_match_librosa() {
+    fn mel_filters_match_librosa_0_10_2() {
         let f = mel_filters(16_000.0, 400, 80);
         assert_eq!(f.len(), 80 * 201);
         assert!((f[1] - 0.024_862_595).abs() < 1e-6, "{}", f[1]);
         assert!((f[79 * 201 + 195] - 0.002_243_795).abs() < 1e-6, "{}", f[79 * 201 + 195]);
         assert!(f[0].abs() < f32::EPSILON);
         for m in 0..80 {
-            assert!(f[m * 201..(m + 1) * 201].iter().any(|&v| v > 0.0), "filter {m}");
+            assert!(f[m * 201..(m + 1) * 201].iter().any(|&v| v > 0.0), "filter {m} has no weight below Nyquist");
         }
         let area: f32 = f[40 * 201..41 * 201].iter().sum::<f32>() * 40.0;
-        assert!((area - 1.066_594_4).abs() < 1e-4, "{area}");
+        assert!((area - 1.066_594_4).abs() < 1e-4, "Slaney normalization: {area}");
     }
 }

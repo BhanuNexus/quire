@@ -9,7 +9,7 @@ use candle_core::quantized::gguf_file::Value as V;
 use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
 use candle_core::{DType, Device, Tensor};
 
-fn rss_mb() -> u64 {
+fn peak_mb() -> u64 {
     status_mb("VmHWM:")
 }
 
@@ -37,9 +37,9 @@ fn f(shape: &[usize], dev: &Device) -> QTensor {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Impl {
     Candle,
-    Repack,
-    Compact,
-    Auto,
+    EverythingRepacked,
+    NothingRepacked,
+    AsShipped,
 }
 
 enum Loaded {
@@ -120,11 +120,11 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
         Impl::Candle => {
             Loaded::Candle(candle_transformers::models::quantized_qwen3::ModelWeights::from_gguf(ct, &mut file, &dev).expect("load"))
         }
-        Impl::Repack | Impl::Compact | Impl::Auto => {
+        Impl::EverythingRepacked | Impl::NothingRepacked | Impl::AsShipped => {
             use quire_ai_engine::qwen3::Repack;
             let repack = match which {
-                Impl::Repack => Repack::All,
-                Impl::Compact => Repack::Never,
+                Impl::EverythingRepacked => Repack::All,
+                Impl::NothingRepacked => Repack::Never,
                 _ => Repack::Q8,
             };
             let opts = quire_ai_engine::qwen3::Options { repack, max_ctx: 8192 };
@@ -133,11 +133,11 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
     };
     let label = match which {
         Impl::Candle => "candle",
-        Impl::Repack => "engine, repacked",
-        Impl::Compact => "engine, compact",
-        Impl::Auto => "engine, as shipped",
+        Impl::EverythingRepacked => "engine, repacked",
+        Impl::NothingRepacked => "engine, compact",
+        Impl::AsShipped => "engine, as shipped",
     };
-    println!("{name} ({label}): load {:.1}s, RSS after load {} MB (peak {} MB)", t.elapsed().as_secs_f64(), now_mb(), rss_mb());
+    println!("{name} ({label}): load {:.1}s, RSS after load {} MB (peak {} MB)", t.elapsed().as_secs_f64(), now_mb(), peak_mb());
     let threads = candle_core::utils::get_num_threads();
     for prompt_len in [16usize, 256, 1024] {
         model.clear_kv_cache();
@@ -167,7 +167,7 @@ fn qwen3(dir: &std::path::Path, small: bool, which: Impl) {
             prompt_len as f64 / prefill,
             f64::from(n as u32) / decode,
             now_mb(),
-            rss_mb()
+            peak_mb()
         );
     }
 }
@@ -184,7 +184,7 @@ fn bert() {
     let vm = candle_nn::VarMap::new();
     let vb = candle_nn::VarBuilder::from_varmap(&vm, DType::F32, &dev);
     let model = BertModel::load(vb, &cfg).expect("bert");
-    let before = rss_mb();
+    let before = peak_mb();
     for (batch, len) in [(64usize, 128usize), (64, 256)] {
         let ids = Tensor::zeros((batch, len), DType::U32, &dev).expect("ids");
         let types = ids.zeros_like().expect("types");
@@ -195,7 +195,7 @@ fn bert() {
         println!(
             "bge-small: {batch} passages × {len} tokens in {s:.2}s = {:.0} passages/s, peak RSS {} MB (model {} MB)",
             batch as f64 / s,
-            rss_mb(),
+            peak_mb(),
             before
         );
     }
@@ -246,16 +246,16 @@ fn whisper(size: &str) {
     let t = Instant::now();
     let r = tr.run(&pcm, "en", &std::sync::atomic::AtomicBool::new(false)).expect("run");
     let s = t.elapsed().as_secs_f64();
-    println!("  30 s of audio in {s:.1}s (worst case: 224 tokens), {} chars, peak RSS {} MB", r.text.len(), rss_mb());
+    println!("  30 s of audio in {s:.1}s (worst case: 224 tokens), {} chars, peak RSS {} MB", r.text.len(), peak_mb());
 }
 
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".".into()));
     let which = match std::env::args().nth(3).as_deref() {
         Some("candle") => Impl::Candle,
-        Some("repack") => Impl::Repack,
-        Some("compact") => Impl::Compact,
-        _ => Impl::Auto,
+        Some("repack") => Impl::EverythingRepacked,
+        Some("compact") => Impl::NothingRepacked,
+        _ => Impl::AsShipped,
     };
     match std::env::args().nth(2).as_deref() {
         Some("bert") => bert(),
@@ -296,14 +296,14 @@ mod qwen35 {
     use quire_ai_engine::qwen3::Options;
     use quire_ai_engine::qwen35::{Hparams, Qwen35};
 
-    use super::{now_mb, q, rss_mb};
+    use super::{now_mb, peak_mb, q};
 
     fn filled(shape: &[usize], value: f32) -> QTensor {
         let t = (Tensor::ones(shape, DType::F32, &Device::Cpu).expect("ones") * f64::from(value)).expect("fill");
         QTensor::quantize(&t, GgmlDType::F32).expect("f32")
     }
 
-    fn make(path: &std::path::Path, hp: &Hparams, tied: bool) {
+    fn write_random_gguf(path: &std::path::Path, hp: &Hparams, tied: bool) {
         let dev = Device::Cpu;
         let (h, vocab) = (hp.hidden, 248_320usize);
         let (q4, q6) = (GgmlDType::Q4K, GgmlDType::Q6K);
@@ -374,6 +374,11 @@ mod qwen35 {
         );
     }
 
+    fn forget_the_peak_memory_so_far() {
+        const RESET_VM_HWM: &str = "5";
+        let _ = std::fs::write("/proc/self/clear_refs", RESET_VM_HWM);
+    }
+
     fn machine() -> String {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let cpu = info.lines().find_map(|l| l.strip_prefix("model name")).map_or("unknown CPU", |l| l.trim_start_matches([' ', '\t', ':']));
@@ -394,8 +399,8 @@ mod qwen35 {
         let (hp, name) = if nine { (Hparams::qwen35_9b(), "qwen3.5-9b") } else { (Hparams::qwen35_4b(), "qwen3.5-4b") };
         let path = dir.join(format!("{name}-random-q4km.gguf"));
         if !path.exists() {
-            make(&path, &hp, !nine);
-            let _ = std::fs::write("/proc/self/clear_refs", "5");
+            write_random_gguf(&path, &hp, !nine);
+            forget_the_peak_memory_so_far();
         }
         println!("machine: {}", machine());
         let t = Instant::now();
@@ -407,7 +412,7 @@ mod qwen35 {
             "{name} (random weights, Q4_K/Q6_K): load {:.1}s, RSS after load {} MB (peak {} MB), {threads} threads",
             t.elapsed().as_secs_f64(),
             now_mb(),
-            rss_mb()
+            peak_mb()
         );
         for prompt_len in [256usize, 1024, 2000] {
             model.clear();
@@ -433,7 +438,7 @@ mod qwen35 {
                 prompt_len as f64 / prefill,
                 f64::from(n) / decode,
                 now_mb(),
-                rss_mb()
+                peak_mb()
             );
         }
         println!("columns: model | prompt tokens | reading tokens/s | writing tokens/s | RSS MB | peak RSS MB");
@@ -449,12 +454,14 @@ mod qwen35 {
             quire_ai_engine::template::render_qwen35(c["system"].as_str().unwrap_or_default(), &messages, &tools, c["json"] == true)
         } else {
             let mut p = quire_ai_engine::template::Prompt::default();
-            p.push_content(&text);
+            p.push_unescaped_document(&text);
             p
         };
         let ids = quire_ai_engine::models::encode_prompt(&mut tok, &prompt).expect("encode");
         std::fs::write(out, serde_json::to_string(&ids).expect("json")).expect("write");
     }
+
+    const MOST_LIKELY_KEPT: usize = 40;
 
     fn log_softmax(row: &[f32]) -> Vec<f64> {
         let mx = row.iter().fold(f32::MIN, |a, b| a.max(*b));
@@ -485,8 +492,8 @@ mod qwen35 {
             for row in all.chunks_exact(vocab) {
                 let lp = log_softmax(row);
                 let mut order: Vec<usize> = (0..vocab).collect();
-                order.select_nth_unstable_by(39.min(vocab - 1), |a, b| lp[*b].total_cmp(&lp[*a]));
-                order.truncate(40);
+                order.select_nth_unstable_by((MOST_LIKELY_KEPT - 1).min(vocab - 1), |a, b| lp[*b].total_cmp(&lp[*a]));
+                order.truncate(MOST_LIKELY_KEPT);
                 order.sort_by(|a, b| lp[*b].total_cmp(&lp[*a]));
                 let top: Vec<(usize, f64)> = order.iter().map(|i| (*i, lp[*i])).collect();
                 let wanted: Vec<f64> = want

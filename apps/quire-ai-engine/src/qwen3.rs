@@ -14,6 +14,8 @@ use candle_nn::kv_cache::{ConcatKvCache, RawInterleavedKvCache};
 use candle_transformers::quantized_nn::RmsNorm;
 use candle_transformers::utils::repeat_kv;
 
+const KV_POSITIONS_TO_START_WITH: usize = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repack {
     Never,
@@ -115,7 +117,7 @@ impl<R: Read + Seek> Gguf<'_, R> {
         self.ct.tensor(self.reader, name, &self.device)
     }
 
-    fn blocks(&mut self, name: &str) -> Result<(Arc<dyn QuantizedType>, usize, usize)> {
+    fn read_blocks_without_a_qtensor(&mut self, name: &str) -> Result<(Arc<dyn QuantizedType>, usize, usize)> {
         let Some(info) = self.ct.tensor_infos.get(name) else { bail!("cannot find tensor {name}") };
         let (n, k) = info.shape.dims2()?;
         let dtype = info.ggml_dtype;
@@ -127,7 +129,7 @@ impl<R: Read + Seek> Gguf<'_, R> {
         Ok((Arc::from(w), n, k))
     }
 
-    fn compact(&self, name: &str) -> bool {
+    fn stays_in_its_blocks(&self, name: &str) -> bool {
         let Some(dtype) = self.ct.tensor_infos.get(name).map(|i| i.ggml_dtype) else { return false };
         let repacked = match self.opts.repack {
             Repack::Never => false,
@@ -138,8 +140,8 @@ impl<R: Read + Seek> Gguf<'_, R> {
     }
 
     pub(crate) fn matmul(&mut self, name: &str) -> Result<MatMul> {
-        if self.compact(name) {
-            let (w, n, k) = self.blocks(name)?;
+        if self.stays_in_its_blocks(name) {
+            let (w, n, k) = self.read_blocks_without_a_qtensor(name)?;
             return Ok(MatMul::Compact { w, n, k });
         }
         Ok(MatMul::Candle(QMatMul::from_arc(Arc::new(self.qtensor(name)?))?))
@@ -151,8 +153,8 @@ impl<R: Read + Seek> Gguf<'_, R> {
 
     pub(crate) fn embed_and_head(&mut self) -> Result<(Embed, MatMul)> {
         let tied = !self.has("output.weight");
-        if self.compact("token_embd.weight") {
-            let (w, rows, hidden) = self.blocks("token_embd.weight")?;
+        if self.stays_in_its_blocks("token_embd.weight") {
+            let (w, rows, hidden) = self.read_blocks_without_a_qtensor("token_embd.weight")?;
             let head = if tied { MatMul::Compact { w: Arc::clone(&w), n: rows, k: hidden } } else { self.matmul("output.weight")? };
             return Ok((Embed::Compact { w, rows, hidden }, head));
         }
@@ -234,17 +236,17 @@ impl Attention {
         match &mut self.kv {
             Kv::Cpu(cache) if b == 1 && q.dtype() == DType::F32 => {
                 let scale = 1.0 / (self.head_dim as f32).sqrt();
-                let rows =
+                let by_position_then_head =
                     |t: &Tensor| -> Result<Vec<f32>> { t.squeeze(0)?.transpose(0, 1)?.contiguous()?.flatten_all()?.to_vec1::<f32>() };
-                cache.write_kv_batch(&rows(&k)?, &rows(&v)?, l);
+                cache.write_kv_batch(&by_position_then_head(&k)?, &by_position_then_head(&v)?, l);
                 let len = cache.len();
                 let ctx = if l == 1 {
                     let q = q.flatten_all()?.to_vec1::<f32>()?;
                     causal_decode_f32_interleaved(&q, cache.data(), self.heads, self.kv_heads, self.head_dim, len, scale)?
                 } else {
-                    let kv = Tensor::from_slice(cache.data(), (len, self.kv_heads, 2 * self.head_dim), x.device())?;
-                    let k = kv.narrow(2, 0, self.head_dim)?.unsqueeze(0)?.contiguous()?;
-                    let v = kv.narrow(2, self.head_dim, self.head_dim)?.unsqueeze(0)?.contiguous()?;
+                    let key_then_value = Tensor::from_slice(cache.data(), (len, self.kv_heads, 2 * self.head_dim), x.device())?;
+                    let k = key_then_value.narrow(2, 0, self.head_dim)?.unsqueeze(0)?.contiguous()?;
+                    let v = key_then_value.narrow(2, self.head_dim, self.head_dim)?.unsqueeze(0)?.contiguous()?;
                     let q = q.transpose(1, 2)?.contiguous()?;
                     flash_attn::<f32>(&q, &k, &v, scale, AttnMask::causal_with_offset(offset), None, None)?.transpose(1, 2)?
                 };
@@ -306,7 +308,7 @@ impl Qwen3 {
         for i in 0..n_layers {
             let p = format!("blk.{i}");
             let kv = if device.is_cpu() {
-                Kv::Cpu(RawInterleavedKvCache::new(kv_heads, head_dim, 512))
+                Kv::Cpu(RawInterleavedKvCache::new(kv_heads, head_dim, KV_POSITIONS_TO_START_WITH))
             } else {
                 Kv::Other(ConcatKvCache::new(2))
             };

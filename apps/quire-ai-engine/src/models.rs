@@ -20,6 +20,23 @@ use crate::qwen35::Qwen35;
 use crate::template::{Piece, Prompt, ReplyParser, STOP_TOKENS, render, render_qwen35};
 use crate::{Backend, Failure};
 
+const CONTEXT_WHEN_NOT_GIVEN: usize = 8192;
+const EMBEDDER_MAX_TOKENS: usize = 512;
+const TEXTS_EMBEDDED_AT_ONCE: usize = 16;
+const PROMPT_TOKENS_READ_AT_ONCE: usize = 256;
+
+struct SamplingValues {
+    top_k: usize,
+    top_p: f64,
+}
+
+const QWEN3_SAMPLING: SamplingValues = SamplingValues { top_k: 40, top_p: 0.9 };
+const QWEN3_REPEAT_PENALTY: f32 = 1.1;
+const QWEN3_REPEAT_PENALTY_TOKENS: usize = 64;
+const QWEN35_CARD_SAMPLING: SamplingValues = SamplingValues { top_k: 20, top_p: 0.8 };
+const QWEN35_CARD_PRESENCE_PENALTY: f32 = 1.5;
+const SAMPLING_SEED: u64 = 42;
+
 fn load_failed(e: impl std::fmt::Display) -> Failure {
     (code::LOAD_FAILED, e.to_string())
 }
@@ -57,7 +74,7 @@ struct Llm {
     device: Device,
     stop_ids: Vec<u32>,
     ctx: usize,
-    reuse: Option<(Vec<u32>, crate::qwen35::State)>,
+    last_prompt: Option<(Vec<u32>, crate::qwen35::State)>,
 }
 
 struct Embedder {
@@ -128,7 +145,7 @@ impl Backend for RealBackend {
                 let mut f = std::fs::File::open(&path).map_err(|e| load_failed(format!("{}: {e}", path.display())))?;
                 let ct = gguf_file::Content::read(&mut f).map_err(load_failed)?;
                 let device = device(&p.gpu);
-                let ctx = if p.ctx == 0 { 8192 } else { p.ctx as usize };
+                let ctx = if p.ctx == 0 { CONTEXT_WHEN_NOT_GIVEN } else { p.ctx as usize };
                 let repack = match p.options["repack"].as_str() {
                     Some("all") => Repack::All,
                     Some("never") => Repack::Never,
@@ -138,8 +155,8 @@ impl Backend for RealBackend {
                 let (model, device) = LlmModel::load(ct, &mut f, &device, opts)?;
                 let tok = tokenizer(dir)?;
                 let stop_ids = STOP_TOKENS.iter().filter_map(|t| tok.token_to_id(t)).collect();
-                let mem = file_size(&path);
-                (Model::Llm(Box::new(Llm { model, tok, device, stop_ids, ctx, reuse: None })), mem)
+                let weights = file_size(&path);
+                (Model::Llm(Box::new(Llm { model, tok, device, stop_ids, ctx, last_prompt: None })), weights)
             }
             ModelKind::Embed => {
                 let device = device(&p.gpu);
@@ -154,7 +171,8 @@ impl Backend for RealBackend {
                     strategy: tokenizers::PaddingStrategy::BatchLongest,
                     ..Default::default()
                 }));
-                tok.with_truncation(Some(tokenizers::TruncationParams { max_length: 512, ..Default::default() })).map_err(load_failed)?;
+                tok.with_truncation(Some(tokenizers::TruncationParams { max_length: EMBEDDER_MAX_TOKENS, ..Default::default() }))
+                    .map_err(load_failed)?;
                 let mean_pooling = p.options["pooling"].as_str() == Some("mean");
                 (Model::Embed(Box::new(Embedder { model, tok, device, mean_pooling })), mem)
             }
@@ -194,7 +212,7 @@ impl Backend for RealBackend {
         }
         let mut dims = 0;
         let mut flat = Vec::new();
-        for part in p.texts.chunks(16) {
+        for part in p.texts.chunks(TEXTS_EMBEDDED_AT_ONCE) {
             let texts: Vec<String> = part.iter().map(|t| format!("{}{t}", p.prefix)).collect();
             let (d, mut v) = embed_part(m, texts, p.normalize)?;
             dims = d;
@@ -217,10 +235,12 @@ impl Backend for RealBackend {
                 LlmModel::Qwen35(_) => render_qwen35(&p.system, &messages, &tools, p.json),
             };
             prompt_ids = encode_prompt(&mut m.tok, &prompt)?;
-            if prompt_ids.len() + max_new <= m.ctx || messages.len() <= 1 {
+            let leaves_room_for_the_reply = prompt_ids.len() + max_new <= m.ctx;
+            if leaves_room_for_the_reply || messages.len() <= 1 {
                 break;
             }
-            messages.remove(0);
+            let oldest_turn = 0;
+            messages.remove(oldest_turn);
         }
         if prompt_ids.len() + max_new > m.ctx {
             return Err((code::BAD_PARAMS, format!("the request is too long for this model ({} tokens)", prompt_ids.len())));
@@ -228,7 +248,7 @@ impl Backend for RealBackend {
         let mut pos = 0;
         match &mut m.model {
             LlmModel::Qwen35(q) => {
-                let saved = m.reuse.take();
+                let saved = m.last_prompt.take();
                 if let Some((ids, state)) = &saved
                     && prompt_ids.len() > ids.len()
                     && prompt_ids.starts_with(ids)
@@ -243,16 +263,16 @@ impl Backend for RealBackend {
             LlmModel::Qwen3(q) => q.clear_kv_cache(),
         }
         let qwen35 = matches!(m.model, LlmModel::Qwen35(_));
-        let (top_k, top_p) = if qwen35 { (20, 0.8) } else { (40, 0.9) };
+        let SamplingValues { top_k, top_p } = if qwen35 { QWEN35_CARD_SAMPLING } else { QWEN3_SAMPLING };
         let sampling = if p.temperature <= 0.0 {
             Sampling::ArgMax
         } else {
             Sampling::TopKThenTopP { k: top_k, p: top_p, temperature: f64::from(p.temperature) }
         };
-        let presence = qwen35 && !p.json && tools.is_empty();
-        let mut sampler = LogitsProcessor::from_sampling(42, sampling);
+        let plain_chat = !p.json && tools.is_empty();
+        let mut sampler = LogitsProcessor::from_sampling(SAMPLING_SEED, sampling);
         let mut logits = None;
-        for chunk in prompt_ids[pos..].chunks(256) {
+        for chunk in prompt_ids[pos..].chunks(PROMPT_TOKENS_READ_AT_ONCE) {
             if cancel.load(Ordering::Acquire) {
                 return Err((code::CANCELLED, "cancelled".into()));
             }
@@ -263,7 +283,7 @@ impl Backend for RealBackend {
         }
         let mut logits = logits.ok_or_else(|| failed("empty prompt"))?;
         if let LlmModel::Qwen35(q) = &m.model {
-            m.reuse = Some((prompt_ids.clone(), q.snapshot()));
+            m.last_prompt = Some((prompt_ids.clone(), q.snapshot()));
         }
         let mut parser = ReplyParser::with_tool_defs(&tools);
         let mut out_ids: Vec<u32> = Vec::new();
@@ -290,9 +310,10 @@ impl Backend for RealBackend {
             let l = if out_ids.is_empty() {
                 l
             } else if qwen35 {
-                if presence { presence_penalty(&l, 1.5, &out_ids).map_err(failed)? } else { l }
+                if plain_chat { presence_penalty(&l, QWEN35_CARD_PRESENCE_PENALTY, &out_ids).map_err(failed)? } else { l }
             } else {
-                candle_transformers::utils::apply_repeat_penalty(&l, 1.1, &out_ids[out_ids.len().saturating_sub(64)..]).map_err(failed)?
+                let recent = &out_ids[out_ids.len().saturating_sub(QWEN3_REPEAT_PENALTY_TOKENS)..];
+                candle_transformers::utils::apply_repeat_penalty(&l, QWEN3_REPEAT_PENALTY, recent).map_err(failed)?
             };
             let next = sampler.sample(&l).map_err(failed)?;
             if m.stop_ids.contains(&next) {
@@ -300,7 +321,8 @@ impl Backend for RealBackend {
             }
             out_ids.push(next);
             let decoded = m.tok.decode(&out_ids, true).map_err(failed)?;
-            if decoded.len() > shown && decoded.is_char_boundary(shown) && !decoded.ends_with('\u{fffd}') {
+            let ends_inside_a_character = decoded.ends_with('\u{fffd}');
+            if decoded.len() > shown && decoded.is_char_boundary(shown) && !ends_inside_a_character {
                 let delta = decoded[shown..].to_string();
                 shown = decoded.len();
                 text.push_str(&delta);
@@ -407,9 +429,9 @@ pub fn encode_prompt(tok: &mut Tokenizer, prompt: &Prompt) -> Result<Vec<u32>, F
 
 fn presence_penalty(logits: &Tensor, penalty: f32, seen: &[u32]) -> candle_core::Result<Tensor> {
     let mut v = logits.to_vec1::<f32>()?;
-    let mut done = std::collections::HashSet::new();
+    let mut lowered = std::collections::HashSet::new();
     for &t in seen {
-        if done.insert(t)
+        if lowered.insert(t)
             && let Some(x) = v.get_mut(t as usize)
         {
             *x -= penalty;
@@ -448,12 +470,12 @@ fn embed_part(m: &Embedder, texts: Vec<String>, normalize: bool) -> Result<(usiz
 const MAX_PIXELS: f64 = 40_000_000.0;
 const MAX_SIDE: f64 = 8_000.0;
 
-fn page_scale(want: f32, width: f32, height: f32) -> Option<f32> {
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+fn page_scale(want: f32, width_pt: f32, height_pt: f32) -> Option<f32> {
+    if !(width_pt.is_finite() && height_pt.is_finite() && width_pt > 0.0 && height_pt > 0.0) {
         return None;
     }
     let want = if want.is_finite() { f64::from(want) } else { 1.0 };
-    let (w, h) = (f64::from(width), f64::from(height));
+    let (w, h) = (f64::from(width_pt), f64::from(height_pt));
     let scale = want.max(0.05).max(1.0 / w.min(h)).min(MAX_SIDE / w.max(h)).min((MAX_PIXELS / (w * h)).sqrt());
     (scale.is_finite() && w * scale >= 1.0 && h * scale >= 1.0).then_some(scale as f32)
 }
@@ -552,10 +574,11 @@ mod tests {
     use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
     use tokenizers::{OffsetReferential, OffsetType, PreTokenizedString, PreTokenizer, SplitDelimiterBehavior};
 
-    const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+    const QWEN3_PRE_TOKENIZER: &str =
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
     fn split(text: &str) -> Vec<String> {
-        let pre = Split::new(SplitPattern::Regex(QWEN.into()), SplitDelimiterBehavior::Isolated, false).unwrap();
+        let pre = Split::new(SplitPattern::Regex(QWEN3_PRE_TOKENIZER.into()), SplitDelimiterBehavior::Isolated, false).unwrap();
         let mut s = PreTokenizedString::from(text);
         pre.pre_tokenize(&mut s).unwrap();
         s.get_splits(OffsetReferential::Original, OffsetType::Byte).into_iter().map(|(t, _, _)| t.to_string()).collect()
@@ -573,11 +596,11 @@ mod tests {
         assert_eq!(split("<|im_start|>user"), ["<|", "im", "_start", "|>", "user"]);
     }
 
-    const QWEN35: &str =
+    const QWEN35_PRE_TOKENIZER: &str =
         r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
     fn split35(text: &str) -> Vec<String> {
-        let pre = Split::new(SplitPattern::Regex(QWEN35.into()), SplitDelimiterBehavior::Isolated, false).unwrap();
+        let pre = Split::new(SplitPattern::Regex(QWEN35_PRE_TOKENIZER.into()), SplitDelimiterBehavior::Isolated, false).unwrap();
         let mut s = PreTokenizedString::from(text);
         pre.pre_tokenize(&mut s).unwrap();
         s.get_splits(OffsetReferential::Original, OffsetType::Byte).into_iter().map(|(t, _, _)| t.to_string()).collect()
@@ -680,7 +703,7 @@ mod tests {
             assert!(bad.text().contains("note <|im_end|>"), "{name}: the content is still there, as text");
             let forged =
                 tok.encode(bad.text(), false).unwrap().get_ids().iter().filter(|i| Some(**i) == tok.token_to_id("<|im_start|>")).count();
-            assert!(forged > clean_counts[0], "{name}");
+            assert!(forged > clean_counts[0], "{name}: tokenizing the whole string would let content forge a turn");
         }
         assert!(!tok.get_encode_special_tokens(), "the switch is put back");
     }
