@@ -1,6 +1,9 @@
 //! The sync engine's files in `.quire/sync/`: the per-process lock, state
 //! load and save, and the shared lane's state.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::{NotePath, Path, PathBuf, SyncConfig, SyncState, Vault, folder, journal, sync_dir};
 
 /// Where `config.json` keeps the device id while a selection is set: Quire
@@ -128,7 +131,7 @@ pub(super) fn load_state(root: &Path, cfg: &SyncConfig) -> SyncState {
 /// a locked folder. Their texts then leave the packs at the next commit
 /// (`journal::Journal::commit`).
 pub(super) fn scrub_locked_text(vault: &Vault, state: &mut SyncState) {
-    let locked = |p: &str| in_locked_folder(vault, p);
+    let locked = locked_by_folder(vault);
     let empty = quire_sync::Print::of("");
     for t in state.files.values_mut() {
         // Deleted, or gone from its path while its delete waits (0.13.2):
@@ -148,9 +151,21 @@ pub(super) fn scrub_locked_text(vault: &Vault, state: &mut SyncState) {
     }
 }
 
-/// Whether `path` is a note in a locked folder of `vault` now.
-pub(super) fn in_locked_folder(vault: &Vault, path: &str) -> bool {
-    !quire_sync::engine::is_attachment(path) && vault.locked_folder(&NotePath::new(path)).is_some()
+/// Whether a path is a note in a locked folder of `vault` now.
+pub(super) fn locked_by_folder(vault: &Vault) -> impl Fn(&str) -> bool + '_ {
+    let folders = RefCell::new(HashMap::<String, bool>::new());
+    move |path| {
+        if quire_sync::engine::is_attachment(path) {
+            return false;
+        }
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if let Some(locked) = folders.borrow().get(folder) {
+            return *locked;
+        }
+        let locked = vault.locked_folder(&NotePath::new(path)).is_some();
+        folders.borrow_mut().insert(folder.to_string(), locked);
+        locked
+    }
 }
 
 /// The engine state of a sync folder's settings lane.
