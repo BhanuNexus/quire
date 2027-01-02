@@ -1,7 +1,7 @@
 use super::{
     ALREADY_SYNCING, Arc, AtomicBool, AtomicU64, Duration, FolderTransport, HttpTransport, Instant, Link, LockError, Msg, Ordering, Path,
     PathBuf, Receiver, RemoteTransport, Report, Sender, Session, SpaceId, SyncConfig, SyncEvent, SyncLock, SyncStatus, Vault, VaultKey,
-    folder, lock_sync, read_key, secrets, sync_dir, token_name,
+    lock_sync, read_key, secrets, sync_dir, token_name,
 };
 use quire_base::dates;
 
@@ -97,15 +97,13 @@ impl OtherDevices {
         });
     }
 
-    fn watch_folder(self, notes: Box<FolderTransport>, cfg: &SyncConfig) {
-        let settings = cfg.folder.as_ref().map(|dir| FolderTransport::lane(dir, &cfg.space, cfg.device.clone(), None, folder::SHARED_LANE));
+    fn watch_folder(self, folder: Box<FolderTransport>) {
         spawn("quire-sync-poll", move || {
-            let fingerprint = || notes.fingerprint() ^ settings.as_ref().map_or(0, |lane| lane.fingerprint().rotate_left(1));
-            let mut last = fingerprint();
+            let mut last = folder.fingerprint();
             self.changed_something();
             while !self.stopped() {
                 std::thread::sleep(FOLDER_POLL);
-                let now = fingerprint();
+                let now = folder.fingerprint();
                 if now != last {
                     last = now;
                     self.changed_something();
@@ -175,10 +173,6 @@ impl SyncLoop {
     }
 
     fn run(&self, mut session: Session, poll: Duration) {
-        if let Some(notice) = session.too_old() {
-            self.say(SyncStatus::Error(notice));
-            return;
-        }
         let mut wait = Duration::ZERO;
         loop {
             match self.msgs.recv_timeout(wait) {
@@ -229,7 +223,7 @@ impl SyncWorker {
             Err(_) => {}
             Ok(Link::Remote(storage)) => watcher.watch_storage(storage, if poll > APP_POLL { poll } else { REMOTE_POLL }),
             Ok(Link::Server(server)) => watcher.watch_server(server, cfg.server.clone(), cfg.space.clone(), Arc::clone(&pulled_to)),
-            Ok(Link::Folder(folder)) => watcher.watch_folder(folder, &cfg),
+            Ok(Link::Folder(folder)) => watcher.watch_folder(folder),
         }
 
         let sync_loop = SyncLoop { msgs, events, stop: Arc::clone(&stop), pulled_to };
@@ -275,7 +269,7 @@ impl SyncWorker {
 }
 
 pub(super) fn open_parts(root: &Path) -> Result<(Vault, SyncConfig, String, VaultKey), String> {
-    let cfg = SyncConfig::load(root).ok_or("Sync isn't set up for this vault. Run `quire-cli sync join` first.")?;
+    let cfg = SyncConfig::required(root)?;
     let vault = crate::secure_state::open_vault(root)?;
     let store = secrets::store();
     let token = if cfg.folder.is_some() { Some(String::new()) } else { store.get(&token_name(&cfg.space)) };
@@ -312,9 +306,6 @@ fn sync_pass_at(root: &Path, verify: bool, progress: &mut dyn FnMut(usize, usize
     })?;
     let mut session = Session::new(root.to_path_buf(), vault, cfg, &token, key, lock)?;
     session.verify = verify;
-    if let Some(notice) = session.too_old() {
-        return Err(notice);
-    }
     let mut all = Report::default();
     let mut sent = 0;
     loop {

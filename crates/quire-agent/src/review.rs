@@ -297,8 +297,7 @@ pub struct DecidedContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
+    pub device: String,
     #[serde(flatten)]
     pub other: crate::actor::Other,
 }
@@ -312,7 +311,7 @@ pub fn context_of(lines: &[&str], range: &Range<u32>) -> (Option<String>, Option
 }
 
 impl DecidedContent {
-    pub fn of(h: &Hunk, current: &str, action: HunkAction, at: i64, device: Option<&str>) -> Self {
+    pub fn of(h: &Hunk, current: &str, action: HunkAction, at: i64, device: &str) -> Self {
         let (before, after) = context_of(&split_lines(current), &h.range_in_current);
         Self {
             action,
@@ -321,7 +320,7 @@ impl DecidedContent {
             before,
             after,
             at,
-            device: device.map(str::to_string),
+            device: device.to_string(),
             other: crate::actor::Other::new(),
         }
     }
@@ -390,8 +389,7 @@ impl DecidedContent {
 }
 
 pub fn visible(current: &str, hunks: Vec<Hunk>, decisions: &[HunkDecision], decided: &[DecidedContent], here: &str) -> Vec<Hunk> {
-    let relevant: Vec<&DecidedContent> =
-        decided.iter().filter(|d| d.action == HunkAction::Rejected || d.device.as_deref().is_some_and(|dev| dev != here)).collect();
+    let relevant: Vec<&DecidedContent> = decided.iter().filter(|d| d.action == HunkAction::Rejected || d.device != here).collect();
     if decisions.is_empty() && relevant.is_empty() {
         return hunks;
     }
@@ -630,7 +628,7 @@ mod tests {
     }
 
     fn rejected(h: &Hunk, current: &str) -> DecidedContent {
-        DecidedContent::of(h, current, HunkAction::Rejected, 1, Some("d_desk"))
+        DecidedContent::of(h, current, HunkAction::Rejected, 1, "d_desk")
     }
 
     fn reword(r: &mut Rng, line: &str) -> String {
@@ -700,7 +698,7 @@ mod tests {
         assert_eq!(visible(base, hunks(&p(), base, base, right), &[], std::slice::from_ref(&rec), "d_desk").len(), 1);
         let again = "# Trip\nTHE FLIGHT  leaves on March 14, 2026 at 09:40\nPack light.\n";
         assert_eq!(visible(base, hunks(&p(), base, base, again), &[], std::slice::from_ref(&rec), "d_desk"), []);
-        let accepted_elsewhere = DecidedContent { action: HunkAction::Accepted, device: Some("d_server".into()), ..rec };
+        let accepted_elsewhere = DecidedContent { action: HunkAction::Accepted, device: "d_server".into(), ..rec };
         assert_eq!(visible(base, hunks(&p(), base, base, right), &[], &[accepted_elsewhere], "d_desk").len(), 1);
     }
 

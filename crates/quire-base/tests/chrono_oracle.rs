@@ -406,7 +406,7 @@ const RECURRENCE_END: &str = "%Y%m%d";
 const TASK_DATE: &str = "%Y-%m-%d";
 
 #[test]
-fn persisted_formats_match_the_0_13_call_sites() {
+fn persisted_formats_match_chrono() {
     let instants_ms: [i64; 7] = [0, -1_500, 1_793_577_600_000, 1_793_577_600_999, 1_767_225_599_250, 951_782_400_000, 4_102_444_799_999];
     let offsets = [0, 3600, -14_400, 19_800, 50_400];
     for ms in instants_ms {

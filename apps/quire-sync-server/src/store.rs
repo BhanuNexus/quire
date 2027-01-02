@@ -20,6 +20,12 @@ pub enum StoreError {
     BadParent,
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
+    #[error(
+        "this file isn't a database this sync server can read. Nothing in it was changed. Start with a new database file, then set sync up again on every device; the notes on the devices stay as they are"
+    )]
+    UnknownDatabase,
+    #[error("this database was written by a newer sync server; update this one")]
+    NewerDatabase,
     #[error("another device changed the vault's key at the same moment; try again")]
     KeyConflict,
     #[error("this revision is sealed with the vault's old key; take the new key first")]
@@ -45,16 +51,21 @@ impl std::fmt::Debug for Store {
     }
 }
 
-const SCHEMA: &str = "
+const DATABASE_FORMAT: i64 = 1;
+
+const CONNECTION: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS spaces (
+";
+
+const SCHEMA: &str = "
+CREATE TABLE spaces (
     id          TEXT PRIMARY KEY,
     wrapped_key TEXT NOT NULL,
     created     INTEGER NOT NULL DEFAULT (unixepoch())
 );
-CREATE TABLE IF NOT EXISTS revisions (
+CREATE TABLE revisions (
     space   TEXT NOT NULL REFERENCES spaces(id),
     seq     INTEGER NOT NULL,
     file    TEXT NOT NULL,
@@ -62,21 +73,18 @@ CREATE TABLE IF NOT EXISTS revisions (
     parents TEXT NOT NULL,
     device  TEXT NOT NULL,
     sealed  BLOB NOT NULL,
+    chain   TEXT NOT NULL,
     created INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (space, seq)
 );
-CREATE TABLE IF NOT EXISTS heads (
+CREATE TABLE heads (
     space TEXT NOT NULL REFERENCES spaces(id),
     file  TEXT NOT NULL,
     seq   INTEGER NOT NULL,
     PRIMARY KEY (space, file)
 );
-CREATE INDEX IF NOT EXISTS revisions_by_file ON revisions (space, file, seq);
-CREATE TABLE IF NOT EXISTS space_settings (
-    space        TEXT PRIMARY KEY REFERENCES spaces(id),
-    min_protocol INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS devices (
+CREATE INDEX revisions_by_file ON revisions (space, file, seq);
+CREATE TABLE devices (
     space      TEXT NOT NULL REFERENCES spaces(id),
     device     TEXT NOT NULL,
     token_hash BLOB NOT NULL UNIQUE,
@@ -86,7 +94,7 @@ CREATE TABLE IF NOT EXISTS devices (
     enrolled   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space, device)
 );
-CREATE TABLE IF NOT EXISTS key_records (
+CREATE TABLE key_records (
     space  TEXT NOT NULL REFERENCES spaces(id),
     epoch  INTEGER NOT NULL,
     record TEXT NOT NULL,
@@ -126,7 +134,7 @@ pub fn token_hash(token: &str) -> Vec<u8> {
 }
 
 fn sealed_before(rev: &Revision, key_epoch: i64) -> bool {
-    i64::from(quire_sync::crypto::sealed_epoch(&rev.sealed).unwrap_or(0)) < key_epoch
+    quire_sync::crypto::sealed_epoch(&rev.sealed).map_or(true, |epoch| i64::from(epoch) < key_epoch)
 }
 
 type Row = (u64, String, String, String, String, Vec<u8>, String);
@@ -145,41 +153,30 @@ fn to_revision(t: Row) -> Result<Revision, StoreError> {
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let db = Connection::open(path)?;
-        Self::migrate(&db)?;
-        Ok(Self { db: Mutex::new(db) })
+        Self::set_up(db)
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
         let db = Connection::open_in_memory()?;
-        Self::migrate(&db)?;
+        Self::set_up(db)
+    }
+
+    fn set_up(mut db: Connection) -> Result<Self, StoreError> {
+        let format: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let is_new = db.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))? == 0;
+        match format.cmp(&DATABASE_FORMAT) {
+            std::cmp::Ordering::Less if !is_new => return Err(StoreError::UnknownDatabase),
+            std::cmp::Ordering::Greater => return Err(StoreError::NewerDatabase),
+            _ => {}
+        }
+        db.execute_batch(CONNECTION)?;
+        if is_new {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", DATABASE_FORMAT)?;
+            tx.commit()?;
+        }
         Ok(Self { db: Mutex::new(db) })
-    }
-
-    fn migrate(db: &Connection) -> Result<(), StoreError> {
-        db.execute_batch(SCHEMA)?;
-        Self::add_chain_to_revisions_from_before_0_13(db)?;
-        Self::add_enrolled_to_devices_of_early_0_13(db)
-    }
-
-    fn add_chain_to_revisions_from_before_0_13(db: &Connection) -> Result<(), StoreError> {
-        let has_chain: bool =
-            db.query_row("SELECT COUNT(*) FROM pragma_table_info('revisions') WHERE name = 'chain'", [], |r| r.get::<_, i64>(0))? > 0;
-        if !has_chain {
-            db.execute_batch("ALTER TABLE revisions ADD COLUMN chain TEXT NOT NULL DEFAULT '[]'")?;
-        }
-        Ok(())
-    }
-
-    fn add_enrolled_to_devices_of_early_0_13(db: &Connection) -> Result<(), StoreError> {
-        let has_enrolled: bool =
-            db.query_row("SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'enrolled'", [], |r| r.get::<_, i64>(0))? > 0;
-        if !has_enrolled {
-            db.execute_batch(
-                "ALTER TABLE devices ADD COLUMN enrolled INTEGER NOT NULL DEFAULT 0;
-                 UPDATE devices SET enrolled = 1 WHERE record IS NULL AND removed IS NULL;",
-            )?;
-        }
-        Ok(())
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -212,12 +209,6 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |r| Ok((SpaceId(r.get(0)?), r.get(1)?, r.get::<_, i64>(2)?.cast_unsigned())))?;
         rows.collect::<Result<_, _>>().map_err(StoreError::from)
-    }
-
-    pub fn set_wrapped_key(&self, space: &SpaceId, key: &WrappedKey) -> Result<(), StoreError> {
-        let json = serde_json::to_string(key).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let n = self.db().execute("UPDATE spaces SET wrapped_key = ?2 WHERE id = ?1", params![space.0, json])?;
-        if n == 0 { Err(StoreError::NoSpace) } else { Ok(()) }
     }
 
     fn require_space(db: &Connection, space: &SpaceId) -> Result<(), StoreError> {
@@ -264,25 +255,6 @@ impl Store {
         }
         out.reverse();
         Ok(out)
-    }
-
-    pub fn min_protocol(&self, space: &SpaceId) -> Result<u32, StoreError> {
-        let db = self.db();
-        let v: Option<i64> =
-            db.query_row("SELECT min_protocol FROM space_settings WHERE space = ?1", params![space.0], |r| r.get(0)).optional()?;
-        Ok(v.map_or(1, |n| u32::try_from(n).unwrap_or(1)))
-    }
-
-    pub fn raise_min_protocol(&self, space: &SpaceId, min: u32) -> Result<u32, StoreError> {
-        let db = self.db();
-        Self::require_space(&db, space)?;
-        db.execute(
-            "INSERT INTO space_settings (space, min_protocol) VALUES (?1, ?2)
-             ON CONFLICT(space) DO UPDATE SET min_protocol = max(min_protocol, excluded.min_protocol)",
-            params![space.0, i64::from(min)],
-        )?;
-        let v: i64 = db.query_row("SELECT min_protocol FROM space_settings WHERE space = ?1", params![space.0], |r| r.get(0))?;
-        Ok(u32::try_from(v).unwrap_or(1))
     }
 
     pub fn latest(&self, space: &SpaceId) -> Result<u64, StoreError> {

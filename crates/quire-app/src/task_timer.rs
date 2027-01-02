@@ -56,7 +56,7 @@ pub fn save_running(path: &Path, r: Option<&Running>) -> std::io::Result<()> {
                 std::fs::create_dir_all(dir)?;
             }
             let json = serde_json::to_string_pretty(r).map_err(std::io::Error::other)?;
-            crate::atomic::write(path, json.as_bytes(), false)
+            quire_base::fs::write_atomic(path, json.as_bytes(), quire_base::fs::Options::STATE)
         }
         None => match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),

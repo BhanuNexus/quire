@@ -12,7 +12,6 @@ publish.workspace = true
 default = ["typeset"]
 typeset = ["dep:quire-typeset", "quire-pdf/render"]
 weak-kdf = ["quire-vault/weak-kdf"]
-bench-hooks = []
 
 [dependencies]
 url = "2.5"

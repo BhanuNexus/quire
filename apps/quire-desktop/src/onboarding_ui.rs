@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use egui::{RichText, Stroke};
-use quire_app::ai::{catalog, installed};
-use quire_app::onboarding::{DeviceChoice, LlmSize};
-use quire_app::{Command, Workspace};
+use quire_app::Workspace;
+use quire_app::ai::catalog;
 
 use crate::design::access::Access;
-use crate::design::parts::close_button;
-use crate::design::tokens::{font, inset, radius, space, stroke};
+use crate::design::tokens::{font, space, stroke};
 use crate::overlays::{Overlay, OverlayResult, OverlayView};
-use crate::panels::PanelOut;
-use crate::registry::FeatureUi;
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,22 +18,18 @@ enum Choice {
 }
 
 pub(crate) struct OnboardingOverlay {
-    step: u8,
     choice: Option<Choice>,
-    device: DeviceChoice,
     decided: bool,
 }
 
 impl OnboardingOverlay {
     pub(crate) fn make(_ws: &mut Workspace) -> Box<dyn OverlayView> {
-        Box::new(Self { step: 1, choice: None, device: DeviceChoice::default(), decided: false })
+        Box::new(Self { choice: None, decided: false })
     }
 
     #[cfg(test)]
-    pub(crate) fn sample(step: u8) -> Self {
-        let device =
-            if step == 2 { DeviceChoice { embeddings: true, llm: true, ..DeviceChoice::default() } } else { DeviceChoice::default() };
-        Self { step, choice: Some(Choice::Device), device, decided: false }
+    pub(crate) fn sample() -> Self {
+        Self { choice: Some(Choice::Device), decided: false }
     }
 }
 
@@ -71,18 +63,7 @@ pub(crate) fn size_text(id: &str) -> String {
     if exact { s } else { format!("about {s}") }
 }
 
-fn option_text(id: &str, more: &str) -> String {
-    let mut t = size_text(id);
-    if !more.is_empty() {
-        t = format!("{t} · {more}");
-    }
-    if catalog().get(id).is_none_or(|e| !e.is_pinned() && !installed(e)) {
-        t.push_str(" · not available in this build");
-    }
-    t
-}
-
-fn card(ui: &mut egui::Ui, pal: &Palette, selected: bool, w: f32, h: f32, title: &str, badge: Option<&str>, body: &str) -> bool {
+fn card(ui: &mut egui::Ui, pal: &Palette, selected: bool, w: f32, h: f32, title: &str, body: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let fill = if selected {
         pal.active_bg
@@ -96,10 +77,6 @@ fn card(ui: &mut egui::Ui, pal: &Palette, selected: bool, w: f32, h: f32, title:
     let inner = rect.shrink2(egui::vec2(16.0, 14.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     child.label(RichText::new(title).size(font::LEAD).strong().color(pal.strong));
-    if let Some(b) = badge {
-        child.add_space(space::HAIR);
-        child.horizontal(|ui| crate::ai_settings_ui::experimental_label(ui, pal, b));
-    }
     child.add_space(space::SNUG);
     child.add(egui::Label::new(RichText::new(body).size(font::BODY).color(pal.text)).wrap());
     if resp.hovered() {
@@ -120,11 +97,7 @@ impl OverlayView for OnboardingOverlay {
             let w = 700.0_f32.min(ctx.content_rect().width() - 48.0);
             ui.set_width(w);
             ui.set_max_width(w);
-            if self.step == 1 {
-                self.step_one(ui, ws, pal, w, &mut res);
-            } else {
-                self.step_two(ui, ws, pal, &mut res);
-            }
+            self.ask(ui, ws, pal, w, &mut res);
         });
         res
     }
@@ -132,28 +105,26 @@ impl OverlayView for OnboardingOverlay {
     fn closed(&mut self, ws: &mut Workspace) {
         if !self.decided && !ws.settings.onboarding.ai_done {
             ws.settings.onboarding.ai_done = true;
-            ws.settings.onboarding.upgrade_card_done = true;
             ws.save_settings();
         }
     }
 }
 
 impl OnboardingOverlay {
-    fn step_one(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, w: f32, res: &mut OverlayResult) {
+    fn ask(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, w: f32, res: &mut OverlayResult) {
         ui.label(RichText::new("Would you like AI in Quire?").size(font::HEADING).strong().color(pal.strong));
         ui.add_space(space::HAIR);
         ui.label(RichText::new("Pick one. You can change it any time in Settings → AI.").color(pal.muted));
         ui.add_space(space::LOOSE);
         let narrow = w < 560.0;
         let cards = vec![
-            (Choice::Off, "No AI", None, OFF_BODY),
-            (Choice::Provider, "Use a provider", None, PROVIDER_BODY),
-            (Choice::Device, "On this computer", None::<&str>, DEVICE_BODY),
+            (Choice::Off, "No AI", OFF_BODY),
+            (Choice::Provider, "Use a provider", PROVIDER_BODY),
+            (Choice::Device, "On this computer", DEVICE_BODY),
         ];
         if narrow {
-            for (c, t, badge, b) in cards {
-                let h = if badge.is_some() { 112.0 } else { 92.0 };
-                if card(ui, pal, self.choice == Some(c), w, h, t, badge, b) {
+            for (c, t, b) in cards {
+                if card(ui, pal, self.choice == Some(c), w, 92.0, t, b) {
                     self.choice = Some(c);
                 }
                 ui.add_space(space::BASE);
@@ -164,8 +135,8 @@ impl OnboardingOverlay {
             let h = 150.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::ROOMY;
-                for (c, t, badge, b) in cards {
-                    if card(ui, pal, self.choice == Some(c), cw, h, t, badge, b) {
+                for (c, t, b) in cards {
+                    if card(ui, pal, self.choice == Some(c), cw, h, t, b) {
                         self.choice = Some(c);
                     }
                 }
@@ -209,147 +180,4 @@ impl OnboardingOverlay {
             });
         });
     }
-
-    fn step_two(&mut self, ui: &mut egui::Ui, ws: &mut Workspace, pal: &Palette, res: &mut OverlayResult) {
-        ui.label(RichText::new("What should run on this computer?").size(font::HEADING).strong().color(pal.strong));
-        ui.add_space(space::HAIR);
-        ui.label(RichText::new("Each model downloads once and then works offline. Your notes stay on this computer.").color(pal.muted));
-        ui.add_space(space::ROOMY);
-        let d = &mut self.device;
-        let list_h = (ui.ctx().content_rect().height() - 330.0).max(120.0);
-        egui::ScrollArea::vertical().id_salt("quire-onboarding-capabilities").max_height(list_h).auto_shrink([false, true]).show(
-            ui,
-            |ui| {
-                capability(ui, pal, &mut d.embeddings, "Meaning search", "Better “find by meaning” and related notes. Light.", |ui| {
-                    ui.radio_value(&mut d.multilingual, false, format!("English · {}", option_text("bge-small-en-v1.5", "")));
-                    ui.radio_value(&mut d.multilingual, true, format!("Many languages · {}", option_text("multilingual-e5-small", "")));
-                });
-                capability(ui, pal, &mut d.llm, "Writing and agent", "Summaries, tags, the agent panel and claim checks.", |ui| {
-                    for (size, name) in [(LlmSize::Small, "Small"), (LlmSize::Balanced, "Balanced"), (LlmSize::Better, "Better")] {
-                        ui.radio_value(&mut d.llm_size, size, format!("{name} · {}", option_text(size.id(), &ram_text(size.id()))));
-                    }
-                });
-                capability(
-                    ui,
-                    pal,
-                    &mut d.ocr,
-                    "Read text in images and scanned PDFs",
-                    "Makes their text searchable. Latin script only.",
-                    |ui| {
-                        ui.label(RichText::new(option_text("ocrs", "")).color(pal.muted));
-                    },
-                );
-            },
-        );
-        ui.add_space(space::SNUG);
-        let models = d.models();
-        let engine_needed = !models.is_empty() && !ws.engine_readiness().is_ready();
-        let mut total: u64 = models.iter().map(|id| size_of(id).0).sum();
-        if engine_needed {
-            total += size_of("engine").0;
-        }
-        let exact = models.iter().all(|id| size_of(id).1) && (!engine_needed || size_of("engine").1);
-        let total_s = quire_app::ai::human_size(total);
-        let engine_s = if engine_needed {
-            format!(" including the {} engine", size_text("engine").trim_start_matches("about "))
-        } else {
-            String::new()
-        };
-        ui.label(
-            RichText::new(if models.is_empty() {
-                "Tick what you want. You can change this any time in Settings → AI.".to_string()
-            } else {
-                format!("Total: {}{total_s}{engine_s} · You can change this any time in Settings → AI", if exact { "" } else { "about " })
-            })
-            .color(pal.text),
-        );
-        let all_available = models.iter().all(|id| catalog().get(id).is_some_and(|e| e.is_pinned() || installed(e)));
-        let can_download = !models.is_empty()
-            && all_available
-            && (!engine_needed || catalog().get("engine").is_some_and(quire_ai::catalog::CatalogEntry::is_pinned));
-        if !models.is_empty() && !can_download {
-            ui.label(
-                RichText::new("This version of Quire can't download these models. Your choices are saved; you can install the files with “Install from file…” in Settings → AI.")
-                    .size(font::SMALL)
-                    .color(pal.warn),
-            );
-        }
-        ui.label(RichText::new("Models download from Hugging Face, and the engine from Quire's releases on GitHub. Each file is checked against the hash built into Quire.").size(font::CAPTION).color(pal.muted));
-        ui.add_space(space::BASE);
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Back").clicked() {
-                self.step = 1;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dl = ui.add_enabled(can_download, egui::Button::new(RichText::new("Download now").strong()));
-                if dl.clicked() {
-                    ws.onboarding_device(self.device, true);
-                    self.decided = true;
-                    res.close = true;
-                }
-                if ui
-                    .add_enabled(!models.is_empty(), egui::Button::new("Later"))
-                    .on_hover_text("Save these choices; start the downloads from Settings → AI")
-                    .clicked()
-                {
-                    ws.onboarding_device(self.device, false);
-                    self.decided = true;
-                    res.close = true;
-                }
-            });
-        });
-    }
-}
-
-fn capability(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, title: &str, what: &str, options: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE
-        .fill(pal.bg)
-        .stroke(Stroke::new(stroke::HAIRLINE, if *on { pal.accent } else { pal.border }))
-        .corner_radius(radius::CARD)
-        .inner_margin(inset::CARD)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.checkbox(on, RichText::new(title).size(font::LEAD).strong().color(pal.strong));
-            ui.indent(title, |ui| {
-                ui.label(RichText::new(what).color(pal.text));
-                ui.add_enabled_ui(*on, |ui| {
-                    ui.add_space(space::HAIR);
-                    options(ui);
-                });
-            });
-        });
-    ui.add_space(space::BASE);
-}
-
-pub(crate) fn banner_available(ws: &Workspace) -> bool {
-    quire_app::onboarding::show_upgrade_card(ws)
-}
-
-pub(crate) fn banner(ui: &mut egui::Ui, ws: &mut Workspace, _st: &mut FeatureUi, pal: &Palette) -> PanelOut {
-    let mut out = PanelOut::default();
-    egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(stroke::HAIRLINE, pal.border)).inner_margin(inset::BANNER).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("New in Quire 0.9").strong().color(pal.accent));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if close_button(ui, "Don't show this again", pal).clicked() {
-                    ws.dismiss_upgrade_card();
-                }
-                if ui.button("Choose…").clicked() {
-                    out.run = Some(Command::AiSetup);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("AI is your choice: keep it off, use a provider, or run models on this computer.")
-                                .color(pal.text),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
-        });
-    });
-    out
 }

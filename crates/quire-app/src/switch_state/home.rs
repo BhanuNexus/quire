@@ -200,7 +200,7 @@ impl Workspace {
                     }
                     let json = serde_json::to_string(&Baseline { day: day.clone(), words: words_now }).unwrap_or_default();
                     #[expect(clippy::let_underscore_must_use, reason = "not saved, today's word count starts again at the next start")]
-                    let _ = crate::atomic::write(p, json.as_bytes(), false);
+                    let _ = quire_base::fs::write_atomic(p, json.as_bytes(), quire_base::fs::Options::STATE);
                 }
                 words_now
             },

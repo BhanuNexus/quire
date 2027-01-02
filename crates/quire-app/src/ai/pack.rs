@@ -331,22 +331,19 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_wakes_nothing_ticked_before_the_pack() {
+    fn turning_the_pack_on_again_wakes_only_what_the_dialog_ticked() {
         if std::env::var_os(crate::settings::EXPERIMENTAL_ENV).is_some() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("settings.toml");
-        std::fs::write(
-            &p,
-            "[ai_local]\nexperimental = false\nengine = true\nllm = true\nembeddings = true\nllm_model = \"qwen3-1.7b-q4km\"\n",
-        )
-        .unwrap();
-        let mut ws = Workspace::new(crate::Settings::load_from(&p));
-        ws.pack_turn_on(&PackChoice { llm: None, ocr: true });
+        let mut ws = Workspace::new(crate::Settings::default());
+        ws.settings.ai_local.turn_pack_on(&[PackPick::Llm("qwen3.5-4b-q4km"), PackPick::Embed("bge-small-en-v1.5")]);
+        assert!(ws.settings.ai_local.llm_on() && ws.settings.ai_local.embeddings_on());
+        ws.pack_turn_off();
+        assert!(!ws.settings.ai_local.llm_on() && !ws.settings.ai_local.embeddings_on());
+        ws.pack_turn_on(&PackChoice::default());
         let a = &ws.settings.ai_local;
         assert!(a.pack);
-        assert!(!a.llm_on() && !a.embeddings_on(), "the old model and embedder stay off");
+        assert!(!a.llm_on() && !a.embeddings_on(), "the earlier model and embedder stay off");
         assert_eq!(a.llm_model, "");
     }
 

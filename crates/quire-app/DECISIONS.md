@@ -30,11 +30,11 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Sync (`vault_sync/`)
 - One process syncs a vault on a device (an OS lock): two engine states would duplicate notes. [test] `one_sync_process_per_vault_and_device`
-- The config writes its device id as `partial_device` or `remote_device` so that an older Quire, which would sync everything, can't load it. An unusable `only` list syncs nothing, never everything. [test] `a_selective_config_is_off_limits_to_0_9`, `a_stored_selection_with_an_unusable_folder_keeps_the_rest_and_says_so`
-- Vault settings sync in a lane of their own, and a server must keep out protocol 1: a 0.8 device would delete them. [test] `review_a_0_8_device_never_deletes_shared_vault_settings`
+- A sync config this build can't read is an error the person sees, never "sync is off": a damaged one is replaced only by setting sync up again, one from a newer Quire never. An unusable `only` list syncs nothing, never everything. [test] `a_config_without_a_format_is_refused_and_sync_can_be_set_up_again_over_it`, `a_config_of_a_newer_quire_is_never_replaced`, `a_damaged_config_is_an_error_not_sync_turned_off`, `a_stored_selection_with_an_unusable_folder_keeps_the_rest_and_says_so`
+- Vault settings from another device turn settings sync on unless the person turned it off here, and off means out of scope: never sent, written or taken for deleted. [test] `settings_turned_off_on_a_device_stay_off_and_are_never_sent_as_deleted`
 - "Send these deletes" covers exactly the list the person saw, for 15 minutes. [test] `many_deletes_wait_until_the_person_allows_them`
-- A storage whose format level went down stops sync. News of a key change is kept until it is taken and saved, and keys are refreshed before a compaction, or a removed device's late lines get in. [test] `a_key_refresh_that_fails_is_tried_again_next_pass` (the rest [review only])
-- A server gives one token per device, once. The server's own token is replaced only after the device's is stored. [review only]
+- News of a key change is kept until it is taken and saved, and keys are refreshed before a compaction, or a removed device's late lines get in. [test] `a_key_refresh_that_fails_is_tried_again_next_pass` (the rest [review only])
+- A server gives one token per device, once. The server's own token is never stored on the device. [review only]
 - A move makes the new vault and stores its secrets before it touches the old setup, and changes not yet uploaded stop it unless forced. [test] `a_failed_move_keeps_the_old_setup_and_unsent_changes_stop_it`
 - `.Note.md.icloud` means iCloud took the file off this disk, not that it was deleted. [test] `a_note_evicted_to_an_icloud_stub_is_not_sent_as_deleted`
 - After a commit drops a locked note's text, no pack and no record kept aside holds it. The order of writes is in `docs/formats/sync-state.md`. [test] `a_purged_text_leaves_every_pack_in_the_same_commit`, `every_crash_or_error_during_a_commit_leaves_the_old_or_the_new_state`
@@ -81,8 +81,8 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Keys
 - Ctrl+Alt is AltGr on Windows: the desktop drops a Ctrl+Alt shortcut in a frame where text was typed, so AltGr+C still types ć on a Polish layout. [test] in quire-desktop's `app.rs`
-- `MOVED`: a `KeyCombo` has one modifier for Ctrl and ⌘, so the real Control key of macOS can't be written. Hence ⌘⌥→ and ⌘⌥← for tabs (as in Safari and Chrome; ⌘⇧[ folds), ⇧⌘C for code, ⌘R beside ⌘⇧R for replace. GNOME and KDE keep Ctrl+Alt+arrows. [test] `six_defaults_differ_on_the_platform_where_the_old_key_cannot_fire`
-- A stored list may hold an old default a person never chose, because Settings writes the defaults beside an added key. `MOVED` applies to stored lists too. [test] `a_stored_old_default_moves_but_a_persons_own_keys_stay`
+- `MOVED`: a `KeyCombo` has one modifier for Ctrl and ⌘, so the real Control key of macOS can't be written. Hence ⌘⌥→ and ⌘⌥← for tabs (as in Safari and Chrome; ⌘⇧[ folds), ⇧⌘C for code, ⌘R beside ⌘⇧R for replace. GNOME and KDE keep Ctrl+Alt+arrows. [test] `six_defaults_differ_on_the_platform_where_the_usual_key_cannot_fire`
+- `MOVED` changes only the defaults: keys a person chose apply as stored. Settings stores the keys it shows, so a list it writes already holds the platform's own default. [test] `keys_a_person_chose_are_the_same_on_every_platform`
 
 ## Features and dates
 - Every feature ticks every frame: `features::tick` must not stop at the first that wants a repaint. [review only]
@@ -121,10 +121,9 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - `OcrRequest::page` counts from 0, as the engine does; `CachedText` and `Jump` count from 1. [review only]
 - An annotation note takes the new PDF's hash only when every highlight was found in it. [test] `review_reanchoring_keeps_the_old_sha_while_highlights_are_detached` (`pdf_state.rs`)
 - A rename of an edited flashcard is written to the review log before memory changes. [test] `review_history_that_cant_be_saved_is_told_and_tried_again` (`srs_state.rs`)
-- On-device AI choices from 0.9 to 0.13 stay inert until the person turns the pack on, which clears them, also with `QUIRE_EXPERIMENTAL_ON_DEVICE=1`. [test] `the_pack_clears_0_13_keys_whatever_the_env_switch` (`settings/ai_local.rs`)
+- What was ticked while on-device AI was off stays off when the person turns it on: only what they pick then runs. Turning it off keeps the ticks in the file, so turning it on clears them first. [test] `turning_the_pack_on_wakes_only_what_was_chosen` (`settings/ai_local.rs`), `turning_the_pack_on_again_wakes_only_what_the_dialog_ticked` (`ai/pack.rs`)
 - Windows memory is read through PowerShell, then `wmic` (gone from the newest Windows): the system call would need `unsafe`. [review only]
 - The update check sends no identifiers, only `User-Agent: Quire/<version>`, and never downloads or installs. [review only]
-- A settings table never takes the name of a top-level key or alias, or older versions can't read the file. [test] `new_tables_never_collide_with_0_8_keys` (`settings/compat.rs`)
 
 ## Opening a vault (`workspace/vaults.rs`)
 - Sync starts only after the watcher runs, and notes restored before it are read again: what sync writes is merged into open notes, never overwritten by them. [review only]

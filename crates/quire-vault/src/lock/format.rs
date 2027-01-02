@@ -563,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn files_written_by_0_11_stay_readable() {
+    fn the_sealed_form_and_key_file_on_record_stay_readable() {
         let key = FolderKey::from_bytes([42; 32]);
         let fid = FolderId([7; 16]);
         let kf = KeyFile::parse(KEY_FILE_V1).unwrap();

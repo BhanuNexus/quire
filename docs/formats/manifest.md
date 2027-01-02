@@ -7,7 +7,7 @@ one scan that reads every file, never a result. Design:
 [../design/0.14-architecture.md](../design/0.14-architecture.md) §2.
 Owner: architecture (`quire_vault::changes`).
 
-The file is one [cache container](cache-container.md): `kind` 1, `format` 2,
+The file is one [cache container](cache-container.md): `kind` 1, `format` 1,
 `builder` 1. The body, all integers little-endian, varints unsigned LEB128:
 
 ```
@@ -27,13 +27,11 @@ row:
   hash      32 bytes SHA-256 of the bytes as stored (no BOM stripping)
 ```
 
-**Format history.** 1 (0.14 development builds only): every row had `size`,
-`mtime_ns` and `hash`, tombstones included, and the header had a 16-byte
-`epoch` after `origin`. 2: a tombstone is its path, flags and `gen` alone, so
-the hash of a removed note (the plain text of a note whose folder was since
-locked) never stays on disk; the epoch is no longer stored, since it is new on
-every open. A format 1 file is not read (a cache is never migrated) and is
-replaced at the first flush.
+A tombstone is its path, flags and `gen` alone, so the hash of a removed note
+(the plain text of a note whose folder was since locked) never stays on disk.
+The epoch is not stored, since it is new on every open. Another `format` is not
+read (a cache is never migrated) and is replaced at the first flush, except a
+valid newer one, which is left alone.
 
 About 87 bytes a row with typical paths (`Folder 12/Sub 3/A note with a title 1234.md`):
 870 KB at 10,000 files, 4.4 MB at 50,000.

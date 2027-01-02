@@ -233,7 +233,6 @@ pub(crate) const EDITOR_BANNERS: &[BannerDef] = &[
     BannerDef { id: "read-log", available: Workspace::read_log_notice_is_due, show: crate::read_log_ui::notice },
     BannerDef { id: "ai-engine", available: Workspace::engine_notice_is_due, show: crate::engine_notice_ui::notice },
     BannerDef { id: "citations", available: crate::trust_ui::banner_available, show: crate::trust_ui::banner },
-    BannerDef { id: "ai-upgrade", available: crate::onboarding_ui::banner_available, show: crate::onboarding_ui::banner },
     BannerDef { id: "canvas-review", available: crate::canvas_ui::banner_available, show: crate::canvas_ui::banner },
     BannerDef { id: "drawing", available: crate::drawing_ui::banner_available, show: crate::drawing_ui::banner },
     BannerDef { id: "trail", available: crate::links_ui::trail_available, show: crate::links_ui::trail },
@@ -285,6 +284,7 @@ pub(crate) const fn ui_target(cmd: Command) -> Option<UiTarget> {
         Command::ShowSentenceOrigin => UiTarget::Overlay(crate::sentence_origin_ui::OriginDialog::make),
         Command::MarkSentenceFalse | Command::ShowFalseClaims => UiTarget::Overlay(crate::false_claims_ui::FalseClaimsDialog::make),
         Command::ShowReadLog => UiTarget::Overlay(crate::read_log_ui::ReadLogDialog::make),
+        Command::EmptyTrash => UiTarget::Overlay(crate::trash_ui::EmptyTrashDialog::make),
         Command::ConnectAgent => UiTarget::Settings("mcp"),
         Command::CaptureWebPage => UiTarget::Overlay(crate::mcp_ui::CaptureDialog::make),
         Command::ThinkingTimeline => UiTarget::Right("timeline"),
@@ -359,6 +359,8 @@ pub(crate) fn open_surface(path: &NotePath) -> Option<Box<dyn crate::surfaces::S
 #[cfg(test)]
 pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::overlays::Overlay)> {
     use crate::overlays::Overlay;
+    use crate::trash_ui::EmptyTrashDialog;
+    let empty_trash = |dialog: EmptyTrashDialog| Overlay::Feature(Box::new(dialog));
     let mut samples = vec![
         ("shortcuts (feature overlay)", Overlay::Feature(Box::new(crate::overlays::ShortcutsOverlay::default()))),
         ("undo agent changes", Overlay::Feature(crate::activity_ui::RevertOverlay::make(ws))),
@@ -366,6 +368,13 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         ("where a sentence comes from", Overlay::Feature(Box::new(crate::sentence_origin_ui::OriginDialog::sample()))),
         ("what agents have read", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(false)))),
         ("what agents have read: erase?", Overlay::Feature(Box::new(crate::read_log_ui::ReadLogDialog::sample(true)))),
+        ("empty trash", empty_trash(EmptyTrashDialog::sample_of(&[("Scan.pdf", 2_310_000_000), ("Old plan.md", 4_000)], false))),
+        ("empty trash: nothing there", empty_trash(EmptyTrashDialog::sample_of(&[], false))),
+        ("empty trash: empty folders", empty_trash(EmptyTrashDialog::sample_of(&[], true))),
+        (
+            "empty trash: error",
+            empty_trash(EmptyTrashDialog::sample(Err("io error on /home/sam/Notes/.trash: Permission denied (os error 13)".into()))),
+        ),
         ("mcp: consent", crate::mcp_ui::layout_sample(0)),
         ("mcp: consent, error", crate::mcp_ui::layout_sample(1)),
         ("capture web page", crate::mcp_ui::layout_sample(2)),
@@ -376,8 +385,7 @@ pub(crate) fn layout_samples(ws: &mut Workspace) -> Vec<(&'static str, crate::ov
         ("ask: answer", Overlay::Feature(Box::new(crate::ask_ui::AskOverlay::sample(crate::ask_ui::samples::answer)))),
         ("ask: not found", Overlay::Feature(Box::new(crate::ask_ui::AskOverlay::sample(crate::ask_ui::samples::not_found)))),
         ("set up AI: choose", Overlay::Feature(crate::onboarding_ui::OnboardingOverlay::make(ws))),
-        ("set up AI: chosen", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample(1)))),
-        ("set up AI: on this computer", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample(2)))),
+        ("set up AI: chosen", Overlay::Feature(Box::new(crate::onboarding_ui::OnboardingOverlay::sample()))),
         (
             "on-device AI: 16 GB",
             Overlay::Feature(Box::new(crate::pack_ui::PackOverlay::sample(Some(16), false, Some(41_000_000_000), false))),

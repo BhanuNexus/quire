@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub use quire_base::fs::{write, write_new_private};
+pub use quire_base::fs::write_new_private;
 
 pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
     let mut copy = path.as_os_str().to_owned();
@@ -20,7 +20,7 @@ mod tests {
     fn keeps_a_copy_of_an_unreadable_file() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("state.toml");
-        write(&p, b"two", false).unwrap();
+        std::fs::write(&p, b"two").unwrap();
         assert!(keep_unreadable(&p).is_some_and(|c| std::fs::read(c).unwrap() == b"two"));
         assert!(keep_unreadable(&dir.path().join("missing")).is_none());
     }

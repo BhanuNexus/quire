@@ -20,8 +20,6 @@ digest_seen = 1793000000000         # when checks and staleness were last looked
 3fa1c0d2b4e59a71 = 1793086400000
 ```
 
-* `log_reads` is the same setting from before 0.15. It is not read any more:
-  older versions wrote its default, `false`, without the person choosing it.
 * Unknown keys are kept. A file with `format` above 1 is read for what this
   version knows and never rewritten.
 * Written atomically (temporary file, then rename).

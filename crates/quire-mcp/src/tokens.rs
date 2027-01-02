@@ -112,20 +112,14 @@ pub struct Record {
     pub hash: String,
     pub kind: Kind,
     pub name: String,
-    #[serde(default)]
     pub client: String,
     pub actor: String,
     pub scopes: Vec<String>,
-    #[serde(default)]
     pub resource: String,
     pub created: i64,
-    #[serde(default)]
     pub last_used: Option<i64>,
-    #[serde(default)]
     pub expires: Option<i64>,
-    #[serde(default)]
     pub family: String,
-    #[serde(default)]
     pub used: bool,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -221,7 +215,7 @@ impl TokenStore {
         let out = f(&mut file.tokens)?;
         file.format = TOKENS_FORMAT;
         let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
-        quire_app::atomic::write(&self.path, &bytes, true).map_err(|e| e.to_string())?;
+        quire_base::fs::write_atomic(&self.path, &bytes, quire_base::fs::Options::SECRET).map_err(|e| e.to_string())?;
         drop(lock);
         Ok(out)
     }

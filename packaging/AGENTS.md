@@ -77,7 +77,7 @@ Workflows: `.github/AGENTS.md`. Release steps and the file set: `RELEASING.md`. 
   cold keyword search (slowest 2,605 ms). Warm keyword search, writing the cache and its size fail since January 2027: CI's slowest
   of five runs was 394 ms, 666 ms and 38.4 MB, well inside. Cold-start memory is over its budget and reports.
 - The sync rows use the 18-word vault (`words`) they were set on. Files are made an hour old, as one written within 2 s of a
-  scan is hashed again by the next. The migration row needs a CLI built with `bench-hooks`.
+  scan is hashed again by the next.
 - `REAPER` measures in a process of its own, as the proxy's threads also read and write. It reads its own `/proc/self/io`, to which
   the kernel adds a child's counts when it is reaped; reading the exited child's gave nothing on CI's runners.
 

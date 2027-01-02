@@ -202,7 +202,7 @@ impl AgentStore {
         let c = &mut p.changes[i];
         for d in &known {
             if let Some(h) = hunks.iter().find(|h| h.id == d.hunk) {
-                c.decided.push(review::DecidedContent::of(h, current, d.action, now, Some(&here)));
+                c.decided.push(review::DecidedContent::of(h, current, d.action, now, &here));
             }
         }
         c.decisions.extend(known.iter().cloned());

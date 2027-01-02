@@ -53,8 +53,6 @@ pub struct Stats {
 pub struct Manifest {
     pub format: u32,
     pub space: SpaceId,
-    #[serde(default)]
-    pub lane: String,
     pub generation: u32,
     pub maker: DeviceId,
     pub made: i64,
@@ -64,7 +62,6 @@ pub struct Manifest {
     pub starts: BTreeMap<FileId, RevId>,
     pub links: Vec<(RevId, RevId)>,
     pub stats: Stats,
-    #[serde(default)]
     pub mac: String,
 }
 
@@ -84,10 +81,9 @@ impl Manifest {
         self.mac = hex(&keys.current_keys().mac(MANIFEST_MAC, &self.body()));
     }
 
-    pub fn verify(&self, keys: &KeySet, space: &SpaceId, lane: &str) -> bool {
+    pub fn verify(&self, keys: &KeySet, space: &SpaceId) -> bool {
         self.format == FORMAT
             && self.space == *space
-            && self.lane == lane
             && keys
                 .get(self.epoch)
                 .is_some_and(|k| crate::crypto::unhex(&self.mac).is_some_and(|t| k.verify_mac(MANIFEST_MAC, &self.body(), &t)))
@@ -328,7 +324,6 @@ mod tests {
         let m = |g: u32, d: &str| Manifest {
             format: FORMAT,
             space: space.clone(),
-            lane: String::new(),
             generation: g,
             maker: DeviceId(d.repeat(32)),
             made: 0,

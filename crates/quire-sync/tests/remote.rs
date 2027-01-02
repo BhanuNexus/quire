@@ -335,7 +335,7 @@ fn hostile_servers_are_refused_without_harm() {
         assert!(listed.iter().any(|e| e.name == ".."), "the store reports it…");
         assert!(remote::fingerprint(&*store, &space, &DeviceId::random().unwrap()).is_ok(), "…and sync ignores it");
         srv.set_hostile(Some(Hostile::HugeBody));
-        let e = store.get(&format!("quire-sync/{space}/space.json"), 1024 * 1024).unwrap_err();
+        let e = store.get(&format!("quire-sync/{space}/vault.json"), 1024 * 1024).unwrap_err();
         assert!(e.to_string().contains("over 1 MB"), "{e}");
         srv.set_hostile(None);
     }

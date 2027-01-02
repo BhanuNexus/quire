@@ -318,7 +318,7 @@ fn read_tools_never_tell_a_vault_with_hidden_notes_apart() {
     let hidden_dir = tempfile::tempdir().unwrap();
     let hidden_root = vault(hidden_dir.path(), true);
     let servers = [("locked", server(&hidden_root, false)), ("unlocked", server(&hidden_root, true))];
-    let pages = call(&plain, "search", &json!({"query": "Ideas.md", "filters": {"kind": "attachments"}}));
+    let pages = call(&plain, "search", &json!({"query": "Ideas.md", "kind": "attachments"}));
     assert!(pages.to_string().contains("scan.pdf p. 1"), "the PDF pages are searchable, so `kind: attachments` probes something: {pages}");
 
     let registry = ToolRegistry::standard();
@@ -425,7 +425,7 @@ fn a_word_only_hidden_notes_use_often_does_not_reorder_search_or_ask() {
         ("search", json!({"query": "ropewords treewords"})),
         ("search", json!({"query": "ropewords treewords", "limit": 1})),
         ("ask", json!({"question": "ropewords treewords"})),
-        ("ask", json!({"question": "ropewords treewords", "k": 1})),
+        ("ask", json!({"question": "ropewords treewords", "limit": 1})),
     ] {
         let want = reply_text(&call(&plain, tool, &args), &plain_root);
         let got = reply_text(&call(&hidden, tool, &args), &hidden_root);

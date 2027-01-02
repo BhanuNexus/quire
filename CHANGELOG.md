@@ -4,9 +4,11 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-**Upgrading:**
-- The on-device AI engine is no longer part of the download (the Flatpak still has it). If you use on-device AI, press Download when Quire asks.
-- The macOS download is now two files: `macos-apple-silicon` for Macs with an Apple chip, `macos-intel` for the others.
+**Upgrading:** Quire no longer carries code for data made by earlier versions. Your notes, their history and your settings stay; sync has to be set up again.
+- **Sync:** update every device and the server together. Turn sync off on each device, delete the vault's `.quire/sync` folder, and set sync up again as a new vault from one device, then join it from the others. A sync server needs a new database file, and a reverse proxy in front of it must forward `/sync/v1` instead of `/v1`.
+- **On-device AI:** the engine is no longer part of the download (the Flatpak still has it). If you use on-device AI, press Download when Quire asks.
+- **macOS:** the download is now two files: `macos-apple-silicon` for Macs with an Apple chip, `macos-intel` for the others.
+- **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
 
 ### Security
 
@@ -14,6 +16,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- **Empty trash:** the command "Empty trash…" shows how much room your deleted notes and files take and, once you confirm, deletes them for good. Quire never empties the trash on its own.
 - **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 - **On-device AI after an update:** Quire says when on-device AI needs the engine made for the new version, and gets it when you press Download. A download that fails because you are offline says so, and scanned pages in Quire Lite say what is missing.
 
@@ -23,6 +26,9 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
 - **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
 - **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
+- **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
+- **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
+- A shortcut you set yourself is used exactly as you set it on every platform.
 - **Smaller downloads:** Quire is about a quarter smaller to download, as the on-device AI engine (7 MB) now comes only when you turn on-device AI on.
 - **macOS:** the download is less than half the size, as it holds Quire for your Mac's chip alone.
 
@@ -181,7 +187,6 @@ Quire 0.14 opens large vaults much faster: the app, `quire-cli`, the MCP server 
   | `append_to_note` | `append` |
   | `replace_in_note` | `str_replace` with `all: true` |
 
-  What differs between each pair is in [docs/agents.md](docs/agents.md#removed-tool-names).
 
 ### Fixed
 - **Sync:** a note that can't be read (no permission, a disk error) is now named in the sync status on every pass instead of being passed over without a word; it is never sent as deleted or written over, and the rest of the vault keeps syncing.

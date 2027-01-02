@@ -65,7 +65,7 @@ impl Workspace {
             let file = AgendaBoardFile { format: AGENDA_BOARD_FORMAT, view: extra.clone() };
             let saved = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
                 let json = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-                crate::atomic::write(&p, json.as_bytes(), false)
+                quire_base::fs::write_atomic(&p, json.as_bytes(), quire_base::fs::Options::STATE)
             });
             if let Err(e) = saved {
                 self.notify(NoticeLevel::Warn, format!("Couldn't keep the board's order: {e}"));

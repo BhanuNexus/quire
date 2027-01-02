@@ -65,7 +65,7 @@ Read the section for the area you change. Each line is one decision, tagged by w
 
 ## Results and versions (`bounds.rs`, `served.rs`, `protocol.rs`)
 - Tokens are estimated as bytes / 3, which counts too many for prose, so a result never exceeds its bound. [review only]
-- `keyset` needs rows sorted by a key no two rows share. A cursor made before keys is read as an offset. [test] `keyset_pages_survive_inserts_and_deletes`, `keyed_cursors_round_trip_and_old_ones_still_read`
+- `keyset` needs rows sorted by a key no two rows share. A cursor by key and one by place are never read as each other. [test] `keyset_pages_survive_inserts_and_deletes`, `a_cursor_by_key_round_trips_and_is_never_mixed_with_one_by_place`
 - A saved view has its own order, which its rows don't carry, so its cursor holds a position. A grouped view has no cursor. [review only]
 - A bare number shorter than 13 digits is refused as a time: `7` has no unit, and ten digits look like Unix seconds. In `until`, a date takes in that whole UTC day. [test] `times`, `until_a_date_means_the_end_of_that_day`
 - The served cache never stores an empty entry: it would give a later merge a wrong base. [review only]
@@ -87,10 +87,10 @@ Read the section for the area you change. Each line is one decision, tagged by w
 - A change approved in the client is written as the person, with the agent recorded as its source. If the note changed while they decided, they are asked again about the new change. [test] `approval_in_the_client` (the second part: [review only])
 - After a write, the index takes the note with `read_regular`: a path that is a link is removed from it, never read through. [test] `a_write_to_a_link_never_indexes_through_it`
 - `revert` names only notes the caller may see, and is a suggestion in agent zones too. [review only]
-- Old argument names (`heading`, `under_heading`, `from`, `mine`, `filters.*`) keep working, and the canonical one wins when both are given. [test] `tests/aliases.rs`
+- An argument has one name; another spelling is `invalid_args`, never ignored. A lone text is taken for a list of one. [test] `tests/arguments.rs`
 
 ## Tests that compare (`tests/`)
-- `KNOWN_GAPS` and `OVER_BUDGET` fail in both directions: a new gap, and a listed one that is gone. `QUIRE_SHOW_GAPS=1` prints today's. [test] `every_list_tool_is_bounded_or_a_known_gap`, `listings_make_no_storage_call_per_note_or_are_known_gaps`, `aliases_agree_with_their_canonical_names_or_are_known_gaps`
+- `KNOWN_GAPS` and `OVER_BUDGET` fail in both directions: a new gap, and a listed one that is gone. `QUIRE_SHOW_GAPS=1` prints today's. [test] `every_list_tool_is_bounded_or_a_known_gap`, `listings_make_no_storage_call_per_note_or_are_known_gaps`
 - `tests/visibility.rs` ignores order, as notes of equal rank come in any order, but compares scores. With a limit under 10, which equal note makes the cut varies, so only the number of items and lines is compared: a hidden note that took a place still shows. Meaning search is off in both vaults, as a view that hides notes has none. [test] `read_tools_never_tell_a_vault_with_hidden_notes_apart`
 - The meaning model is fitted on every note, so a caller whose view hides one gets nothing from it: no hits, no choice of sentences in `ask`, no abstaining. [test] `meaning_on_with_hidden_notes_answers_as_the_plain_vault_without_meaning`
 - A line break in `where` would add view keys: `sort` and `limit: 1` could pick a hidden note before it is hidden, which tells that it exists. [test] `read_tools_never_tell_a_vault_with_hidden_notes_apart`

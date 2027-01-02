@@ -5,16 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::crypto::{CryptoError, KdfParams, VaultKey};
 use crate::keyring::{
-    DeviceRecord, DeviceSecret, EpochRecord, KeyError, KeySet, LaneRules, Pins, Removed, Resolved, VouchedLanes, resolve, resolve_trusting,
+    DeviceRecord, DeviceSecret, EpochRecord, KeyError, KeySet, LaneRules, Pins, Removed, Resolved, VouchedLane, resolve, resolve_trusting,
 };
 use crate::protocol::{DeviceId, LanePos, SpaceId};
 use crate::transport::TransportError;
 
-pub const HARDENED: u32 = 4;
-
 pub trait SpaceAdmin {
-    fn level(&self) -> Result<u32, TransportError>;
-    fn upgrade(&self) -> Result<(), TransportError>;
+    fn check_format(&self) -> Result<(), TransportError> {
+        Ok(())
+    }
     fn key_records(&self) -> Result<Vec<EpochRecord>, TransportError>;
     fn put_key_record(&self, r: &EpochRecord) -> Result<(), TransportError>;
     fn device_records(&self) -> Result<Vec<DeviceRecord>, TransportError>;
@@ -101,11 +100,11 @@ fn pin_verified(
     out
 }
 
-fn vouched(space: &SpaceId, keys: &KeySet, records: &[DeviceRecord], pins: &Pins) -> BTreeMap<DeviceId, VouchedLanes> {
+fn vouched(space: &SpaceId, keys: &KeySet, records: &[DeviceRecord], pins: &Pins) -> BTreeMap<DeviceId, VouchedLane> {
     records
         .iter()
         .filter(|r| r.verify(keys, space, &r.device).is_some_and(|(k, _)| pins.get(&r.device) == Some(k)))
-        .map(|r| (r.device.clone(), VouchedLanes { epoch: r.epoch, since: r.since.clone(), binds_headers: r.bound }))
+        .map(|r| (r.device.clone(), VouchedLane { epoch: r.epoch, since: r.since }))
         .collect()
 }
 
@@ -116,34 +115,26 @@ pub fn publish_self(
     secret: &DeviceSecret,
     name: &str,
     keys: &KeySet,
-    other_lanes: &BTreeMap<String, LanePos>,
 ) -> Result<(), TransportError> {
+    admin.check_format()?;
     let records = admin.device_records()?;
-    let bound = admin.level()? >= HARDENED;
     let mine = records.iter().find(|r| r.device == *me && r.verify(keys, space, me).is_some_and(|(k, _)| k == secret.public()));
-    let has_nothing_to_vouch_for = keys.current() == 0 && !bound;
-    let still_valid = mine.filter(|r| r.epoch == keys.current() && (r.bound || !bound));
-    let up_to_date = still_valid.is_some_and(|r| {
-        r.quire == env!("CARGO_PKG_VERSION")
-            && r.verify(keys, space, me).is_some_and(|(_, n)| n == name)
-            && (has_nothing_to_vouch_for || !r.since.is_empty())
-    });
+    let still_valid = mine.filter(|r| r.epoch == keys.current());
+    let up_to_date =
+        still_valid.is_some_and(|r| r.quire == env!("CARGO_PKG_VERSION") && r.verify(keys, space, me).is_some_and(|(_, n)| n == name));
     if up_to_date {
         return Ok(());
     }
-    let since = match still_valid {
-        Some(r) if !r.since.is_empty() => r.since.clone(),
-        _ if has_nothing_to_vouch_for => BTreeMap::new(),
-        _ => {
-            let mut lanes = other_lanes.clone();
-            lanes.insert(String::new(), admin.own_end()?);
-            if let Some(why) = admin.trouble() {
-                return Err(TransportError::Refused(why));
-            }
-            lanes
+    let since = if let Some(r) = still_valid {
+        r.since
+    } else {
+        let own_end = admin.own_end()?;
+        if let Some(why) = admin.trouble() {
+            return Err(TransportError::Refused(why));
         }
+        own_end
     };
-    let rec = DeviceRecord::make_at(space, me, secret, name, keys, since, bound).map_err(|e| TransportError::Refused(e.to_string()))?;
+    let rec = DeviceRecord::make(space, me, secret, name, keys, since).map_err(|e| TransportError::Refused(e.to_string()))?;
     admin.put_device_record(&rec)
 }
 
@@ -168,12 +159,7 @@ pub fn refresh_keys_trusting(
     trust: &BTreeMap<u32, DeviceId>,
 ) -> Result<Resolved, TransportError> {
     let records = admin.key_records()?;
-    let server_may_be_older_than_0_13 = records.is_empty();
-    let devs = match admin.device_records() {
-        Ok(d) => d,
-        Err(_) if server_may_be_older_than_0_13 => Vec::new(),
-        Err(e) => return Err(e),
-    };
+    let devs = admin.device_records()?;
     let before = resolve(keys, &records, me, None, pins);
     pin_verified(
         space,
@@ -187,7 +173,7 @@ pub fn refresh_keys_trusting(
     if r.keys.current() > keys.current() {
         let never_seen = NeverSeenDevices::unless_a_key_change_waits(&records, &r.keys);
         pin_verified(space, &r.keys, &devs, pins, r.records.values().next_back(), never_seen);
-        admin.level()?;
+        admin.check_format()?;
     }
     r.vouched = vouched(space, &r.keys, &devs, pins);
     admin.set_keys(&r.keys);
@@ -233,18 +219,6 @@ pub fn devices(
     Ok(out)
 }
 
-pub fn old_devices(admin: &dyn SpaceAdmin, space: &SpaceId, me: &DeviceId, keys: &KeySet) -> Result<Vec<DeviceInfo>, TransportError> {
-    let mut pins = Pins::default();
-    Ok(devices(admin, space, me, keys, &mut pins, &BTreeSet::new())?.into_iter().filter(|d| !d.this && d.quire.is_none()).collect())
-}
-
-pub fn upgrade(admin: &dyn SpaceAdmin) -> Result<(), TransportError> {
-    if admin.level()? >= HARDENED {
-        return Ok(());
-    }
-    admin.upgrade()
-}
-
 pub struct Removal<'a> {
     pub space: &'a SpaceId,
     pub me: &'a DeviceId,
@@ -253,10 +227,7 @@ pub struct Removal<'a> {
     pub target: &'a DeviceId,
     pub passphrase: &'a str,
     pub kdf: KdfParams,
-    pub lanes: BTreeMap<String, LanePos>,
     pub removed: &'a BTreeSet<DeviceId>,
-    pub seen: BTreeMap<DeviceId, BTreeMap<String, LanePos>>,
-    pub snapshots: Vec<(String, String, String)>,
 }
 
 impl std::fmt::Debug for Removal<'_> {
@@ -274,9 +245,7 @@ pub struct Removed1 {
 }
 
 pub fn remove_device(admin: &dyn SpaceAdmin, r: &Removal<'_>, pins: &mut Pins) -> Result<Removed1, TransportError> {
-    if admin.level()? < HARDENED {
-        return Err(TransportError::Refused("Upgrade the vault's sync format first (Settings → Sync).".into()));
-    }
+    admin.check_format()?;
     if r.target == r.me {
         return Err(TransportError::Refused("To remove this device, turn sync off here (or remove it from another device).".into()));
     }
@@ -300,16 +269,11 @@ pub fn remove_device(admin: &dyn SpaceAdmin, r: &Removal<'_>, pins: &mut Pins) -
         .into_iter()
         .filter(|w| w != r.target && !r.removed.contains(w) && !fresh.removed.contains_key(w) && !members.iter().any(|(d, _)| d == w))
         .collect();
-    let removed = vec![Removed { device: r.target.clone(), lanes: r.lanes.clone() }];
+    let seen = admin.lane_ends()?;
+    let removed = vec![Removed { device: r.target.clone(), end: seen.get(r.target).copied().unwrap_or_default() }];
     let (record, key) = EpochRecord::make(r.space, &keys, r.me, r.secret, &members, removed, r.passphrase, r.kdf)
         .map_err(|e: CryptoError| TransportError::Refused(e.to_string()))?;
-    let mut seen = r.seen.clone();
-    for (d, p) in admin.lane_ends()? {
-        seen.entry(d).or_default().insert(String::new(), p);
-    }
-    let mut snapshots = r.snapshots.clone();
-    snapshots.extend(admin.snapshots().into_iter().map(|(name, sha)| (String::new(), name, sha)));
-    let record = record.with_context(&key, seen, snapshots);
+    let record = record.with_context(&key, seen, admin.snapshots());
     admin.put_key_record(&record)?;
     admin.shut_out(r.target)?;
     Ok(Removed1 { record, key, members: members.into_iter().map(|(d, _)| d).collect(), left_out })
@@ -321,7 +285,7 @@ pub fn stuck_notice(why: &KeyError) -> String {
             "This device was removed from the sync vault on another device. It keeps the notes it has; to sync again, turn sync off and join the vault again with its passphrase.".into()
         }
         KeyError::NotMember => {
-            "The vault's key changed and this device wasn't given the new one (it hadn't synced since updating). Turn sync off and join again with the passphrase.".into()
+            "The vault's key changed and this device wasn't given the new one (it hadn't synced yet). Turn sync off and join again with the passphrase.".into()
         }
         KeyError::Conflict(makers) => format!(
             "Two devices ({makers}) removed each other from the sync vault at the same time; one of them may be a removed device. Sync stopped here until you choose the one you trust: `quire-cli sync trust-key`."
@@ -331,11 +295,8 @@ pub fn stuck_notice(why: &KeyError) -> String {
 }
 
 impl SpaceAdmin for crate::folder::FolderTransport {
-    fn level(&self) -> Result<u32, TransportError> {
-        self.read_level()
-    }
-    fn upgrade(&self) -> Result<(), TransportError> {
-        self.raise_level(crate::folder::LEVEL_HARDENED)
+    fn check_format(&self) -> Result<(), TransportError> {
+        Self::check_format(self)
     }
     fn key_records(&self) -> Result<Vec<EpochRecord>, TransportError> {
         Ok(Self::key_records(self))
@@ -377,11 +338,8 @@ impl SpaceAdmin for crate::folder::FolderTransport {
 
 #[cfg(feature = "remote")]
 impl SpaceAdmin for crate::remote::RemoteTransport {
-    fn level(&self) -> Result<u32, TransportError> {
-        self.read_level()
-    }
-    fn upgrade(&self) -> Result<(), TransportError> {
-        self.raise_level(crate::remote::LEVEL_HARDENED)
+    fn check_format(&self) -> Result<(), TransportError> {
+        Self::check_format(self)
     }
     fn key_records(&self) -> Result<Vec<EpochRecord>, TransportError> {
         Self::key_records(self)
@@ -423,13 +381,6 @@ impl SpaceAdmin for crate::remote::RemoteTransport {
 
 #[cfg(feature = "http")]
 impl SpaceAdmin for crate::http::HttpTransport {
-    fn level(&self) -> Result<u32, TransportError> {
-        Ok(if self.min_protocol()? >= crate::protocol::HARDENED_PROTOCOL { HARDENED } else { crate::folder::LEVEL_BEFORE_MIN_READER })
-    }
-    fn upgrade(&self) -> Result<(), TransportError> {
-        self.set_min_protocol(crate::protocol::HARDENED_PROTOCOL)?;
-        self.min_protocol().map(|_| ())
-    }
     fn key_records(&self) -> Result<Vec<EpochRecord>, TransportError> {
         Self::key_records(self)
     }

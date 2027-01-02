@@ -86,12 +86,12 @@ fn answers_of_every_read_tool(srv: &Server) -> String {
         let mut args = json!({});
         for key in spec.input_schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             args[key] = match key {
-                "path" | "note" => json!("Notes/Note 3.md"),
+                "path" => json!("Notes/Note 3.md"),
                 "query" => json!("rope undo budget"),
                 "question" | "name" => json!("Why is undo cheap with ropes?"),
                 "spec" => json!("group: status"),
                 "since" => json!("36500d"),
-                "from" | "from_version" => json!("sha256:00000000000000000000000000000000"),
+                "from_version" => json!("sha256:00000000000000000000000000000000"),
                 "section" => json!("Part"),
                 other => panic!("{} needs `{other}`: add a value here", spec.name),
             };

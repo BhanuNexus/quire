@@ -314,35 +314,34 @@ mod tests {
     }
 
     #[test]
-    fn a_download_over_0_13_settings_turns_on_only_its_own_capability() {
+    fn a_download_with_the_pack_off_turns_on_only_its_own_capability() {
         if std::env::var_os(quire_app::settings::EXPERIMENTAL_ENV).is_some() {
             return;
         }
-        let old = || quire_app::settings::AiLocalSettings {
-            experimental: false,
+        let pack_off = || quire_app::settings::AiLocalSettings {
             engine: true,
             llm: true,
             embeddings: true,
             llm_model: "qwen3-1.7b-q4km".into(),
             ..quire_app::settings::AiLocalSettings::default()
         };
-        let mut a = old();
+        let mut a = pack_off();
         assert_eq!(super::turn_pack_on_in(&mut a, &entry("ocrs", "ocr")), Ok(true));
         assert!(a.pack && !a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
         assert!(super::choose_installed_in(&mut a, &entry("ocrs", "ocr")));
         assert!(a.pack && a.ocr_on() && !a.llm_on() && !a.embeddings_on() && a.llm_model.is_empty());
-        let mut a = old();
+        let mut a = pack_off();
         let qwen = entry("qwen3.5-4b-q4km", "llm");
         assert_eq!(super::turn_pack_on_in(&mut a, &qwen), Ok(true));
         assert!(!a.llm_on() && a.llm_model.is_empty(), "not chosen before the download is verified");
         assert!(super::choose_installed_in(&mut a, &qwen));
         assert!(a.llm_on() && a.llm_model == "qwen3.5-4b-q4km" && !a.embeddings_on() && !a.ocr_on());
-        let mut a = old();
+        let mut a = pack_off();
         let mut unpinned = entry("x", "llm");
         unpinned.files[0].sha256.clear();
         assert!(super::turn_pack_on_in(&mut a, &unpinned).is_err());
         assert!(super::turn_pack_on_in(&mut a, &entry("whisper-base", "transcribe")).unwrap_err().contains("experimental"));
-        assert_eq!(a, old(), "a refusal changes nothing");
+        assert_eq!(a, pack_off(), "a refusal changes nothing");
     }
 
     #[test]
@@ -357,7 +356,7 @@ mod tests {
         let mut a = on.clone();
         let other = entry("qwen3-0.6b-q8", "llm");
         assert_eq!(super::turn_pack_on_in(&mut a, &other), Ok(false));
-        assert_eq!(a, on, "a download that then fails leaves the old model");
+        assert_eq!(a, on, "a download that then fails leaves the chosen model");
         assert!(super::choose_installed_in(&mut a, &other));
         assert_eq!(a.llm_model, "qwen3-0.6b-q8");
     }

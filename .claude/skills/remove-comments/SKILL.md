@@ -21,7 +21,7 @@ The goal is code that says what its comments said. Deleting the lines is the sma
    | Explains a test's step or case | The test's name, a variable's name, or the assert message |
    | Says why a lint is off | `#[expect(lint, reason = "...")]` |
    | Gives a reason no name can hold: an operating system quirk, a file format, a security choice, a rejected option | One line in the crate's `AGENTS.md`, or the format's page in `docs/formats/` |
-   | Says "before 0.13" or how it used to be | Drop it, unless old files still exist: then name the function or test after them |
+   | Says "before 0.13" or how it used to be | Drop it, and the code for earlier versions with it: Quire keeps no backward compatibility |
    | Is a to-do | Drop it if it is done, else open an issue only when asked; list it in the pull request |
 
 3. Strip the comments: `cargo xtask comments --strip crates/<name>`, then `cargo fmt -p <name>`.

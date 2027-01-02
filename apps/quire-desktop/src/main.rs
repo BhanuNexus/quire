@@ -70,6 +70,7 @@ mod theme;
 mod theme_ui;
 mod timeline_ui;
 mod toolbar_ui;
+mod trash_ui;
 mod trust_ui;
 mod typeset_ui;
 mod view;

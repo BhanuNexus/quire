@@ -625,8 +625,7 @@ impl Core {
 const READ_ONLY: &str = "This vault is read-only for AI tools. Start the server with --allow-write to permit edits.";
 
 fn unknown_tool(name: &str) -> ToolOutput {
-    crate::tools::removed_tool(name)
-        .unwrap_or_else(|| ToolOutput::error("not_found", format!("No tool called “{name}”. Call tools/list for the names.")))
+    ToolOutput::error("not_found", format!("No tool called “{name}”. Call tools/list for the names."))
 }
 
 pub fn tool_result(era: &Era, out: ToolOutput) -> Value {

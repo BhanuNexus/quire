@@ -16,8 +16,7 @@ when that is set, and exits 1 when anything is over.
 only): a vault of `--sync-notes` notes from `quire-cli bench vault`, its
 first sync to a local `quire-sync-server`, the pass right after it, idle
 `sync once` runs (wall time, bytes read and written, peak memory), another
-device joining, the migration of a 0.13 state file, and a first sync to a
-sync folder. `--index-notes` adds the index startup rows on a vault of that
+device joining, and a first sync to a sync folder. `--index-notes` adds the index startup rows on a vault of that
 many notes. Rows with a budget in SYNC_ENFORCED and INDEX_ENFORCED fail like
 the rows above, at the 10k-note size CI runs; the others only report.
 """
@@ -116,7 +115,6 @@ SYNC_BUDGETS = {
     "join_ms": VaultBudget(None, None, "ms", "Another device joining: its first pass"),
     "join_peak_mb": VaultBudget(None, None, "MB", "same: peak memory"),
     "join_fsyncs": VaultBudget(None, None, "", "same: fsync and fdatasync calls (with strace)"),
-    "migration_ms": VaultBudget(None, 10000, "ms", "The pass that migrates a 0.13 state file"),
     "folder_first_sync_ms": VaultBudget(None, None, "ms", "First sync to a sync folder"),
     "folder_first_sync_fsyncs": VaultBudget(None, None, "", "same: fsync and fdatasync calls (with strace)"),
 }
@@ -499,11 +497,6 @@ def sync_suite(a):
                 if f is not None:
                     res["join_fsyncs"] = [f]
                 shutil.rmtree(third, ignore_errors=True)
-            if "migration" not in a.sync_without:
-                made = subprocess.run([a.cli, "bench", "sync-013", first], env=env, check=False, capture_output=True)
-                cli_has_bench_hooks = made.returncode == 0
-                if cli_has_bench_hooks:
-                    res["migration_ms"] = [once(first).wall_ms]
         finally:
             if counter:
                 counter.close()
@@ -576,7 +569,7 @@ def main():
     ap.add_argument("--server", help="quire-sync-server: adds the sync rows")
     ap.add_argument("--sync-notes", type=int, default=10000)
     ap.add_argument("--sync-direct", action="store_true", help="no counting proxy (no request count)")
-    ap.add_argument("--sync-without", default="", help="leave out: join, migration, folder (comma-separated)")
+    ap.add_argument("--sync-without", default="", help="leave out: join, folder (comma-separated)")
     ap.add_argument("--index-notes", type=int, default=0, help="adds the index startup rows on a vault of this many notes")
     ap.add_argument("--index-profile", default="real", help="`quire-cli bench vault --profile` for the index rows: real or words")
     a = ap.parse_args()

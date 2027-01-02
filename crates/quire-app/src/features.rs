@@ -39,6 +39,7 @@ pub struct Features {
     pub sentence_checks: crate::sentence_checks::SentenceChecks,
     pub false_claims: crate::false_claims::FalseClaimsState,
     pub read_log_notice: crate::read_log::ReadLogNotice,
+    pub trash: crate::trash::TrashState,
     pub decor_generation: u64,
     decor_cache: DecorCache,
 }
@@ -58,6 +59,7 @@ pub(crate) fn tick(ws: &mut Workspace, now: Instant) -> bool {
         switch_state::tick(ws, now),
         crate::sentence_checks::tick(ws),
         crate::read_log::tick(ws),
+        crate::trash::tick(ws),
     ];
     repaint_by_feature.contains(&true)
 }
@@ -76,6 +78,7 @@ pub(crate) fn next_deadline(ws: &Workspace) -> Option<Instant> {
         switch_state::next_deadline(ws),
         crate::sentence_checks::next_deadline(ws),
         crate::read_log::next_deadline(ws),
+        crate::trash::next_deadline(ws),
     ]
     .into_iter()
     .flatten()
@@ -209,7 +212,7 @@ mod tests {
     use crate::vault::Vault;
 
     #[test]
-    fn every_0_9_command_reaches_its_owner_without_panicking() {
+    fn every_feature_command_reaches_its_owner_without_panicking() {
         let mut ws = Workspace::new(Settings::default());
         ws.attach_vault(Vault::in_memory(&[("A.md", "# A\n")]));
         ws.open_note(&"A.md".into());

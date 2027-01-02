@@ -23,21 +23,26 @@ pub fn max_tokens(args: &Value, default: usize) -> usize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Offset(usize),
+    AfterKey(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
-    pub offset: usize,
     pub version: String,
-    pub key: Option<String>,
+    pub place: Place,
 }
 
 impl Cursor {
     pub fn at(offset: usize, version: impl Into<String>) -> Self {
-        Self { offset, version: version.into(), key: None }
+        Self { version: version.into(), place: Place::Offset(offset) }
     }
 
     pub fn encode(&self) -> String {
-        let v = match &self.key {
-            None => json!({ "o": self.offset, "v": self.version }),
-            Some(k) => json!({ "o": self.offset, "v": self.version, "k": k }),
+        let v = match &self.place {
+            Place::Offset(offset) => json!({ "v": self.version, "o": offset }),
+            Place::AfterKey(key) => json!({ "v": self.version, "k": key }),
         };
         URL_SAFE_NO_PAD.encode(v.to_string())
     }
@@ -45,11 +50,11 @@ impl Cursor {
     pub fn decode(s: &str) -> Option<Self> {
         let bytes = URL_SAFE_NO_PAD.decode(s.trim()).ok()?;
         let v: Value = serde_json::from_slice(&bytes).ok()?;
-        let key = match v.get("k") {
-            None => None,
-            Some(k) => Some(k.as_str()?.to_string()),
+        let place = match v.get("k") {
+            None => Place::Offset(usize::try_from(v.get("o")?.as_u64()?).ok()?),
+            Some(key) => Place::AfterKey(key.as_str()?.to_string()),
         };
-        Some(Self { offset: usize::try_from(v.get("o")?.as_u64()?).ok()?, version: v.get("v")?.as_str()?.to_string(), key })
+        Some(Self { version: v.get("v")?.as_str()?.to_string(), place })
     }
 }
 
@@ -59,19 +64,6 @@ pub fn fingerprint(tool: &str, args: &Value) -> String {
         o.remove("cursor");
     }
     format!("{tool}:{}", quire_app::vault::ContentHash::of(&key.to_string()).hex())
-}
-
-pub fn fingerprint_canonical(tool: &str, args: &Value, old_names: &[&str], canonical: &[(&str, Value)]) -> String {
-    let mut key = args.clone();
-    if let Some(o) = key.as_object_mut() {
-        for name in old_names {
-            o.remove(*name);
-        }
-        for (k, v) in canonical {
-            o.insert((*k).to_string(), v.clone());
-        }
-    }
-    fingerprint(tool, &key)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,8 +94,7 @@ pub fn keyset<T>(
     let start = match args.get("cursor").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         None => 0,
         Some(c) => match Cursor::decode(c) {
-            Some(Cursor { version: v, key: Some(k), .. }) if v == version => rows.partition_point(|r| key(r) <= k),
-            Some(Cursor { version: v, key: None, offset }) if v == version => offset.min(rows.len()),
+            Some(Cursor { version: v, place: Place::AfterKey(last) }) if v == version => rows.partition_point(|r| key(r) <= last),
             _ => return None,
         },
     };
@@ -113,7 +104,7 @@ pub fn keyset<T>(
     let end = start + n;
     let truncated = end < rows.len();
     let next_cursor =
-        truncated.then(|| Cursor { offset: end, version: version.to_string(), key: rows.get(end.wrapping_sub(1)).map(&key) }.encode());
+        rows[..end].last().filter(|_| truncated).map(|r| Cursor { version: version.to_string(), place: Place::AfterKey(key(r)) }.encode());
     Some(Page { range: start..end, items: candidates.into_iter().take(n).collect(), total: rows.len(), truncated, next_cursor })
 }
 
@@ -136,7 +127,7 @@ pub fn start(args: &Value, version: &str) -> Start {
     match args.get("cursor").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         None => Start::Beginning,
         Some(c) => match Cursor::decode(c) {
-            Some(c) if c.version == version => Start::At(c.offset),
+            Some(Cursor { version: v, place: Place::Offset(offset) }) if v == version => Start::At(offset),
             _ => Start::Stale,
         },
     }
@@ -179,11 +170,13 @@ mod tests {
     }
 
     #[test]
-    fn keyed_cursors_round_trip_and_old_ones_still_read() {
-        let c = Cursor { offset: 2, version: "l:ab".into(), key: Some("b\u{0}x".into()) };
-        assert_eq!(Cursor::decode(&c.encode()), Some(c));
-        let old = URL_SAFE_NO_PAD.encode(r#"{"o":3,"v":"l:ab"}"#);
-        assert_eq!(Cursor::decode(&old), Some(Cursor::at(3, "l:ab")));
+    fn a_cursor_by_key_round_trips_and_is_never_mixed_with_one_by_place() {
+        let by_key = Cursor { version: "v".into(), place: Place::AfterKey("b\u{0}x".into()) };
+        let (by_key_text, by_place_text) = (by_key.encode(), Cursor::at(1, "v").encode());
+        assert_eq!(Cursor::decode(&by_key_text), Some(by_key));
+        assert_eq!(start(&json!({"cursor": by_key_text}), "v"), Start::Stale);
+        let page = keyset(&["a", "b"], |r| (*r).to_string(), |r| json!(r), &json!({"cursor": by_place_text}), "v", 1, 100);
+        assert_eq!(page, None);
     }
 
     #[test]

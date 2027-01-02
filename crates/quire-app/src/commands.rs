@@ -15,6 +15,7 @@ pub enum Command {
     PrevTab,
     RenameNote,
     DeleteNote,
+    EmptyTrash,
     ExportHtml,
     CopyAsHtml,
     ExportPdf,
@@ -391,6 +392,7 @@ commands! {
     PrevTab,          "Note",   "Previous tab",                   [cmd_shift("Tab")], false;
     RenameNote,       "Note",   "Rename note (updates links)…",   [bare("F2")], true;
     DeleteNote,       "Note",   "Move note to trash",             [], true;
+    EmptyTrash,       "Note",   "Empty trash…",                   [], false;
     ExportHtml,       "Note",   "Export as HTML",                 [cmd_shift("E")], true;
     CopyAsHtml,       "Note",   "Copy as HTML",                   [], true;
     ExportPdf,        "Note",   "Export as PDF",                  [cmd_alt("E")], true;
@@ -722,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn the_0_9_keys_are_the_documented_ones() {
+    fn the_keys_of_review_and_the_agent_are_the_documented_ones() {
         let label = |c: Command| c.info().keys.first().map_or_default(|k| k.label(false));
         for (c, keys) in [
             (Command::NextHunk, "Alt+]"),

@@ -271,9 +271,8 @@ history"**: Settings → Sync in the app, or on the server
 quire-cli sync share ~/vault on
 ```
 
-It needs Quire 0.9 or later on every device (through a Quire Sync server,
-older devices are then refused; through a sync folder, 0.8 devices keep
-syncing notes only). Then, with `serve --sync` (or `sync watch`) running:
+The other devices take the settings from then on, unless you turned them off
+there. Then, with `serve --sync` (or `sync watch`) running:
 
 * **Suggestions** made on the server appear in the desktop's Inbox after
   the next sync, marked "on home server". Review them hunk by hunk, Accept

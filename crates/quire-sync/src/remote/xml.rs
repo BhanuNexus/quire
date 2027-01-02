@@ -137,7 +137,7 @@ mod tests {
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
   <Name>b</Name><Prefix>q/s/</Prefix><IsTruncated>true</IsTruncated>
   <NextContinuationToken>tok==</NextContinuationToken>
-  <Contents><Key>q/s/space.json</Key><ETag>"abc"</ETag><Size>12</Size></Contents>
+  <Contents><Key>q/s/vault.json</Key><ETag>"abc"</ETag><Size>12</Size></Contents>
   <Contents><Key>q/s/a/b</Key><ETag>"x"</ETag><Size>1</Size></Contents>
   <Contents><Key>elsewhere/x</Key></Contents>
   <CommonPrefixes><Prefix>q/s/devices/</Prefix></CommonPrefixes>
@@ -147,7 +147,7 @@ mod tests {
         assert!(page.truncated);
         assert_eq!(page.next.as_deref(), Some("tok=="));
         let names: Vec<(&str, bool)> = page.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        assert_eq!(names, [("space.json", false), ("devices", true), ("..", true)], "`..` is a name here: the transport accepts only ids");
+        assert_eq!(names, [("vault.json", false), ("devices", true), ("..", true)], "`..` is a name here: the transport accepts only ids");
         assert_eq!((page.entries[0].etag.as_str(), page.entries[0].stamp.as_str()), ("\"abc\"", "12|"));
         assert_eq!(page.entries[0].size, Some(12));
         let err = br"<Error><Code>SignatureDoesNotMatch</Code><Message>nope</Message></Error>";
@@ -177,7 +177,7 @@ mod tests {
   <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
  <d:response><d:href>/dav/Quire%20Sync/s/tips/</d:href>
   <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
- <d:response><d:href>https://cloud.example/dav/Quire%20Sync/s/space.json</d:href>
+ <d:response><d:href>https://cloud.example/dav/Quire%20Sync/s/vault.json</d:href>
   <d:propstat><d:prop><d:resourcetype/><d:getetag>"e1"</d:getetag><d:getcontentlength>10</d:getcontentlength></d:prop>
   <d:status>HTTP/1.1 200 OK</d:status></d:propstat>
   <d:propstat><d:prop><d:getlastmodified/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>
@@ -189,7 +189,7 @@ mod tests {
 </d:multistatus>"#;
         let list = dav_list(body, "cloud.example", "/dav/Quire Sync/s/").unwrap();
         let names: Vec<(&str, bool)> = list.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        assert_eq!(names, [("tips", true), ("space.json", false), ("..", false)]);
+        assert_eq!(names, [("tips", true), ("vault.json", false), ("..", false)]);
         assert_eq!((list[1].etag.as_str(), list[1].stamp.as_str()), ("\"e1\"", "10|"));
         assert_eq!(list[1].size, Some(10));
         assert_eq!(percent_decode("a%20b%C3%BC"), Some("a bü".into()));

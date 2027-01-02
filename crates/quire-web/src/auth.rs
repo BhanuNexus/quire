@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const MIN_PASSPHRASE: usize = 10;
+const LOGIN_FORMAT: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct LoginStore {
@@ -39,10 +40,15 @@ impl LoginStore {
         &self.path
     }
 
+    fn stored_format(&self) -> Option<i64> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        text.parse::<toml::Table>().ok()?.get("format")?.as_integer()
+    }
+
     fn load(&self) -> Option<LoginFile> {
         let text = std::fs::read_to_string(&self.path).ok()?;
         let f: LoginFile = toml::from_str(&text).ok()?;
-        (f.format <= 1 && !f.hash.is_empty()).then_some(f)
+        (f.format == LOGIN_FORMAT && !f.hash.is_empty()).then_some(f)
     }
 
     pub fn is_set(&self) -> bool {
@@ -57,17 +63,20 @@ impl LoginStore {
         if passphrase.chars().count() < MIN_PASSPHRASE {
             return Err(format!("Use a passphrase of at least {MIN_PASSPHRASE} characters."));
         }
+        if self.stored_format().is_some_and(|f| f > i64::from(LOGIN_FORMAT)) {
+            return Err(format!("{} was written by a newer Quire. Update Quire, or delete the file to start again.", self.path.display()));
+        }
         let salt: [u8; 16] = quire_base::rand::bytes().map_err(|e| e.to_string())?;
         let hash = argon2::Argon2::default().hash_password_with_salt(passphrase.as_bytes(), &salt).map_err(|e| e.to_string())?;
         let mut f = self.load().unwrap_or_default();
-        f.format = 1;
+        f.format = LOGIN_FORMAT;
         f.hash = hash.to_string();
         f.changed = now_ms;
         let text = toml::to_string(&f).map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        quire_app::atomic::write(&self.path, text.as_bytes(), true).map_err(|e| e.to_string())
+        quire_base::fs::write_atomic(&self.path, text.as_bytes(), quire_base::fs::Options::SECRET).map_err(|e| e.to_string())
     }
 
     pub fn verify(&self, passphrase: &str) -> bool {
@@ -219,6 +228,17 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_file_of_a_newer_quire_is_no_login_and_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LoginStore::at(dir.path().join("login.toml"));
+        let newer = "format = 2\nkey = \"x\"\n";
+        std::fs::write(store.path(), newer).unwrap();
+        assert!(!store.is_set());
+        assert!(store.set("a long passphrase", 1).unwrap_err().contains("newer Quire"));
+        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), newer);
+    }
 
     #[test]
     fn a_parallel_burst_of_guesses_is_counted_and_capped() {

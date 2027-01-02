@@ -6,7 +6,6 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,17 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::compact::{Manifest, Node, Part, Policy, Stats};
 use crate::crypto::WrappedKey;
 use crate::keyring::{DeviceRecord, EpochRecord, KeySet, LaneRules};
-use crate::protocol::{Content, DeviceId, FileId, LanePos, PushOutcome, RevId, Revision, Sealing, SpaceId};
+use crate::protocol::{Content, DeviceId, FileId, LanePos, PushOutcome, RevId, Revision, SpaceId};
 use crate::transport::{BatchOutcome, BatchReply, Fork, Transport, TransportError};
 
 pub const FOLDER_NAME: &str = "Quire Sync";
 pub(crate) const SEGMENT_LIMIT: u64 = 1 << 20;
-pub const SHARED_LANE: &str = "shared";
-const FORMAT_0_8_READS: u32 = 1;
-pub(crate) const LEVEL_BEFORE_MIN_READER: u32 = 1;
-pub const READER_FORMAT: u32 = 4;
-pub const LEVEL_HARDENED: u32 = 4;
-pub const LOWERED: &str = "The vault's sync format was lowered in the sync storage (Quire never does that; a removed device or someone else with access to the storage may have). Sync stopped on this device so nothing is sealed the old way.";
+pub(crate) const VAULT_FILE: &str = "vault.json";
+const VAULT_FORMAT: u32 = 1;
+const VAULT_BY_A_NEWER_QUIRE: &str = "this vault was made by a newer Quire; update Quire on this device";
 pub const SETTLE_TICKS: u32 = 72;
 const TICK_SECS: i64 = 10 * 60;
 const NOT_NUMBERED: u64 = 0;
@@ -45,20 +41,34 @@ impl Seen {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SpaceFile {
+pub(crate) struct VaultFile {
     format: u32,
-    space: SpaceId,
-    created: i64,
-    wrapped_key: WrappedKey,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    min_reader: Option<u32>,
-    #[serde(flatten)]
-    other: serde_json::Map<String, serde_json::Value>,
+    pub(crate) space: SpaceId,
+    pub(crate) created: i64,
+    pub(crate) wrapped_key: WrappedKey,
 }
 
-impl SpaceFile {
-    fn level(&self) -> u32 {
-        self.min_reader.unwrap_or(LEVEL_BEFORE_MIN_READER)
+impl VaultFile {
+    pub(crate) fn json_for(space: &SpaceId, key: &WrappedKey) -> Vec<u8> {
+        let file = Self { format: VAULT_FORMAT, space: space.clone(), created: unix_now(), wrapped_key: key.clone() };
+        serde_json::to_vec_pretty(&file).unwrap_or_default()
+    }
+
+    pub(crate) fn parse(json: &[u8]) -> Result<Self, TransportError> {
+        refuse_another_vault_format(json)?;
+        serde_json::from_slice(json)
+            .map_err(|e| TransportError::Refused(format!("the vault's {VAULT_FILE} is damaged or still downloading ({e})")))
+    }
+}
+
+pub(crate) fn refuse_another_vault_format(vault_json: &[u8]) -> Result<(), TransportError> {
+    #[derive(Deserialize)]
+    struct Format {
+        format: u32,
+    }
+    match serde_json::from_slice(vault_json) {
+        Ok(Format { format }) if format != VAULT_FORMAT => Err(TransportError::Refused(VAULT_BY_A_NEWER_QUIRE.into())),
+        _ => Ok(()),
     }
 }
 
@@ -111,53 +121,17 @@ pub(crate) fn segment_to_append_to(device_dir: &Path) -> std::io::Result<PathBuf
 use quire_base::fs::{Options, sweep_leftovers, write_atomic};
 
 pub fn create_space(root: &Path, space: &SpaceId, key: &WrappedKey) -> Result<(), TransportError> {
-    create_space_at(root, space, key, LEVEL_BEFORE_MIN_READER)
-}
-
-pub fn create_space_at(root: &Path, space: &SpaceId, key: &WrappedKey, level: u32) -> Result<(), TransportError> {
     let dir = root.join(&space.0);
-    fs::create_dir_all(dir.join("devices")).map_err(|e| io_err("can't create the sync folder", &e))?;
-    let file = SpaceFile {
-        format: FORMAT_0_8_READS.max(level),
-        space: space.clone(),
-        created: unix_now(),
-        wrapped_key: key.clone(),
-        min_reader: (level > LEVEL_BEFORE_MIN_READER).then_some(level),
-        other: serde_json::Map::new(),
-    };
-    let json = serde_json::to_vec_pretty(&file).unwrap_or_default();
-    write_atomic(&dir.join("space.json"), &json, Options::EXISTING_FOLDER).map_err(|e| io_err("can't write to the sync folder", &e))
-}
-
-fn read_space(dir: &Path) -> Result<SpaceFile, TransportError> {
-    let bytes = fs::read(dir.join("space.json")).map_err(|e| io_err("can't read the vault in the sync folder", &e))?;
-    let f: SpaceFile = serde_json::from_slice(&bytes)
-        .map_err(|e| TransportError::Refused(format!("the vault's space.json is damaged or still downloading ({e})")))?;
-    if f.min_reader.is_some_and(|m| m > READER_FORMAT) {
-        return Err(TransportError::Refused("this vault was made by a newer Quire; update Quire on this device".into()));
+    if dir.exists() {
+        return Err(TransportError::Refused("the sync folder already holds something under this vault's id".into()));
     }
-    Ok(f)
+    fs::create_dir_all(dir.join("devices")).map_err(|e| io_err("can't create the sync folder", &e))?;
+    write_atomic(&dir.join(VAULT_FILE), &VaultFile::json_for(space, key), Options::EXISTING_FOLDER)
+        .map_err(|e| io_err("can't write to the sync folder", &e))
 }
 
-pub fn open_lane(root: &Path, space: &SpaceId, lane: &str) -> Result<(), TransportError> {
-    fs::create_dir_all(root.join(&space.0).join(lane).join("devices")).map_err(|e| io_err("can't write to the sync folder", &e))
-}
-
-pub fn lane_exists(root: &Path, space: &SpaceId, lane: &str) -> bool {
-    root.join(&space.0).join(lane).join("devices").is_dir()
-}
-
-pub fn min_reader(root: &Path, space: &SpaceId) -> Result<u32, TransportError> {
-    Ok(read_space(&root.join(&space.0))?.level())
-}
-
-pub fn raise_min_reader(root: &Path, space: &SpaceId, min: u32) -> Result<(), TransportError> {
-    let dir = root.join(&space.0);
-    let mut f = read_space(&dir)?;
-    f.format = f.format.max(min);
-    f.min_reader = Some(f.level().max(min));
-    let json = serde_json::to_vec_pretty(&f).unwrap_or_default();
-    write_atomic(&dir.join("space.json"), &json, Options::EXISTING_FOLDER).map_err(|e| io_err("can't write to the sync folder", &e))
+fn read_vault_file(dir: &Path) -> Result<VaultFile, TransportError> {
+    VaultFile::parse(&fs::read(dir.join(VAULT_FILE)).map_err(|e| io_err("can't read the vault in the sync folder", &e))?)
 }
 
 pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> {
@@ -165,21 +139,28 @@ pub fn list_spaces(root: &Path) -> Result<Vec<FolderSpaceInfo>, TransportError> 
         return Ok(Vec::new());
     }
     let entries = fs::read_dir(root).map_err(|e| io_err("can't read the sync folder", &e))?;
-    let mut out: Vec<FolderSpaceInfo> = entries
-        .flatten()
-        .filter_map(|e| read_space(&e.path()).ok().map(|f| (e.path(), f)))
-        .map(|(dir, f)| FolderSpaceInfo {
-            space: f.space,
-            created: f.created,
-            devices: fs::read_dir(dir.join("devices")).map_or(0, |d| d.flatten().filter(|e| e.path().is_dir()).count()),
-        })
-        .collect();
+    let mut out = Vec::new();
+    let mut of_another_format = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(vault_json) = fs::read(dir.join(VAULT_FILE)) else { continue };
+        if let Err(refused) = refuse_another_vault_format(&vault_json) {
+            of_another_format = Some(refused);
+            continue;
+        }
+        let Ok(f) = VaultFile::parse(&vault_json) else { continue };
+        let devices = fs::read_dir(dir.join("devices")).map_or(0, |d| d.flatten().filter(|e| e.path().is_dir()).count());
+        out.push(FolderSpaceInfo { space: f.space, created: f.created, devices });
+    }
     out.sort_by(|a, b| (a.created, &a.space).cmp(&(b.created, &b.space)));
-    Ok(out)
+    match of_another_format {
+        Some(refused) if out.is_empty() => Err(refused),
+        _ => Ok(out),
+    }
 }
 
 pub fn wrapped_key(root: &Path, space: &SpaceId) -> Result<WrappedKey, TransportError> {
-    Ok(read_space(&root.join(&space.0))?.wrapped_key)
+    Ok(read_vault_file(&root.join(&space.0))?.wrapped_key)
 }
 
 #[derive(Debug, Clone)]
@@ -237,9 +218,7 @@ impl Index {
 #[derive(Debug)]
 pub struct FolderTransport {
     dir: PathBuf,
-    logs: PathBuf,
     space: SpaceId,
-    lane_name: String,
     device: DeviceId,
     seq_file: Option<PathBuf>,
     seen_file: Option<PathBuf>,
@@ -247,8 +226,6 @@ pub struct FolderTransport {
     index: Mutex<Index>,
     keys: Mutex<Option<KeySet>>,
     removed: Mutex<BTreeMap<DeviceId, LanePos>>,
-    level: AtomicU32,
-    floor: AtomicU32,
     rules: Mutex<LaneRules>,
     settle: i64,
     check_lines: bool,
@@ -271,12 +248,9 @@ impl FolderTransport {
         let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
         let seq = saved.unwrap_or(clock);
         let dir = root.join(&space.0);
-        let level = read_space(&dir).ok().map_or(LEVEL_BEFORE_MIN_READER, |f| f.level());
         Self {
-            logs: dir.clone(),
             dir,
             space: space.clone(),
-            lane_name: String::new(),
             device,
             seq_file,
             seen_file: state_dir.map(|d| d.join("snapshots-seen.json")),
@@ -284,27 +258,10 @@ impl FolderTransport {
             index: Mutex::new(Index { seq, ..Index::default() }),
             keys: Mutex::new(None),
             removed: Mutex::new(BTreeMap::new()),
-            level: AtomicU32::new(level),
-            floor: AtomicU32::new(0),
             rules: Mutex::new(LaneRules::default()),
             settle: crate::compact::SETTLE,
             check_lines: true,
         }
-    }
-
-    pub fn lane(root: &Path, space: &SpaceId, device: DeviceId, state_dir: Option<&Path>, lane: &str) -> Self {
-        let dir = state_dir.map(|d| d.join(format!("lane-{lane}")));
-        if let Some(d) = &dir {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "without it only the lane's counters aren't kept, and nothing else is stored there"
-            )]
-            let _ = fs::create_dir_all(d);
-        }
-        let mut t = Self::new(root, space, device, dir.as_deref());
-        t.logs = t.dir.join(lane);
-        t.lane_name = lane.to_string();
-        t
     }
 
     #[must_use]
@@ -353,15 +310,6 @@ impl FolderTransport {
         self.rules.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn set_floor(&self, level: u32) {
-        self.floor.fetch_max(level, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "remote")]
-    pub(crate) fn floor(&self) -> u32 {
-        self.floor.load(Ordering::Relaxed)
-    }
-
     pub const fn settle(&self) -> i64 {
         self.settle
     }
@@ -397,11 +345,11 @@ impl FolderTransport {
     }
 
     fn own_dir(&self) -> PathBuf {
-        self.logs.join("devices").join(&self.device.0)
+        self.dir.join("devices").join(&self.device.0)
     }
 
     fn check_folder(&self) -> Result<(), TransportError> {
-        if self.dir.join("space.json").is_file() || self.dir.join("devices").is_dir() {
+        if self.dir.join(VAULT_FILE).is_file() || self.dir.join("devices").is_dir() {
             Ok(())
         } else {
             Err(TransportError::Offline(format!(
@@ -440,7 +388,7 @@ impl FolderTransport {
     pub fn fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sub in ["devices", "snapshots"] {
-            if let Ok(devs) = fs::read_dir(self.logs.join(sub)) {
+            if let Ok(devs) = fs::read_dir(self.dir.join(sub)) {
                 let mut files: Vec<(PathBuf, u64, Option<SystemTime>)> = devs
                     .flatten()
                     .filter_map(|d| fs::read_dir(d.path()).ok())
@@ -463,37 +411,17 @@ impl FolderTransport {
         h.finish()
     }
 
-    pub fn level(&self) -> u32 {
-        self.level.load(Ordering::Relaxed)
+    pub fn check_format(&self) -> Result<(), TransportError> {
+        read_vault_file(&self.dir).map(|_| ())
     }
 
-    pub fn set_level(&self, level: u32) {
-        self.level.store(level, Ordering::Relaxed);
-    }
-
-    pub fn read_level(&self) -> Result<u32, TransportError> {
-        let l = read_space(&self.dir)?.level();
-        self.store_level(l)?;
-        Ok(l)
-    }
-
-    fn store_level(&self, l: u32) -> Result<(), TransportError> {
-        if l < self.floor.load(Ordering::Relaxed) {
-            return Err(TransportError::Refused(LOWERED.into()));
-        }
-        self.level.store(l, Ordering::Relaxed);
-        Ok(())
-    }
-
-    pub fn raise_level(&self, level: u32) -> Result<(), TransportError> {
-        let root = self.dir.parent().ok_or_else(|| TransportError::Refused("no sync folder".into()))?;
-        raise_min_reader(root, &self.space, level)?;
-        self.level.store(level.max(self.level()), Ordering::Relaxed);
-        Ok(())
+    fn refuse_another_vault_format_if_known(&self) -> Result<(), TransportError> {
+        let Ok(vault_json) = fs::read(self.dir.join(VAULT_FILE)) else { return Ok(()) };
+        refuse_another_vault_format(&vault_json)
     }
 
     fn snapshots_dir(&self) -> PathBuf {
-        self.logs.join("snapshots")
+        self.dir.join("snapshots")
     }
 
     fn snapshots(&self, ix: &mut Index) -> Vec<Manifest> {
@@ -507,7 +435,7 @@ impl FolderTransport {
             let Some((g, maker)) = crate::compact::parse_name(&name) else { continue };
             let Ok(bytes) = fs::read(e.path().join("manifest.json")) else { continue };
             let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else { continue };
-            if m.generation != g || m.maker != maker || !m.verify(&keys, &self.space, &self.lane_name) {
+            if m.generation != g || m.maker != maker || !m.verify(&keys, &self.space) {
                 continue;
             }
             if !Self::takes(&rules, &removed, &keys, &m, &bytes) {
@@ -550,7 +478,7 @@ impl FolderTransport {
             if c.n > 0 || c.seg == 0 || !is_device_name(&d.0) {
                 return false;
             }
-            let dir = self.logs.join("devices").join(&d.0);
+            let dir = self.dir.join("devices").join(&d.0);
             match last_segment(&dir).ok().flatten() {
                 Some(l) if l > c.seg => true,
                 Some(l) if l == c.seg => {
@@ -563,13 +491,7 @@ impl FolderTransport {
 
     fn load_seen(&self) -> BTreeMap<String, Seen> {
         let Some(b) = self.seen_file.as_ref().and_then(|f| fs::read(f).ok()) else { return BTreeMap::new() };
-        serde_json::from_slice(&b)
-            .or_else(|_| {
-                type SeenBefore0_13_1 = BTreeMap<String, i64>;
-                serde_json::from_slice::<SeenBefore0_13_1>(&b)
-                    .map(|first_seen| first_seen.into_iter().map(|(k, at)| (k, Seen::first(at))).collect())
-            })
-            .unwrap_or_default()
+        serde_json::from_slice(&b).unwrap_or_default()
     }
 
     fn mark_seen(&self, m: &Manifest) -> Seen {
@@ -600,9 +522,7 @@ impl FolderTransport {
 
     fn scan(&self, ix: &mut Index) -> Result<(), TransportError> {
         self.check_folder()?;
-        if let Ok(f) = read_space(&self.dir) {
-            self.store_level(f.level())?;
-        }
+        self.refuse_another_vault_format_if_known()?;
         let snapshots = self.snapshots(ix);
         let winner = crate::compact::winner(&snapshots).cloned();
         if winner.as_ref().map(Manifest::name) != ix.snapshot.as_ref().map(Manifest::name) {
@@ -625,7 +545,7 @@ impl FolderTransport {
         }
         ix.waiting_for_download = 0;
         ix.lanes_held.clear();
-        let Ok(devs) = fs::read_dir(self.logs.join("devices")) else { return Ok(()) };
+        let Ok(devs) = fs::read_dir(self.dir.join("devices")) else { return Ok(()) };
         let mut logs = Vec::new();
         for dev in devs.flatten() {
             let Some(name) = dev.file_name().to_str().map(str::to_string) else { continue };
@@ -668,7 +588,7 @@ impl FolderTransport {
         while let Some(nl) = buf[start..].iter().position(|&b| b == b'\n') {
             let line = &buf[start..start + nl];
             if let Ok(r) = serde_json::from_slice::<Revision>(line)
-                && keys.is_none_or(|k| Content::open_set(k, &self.space, &r, true).is_ok())
+                && keys.is_none_or(|k| Content::open(k, &self.space, &r).is_ok())
             {
                 Self::insert(ix, &r, LinePlace { path: Arc::clone(&shared), offset: start as u64, len: line.len() });
             }
@@ -717,11 +637,8 @@ impl FolderTransport {
                     ix.lanes_held.insert(dev.clone());
                     break;
                 }
-                let check = if own || !self.check_lines {
-                    Ok(())
-                } else {
-                    keys.map_or(Ok(()), |k| Content::open_set(k, &self.space, &r, true).map(|_| ()))
-                };
+                let check =
+                    if own || !self.check_lines { Ok(()) } else { keys.map_or(Ok(()), |k| Content::open(k, &self.space, &r).map(|_| ())) };
                 if let Err(crate::crypto::CryptoError::UnknownEpoch(_)) = check {
                     ix.a_line_needs_a_newer_key = true;
                     break;
@@ -1040,7 +957,7 @@ impl FolderTransport {
     }
 
     pub fn writers(&self) -> Vec<DeviceId> {
-        let mut out: Vec<DeviceId> = fs::read_dir(self.logs.join("devices")).map_or_default(|rd| {
+        let mut out: Vec<DeviceId> = fs::read_dir(self.dir.join("devices")).map_or_default(|rd| {
             rd.flatten().filter_map(|e| e.file_name().to_str().filter(|n| is_device_name(n)).map(|n| DeviceId(n.to_string()))).collect()
         });
         out.sort();
@@ -1069,7 +986,7 @@ impl FolderTransport {
                 return true;
             }
             let base = ix.snapshot.as_ref().and_then(|m| m.cut.get(d)).map_or(1, |c| c.seg.max(1));
-            let dir = self.logs.join("devices").join(&d.0);
+            let dir = self.dir.join("devices").join(&d.0);
             (base..end.seg).all(|s| {
                 let p = segment_path(&dir, s);
                 let len = fs::metadata(&p).map_or(None, |m| Some(m.len()));
@@ -1082,9 +999,6 @@ impl FolderTransport {
         let keys = self.keyset().ok_or_else(|| TransportError::Refused("compaction needs the vault's keys".into()))?;
         let mut ix = self.lock();
         self.scan(&mut ix)?;
-        if self.level() < LEVEL_HARDENED {
-            return Ok(Compacted::NotUpgraded);
-        }
         if ix.a_line_needs_a_newer_key {
             return Ok(Compacted::Busy("some changes use a key this device doesn't have yet".into()));
         }
@@ -1111,7 +1025,7 @@ impl FolderTransport {
         let ids: Vec<RevId> = ix.revs.keys().cloned().collect();
         for id in ids {
             let r = Self::read_rev(&ix, &id)?;
-            let opened = Content::open_set(&keys, &self.space, &r, true);
+            let opened = Content::open(&keys, &self.space, &r);
             let bytes = ix.revs.get(&id).map_or(0, |m| m.place.len as u64);
             nodes.insert(
                 id,
@@ -1172,7 +1086,6 @@ impl FolderTransport {
         let mut m = Manifest {
             format: crate::compact::FORMAT,
             space: self.space.clone(),
-            lane: self.lane_name.clone(),
             generation,
             maker: self.device.clone(),
             made: now,
@@ -1209,7 +1122,7 @@ impl FolderTransport {
             if (*d != self.device && !removed.contains_key(d)) || c.seg == 0 {
                 continue;
             }
-            let Ok(rd) = fs::read_dir(self.logs.join("devices").join(&d.0)) else { continue };
+            let Ok(rd) = fs::read_dir(self.dir.join("devices").join(&d.0)) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
                 let s = segment_number(&p);
@@ -1275,7 +1188,6 @@ pub enum Compacted {
     Done(Box<Manifest>),
     NotWorthIt(Stats),
     Settling { until: i64 },
-    NotUpgraded,
     Busy(String),
 }
 
@@ -1363,10 +1275,6 @@ impl Transport for FolderTransport {
             None if runs_into_missing || ix.snapshot.is_some() => Fork::Unknown,
             None => Fork::Builds,
         }
-    }
-
-    fn sealing(&self) -> Sealing {
-        if self.level() >= LEVEL_HARDENED { Sealing::Epoch } else { Sealing::Plain }
     }
 }
 
@@ -1460,69 +1368,58 @@ mod tests {
         }
     }
 
-    fn readable_by_0_8(dir: &Path) -> bool {
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("space.json")).unwrap()).unwrap();
-        v["format"].as_u64().unwrap() <= 1
+    #[test]
+    fn a_vault_of_another_format_is_refused_and_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = sync_root(dir.path());
+        let (space, device) = (SpaceId::random().unwrap(), DeviceId::random().unwrap());
+        let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
+        create_space(&root, &space, &key).unwrap();
+        let path = root.join(&space.0).join(VAULT_FILE);
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for format in [VAULT_FORMAT - 1, VAULT_FORMAT + 1] {
+            let mut other = written.clone();
+            other["format"] = format.into();
+            fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+            let before = fs::read(&path).unwrap();
+            let t = FolderTransport::new(&root, &space, device.clone(), None);
+            for refused in [t.pull(0).map(drop), t.check_format(), wrapped_key(&root, &space).map(drop), list_spaces(&root).map(drop)] {
+                assert!(refused.unwrap_err().to_string().contains("update Quire"), "{format}");
+            }
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(fs::read_dir(root.join(&space.0).join("devices")).unwrap().count(), 0);
+        }
     }
 
     #[test]
-    fn a_lane_is_invisible_to_the_main_logs_and_back() {
+    fn a_folder_without_a_vault_file_is_no_vault_and_no_vault_is_made_in_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = sync_root(dir.path());
         let space = SpaceId::random().unwrap();
+        let log = root.join(&space.0).join("devices").join("somebody").join("000001.jsonl");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, "a line\n").unwrap();
+        fs::write(root.join(&space.0).join("space.json"), "{}").unwrap();
         let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
-        create_space(&root, &space, &key).unwrap();
-        let d = DeviceId::random().unwrap();
-        assert!(!lane_exists(&root, &space, SHARED_LANE));
-        let lane = FolderTransport::lane(&root, &space, d.clone(), None, SHARED_LANE);
-        let main = FolderTransport::new(&root, &space, d.clone(), None);
-        let f = FileId::random().unwrap();
-        let r = rev(&f, &[], &d);
-        assert!(matches!(lane.push(&r).unwrap(), PushOutcome::Accepted { .. }));
-        assert!(lane_exists(&root, &space, SHARED_LANE));
-        assert!(root.join(&space.0).join("shared/devices").join(&d.0).join("000001.jsonl").is_file());
-        let other = FolderTransport::new(&root, &space, DeviceId::random().unwrap(), None);
-        assert_eq!(other.pull(0).unwrap(), [], "the main logs, all that 0.8 reads, don't have it");
-        assert_eq!(main.pull(0).unwrap(), []);
-        let main_rev = rev(&FileId::random().unwrap(), &[], &d);
-        main.push(&main_rev).unwrap();
-        let other_lane = FolderTransport::lane(&root, &space, DeviceId::random().unwrap(), None, SHARED_LANE);
-        assert_eq!(other_lane.pull(0).unwrap().iter().map(|r| r.rev.clone()).collect::<Vec<_>>(), [r.rev]);
-        assert_eq!(other.pull(0).unwrap().iter().map(|r| r.rev.clone()).collect::<Vec<_>>(), [main_rev.rev]);
+        assert_eq!(list_spaces(&root).unwrap(), []);
+        assert!(wrapped_key(&root, &space).is_err());
+        assert!(matches!(create_space(&root, &space, &key), Err(TransportError::Refused(_))));
+        assert!(!root.join(&space.0).join(VAULT_FILE).exists());
+        assert_eq!(fs::read(&log).unwrap(), b"a line\n");
     }
 
     #[test]
-    fn format_fields_let_old_and_new_readers_choose() {
+    fn a_vault_file_still_downloading_stops_neither_reading_nor_writing() {
         let dir = tempfile::tempdir().unwrap();
-        let root = sync_root(dir.path());
-        let space = SpaceId::random().unwrap();
+        let (space, device) = (SpaceId::random().unwrap(), DeviceId::random().unwrap());
         let key = WrappedKey::wrap(&VaultKey::generate().unwrap(), "pw", KdfParams::TEST).unwrap();
-        create_space(&root, &space, &key).unwrap();
-        let sdir = root.join(&space.0);
-        assert!(readable_by_0_8(&sdir), "0.9 keeps writing format 1");
-        assert_eq!(min_reader(&root, &space).unwrap(), 1);
-        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(sdir.join("space.json")).unwrap()).unwrap();
-        v["future"] = serde_json::json!({"x": 1});
-        fs::write(sdir.join("space.json"), serde_json::to_vec(&v).unwrap()).unwrap();
-        raise_min_reader(&root, &space, 2).unwrap();
-        assert!(!readable_by_0_8(&sdir), "0.8 stops at a min-2 space");
-        assert_eq!(min_reader(&root, &space).unwrap(), 2);
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(sdir.join("space.json")).unwrap()).unwrap();
-        assert_eq!(
-            (v["format"].clone(), v["min_reader"].clone(), v["future"]["x"].clone()),
-            (2.into(), 2.into(), 1.into()),
-            "a newer Quire's fields survive"
-        );
-        assert!(wrapped_key(&root, &space).is_ok());
-        raise_min_reader(&root, &space, 1).unwrap();
-        assert_eq!(min_reader(&root, &space).unwrap(), 2, "never lowered");
-        let mut v = v;
-        v["format"] = 3.into();
-        fs::write(sdir.join("space.json"), serde_json::to_vec(&v).unwrap()).unwrap();
-        assert!(wrapped_key(&root, &space).is_ok(), "format 3 / min_reader 2: readable by 0.9");
-        v["min_reader"] = (READER_FORMAT + 1).into();
-        fs::write(sdir.join("space.json"), serde_json::to_vec(&v).unwrap()).unwrap();
-        assert!(wrapped_key(&root, &space).unwrap_err().to_string().contains("newer Quire"));
+        create_space(dir.path(), &space, &key).unwrap();
+        let path = dir.path().join(&space.0).join(VAULT_FILE);
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let t = FolderTransport::new(dir.path(), &space, device.clone(), None);
+        t.push(&rev(&FileId::random().unwrap(), &[], &device)).unwrap();
+        assert_eq!(t.pull(0).unwrap().len(), 1);
     }
 
     #[test]

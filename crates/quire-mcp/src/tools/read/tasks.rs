@@ -42,7 +42,7 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let after = opt(a, "due_after");
     let only_path = opt(a, "path");
     let folder = opt(a, "folder").map(|f| format!("{}/", f.trim_matches('/').to_lowercase()));
-    let tags: Vec<String> = list_any(a, &["tags", "tag"]).into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
+    let tags: Vec<String> = list(a, "tags").into_iter().map(|t| t.trim_start_matches('#').to_string()).collect();
     let limit = int(a, "limit", 200, 1, 500);
     let ix = cx.index.read();
     let vis = cx.visibility_in(&ix);
@@ -80,7 +80,7 @@ fn tasks(cx: &ToolCx<'_>, _ext: &CallExt<'_>, a: &Value) -> ToolOutput {
     let key = |(r, t): &(&quire_app::index::NoteRecord, &quire_app::markdown::extract::Task)| {
         format!("{}\u{0}{}", r.path, bounds::sortable_number(t.offset as u64))
     };
-    let fingerprint = bounds::fingerprint_canonical("t", a, &["tag"], &[("tags", json!(tags))]);
+    let fingerprint = bounds::fingerprint("t", a);
     let budget = bounds::max_tokens(a, bounds::DEFAULT_MAX_TOKENS);
     let Some(page) = bounds::keyset(&rows, key, render, a, &fingerprint, limit, budget) else { return stale(&fingerprint) };
     let mut text = String::new();
