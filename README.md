@@ -23,6 +23,8 @@ An agent rewrites a plan, drops a sentence you wrote, and copies a wrong claim i
 
 ![Guard reports what Claude Code changed in two notes, says where a sentence came from, and undoes the session while a line typed later stays](docs/screenshots/guard.gif)
 
+*The recording replays a scripted Claude Code session. What `quire-cli` prints is real ([how it was made](docs/guard-tested.md)).*
+
 ```sh
 quire-cli guard on ~/notes        # then start Claude Code in that folder
 quire-cli guard report            # what it changed, and what it removed that may be yours
