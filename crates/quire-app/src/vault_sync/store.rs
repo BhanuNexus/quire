@@ -29,20 +29,20 @@ pub struct VaultStore {
     pub(super) vault: Vault,
     manifest: Manifest,
     listed: RefCell<HashMap<String, FileHash>>,
-    everything: Vec<String>,
-    first_read: RefCell<HashMap<String, Option<FileHash>>>,
+    all_vault_files: Vec<String>,
+    first_read_this_pass: RefCell<HashMap<String, Option<FileHash>>>,
     prints: RefCell<HashMap<FileHash, Print>>,
     shared_hashes: RefCell<HashMap<String, (FileStat, FileHash)>>,
     unreadable: RefCell<std::collections::BTreeMap<String, String>>,
     pub(super) verify_next: bool,
     pub(super) verify_only: Option<std::collections::HashSet<String>>,
-    began: bool,
+    listed_this_pass: bool,
     pub(super) shared: bool,
     lane: Lane,
     incoming: Option<Incoming>,
     selection: Selection,
-    outside_before: Option<std::collections::HashSet<String>>,
-    folded: HashMap<String, String>,
+    unselected_after_last_pass: Option<std::collections::HashSet<String>>,
+    by_folded_name: HashMap<String, String>,
     pub(super) case_blind: std::cell::Cell<Option<bool>>,
     has_history: std::cell::Cell<Option<bool>>,
     agent: std::cell::OnceCell<quire_agent::AgentStore>,
@@ -53,6 +53,8 @@ pub(super) fn b64() -> base64::engine::GeneralPurpose {
 }
 
 const UNTRUSTED: &str = "untrusted";
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+const MAX_WAITING_FOLDERS: usize = 1_000;
 
 impl VaultStore {
     pub fn new(vault: Vault) -> Self {
@@ -65,20 +67,20 @@ impl VaultStore {
             vault,
             manifest,
             listed: RefCell::default(),
-            everything: Vec::new(),
-            first_read: RefCell::default(),
+            all_vault_files: Vec::new(),
+            first_read_this_pass: RefCell::default(),
             prints: RefCell::default(),
             shared_hashes: RefCell::default(),
             unreadable: RefCell::default(),
             verify_next: false,
             verify_only: None,
-            began: false,
+            listed_this_pass: false,
             shared: false,
             lane: Lane::Mixed,
             incoming: None,
             selection: Selection::default(),
-            outside_before: None,
-            folded: HashMap::new(),
+            unselected_after_last_pass: None,
+            by_folded_name: HashMap::new(),
             case_blind: std::cell::Cell::new(None),
             has_history: std::cell::Cell::new(None),
             agent: std::cell::OnceCell::new(),
@@ -98,18 +100,18 @@ impl VaultStore {
         b
     }
 
-    fn answers_for_another(&self, path: &str) -> bool {
+    fn is_listed_under_another_name(&self, path: &str) -> bool {
         let Some(abs) = self.vault.storage().absolute(&NotePath::new(path)) else { return false };
         let (Some(dir), Some(name)) = (abs.parent(), abs.file_name()) else { return false };
         abs.exists() && std::fs::read_dir(dir).is_ok_and(|rd| !rd.flatten().any(|e| e.file_name() == name))
     }
 
-    fn note_name(&mut self, path: &str, here: bool) {
+    fn remember_name(&mut self, path: &str, here: bool) {
         let key = quire_sync::names::fold_case(path);
         if here {
-            self.folded.insert(key, path.to_string());
-        } else if self.folded.get(&key).is_some_and(|p| p == path) {
-            self.folded.remove(&key);
+            self.by_folded_name.insert(key, path.to_string());
+        } else if self.by_folded_name.get(&key).is_some_and(|p| p == path) {
+            self.by_folded_name.remove(&key);
         }
     }
 
@@ -125,14 +127,14 @@ impl VaultStore {
         if self.selection.is_everything() || self.lane == Lane::Shared {
             return Vec::new();
         }
-        self.everything.iter().filter(|p| !self.selection.includes(p)).map(NotePath::new).collect()
+        self.all_vault_files.iter().filter(|p| !self.selection.includes(p)).map(NotePath::new).collect()
     }
 
     pub(super) fn remember_unselected(&mut self) {
         if self.selection.is_everything() || self.lane == Lane::Shared {
             return;
         }
-        self.outside_before = Some(self.unselected().into_iter().map(|p| p.as_str().to_string()).collect());
+        self.unselected_after_last_pass = Some(self.unselected().into_iter().map(|p| p.as_str().to_string()).collect());
     }
 
     #[must_use]
@@ -221,17 +223,17 @@ impl VaultStore {
             Ok(b) => {
                 let hash = FileHash::of(&b);
                 if !path.starts_with(SHARED_PREFIX) && self.listed.borrow().get(path) != Some(&hash) {
-                    self.learned(&p, &b);
+                    self.correct_manifest_row(&p, &b);
                 }
                 if self.listed.borrow().contains_key(path) {
                     self.listed.borrow_mut().insert(path.to_string(), hash);
                 }
-                self.first_read.borrow_mut().entry(path.to_string()).or_insert(Some(hash));
+                self.first_read_this_pass.borrow_mut().entry(path.to_string()).or_insert(Some(hash));
                 self.unreadable.borrow_mut().remove(path);
                 Ok(Some((b, hash)))
             }
             Err(quire_vault::VaultError::NotFound(_)) => {
-                self.first_read.borrow_mut().entry(path.to_string()).or_insert(None);
+                self.first_read_this_pass.borrow_mut().entry(path.to_string()).or_insert(None);
                 Ok(None)
             }
             Err(e) => {
@@ -250,7 +252,7 @@ impl VaultStore {
         let text = if quire_sync::engine::is_attachment(path) {
             b64().encode(bytes)
         } else {
-            String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).into_owned()
+            String::from_utf8_lossy(bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes)).into_owned()
         };
         Some((text, hash))
     }
@@ -310,7 +312,7 @@ impl VaultStore {
                     clippy::filetype_is_file,
                     reason = "a symlinked file or folder is not synced, as the vault listing skips it: it could point outside the vault"
                 )]
-                if kind.is_dir() && !name.starts_with('.') && todo.len() < 1_000 {
+                if kind.is_dir() && !name.starts_with('.') && todo.len() < MAX_WAITING_FOLDERS {
                     todo.push((e.path(), format!("{rel}/{name}")));
                 } else if kind.is_file() {
                     out.push(NotePath::new(format!("{rel}/{name}")));
@@ -322,7 +324,7 @@ impl VaultStore {
     }
 
     fn expected(&self, path: &str) -> Option<FileHash> {
-        match self.first_read.borrow().get(path) {
+        match self.first_read_this_pass.borrow().get(path) {
             Some(first) => *first,
             None => self.listed.borrow().get(path).copied(),
         }
@@ -330,16 +332,16 @@ impl VaultStore {
 
     fn as_read(&self, path: &str) -> impl Fn(Option<&[u8]>) -> bool + use<> {
         let expected = self.expected(path);
-        let unreadable = self.unreadable.borrow().contains_key(path);
-        move |now: Option<&[u8]>| !unreadable && now.map(FileHash::of) == expected
+        let is_unreadable = self.unreadable.borrow().contains_key(path);
+        move |now: Option<&[u8]>| !is_unreadable && now.map(FileHash::of) == expected
     }
 
-    fn refused(&self, path: &str) -> String {
+    fn refuse_changed_file(&self, path: &str) -> String {
         let p = NotePath::new(path);
         if !path.starts_with(SHARED_PREFIX) {
             match self.vault.storage().read_bytes(&p) {
                 Ok(b) => {
-                    self.learned(&p, &b);
+                    self.correct_manifest_row(&p, &b);
                 }
                 Err(quire_vault::VaultError::NotFound(_)) => self.manifest.note_removed(&p),
                 Err(e) => {
@@ -350,13 +352,13 @@ impl VaultStore {
         "it changed while syncing".into()
     }
 
-    fn share_now(&mut self) {
-        if !self.began || self.lane == Lane::Notes {
+    fn list_settings_from_now_on(&mut self) {
+        if !self.listed_this_pass || self.lane == Lane::Notes {
             return;
         }
         match self.shared_listing() {
             Ok(files) => self.listed.borrow_mut().extend(files),
-            Err(_) => self.began = false,
+            Err(_) => self.listed_this_pass = false,
         }
     }
 
@@ -365,23 +367,23 @@ impl VaultStore {
         quire.parent().is_none_or(|root| std::fs::read_dir(root).is_ok())
     }
 
-    fn learned(&self, p: &NotePath, bytes: &[u8]) {
+    fn correct_manifest_row(&self, p: &NotePath, bytes: &[u8]) {
         self.manifest.observed(p, bytes);
     }
 
-    fn wrote(&self, path: &str, bytes: &[u8]) {
+    fn record_write(&self, path: &str, bytes: &[u8]) {
         let p = NotePath::new(path);
         let h = if path.starts_with(SHARED_PREFIX) { FileHash::of(bytes) } else { self.manifest.observed(&p, bytes) };
         self.listed.borrow_mut().insert(path.to_string(), h);
-        self.first_read.borrow_mut().insert(path.to_string(), Some(h));
+        self.first_read_this_pass.borrow_mut().insert(path.to_string(), Some(h));
     }
 
-    fn gone(&self, path: &str) {
+    fn record_removal(&self, path: &str) {
         if !path.starts_with(SHARED_PREFIX) {
             self.manifest.note_removed(&NotePath::new(path));
         }
         self.listed.borrow_mut().remove(path);
-        self.first_read.borrow_mut().insert(path.to_string(), None);
+        self.first_read_this_pass.borrow_mut().insert(path.to_string(), None);
     }
 
     fn unchanged_since_read(&self, path: &str) -> Result<(), String> {
@@ -390,13 +392,13 @@ impl VaultStore {
             Err(quire_vault::VaultError::NotFound(_)) => None,
             Err(e) => return Err(e.to_string()),
         };
-        if now == self.expected(path) { Ok(()) } else { Err(self.refused(path)) }
+        if now == self.expected(path) { Ok(()) } else { Err(self.refuse_changed_file(path)) }
     }
 }
 
 impl LocalStore for VaultStore {
     fn list(&self) -> Result<Vec<String>, String> {
-        if !self.began {
+        if !self.listed_this_pass {
             return Err("the vault wasn't listed for this pass".into());
         }
         let mut out: Vec<String> = self.listed.borrow().keys().cloned().collect();
@@ -405,10 +407,9 @@ impl LocalStore for VaultStore {
     }
 
     fn missing(&self, path: &str) -> bool {
-        !self.outside_lane(path)
-            && self.root_is_there()
-            && !self.vault.storage().exists(&NotePath::new(icloud_stub(path)))
-            && matches!(self.vault.storage().read_bytes(&NotePath::new(path)), Err(quire_vault::VaultError::NotFound(_)))
+        let evicted_by_icloud = || self.vault.storage().exists(&NotePath::new(icloud_stub(path)));
+        let is_not_found = || matches!(self.vault.storage().read_bytes(&NotePath::new(path)), Err(quire_vault::VaultError::NotFound(_)));
+        !self.outside_lane(path) && self.root_is_there() && !evicted_by_icloud() && is_not_found()
     }
 
     fn is_settings(&self, path: &str) -> bool {
@@ -416,15 +417,16 @@ impl LocalStore for VaultStore {
     }
 
     fn counts_as_delete(&self, path: &str) -> bool {
-        if path.starts_with(".quire/") {
+        let pruned_by_the_app = path.starts_with(".quire/");
+        if pruned_by_the_app {
             return false;
         }
         let exists = |p: &str| self.vault.storage().exists(&NotePath::new(p));
-        let swapped = match path.strip_suffix(".qenc") {
+        let replaced_by_locking_or_unlocking = match path.strip_suffix(".qenc") {
             Some(plain) => exists(plain),
             None => exists(&format!("{path}.qenc")) || self.vault.locked_folder(&NotePath::new(path)).is_some(),
         };
-        !swapped
+        !replaced_by_locking_or_unlocking
     }
 
     fn unstorable(&self, path: &str, own: Option<&str>) -> Option<String> {
@@ -437,10 +439,10 @@ impl LocalStore for VaultStore {
         if !self.case_blind() || own.is_some_and(|o| quire_sync::names::same_ignoring_case(o, path)) {
             return None;
         }
-        if let Some(other) = self.folded.get(&quire_sync::names::fold_case(path)).filter(|p| p.as_str() != path) {
+        if let Some(other) = self.by_folded_name.get(&quire_sync::names::fold_case(path)).filter(|p| p.as_str() != path) {
             return Some(format!("“{other}” is already here, and this computer doesn't tell names apart by capital letters"));
         }
-        if own.is_none() && !self.listed.borrow().contains_key(path) && self.answers_for_another(path) {
+        if own.is_none() && !self.listed.borrow().contains_key(path) && self.is_listed_under_another_name(path) {
             return Some("another file here has a name this computer takes as the same".into());
         }
         None
@@ -458,12 +460,12 @@ impl LocalStore for VaultStore {
         if !p.is_markdown() {
             return None;
         }
-        let any = self.has_history.get().unwrap_or_else(|| {
-            let any = self.vault.storage().absolute(&NotePath::new(".quire/history")).is_none_or(|d| d.is_dir());
-            self.has_history.set(Some(any));
-            any
+        let has_history = self.has_history.get().unwrap_or_else(|| {
+            let found = self.vault.storage().absolute(&NotePath::new(".quire/history")).is_none_or(|d| d.is_dir());
+            self.has_history.set(Some(found));
+            found
         });
-        if !any {
+        if !has_history {
             return None;
         }
         let text = self.current(path)?;
@@ -484,7 +486,7 @@ impl LocalStore for VaultStore {
     fn incoming(&mut self, content: &quire_sync::Content) {
         if content.path.starts_with(SHARED_PREFIX) && self.lane == Lane::Mixed && !self.shared {
             self.shared = true;
-            self.share_now();
+            self.list_settings_from_now_on();
         }
         self.incoming = content.actor.clone().map(|actor| Incoming {
             path: content.path.clone(),
@@ -515,9 +517,10 @@ impl LocalStore for VaultStore {
 
     fn moved_out(&self, base: &Print, skip: &std::collections::BTreeSet<String>) -> Option<(String, String)> {
         use base64::Engine as _;
-        let fresh =
-            |p: &NotePath| !skip.contains(p.as_str()) && self.outside_before.as_ref().is_none_or(|before| !before.contains(p.as_str()));
-        self.unselected().into_iter().filter(fresh).find_map(|p| {
+        let appeared_since_last_pass = |p: &NotePath| {
+            !skip.contains(p.as_str()) && self.unselected_after_last_pass.as_ref().is_none_or(|before| !before.contains(p.as_str()))
+        };
+        self.unselected().into_iter().filter(appeared_since_last_pass).find_map(|p| {
             let text = if quire_sync::engine::is_attachment(p.as_str()) {
                 if self.size_and_time(p.as_str()).is_none_or(|(n, _)| n > MAX_ATTACHMENT_BYTES) {
                     return None;
@@ -558,28 +561,28 @@ impl LocalStore for VaultStore {
             }
             if !self.shared {
                 self.shared = true;
-                self.share_now();
+                self.list_settings_from_now_on();
             }
         }
-        let still = self.as_read(path);
+        let is_as_read = self.as_read(path);
         if quire_sync::engine::is_attachment(path) {
             let bytes = b64().decode(text).map_err(|e| format!("damaged attachment: {e}"))?;
-            if !self.vault.storage().write_bytes_if(&NotePath::new(path), &still, &bytes).map_err(|e| e.to_string())? {
-                return Err(self.refused(path));
+            if !self.vault.storage().write_bytes_if(&NotePath::new(path), &is_as_read, &bytes).map_err(|e| e.to_string())? {
+                return Err(self.refuse_changed_file(path));
             }
-            self.wrote(path, &bytes);
+            self.record_write(path, &bytes);
             self.prints.borrow_mut().insert(FileHash::of(&bytes), Print::of(text));
-            self.note_name(path, true);
+            self.remember_name(path, true);
             return Ok(());
         }
-        if !self.vault.storage().write_bytes_if(&NotePath::new(path), &still, text.as_bytes()).map_err(|e| e.to_string())? {
-            return Err(self.refused(path));
+        if !self.vault.storage().write_bytes_if(&NotePath::new(path), &is_as_read, text.as_bytes()).map_err(|e| e.to_string())? {
+            return Err(self.refuse_changed_file(path));
         }
-        self.wrote(path, text.as_bytes());
+        self.record_write(path, text.as_bytes());
         if !path.starts_with(SHARED_PREFIX) {
             self.keep_provenance(path, text);
         }
-        self.note_name(path, true);
+        self.remember_name(path, true);
         Ok(())
     }
 
@@ -588,32 +591,33 @@ impl LocalStore for VaultStore {
             return Ok(());
         }
         self.unchanged_since_read(path)?;
-        if path.starts_with(SHARED_REVIEW_PREFIX) {
+        let stopped_being_shared = path.starts_with(SHARED_REVIEW_PREFIX);
+        if stopped_being_shared {
             self.vault.storage().remove(&NotePath::new(path)).map_err(|e| e.to_string())?;
-            self.gone(path);
-            self.note_name(path, false);
+            self.record_removal(path);
+            self.remember_name(path, false);
             return Ok(());
         }
         if !self.vault.storage().trash_if(&NotePath::new(path), &self.as_read(path)).map_err(|e| e.to_string())? {
-            return Err(self.refused(path));
+            return Err(self.refuse_changed_file(path));
         }
-        self.gone(path);
-        self.note_name(path, false);
+        self.record_removal(path);
+        self.remember_name(path, false);
         Ok(())
     }
 }
 
 pub(super) fn begin_pass(store: &mut VaultStore) -> Result<(), String> {
-    store.began = false;
+    store.listed_this_pass = false;
     store.has_history.set(None);
     store.listed.borrow_mut().clear();
-    store.first_read.borrow_mut().clear();
+    store.first_read_this_pass.borrow_mut().clear();
     store.unreadable.borrow_mut().clear();
-    store.everything.clear();
-    store.folded.clear();
+    store.all_vault_files.clear();
+    store.by_folded_name.clear();
     let verify = std::mem::take(&mut store.verify_next);
     let listed: Vec<(String, u64, FileHash)> = if store.lane == Lane::Shared { Vec::new() } else { scan(store, verify)? };
-    store.everything = listed.iter().map(|(p, _, _)| p.clone()).collect();
+    store.all_vault_files = listed.iter().map(|(p, _, _)| p.clone()).collect();
     let mut keep: HashMap<String, FileHash> = listed
         .into_iter()
         .filter(|(p, _, _)| store.selection.includes(p))
@@ -626,15 +630,14 @@ pub(super) fn begin_pass(store: &mut VaultStore) -> Result<(), String> {
         }
         keep.extend(store.shared_listing()?);
     }
-    let blind = store.case_blind();
-    if blind {
+    if store.case_blind() {
         let names: Vec<String> = keep.keys().cloned().collect();
         for p in names {
-            store.note_name(&p, true);
+            store.remember_name(&p, true);
         }
     }
     *store.listed.borrow_mut() = keep;
-    store.began = true;
+    store.listed_this_pass = true;
     Ok(())
 }
 

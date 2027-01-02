@@ -7,8 +7,7 @@ use crate::crypto::{CryptoError, Keys, hex_bytes, random_bytes};
 use crate::keyring::KeySet;
 
 macro_rules! id_type {
-    ($(#[$m:meta])* $name:ident) => {
-        $(#[$m])*
+    ($name:ident) => {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
@@ -129,10 +128,12 @@ impl LanePos {
         if self.is_empty() {
             return false;
         }
-        if self.seg == 0 {
-            return n == 0 || n <= self.n;
+        let is_numbered = self.seg == 0;
+        let line_has_a_number = n > 0;
+        if is_numbered {
+            return !line_has_a_number || n <= self.n;
         }
-        if n > 0 {
+        if line_has_a_number {
             return false;
         }
         seg < self.seg || (seg == self.seg && line <= self.line)
@@ -156,26 +157,30 @@ pub struct Content {
     pub actor: Option<ActorRef>,
 }
 
+const LEN_PREFIX: usize = size_of::<u32>();
+const SMALLEST_PADDED_LEN: usize = 256;
+const LARGE_PADDING_STEP: usize = 64 * 1024;
+
 fn padded_len(n: usize) -> usize {
-    if n <= 256 {
-        256
-    } else if n <= 64 * 1024 {
+    if n <= SMALLEST_PADDED_LEN {
+        SMALLEST_PADDED_LEN
+    } else if n <= LARGE_PADDING_STEP {
         n.next_power_of_two()
     } else {
-        n.div_ceil(64 * 1024) * 64 * 1024
+        n.next_multiple_of(LARGE_PADDING_STEP)
     }
 }
 
-fn aad(space: &SpaceId, file: &FileId, rev: &RevId) -> Vec<u8> {
+fn bound_v1(space: &SpaceId, file: &FileId, rev: &RevId) -> Vec<u8> {
     format!("quire-sync/rev/v1/{space}/{file}/{rev}").into_bytes()
 }
 
-fn aad_v3(space: &SpaceId, r: &Revision, epoch: u32) -> Vec<u8> {
+fn bound_v3(space: &SpaceId, r: &Revision, epoch: u32) -> Vec<u8> {
     let join = |v: &[RevId]| v.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(",");
     format!("quire-sync/rev/v3/{space}/{}/{}/{}/{}/{}/{epoch}", r.file, r.rev, r.device, join(&r.parents), join(&r.chain)).into_bytes()
 }
 
-fn aad_bound(space: &SpaceId, r: &Revision) -> Vec<u8> {
+fn bound_v2(space: &SpaceId, r: &Revision) -> Vec<u8> {
     let parents: Vec<&str> = r.parents.iter().map(|p| p.0.as_str()).collect();
     format!("quire-sync/rev/v2/{space}/{}/{}/{}/{}", r.file, r.rev, r.device, parents.join(",")).into_bytes()
 }
@@ -183,18 +188,18 @@ fn aad_bound(space: &SpaceId, r: &Revision) -> Vec<u8> {
 impl Content {
     pub fn seal(&self, keys: &Keys, space: &SpaceId, file: &FileId, rev: &RevId) -> Result<Vec<u8>, CryptoError> {
         let plain = self.padded()?;
-        keys.seal(&plain, &aad(space, file, rev))
+        keys.seal(&plain, &bound_v1(space, file, rev))
     }
 
     pub fn seal_bound(&self, keys: &Keys, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
         let plain = self.padded()?;
-        keys.seal(&plain, &aad_bound(space, r))
+        keys.seal(&plain, &bound_v2(space, r))
     }
 
     pub fn seal_epoch(&self, keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
         let plain = self.padded()?;
         let epoch = keys.current();
-        keys.current_keys().seal_epoch(epoch, &plain, &aad_v3(space, r, epoch))
+        keys.current_keys().seal_epoch(epoch, &plain, &bound_v3(space, r, epoch))
     }
 
     pub fn seal_as(&self, how: Sealing, keys: &KeySet, space: &SpaceId, r: &Revision) -> Result<Vec<u8>, CryptoError> {
@@ -213,7 +218,7 @@ impl Content {
         match crate::crypto::sealed_epoch(&r.sealed) {
             Some(e) if r.sealed.first() == Some(&crate::crypto::SEALED_V2) => {
                 let k = keys.get(e).ok_or(CryptoError::UnknownEpoch(e))?;
-                let plain = k.open_epoch(&r.sealed, &aad_v3(space, r, e))?;
+                let plain = k.open_epoch(&r.sealed, &bound_v3(space, r, e))?;
                 Self::unpad(&plain)
             }
             _ => {
@@ -224,9 +229,8 @@ impl Content {
     }
 
     fn unpad(plain: &[u8]) -> Result<Self, CryptoError> {
-        let len_bytes: [u8; 4] = plain.get(..4).and_then(|b| b.try_into().ok()).ok_or(CryptoError::Truncated)?;
-        let len = u32::from_le_bytes(len_bytes) as usize;
-        let json = plain.get(4..4 + len).ok_or(CryptoError::Truncated)?;
+        let (len_bytes, rest) = plain.split_first_chunk::<LEN_PREFIX>().ok_or(CryptoError::Truncated)?;
+        let json = rest.get(..u32::from_le_bytes(*len_bytes) as usize).ok_or(CryptoError::Truncated)?;
         #[expect(clippy::map_err_ignore, reason = "authenticated bytes that aren't a revision count as changed data")]
         serde_json::from_slice(json).map_err(|_| CryptoError::Tampered)
     }
@@ -234,10 +238,11 @@ impl Content {
     fn padded(&self) -> Result<Vec<u8>, CryptoError> {
         let json = serde_json::to_vec(self).unwrap_or_default();
         let len = u32::try_from(json.len()).ok().ok_or(CryptoError::Truncated)?;
-        let mut plain = Vec::with_capacity(padded_len(json.len() + 4));
+        let padded = padded_len(LEN_PREFIX + json.len());
+        let mut plain = Vec::with_capacity(padded);
         plain.extend_from_slice(&len.to_le_bytes());
         plain.extend_from_slice(&json);
-        plain.resize(padded_len(json.len() + 4), 0);
+        plain.resize(padded, 0);
         Ok(plain)
     }
 
@@ -246,7 +251,7 @@ impl Content {
     }
 
     pub fn open_hinted(keys: &Keys, space: &SpaceId, r: &Revision, bound_first: bool) -> Result<Self, CryptoError> {
-        let (short, bound) = (aad(space, &r.file, &r.rev), aad_bound(space, r));
+        let (short, bound) = (bound_v1(space, &r.file, &r.rev), bound_v2(space, r));
         let (first, second) = if bound_first { (&bound, &short) } else { (&short, &bound) };
         let plain = keys.open(&r.sealed, first).or_else(|_| keys.open(&r.sealed, second))?;
         Self::unpad(&plain)
@@ -279,12 +284,12 @@ mod tests {
         };
         let sealed = c.seal(&keys, &space, &file, &rev).unwrap();
         let other = Content { text: "x".into(), ..c.clone() }.seal(&keys, &space, &file, &rev).unwrap();
-        assert_eq!(sealed.len(), other.len());
+        assert_eq!(sealed.len(), other.len(), "short notes all look the same size");
         let r = Revision { file, rev, parents: vec![], seq: 0, device: DeviceId::random().unwrap(), sealed, chain: vec![] };
         assert_eq!(Content::open(&keys, &space, &r).unwrap(), c);
-        assert!(!String::from_utf8_lossy(&r.sealed).contains("Plan"));
+        assert!(!String::from_utf8_lossy(&r.sealed).contains("Plan"), "the path isn't readable");
         let moved = Revision { rev: RevId::random().unwrap(), ..r.clone() };
-        assert!(Content::open(&keys, &space, &moved).is_err());
+        assert!(Content::open(&keys, &space, &moved).is_err(), "sealed bytes don't open as another revision");
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Revision>(&json).unwrap(), r);
     }
@@ -308,16 +313,16 @@ mod tests {
         for hint in [true, false] {
             assert_eq!(Content::open_hinted(&keys, &space, &r, hint).unwrap(), c);
         }
-        let newest = Revision { parents: vec![RevId::random().unwrap()], ..r.clone() };
-        let orphan = Revision { parents: vec![], ..r.clone() };
-        let other = Revision { device: DeviceId::random().unwrap(), ..r.clone() };
-        for bad in [newest, orphan, other] {
+        let other_parent = Revision { parents: vec![RevId::random().unwrap()], ..r.clone() };
+        let no_parent = Revision { parents: vec![], ..r.clone() };
+        let other_device = Revision { device: DeviceId::random().unwrap(), ..r.clone() };
+        for bad in [other_parent, no_parent, other_device] {
             assert!(Content::open(&keys, &space, &bad).is_err());
             assert!(Content::open_hinted(&keys, &space, &bad, true).is_err());
         }
-        let old = Revision { sealed: c.seal(&keys, &space, &r.file, &r.rev).unwrap(), ..r };
-        assert_eq!(Content::open_hinted(&keys, &space, &old, true).unwrap(), c);
-        assert_eq!(Content::open(&keys, &space, &old).unwrap(), c);
+        let sealed_v1 = Revision { sealed: c.seal(&keys, &space, &r.file, &r.rev).unwrap(), ..r };
+        assert_eq!(Content::open_hinted(&keys, &space, &sealed_v1, true).unwrap(), c);
+        assert_eq!(Content::open(&keys, &space, &sealed_v1).unwrap(), c);
     }
 
     #[derive(Debug, Deserialize)]
@@ -336,15 +341,26 @@ mod tests {
         let actor = ActorRef { id: "mcp:claude-code".into(), label: "Claude Code".into(), kind: "agent".into(), trust: None };
         let c = Content { path: "wiki/A.md".into(), deleted: false, text: "a".into(), from: "laptop".into(), at: 5, actor: Some(actor) };
         let json = serde_json::to_string(&c).unwrap();
-        let old: Content08 = serde_json::from_str(&json).unwrap();
-        assert_eq!((old.path.as_str(), old.deleted, old.text.as_str(), old.from.as_str(), old.at), ("wiki/A.md", false, "a", "laptop", 5));
+        let read_by_08: Content08 = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            (read_by_08.path.as_str(), read_by_08.deleted, read_by_08.text.as_str(), read_by_08.from.as_str(), read_by_08.at),
+            ("wiki/A.md", false, "a", "laptop", 5)
+        );
         let from_08: Content = serde_json::from_str(r#"{"path":"A.md","deleted":false,"text":"x","from":"old","at":1}"#).unwrap();
         assert_eq!(from_08.actor, None);
         assert!(!serde_json::to_string(&from_08).unwrap().contains("actor"), "nothing extra for the person's own edits");
     }
 
     #[test]
-    fn padding_buckets() {
+    fn a_line_mirrored_without_a_number_is_older_than_any_numbered_position() {
+        let position = LanePos { n: 7, ..LanePos::default() };
+        assert!(position.covers(2, 900, 0));
+        assert!(position.covers(0, 0, 7) && !position.covers(0, 0, 8));
+        assert!(!LanePos::default().covers(0, 0, 0), "an empty position covers nothing");
+    }
+
+    #[test]
+    fn padding_grows_by_powers_of_two_and_then_by_64_kib() {
         assert_eq!(padded_len(1), 256);
         assert_eq!(padded_len(257), 512);
         assert_eq!(padded_len(40_000), 65_536);

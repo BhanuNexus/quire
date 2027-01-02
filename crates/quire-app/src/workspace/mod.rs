@@ -33,6 +33,7 @@ pub use saving::title_from_text;
 
 use assist::PendingAssist;
 use insights::{InsightsCache, InsightsJob};
+use saving::AutoName;
 
 #[cfg(test)]
 mod tests;
@@ -88,6 +89,10 @@ pub enum UiRequest {
     OpenFile(NotePath),
 }
 
+const MOST_NOTICES_KEPT: usize = 20;
+const FILE_LIST_POLL: Duration = Duration::from_millis(50);
+const SYNC_SETUP_POLL: Duration = Duration::from_millis(100);
+
 pub struct Workspace {
     pub settings: Settings,
     pub focus_mode: bool,
@@ -107,7 +112,7 @@ pub struct Workspace {
     pending_assist: Option<PendingAssist>,
     pub assist_result: Option<AssistResult>,
     insights_cache: InsightsCache,
-    insights_job: InsightsJob,
+    insights_job: RefCell<Option<InsightsJob>>,
     #[cfg(feature = "typeset")]
     pub(crate) pdf_job: crate::export_pdf::PdfJob,
     pub(crate) history: crate::history_ops::HistoryWriter,
@@ -197,7 +202,7 @@ impl Workspace {
 
     pub fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
         self.notices.push(Notice { level, text: text.into(), at: Instant::now() });
-        if self.notices.len() > 20 {
+        if self.notices.len() > MOST_NOTICES_KEPT {
             self.notices.remove(0);
         }
     }
@@ -222,23 +227,8 @@ impl Workspace {
         #[cfg(not(feature = "typeset"))]
         let mut changed = false;
         self.track_recent();
-        let delay = Duration::from_millis(self.settings.autosave_ms);
-        let due: Vec<DocId> = self
-            .docs
-            .iter()
-            .filter(|d| d.path.is_some() && d.is_dirty() && !d.conflict && d.last_edit().is_some_and(|t| now.duration_since(t) >= delay))
-            .filter(|d| d.save_retry.is_none_or(|(at, _)| now >= at))
-            .map(|d| d.id)
-            .collect();
-        for id in due {
-            changed |= self.save(id);
-        }
-        let unnamed: Vec<DocId> = self.docs.iter().filter(|d| d.auto_name && !d.is_dirty()).map(|d| d.id).collect();
-        for id in unnamed {
-            let before = self.doc(id).and_then(|d| d.path.clone());
-            self.auto_name(id, false);
-            changed |= self.doc(id).and_then(|d| d.path.clone()) != before;
-        }
+        changed |= self.autosave(now);
+        changed |= self.name_new_notes();
         changed |= self.process_vault_events();
         if self.file_list_pending() {
             self.refresh_file_cache();
@@ -256,6 +246,35 @@ impl Workspace {
         changed
     }
 
+    fn autosave(&mut self, now: Instant) -> bool {
+        let delay = Duration::from_millis(self.settings.autosave_ms);
+        let paused_typing = |d: &Document| d.last_edit().is_some_and(|t| now.duration_since(t) >= delay);
+        let may_try_again = |d: &Document| d.save_retry.is_none_or(|(at, _)| now >= at);
+        let due: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|d| d.path.is_some() && d.is_dirty() && !d.conflict && paused_typing(d) && may_try_again(d))
+            .map(|d| d.id)
+            .collect();
+        let mut saved_any = false;
+        for id in due {
+            saved_any |= self.save(id);
+        }
+        saved_any
+    }
+
+    fn name_new_notes(&mut self) -> bool {
+        let path_of = |ws: &Self, id| ws.doc(id).and_then(|d| d.path.clone());
+        let unnamed: Vec<DocId> = self.docs.iter().filter(|d| d.auto_name && !d.is_dirty()).map(|d| d.id).collect();
+        let mut renamed = false;
+        for id in unnamed {
+            let before = path_of(self, id);
+            self.auto_name(id, AutoName::OnceTheCaretLeftTheTitle);
+            renamed |= path_of(self, id) != before;
+        }
+        renamed
+    }
+
     pub fn next_deadline(&self) -> Option<Instant> {
         let delay = Duration::from_millis(self.settings.autosave_ms);
         let autosave = self
@@ -264,8 +283,8 @@ impl Workspace {
             .filter(|d| d.path.is_some() && d.is_dirty())
             .filter_map(|d| d.last_edit().map(|t| (t + delay).max(d.save_retry.map_or(t, |(at, _)| at))))
             .min();
-        let listing = self.file_list_pending().then(|| Instant::now() + Duration::from_millis(50));
-        let setup = self.sync_setup_running().map(|_| Instant::now() + Duration::from_millis(100));
+        let listing = self.file_list_pending().then(|| Instant::now() + FILE_LIST_POLL);
+        let setup = self.sync_setup_running().map(|_| Instant::now() + SYNC_SETUP_POLL);
         let verify = crate::manifest_verify::next_deadline(self);
         autosave.into_iter().chain(listing).chain(setup).chain(verify).chain(crate::features::next_deadline(self)).min()
     }

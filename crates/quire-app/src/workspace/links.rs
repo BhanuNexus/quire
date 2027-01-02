@@ -3,7 +3,7 @@
 
 use quire_intel::LinkSuggestion;
 use quire_markdown::LinkKind;
-use quire_text::{Change, EditKind, Selection, Transaction};
+use quire_text::{Buffer, Change, EditKind, Selection, Transaction};
 use quire_vault::NotePath;
 
 use super::{NoticeLevel, Workspace};
@@ -52,13 +52,13 @@ impl Workspace {
         let Some(doc) = self.active_doc_mut() else {
             return;
         };
-        if let Some(id) = heading.strip_prefix('^') {
+        if let Some(paragraph_id) = heading.strip_prefix('^') {
             let text = doc.text();
-            if let Some(r) = quire_markdown::callout::find_block(&text, id) {
+            if let Some(r) = quire_markdown::callout::find_block(&text, paragraph_id) {
                 let c = doc.byte_to_char(r.start);
                 doc.set_selection(Selection::cursor(c));
             } else {
-                self.notify(NoticeLevel::Warn, format!("No paragraph with id ^{id} in this note"));
+                self.notify(NoticeLevel::Warn, format!("No paragraph with id ^{paragraph_id} in this note"));
             }
             return;
         }
@@ -79,8 +79,8 @@ impl Workspace {
         let line = buf.char_to_line(doc.selection().head);
         let text = doc.text();
         let line_text = buf.line(line);
-        let caret_byte = buf.char_to_byte(buf.line_range(line).start);
-        if quire_markdown::blocks::verbatim_blocks(&text).iter().any(|r| r.contains(&caret_byte)) || line_text.trim().is_empty() {
+        let line_start = buf.char_to_byte(buf.line_range(line).start);
+        if quire_markdown::blocks::verbatim_blocks(&text).iter().any(|r| r.contains(&line_start)) || line_text.trim().is_empty() {
             self.notify(NoticeLevel::Warn, "Put the caret in a paragraph or list item to link to it");
             return None;
         }
@@ -88,37 +88,7 @@ impl Workspace {
         if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
             return Some(format!("[[{stem}#{}]]", trimmed.trim_start_matches('#').trim()));
         }
-        let is_item = |t: &str| {
-            let t = t.trim_start();
-            t.starts_with("- ")
-                || t.starts_with("* ")
-                || t.starts_with("+ ")
-                || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        };
-        let quote = line_text.trim_start().starts_with('>');
-        let starts_block = |t: &str| {
-            let t = t.trim_start();
-            t.starts_with('#')
-                || t.starts_with("```")
-                || t.starts_with("~~~")
-                || t.starts_with("$$")
-                || t.starts_with('|')
-                || t.starts_with('<')
-                || t.starts_with("---")
-                || (t.starts_with('>') != quote)
-        };
-        let mut last = line;
-        let item = is_item(&line_text);
-        while last + 1 < buf.len_lines() {
-            let next = buf.line(last + 1);
-            if next.trim().is_empty() || is_item(&next) || starts_block(&next) {
-                break;
-            }
-            if item && !next.starts_with([' ', '\t']) {
-                break;
-            }
-            last += 1;
-        }
+        let last = last_line_of_block(buf, line);
         let last_text = buf.line(last);
         if let Some((_, id)) = quire_markdown::callout::block_id(&last_text) {
             return Some(format!("[[{stem}#^{id}]]"));
@@ -194,4 +164,36 @@ impl Workspace {
                 .collect()
         })
     }
+}
+
+fn last_line_of_block(buf: &Buffer, first: usize) -> usize {
+    let first_text = buf.line(first);
+    let in_list_item = is_list_item(&first_text);
+    let in_quote = is_quote(&first_text);
+    let mut last = first;
+    while last + 1 < buf.len_lines() {
+        let next = buf.line(last + 1);
+        let another_block = next.trim().is_empty() || is_list_item(&next) || starts_block(&next) || is_quote(&next) != in_quote;
+        let left_the_list_item = in_list_item && !next.starts_with([' ', '\t']);
+        if another_block || left_the_list_item {
+            break;
+        }
+        last += 1;
+    }
+    last
+}
+
+fn is_list_item(line: &str) -> bool {
+    let line = line.trim_start();
+    let is_numbered = || line.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    ["- ", "* ", "+ "].iter().any(|bullet| line.starts_with(bullet)) || is_numbered()
+}
+
+fn is_quote(line: &str) -> bool {
+    line.trim_start().starts_with('>')
+}
+
+fn starts_block(line: &str) -> bool {
+    let line = line.trim_start();
+    ["#", "```", "~~~", "$$", "|", "<", "---"].iter().any(|marker| line.starts_with(marker))
 }

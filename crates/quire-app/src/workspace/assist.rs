@@ -19,6 +19,9 @@ pub struct AssistResult {
 
 pub(super) type PendingAssist = (DocId, Selection, Assist, Receiver<Result<String, LlmError>>);
 
+const NOTES_FOR_A_QUESTION: usize = 6;
+const MAX_CHARS_PER_NOTE: usize = 4000;
+
 impl Workspace {
     pub fn assistant_name(&self) -> &str {
         self.assistant.name()
@@ -42,9 +45,11 @@ impl Workspace {
 
     fn context_for_question(&self, question: &str) -> String {
         let ix = self.index.read();
-        ix.search(question, 6)
+        ix.search(question, NOTES_FOR_A_QUESTION)
             .into_iter()
-            .filter_map(|h| Some(format!("## [[{}]]\n{}\n", h.path.stem(), ix.source(&h.path)?.chars().take(4000).collect::<String>())))
+            .filter_map(|h| {
+                Some(format!("## [[{}]]\n{}\n", h.path.stem(), ix.source(&h.path)?.chars().take(MAX_CHARS_PER_NOTE).collect::<String>()))
+            })
             .collect()
     }
 

@@ -35,6 +35,10 @@ impl PermissionRequest {
             .collect()
     }
 
+    pub(super) fn offers(&self, option_id: &str) -> bool {
+        self.offered().iter().any(|o| o.id == option_id)
+    }
+
     pub fn default_option(&self) -> Option<&PermissionOption> {
         let deny =
             self.options.iter().find(|o| o.kind == "reject_once").or_else(|| self.options.iter().find(|o| o.kind.starts_with("reject")));
@@ -46,7 +50,6 @@ pub type PermissionAnswer = Option<String>;
 
 #[cfg(test)]
 mod tests {
-    use super::super::AcpAgent;
     use super::*;
 
     #[test]
@@ -60,10 +63,10 @@ mod tests {
         ];
         let exec = PermissionRequest { title: "rm -rf".into(), kind: "execute".into(), detail: String::new(), options: opts };
         assert_eq!(exec.default_option().unwrap().id, "r1");
-        assert!(exec.offered().iter().all(|o| o.kind != "allow_always"));
+        assert!(!exec.offers("a2"), "an answer Quire didn't offer is no answer");
+        assert!(exec.offers("a1") && exec.offers("r1"));
         let read = PermissionRequest { kind: "read".into(), ..exec };
         assert_eq!(read.default_option().unwrap().id, "a1");
         assert_eq!(read.offered().len(), 3);
-        assert_eq!(AcpAgent { command: "/usr/bin/claude-code-acp".into(), ..AcpAgent::default() }.actor_id(), "acp:claude-code");
     }
 }

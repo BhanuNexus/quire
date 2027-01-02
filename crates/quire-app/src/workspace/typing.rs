@@ -9,6 +9,16 @@ use quire_text::{EditKind, Selection, Transaction};
 use super::{NoticeLevel, Workspace};
 use crate::document::Document;
 
+const LINES_THE_CALCULATOR_READS: usize = 200;
+
+fn calculator_primed_above(doc: &Document, line: usize) -> Calculator {
+    let first = line.saturating_sub(LINES_THE_CALCULATOR_READS);
+    let above: Vec<String> = (first..line).map(|l| doc.buffer().line(l)).collect();
+    let mut calc = Calculator::new();
+    calc.prime(above.iter().map(String::as_str));
+    calc
+}
+
 impl Workspace {
     pub(super) fn edit_active(&mut self, f: impl FnOnce(&Document) -> Option<Transaction>) -> bool {
         let Some(doc) = self.active_doc_mut() else {
@@ -38,17 +48,14 @@ impl Workspace {
         let before: String = text.chars().take(col).collect();
 
         if calc_on && head == line_range.end && before.trim_end().ends_with('=') {
-            let mut calc = Calculator::new();
-            let first = line.saturating_sub(200);
-            let prev: Vec<String> = (first..line).map(|l| buf.line(l)).collect();
-            calc.prime(prev.iter().map(String::as_str));
+            let mut calc = calculator_primed_above(doc, line);
             if let Some(result) = calc.completion_for(&before) {
                 let end = head + result.chars().count();
                 return doc.apply(Transaction::insert(head, result).with_selection(Selection::cursor(end)), EditKind::Other).is_ok();
             }
         }
 
-        let handled = if let Some(m) = trailing_date_phrase(&before, dates::today()) {
+        let date_replaced = if let Some(m) = trailing_date_phrase(&before, dates::today()) {
             let iso = dates::ymd(m.date);
             let rep = if as_link { format!("[[{iso}]]") } else { iso };
             let start = line_range.start + m.start_char;
@@ -61,11 +68,11 @@ impl Workspace {
         if let Some(tx) = editing::on_enter(doc.buffer(), sel) {
             return doc.apply(tx, EditKind::Other).is_ok();
         }
-        if handled {
+        if date_replaced {
             let at = doc.selection().head;
             doc.apply_own(Transaction::insert(at, "\n").with_selection(Selection::cursor(at + 1)), EditKind::Other);
         }
-        handled
+        date_replaced
     }
 
     pub fn smart_space(&mut self) -> bool {
@@ -115,9 +122,7 @@ impl Workspace {
         let line = buf.char_to_line(doc.selection().head);
         let range = buf.line_range(line);
         let text = buf.line(line);
-        let mut calc = Calculator::new();
-        let prev: Vec<String> = (line.saturating_sub(200)..line).map(|l| buf.line(l)).collect();
-        calc.prime(prev.iter().map(String::as_str));
+        let calc = calculator_primed_above(doc, line);
         let expr = text.trim_end().trim_end_matches('=');
         if let Some(v) = calc.eval(expr) {
             let rep = format!("{} = {}", expr.trim_end(), quire_intel::format_number(v));

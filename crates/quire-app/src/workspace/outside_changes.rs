@@ -38,40 +38,13 @@ impl Workspace {
         for ev in events.iter().rev().cloned() {
             match ev {
                 VaultEvent::Changed(p) => {
-                    if !seen.insert(p.clone()) {
-                        continue;
+                    if seen.insert(p.clone()) {
+                        self.take_in_changed_note(p);
                     }
-                    let content = match self.vault.as_ref().map(|v| v.read_regular(&p)) {
-                        Some(Ok(Some(c))) => c,
-                        Some(Ok(None)) => {
-                            self.index.remove(p);
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    if !self.docs.iter().any(|d| d.path.as_ref() == Some(&p) && d.matches_disk(&content))
-                        && let Some(v) = &self.vault
-                    {
-                        if let Some(agent) = self.agent.clone() {
-                            let (note, after) = (p.clone(), content.clone());
-                            self.history.then_log(&p, move || agent.noticed_since_last_version(&note, Some(&after)));
-                        }
-                        self.history.keep(v, &p, &content, crate::history_ops::now_ms(), true);
-                    }
-                    if self.absorb_external_change(&p, &content) {
-                        continue;
-                    }
-                    if self.vault.as_ref().is_some_and(|v| v.is_template(&p)) {
-                        continue;
-                    }
-                    self.index.upsert(p, content);
                 }
                 VaultEvent::Removed(p) => {
                     if seen.insert(p.clone()) {
-                        if let Some(agent) = self.agent.clone() {
-                            let note = p.clone();
-                            self.history.then_log(&p, move || agent.noticed_since_last_version(&note, None));
-                        }
+                        self.log_noticed_change(&p, None);
                         self.index.remove(p);
                     }
                 }
@@ -86,6 +59,34 @@ impl Workspace {
         true
     }
 
+    fn take_in_changed_note(&mut self, p: NotePath) {
+        let Some(vault) = self.vault.clone() else { return };
+        let content = match vault.read_regular(&p) {
+            Ok(Some(content)) => content,
+            Ok(None) => {
+                self.index.remove(p);
+                return;
+            }
+            Err(_) => return,
+        };
+        let is_known = self.docs.iter().any(|d| d.path.as_ref() == Some(&p) && d.matches_disk(&content));
+        if !is_known {
+            self.log_noticed_change(&p, Some(content.clone()));
+            self.history.keep(&vault, &p, &content, crate::history_ops::now_ms(), true);
+        }
+        let is_own_save = self.absorb_external_change(&p, &content);
+        if !is_own_save && !vault.is_template(&p) {
+            self.index.upsert(p, content);
+        }
+    }
+
+    fn log_noticed_change(&self, path: &NotePath, after: Option<String>) {
+        if let Some(agent) = self.agent.clone() {
+            let note = path.clone();
+            self.history.then_log(path, move || agent.noticed_since_last_version(&note, after.as_deref()));
+        }
+    }
+
     pub(crate) fn absorb_external_change(&mut self, p: &NotePath, content: &str) -> bool {
         if let Some(doc) = self.docs.iter_mut().find(|d| d.path.as_ref() == Some(p)) {
             if doc.matches_disk(content) {
@@ -95,17 +96,17 @@ impl Workspace {
             if doc.is_dirty() {
                 let mine = doc.text().to_string();
                 let base = doc.disk_text();
-                let r = merge::merge(base.as_deref(), &mine, content);
-                if r.is_clean() {
-                    doc.replace_minimally(&r.text);
+                let merged = merge::merge(base.as_deref(), &mine, content);
+                if merged.is_clean() {
+                    doc.replace_minimally(&merged.text);
                     doc.set_disk_base(content);
                     doc.conflict = false;
                     doc.pending_merge = None;
                     self.notify(NoticeLevel::Info, format!("Merged changes made elsewhere into “{title}” (Undo to take them out)"));
                 } else {
-                    let n = r.conflicts;
+                    let n = merged.conflicts;
                     doc.conflict = true;
-                    doc.pending_merge = Some(PendingMerge { theirs: content.to_string(), merged: r.text, conflicts: n });
+                    doc.pending_merge = Some(PendingMerge { theirs: content.to_string(), merged: merged.text, conflicts: n });
                     self.notify(
                         NoticeLevel::Warn,
                         format!(

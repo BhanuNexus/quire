@@ -15,7 +15,7 @@ pub use quire_base::time::now_ms;
 
 enum Job {
     Keep { vault: Vault, path: NotePath, text: String, at: i64, force: bool, prov: Option<serde_json::Value> },
-    KeepFirst { vault: Vault, path: NotePath, text: String, at: i64 },
+    KeepOriginal { vault: Vault, path: NotePath, text: String, at: i64 },
     LogChange { path: NotePath, log: Box<dyn FnOnce() + Send> },
     Flush(Sender<()>),
 }
@@ -28,22 +28,22 @@ pub(crate) struct HistoryWriter {
 
 #[derive(Debug, Default)]
 struct Failure {
-    failing: bool,
+    failing_since_last_kept: bool,
     untold: Option<String>,
 }
 
 impl Failure {
-    fn note(&mut self, path: &NotePath, r: std::thread::Result<Result<(), String>>) {
-        let error = match r {
+    fn note(&mut self, path: &NotePath, outcome: std::thread::Result<Result<(), String>>) {
+        let error = match outcome {
             Ok(Ok(())) => {
-                self.failing = false;
+                self.failing_since_last_kept = false;
                 return;
             }
             Ok(Err(e)) => e,
             Err(_) => "it stopped unexpectedly".to_string(),
         };
-        if !self.failing {
-            self.failing = true;
+        if !self.failing_since_last_kept {
+            self.failing_since_last_kept = true;
             self.untold = Some(format!(
                 "Quire couldn't keep a version of “{}” in its history: {error}. Notes are still saved; version history may miss \
                  changes until this is fixed (check that the vault folder can be written and the disk isn't full).",
@@ -59,6 +59,12 @@ impl std::fmt::Debug for Job {
     }
 }
 
+fn catch_panic(keep: impl FnOnce() -> quire_vault::Result<bool>) -> std::thread::Result<Result<(), String>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| keep().map(|_| ()).map_err(|e| e.to_string())))
+}
+
+const LONGEST_FLUSH_WAIT: Duration = Duration::from_secs(10);
+
 impl HistoryWriter {
     pub(crate) fn spawn() -> Self {
         let (tx, rx) = unbounded::<Job>();
@@ -68,18 +74,16 @@ impl HistoryWriter {
             .name("quire-history".into())
             .spawn(move || {
                 for job in rx {
-                    let run = |f: &dyn Fn() -> quire_vault::Result<bool>| {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f().map(|_| ()).map_err(|e| e.to_string())))
-                    };
                     match job {
                         Job::Keep { vault, path, text, at, force, prov } => {
-                            let r = run(&|| vault.snapshot_with(&path, &text, at, force, prov.as_ref()));
-                            failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, r);
+                            let kept = catch_panic(|| vault.snapshot_with(&path, &text, at, force, prov.as_ref()));
+                            failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, kept);
                         }
-                        Job::KeepFirst { vault, path, text, at } => {
-                            let r =
-                                run(&|| if vault.history(&path).is_empty() { vault.snapshot(&path, &text, at, true) } else { Ok(false) });
-                            failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, r);
+                        Job::KeepOriginal { vault, path, text, at } => {
+                            let kept = catch_panic(|| {
+                                if vault.history(&path).is_empty() { vault.snapshot(&path, &text, at, true) } else { Ok(false) }
+                            });
+                            failed.lock().unwrap_or_else(PoisonError::into_inner).note(&path, kept);
                         }
                         Job::LogChange { path, log } => {
                             if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(log)) {
@@ -109,7 +113,7 @@ impl HistoryWriter {
     }
 
     pub(crate) fn keep_first(&self, vault: &Vault, path: &NotePath, text: &str, at: i64) {
-        self.send(path, Job::KeepFirst { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
+        self.send(path, Job::KeepOriginal { vault: vault.clone(), path: path.clone(), text: text.to_string(), at });
     }
 
     fn send(&self, path: &NotePath, job: Job) {
@@ -127,7 +131,7 @@ impl HistoryWriter {
         let (done, wait) = bounded(1);
         if self.tx.send(Job::Flush(done)).is_ok() {
             #[expect(clippy::let_underscore_must_use, reason = "after the wait the writer carries on, and tells what it can't keep")]
-            let _ = wait.recv_timeout(Duration::from_secs(10));
+            let _ = wait.recv_timeout(LONGEST_FLUSH_WAIT);
         }
     }
 }
@@ -319,7 +323,7 @@ mod tests {
         let history = dir.path().join(".quire/history");
         crate::dropped::leftover(std::fs::remove_dir_all(&history));
         std::fs::create_dir_all(dir.path().join(".quire")).unwrap();
-        std::fs::write(&history, "not a folder").unwrap();
+        std::fs::write(&history, "a file where the folder goes").unwrap();
         let told = |w: &Workspace| w.notices.iter().filter(|n| n.text.contains("couldn't keep a version")).count();
         for i in 0..3 {
             w.insert_text(&format!("edit {i} "));
@@ -336,7 +340,7 @@ mod tests {
         tick(&mut w, std::time::Instant::now());
         assert_eq!(told(&w), 1);
         std::fs::remove_dir_all(&history).unwrap();
-        std::fs::write(&history, "not a folder").unwrap();
+        std::fs::write(&history, "a file where the folder goes").unwrap();
         w.insert_text("again ");
         assert!(w.save(id));
         w.history.flush();
@@ -363,13 +367,13 @@ mod tests {
         for _ in 0..5 {
             w.tick(Instant::now());
         }
-        assert_eq!(tries(&w), 1);
+        assert_eq!(tries(&w), 1, "no new try right after a failure");
         assert!(w.next_deadline().is_some_and(|d| d > Instant::now()), "no busy loop waiting for it");
         w.tick(Instant::now() + Duration::from_secs(10));
-        assert_eq!((tries(&w), told(&w)), (2, 1));
+        assert_eq!((tries(&w), told(&w)), (2, 1), "tries again quietly once the wait is over");
         std::fs::remove_dir(dir.path().join("N.md")).unwrap();
         w.tick(Instant::now() + Duration::from_mins(1));
-        assert_eq!(tries(&w), 0);
+        assert_eq!(tries(&w), 0, "saved once the file can be written");
         assert!(!w.doc(id).unwrap().is_dirty());
         assert!(std::fs::read_to_string(dir.path().join("N.md")).unwrap().contains("edited"));
     }

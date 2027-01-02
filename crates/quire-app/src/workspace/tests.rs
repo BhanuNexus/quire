@@ -7,7 +7,7 @@ use quire_base::dates;
 use quire_text::{EditKind, Selection, Transaction};
 use quire_vault::{NotePath, Vault};
 
-use super::{UiRequest, Workspace, title_from_text};
+use super::{UiRequest, Workspace, saving::AutoName, title_from_text};
 use crate::commands::Command;
 use crate::settings::Settings;
 
@@ -34,8 +34,8 @@ fn paragraph_links_put_ids_where_they_belong() {
     assert!(text.contains(&format!("Some text ^{}\n~~~", id(&l1))), "{text}");
     assert!(text.contains(&format!("The energy is ^{}\n$$", id(&l2))), "{text}");
     assert!(text.contains(&format!("  more of it ^{}\n- next", id(&l3))), "{text}");
-    assert_eq!(quire_markdown::blocks::figures(&text).len(), 1);
-    assert_eq!(link_at(&mut w, "The energy"), l2);
+    assert_eq!(quire_markdown::blocks::figures(&text).len(), 1, "the fence and the math still close");
+    assert_eq!(link_at(&mut w, "The energy"), l2, "asking again reuses the id");
 }
 
 #[test]
@@ -81,12 +81,14 @@ fn new_notes_take_their_first_line_as_name() {
     assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Untitled.md");
     w.insert_text("# Ideas");
     w.save(id);
-    w.auto_name(id, false);
-    assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Untitled.md");
+    w.auto_name(id, AutoName::OnceTheCaretLeftTheTitle);
+    let path_while_typing = w.active_doc().unwrap().path.clone().unwrap();
+    assert_eq!(path_while_typing.as_str(), "Untitled.md", "not renamed while the caret is on the title line");
     w.insert_text("\nbody");
     w.save(id);
-    w.auto_name(id, false);
-    assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Ideas 1.md");
+    w.auto_name(id, AutoName::OnceTheCaretLeftTheTitle);
+    let named_path = w.active_doc().unwrap().path.clone().unwrap();
+    assert_eq!(named_path.as_str(), "Ideas 1.md", "“Ideas” exists already");
     let v = w.vault().unwrap();
     assert!(!v.exists(&NotePath::new("Untitled.md")));
     assert_eq!(v.read(&NotePath::new("Ideas 1.md")).unwrap(), "# Ideas\nbody");
@@ -94,8 +96,9 @@ fn new_notes_take_their_first_line_as_name() {
     w.insert_text("Big ");
     w.active_doc_mut().unwrap().set_selection(Selection::cursor(13));
     w.save(id);
-    w.auto_name(id, false);
-    assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Big Ideas.md");
+    w.auto_name(id, AutoName::OnceTheCaretLeftTheTitle);
+    let path_after_title_edit = w.active_doc().unwrap().path.clone().unwrap();
+    assert_eq!(path_after_title_edit.as_str(), "Big Ideas.md", "the name follows title edits until the person renames");
     w.rename_active("Mine").unwrap();
     w.close(id);
     assert!(w.vault().unwrap().exists(&NotePath::new("Mine.md")), "a hand-picked name sticks");
@@ -109,19 +112,21 @@ fn closing_names_a_note_even_mid_title() {
     w.close(id);
     assert!(w.vault().unwrap().exists(&NotePath::new("Shopping list.md")));
     assert!(!w.vault().unwrap().exists(&NotePath::new("Untitled.md")));
+}
+
+#[test]
+fn closing_an_empty_new_note_keeps_its_placeholder_name() {
+    let mut w = ws();
     let id = w.new_note(None).unwrap();
     w.close(id);
     assert!(w.vault().unwrap().exists(&NotePath::new("Untitled.md")));
 }
 
 fn ws() -> Workspace {
-    let mut w = Workspace::new(Settings::default());
-    w.attach_vault(Vault::in_memory(&[
+    workspace_with(&[
         ("Ideas.md", "# Ideas\nWrite about Rope Notes.\n- [ ] first\n"),
         ("Rope Notes.md", "# Rope Notes\nRopes are trees.\n"),
-    ]));
-    w.index().flush();
-    w
+    ])
 }
 
 fn type_at_end(w: &mut Workspace, s: &str) {
@@ -148,7 +153,7 @@ fn smart_enter_continues_lists_and_calculates() {
 }
 
 #[test]
-fn dates_and_links() {
+fn a_typed_date_becomes_a_link_and_a_suggestion_links_a_mention() {
     let mut w = ws();
     w.open_note(&NotePath::new("Ideas.md")).unwrap();
     type_at_end(&mut w, "Due @tomorrow");
@@ -249,20 +254,24 @@ fn rename_updates_open_docs_and_links() {
     assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Text Ropes.md");
     w.set_active(0);
     assert!(w.active_doc().unwrap().text().contains("[[Text Ropes]]"));
+}
 
+#[test]
+fn a_front_matter_title_that_repeats_the_name_follows_a_rename() {
+    let mut w = ws();
     w.open_note(&NotePath::new("Ideas.md")).unwrap();
     let d = w.active_doc_mut().unwrap();
     d.apply(Transaction::insert(0, "---\ntitle: Ideas\nstatus: draft\n---\n"), EditKind::Other).unwrap();
     w.rename_active("Big Ideas").unwrap();
     let t = w.active_doc().unwrap().text().to_string();
     assert!(t.starts_with("---\ntitle: Big Ideas\nstatus: draft\n---\n"), "{t}");
-    w.open_note(&NotePath::new("Text Ropes.md")).unwrap();
+    w.open_note(&NotePath::new("Rope Notes.md")).unwrap();
     w.rename_active("Ropes").unwrap();
     assert!(!w.active_doc().unwrap().text().contains("title:"), "no title is added when there was none");
 }
 
 #[test]
-fn commands_format_text() {
+fn bold_wraps_the_selection_and_undo_takes_it_back() {
     let mut w = ws();
     w.open_note(&NotePath::new("Rope Notes.md")).unwrap();
     let d = w.active_doc_mut().unwrap();
@@ -272,30 +281,44 @@ fn commands_format_text() {
     assert!(w.active_doc().unwrap().text().contains("**Ropes** are"));
     w.run(Command::Undo);
     assert!(w.active_doc().unwrap().text().contains("\nRopes are"));
-    assert_eq!(w.run(Command::QuickOpen), Some(UiRequest::QuickOpen));
 }
 
 #[test]
-fn integration_wave_1_joins() {
+fn a_command_that_needs_a_picker_asks_the_frontend() {
+    assert_eq!(ws().run(Command::QuickOpen), Some(UiRequest::QuickOpen));
+}
+
+fn workspace_with(notes: &[(&str, &str)]) -> Workspace {
     let mut w = Workspace::new(Settings::default());
-    w.attach_vault(Vault::in_memory(&[
-        ("Calls/Kickoff.md", "# Kickoff\n"),
-        ("Projects/Projects.md", "# All projects\n"),
-        ("Areas/x.md", "x"),
-        ("Templates/Call.md", "---\nquire-template:\n  applies_to: [Calls]\n  name: \"Call {{prompt:Who}}\"\n---\n# Call\n"),
-        ("People/Ada.md", "---\ntitle: Ada Lovelace\nauthor:\n  name: Ada\n  born: 1815\n---\nBody\n"),
-    ]));
+    w.attach_vault(Vault::in_memory(notes));
     w.index().flush();
+    w
+}
+
+#[test]
+fn a_new_note_goes_in_the_open_notes_folder_unless_set_to_the_top() {
+    let mut w = workspace_with(&[("Calls/Kickoff.md", "# Kickoff\n")]);
     w.open_note(&NotePath::new("Calls/Kickoff.md")).unwrap();
     assert_eq!(w.run(Command::NewNote), None);
     assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().folder(), "Calls");
     w.settings.editing.new_note_folder = "root".into();
     w.run(Command::NewNote);
     assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().folder(), "");
+}
+
+#[test]
+fn a_folder_link_opens_the_folders_note_and_never_makes_one() {
+    let mut w = workspace_with(&[("Projects/Projects.md", "# All projects\n"), ("Areas/x.md", "x")]);
     assert!(w.open_link("Projects/", None).is_some());
     assert_eq!(w.active_doc().unwrap().path.as_ref().unwrap().as_str(), "Projects/Projects.md");
     assert!(w.open_link("Areas/", None).is_none());
-    assert!(!w.vault().unwrap().exists(&NotePath::new("Areas.md")), "no note made for a folder link");
+    assert!(!w.vault().unwrap().exists(&NotePath::new("Areas.md")));
+}
+
+#[test]
+fn a_typed_title_wins_over_the_templates_name() {
+    let template = "---\nquire-template:\n  applies_to: [Calls]\n  name: \"Call {{prompt:Who}}\"\n---\n# Call\n";
+    let mut w = workspace_with(&[("Calls/Kickoff.md", "# Kickoff\n"), ("Templates/Call.md", template)]);
     let id = w
         .new_note_from_template_titled(
             &NotePath::new("Templates/Call.md"),
@@ -306,20 +329,36 @@ fn integration_wave_1_joins() {
         )
         .unwrap();
     assert_eq!(w.doc(id).unwrap().path.as_ref().unwrap().stem(), "Board sync");
+}
+
+const ADA: &str = "---\ntitle: Ada Lovelace\nauthor:\n  name: Ada\n  born: 1815\n---\nBody\n";
+
+#[test]
+fn a_nested_property_is_edited_in_place() {
+    let mut w = workspace_with(&[("People/Ada.md", ADA)]);
     w.open_note(&NotePath::new("People/Ada.md")).unwrap();
     assert!(w.set_property_path(&["author", "born"], &quire_markdown::Value::Str("1816".into())));
     assert!(w.active_doc().unwrap().text().contains("  born: 1816\n"));
     assert!(w.remove_property_path(&["author", "name"]));
     assert!(!w.active_doc().unwrap().text().contains("name: Ada"));
+}
+
+#[test]
+fn ui_requests_wait_until_the_frontend_takes_them() {
+    let mut w = workspace_with(&[]);
     w.request_ui(UiRequest::RevealCaret);
     assert!(w.ui_requested());
     assert_eq!(w.take_ui_requests(), vec![UiRequest::RevealCaret]);
     assert!(!w.ui_requested());
-    let g = w.link_graph(&crate::graph::Scope::All { orphans: true });
-    assert!(g.nodes.iter().any(|n| n.title == "Ada"));
+}
+
+#[test]
+fn the_graph_shows_file_names_unless_titles_are_on() {
+    let mut w = workspace_with(&[("People/Ada.md", ADA)]);
+    let everything = crate::graph::Scope::All { orphans: true };
+    assert!(w.link_graph(&everything).nodes.iter().any(|n| n.title == "Ada"));
     w.settings.editing.display_titles = true;
-    let g = w.link_graph(&crate::graph::Scope::All { orphans: true });
-    assert!(g.nodes.iter().any(|n| n.title == "Ada Lovelace"));
+    assert!(w.link_graph(&everything).nodes.iter().any(|n| n.title == "Ada Lovelace"));
 }
 
 #[test]

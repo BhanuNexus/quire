@@ -300,8 +300,8 @@ impl Workspace {
             | C::ChangeFolderPassphrase
             | C::StopLockingFolder
             | C::AgentConnections
-            | C::ShowRecoveryKey => return crate::features::run(self, cmd),
-            C::Heading4
+            | C::ShowRecoveryKey
+            | C::Heading4
             | C::Heading5
             | C::Heading6
             | C::BulletList
@@ -317,11 +317,9 @@ impl Workspace {
             | C::InsertAttachment
             | C::ToggleToolbar
             | C::FocusToolbar
-            | C::CustomizeCommands => return crate::features::run(self, cmd),
-            C::AddTypedLink | C::GoToParent | C::GoToNextSibling | C::GoToPrevSibling | C::ShowHierarchy => {
-                return crate::features::run(self, cmd);
-            }
-            C::LintNote | C::LintFolder | C::OpenHome | C::PinToHome | C::UndoImport => return crate::features::run(self, cmd),
+            | C::CustomizeCommands
+            | C::AddTypedLink | C::GoToParent | C::GoToNextSibling | C::GoToPrevSibling | C::ShowHierarchy
+            | C::LintNote | C::LintFolder | C::OpenHome | C::PinToHome | C::UndoImport => return crate::features::run(self, cmd),
         }
         None
     }

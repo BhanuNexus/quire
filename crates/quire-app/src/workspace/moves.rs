@@ -7,38 +7,39 @@ use quire_vault::Vault;
 use super::{NoticeLevel, Workspace};
 use crate::document::DocId;
 
+pub(super) struct Renamed {
+    title: String,
+    relinked_notes: usize,
+}
+
 impl Workspace {
     pub fn rename_active(&mut self, new_title: &str) -> Result<(), String> {
         let id = self.active_doc().ok_or("no note open")?.id;
-        self.rename_doc(id, new_title, true)?;
+        let renamed = self.rename_doc(id, new_title)?;
         if let Some(i) = self.doc_pos(id) {
             self.docs[i].auto_name = false;
         }
+        let Renamed { title, relinked_notes: n } = renamed;
+        self.notify(NoticeLevel::Info, format!("Renamed to “{title}” · updated links in {n} note{}", if n == 1 { "" } else { "s" }));
         Ok(())
     }
 
-    pub(super) fn rename_doc(&mut self, id: DocId, new_title: &str, notify: bool) -> Result<(), String> {
+    pub(super) fn rename_doc(&mut self, id: DocId, new_title: &str) -> Result<Renamed, String> {
         self.save(id);
         let old = self.doc(id).and_then(|d| d.path.clone()).ok_or("scratchpad can't be renamed")?;
         let vault = self.vault.clone().ok_or("no vault")?;
         let report = vault.rename_note(&old, new_title).map_err(|e| e.to_string())?;
-        let n = self.apply_path_change(&vault, &report);
+        let relinked_notes = self.apply_path_change(&vault, &report);
         self.retitle_front_matter(id, old.stem(), report.new_path.stem());
-        if !notify {
-            return Ok(());
-        }
-        self.notify(
-            NoticeLevel::Info,
-            format!("Renamed to “{}” · updated links in {n} note{}", report.new_path.stem(), if n == 1 { "" } else { "s" }),
-        );
-        Ok(())
+        Ok(Renamed { title: report.new_path.stem().to_string(), relinked_notes })
     }
 
     fn retitle_front_matter(&mut self, id: DocId, old_stem: &str, new_stem: &str) {
         let Some(i) = self.doc_pos(id) else { return };
         let text = self.docs[i].text().to_string();
-        let same = quire_markdown::frontmatter::parse(&text).and_then(|fm| fm.title().map(|t| t.trim() == old_stem)).unwrap_or(false);
-        if !same {
+        let repeats_the_old_name =
+            quire_markdown::frontmatter::parse(&text).and_then(|fm| fm.title().map(|t| t.trim() == old_stem)).unwrap_or(false);
+        if !repeats_the_old_name {
             return;
         }
         let edit = quire_markdown::frontmatter::set_field(&text, "title", &quire_markdown::Value::Str(new_stem.to_string()));

@@ -63,3 +63,14 @@ pub trait AcpHost {
     fn permission(&mut self, req: &PermissionRequest, cancel: &CancelFlag) -> PermissionAnswer;
     fn event(&mut self, ev: AcpEvent);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_is_recorded_under_the_name_of_its_command() {
+        let agent = AcpAgent { command: "/usr/bin/claude-code-acp".into(), ..AcpAgent::default() };
+        assert_eq!(agent.actor_id(), "acp:claude-code");
+    }
+}

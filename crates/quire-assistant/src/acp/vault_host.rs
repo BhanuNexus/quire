@@ -20,7 +20,10 @@ pub struct VaultHost<'a> {
 impl VaultHost<'_> {
     fn note_path(&self, path: &str) -> Result<NotePath, String> {
         let p = Path::new(path);
-        let rel = if p.is_absolute() || p.has_root() {
+        let is_vault_relative = !p.is_absolute() && !p.has_root();
+        let rel = if is_vault_relative {
+            p.to_path_buf()
+        } else {
             let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
             let full = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
             let full = if full.exists() {
@@ -31,12 +34,9 @@ impl VaultHost<'_> {
                     .map_or_else(|| p.to_path_buf(), |d| d.join(p.file_name().unwrap_or_default()))
             };
             full.strip_prefix(&root).map(Path::to_path_buf).map_err(|_| "Quire only shares files in this vault".to_string())?
-        } else {
-            p.to_path_buf()
         };
         let s = rel.to_string_lossy().replace('\\', "/");
-        let np = quire_agent::canonical_path(&NotePath::from(s.as_str())).map_err(|e| e.to_string())?;
-        Ok(np)
+        quire_agent::canonical_path(&NotePath::from(s.as_str())).map_err(|e| e.to_string())
     }
 }
 
@@ -91,8 +91,8 @@ impl AcpHost for VaultHost<'_> {
             (self.events)(AcpEvent::Refused { path: np.to_string(), why: why.clone() });
             return Err(why);
         }
-        let unfenced = quire_agent::fence::unfence(np.as_str(), content);
-        let content = unfenced.as_deref().unwrap_or(content);
+        let inside_data_block = quire_agent::fence::unfence(np.as_str(), content);
+        let content = inside_data_block.as_deref().unwrap_or(content);
         let vault = self.agent.vault();
         let (change, expected) = match vault.read(&np) {
             Ok(cur) => (Change::Edit { path: np.clone(), new_text: content.to_string() }, vec![(np.clone(), ContentHash::of(&cur))]),

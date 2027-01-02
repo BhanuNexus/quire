@@ -5,6 +5,7 @@ use quire_base::dates;
 use quire_text::Selection;
 use quire_vault::{NotePath, Vault};
 
+use super::saving::AutoName;
 use super::{NoticeLevel, UiRequest, Workspace};
 use crate::document::{DocId, Document};
 
@@ -162,7 +163,7 @@ impl Workspace {
         if self.docs[i].path.is_some() && self.docs[i].is_dirty() {
             self.save(id);
         }
-        self.auto_name(id, true);
+        self.auto_name(id, AutoName::EvenMidTitle);
         let Some(i) = self.doc_pos(id) else { return };
         self.docs.remove(i);
         self.active = match self.active {
@@ -173,14 +174,14 @@ impl Workspace {
         };
     }
 
-    const RECENT_CAP: usize = 30;
+    const MOST_RECENT_NOTES: usize = 30;
 
     pub(crate) fn track_recent(&mut self) {
         let Some(p) = self.active_doc().and_then(|d| d.path.clone()) else { return };
         if self.recent.first() != Some(&p) {
             self.recent.retain(|r| r != &p);
             self.recent.insert(0, p);
-            self.recent.truncate(Self::RECENT_CAP);
+            self.recent.truncate(Self::MOST_RECENT_NOTES);
         }
     }
 

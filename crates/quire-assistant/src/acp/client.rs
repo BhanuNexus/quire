@@ -38,6 +38,12 @@ impl Drop for AcpClient {
 }
 
 const SETUP_TIMEOUT: Duration = Duration::from_mins(1);
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const STDERR_LINES_KEPT: usize = 5;
+const MAX_STDERR_LINE_CHARS: usize = 300;
+const JSON_RPC_SERVER_ERROR: i64 = -32000;
+const MAX_DETAIL_CHARS: usize = 4000;
+const MAX_RAW_INPUT_CHARS: usize = 2000;
 
 impl AcpClient {
     pub fn spawn(agent: &AcpAgent, cwd: &Path) -> Result<Self, String> {
@@ -62,8 +68,8 @@ impl AcpClient {
                     for line in BufReader::new(err).lines() {
                         let Ok(line) = line else { break };
                         let mut t = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        t.push_back(line.chars().take(300).collect());
-                        while t.len() > 5 {
+                        t.push_back(line.chars().take(MAX_STDERR_LINE_CHARS).collect());
+                        while t.len() > STDERR_LINES_KEPT {
                             t.pop_front();
                         }
                     }
@@ -83,9 +89,8 @@ impl AcpClient {
             .spawn(move || {
                 for line in BufReader::new(reader).lines() {
                     let Ok(line) = line else { break };
-                    if let Ok(v) = serde_json::from_str::<Value>(line.trim())
-                        && v.get("jsonrpc").is_some()
-                        && tx.send(v).is_err()
+                    if let Some(message) = json_rpc_message(&line)
+                        && tx.send(message).is_err()
                     {
                         break;
                     }
@@ -136,7 +141,7 @@ impl AcpClient {
             if timeout.is_some_and(|t| started.elapsed() > t) {
                 return Err(format!("the agent didn't answer {method} in time"));
             }
-            let msg = match self.incoming.recv_timeout(Duration::from_millis(100)) {
+            let msg = match self.incoming.recv_timeout(STOP_CHECK_INTERVAL) {
                 Ok(m) => m,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
@@ -163,42 +168,14 @@ impl AcpClient {
             let Some(id) = id.clone() else { return Ok(()) };
             let m = match r {
                 Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
-                Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e } }),
+                Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": JSON_RPC_SERVER_ERROR, "message": e } }),
             };
             self.send(&m)
         };
         match method {
             "session/update" => {
-                let u = &p["update"];
-                let text = |v: &Value| v["content"]["text"].as_str().map_or_default(str::to_string);
-                match u["sessionUpdate"].as_str().unwrap_or_default() {
-                    "agent_message_chunk" => host.event(AcpEvent::Text(text(u))),
-                    "agent_thought_chunk" => host.event(AcpEvent::Thought(text(u))),
-                    "tool_call" => host.event(AcpEvent::ToolCall {
-                        id: u["toolCallId"].as_str().unwrap_or_default().into(),
-                        title: u["title"].as_str().unwrap_or_default().into(),
-                        kind: u["kind"].as_str().unwrap_or("other").into(),
-                        status: u["status"].as_str().unwrap_or("pending").into(),
-                    }),
-                    "tool_call_update" => host.event(AcpEvent::ToolUpdate {
-                        id: u["toolCallId"].as_str().unwrap_or_default().into(),
-                        status: u["status"].as_str().unwrap_or_default().into(),
-                        detail: content_text(&u["content"]),
-                    }),
-                    "plan" => host.event(AcpEvent::Plan(
-                        u["entries"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|e| {
-                                (
-                                    e["content"].as_str().unwrap_or_default().to_string(),
-                                    e["status"].as_str().unwrap_or_default().to_string(),
-                                )
-                            })
-                            .collect(),
-                    )),
-                    _ => {}
+                if let Some(event) = update_event(&p["update"]) {
+                    host.event(event);
                 }
                 Ok(())
             }
@@ -211,24 +188,9 @@ impl AcpClient {
                     .map(|()| Value::Null),
             ),
             "session/request_permission" => {
-                let tc = &p["toolCall"];
-                let req = PermissionRequest {
-                    title: tc["title"].as_str().unwrap_or("The agent asks for permission").into(),
-                    kind: tc["kind"].as_str().unwrap_or("other").into(),
-                    detail: content_text(&tc["content"]).chars().take(4000).collect::<String>() + &raw_input(&tc["rawInput"]),
-                    options: p["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|o| PermissionOption {
-                            id: o["optionId"].as_str().unwrap_or_default().into(),
-                            name: o["name"].as_str().unwrap_or_default().into(),
-                            kind: o["kind"].as_str().unwrap_or_default().into(),
-                        })
-                        .collect(),
-                };
+                let req = permission_request(p);
                 let answer = if cancel.is_cancelled() { None } else { host.permission(&req, cancel) };
-                let answer = answer.filter(|a| req.offered().iter().any(|o| &o.id == a));
+                let answer = answer.filter(|a| req.offers(a));
                 reply(Ok(match answer {
                     Some(a) => json!({ "outcome": { "outcome": "selected", "optionId": a } }),
                     None => json!({ "outcome": { "outcome": "cancelled" } }),
@@ -296,5 +258,56 @@ fn raw_input(v: &Value) -> String {
         return String::new();
     }
     let s = v.get("command").and_then(Value::as_str).map_or_else(|| v.to_string(), str::to_string);
-    format!("\n{}", s.chars().take(2000).collect::<String>())
+    format!("\n{}", s.chars().take(MAX_RAW_INPUT_CHARS).collect::<String>())
+}
+
+fn update_event(u: &Value) -> Option<AcpEvent> {
+    let text_of = |v: &Value| v["content"]["text"].as_str().map_or_default(str::to_string);
+    Some(match u["sessionUpdate"].as_str().unwrap_or_default() {
+        "agent_message_chunk" => AcpEvent::Text(text_of(u)),
+        "agent_thought_chunk" => AcpEvent::Thought(text_of(u)),
+        "tool_call" => AcpEvent::ToolCall {
+            id: u["toolCallId"].as_str().unwrap_or_default().into(),
+            title: u["title"].as_str().unwrap_or_default().into(),
+            kind: u["kind"].as_str().unwrap_or("other").into(),
+            status: u["status"].as_str().unwrap_or("pending").into(),
+        },
+        "tool_call_update" => AcpEvent::ToolUpdate {
+            id: u["toolCallId"].as_str().unwrap_or_default().into(),
+            status: u["status"].as_str().unwrap_or_default().into(),
+            detail: content_text(&u["content"]),
+        },
+        "plan" => AcpEvent::Plan(
+            u["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| (e["content"].as_str().unwrap_or_default().to_string(), e["status"].as_str().unwrap_or_default().to_string()))
+                .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+fn permission_request(p: &Value) -> PermissionRequest {
+    let tc = &p["toolCall"];
+    PermissionRequest {
+        title: tc["title"].as_str().unwrap_or("The agent asks for permission").into(),
+        kind: tc["kind"].as_str().unwrap_or("other").into(),
+        detail: content_text(&tc["content"]).chars().take(MAX_DETAIL_CHARS).collect::<String>() + &raw_input(&tc["rawInput"]),
+        options: p["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| PermissionOption {
+                id: o["optionId"].as_str().unwrap_or_default().into(),
+                name: o["name"].as_str().unwrap_or_default().into(),
+                kind: o["kind"].as_str().unwrap_or_default().into(),
+            })
+            .collect(),
+    }
+}
+
+fn json_rpc_message(line: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(line.trim()).ok().filter(|v| v.get("jsonrpc").is_some())
 }
