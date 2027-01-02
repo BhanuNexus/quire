@@ -16,6 +16,7 @@ pub mod embed;
 pub mod json;
 pub mod llm;
 pub mod mentions;
+mod question;
 pub mod related;
 pub mod stale;
 pub mod summary;

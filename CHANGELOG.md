@@ -11,6 +11,7 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 ### Changed
 
 - **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
+- **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 
 ## [0.15.0] - 2027-01-02
 
