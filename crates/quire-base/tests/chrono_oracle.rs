@@ -395,32 +395,42 @@ fn rfc3339_and_http_dates_read_as_chrono_read_them() {
     }
 }
 
+const LEDGER_MONTH_FOLDER: &str = "%Y-%m";
+const ISO_UTC_SECONDS: &str = "%Y-%m-%dT%H:%M:%SZ";
+const S3_REQUEST_DATE: &str = "%Y%m%dT%H%M%SZ";
+const HTTP_DATE: &str = "%a, %d %b %Y %H:%M:%S GMT";
+const TIME_ENTRY: &str = "%Y-%m-%dT%H:%M:%S%:z";
+const TRASH_STAMP: &str = "%Y%m%d-%H%M%S";
+const REMINDER_KEY: &str = "%Y-%m-%d %H:%M";
+const RECURRENCE_END: &str = "%Y%m%d";
+const TASK_DATE: &str = "%Y-%m-%d";
+
 #[test]
 fn persisted_formats_match_the_0_13_call_sites() {
     let instants_ms: [i64; 7] = [0, -1_500, 1_793_577_600_000, 1_793_577_600_999, 1_767_225_599_250, 951_782_400_000, 4_102_444_799_999];
     let offsets = [0, 3600, -14_400, 19_800, 50_400];
     for ms in instants_ms {
         let utc = DateTime::from_timestamp_millis(ms).unwrap();
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y-%m").unwrap(), utc.format("%Y-%m").to_string(), "{ms}");
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y-%m-%dT%H:%M:%SZ").unwrap(), utc.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-        assert_eq!(dates::fmt_utc_ms(ms, "%Y%m%dT%H%M%SZ").unwrap(), utc.format("%Y%m%dT%H%M%SZ").to_string());
-        assert_eq!(dates::fmt_utc_ms(ms, "%a, %d %b %Y %H:%M:%S GMT").unwrap(), utc.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, LEDGER_MONTH_FOLDER).unwrap(), utc.format(LEDGER_MONTH_FOLDER).to_string(), "{ms}");
+        assert_eq!(dates::fmt_utc_ms(ms, ISO_UTC_SECONDS).unwrap(), utc.format(ISO_UTC_SECONDS).to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, S3_REQUEST_DATE).unwrap(), utc.format(S3_REQUEST_DATE).to_string());
+        assert_eq!(dates::fmt_utc_ms(ms, HTTP_DATE).unwrap(), utc.format(HTTP_DATE).to_string());
         for off in offsets {
             let z = utc.with_timezone(&FixedOffset::east_opt(off).unwrap());
             let ours = dates::Timestamp::from_millisecond(ms)
                 .unwrap()
                 .to_zoned_datetime(dates::TimeZone::fixed(dates::Offset::from_seconds(off).unwrap()));
-            let entry = z.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
-            assert_eq!(dates::fmt_zoned(&ours, "%Y-%m-%dT%H:%M:%S%:z"), entry);
+            let entry = z.format(TIME_ENTRY).to_string();
+            assert_eq!(dates::fmt_zoned(&ours, TIME_ENTRY), entry);
             assert_eq!(dates::zoned_rfc3339(&entry).map(|b| b.timestamp().as_second()), Some(z.timestamp()), "{entry}");
-            assert_eq!(dates::fmt_zoned(&ours, "%Y-%m-%dT%H:%M:%S%:z"), z.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
-            assert_eq!(dates::fmt_zoned(&ours, "%Y%m%d-%H%M%S"), z.format("%Y%m%d-%H%M%S").to_string());
+            assert_eq!(dates::fmt_zoned(&ours, TIME_ENTRY), z.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
+            assert_eq!(dates::fmt_zoned(&ours, TRASH_STAMP), z.format(TRASH_STAMP).to_string());
             assert_eq!(dates::rfc2822(ours.datetime(), off), Some(z.to_rfc2822()));
             let naive = z.naive_local();
-            let key = naive.format("%Y-%m-%d %H:%M").to_string();
-            assert_eq!(dates::fmt_naive(ours.datetime(), "%Y-%m-%d %H:%M"), key);
-            assert_eq!(dates::parse_datetime(&key, "%Y-%m-%d %H:%M").map(dates::DateTime::date), Ok(jdate(naive.date())));
-            for pattern in ["%Y%m%d", "%Y-%m-%d"] {
+            let key = naive.format(REMINDER_KEY).to_string();
+            assert_eq!(dates::fmt_naive(ours.datetime(), REMINDER_KEY), key);
+            assert_eq!(dates::parse_datetime(&key, REMINDER_KEY).map(dates::DateTime::date), Ok(jdate(naive.date())));
+            for pattern in [RECURRENCE_END, TASK_DATE] {
                 let text = naive.date().format(pattern).to_string();
                 assert_eq!(dates::fmt_date(ours.date(), pattern), text);
                 assert_eq!(dates::parse_date(&text, pattern), Ok(jdate(naive.date())));

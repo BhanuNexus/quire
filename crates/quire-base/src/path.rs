@@ -46,7 +46,7 @@ impl Rule {
                 if s.is_empty() || s.ends_with('/') {
                     return Err(PathError::NotAFile);
                 }
-                plain(s, |seg| seg.eq_ignore_ascii_case(".quire"), false)
+                check_plain_names(s, Colons::Refused, |seg| seg.eq_ignore_ascii_case(QUIRE_FOLDER_THAT_POLICY_GUARDS))
             }
             Self::VaultFolder | Self::PlainNote | Self::ViewFolder => {
                 if s.is_empty() {
@@ -55,7 +55,7 @@ impl Rule {
                 if leaves_root(s) || (self == Self::ViewFolder && s.contains(':')) {
                     return Err(PathError::NotRelative);
                 }
-                plain(s, |_| false, true)
+                check_plain_names(s, Colons::AllowedInNames, |_| false)
             }
             Self::BucketPrefix | Self::HideEntry => {
                 if s.is_empty() {
@@ -89,11 +89,19 @@ impl Rule {
     }
 }
 
-fn plain(s: &str, hidden_ok: impl Fn(&str) -> bool, colon_ok: bool) -> Result<(), PathError> {
+const QUIRE_FOLDER_THAT_POLICY_GUARDS: &str = ".quire";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Colons {
+    AllowedInNames,
+    Refused,
+}
+
+fn check_plain_names(s: &str, colons: Colons, hidden_ok: impl Fn(&str) -> bool) -> Result<(), PathError> {
     if s.chars().any(char::is_control) {
         return Err(PathError::ControlCharacter);
     }
-    if s.starts_with('/') || (!colon_ok && s.contains(':')) || s.contains('\\') {
+    if s.starts_with('/') || (colons == Colons::Refused && s.contains(':')) || s.contains('\\') {
         return Err(PathError::NotRelative);
     }
     for seg in s.split('/') {
@@ -182,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn note_file_is_the_agent_rule() {
+    fn note_file_lets_quires_own_folder_through_for_the_policy_to_decide() {
         assert_eq!(accepted(Rule::NoteFile), ["notes/a.md", ".quire/x.json", ".QUIRE/x", "a..b.md", "  notes  "]);
         assert_eq!(Rule::NoteFile.check("a/").unwrap_err().to_string(), "not a file path");
         assert_eq!(Rule::NoteFile.check("a\u{7}").unwrap_err().to_string(), "contains control characters");
@@ -200,7 +208,7 @@ mod tests {
         assert!(Rule::VaultFolder.accepts("Q1: Plans") && Rule::PlainNote.accepts("Imported/Q1: Plans.md"));
         assert_eq!(Rule::ViewFolder.check("Q1: Plans"), Err(PathError::NotRelative));
         assert_eq!(Rule::VaultFolder.check("C:/x"), Err(PathError::NotRelative));
-        assert!(Rule::VaultFolder.accepts("Projects/v1..v2"));
+        assert!(Rule::VaultFolder.accepts("Projects/v1..v2"), "two dots inside a name are not a step up");
         assert_eq!(Rule::VaultFolder.check(".quire"), Err(PathError::Hidden));
         assert_eq!(Rule::PlainNote.check(".quire/agents/x.md"), Err(PathError::Hidden));
     }

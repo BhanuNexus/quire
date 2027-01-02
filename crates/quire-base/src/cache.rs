@@ -10,9 +10,13 @@ use crate::fs::Options;
 
 pub const MAGIC: [u8; 8] = *b"QUIRECA2";
 
-pub const HEADER_LEN: usize = 8 + 2 + 4 + 4 + 4 + 8 + 32;
+const HASH_LEN: usize = 32;
+const RESERVED_FLAGS: std::ops::Range<usize> = 18..22;
+const NO_FLAGS: [u8; 4] = [0; 4];
+pub const HEADER_LEN: usize = 8 + 2 + 4 + 4 + NO_FLAGS.len() + 8 + HASH_LEN;
 
-const HASHED: usize = HEADER_LEN - 32;
+const HASHED: usize = HEADER_LEN - HASH_LEN;
+const READ_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Kind(pub u16);
@@ -39,7 +43,7 @@ struct Header {
     format: u32,
     builder: u32,
     body_len: u64,
-    hash: [u8; 32],
+    hash: [u8; HASH_LEN],
 }
 
 impl Header {
@@ -49,6 +53,7 @@ impl Header {
         h[8..10].copy_from_slice(&self.kind.0.to_le_bytes());
         h[10..14].copy_from_slice(&self.format.to_le_bytes());
         h[14..18].copy_from_slice(&self.builder.to_le_bytes());
+        h[RESERVED_FLAGS].copy_from_slice(&NO_FLAGS);
         h[22..30].copy_from_slice(&self.body_len.to_le_bytes());
         h[30..].copy_from_slice(&self.hash);
         h
@@ -64,7 +69,7 @@ impl Header {
         let (builder, rest) = rest.split_first_chunk::<4>()?;
         let (_flags, rest) = rest.split_first_chunk::<4>()?;
         let (body_len, rest) = rest.split_first_chunk::<8>()?;
-        let hash: [u8; 32] = rest.try_into().ok()?;
+        let hash: [u8; HASH_LEN] = rest.try_into().ok()?;
         Some(Self {
             kind: Kind(u16::from_le_bytes(*kind)),
             format: u32::from_le_bytes(*format),
@@ -81,18 +86,22 @@ fn read_header(file: &mut std::fs::File) -> Option<(Header, [u8; HEADER_LEN])> {
     Some((Header::decode(&raw)?, raw))
 }
 
+fn is_whole(file_len: u64, h: &Header) -> bool {
+    file_len.checked_sub(HEADER_LEN as u64) == Some(h.body_len)
+}
+
 fn hasher_after(raw: &[u8; HEADER_LEN]) -> Sha256 {
     let mut hasher = Sha256::new();
     hasher.update(&raw[..HASHED]);
     hasher
 }
 
-fn checks_out(file: &mut std::fs::File, h: &Header, raw: &[u8; HEADER_LEN]) -> bool {
-    if file.metadata().ok().and_then(|m| m.len().checked_sub(HEADER_LEN as u64)) != Some(h.body_len) {
+fn body_matches_header(file: &mut std::fs::File, h: &Header, raw: &[u8; HEADER_LEN]) -> bool {
+    if !file.metadata().is_ok_and(|m| is_whole(m.len(), h)) {
         return false;
     }
     let mut hasher = hasher_after(raw);
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; READ_CHUNK];
     let mut seen = 0u64;
     loop {
         match file.read(&mut buf) {
@@ -115,7 +124,7 @@ pub fn read(path: &Path, kind: Kind, format: u32, builder: u32) -> Option<Vec<u8
     if h.kind != kind || h.format != format || h.builder != builder {
         return None;
     }
-    if len.checked_sub(HEADER_LEN as u64) != Some(h.body_len) {
+    if !is_whole(len, &h) {
         return None;
     }
     let n = usize::try_from(h.body_len).ok()?;
@@ -135,11 +144,11 @@ pub fn write(path: &Path, kind: Kind, format: u32, builder: u32, body: &[u8]) ->
         && let Some((h, raw)) = read_header(&mut old)
         && h.kind == kind
         && h.format > format
-        && checks_out(&mut old, &h, &raw)
+        && body_matches_header(&mut old, &h, &raw)
     {
         return Ok(Written::KeptNewer);
     }
-    let mut raw = Header { kind, format, builder, body_len: body.len() as u64, hash: [0; 32] }.encode();
+    let mut raw = Header { kind, format, builder, body_len: body.len() as u64, hash: [0; HASH_LEN] }.encode();
     let mut hasher = hasher_after(&raw);
     hasher.update(body);
     raw[HASHED..].copy_from_slice(&hasher.finalize());
@@ -201,9 +210,9 @@ mod tests {
         for i in 0..good.len() {
             assert_eq!(damaged(&|b| b[i] ^= 0x01), None, "byte {i} flipped");
         }
-        assert_eq!(damaged(&|b| b[7] = b'1'), None, "QUIRECA1");
-        assert_eq!(damaged(&|b| b[22..30].copy_from_slice(&u64::MAX.to_le_bytes())), None);
-        assert_eq!(read(dir.path(), K, 1, 1), None);
+        assert_eq!(damaged(&|b| b[7] = b'1'), None, "QUIRECA1, whose hash left out the header, is never trusted");
+        assert_eq!(damaged(&|b| b[22..30].copy_from_slice(&u64::MAX.to_le_bytes())), None, "a length bigger than the file");
+        assert_eq!(read(dir.path(), K, 1, 1), None, "a folder where the file should be");
     }
 
     #[test]

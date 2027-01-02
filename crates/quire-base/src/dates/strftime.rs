@@ -9,28 +9,50 @@ use jiff::civil::{Date, DateTime, Time, Weekday};
 pub struct Moment {
     pub date: Option<Date>,
     pub time: Option<Time>,
-    pub offset: Option<(i32, bool)>,
+    pub zone: Option<Zone>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    Utc,
+    SecondsEastOfUtc(i32),
+}
+
+impl Zone {
+    const fn seconds_east(self) -> i32 {
+        match self {
+            Self::Utc => 0,
+            Self::SecondsEastOfUtc(seconds) => seconds,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Utc => "UTC".to_owned(),
+            Self::SecondsEastOfUtc(seconds) => offset_name(seconds),
+        }
+    }
 }
 
 impl Moment {
     pub const fn date(d: Date) -> Self {
-        Self { date: Some(d), time: None, offset: None }
+        Self { date: Some(d), time: None, zone: None }
     }
 
     pub const fn time(t: Time) -> Self {
-        Self { date: None, time: Some(t), offset: None }
+        Self { date: None, time: Some(t), zone: None }
     }
 
     pub fn naive(dt: DateTime) -> Self {
-        Self { date: Some(dt.date()), time: Some(dt.time()), offset: None }
+        Self { date: Some(dt.date()), time: Some(dt.time()), zone: None }
     }
 
     pub fn at_offset(dt: DateTime, offset_seconds: i32) -> Self {
-        Self { date: Some(dt.date()), time: Some(dt.time()), offset: Some((offset_seconds, false)) }
+        Self { date: Some(dt.date()), time: Some(dt.time()), zone: Some(Zone::SecondsEastOfUtc(offset_seconds)) }
     }
 
     pub fn utc(dt: DateTime) -> Self {
-        Self { date: Some(dt.date()), time: Some(dt.time()), offset: Some((0, true)) }
+        Self { date: Some(dt.date()), time: Some(dt.time()), zone: Some(Zone::Utc) }
     }
 }
 
@@ -80,7 +102,7 @@ pub(super) enum Fixed {
     LongWeekdayName,
     LowerAmPm,
     UpperAmPm,
-    Nanosecond,
+    NanosecondShortestExact,
     Nanosecond3,
     Nanosecond6,
     Nanosecond9,
@@ -92,7 +114,7 @@ pub(super) enum Fixed {
     TimezoneOffsetColon,
     TimezoneOffsetDoubleColon,
     TimezoneOffsetTripleColon,
-    TimezoneOffsetPermissive,
+    TimezoneOffsetReadOnly,
     Rfc3339,
 }
 
@@ -228,7 +250,7 @@ pub(super) fn items(pattern: &str) -> Result<Vec<Item<'_>>, FormatError> {
             'u' => num(Num::WeekdayFromMon),
             'w' => num(Num::NumDaysFromSun),
             'y' => num0(Num::YearMod100),
-            'z' if alternate => Item::Fixed(Fixed::TimezoneOffsetPermissive),
+            'z' if alternate => Item::Fixed(Fixed::TimezoneOffsetReadOnly),
             'z' => Item::Fixed(Fixed::TimezoneOffset),
             '+' => Item::Fixed(Fixed::Rfc3339),
             ':' => {
@@ -246,7 +268,7 @@ pub(super) fn items(pattern: &str) -> Result<Vec<Item<'_>>, FormatError> {
                 }
             }
             '.' => match next()? {
-                'f' => Item::Fixed(Fixed::Nanosecond),
+                'f' => Item::Fixed(Fixed::NanosecondShortestExact),
                 d @ ('3' | '6' | '9') => match next()? {
                     'f' => Item::Fixed(match d {
                         '3' => Fixed::Nanosecond3,
@@ -306,8 +328,12 @@ fn put(out: &mut String, s: &str) -> Option<()> {
     Some(())
 }
 
+const fn wrapped_as_chrono_does(v: i64) -> i64 {
+    v.rem_euclid(256)
+}
+
 fn two(out: &mut String, v: i64, pad: Pad) -> Option<()> {
-    let v = u8::try_from(v.rem_euclid(256)).ok()?;
+    let v = u8::try_from(wrapped_as_chrono_does(v)).ok()?;
     let ones = char::from(b'0' + v % 10);
     match (v / 10, pad) {
         (0, Pad::None) => {}
@@ -354,9 +380,8 @@ fn from_sunday(w: Weekday) -> i64 {
     i64::from(w.to_sunday_zero_offset())
 }
 
-fn weeks_from(d: Date, start_monday: bool) -> i64 {
-    let days_since = if start_monday { from_monday(d.weekday()) } else { from_sunday(d.weekday()) };
-    (i64::from(d.day_of_year()) - days_since + 6) / 7
+fn week_of_year(d: Date, days_since_week_start: i64) -> i64 {
+    (i64::from(d.day_of_year()) - days_since_week_start + 6) / 7
 }
 
 fn hour12(t: Time) -> (bool, i64) {
@@ -381,8 +406,8 @@ fn numeric(out: &mut String, m: &Moment, n: Num, pad: Pad) -> Option<()> {
         (Quarter, Some(d), _) => write!(out, "{}", (d.month() - 1) / 3 + 1).ok(),
         (Month, Some(d), _) => two(out, i64::from(d.month()), pad),
         (Day, Some(d), _) => two(out, i64::from(d.day()), pad),
-        (WeekFromSun, Some(d), _) => two(out, weeks_from(d, false), pad),
-        (WeekFromMon, Some(d), _) => two(out, weeks_from(d, true), pad),
+        (WeekFromSun, Some(d), _) => two(out, week_of_year(d, from_sunday(d.weekday())), pad),
+        (WeekFromMon, Some(d), _) => two(out, week_of_year(d, from_monday(d.weekday())), pad),
         (IsoWeek, Some(d), _) => two(out, i64::from(d.iso_week_date().week()), pad),
         (NumDaysFromSun, Some(d), _) => write!(out, "{}", from_sunday(d.weekday())).ok(),
         (WeekdayFromMon, Some(d), _) => write!(out, "{}", from_monday(d.weekday()) + 1).ok(),
@@ -393,13 +418,16 @@ fn numeric(out: &mut String, m: &Moment, n: Num, pad: Pad) -> Option<()> {
         (Second, _, Some(t)) => two(out, i64::from(t.second()), pad),
         (Nanosecond, _, Some(t)) => write_n(out, 9, i64::from(t.subsec_nanosecond()), pad, false),
         (Timestamp, Some(d), Some(t)) => {
-            let utc = days_from_civil(d) * 86_400 + i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second());
-            let off = m.offset.map_or(0, |(o, _)| i64::from(o));
-            write_n(out, 9, utc - off, pad, false)
+            let whole_seconds =
+                days_from_civil(d) * SECONDS_PER_DAY + i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second());
+            let east = m.zone.map_or(0, |zone| i64::from(zone.seconds_east()));
+            write_n(out, 9, whole_seconds - east, pad, false)
         }
         _ => None,
     }
 }
+
+pub(super) const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(super) fn days_from_civil(d: Date) -> i64 {
     let (m, day) = (i64::from(d.month()), i64::from(d.day()));
@@ -433,29 +461,32 @@ fn weekday_index(d: Date) -> usize {
     usize::try_from(d.weekday().to_sunday_zero_offset()).unwrap_or(0) % 7
 }
 
-fn offset(out: &mut String, off: i32, colons: bool, precision: u8) -> Option<()> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OffsetPrecision {
+    Hours,
+    Minutes,
+    Seconds,
+}
+
+fn offset(out: &mut String, off: i32, separator: &str, precision: OffsetPrecision) -> Option<()> {
     let sign = if off < 0 { '-' } else { '+' };
     let off = i64::from(off).abs();
     let (hours, mins, secs) = match precision {
-        0 => (off / 3600, 0, 0),
-        1 => {
-            let minutes = (off + 30) / 60;
-            (minutes / 60, minutes % 60, 0)
+        OffsetPrecision::Hours => (off / 3600, 0, 0),
+        OffsetPrecision::Minutes => {
+            let nearest_minute = (off + 30) / 60;
+            (nearest_minute / 60, nearest_minute % 60, 0)
         }
-        _ => (off / 3600, off / 60 % 60, off % 60),
+        OffsetPrecision::Seconds => (off / 3600, off / 60 % 60, off % 60),
     };
     out.push(sign);
     hundreds(out, hours)?;
-    if precision >= 1 {
-        if colons {
-            out.push(':');
-        }
+    if precision >= OffsetPrecision::Minutes {
+        out.push_str(separator);
         hundreds(out, mins)?;
     }
-    if precision >= 2 {
-        if colons {
-            out.push(':');
-        }
+    if precision >= OffsetPrecision::Seconds {
+        out.push_str(separator);
         hundreds(out, secs)?;
     }
     Some(())
@@ -469,22 +500,22 @@ pub fn offset_name(off: i32) -> String {
 }
 fn fixed(out: &mut String, m: &Moment, f: Fixed) -> Option<()> {
     use Fixed::{
-        LongMonthName, LongWeekdayName, LowerAmPm, Nanosecond, Nanosecond3, Nanosecond3NoDot, Nanosecond6, Nanosecond6NoDot, Nanosecond9,
-        Nanosecond9NoDot, Rfc3339, ShortMonthName, ShortWeekdayName, TimezoneName, TimezoneOffset, TimezoneOffsetColon,
-        TimezoneOffsetDoubleColon, TimezoneOffsetTripleColon, UpperAmPm,
+        LongMonthName, LongWeekdayName, LowerAmPm, Nanosecond3, Nanosecond3NoDot, Nanosecond6, Nanosecond6NoDot, Nanosecond9,
+        Nanosecond9NoDot, NanosecondShortestExact, Rfc3339, ShortMonthName, ShortWeekdayName, TimezoneName, TimezoneOffset,
+        TimezoneOffsetColon, TimezoneOffsetDoubleColon, TimezoneOffsetTripleColon, UpperAmPm,
     };
     let nano = m.time.map(|t| i64::from(t.subsec_nanosecond()));
-    match (f, m.date, m.time, m.offset) {
+    match (f, m.date, m.time, m.zone) {
         (ShortMonthName, Some(d), _, _) => put(out, SHORT_MONTHS[month_index(d)]),
         (LongMonthName, Some(d), _, _) => put(out, LONG_MONTHS[month_index(d)]),
         (ShortWeekdayName, Some(d), _, _) => put(out, SHORT_WEEKDAYS[weekday_index(d)]),
         (LongWeekdayName, Some(d), _, _) => put(out, LONG_WEEKDAYS[weekday_index(d)]),
         (LowerAmPm, _, Some(t), _) => put(out, if hour12(t).0 { "pm" } else { "am" }),
         (UpperAmPm, _, Some(t), _) => put(out, if hour12(t).0 { "PM" } else { "AM" }),
-        (Nanosecond, _, Some(_), _) => {
+        (NanosecondShortestExact, _, Some(_), _) => {
             let nano = nano?;
             if nano != 0 {
-                auto_si(out, nano)?;
+                shortest_exact_fraction(out, nano)?;
             }
             Some(())
         }
@@ -494,13 +525,12 @@ fn fixed(out: &mut String, m: &Moment, f: Fixed) -> Option<()> {
         (Nanosecond3NoDot, _, Some(_), _) => write!(out, "{:03}", nano? / 1_000_000 % 1000).ok(),
         (Nanosecond6NoDot, _, Some(_), _) => write!(out, "{:06}", nano? / 1_000 % 1_000_000).ok(),
         (Nanosecond9NoDot, _, Some(_), _) => write!(out, "{:09}", nano?).ok(),
-        (TimezoneName, _, _, Some((_, true))) => put(out, "UTC"),
-        (TimezoneName, _, _, Some((o, false))) => put(out, &offset_name(o)),
-        (TimezoneOffset, _, _, Some((o, _))) => offset(out, o, false, 1),
-        (TimezoneOffsetColon, _, _, Some((o, _))) => offset(out, o, true, 1),
-        (TimezoneOffsetDoubleColon, _, _, Some((o, _))) => offset(out, o, true, 2),
-        (TimezoneOffsetTripleColon, _, _, Some((o, _))) => offset(out, o, false, 0),
-        (Rfc3339, Some(d), Some(t), Some((o, _))) => {
+        (TimezoneName, _, _, Some(zone)) => put(out, &zone.name()),
+        (TimezoneOffset, _, _, Some(zone)) => offset(out, zone.seconds_east(), "", OffsetPrecision::Minutes),
+        (TimezoneOffsetColon, _, _, Some(zone)) => offset(out, zone.seconds_east(), ":", OffsetPrecision::Minutes),
+        (TimezoneOffsetDoubleColon, _, _, Some(zone)) => offset(out, zone.seconds_east(), ":", OffsetPrecision::Seconds),
+        (TimezoneOffsetTripleColon, _, _, Some(zone)) => offset(out, zone.seconds_east(), "", OffsetPrecision::Hours),
+        (Rfc3339, Some(d), Some(t), Some(zone)) => {
             let y = i64::from(d.year());
             if (0..=9999).contains(&y) {
                 hundreds(out, y / 100)?;
@@ -510,15 +540,15 @@ fn fixed(out: &mut String, m: &Moment, f: Fixed) -> Option<()> {
             }
             write!(out, "-{:02}-{:02}T{:02}:{:02}:{:02}", d.month(), d.day(), t.hour(), t.minute(), t.second()).ok()?;
             if nano? != 0 {
-                auto_si(out, nano?)?;
+                shortest_exact_fraction(out, nano?)?;
             }
-            offset(out, o, true, 1)
+            offset(out, zone.seconds_east(), ":", OffsetPrecision::Minutes)
         }
         _ => None,
     }
 }
 
-fn auto_si(out: &mut String, nano: i64) -> Option<()> {
+fn shortest_exact_fraction(out: &mut String, nano: i64) -> Option<()> {
     if nano % 1_000_000 == 0 {
         write!(out, ".{:03}", nano / 1_000_000)
     } else if nano % 1_000 == 0 {
@@ -537,6 +567,6 @@ pub fn rfc2822(dt: DateTime, offset_seconds: i32) -> Option<String> {
     }
     let mut out = format!("{}, {} {} ", SHORT_WEEKDAYS[weekday_index(d)], d.day(), SHORT_MONTHS[month_index(d)]);
     write!(out, "{y:04} {:02}:{:02}:{:02} ", dt.hour(), dt.minute(), dt.second()).ok()?;
-    offset(&mut out, offset_seconds, false, 1)?;
+    offset(&mut out, offset_seconds, "", OffsetPrecision::Minutes)?;
     Some(out)
 }

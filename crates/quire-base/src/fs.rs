@@ -9,22 +9,40 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const REPLACE_PATIENCE: Duration = Duration::from_millis(300);
+const FIRST_RETRY_WAIT: Duration = Duration::from_millis(5);
+const LONGEST_RETRY_WAIT: Duration = Duration::from_millis(50);
+
+const WINDOWS_ACCESS_DENIED: i32 = 5;
+const WINDOWS_SHARING_VIOLATION: i32 = 32;
+const WINDOWS_LOCK_VIOLATION: i32 = 33;
+
+#[cfg(unix)]
+const MODE_OWNER_ONLY: u32 = 0o600;
+#[cfg(unix)]
+const MODE_LEFT_TO_THE_UMASK: u32 = 0o666;
+
+const LONGEST_FILE_NAME: usize = 255;
+const TMP_TAG_BYTES: usize = 8;
+const TMP_TAG_HEX_DIGITS: usize = TMP_TAG_BYTES * 2;
+const TMP_EXTENSION: &str = ".tmp";
+const LONGEST_TMP_BASE: usize = LONGEST_FILE_NAME - ".".len() - ".".len() - TMP_TAG_HEX_DIGITS - TMP_EXTENSION.len();
+const TMP_NAME_CLASHES_RETRIED: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    pub durable: bool,
-    pub private: bool,
-    pub create_dirs: bool,
+    pub survives_power_cut: bool,
+    pub owner_only: bool,
+    pub create_folder: bool,
 }
 
 impl Options {
-    pub const STATE: Self = Self { durable: true, private: false, create_dirs: true };
-    pub const SECRET: Self = Self { durable: true, private: true, create_dirs: true };
-    pub const EXISTING_FOLDER: Self = Self { durable: true, private: false, create_dirs: false };
+    pub const STATE: Self = Self { survives_power_cut: true, owner_only: false, create_folder: true };
+    pub const SECRET: Self = Self { survives_power_cut: true, owner_only: true, create_folder: true };
+    pub const EXISTING_FOLDER: Self = Self { survives_power_cut: true, owner_only: false, create_folder: false };
 
     #[must_use]
     pub const fn lazy(self) -> Self {
-        Self { durable: false, ..self }
+        Self { survives_power_cut: false, ..self }
     }
 }
 
@@ -46,7 +64,7 @@ pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(MODE_OWNER_ONLY);
     }
     let mut f = opts.open(path)?;
     let written = f.write_all(bytes).and_then(|()| f.sync_all());
@@ -75,36 +93,36 @@ impl Prepared {
 
     pub fn from_parts(dest: &Path, parts: &[&[u8]], opts: Options) -> std::io::Result<Self> {
         let dir = folder_of(dest);
-        if opts.create_dirs {
+        if opts.create_folder {
             fs::create_dir_all(dir)?;
         }
         let name = dest.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
-        let name = shorten(&name, MAX_TMP_BASE);
+        let name = cut_at_char_boundary(&name, LONGEST_TMP_BASE);
         let mut tries = 0;
         let (path, mut file) = loop {
             let tag = tmp_tag();
-            let path = dir.join(format!(".{name}.{}.tmp", crate::enc::hex(&tag)));
+            let path = dir.join(format!(".{name}.{}{TMP_EXTENSION}", crate::enc::hex(&tag)));
             let mut o = OpenOptions::new();
             o.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                o.mode(if opts.private { 0o600 } else { 0o666 });
+                o.mode(if opts.owner_only { MODE_OWNER_ONLY } else { MODE_LEFT_TO_THE_UMASK });
             }
             match o.open(&path) {
                 Ok(f) => break (path, f),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < TMP_NAME_CLASHES_RETRIED => tries += 1,
                 Err(e) => return Err(e),
             }
         };
-        let me = Self { path, sync_folder: opts.durable, placed: false };
+        let removed_on_drop = Self { path, sync_folder: opts.survives_power_cut, placed: false };
         for part in parts {
             file.write_all(part)?;
         }
-        if opts.durable {
+        if opts.survives_power_cut {
             file.sync_all()?;
         }
-        Ok(me)
+        Ok(removed_on_drop)
     }
 
     pub fn adopt(tmp: tempfile::NamedTempFile) -> std::io::Result<Self> {
@@ -162,9 +180,7 @@ pub fn failing<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-const MAX_TMP_BASE: usize = 255 - 22;
-
-fn shorten(name: &str, max: usize) -> &str {
+fn cut_at_char_boundary(name: &str, max: usize) -> &str {
     let mut end = name.len().min(max);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -172,15 +188,16 @@ fn shorten(name: &str, max: usize) -> &str {
     &name[..end]
 }
 
-fn tmp_tag() -> [u8; 8] {
+fn tmp_tag() -> [u8; TMP_TAG_BYTES] {
+    crate::rand::bytes().unwrap_or_else(|_| tag_unique_without_randomness())
+}
+
+fn tag_unique_without_randomness() -> [u8; TMP_TAG_BYTES] {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Ok(tag) = crate::rand::bytes::<8>() {
-        return tag;
-    }
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let within_this_process = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(0));
-    let mixed = nanos.rotate_left(17) ^ (u64::from(std::process::id()) << 32) ^ n;
-    mixed.to_be_bytes()
+    let between_processes = nanos.rotate_left(17) ^ (u64::from(std::process::id()) << 32);
+    (between_processes ^ within_this_process).to_be_bytes()
 }
 
 fn folder_of(path: &Path) -> &Path {
@@ -188,11 +205,11 @@ fn folder_of(path: &Path) -> &Path {
 }
 
 pub fn is_busy(e: &std::io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
+    cfg!(windows) && matches!(e.raw_os_error(), Some(WINDOWS_ACCESS_DENIED | WINDOWS_SHARING_VIOLATION))
 }
 
 pub fn is_read_busy(e: &std::io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+    cfg!(windows) && matches!(e.raw_os_error(), Some(WINDOWS_SHARING_VIOLATION | WINDOWS_LOCK_VIOLATION))
 }
 
 pub fn retry_busy<T>(
@@ -201,12 +218,12 @@ pub fn retry_busy<T>(
     busy: impl Fn(&std::io::Error) -> bool,
 ) -> std::io::Result<T> {
     let start = Instant::now();
-    let mut wait = Duration::from_millis(5);
+    let mut wait = FIRST_RETRY_WAIT;
     loop {
         match op() {
             Err(e) if busy(&e) && start.elapsed() + wait <= patience => {
                 std::thread::sleep(wait);
-                wait = (wait * 2).min(Duration::from_millis(50));
+                wait = (wait * 2).min(LONGEST_RETRY_WAIT);
             }
             r => return r,
         }
@@ -232,8 +249,9 @@ pub fn sweep_leftovers(dir: &Path, age: Duration) -> usize {
 }
 
 pub fn is_leftover(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('.').and_then(|r| r.strip_suffix(".tmp")) else { return false };
-    rest.rsplit_once('.').is_some_and(|(base, tag)| !base.is_empty() && tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+    let Some(rest) = name.strip_prefix('.').and_then(|r| r.strip_suffix(TMP_EXTENSION)) else { return false };
+    rest.rsplit_once('.')
+        .is_some_and(|(base, tag)| !base.is_empty() && tag.len() == TMP_TAG_HEX_DIGITS && tag.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[cfg(test)]
@@ -260,11 +278,11 @@ mod tests {
             let q = dir.path().join("secret.toml");
             write(&q, b"k", true).unwrap();
             assert_eq!(fs::metadata(&q).unwrap().permissions().mode() & 0o777, 0o600);
-            let planted = dir.path().join(format!(".secret.toml.{}.0.tmp", std::process::id()));
-            fs::write(&planted, b"").unwrap();
-            fs::set_permissions(&planted, fs::Permissions::from_mode(0o644)).unwrap();
+            let planted_at_the_old_predictable_name = dir.path().join(format!(".secret.toml.{}.0.tmp", std::process::id()));
+            fs::write(&planted_at_the_old_predictable_name, b"").unwrap();
+            fs::set_permissions(&planted_at_the_old_predictable_name, fs::Permissions::from_mode(0o644)).unwrap();
             write(&q, b"key", true).unwrap();
-            assert_eq!(fs::read(&planted).unwrap(), b"");
+            assert_eq!(fs::read(&planted_at_the_old_predictable_name).unwrap(), b"", "a planted file is never written to");
             assert_eq!(fs::read(&q).unwrap(), b"key");
             assert_eq!(fs::metadata(&q).unwrap().permissions().mode() & 0o777, 0o600);
         }
@@ -299,17 +317,17 @@ mod tests {
     #[test]
     fn a_failed_replace_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
-        let blocked = dir.path().join("blocked");
-        fs::create_dir_all(blocked.join("inside")).unwrap();
-        assert!(write(&blocked, b"x", false).is_err());
+        let folder_in_the_way = dir.path().join("blocked");
+        fs::create_dir_all(folder_in_the_way.join("inside")).unwrap();
+        assert!(write(&folder_in_the_way, b"x", false).is_err());
         assert_eq!(names(dir.path()), ["blocked"]);
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         tmp.write_all(b"x").unwrap();
-        assert!(replace_file(tmp, &blocked).is_err());
+        assert!(replace_file(tmp, &folder_in_the_way).is_err());
         assert_eq!(names(dir.path()), ["blocked"]);
-        let p = Prepared::new(&dir.path().join("a.txt"), b"x", Options::STATE).unwrap();
-        assert!(p.path().exists());
-        drop(p);
+        let never_placed = Prepared::new(&dir.path().join("a.txt"), b"x", Options::STATE).unwrap();
+        assert!(never_placed.path().exists());
+        drop(never_placed);
         assert_eq!(names(dir.path()), ["blocked"]);
     }
 
@@ -335,16 +353,17 @@ mod tests {
         assert_eq!(names(dir.path()), ["space.json"]);
         let gone = dir.path().join("missing-folder").join("x.json");
         assert!(write_atomic(&gone, b"x", Options::EXISTING_FOLDER).is_err());
-        assert!(!gone.parent().unwrap().exists());
+        assert!(!gone.parent().unwrap().exists(), "a missing shared folder was removed on purpose");
     }
 
     #[test]
     fn a_leftover_temporary_file_of_another_device_is_never_written_into() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("space.json");
-        fs::write(dir.path().join("space.tmp"), b"another device's half").unwrap();
+        let name_every_device_used_before_0_13_2 = dir.path().join("space.tmp");
+        fs::write(&name_every_device_used_before_0_13_2, b"another device's half").unwrap();
         write_atomic(&f, b"mine", Options::EXISTING_FOLDER).unwrap();
-        assert_eq!(fs::read(dir.path().join("space.tmp")).unwrap(), b"another device's half");
+        assert_eq!(fs::read(&name_every_device_used_before_0_13_2).unwrap(), b"another device's half");
         assert_eq!(fs::read(&f).unwrap(), b"mine");
     }
 
@@ -359,7 +378,7 @@ mod tests {
         assert_eq!(sweep_leftovers(dir.path(), Duration::ZERO), 1);
         assert!(!left.exists() && dir.path().join("space.tmp").exists());
         let p = Prepared::new(&dir.path().join("space.json"), b"x", Options::STATE).unwrap();
-        assert!(is_leftover(&p.path().file_name().unwrap().to_string_lossy()));
+        assert!(is_leftover(&p.path().file_name().unwrap().to_string_lossy()), "the sweep knows the names write_atomic makes");
     }
 
     #[test]
@@ -402,9 +421,9 @@ mod tests {
             Duration::from_millis(400),
             busy,
         );
-        assert!(r.is_err() && tries == 1);
-        assert!(!is_read_busy(&std::io::Error::from_raw_os_error(5)));
-        assert_eq!(is_read_busy(&std::io::Error::from_raw_os_error(32)), cfg!(windows));
+        assert!(r.is_err() && tries == 1, "only a busy file is worth a retry");
+        assert!(!is_read_busy(&std::io::Error::from_raw_os_error(WINDOWS_ACCESS_DENIED)), "a read denied may be a real permission error");
+        assert_eq!(is_read_busy(&std::io::Error::from_raw_os_error(WINDOWS_SHARING_VIOLATION)), cfg!(windows));
     }
 
     #[test]

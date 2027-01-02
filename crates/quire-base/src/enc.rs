@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(hex(&[0, 0xab, 0xFF]), "00abff");
         assert_eq!(unhex("00abFF"), Some(vec![0, 0xab, 0xff]));
         assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("+a"), None);
+        assert_eq!(unhex("+a"), None, "a sign is not a hex digit, though from_str_radix takes one");
         assert_eq!(unhex("é1"), None);
         assert_eq!(unhex(" a"), None);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

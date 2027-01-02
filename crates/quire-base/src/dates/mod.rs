@@ -8,7 +8,7 @@ pub use jiff::ZonedDateTime as Zoned;
 pub use jiff::civil::{Date, DateTime, Time, Weekday};
 pub use jiff::tz::{Offset, TimeZone};
 pub use jiff::{Span, Timestamp};
-pub use strftime::{FormatError, Moment, fmt, format, is_valid, offset_name, rfc2822, short_month, short_weekday};
+pub use strftime::{FormatError, Moment, Zone, fmt, format, is_valid, offset_name, rfc2822, short_month, short_weekday};
 pub use strptime::{ParseError, parse_date, parse_datetime, parse_rfc2822, parse_rfc3339, parse_time_of_day, parse_with_offset};
 
 pub const EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(parse_ymd_prefix("2026-11-20T10:00"), d);
         assert_eq!(parse_ymd_prefix("2026-11-20"), d);
         assert_eq!(parse_ymd_prefix("2026-11-2"), None);
-        assert_eq!(parse_ymd_prefix(" 2026-11-20"), Date::new(2026, 11, 2).ok());
+        assert_eq!(parse_ymd_prefix(" 2026-11-20"), Date::new(2026, 11, 2).ok(), "the caller trims, not the parser");
         assert_eq!(parse_ymd_prefix("2026-11-2é"), None, "not a char boundary");
         assert_eq!(parse_ymd("2026-02-30"), None);
     }
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn years_beyond_9999_are_refused() {
-        assert_eq!(parse_date("+10000-01-01", "%Y-%m-%d"), Err(ParseError::Impossible));
+        assert_eq!(parse_date("+10000-01-01", "%Y-%m-%d"), Err(ParseError::Impossible), "chrono read it; jiff ends at 9999");
         assert_eq!(parse_ymd("10000-01-01"), None, "as with chrono: `%Y` reads four digits");
         assert_eq!(ymd_opt(10_000, 1, 1), None);
         let last = Date::new(9999, 12, 31).unwrap_or_default();
@@ -274,11 +274,11 @@ mod tests {
         let tz = TimeZone::get("Europe/Berlin").or_else(|_| TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3"));
         let Ok(tz) = tz else { return };
         let at = |d: i8, h: i8, m: i8| Date::new(2026, 3, d).unwrap_or_default().at(h, m, 0, 0);
-        assert_eq!(single_in(&tz, at(29, 2, 30)), None);
+        assert_eq!(single_in(&tz, at(29, 2, 30)), None, "clocks skip 02:30 on 29 March");
         assert_eq!(earliest_in(&tz, at(29, 2, 30)), None);
         let fold = Date::new(2026, 10, 25).unwrap_or_default().at(2, 30, 0, 0);
-        assert_eq!(single_in(&tz, fold), None);
-        assert_eq!(earliest_in(&tz, fold).map(|z| z.offset().seconds()), Some(7200));
+        assert_eq!(single_in(&tz, fold), None, "02:30 happens twice on 25 October");
+        assert_eq!(earliest_in(&tz, fold).map(|z| z.offset().seconds()), Some(7200), "the summer-time one comes first");
         assert_eq!(single_in(&tz, at(29, 12, 0)).map(|z| z.offset().seconds()), Some(7200));
     }
 }
