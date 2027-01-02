@@ -46,6 +46,7 @@ pub struct Vault {
     pub(crate) keys: crate::lock::KeyRing,
     pub(crate) known: crate::lock::Known,
     pub(crate) history_trouble: Arc<std::sync::Mutex<crate::history::HistoryTrouble>>,
+    pub(crate) history_changes: Arc<std::sync::Mutex<()>>,
 }
 
 impl Vault {
@@ -56,6 +57,7 @@ impl Vault {
             keys: crate::lock::KeyRing::new(),
             known: crate::lock::Known::default(),
             history_trouble: Arc::default(),
+            history_changes: Arc::default(),
         }
     }
 

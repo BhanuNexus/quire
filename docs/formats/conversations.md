@@ -20,7 +20,9 @@
   and results); `items` are what the panel shows.
 * Written whole with a temporary file and rename after each message.
   Unknown keys are kept; a file from a newer Quire is never rewritten.
-* Deleted 30 days after `updated` (checked when the list is opened).
+* Deleted 30 days after `updated`, in the background while the vault is open
+  (soon after it opens, then every 6 hours). One that can't be read as a
+  conversation is left alone; one that can't be deleted is listed in the Inbox.
 * "Save as note" writes the transcript to `wiki/conversations/` (or
   `Conversations/` when the vault has no `wiki/`) with front matter
   `type: conversation`, `model`, `ai_written: true` and an `ai` callout.

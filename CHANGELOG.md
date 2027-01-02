@@ -9,17 +9,29 @@ All notable changes to Quire. The format follows [Keep a Changelog](https://keep
 - **On-device AI:** download the engine again when Quire asks.
 - **Agents:** each tool argument has one name. Old spellings such as `heading`, `k` or `tag` are refused with the accepted names.
 
+### Security
+
+- **Locked folders:** locking a folder now also encrypts the old versions of a deleted note whose first version came from an import or an agent. They stayed as plain text on this computer.
+
 ### Added
 
 - **Bug reports:** Settings → About → "Details for a bug report" shows your version, your system and where Quire crashed, to copy into a report. Quire keeps the place of a crash on this computer only, never words of your notes.
 
 ### Changed
 
+- **Version history** takes about a sixth of the room, as versions over a day old are packed into one file per note and none is lost. Quire 0.15 doesn't show packed versions.
+- **Sync:** sharing review history between devices uploads far less and takes less room where you sync to, as each agent change sends a small part of the month's history instead of all of it.
 - **Errors stay on screen** until you dismiss them or the note is saved, and the status bar says "Not saved". They used to go after five seconds.
 - **Ask:** when your notes don't cover a question, Ask now says "Not found in your notes" far more often instead of quoting something unrelated, and still lists the nearest passages.
 - **Sync:** every vault, in a folder, in a bucket or on a server, now uses one format, in which devices can be removed and history compacted from the start. `quire-cli sync upgrade` is gone.
 - **Sync:** a device no longer keeps the server's token, only its own, and says clearly when its sync settings are damaged or come from a newer Quire.
 - A shortcut you set yourself is used exactly as you set it on every platform.
+
+### Fixed
+
+- **Agent panel:** conversations are deleted 30 days after their last message, as promised, also when you never open "Earlier conversations". Suggestions nobody answered and the list of notes agents read now expire on time too.
+- **PDFs:** the text Quire keeps of each PDF for search no longer piles up: text of PDFs you changed or removed is deleted after 30 days. When the vault's files can't be listed, Quire says that PDFs can't be searched.
+- **Saves:** if Quire or the computer stops in the middle of a save, the hidden unfinished copy of the note is now deleted after a day instead of staying in your vault.
 
 ## [0.15.0] - 2027-01-02
 

@@ -39,6 +39,8 @@ Used by: quire-desktop, quire-cli, quire-mcp, quire-web, quire-assistant. Editio
 - Sync glue is `vault_sync/` (`config`, `state`, `store`, `session`, `worker`, `deletes`, `setup`, `workspace`, `harden`). Each
   child does `use super::*;` and `mod.rs` re-exports it, so `quire_app::vault_sync::X` paths hold.
 - Background work with budgets (indexing, AI, OCR) is a `Job` in `jobs.rs` (steps of about 20 ms; it pauses while the person types).
+  Deleting what is past its time is one job, `housekeeping.rs`: a new kind of old file is a `Chore` there.
+  A job outlives its vault, so one that deletes by what it saw checks `JobCx::is_for`.
   Other threads are named `quire-...` and report back as notices. [lint] `clippy.toml` for the name
 
 ## Before you finish

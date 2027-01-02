@@ -11,10 +11,15 @@ quire-pdf, quire-spell. Edition: both (P5).
   when the new bytes depend on what you read (`Vault::write_if` wraps it). Other programs can't be held off. [lint] `clippy.toml`
 - The bytes are written and flushed before the process-wide write lock is taken, and a busy file is waited for without it,
   so a slow disk holds up nobody. [test] `a_blocked_write_waits_without_the_write_lock_and_within_one_bound`
+- A file being written is `.<name>.<16 hex>.tmp` beside its target (older versions: `.tmpXXXXXX`; `is_write_in_flight` knows
+  both). `LeftoverSweep` deletes only the first form, after a day: a person could have named a file `.tmpbackup`.
+  [test] `old_halves_of_writes_are_swept_from_every_folder_quire_writes_in`
 - The check for locked folders runs again under that lock: a key file may have arrived since. [review only]
 - A listing that fails is an error, never an empty vault: sync turns notes it cannot see into deletes. A folder that vanished
   is listed again. One that can never be opened (on Windows a name ending in a dot or a space) is left out, with a notice.
   [test] `a_listing_that_lost_a_folder_is_retried_then_refused`
+- Code that deletes by what a listing lacks also asks `Storage::has_folders_no_listing_can_open`: those folders are left
+  out of a listing that succeeds. [test] `a_listing_that_lost_a_folder_is_retried_then_refused`
 - Links are never followed: a symlinked note or folder could point outside the vault. Read a note named by an event or an
   agent with `Vault::read_regular`, which checks before and after the read. [test] `changes_to_links_become_removals`
 - A rename or move reads every note before it changes anything, so a failed read leaves the vault as it was. [review only]
@@ -45,11 +50,18 @@ The rules, the format and the order of each conversion: `docs/formats/locked-fol
 - Old versions that can't be thinned out or moved don't fail the save or rename: the person is told once.
   [test] `old_versions_that_cant_be_removed_dont_fail_a_snapshot`, `a_rename_whose_history_cant_follow_is_told`
 
+- Versions over a day old go into one `older.pack` per note, never those of a locked note. A version's own files are removed
+  only after the pack was read back and holds the same bytes. Format and order: `docs/formats/history.md`.
+  [test] `packing_keeps_every_version_and_who_made_it`, `locking_encrypts_packed_versions_and_leaves_no_plain_pack`
+- `paths.jsonl` gets a note's line before the first file of its history, provenance included: locking finds the history of
+  notes that are gone only there. [test] `a_note_whose_first_version_has_provenance_is_known_to_have_history`
+
 ## Manifest and watcher (`changes.rs`, `watch.rs`)
 - Rules: `docs/formats/manifest.md`. Call `note_written` after the write landed and before telling the index; use `observed`
   for bytes Quire read but did not write. [test] `changes/tests.rs`
 - `FileHash` covers the bytes as stored. `ContentHash` drops a BOM and is 128 bits. They are never interchangeable.
-- A storage that wraps another forwards `hash_file` and `list_stat`, or loses streaming and sizes. [review only]
+- A storage that wraps another forwards `hash_file`, `list_stat` and `has_folders_no_listing_can_open`, or loses
+  streaming, sizes and left-out folders. [review only]
 - Whether a file is there now decides an event, not its kind: systems merge and delay events. Lost events cause a rescan.
   [test] `notes_and_attachments_are_told_apart`, `a_rescan_reports_what_the_lost_events_would_have`
 

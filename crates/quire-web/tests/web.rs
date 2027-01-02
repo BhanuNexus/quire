@@ -668,7 +668,7 @@ fn web_edits_are_atomic_and_kept_in_history_with_who_made_them() {
     assert_eq!(prov["actor"]["device"], "d_web");
     assert_eq!(vault.read_snapshot(&hist[1]).unwrap(), "# Crlf\r\nline\r\n");
     let stray: Vec<_> =
-        std::fs::read_dir(&env.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".tmp")).collect();
+        std::fs::read_dir(&env.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
     assert!(stray.is_empty(), "no temporary files left behind");
     let r = b.post("/new", &[("_csrf", &csrf), ("title", "Plan"), ("folder", "Projects")]);
     assert_eq!(r.status, 303);

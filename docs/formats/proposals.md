@@ -115,7 +115,8 @@ waiting gets `inbox_full`.
 ## Lifecycle
 
 * Waiting 30 days untouched: `expired`, archived, and restorable from the
-  Inbox's "Resolved" list.
+  Inbox's "Resolved" list. The app checks in the background while the vault is
+  open, whether or not the Inbox is used.
 * Archived proposals are deleted after 90 days. The archive is
   `archive/<yyyy-mm>/<id>.json` by the month of `updated`.
 * A rename made in Quire (or through `submit`) rewrites paths in waiting

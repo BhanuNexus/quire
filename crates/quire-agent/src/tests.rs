@@ -38,7 +38,7 @@ fn agent_zone_writes_apply_with_provenance_and_ledger() {
     let prov = Provenance::from_json(&v.read_provenance(&h[0]).unwrap()).unwrap();
     assert_eq!(prov.actor.id, "mcp:claude-code");
     assert_eq!(prov.hash, ContentHash::of("# Ropes\nShared subtrees.\n"));
-    assert!(h[1].prov_file.is_none(), "the original was the person's");
+    assert!(!h[1].has_provenance(), "the original was the person's");
     let log = store.log(&LedgerQuery::default());
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].op, Op::Write);

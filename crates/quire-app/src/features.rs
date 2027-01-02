@@ -139,6 +139,7 @@ pub(crate) fn vault_opened(ws: &mut Workspace) {
     links_state::vault_opened(ws);
     switch_state::vault_opened(ws);
     crate::read_log::vault_opened(ws);
+    crate::housekeeping::vault_opened(ws);
 }
 
 impl Workspace {
