@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The agenda: overdue tasks, today's, the next seven days, and today's
-//! time blocks (`docs/design/0.9.md` §E.2).
 
 use quire_base::dates::{self, Date, Span, Time};
 use quire_markdown::Task;
@@ -9,7 +7,6 @@ use quire_markdown::tasks::priority_rank;
 
 use crate::recur;
 
-/// Which date put a task on the agenda.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
     Due,
@@ -27,20 +24,15 @@ impl When {
     }
 }
 
-/// A task with the note it is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgendaItem {
-    /// Vault-relative path of the note.
     pub path: String,
     pub task: Task,
-    /// The date that put it on the agenda (due, scheduled or start).
     pub date: Date,
     pub when: When,
-    /// For a recurring task: the occurrence after this one.
     pub next: Option<Date>,
 }
 
-/// A time block (`14:00 - 15:30 Write report`) on today's timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub path: String,
@@ -51,13 +43,9 @@ pub struct Block {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Agenda {
-    /// Due before today, oldest first.
     pub overdue: Vec<AgendaItem>,
-    /// Due, scheduled or starting today, plus scheduled earlier and still open.
     pub today: Vec<AgendaItem>,
-    /// The next seven days, by date.
     pub upcoming: Vec<AgendaItem>,
-    /// Today's time blocks, by start time.
     pub blocks: Vec<Block>,
 }
 
@@ -67,17 +55,14 @@ impl Agenda {
     }
 }
 
-/// `YYYY-MM-DD` (a time after it is ignored).
 pub fn parse_date(s: Option<&str>) -> Option<Date> {
     dates::parse_ymd_prefix(s?)
 }
 
-/// `H:MM` or `HH:MM`.
 pub fn parse_time(s: &str) -> Option<Time> {
     dates::parse_time_of_day(s.trim(), "%H:%M").ok()
 }
 
-/// The date a task is planned for, and which field it came from.
 pub fn task_date(t: &Task) -> Option<(Date, When)> {
     parse_date(t.due.as_deref())
         .map(|d| (d, When::Due))
@@ -85,7 +70,6 @@ pub fn task_date(t: &Task) -> Option<(Date, When)> {
         .or_else(|| parse_date(t.start.as_deref()).map(|d| (d, When::Start)))
 }
 
-/// A task's time block as times; a block without an end lasts 30 minutes.
 pub fn block_times(t: &Task) -> Option<(Time, Time)> {
     let (a, b) = t.time_block.as_ref()?;
     let start = parse_time(a)?;
@@ -93,8 +77,6 @@ pub fn block_times(t: &Task) -> Option<(Time, Time)> {
     Some((start, end))
 }
 
-/// Build the agenda for `today` from tasks. `daily_note` is today's daily
-/// note: its time blocks go on the timeline, done or not.
 pub fn build<'a>(tasks: impl IntoIterator<Item = (&'a str, &'a Task)>, today: Date, daily_note: Option<&str>) -> Agenda {
     let mut agenda = Agenda::default();
     for (path, task) in tasks {

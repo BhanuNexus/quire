@@ -1,10 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Periodic notes: the `[periodic]` section of `.quire/shared/vault.toml`
-//! (`docs/design/0.9.md` §E.4). Read and written with `VaultPrefs::section("periodic")`.
-//!
-//! Every key is optional; [`PeriodicPrefs::resolve`] fills in the defaults,
-//! so a file that sets only `weekly.folder` keeps the other weekly defaults.
 
 use quire_base::dates::{self, Date};
 use serde::{Deserialize, Serialize};
@@ -20,7 +15,6 @@ pub enum Period {
 impl Period {
     pub const ALL: [Self; 4] = [Self::Daily, Self::Weekly, Self::Monthly, Self::Yearly];
 
-    /// "week", for "this week's note".
     pub const fn noun(self) -> &'static str {
         match self {
             Self::Daily => "day",
@@ -30,7 +24,6 @@ impl Period {
         }
     }
 
-    /// The first day of the period holding `d` (weeks start on Monday, ISO 8601).
     pub fn start_of(self, d: Date) -> Date {
         match self {
             Self::Daily => d,
@@ -40,7 +33,6 @@ impl Period {
         }
     }
 
-    /// The start of the period `n` periods after the one holding `d`.
     pub fn step(self, d: Date, n: i32) -> Date {
         let s = self.start_of(d);
         match self {
@@ -54,7 +46,6 @@ impl Period {
         }
     }
 
-    /// The daily ones are 0.8's daily-note defaults.
     pub const fn defaults(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Daily => ("Daily", "%Y-%m-%d", "Daily.md"),
@@ -65,23 +56,19 @@ impl Period {
     }
 }
 
-/// One kind of periodic note, as written in the file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PeriodConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// A `strftime` format for the note name (as chrono read it: `quire_base::dates`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
-    /// Template path relative to the templates folder; empty for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     #[serde(flatten)]
     pub other: toml::Table,
 }
 
-/// A period's settings with defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub folder: String,
@@ -89,7 +76,6 @@ pub struct Resolved {
     pub template: String,
 }
 
-/// `[periodic]` in vault.toml.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PeriodicPrefs {
@@ -114,7 +100,6 @@ impl PeriodicPrefs {
     pub fn resolve(&self, p: Period) -> Resolved {
         let c = self.get(p);
         let (folder, format, template) = p.defaults();
-        // A format that isn't one falls back to the default.
         let fmt = c.format.clone().filter(|f| !f.trim().is_empty() && valid_format(f)).unwrap_or_else(|| format.into());
         Resolved {
             folder: c.folder.as_deref().map_or_else(|| folder.into(), |f| f.trim().trim_matches('/').to_string()),
@@ -132,18 +117,15 @@ impl PeriodicPrefs {
         }
     }
 
-    /// The note for the period holding `d`: `Weekly/2026-W45.md`.
     pub fn path_for(&self, p: Period, d: Date) -> String {
         let r = self.resolve(p);
         let start = p.start_of(d);
-        // A format that can't write a date (`%H`) names it by the default, where chrono panicked.
         let name = dates::format(&r.format, &dates::Moment::date(start))
             .unwrap_or_else(|_| dates::fmt(p.defaults().1, &dates::Moment::date(start)))
             .replace(['/', '\\'], "-");
         if r.folder.is_empty() { format!("{name}.md") } else { format!("{}/{name}.md", r.folder) }
     }
 
-    /// Which periodic note `path` is, and the first day of its period.
     pub fn identify(&self, path: &str) -> Option<(Period, Date)> {
         let path = path.strip_suffix(".md")?;
         let (folder, stem) = path.rsplit_once('/').unwrap_or(("", path));
@@ -166,7 +148,6 @@ fn valid_format(f: &str) -> bool {
     dates::is_valid(f)
 }
 
-/// Read a note name back into a date, for `format`.
 fn parse_name(p: Period, stem: &str, format: &str) -> Option<Date> {
     let direct = match p {
         Period::Daily => dates::parse_date(stem, format).ok(),
@@ -179,7 +160,6 @@ fn parse_name(p: Period, stem: &str, format: &str) -> Option<Date> {
     {
         return Some(d);
     }
-    // Formats that can't be read back: try the periods of the last and next 30 years.
     let today = dates::today();
     let span = match p {
         Period::Daily => return None,
@@ -220,7 +200,6 @@ mod tests {
         assert_eq!(p.identify("Weekly/Plan.md"), None);
         assert_eq!(Period::Monthly.step(dates::ymd_opt(2026, 1, 31).unwrap(), -1), dates::ymd_opt(2025, 12, 1).unwrap());
         assert_eq!(Period::Weekly.step(d, 1), dates::ymd_opt(2026, 11, 9).unwrap());
-        // A custom format that chrono can't read back directly, and a broken one.
         p.weekly.format = Some("Week %V of %G".into());
         p.monthly.format = Some("%B %Y".into());
         p.yearly.format = Some("%Q".into());

@@ -1,8 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Completing a task (`docs/design/0.9.md` §E.2): the line gets `[x]` and `✅ today`; a
-//! recurring task also gets its next occurrence, a copy with every date
-//! moved by the same number of days.
 
 use quire_base::dates::{self, Date};
 use quire_markdown::Task;
@@ -10,20 +7,14 @@ use quire_markdown::tasks::{self, Field, Format};
 
 use crate::recur;
 
-/// What completing a task line gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
-    /// The completed line.
     pub done: String,
-    /// The next occurrence (an open copy), for a recurring task that hasn't ended.
     pub next: Option<String>,
-    /// The date the next occurrence is for.
     pub next_date: Option<Date>,
-    /// Why there's no next occurrence when the task has a rule.
     pub note: Option<String>,
 }
 
-/// The task on `line`, parsed as the index parses it.
 pub fn parse_line(line: &str) -> Option<(usize, Task)> {
     let marker = tasks::marker_in_line(line)?;
     let text = line[marker + 3..].trim().to_string();
@@ -36,8 +27,6 @@ fn date(s: Option<&str>) -> Option<Date> {
     dates::parse_ymd_prefix(s?)
 }
 
-/// Complete the task on `line` (no newline) on `today`. `None` when the line
-/// isn't an open task.
 pub fn complete(line: &str, today: Date, format: Format) -> Option<Completion> {
     let (marker, task) = parse_line(line)?;
     if task.done {
@@ -54,12 +43,9 @@ pub fn complete(line: &str, today: Date, format: Format) -> Option<Completion> {
             return Some(out);
         }
     };
-    // The task's own date: due, else scheduled, else start. The rule counts
-    // from it, or from today for "when done"; every date moves as it does.
     let anchor = [date(task.due.as_deref()), date(task.scheduled.as_deref()), date(task.start.as_deref())].into_iter().flatten().next();
     let base = if rule.when_done { Some(today) } else { anchor };
     let Some(base) = base else {
-        // No dates to move: the next one is a fresh copy, as Obsidian Tasks does.
         out.next = Some(next_line(line, marker, &task, 0, today, format));
         return Some(out);
     };
@@ -73,7 +59,6 @@ pub fn complete(line: &str, today: Date, format: Format) -> Option<Completion> {
     Some(out)
 }
 
-/// The open copy with dates moved by `delta` days.
 fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, format: Format) -> String {
     let shift = |s: &str| date(Some(s)).map(|d| dates::ymd(dates::plus_days(d, delta)));
     let mut l = tasks::set_field(line, marker, Field::Done, None, format);
@@ -94,7 +79,6 @@ fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, fo
     if task.created.is_some() {
         l = tasks::set_field(&l, marker, Field::Created, Some(&dates::ymd(today)), format);
     }
-    // A block id must stay unique: the copy doesn't get one.
     let trimmed = l.trim_end();
     if let Some(caret) = trimmed.rfind(" ^")
         && trimmed[caret + 2..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -105,8 +89,6 @@ fn next_line(line: &str, marker: usize, task: &Task, delta: i64, today: Date, fo
     tasks::set_done(&l, marker, false)
 }
 
-/// A note that is a task (`type: task`, or the `task` tag), as a [`Task`]
-/// for the agenda and views. See [`crate::task_note`].
 pub fn note_task(props: &std::collections::BTreeMap<String, quire_markdown::Value>, title: &str) -> Option<Task> {
     crate::task_note::note_task(props, title)
 }

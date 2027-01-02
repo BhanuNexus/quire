@@ -1,16 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Recurrence rules (`docs/design/0.9.md` §E.2): `every month on the 1st`, `every 2 weeks
-//! on Mon, Thu`, or `RRULE:` text, as one [`Rule`] type.
-//!
-//! The rules are a subset of RFC 5545: `FREQ` (daily, weekly, monthly,
-//! yearly), `INTERVAL`, `BYDAY` (with ordinals in monthly and yearly rules),
-//! `BYMONTHDAY` (negative counts from the end), `BYMONTH` and `UNTIL`.
-//! Dates that don't exist (30 February) are skipped, as RFC 5545 says, so
-//! "every month" from 31 January next falls on 31 March.
-//!
-//! [`next_occurrence`] is checked against the `rrule` crate on 10,000
-//! seeded random rules (tests).
 
 use std::fmt::Write as _;
 
@@ -28,13 +17,10 @@ pub enum Freq {
 pub struct Rule {
     pub freq: Freq,
     pub interval: u32,
-    /// (ordinal within the month or year, weekday); `None` = every such weekday.
     pub by_day: Vec<(Option<i8>, Weekday)>,
-    /// Days of the month; `-1` is the last day.
     pub by_month_day: Vec<i8>,
     pub by_month: Vec<u8>,
     pub until: Option<Date>,
-    /// Count from the completion date instead of the due date.
     pub when_done: bool,
 }
 
@@ -46,7 +32,6 @@ impl Rule {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecurError {
-    /// The text isn't a rule this version understands.
     Unsupported(String),
 }
 
@@ -62,7 +47,6 @@ impl std::error::Error for RecurError {}
 
 const WEEKDAYS: [Weekday; 7] =
     [Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday, Weekday::Thursday, Weekday::Friday, Weekday::Saturday, Weekday::Sunday];
-/// RFC 5545 weekday codes, Monday first.
 const CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const MONTHS: [&str; 12] =
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -70,7 +54,6 @@ const MONTHS: [&str; 12] =
 fn weekday_word(w: &str) -> Option<Weekday> {
     let w = w.trim_end_matches(['s', '.', ',']).to_ascii_lowercase();
     let full = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-    // "tues", "thurs", "weds" and two- or three-letter forms too.
     full.iter()
         .position(|f| w.len() >= 2 && (f.starts_with(&w) || (w == "weds" && *f == "wednesday") || (w == "thur" && *f == "thursday")))
         .map(|i| WEEKDAYS[i])
@@ -81,7 +64,6 @@ fn month_word(w: &str) -> Option<u8> {
     MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u8 + 1)
 }
 
-/// `1st`, `2nd`, `3`, `twenty`… only digits with optional suffix.
 fn ordinal_word(w: &str) -> Option<i8> {
     let w = w.trim_end_matches([',', '.']).to_ascii_lowercase();
     match w.as_str() {
@@ -95,7 +77,6 @@ fn ordinal_word(w: &str) -> Option<i8> {
     }
     let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
     let suffix = &w[digits.len()..];
-    // 1st, 2nd, 3rd, 4th (the suffix as bytes keeps the spell checker quiet).
     if digits.is_empty() || !matches!(suffix.as_bytes(), b"" | b"st" | [b'n', b'd'] | b"rd" | b"th") {
         return None;
     }
@@ -106,7 +87,6 @@ fn unsupported(text: &str) -> RecurError {
     RecurError::Unsupported(text.trim().to_string())
 }
 
-/// Parse natural-language or `RRULE:` text.
 pub fn parse(text: &str) -> Result<Rule, RecurError> {
     let t = text.trim();
     if t.len() >= 6 && (t[..6].eq_ignore_ascii_case("rrule:") || t.to_ascii_uppercase().starts_with("FREQ=")) {
@@ -125,7 +105,6 @@ fn parse_natural(text: &str) -> Result<Rule, RecurError> {
     }
     i += 1;
     let mut rule;
-    // every [N]
     let mut interval = 1;
     if let Some(n) = words.get(i).and_then(|w| w.parse::<u32>().ok()) {
         if n == 0 {
@@ -153,13 +132,11 @@ fn parse_natural(text: &str) -> Result<Rule, RecurError> {
             rule.by_day = vec![(None, Weekday::Saturday), (None, Weekday::Sunday)];
         }
         w if weekday_word(w).is_some() => {
-            // "every monday and thursday"
             rule = Rule::new(Freq::Weekly);
             i -= 1;
             rule.by_day = weekday_list(&words, &mut i);
         }
         w if month_word(w).is_some() && interval == 1 => {
-            // "every january [on the 15th]"
             rule = Rule::new(Freq::Yearly);
             i -= 1;
             rule.by_month = month_list(&words, &mut i);
@@ -216,7 +193,6 @@ fn parse_natural(text: &str) -> Result<Rule, RecurError> {
     Ok(rule)
 }
 
-/// After `on the`: `1st[, 15th]`, `last [day]`, `2nd tuesday`, `last friday`.
 fn on_the(rule: &mut Rule, words: &[&str], i: &mut usize) -> Option<()> {
     let mut any = false;
     while let Some(w) = words.get(*i) {
@@ -346,7 +322,6 @@ fn parse_rrule(text: &str) -> Result<Rule, RecurError> {
                 rule.until = Some(d);
             }
             "WKST" if v == "MO" => {}
-            // COUNT, BYSETPOS, BYYEARDAY, BYWEEKNO, other WKST and times aren't in the subset.
             _ => return Err(err()),
         }
     }
@@ -360,7 +335,6 @@ fn parse_rrule(text: &str) -> Result<Rule, RecurError> {
 }
 
 impl Rule {
-    /// The rule as `RRULE:` text (without `RRULE:` when `bare`).
     pub fn to_rrule(&self) -> String {
         let mut s = format!(
             "RRULE:FREQ={}",
@@ -413,14 +387,12 @@ fn day(d: Date) -> u32 {
     u32::try_from(d.day()).unwrap_or(1)
 }
 
-/// A month day (`-1` = last) as a date, if the month has it.
 fn month_day(y: i32, m: u32, md: i8) -> Option<Date> {
     let n = days_in_month(y, m) as i32;
     let d = if md < 0 { n + 1 + i32::from(md) } else { i32::from(md) };
     (1..=n).contains(&d).then(|| ymd_opt(y, m, d as u32)).flatten()
 }
 
-/// Every `wd` in `from..=to`; with `ord`, only the nth (negative from the end).
 fn weekdays_in(from: Date, to: Date, ord: Option<i8>, wd: Weekday) -> Vec<Date> {
     let shift = (7 + from_monday(wd) - from_monday(from.weekday())) % 7;
     let mut all = Vec::new();
@@ -437,7 +409,6 @@ fn weekdays_in(from: Date, to: Date, ord: Option<i8>, wd: Weekday) -> Vec<Date> 
     }
 }
 
-/// Whether `d` is the `ord`th `wd` of the month (or year, when `in_year`).
 fn is_nth(d: Date, ord: Option<i8>, wd: Weekday, in_year: bool) -> bool {
     if d.weekday() != wd {
         return false;
@@ -449,9 +420,6 @@ fn is_nth(d: Date, ord: Option<i8>, wd: Weekday, in_year: bool) -> bool {
     weekdays_in(from, to, Some(n), wd).first() == Some(&d)
 }
 
-/// Dates the rule gives in month `m` of year `y`. Weekday ordinals count
-/// within the month, or within the year for a yearly rule without months
-/// (RFC 5545 §3.3.10).
 fn in_month(rule: &Rule, base: Date, y: i32, m: u32) -> Vec<Date> {
     let in_year = rule.freq == Freq::Yearly && rule.by_month.is_empty();
     let (Some(first), Some(last)) = (ymd_opt(y, m, 1), month_day(y, m, -1)) else { return Vec::new() };
@@ -468,7 +436,6 @@ fn in_month(rule: &Rule, base: Date, y: i32, m: u32) -> Vec<Date> {
     }
 }
 
-/// Dates the rule gives in the period that starts at `start`.
 fn period_dates(rule: &Rule, base: Date, start: Date) -> Vec<Date> {
     let month_ok = |d: &Date| rule.by_month.is_empty() || rule.by_month.contains(&(d.month() as u8));
     let mut v: Vec<Date> = match rule.freq {
@@ -511,7 +478,6 @@ fn period_dates(rule: &Rule, base: Date, start: Date) -> Vec<Date> {
     v
 }
 
-/// The start of the `k`th period after the base's own.
 fn period_start(rule: &Rule, base: Date, k: i64) -> Option<Date> {
     let step = k * i64::from(rule.interval);
     match rule.freq {
@@ -528,8 +494,6 @@ fn period_start(rule: &Rule, base: Date, k: i64) -> Option<Date> {
     }
 }
 
-/// The first date the rule produces strictly after `base`; `None` when the
-/// rule has ended or produces nothing in 1,000 periods.
 pub fn next_occurrence(rule: &Rule, base: Date) -> Option<Date> {
     for k in 0..1000 {
         let start = period_start(rule, base, k)?;
@@ -543,7 +507,6 @@ pub fn next_occurrence(rule: &Rule, base: Date) -> Option<Date> {
     None
 }
 
-/// A hint for rules that skip months ("every month" from the 31st).
 pub fn hint(rule: &Rule, base: Date) -> Option<&'static str> {
     (rule.freq == Freq::Monthly && rule.by_month_day.is_empty() && rule.by_day.is_empty() && base.day() > 28)
         .then_some("Months without this day are skipped; “every month on the last day” repeats at each month's end.")
@@ -599,7 +562,6 @@ mod tests {
 
     #[test]
     fn weekdays_with_and_without_ordinals_combine() {
-        // Every Friday plus the second-to-last Wednesday of the year.
         let r = parse("RRULE:FREQ=YEARLY;BYDAY=FR,-2WE").unwrap();
         assert_eq!(next_occurrence(&r, d("2009-08-25")), Some(d("2009-08-28")));
         assert_eq!(next_occurrence(&r, d("2009-12-19")), Some(d("2009-12-23")));
@@ -612,7 +574,6 @@ mod tests {
 
     #[test]
     fn invalid_dates_are_skipped() {
-        // RFC 5545: 31 Feb doesn't exist, so the next is 31 March.
         assert_eq!(next("every month", "2027-01-31").as_deref(), Some("2027-03-31"));
         assert!(hint(&parse("every month").unwrap(), d("2027-01-31")).is_some());
         assert!(hint(&parse("every month").unwrap(), d("2027-01-15")).is_none());
@@ -632,7 +593,6 @@ mod tests {
         assert!(parse("FREQ=HOURLY").is_err());
     }
 
-    /// The oracle: `rrule` (dev-dependency) agrees on 10,000 random rules.
     #[test]
     fn matches_rrule_on_random_rules() {
         use chrono::Datelike as _;
@@ -651,8 +611,6 @@ mod tests {
             let freq = [Freq::Daily, Freq::Weekly, Freq::Monthly, Freq::Yearly][rnd(4) as usize];
             let mut r = Rule::new(freq);
             r.interval = [1, 1, 1, 2, 3, 4][rnd(6) as usize];
-            // All weekdays with an ordinal or none: `rrule` 0.14 gives no dates
-            // for a mix (`BYDAY=FR,-2WE`), which RFC 5545 allows (tested by hand).
             let ordinals = matches!(freq, Freq::Monthly | Freq::Yearly) && rnd(2) == 0;
             if rnd(2) == 0 {
                 for _ in 0..=rnd(3) {
@@ -692,7 +650,6 @@ mod tests {
             let text = format!("DTSTART:{}T000000Z\n{rr}", dates::fmt("%Y%m%d", &dates::Moment::date(base)));
             let set: RRuleSet = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
             let after = chrono::TimeZone::from_utc_datetime(&Tz::UTC, &to_date(plus_days(base, 1)).and_hms_opt(0, 0, 0).unwrap());
-            // Our search stops after 1,000 periods; look no further than that.
             let horizon = period_start(&r, base, 1000)
                 .map(|h| chrono::TimeZone::from_utc_datetime(&Tz::UTC, &to_date(h).and_hms_opt(0, 0, 0).unwrap()));
             let mut set = set.after(after);
