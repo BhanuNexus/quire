@@ -83,7 +83,7 @@ ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
 made=""
 for attempt in 1 2 3 4 5; do
-  if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format UDZO "$dmg"; then
+  if hdiutil create -volname "$volume" -srcfolder "$staging" -ov -format ULMO "$dmg"; then
     made=1
     break
   fi

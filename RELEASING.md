@@ -6,7 +6,7 @@ Every release is built by GitHub Actions from a tag. It's published as an immuta
 |---|---|---|
 | Windows 10/11 x64 | `Quire-<v>-windows-x64-setup.exe` (per-user installer, no admin), `Quire-<v>-windows-x64-portable.zip` | `packaging/windows/package.sh msvc` |
 | macOS 11+ (Apple Silicon + Intel) | `Quire-<v>-macos-universal.dmg` | `packaging/macos/package.sh` |
-| Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.gz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
+| Linux x86_64 and ARM64 (glibc 2.35+) | `Quire-<v>-linux-<arch>.tar.xz` (reproducible; includes `install.sh` for a no-root install), `.AppImage` and `.deb`; `<arch>` is `x86_64` or `aarch64` (the `.deb` says `amd64` or `arm64`). The sync server tarball is x86_64 only | `packaging/linux/package.sh`, natively on each architecture's runner |
 | Flatpak, x86_64 and ARM64 | `Quire-<v>-linux-<arch>.flatpak` (the full edition only) | `packaging/flatpak/io.github.bhanunexus.Quire.yml`, with `flatpak-builder`, from source and offline |
 | All | `SHA256SUMS`, `Quire-<v>-sbom.spdx.json`, and the on-device AI engine downloads `quire-ai-engine-<target>.gz` | release workflow |
 
@@ -80,7 +80,7 @@ Also, once: **Settings → General → Releases → Enable release immutability*
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing                       # integrity
-gh attestation verify Quire-<v>-linux-x86_64.tar.gz --repo BhanuNexus/quire   # built by this repo's release workflow
+gh attestation verify Quire-<v>-linux-x86_64.tar.xz --repo BhanuNexus/quire   # built by this repo's release workflow
 ```
 
 `gh attestation verify` checks a signed statement from GitHub that names the exact workflow, commit and tag that produced the file.

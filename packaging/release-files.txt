@@ -1,13 +1,13 @@
-Quire-<v>-linux-x86_64.tar.gz
+Quire-<v>-linux-x86_64.tar.xz
 Quire-<v>-linux-x86_64.AppImage
 Quire-<v>-linux-amd64.deb
-Quire-<v>-linux-aarch64.tar.gz
+Quire-<v>-linux-aarch64.tar.xz
 Quire-<v>-linux-aarch64.AppImage
 Quire-<v>-linux-arm64.deb
-Quire-Lite-<v>-linux-x86_64.tar.gz
+Quire-Lite-<v>-linux-x86_64.tar.xz
 Quire-Lite-<v>-linux-x86_64.AppImage
 Quire-Lite-<v>-linux-amd64.deb
-Quire-Lite-<v>-linux-aarch64.tar.gz
+Quire-Lite-<v>-linux-aarch64.tar.xz
 Quire-Lite-<v>-linux-aarch64.AppImage
 Quire-Lite-<v>-linux-arm64.deb
 

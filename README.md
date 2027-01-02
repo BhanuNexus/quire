@@ -47,7 +47,7 @@ Sizes are measured on the released Linux x86-64 binary and rounded up. A release
 - **Linux (x86_64 and ARM64):** pick one. On an ARM64 machine (Raspberry Pi 5, Apple Silicon running Linux, Ampere and Graviton servers) take the `arm64` and `aarch64` files:
   - `Quire-<version>-linux-amd64.deb` / `-linux-arm64.deb` for Debian and Ubuntu: `sudo apt install ./Quire-<version>-linux-amd64.deb`
   - `Quire-<version>-linux-x86_64.AppImage` / `-linux-aarch64.AppImage`: make it executable and run it (needs FUSE 2, or set `APPIMAGE_EXTRACT_AND_RUN=1`)
-  - `Quire-<version>-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz`: extract it and run `./install.sh` (no root needed)
+  - `Quire-<version>-linux-x86_64.tar.xz` / `-linux-aarch64.tar.xz`: extract it and run `./install.sh` (no root needed)
   - `Quire-<version>-linux-x86_64.flatpak` / `-linux-aarch64.flatpak`: `flatpak install --user Quire-<version>-linux-x86_64.flatpak` (the full edition; see [Flatpak](#flatpak))
 - **Quire Lite:** the same files (not the Flatpak) with `Quire-Lite-` in front (on Debian and Ubuntu the package is `quire-lite`, which replaces `quire` and the other way round).
 - **Sync server (optional, Linux x86_64 only):** `quire-sync-server-<version>-linux-x86_64.tar.gz`, to [run your own Quire Sync](docs/self-hosting.md).
@@ -61,7 +61,7 @@ Every release file is built by GitHub Actions from a tagged commit, listed in `S
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify Quire-<version>-linux-x86_64.tar.gz --repo BhanuNexus/quire
+gh attestation verify Quire-<version>-linux-x86_64.tar.xz --repo BhanuNexus/quire
 ```
 
 [RELEASING.md](RELEASING.md) explains how releases are built, attested and signed.

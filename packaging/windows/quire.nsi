@@ -15,6 +15,7 @@ Unicode true
   Target amd64-unicode
 !endif
 SetCompressor /SOLID lzma
+SetCompressorDictSize 128
 RequestExecutionLevel user
 
 !ifndef VERSION
