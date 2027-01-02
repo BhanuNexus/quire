@@ -12,7 +12,7 @@ use quire_app::vault::Vault;
 use serde_json::{Value, json};
 
 use super::host::{ChatNow, attend};
-use super::{MeetingPoint, SessionTerms, ToRelay, host};
+use super::{MeetingPoint, Relay, SessionTerms, ToRelay, host};
 use crate::server::{Server, ServerConfig, SessionMemory};
 
 const MODERN_META: &str = "io.modelcontextprotocol/protocolVersion";
@@ -187,4 +187,76 @@ fn one_server_answers_at_a_meeting_point_and_leaves_once_it_is_empty() {
     drop(session);
     hosting.join().unwrap().unwrap();
     assert!(place.connect().is_err());
+}
+
+fn relayed_through(said_before_each_server_stops: &[&str], asked: &'static str) -> (Vec<Value>, usize) {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let place = MeetingPoint::in_folder(&dir.path().join("run"), dir.path(), &[]).unwrap();
+    let occupied = place.occupy().unwrap().unwrap();
+    let listener = occupied.listener.try_clone().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let relay = Relay {
+        place,
+        allow_write: false,
+        client_key: None,
+        start_server: || Err(std::io::Error::other("one is already there")),
+        open_own_server: || Err("it must not come to this".to_string()),
+    };
+    let mut heard = Vec::new();
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let servers = std::thread::scope(|scope| {
+        let serving = scope.spawn(|| {
+            let mut servers = 0;
+            while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                lines.next().unwrap().unwrap();
+                writeln!(&stream, "{}", ToRelay::Ready.message()).unwrap();
+                lines.by_ref().for_each(|line| drop(line.unwrap()));
+                write!(&stream, "{}", said_before_each_server_stops.get(servers).unwrap_or(&"")).unwrap();
+                servers += 1;
+            }
+            servers
+        });
+        let result = relay.run(move || std::io::Cursor::new(asked), &mut heard);
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        result.unwrap();
+        serving.join().unwrap()
+    });
+    (String::from_utf8(heard).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect(), servers)
+}
+
+const PING: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+const PONG: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+
+#[test]
+fn an_answer_cut_off_in_the_middle_is_asked_for_again() {
+    let (heard, servers) = relayed_through(&[&PONG[..29], PONG], PING);
+    assert_eq!(heard, [serde_json::from_str::<Value>(PONG).unwrap()]);
+    assert_eq!(servers, 2);
+}
+
+#[test]
+fn a_line_that_makes_no_sense_does_not_end_the_session() {
+    let (heard, servers) = relayed_through(&[&format!("no json\n{PONG}")], PING);
+    assert_eq!(heard.len(), 1);
+    assert_eq!(servers, 1);
+}
+
+#[test]
+fn a_message_that_gets_no_answer_keeps_no_server_running() {
+    let (heard, servers) = relayed_through(&[], "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"notifications/initialized\"}\n");
+    assert_eq!(heard, Vec::<Value>::new());
+    assert_eq!(servers, 1);
+}
+
+#[test]
+fn a_question_that_stops_the_server_twice_is_given_up() {
+    let (heard, servers) = relayed_through(&[], PING);
+    assert!(heard[0]["error"]["message"].as_str().unwrap().contains("stopped twice"), "{heard:?}");
+    assert_eq!(servers, 2);
 }

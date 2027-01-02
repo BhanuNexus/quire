@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -57,7 +57,7 @@ pub fn host(
 
 pub(super) fn attend(server: &Server, stream: &UnixStream, chat_now: &ChatNow) -> std::io::Result<()> {
     let mut input = BufReader::new(stream);
-    let mut output = stream;
+    let mut output = BufWriter::new(stream);
     stream.set_read_timeout(Some(TERMS_ARRIVE_WITHIN))?;
     let mut line = String::new();
     input.read_line(&mut line)?;
@@ -65,12 +65,14 @@ pub(super) fn attend(server: &Server, stream: &UnixStream, chat_now: &ChatNow) -
     stream.set_read_timeout(None)?;
     let mut session = LocalSession { allow_write: terms.allow_write, client_key: terms.client_key, chat: None };
     if let Some(why) = server.refusal_for(&session) {
-        return writeln!(output, "{}", ToRelay::Refused(why).message());
+        writeln!(output, "{}", ToRelay::Refused(why).message())?;
+        return output.flush();
     }
     session.chat = chat_now();
     let conn = Conn::local(server.new_conn(), session);
     server.carry_on_from(conn.id, terms.memory);
     writeln!(output, "{}", ToRelay::Ready.message())?;
+    output.flush()?;
     crate::stdio::serve_a_relay(server, conn, input, output)
 }
 

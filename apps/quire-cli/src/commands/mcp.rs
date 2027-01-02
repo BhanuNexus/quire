@@ -101,8 +101,7 @@ fn stdio(args: &[String]) -> Result<(), String> {
 fn meeting_point(args: &[String], vault: &str) -> Option<MeetingPoint> {
     let needs_its_own = has(args, "--own-server") || has(args, "--allow-private-urls") || super::no_cache();
     let root = std::path::Path::new(vault);
-    let would_gain_writing = || has(args, "--allow-write") && !quire_base::fs::can_write_in(root);
-    if needs_its_own || would_gain_writing() {
+    if needs_its_own || !quire_base::fs::can_write_in(root) {
         return None;
     }
     MeetingPoint::of_this_program(root).ok()

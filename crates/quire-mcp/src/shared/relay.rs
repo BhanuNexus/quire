@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::host::{ChatNow, attend};
 use super::meeting::MeetingPoint;
 use super::{SessionTerms, ToRelay};
-use crate::protocol::{Era, LEGACY, META_SUBSCRIPTION, era_for, requested_version};
+use crate::protocol::{self, Era, LEGACY, META_SUBSCRIPTION, era_for, requested_version};
 use crate::server::{Server, SessionMemory, tool_result};
 use crate::tools::{Access, ToolOutput, ToolRegistry};
 
@@ -25,6 +25,8 @@ const LOSSES_COUNT_FOR: Duration = Duration::from_mins(1);
 const TRIES_PER_LOSS: usize = 2;
 
 const OUTCOME_UNKNOWN: &str = "Quire's server stopped while it was making this change, so the change may or may not be saved. Check with recent_activity or read the note before you try again.";
+const GAVE_UP: &str =
+    "Quire's server stopped twice while it was answering this, so Quire gave up on it. The rest of this session still works.";
 
 enum Event {
     FromAgent(String),
@@ -71,6 +73,12 @@ where
             .map_err(|e| e.to_string())?;
         conversation.carry_on(&arriving)
     }
+}
+
+fn next_whole_line(from: &mut impl BufRead) -> Option<String> {
+    let mut line = String::new();
+    from.read_line(&mut line).ok()?;
+    line.ends_with('\n').then(|| line.trim_end().to_string())
 }
 
 fn tell(events: &mpsc::Sender<Event>, event: Event) {
@@ -173,8 +181,7 @@ where
         std::thread::Builder::new()
             .name("mcp-from-server".into())
             .spawn(move || {
-                for line in answers.lines() {
-                    let Ok(line) = line else { break };
+                while let Some(line) = next_whole_line(&mut answers) {
                     tell(&events, Event::FromServer { link: number, line });
                 }
                 tell(&events, Event::ServerLeft { link: number });
@@ -187,12 +194,22 @@ where
 #[derive(Default)]
 struct OpenWork {
     initialize: Option<Value>,
-    unanswered: Vec<Value>,
+    unanswered: Vec<Unanswered>,
     resources_followed: BTreeSet<String>,
     listening: BTreeMap<String, Listening>,
     repeated: u64,
     answers_to_drop: BTreeSet<String>,
     agent_left: bool,
+}
+
+struct Unanswered {
+    request: Value,
+    repeated: bool,
+}
+
+enum GivenUp {
+    OutcomeUnknown(Value),
+    StoppedTheServerTwice(Value),
 }
 
 struct Listening {
@@ -205,11 +222,11 @@ impl OpenWork {
         let method = message["method"].as_str().unwrap_or_default();
         if method == "notifications/cancelled" {
             let cancelled = &message["params"]["requestId"];
-            self.unanswered.retain(|m| m["id"] != *cancelled);
+            self.unanswered.retain(|u| u.request["id"] != *cancelled);
             self.listening.remove(&cancelled.to_string());
             return;
         }
-        let Some(id) = message.get("id") else { return };
+        let Some(id) = message.get("id").filter(|_| !method.starts_with("notifications/")) else { return };
         let resource = || message["params"]["uri"].as_str().unwrap_or_default().to_string();
         match method {
             "subscriptions/listen" => {
@@ -225,7 +242,7 @@ impl OpenWork {
             }
             _ => {}
         }
-        self.unanswered.push(message.clone());
+        self.unanswered.push(Unanswered { request: message.clone(), repeated: false });
     }
 
     fn is_for_the_agent(&mut self, message: &Value) -> bool {
@@ -234,7 +251,7 @@ impl OpenWork {
             return self.listening.get_mut(&id).is_none_or(|l| !std::mem::replace(&mut l.acknowledged, true));
         }
         if let Some(id) = message.get("id").filter(|_| message.get("method").is_none()) {
-            self.unanswered.retain(|m| m["id"] != *id);
+            self.unanswered.retain(|u| u.request["id"] != *id);
             self.listening.remove(&id.to_string());
             return !self.answers_to_drop.remove(&id.to_string());
         }
@@ -253,29 +270,59 @@ impl OpenWork {
         let mut send = Vec::new();
         self.answers_to_drop.clear();
         if let Some(initialize) = self.initialize.clone() {
-            let answered = !self.unanswered.iter().any(|m| m["id"] == initialize["id"]);
+            let answered = !self.unanswered.iter().any(|u| u.request["id"] == initialize["id"]);
             send.push(if answered { self.again(initialize) } else { initialize });
         }
         for uri in self.resources_followed.clone() {
-            let waiting = self.unanswered.iter().any(|m| m["method"] == "resources/subscribe" && m["params"]["uri"] == uri.as_str());
+            let waiting = self
+                .unanswered
+                .iter()
+                .map(|u| &u.request)
+                .any(|m| m["method"] == "resources/subscribe" && m["params"]["uri"] == uri.as_str());
             if !waiting {
                 send.push(self.again(json!({ "method": "resources/subscribe", "params": { "uri": uri } })));
             }
         }
         send.extend(self.listening.values().map(|l| l.request.clone()));
-        send.extend(self.unanswered.iter().filter(|m| m["method"] != "initialize").cloned());
+        send.extend(self.unanswered.iter().map(|u| &u.request).filter(|m| m["method"] != "initialize").cloned());
         send
     }
 
-    fn changes_nobody_can_vouch_for(&mut self) -> Vec<Value> {
+    fn give_up_what_cannot_be_repeated(&mut self) -> Vec<GivenUp> {
         let tools = ToolRegistry::standard();
         let changes = |m: &Value| {
             let tool = m["params"]["name"].as_str().filter(|_| m["method"] == "tools/call");
             tool.and_then(|name| tools.get(name)).is_some_and(|t| matches!(t.spec().access, Access::Write | Access::Network))
         };
-        let (unknown, safe_to_repeat) = std::mem::take(&mut self.unanswered).into_iter().partition(changes);
-        self.unanswered = safe_to_repeat;
-        unknown
+        let mut given_up = Vec::new();
+        for asked in std::mem::take(&mut self.unanswered) {
+            if changes(&asked.request) {
+                given_up.push(GivenUp::OutcomeUnknown(asked.request));
+            } else if asked.repeated {
+                given_up.push(GivenUp::StoppedTheServerTwice(asked.request));
+            } else {
+                self.unanswered.push(Unanswered { repeated: true, ..asked });
+            }
+        }
+        given_up
+    }
+
+    fn answer_to(&self, given_up: GivenUp) -> Value {
+        let (request, code, why) = match given_up {
+            GivenUp::OutcomeUnknown(request) => (request, "outcome_unknown", OUTCOME_UNKNOWN),
+            GivenUp::StoppedTheServerTwice(request) => (request, "server_stopped", GAVE_UP),
+        };
+        let mut answer = json!({ "jsonrpc": "2.0", "id": request["id"] });
+        if request["method"] == "tools/call" {
+            answer["result"] = tool_result(&self.era_of(&request), ToolOutput::error(code, why));
+        } else {
+            answer["error"] = protocol::error(protocol::code::INTERNAL, why);
+        }
+        answer
+    }
+
+    const fn is_over(&self) -> bool {
+        self.agent_left && self.unanswered.is_empty()
     }
 
     fn era_of(&self, message: &Value) -> Era {
@@ -319,7 +366,10 @@ where
                 }
                 Event::FromServer { link, line } if self.is_current(link) => self.hear_server(&line)?,
                 Event::ServerLeft { link } if self.is_current(link) => {
-                    if self.open.agent_left && self.open.unanswered.is_empty() {
+                    if !self.open.is_over() {
+                        self.answer_what_cannot_be_repeated()?;
+                    }
+                    if self.open.is_over() {
                         return Ok(());
                     }
                     self.recover()?;
@@ -335,7 +385,7 @@ where
     }
 
     fn hear_server(&mut self, line: &str) -> Result<(), String> {
-        let message: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let Ok(message) = serde_json::from_str::<Value>(line) else { return Ok(()) };
         if let Some(ToRelay::Remember(memory)) = ToRelay::in_message(&message) {
             self.memory = memory;
             return Ok(());
@@ -359,12 +409,16 @@ where
         let _ = server.stream.shutdown(Shutdown::Write);
     }
 
+    fn answer_what_cannot_be_repeated(&mut self) -> Result<(), String> {
+        for given_up in self.open.give_up_what_cannot_be_repeated() {
+            let answer = self.open.answer_to(given_up);
+            self.tell_agent(&answer.to_string())?;
+        }
+        Ok(())
+    }
+
     fn recover(&mut self) -> Result<(), String> {
         self.links.lost_one();
-        for change in self.open.changes_nobody_can_vouch_for() {
-            let result = tool_result(&self.open.era_of(&change), ToolOutput::error("outcome_unknown", OUTCOME_UNKNOWN));
-            self.tell_agent(&json!({ "jsonrpc": "2.0", "id": change["id"], "result": result }).to_string())?;
-        }
         self.join_a_server()?;
         for message in self.open.repeats_after_a_loss() {
             self.tell_server(&message.to_string());

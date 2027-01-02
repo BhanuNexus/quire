@@ -167,11 +167,25 @@ fn a_session_can_keep_a_server_of_its_own() {
 }
 
 #[test]
+fn a_session_that_cannot_write_to_the_vault_starts_no_server_for_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let computer = Computer::with_a_vault();
+    let allow = |mode| std::fs::set_permissions(computer.vault(), std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    let permissions_hold_for_this_user = std::fs::write(computer.vault().join("probe"), "").is_err();
+    let session = computer.session(&[]);
+    assert_eq!(computer.servers().len(), usize::from(!permissions_hold_for_this_user));
+    session.leave();
+    allow(0o700);
+}
+
+#[test]
 fn a_session_carries_on_when_the_server_stops() {
     let computer = Computer::with_a_vault();
     let mut session = computer.session(&["--allow-write", "--client", "writer"]);
     let first = computer.only_server();
     first.stop_for_good();
+    assert_eq!(session.call("view", &json!({ "path": "Ideas.md" }))["isError"], false);
     assert_eq!(session.call("create", &json!({ "path": "wiki/After.md", "content": "after\n" }))["isError"], false);
     assert_eq!(session.call("vault_info", &json!({}))["structuredContent"]["you"]["id"], "mcp:writer");
     assert_ne!(computer.only_server().0, first.0);
