@@ -223,9 +223,12 @@ impl Command {
             | Self::NextUncheckedSentence
             | Self::ShowSentenceOrigin
             | Self::ShowReadLog => Owner::Trust,
-            Self::ToggleAgentPanel | Self::IngestIntoWiki | Self::AiSetup | Self::AiPack | Self::ConnectExternalAgent | Self::RecordVoiceNote => {
-                Owner::Assistant
-            }
+            Self::ToggleAgentPanel
+            | Self::IngestIntoWiki
+            | Self::AiSetup
+            | Self::AiPack
+            | Self::ConnectExternalAgent
+            | Self::RecordVoiceNote => Owner::Assistant,
             Self::ShowAgenda
             | Self::ShowCalendar
             | Self::OpenWeeklyNote

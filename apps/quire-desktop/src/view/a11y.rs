@@ -1,40 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Screen readers (issue #5): the fast editor's visible lines and its
-//! selection, in the accessibility tree.
-//!
-//! The editor draws its own text, so egui sees one widget. Besides the
-//! multi-line text input that stands for it, each visible line becomes a
-//! `TextRun` child (long lines in pieces of at most 255 characters, the most
-//! AccessKit's word starts can index) and the input carries a `TextSelection`
-//! from the anchor to the caret, so a screen reader can read the lines around
-//! the caret and announce what is selected. Only the lines on screen are
-//! described, so the cost follows the window, not the note; and nothing is
-//! built unless a screen reader is attached. A selection that reaches past the
-//! window ends at the first or last visible line.
-//!
-//! Text is the note's source text (what the caret's column counts in), not
-//! what live preview draws.
 
 use egui::accesskit::{Node, Rect as AkRect, Role, TextDirection, TextPosition, TextSelection};
 use egui::{Id, Rect, Sense, Ui, UiBuilder};
 
-/// Most characters in one `TextRun` (AccessKit's word starts are `u8`).
 const MAX_RUN_CHARS: usize = 255;
 
-/// A visible line: its number, its text (with its line ending) and where it is drawn.
 pub(super) struct Line {
     pub number: usize,
     pub text: String,
     pub rect: Rect,
 }
 
-/// One `TextRun`: a line, or a piece of a long one.
 #[derive(Debug, PartialEq)]
 pub(super) struct Run {
     pub line: usize,
     pub chunk: usize,
-    /// The characters of the line before this piece.
     pub start: usize,
     pub value: String,
     pub lengths: Vec<u8>,
@@ -46,7 +27,6 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The runs for `lines`: the text with `\r\n` as `\n`, cut into pieces.
 pub(super) fn runs(lines: &[Line]) -> Vec<Run> {
     let mut out = Vec::new();
     for l in lines {
@@ -62,7 +42,6 @@ pub(super) fn runs(lines: &[Line]) -> Vec<Run> {
             let mut value = String::new();
             let mut lengths = Vec::new();
             let mut word_starts = Vec::new();
-            // A piece that continues a word is not a new word at its start.
             let mut in_word =
                 start > 0 && chars.get(start - 1).copied().is_some_and(is_word_char) && piece.first().copied().is_some_and(is_word_char);
             for (i, c) in piece.iter().enumerate() {
@@ -80,9 +59,6 @@ pub(super) fn runs(lines: &[Line]) -> Vec<Run> {
     out
 }
 
-/// Where (line, column in characters) is, as a run and an index in it. A
-/// position past the visible lines is the start of the first or the end of the
-/// last run; a boundary between two pieces of a line belongs to the earlier.
 pub(super) fn locate(runs: &[Run], line: usize, col: usize) -> Option<(usize, usize)> {
     let (first, last) = (runs.first()?, runs.last()?);
     if line < first.line {
@@ -98,7 +74,6 @@ pub(super) fn locate(runs: &[Run], line: usize, col: usize) -> Option<(usize, us
             return Some((i, col.saturating_sub(r.start)));
         }
     }
-    // A line that isn't drawn (folded away): the nearest run after it, else the last of the one before.
     found.map(|i| (i, runs[i].lengths.len())).or_else(|| runs.iter().position(|r| r.line > line).map(|i| (i, 0)))
 }
 
@@ -106,7 +81,6 @@ fn run_id(editor: Id, r: &Run) -> Id {
     editor.with(("quire-a11y-run", r.line, r.chunk))
 }
 
-/// What a `TextRun` node holds.
 fn describe(node: &mut Node, r: &Run) {
     node.set_role(Role::TextRun);
     node.set_text_direction(TextDirection::LeftToRight);
@@ -126,21 +100,16 @@ fn position(editor: Id, runs: &[Run], line: usize, col: usize) -> Option<TextPos
     Some(TextPosition { node: run_id(editor, &runs[i]).accesskit_id(), character_index })
 }
 
-/// Describe `lines` and the selection (`anchor`, `head`: line and column in
-/// characters) under the editor's own node, `editor`. Does nothing when no
-/// screen reader is attached (the editor has no node then).
 pub(super) fn publish(ui: &mut Ui, editor: Id, lines: &[Line], anchor: (usize, usize), head: (usize, usize)) {
     let ctx = ui.ctx().clone();
     if lines.is_empty() || !ctx.has_accesskit_node(editor) {
         return;
     }
     let runs = runs(lines);
-    // The runs are children of a container whose accessibility parent is the editor.
     let top = lines[0].rect;
     let holder = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(top.min, egui::Vec2::splat(1.0))).accessibility_parent(editor));
     for r in &runs {
         let id = run_id(editor, r);
-        // Not a hit target (a hover-only sense is none); it only gives the node its place in the tree.
         holder.interact(r.rect, id, Sense::hover());
         ctx.accesskit_node_builder(id, |node| describe(node, r));
     }
@@ -149,7 +118,6 @@ pub(super) fn publish(ui: &mut Ui, editor: Id, lines: &[Line], anchor: (usize, u
     }
 }
 
-/// The ids of the run nodes (for tests).
 #[cfg(test)]
 pub(super) fn run_node_ids(editor: Id, lines: &[Line]) -> Vec<egui::accesskit::NodeId> {
     runs(lines).iter().map(|r| run_id(editor, r).accesskit_id()).collect()
@@ -173,7 +141,6 @@ mod tests {
         assert_eq!(r[0].lengths.iter().map(|l| usize::from(*l)).sum::<usize>(), r[0].value.len(), "lengths are UTF-8 bytes");
         assert_eq!(r[0].lengths.len(), r[0].value.chars().count());
         assert_eq!(r[0].word_starts, [0, 6, 16], "héllo, wörld_1, ok");
-        // A last line with no line ending has no newline; an empty one is one run with nothing in it.
         assert_eq!(runs(&[line(0, "end")])[0].value, "end");
         let e = runs(&[line(1, "")]);
         assert_eq!((e.len(), e[0].lengths.len()), (1, 0));
@@ -189,7 +156,6 @@ mod tests {
         assert_eq!(r.iter().map(|p| p.value.as_str()).collect::<String>(), text);
         assert_eq!(r.iter().map(|p| p.start).collect::<Vec<_>>(), [0, 255, 510]);
         assert!(r.iter().all(|p| p.word_starts.iter().all(|w| usize::from(*w) < p.lengths.len())));
-        // A word that crosses a cut isn't two words.
         let r = runs(&[line(0, &"x".repeat(300))]);
         assert!(r[1].word_starts.is_empty(), "{:?}", r[1].word_starts);
     }
@@ -209,9 +175,6 @@ mod tests {
         assert_eq!(locate(&[], 0, 0), None);
     }
 
-    /// With a screen reader attached the editor's node has the visible lines
-    /// as `TextRun` descendants and a selection that points into them; with
-    /// none, nothing is built.
     #[test]
     fn the_tree_has_the_visible_lines_and_the_selection() {
         fn descendants(nodes: &std::collections::HashMap<NodeId, &Node>, of: NodeId, out: &mut Vec<NodeId>) {
@@ -230,22 +193,19 @@ mod tests {
                 let resp = ui.interact(rect, editor, Sense::click_and_drag());
                 resp.widget_info(|| egui::WidgetInfo::text_edit(true, "", "", ""));
                 ctx.accesskit_node_builder(editor, |n| n.set_role(Role::MultilineTextInput));
-                // Select from column 6 of line 10 to column 3 of line 12 (backwards: the caret is at the start).
                 publish(ui, editor, &lines, (12, 3), (10, 6));
             });
             out.textures_delta.clear();
             out
         };
         let ctx = egui::Context::default();
-        // No screen reader: no update, no work.
-        assert!(frame(&ctx).platform_output.accesskit_update.is_none());
+        assert!(frame(&ctx).platform_output.accesskit_update.is_none(), "no screen reader, no work");
         ctx.enable_accesskit();
         let out = frame(&ctx);
         let update = out.platform_output.accesskit_update.expect("a tree update");
         let nodes: std::collections::HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, n)| (*id, n)).collect();
         let editor_node = nodes[&editor.accesskit_id()];
         assert_eq!(editor_node.role(), Role::MultilineTextInput);
-        // Every run is a descendant of the editor's node.
         let mut below = Vec::new();
         descendants(&nodes, editor.accesskit_id(), &mut below);
         let ids = run_node_ids(editor, &lines);

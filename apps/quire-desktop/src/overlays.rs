@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Command palette, quick open, pickers, dialogs and toasts.
 
 use quire_base::dates;
 use std::collections::HashMap;
@@ -24,60 +23,31 @@ pub(crate) enum Mode {
 }
 
 pub(crate) enum Overlay {
-    Palette {
-        mode: Mode,
-        query: String,
-        selected: usize,
-        focused: bool,
-    },
-    Rename {
-        input: String,
-        focused: bool,
-    },
+    Palette { mode: Mode, query: String, selected: usize, focused: bool },
+    Rename { input: String, focused: bool },
     ConfirmDelete,
-    OpenVault {
-        input: String,
-    },
-    VaultReplace {
-        focused: bool,
-    },
+    OpenVault { input: String },
+    VaultReplace { focused: bool },
     Settings(Box<crate::dialogs::SettingsState>),
     History(Box<crate::dialogs::HistoryState>),
     NewProject(crate::dialogs::ProjectState),
     Publish(crate::dialogs::PublishState),
     Folder(crate::dialogs::FolderState),
-    Tour {
-        step: usize,
-    },
+    Tour { step: usize },
     SyncConflicts,
     Graph(Box<crate::graph_view::GraphState>),
-    /// Quick capture: `minimize` puts the window back down after adding
-    /// (it was minimized when the global shortcut brought it up).
-    Capture {
-        text: String,
-        focused: bool,
-        minimize: bool,
-    },
-    /// A dialog that lives in its own file (every 0.9 feature dialog).
+    Capture { text: String, focused: bool, minimize_after: bool },
     Feature(Box<dyn OverlayView>),
 }
 
-/// A dialog in its own file. Features implement this instead of adding a
-/// variant to [`Overlay`]; `registry::layout_samples` lists them for
-/// `layout_check`, which every dialog must pass.
 pub(crate) trait OverlayView {
-    /// Draw the dialog (usually an `egui::Modal`). Escape is handled by the caller.
     fn show(&mut self, ctx: &egui::Context, ws: &mut Workspace, pal: &Palette) -> OverlayResult;
-    /// Lists and views give way to quick capture; dialogs with typing in them don't.
     fn yields_to_capture(&self) -> bool {
         false
     }
-    /// The dialog went away, however (Escape, its own button, another
-    /// dialog in its place): end what it started.
     fn closed(&mut self, ws: &mut Workspace) {
         let _ = ws;
     }
-    /// The dialog's type: `layout_check` checks that every one has a sample.
     #[cfg(test)]
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -93,13 +63,11 @@ impl Overlay {
 #[derive(Clone)]
 enum Action {
     Run(Command),
-    /// 0.11: a macro, by name.
     Macro(String),
     Open(NotePath),
     OpenAt(NotePath, usize),
     Create(String),
     Template(NotePath),
-    /// A file that isn't a note, in its surface.
     OpenFile(NotePath),
 }
 
@@ -109,7 +77,6 @@ struct Item {
     action: Action,
 }
 
-/// Subsequence match with bonuses for word starts and contiguity. `None` = no match.
 pub(crate) fn fuzzy_score(hay: &str, needle: &str) -> Option<i32> {
     if needle.is_empty() {
         return Some(0);
@@ -141,8 +108,6 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
     match mode {
         Mode::Commands => {
             let has_doc = ws.active_doc().is_some();
-            // 0.11: shortcuts as Settings → Commands has them, pinned
-            // commands and macros first, and macros as entries.
             let keymap = quire_app::keymap::Keymap::new(&ws.settings.commands);
             let pinned = &ws.settings.commands.pinned;
             let pin_rank = |id: &str| pinned.iter().position(|p| p == id);
@@ -175,11 +140,8 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
             v.into_iter().map(|(_, i)| i).collect()
         }
         Mode::Notes => {
-            // Labels follow Settings → Editing → "Show note titles"; quick open
-            // matches titles and file names either way.
             let label = |p: &NotePath| quire_app::nav::display_name(ws, p);
             let titled = ws.settings.editing.display_titles;
-            // Empty query: recently opened notes first.
             let recent = if query.trim().is_empty() { ws.recent_notes(8) } else { Vec::new() };
             let hits = ws.index().read().quick_open(query, 40);
             let mut v: Vec<Item> = recent
@@ -192,7 +154,6 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
                 .collect();
             v.extend(hits.into_iter().filter(|h| !recent.contains(&h.path)).map(|h| {
                 let shown = label(&h.path);
-                // The other name (title or file name) goes in the detail when it differs.
                 let other = if titled { h.path.stem().to_string() } else { h.title.clone() };
                 Item {
                     detail: match (other == shown || other.trim().is_empty(), h.path.folder()) {
@@ -204,7 +165,6 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
                     action: Action::Open(h.path),
                 }
             }));
-            // 0.11: notes of unlocked locked folders (crate::lock_ui).
             v.extend(crate::lock_ui::quick_open(ws, query).into_iter().map(|(label, detail, p)| Item {
                 label,
                 detail,
@@ -212,7 +172,6 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
             }));
             let q = query.trim();
             if !q.is_empty() {
-                // Files with an editor of their own: `.base`, canvases, PDFs.
                 let mut files: Vec<(i32, NotePath)> = ws
                     .other_files()
                     .into_iter()
@@ -253,17 +212,12 @@ fn items(ws: &Workspace, mode: Mode, query: &str, mac: bool) -> Vec<Item> {
 pub(crate) struct OverlayResult {
     pub close: bool,
     pub run: Option<Command>,
-    /// The editor should take focus / scroll to the caret.
     pub jumped: bool,
-    /// Show this overlay in place of the current one (a picker leading to
-    /// a dialog that asks more).
     pub then: Option<Overlay>,
 }
 
-/// Draw the active overlay. Returns what the app should do next.
 pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspace, pal: &Palette) -> OverlayResult {
     let mut res = OverlayResult::default();
-    // Settings → Commands waiting for a shortcut takes Escape to cancel it.
     if !crate::commands_ui::recording(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         res.close = true;
         return res;
@@ -279,7 +233,7 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
         Overlay::Tour { step } => res.close = crate::dialogs::tour(ctx, step, ws, pal),
         Overlay::SyncConflicts => (res.close, res.jumped) = crate::dialogs::sync_conflicts(ctx, ws, pal),
         Overlay::Graph(st) => (res.close, res.jumped) = crate::graph_view::show(ctx, st, ws, pal),
-        Overlay::Capture { text, focused, minimize } => res.close = capture(ctx, text, focused, *minimize, ws, pal),
+        Overlay::Capture { text, focused, minimize_after } => res.close = capture(ctx, text, focused, *minimize_after, ws, pal),
         Overlay::Palette { mode, query, selected, focused } => {
             let list = items(ws, *mode, query, mac);
             let (down, up, enter) = ctx.input_mut(|i| {
@@ -328,7 +282,6 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                             let commands = *mode == Mode::Commands;
                             for (i, item) in list.iter().enumerate() {
                                 let is_sel = i == *selected;
-                                // Commands read "Category: Title"; the category is shown quietly.
                                 let (group, title) = match item.label.split_once(": ") {
                                     Some((g, t)) if commands => (g, t),
                                     _ => ("", item.label.as_str()),
@@ -398,8 +351,6 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                     }
                     Action::OpenFile(p) => ws.request_ui(quire_app::workspace::UiRequest::OpenFile(p)),
                     Action::Template(t) => {
-                        // The template's questions first, if it has any; then its
-                        // `folder:` and `name:` (the typed title wins over `name:`).
                         let title = Some(query.trim().to_string()).filter(|q| !q.is_empty());
                         if ws.template_prompts(&t).is_empty() {
                             res.jumped = ws.new_note_from_template_titled(&t, title.as_deref(), None, &HashMap::new(), &[]).is_some();
@@ -571,9 +522,6 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
                         *input = dir.display().to_string();
                     }
                 });
-                // A mistyped path must not quietly become a new empty vault:
-                // a folder that isn't there is made only when asked for. The
-                // disk is looked at when the text changes, not every frame.
                 let id = egui::Id::NULL.with("quire-open-vault-choice");
                 let cached: Option<(String, Instant, VaultChoice)> = ctx.data(|d| d.get_temp(id));
                 let choice = match cached {
@@ -626,19 +574,14 @@ pub(crate) fn show(ctx: &egui::Context, overlay: &mut Overlay, ws: &mut Workspac
     res
 }
 
-/// What the Open a vault window can do with the path typed in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VaultChoice {
     Empty,
-    /// A folder that is there.
     Open(std::path::PathBuf),
-    /// A folder that is not there, in a parent folder that is: made on request.
     Make(std::path::PathBuf),
-    /// Why it can't be opened or made.
     Problem(String),
 }
 
-/// Decide what to do with `typed` (a leading `~` is the home folder).
 pub(crate) fn vault_choice(typed: &str, home: Option<&std::path::Path>) -> VaultChoice {
     use std::path::{Path, PathBuf};
     let typed = typed.trim();
@@ -672,10 +615,8 @@ pub(crate) fn vault_choice(typed: &str, home: Option<&std::path::Path>) -> Vault
     }
 }
 
-/// Categories in the order the cheat sheet shows them.
 const CATEGORIES: [&str; 12] = ["Note", "Go", "Edit", "Format", "Find", "View", "Review", "Agent", "Assist", "Study", "App", "Help"];
 
-/// The Ctrl+/ cheat sheet.
 #[derive(Default)]
 pub(crate) struct ShortcutsOverlay {
     query: String,
@@ -695,8 +636,6 @@ impl OverlayView for ShortcutsOverlay {
     }
 }
 
-/// Ctrl+/ cheat sheet: every command, grouped, with its shortcuts. Generated
-/// from `COMMANDS`, so it can't drift from what the keys actually do.
 fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &Workspace, pal: &Palette, mac: bool) -> bool {
     let mut close = false;
     crate::design::parts::dialog(ctx, "quire-shortcuts", pal).show(ctx, |ui| {
@@ -722,7 +661,6 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
         ui.separator();
         let q = query.trim().to_lowercase();
         let keymap = quire_app::keymap::Keymap::new(&ws.settings.commands);
-        // Two columns when there's room for a title and its keys side by side.
         let ncols = if w >= 720.0 { 2 } else { 1 };
         let col_w = (w - 24.0) / ncols as f32;
         egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
@@ -737,12 +675,10 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
                     if cmds.is_empty() {
                         continue;
                     }
-                    // Fill the shorter column so the two stay balanced.
                     let col = &mut cols[shown % ncols];
                     shown += 1;
                     col.set_max_width(col_w);
                     col.label(RichText::new(cat).size(font::SMALL).color(pal.muted).strong());
-                    // Same label width in every group, so the keys line up down the column.
                     let label_w = (col_w * 0.52).max(150.0);
                     egui::Grid::new(("shortcuts", cat)).num_columns(2).spacing([12.0, 4.0]).show(col, |ui| {
                         for c in cmds {
@@ -766,8 +702,7 @@ fn shortcuts(ctx: &egui::Context, query: &mut String, focused: &mut bool, ws: &W
     close
 }
 
-/// The quick-capture box: Enter adds to today's note, Shift+Enter is a new line.
-fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize: bool, ws: &mut Workspace, pal: &Palette) -> bool {
+fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize_after: bool, ws: &mut Workspace, pal: &Palette) -> bool {
     let mut add = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let mut close = false;
     let today = dates::today_ymd();
@@ -780,7 +715,6 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
                 .color(pal.muted),
         );
         ui.add_space(space::SNUG);
-        // Long text scrolls inside the dialog, which stays on screen.
         let max_h = (ctx.content_rect().height() * 0.4).max(80.0);
         let r = egui::ScrollArea::vertical()
             .id_salt("quire-capture-text")
@@ -797,7 +731,6 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
         ui.horizontal(|ui| {
             add |= ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Add")).clicked();
             close |= ui.button("Cancel").clicked();
-            // 0.10: record a voice note into today's note instead.
             if ws.features.ai.voice.can_record
                 && ws.vault().is_some()
                 && ui.button("Voice note…").on_hover_text("Record a voice note for today's note").clicked()
@@ -806,7 +739,6 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
                 ws.request_ui(quire_app::workspace::UiRequest::Feature(Command::RecordVoiceNote));
                 close = true;
             }
-            // 0.11: the text as a task note instead.
             if ws.vault().is_some()
                 && ui
                     .button("New task…")
@@ -822,14 +754,13 @@ fn capture(ctx: &egui::Context, text: &mut String, focused: &mut bool, minimize:
     });
     if add && !text.trim().is_empty() && ws.capture(text).is_some() {
         close = true;
-        if minimize {
+        if minimize_after {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
     }
     close
 }
 
-/// Bottom-right toasts for recent notices.
 pub(crate) fn toasts(ctx: &egui::Context, ws: &Workspace, pal: &Palette) {
     let notices: Vec<_> = ws.notices(Duration::from_secs(5)).cloned().collect();
     if notices.is_empty() {
@@ -905,9 +836,8 @@ mod vault_choice_tests {
             "two levels deep: the parent isn't there"
         );
         assert!(matches!(vault_choice("Documnts/Notes", None), VaultChoice::Problem(t) if t.contains("full path")));
-        // `~` is the home folder, not a folder named `~`.
         assert_eq!(vault_choice("~/New", Some(dir.as_path())), VaultChoice::Make(dir.join("New")));
-        assert_eq!(vault_choice("~", Some(dir.as_path())), VaultChoice::Open(dir.clone()));
+        assert_eq!(vault_choice("~", Some(dir.as_path())), VaultChoice::Open(dir.clone()), "`~` is the home folder, not a folder named ~");
         std::fs::write(dir.join("f.md"), "x").unwrap();
         assert!(matches!(vault_choice(&s(&dir.join("f.md")), None), VaultChoice::Problem(t) if t.contains("is a file")));
         assert_eq!(vault_choice("  ", None), VaultChoice::Empty);

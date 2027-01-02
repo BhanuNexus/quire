@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Per-line heights with prefix sums: scroll offset ↔ line in O(log n).
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct HeightIndex {
@@ -19,7 +18,6 @@ impl HeightIndex {
         self.h.len()
     }
 
-    /// Replace `old` lines at `start` with `new` lines of height `est`.
     pub(super) fn splice(&mut self, start: usize, old: usize, new: usize, est: f32) {
         let start = start.min(self.h.len());
         let end = (start + old).min(self.h.len());
@@ -27,7 +25,6 @@ impl HeightIndex {
         self.dirty = true;
     }
 
-    /// Record a measured height. Returns the change.
     pub(super) fn set(&mut self, i: usize, v: f32) -> f32 {
         match self.h.get_mut(i) {
             Some(x) if (*x - v).abs() > 0.25 => {
@@ -59,13 +56,11 @@ impl HeightIndex {
         *self.prefix.last().unwrap_or(&0.0)
     }
 
-    /// Top of line `i`.
     pub(super) fn top(&mut self, i: usize) -> f32 {
         self.ensure();
         self.prefix[i.min(self.h.len())]
     }
 
-    /// Line containing offset `y` (clamped to the last line).
     pub(super) fn line_at(&mut self, y: f32) -> usize {
         self.ensure();
         if self.h.is_empty() {

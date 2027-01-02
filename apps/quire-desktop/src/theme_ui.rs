@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The Quire contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings → Appearance: theme files, the accent colour and tag colours
-//! (`docs/design/0.9.md` §F.4).
 
 use egui::{Color32, RichText, Ui};
 use quire_app::Workspace;
@@ -13,7 +11,6 @@ use crate::panels::PanelOut;
 use crate::registry::FeatureUi;
 use crate::theme::{self, BASE_DARK, BASE_LIGHT, Palette};
 
-/// Accent colours offered with one click.
 const ACCENTS: &[(&str, [u8; 3])] = &[
     ("Blue", [0x2A, 0x67, 0xE0]),
     ("Teal", [0x0E, 0x8A, 0x7E]),
@@ -25,7 +22,6 @@ const ACCENTS: &[(&str, [u8; 3])] = &[
     ("Purple", [0x75, 0x47, 0xD1]),
 ];
 
-/// Colours offered for tags.
 pub(crate) const TAG_COLORS: &[[u8; 3]] = &[
     [0x4C, 0x8B, 0xF5],
     [0x16, 0xA0, 0x85],
@@ -38,17 +34,14 @@ pub(crate) const TAG_COLORS: &[[u8; 3]] = &[
     [0x7F, 0x8C, 0x8D],
 ];
 
-/// A theme in the list, with what it looks like (for the accent in use).
 struct Row {
     id: String,
     label: String,
     preview: Option<(Palette, Palette)>,
 }
 
-/// UI state of the Appearance tab.
 #[derive(Default)]
 pub(crate) struct ThemeUi {
-    /// The themes, read once (and again after Reload), for this accent.
     rows: Option<(String, Vec<Row>)>,
     tag_input: String,
 }
@@ -71,7 +64,6 @@ pub(crate) const fn available(_ws: &Workspace) -> bool {
     true
 }
 
-/// Three dots of a palette: background, text and accent.
 fn swatch(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::hover());
     ui.painter().rect_filled(r, radius::CHIP, p.bg);
@@ -81,15 +73,12 @@ fn swatch(ui: &mut Ui, p: &Palette) {
     }
 }
 
-/// The theme's id is saved (by the Settings dialog); the workspace loads
-/// it, and `theme::sync` applies it.
 fn choose(ui: &Ui, ws: &mut Workspace, id: &str) {
     ws.settings.appearance.theme_file = id.to_string();
     themes::apply_settings(ws);
     theme::sync(ui.ctx(), ws);
 }
 
-/// Settings → Appearance (the Settings dialog scrolls it).
 pub(crate) fn show(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette) -> PanelOut {
     appearance(ui, ws, st, pal);
     PanelOut::default()
@@ -191,7 +180,6 @@ fn appearance(ui: &mut Ui, ws: &mut Workspace, st: &mut FeatureUi, pal: &Palette
     tag_colors(ui, ws, &mut st.tag_input, pal);
 }
 
-/// Write the palettes in use as a new theme file; returns its id.
 fn new_theme_file() -> Result<String, String> {
     let dir = themes::themes_dir().ok_or("There's no settings folder on this system")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -206,7 +194,6 @@ fn new_theme_file() -> Result<String, String> {
     Ok(name)
 }
 
-/// Colours for tags, kept in the vault so they travel with it.
 fn tag_colors(ui: &mut Ui, ws: &mut Workspace, input: &mut String, pal: &Palette) {
     ui.label(RichText::new("Tag colours").strong());
     if ws.vault().is_none() {
